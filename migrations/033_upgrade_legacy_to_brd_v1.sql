@@ -213,31 +213,60 @@ BEGIN
         EXECUTE 'UPDATE public.staff SET joining_date = COALESCE(joining_date, date_of_joining) WHERE joining_date IS NULL';
     END IF;
 
-    -- Backfill 4-capability booleans from legacy staff_service_capabilities if present
+    -- Backfill 4-capability booleans from legacy staff_service_capabilities if present.
+    -- Do NOT reference ssc.is_active here — that column may not exist on all DBs.
+    -- We check per-column existence inside a nested DO block to be safe.
     IF EXISTS (
         SELECT 1 FROM information_schema.tables
         WHERE table_schema = 'public' AND table_name = 'staff_service_capabilities'
     ) THEN
-        EXECUTE $q$
-            UPDATE public.staff s
-            SET
-                can_dcc = s.can_dcc OR EXISTS (
-                    SELECT 1 FROM public.staff_service_capabilities ssc
-                    WHERE ssc.staff_id = s.id AND ssc.service_category_id = 'daily_car_cleaning' AND COALESCE(ssc.is_active, TRUE)
-                ),
-                can_car_wash = s.can_car_wash OR EXISTS (
-                    SELECT 1 FROM public.staff_service_capabilities ssc
-                    WHERE ssc.staff_id = s.id AND ssc.service_category_id = 'car_washing' AND COALESCE(ssc.is_active, TRUE)
-                ),
-                can_solar = s.can_solar OR EXISTS (
-                    SELECT 1 FROM public.staff_service_capabilities ssc
-                    WHERE ssc.staff_id = s.id AND ssc.service_category_id = 'solar_cleaning' AND COALESCE(ssc.is_active, TRUE)
-                ),
-                can_detailing = s.can_detailing OR EXISTS (
-                    SELECT 1 FROM public.staff_service_capabilities ssc
-                    WHERE ssc.staff_id = s.id AND ssc.service_category_id IN ('detailing', 'interior_detailing', 'exterior_detailing') AND COALESCE(ssc.is_active, TRUE)
-                )
-        $q$;
+        IF EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'staff_service_capabilities' AND column_name = 'is_active'
+        ) THEN
+            EXECUTE $q$
+                UPDATE public.staff s
+                SET
+                    can_dcc = s.can_dcc OR EXISTS (
+                        SELECT 1 FROM public.staff_service_capabilities ssc
+                        WHERE ssc.staff_id = s.id AND ssc.service_category_id = 'daily_car_cleaning' AND ssc.is_active = TRUE
+                    ),
+                    can_car_wash = s.can_car_wash OR EXISTS (
+                        SELECT 1 FROM public.staff_service_capabilities ssc
+                        WHERE ssc.staff_id = s.id AND ssc.service_category_id = 'car_washing' AND ssc.is_active = TRUE
+                    ),
+                    can_solar = s.can_solar OR EXISTS (
+                        SELECT 1 FROM public.staff_service_capabilities ssc
+                        WHERE ssc.staff_id = s.id AND ssc.service_category_id = 'solar_cleaning' AND ssc.is_active = TRUE
+                    ),
+                    can_detailing = s.can_detailing OR EXISTS (
+                        SELECT 1 FROM public.staff_service_capabilities ssc
+                        WHERE ssc.staff_id = s.id AND ssc.service_category_id IN ('detailing', 'interior_detailing', 'exterior_detailing') AND ssc.is_active = TRUE
+                    )
+            $q$;
+        ELSE
+            -- No is_active column — backfill all rows unconditionally
+            EXECUTE $q$
+                UPDATE public.staff s
+                SET
+                    can_dcc = s.can_dcc OR EXISTS (
+                        SELECT 1 FROM public.staff_service_capabilities ssc
+                        WHERE ssc.staff_id = s.id AND ssc.service_category_id = 'daily_car_cleaning'
+                    ),
+                    can_car_wash = s.can_car_wash OR EXISTS (
+                        SELECT 1 FROM public.staff_service_capabilities ssc
+                        WHERE ssc.staff_id = s.id AND ssc.service_category_id = 'car_washing'
+                    ),
+                    can_solar = s.can_solar OR EXISTS (
+                        SELECT 1 FROM public.staff_service_capabilities ssc
+                        WHERE ssc.staff_id = s.id AND ssc.service_category_id = 'solar_cleaning'
+                    ),
+                    can_detailing = s.can_detailing OR EXISTS (
+                        SELECT 1 FROM public.staff_service_capabilities ssc
+                        WHERE ssc.staff_id = s.id AND ssc.service_category_id IN ('detailing', 'interior_detailing', 'exterior_detailing')
+                    )
+            $q$;
+        END IF;
     END IF;
 END $$;
 
