@@ -1,6 +1,6 @@
 ﻿/**
  * =========================================================================
- * CWP ADMIN V2 â€” CUSTOMER MANAGEMENT MODULE
+ * CWP ADMIN V2 — CUSTOMER MANAGEMENT MODULE
  * =========================================================================
  * Production Migration, Functional Restoration & Split-View Workstation.
  * Strictly scoped to window.CWP_ADMIN_V2.customers.
@@ -73,7 +73,7 @@
   }
 
   function formatPhoneDisplay(phone) {
-    if (!phone) return 'â€”';
+    if (!phone) return '—';
     const clean = String(phone).replace(/\D/g, '');
     const num10 = clean.length > 10 ? clean.slice(-10) : clean;
     if (num10.length === 10) {
@@ -526,7 +526,7 @@
           <td>
             <div class="cwp-v2-cust-cell-name">
               <span class="cwp-v2-cust-name-main">${name}</span>
-              ${area ? `<span class="cwp-v2-cust-name-sub" title="${area}">â€¢ ${area}</span>` : ''}
+              ${area ? `<span class="cwp-v2-cust-name-sub" title="${area}">• ${area}</span>` : ''}
             </div>
           </td>
           <td>
@@ -587,7 +587,7 @@
 
     const infoEl = document.getElementById('v2CustPageInfo');
     if (infoEl) {
-      infoEl.textContent = `Showing ${startRecord}â€“${endRecord} of ${totalRecords} customers`;
+      infoEl.textContent = `Showing ${startRecord}–${endRecord} of ${totalRecords} customers`;
     }
 
     const prevBtn = document.getElementById('v2CustPagePrev');
@@ -710,7 +710,7 @@
             </div>
             <div class="cwp-v2-cust-rvc-body">
               <span class="cwp-v2-cust-color-dot" style="background:${getColorHex(color)};" title="Colour: ${color}"></span>
-              <span>${make} â€¢ ${color}</span>
+              <span>${make} • ${color}</span>
             </div>
             <div class="cwp-v2-cust-rvc-extra" style="display:none;" id="rvcExtra_${i}">
               <div><strong>Default Location:</strong> ${escapeHtml(cust.address || 'Standard Location')}</div>
@@ -780,7 +780,7 @@
       <div class="cwp-v2-cust-summary-grid">
         <div class="cwp-v2-cust-summary-item">
           <span class="cwp-v2-cust-summary-label">Phone</span>
-          <span class="cwp-v2-cust-summary-val">${escapeHtml(cust.phone || 'â€”')}</span>
+          <span class="cwp-v2-cust-summary-val">${escapeHtml(cust.phone || '—')}</span>
         </div>
         <div class="cwp-v2-cust-summary-item">
           <span class="cwp-v2-cust-summary-label">Customer Since</span>
@@ -897,7 +897,7 @@
       if (match) {
         plate = match[1].trim();
         if (match[2] && match[2].trim()) {
-          model = match[2].trim().replace(/^[\(\-â€“â€”\s]+|[\)\s]+$/g, '');
+          model = match[2].trim().replace(/^[\(\-–—\s]+|[\)\s]+$/g, '');
         }
       }
       return {
@@ -1136,10 +1136,10 @@
   function populateReviewStep() {
     syncWizardVehiclesFromInputs();
 
-    const name = document.getElementById('v2AddCustName')?.value.trim() || 'â€”';
-    const phone = document.getElementById('v2AddCustPhone')?.value.trim() || 'â€”';
+    const name = document.getElementById('v2AddCustName')?.value.trim() || '—';
+    const phone = document.getElementById('v2AddCustPhone')?.value.trim() || '—';
     const altPhone = document.getElementById('v2AddCustAltPhone')?.value.trim() || 'None';
-    const address = document.getElementById('v2AddCustAddress')?.value.trim() || 'â€”';
+    const address = document.getElementById('v2AddCustAddress')?.value.trim() || '—';
     const category = document.getElementById('v2AddCustCategory')?.value || 'Daily Car Cleaning';
     const pkg = document.getElementById('v2AddCustPackage')?.value || 'DCC ONLY';
     const staff = document.getElementById('v2AddCustStaff')?.selectedOptions[0]?.text || 'Unassigned';
@@ -1149,7 +1149,7 @@
     if (!revContainer) return;
 
     let vehSummary = state.addWizard.vehicles.map((v, i) =>
-      `â€¢ ${v.registrationNo || 'No Plate'} (${v.carMake || 'Car'}, ${v.carColor}, ${v.seaterType})`
+      `• ${v.registrationNo || 'No Plate'} (${v.carMake || 'Car'}, ${v.carColor}, ${v.seaterType})`
     ).join('<br/>');
 
     revContainer.innerHTML = `
@@ -1900,13 +1900,13 @@
       const content = document.querySelector(`[data-see-ledger-content="${CSS.escape(accountId)}"]`);
       if (!content || ledgerButton.disabled) return;
       ledgerButton.disabled = true;
-      content.textContent = 'Loading ledgerâ€¦';
+      content.textContent = 'Loading ledger…';
       try {
         const response = await fetch(`/api/see/entitlements/${encodeURIComponent(accountId)}/ledger?limit=25&offset=0`, { credentials: 'same-origin' });
         const body = await response.json();
         if (!response.ok || body.success === false) throw new Error(body.error || `HTTP ${response.status}`);
         const rows = Array.isArray(body.ledger) ? body.ledger : [];
-        content.innerHTML = rows.length ? rows.map(row => `<div class="cwp-v2-cust-activity-time">${escapeHtml(row.entry_type)} ${Number(row.quantity) > 0 ? '+' : ''}${Number(row.quantity)} Â· balance ${escapeHtml(row.balance_after)} Â· ${escapeHtml(row.reason || row.reference_id || 'â€”')}</div>`).join('') : '<div class="cwp-v2-cust-activity-time">No ledger entries.</div>';
+        content.innerHTML = rows.length ? rows.map(row => `<div class="cwp-v2-cust-activity-time">${escapeHtml(row.entry_type)} ${Number(row.quantity) > 0 ? '+' : ''}${Number(row.quantity)} · balance ${escapeHtml(row.balance_after)} · ${escapeHtml(row.reason || row.reference_id || '—')}</div>`).join('') : '<div class="cwp-v2-cust-activity-time">No ledger entries.</div>';
       } catch (error) {
         content.textContent = `Ledger unavailable: ${error.message}`;
         ledgerButton.disabled = false;

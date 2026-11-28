@@ -318,24 +318,33 @@
 
     try {
       const api = window.CWP_ADMIN_V2.api;
-      const [svcRes, catRes, routesRes, tagsRes] = await Promise.all([
-        seeFetch('/api/see/services?includeRetired=true&limit=200&offset=0'),
-        api ? api.request('getServiceCatalog', {}, { skipUnauthorizedHandler: true }).catch(() => null) : Promise.resolve(null),
-        api ? api.request('getAllRoutes', {}, { skipUnauthorizedHandler: true }).catch(() => []) : Promise.resolve([]),
-        seeFetch('/api/see/marketing-tags?activeOnly=true').catch(() => ({ tags: [] }))
+      const [svcRes, routesRes] = await Promise.all([
+        api.request('getServices', { includeInactive: true }),
+        api ? api.request('getAllRoutes', {}, { skipUnauthorizedHandler: true }).catch(() => []) : Promise.resolve([])
       ]);
-      services = Array.isArray(svcRes.services) ? svcRes.services : [];
-      if (catRes && catRes.categories) {
-        categories = Array.isArray(catRes.categories)
-          ? catRes.categories
-          : Object.values(catRes.categories);
-      }
-      routes = Array.isArray(routesRes) ? routesRes : [];
-      marketingTags = Array.isArray(tagsRes?.tags) ? tagsRes.tags : [];
+      const catLabels = { dcc: 'Daily Car Cleaning', car_wash: 'Car Wash', solar: 'Solar Panel Cleaning', detailing: 'Detailing' };
+      const rawServices = Array.isArray(svcRes && svcRes.services) ? svcRes.services : (Array.isArray(svcRes) ? svcRes : []);
+      services = rawServices.map(s => ({
+        ...s,
+        service_code: s.service_code || s.code || String(s.category || '').toUpperCase(),
+        category_name: s.category_name || catLabels[s.category] || s.category,
+        service_category_id: s.service_category_id || s.category,
+        service_model: s.service_model || (s.category === 'dcc' ? 'recurring_route' : 'on_demand'),
+        status: s.is_active === false ? 'retired' : 'active',
+        version: s.version || 1
+      }));
+      categories = [
+        { id: 'dcc', name: 'Daily Car Cleaning' },
+        { id: 'car_wash', name: 'Car Wash' },
+        { id: 'solar', name: 'Solar Panel Cleaning' },
+        { id: 'detailing', name: 'Detailing' }
+      ];
+      routes = Array.isArray(routesRes) ? routesRes : (Array.isArray(routesRes && routesRes.routes) ? routesRes.routes : []);
+      marketingTags = [];
       populateCategorySelect();
       updateSidebarBadge();
     } catch (err) {
-      loadError = err.message || 'Failed to load SEE services.';
+      loadError = err.message || 'Failed to load services.';
     } finally {
       loading = false;
       render();
@@ -889,25 +898,18 @@
         }
       };
 
-      let savedSvc = null;
-      if (editingService) {
-        payload.reason = reason || 'Updated via Admin Services UI';
-        const res = await seeFetch(`/api/see/services/${encodeURIComponent(editingService.id)}`, {
-          method: 'PATCH',
-          body: JSON.stringify(payload)
-        });
-        savedSvc = res.service;
-      } else {
-        payload.serviceCode = code;
-        payload.status = status;
-        const res = await seeFetch('/api/see/services', {
-          method: 'POST',
-          body: JSON.stringify(payload)
-        });
-        savedSvc = res.service;
-      }
-
-      if (savedSvc && savedSvc.id) {
+      const api = window.CWP_ADMIN_V2.api;
+      const res = await api.request('saveService', {
+        serviceData: {
+          id: editingService ? editingService.id : null,
+          name: payload.name,
+          category: payload.serviceCategoryId || payload.category || 'detailing',
+          description: payload.description || null,
+          is_active: status !== 'retired'
+        }
+      });
+      const savedSvc = res && res.service ? res.service : null;
+      if (false && savedSvc && savedSvc.id) {
         const postOps = [];
         ['square_1_1', 'rectangle_4_3'].forEach(slot => {
           const st = mediaSlots[slot];
@@ -1071,10 +1073,7 @@
 
     const runner = async () => {
       if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
-      await seeFetch(`/api/see/services/${encodeURIComponent(pendingRetireService.id)}/status`, {
-        method: 'POST',
-        body: JSON.stringify({ status: 'retired', reason })
-      });
+      await window.CWP_ADMIN_V2.api.request('deleteService', { id: pendingRetireService.id });
       notifyToast(`Service ${pendingRetireService.service_code} retired.`, 'warning');
       pendingRetireService = null;
       if (window.CWP_ADMIN_V2.overlay) {

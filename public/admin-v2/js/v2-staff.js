@@ -164,11 +164,7 @@
         api.request('getAllCustomers', { forceRefresh }),
         api.request('getDailyCleanReports', { date: todayIso }),
         api.request('getSpecialJobs'),
-        fetch('/api/see/jobs?limit=200&offset=0', { credentials: 'same-origin', cache: 'no-store' }).then(async response => {
-          const body = await response.json();
-          if (!response.ok || body.success === false) throw new Error(body.error || `HTTP ${response.status}`);
-          return body;
-        })
+        Promise.resolve({ jobs: [] })
       ]);
 
       const staffVal = staffRes.status === 'fulfilled' ? staffRes.value : null;

@@ -73,20 +73,32 @@
   async function load() {
     state.loading = true; render();
     try {
-      const [packageResponse, serviceResponse, addonResponse, frequencyResponse] = await Promise.all([
-        request('/api/see/packages?limit=200&offset=0'),
-        request('/api/see/services?includeRetired=false&limit=200&offset=0'),
-        request('/api/see/addons?status=active'),
-        request('/api/see/frequencies')
+      const api = window.CWP_ADMIN_V2.api;
+      const [packageResponse, serviceResponse, addonResponse] = await Promise.all([
+        api.request('getPackages'),
+        api.request('getServices'),
+        api.request('getAddons')
       ]);
-      state.packages = packageResponse.packages || [];
-      const allServices = serviceResponse.services || [];
-      state.services = allServices.filter(visibleService);
-      const dccServiceIds = new Set(allServices.filter(service => !visibleService(service)).map(service => String(service.id)));
-      state.addons = (addonResponse.addons || []).filter(addon =>
-        !(Array.isArray(addon.applicable_service_ids) ? addon.applicable_service_ids : []).some(id => dccServiceIds.has(String(id)))
-      );
-      state.frequencies = frequencyResponse.frequencies || [];
+      const rawPkgs = (packageResponse && (packageResponse.packages || packageResponse.catalog)) || [];
+      state.packages = rawPkgs.map(pkg => ({
+        ...pkg,
+        package_code: pkg.package_code || pkg.code || String(pkg.id || '').slice(0, 8).toUpperCase(),
+        main_service_name: pkg.main_service_name || (pkg.items && pkg.items[0] && pkg.items[0].service_name) || 'Multi-Service',
+        benefit_count: pkg.benefit_count ?? (Array.isArray(pkg.items) ? pkg.items.reduce((a, it) => a + Number(it.quantity || 1), 0) : 1),
+        validity_value: pkg.validity_value ?? pkg.validity_days ?? 30,
+        validity_unit: pkg.validity_unit || 'days',
+        base_price: pkg.base_price ?? pkg.price_5_seater ?? 0,
+        status: pkg.is_active === false ? 'retired' : 'active',
+        version: pkg.version || 1
+      }));
+      const allServices = (serviceResponse && serviceResponse.services) || [];
+      state.services = allServices.map(s => ({
+        ...s,
+        service_code: s.service_code || s.code || String(s.category || '').toUpperCase(),
+        status: s.is_active === false ? 'retired' : 'active'
+      })).filter(visibleService);
+      state.addons = (addonResponse && addonResponse.addons) || [];
+      state.frequencies = ['one_time', 'daily', 'alternate', 'weekly', 'biweekly', 'monthly'];
       render();
     } catch (error) {
       state.packages = [];
