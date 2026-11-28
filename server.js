@@ -4437,7 +4437,13 @@ const server = http.createServer(async (req, res) => {
             if (isNeonPrimaryActive()) {
               try {
                 const duplicateStaff = await repos.staff.findByPhone(normalizedPhone);
-                if (duplicateStaff && (duplicateStaff.id !== id && (duplicateStaff.staff_code || '').toUpperCase() !== id)) {
+                const reqStaffIdLower = String(sData.id || payload.id || id || '').trim().toLowerCase();
+                const reqStaffCodeUpper = String(id || '').trim().toUpperCase();
+                if (
+                  duplicateStaff &&
+                  String(duplicateStaff.id || '').toLowerCase() !== reqStaffIdLower &&
+                  String(duplicateStaff.staff_code || '').toUpperCase() !== reqStaffCodeUpper
+                ) {
                   res.writeHead(409, { 'Content-Type': 'application/json' });
                   return res.end(JSON.stringify({
                     success: false,

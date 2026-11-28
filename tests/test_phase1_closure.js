@@ -504,6 +504,10 @@ async function main() {
       assert.strictEqual(rHistUnauth.status, 401);
       const rHistOther = await postApi({ action: 'getStaffServiceHistory', staffId: 'STF02' }, { Authorization: `Bearer ${staffTok}` });
       assert.strictEqual(rHistOther.status, 403);
+
+      // Verify server.js phone uniqueness check compares staff UUID case-insensitively
+      const serverSrc = fs.readFileSync(path.join(__dirname, '../server.js'), 'utf8');
+      assert(serverSrc.includes('String(duplicateStaff.id || \'\').toLowerCase() !== reqStaffIdLower'), 'saveStaffMember phone check must compare UUID case-insensitively');
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
