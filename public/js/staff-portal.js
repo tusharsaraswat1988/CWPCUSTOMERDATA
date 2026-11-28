@@ -215,6 +215,7 @@
   function showStaffPortal() {
     const authGate = document.getElementById('staffAuthGate');
     const content = document.getElementById('staffContent');
+    const bottomNav = document.getElementById('staffBottomNav');
     if (authGate) {
       authGate.classList.add('is-hidden');
       authGate.setAttribute('hidden', 'true');
@@ -225,11 +226,17 @@
       content.removeAttribute('hidden');
       content.style.setProperty('display', 'block', 'important');
     }
+    if (bottomNav) {
+      bottomNav.style.removeProperty('display');
+      bottomNav.style.display = 'flex';
+    }
+    updateSettingsPrefButtons();
   }
 
   function hideStaffPortal() {
     const authGate = document.getElementById('staffAuthGate');
     const content = document.getElementById('staffContent');
+    const bottomNav = document.getElementById('staffBottomNav');
     if (content) {
       content.classList.add('is-hidden');
       content.setAttribute('hidden', 'true');
@@ -241,11 +248,14 @@
       authGate.style.removeProperty('display');
       authGate.style.display = 'flex';
     }
+    if (bottomNav) {
+      bottomNav.style.display = 'none';
+    }
   }
 
   // 9. Staff Logout
   function handleStaffLogout() {
-    const modal = document.getElementById('logoutModal');
+    const modal = document.getElementById('logoutConfirmModal') || document.getElementById('logoutModal');
     if (modal) {
       modal.classList.add('is-active');
       modal.style.display = 'flex';
@@ -256,7 +266,7 @@
   window.handleStaffLogout = handleStaffLogout;
 
   function closeLogoutModal() {
-    const modal = document.getElementById('logoutModal');
+    const modal = document.getElementById('logoutConfirmModal') || document.getElementById('logoutModal');
     if (modal) {
       modal.classList.remove('is-active');
       modal.style.display = 'none';
@@ -287,6 +297,161 @@
   }
   window.proceedLogout = proceedLogout;
 
+  function populateStaffProfile(data) {
+    if (!data) return;
+    const sName = data.staffName || state.activeStaffName || 'Staff';
+    const sId = data.staffId || state.activeStaffId || '';
+    const sPhone = data.staffPhone || data.phone || state.staffPhone || '';
+    const sPhoto = (data.photoUrl || data.staffPhotoUrl || '').trim();
+
+    const nameEl = document.getElementById('staffNameHeader');
+    if (nameEl) nameEl.textContent = sName;
+
+    const idEl = document.getElementById('staffIdHeader');
+    if (idEl) {
+      idEl.textContent = 'ID: ' + sId;
+      idEl.style.display = sId ? 'block' : 'none';
+    }
+
+    const phoneSub = document.getElementById('staffPhoneSubtitle');
+    if (phoneSub) {
+      phoneSub.textContent = sPhone;
+      phoneSub.style.display = sPhone ? 'block' : 'none';
+    }
+
+    const carCountBadge = document.getElementById('staffCarCount');
+    if (carCountBadge) {
+      const count = (state.dccJobs || []).length;
+      carCountBadge.textContent = `🚗 ${count} गाड़ियां`;
+    }
+
+    const avatarImg = document.getElementById('staffAvatarImg');
+    const avatarInit = document.getElementById('staffAvatarInitial');
+    if (sPhoto && avatarImg) {
+      avatarImg.src = sPhoto;
+      avatarImg.style.display = 'block';
+      if (avatarInit) avatarInit.style.display = 'none';
+      avatarImg.onerror = function () {
+        this.style.display = 'none';
+        if (avatarInit) {
+          avatarInit.textContent = sName.charAt(0).toUpperCase();
+          avatarInit.style.display = 'block';
+        }
+      };
+    } else {
+      if (avatarImg) avatarImg.style.display = 'none';
+      if (avatarInit) {
+        avatarInit.textContent = sName.charAt(0).toUpperCase();
+        avatarInit.style.display = 'block';
+      }
+    }
+
+    const pCard = document.getElementById('staffPortalProfileDetailsCard');
+    if (pCard) {
+      pCard.style.display = 'block';
+      const phoneEl = document.getElementById('staffPortalPhoneDisplay');
+      if (phoneEl) phoneEl.textContent = sPhone || '-';
+
+      const dojEl = document.getElementById('staffPortalDojDisplay');
+      const dojWrap = document.getElementById('staffPortalDojWrap');
+      if (data.dateOfJoining) {
+        if (dojEl) dojEl.textContent = String(data.dateOfJoining).split('T')[0];
+        if (dojWrap) dojWrap.style.display = 'flex';
+      } else if (dojWrap) {
+        dojWrap.style.display = 'none';
+      }
+
+      const offEl = document.getElementById('staffPortalWeeklyOffDisplay');
+      const offWrap = document.getElementById('staffPortalWeeklyOffWrap');
+      if (data.weeklyOff) {
+        if (offEl) offEl.textContent = data.weeklyOff;
+        if (offWrap) offWrap.style.display = 'flex';
+      } else if (offWrap) {
+        offWrap.style.display = 'none';
+      }
+
+      const emailEl = document.getElementById('staffPortalEmailDisplay');
+      const emailWrap = document.getElementById('staffPortalEmailWrap');
+      if (data.email) {
+        if (emailEl) emailEl.textContent = data.email;
+        if (emailWrap) emailWrap.style.display = 'flex';
+      } else if (emailWrap) {
+        emailWrap.style.display = 'none';
+      }
+
+      const salEl = document.getElementById('staffPortalSalaryDisplay');
+      const salWrap = document.getElementById('staffPortalSalaryWrap');
+      if (data.salary !== undefined && data.salary !== null && data.salary !== '') {
+        salEl.textContent = '₹' + data.salary;
+        if (salWrap) salWrap.style.display = 'flex';
+      } else if (salWrap) {
+        salWrap.style.display = 'none';
+      }
+    }
+  }
+  window.populateStaffProfile = populateStaffProfile;
+
+  function updateRouteProgressBar() {
+    const dcc = state.dccJobs || [];
+    const total = dcc.length;
+    let completedCount = 0;
+    dcc.forEach(j => {
+      const st = String(j.status || '').toLowerCase();
+      if (st === 'completed' || j.completedToday) completedCount++;
+    });
+
+    const percent = total > 0 ? Math.round((completedCount / total) * 100) : 0;
+    const staffName = state.activeStaffName || (state.staffData && state.staffData.staffName) || 'स्टाफ';
+
+    const routeNameEl = document.getElementById('routeStaffName');
+    if (routeNameEl) routeNameEl.textContent = staffName;
+
+    const totalEl = document.getElementById('routeTotalCount');
+    if (totalEl) totalEl.textContent = total;
+
+    const progressEl = document.getElementById('routeProgressCount');
+    if (progressEl) progressEl.textContent = `${completedCount} / ${total}`;
+
+    const percentEl = document.getElementById('routeProgressPercent');
+    if (percentEl) percentEl.textContent = `${percent}%`;
+
+    const barFill = document.getElementById('routeProgressBarFill');
+    if (barFill) barFill.style.width = `${percent}%`;
+
+    const inlineCount = document.getElementById('inlineRouteProgressCount');
+    if (inlineCount) inlineCount.textContent = `${completedCount}/${total}`;
+
+    const inlinePct = document.getElementById('inlineRouteProgressPercent');
+    if (inlinePct) inlinePct.textContent = `(${percent}%)`;
+
+    const inlineBar = document.getElementById('inlineRouteProgressBarFill');
+    if (inlineBar) {
+      inlineBar.style.width = `${percent}%`;
+      inlineBar.style.background = (percent === 100)
+        ? 'linear-gradient(90deg, #10b981, #059669)'
+        : 'linear-gradient(90deg, #2563eb, #38bdf8)';
+    }
+  }
+  window.updateRouteProgressBar = updateRouteProgressBar;
+
+  function updateFilterCounts() {
+    const dccCount = (state.dccJobs || []).length;
+    const otherCount = (state.otherJobs || []).length;
+
+    const badgeDcc = document.getElementById('countDailyClean');
+    if (badgeDcc) {
+      badgeDcc.textContent = dccCount;
+      badgeDcc.style.display = dccCount > 0 ? 'inline-flex' : 'none';
+    }
+
+    const badgeOther = document.getElementById('countOtherJobs');
+    if (badgeOther) {
+      badgeOther.textContent = otherCount;
+      badgeOther.style.display = otherCount > 0 ? 'inline-flex' : 'none';
+    }
+  }
+  window.updateFilterCounts = updateFilterCounts;
+
   // 10. Load Staff Job Roster
   async function loadStaffJobs() {
     if (!state.activeStaffId) return;
@@ -301,9 +466,12 @@
         return;
       }
 
-      const dcc = Array.isArray(res.jobs) ? res.jobs : (Array.isArray(res.customers) ? res.customers : []);
+      const dcc = Array.isArray(res.dailyCarCleaning)
+        ? res.dailyCarCleaning
+        : (Array.isArray(res.jobs) ? res.jobs : (Array.isArray(res.customers) ? res.customers : []));
       const other = Array.isArray(res.otherJobs) ? res.otherJobs : [];
 
+      state.staffData = res;
       state.dccJobs = dcc.map(j => Object.assign({}, j, { jobType: 'dcc', category: 'daily_car_cleaning' }));
       state.otherJobs = other.map(j => Object.assign({}, j, { jobType: 'special' }));
       state.jobs = [...state.dccJobs, ...state.otherJobs];
@@ -313,6 +481,11 @@
         const nameEl = document.getElementById('staffHeaderName');
         if (nameEl) nameEl.textContent = res.staffName;
       }
+
+      populateStaffProfile(res);
+      updateRouteProgressBar();
+      updateFilterCounts();
+      updateSettingsPrefButtons();
 
       applyFiltersAndRender();
     } catch (err) {
@@ -325,17 +498,68 @@
   // 11. Filtering and Rendering
   function setStaffFilter(filter) {
     state.activeFilter = filter;
+
+    const pillDaily = document.getElementById('pillDailyClean');
+    const pillOther = document.getElementById('pillOtherJobs');
+    const pillSettings = document.getElementById('pillStaffSettings');
+    const jobsPanel = document.getElementById('staffJobsPanel');
+    const settingsPanel = document.getElementById('staffSettingsPanel');
+    const otherJobsBar = document.getElementById('otherJobsFilterBar');
+
+    const isDaily = (filter === 'daily_car_cleaning');
+    const isOther = (filter === 'other_jobs');
+    const isSettings = (filter === 'settings');
+
+    if (pillDaily) {
+      pillDaily.classList.toggle('active', isDaily);
+      if (isDaily) pillDaily.setAttribute('aria-current', 'page');
+      else pillDaily.removeAttribute('aria-current');
+    }
+    if (pillOther) {
+      pillOther.classList.toggle('active', isOther);
+      if (isOther) pillOther.setAttribute('aria-current', 'page');
+      else pillOther.removeAttribute('aria-current');
+    }
+    if (pillSettings) {
+      pillSettings.classList.toggle('active', isSettings);
+      if (isSettings) pillSettings.setAttribute('aria-current', 'page');
+      else pillSettings.removeAttribute('aria-current');
+    }
+
     document.querySelectorAll('.staff-nav-tab, .filter-chip').forEach(el => {
       if (el.getAttribute('data-filter') === filter) el.classList.add('is-active');
       else el.classList.remove('is-active');
     });
 
-    const otherJobsBar = document.getElementById('otherJobsFilterBar');
-    if (otherJobsBar) {
-      otherJobsBar.style.display = (filter === 'other_jobs') ? 'flex' : 'none';
+    if (isSettings) {
+      if (jobsPanel) jobsPanel.style.display = 'none';
+      if (settingsPanel) settingsPanel.style.display = 'flex';
+      if (otherJobsBar) otherJobsBar.style.display = 'none';
+      updateRouteProgressBar();
+      updateSettingsPrefButtons();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      if (jobsPanel) jobsPanel.style.display = 'block';
+      if (settingsPanel) settingsPanel.style.display = 'none';
+      if (otherJobsBar) {
+        otherJobsBar.style.display = isOther ? 'flex' : 'none';
+      }
+      applyFiltersAndRender();
     }
 
-    applyFiltersAndRender();
+    if (document.body.classList.contains('staff-mode-active')) {
+      document.body.classList.toggle('staff-active-today', isDaily);
+      document.body.classList.toggle('staff-active-jobs', isOther);
+      document.body.classList.toggle('staff-active-profile', isSettings);
+      const pageTitle = document.getElementById('pageMainTitle');
+      if (pageTitle) {
+        const isEnglish = (localStorage.getItem('cwp_lang') || 'hi').toLowerCase().startsWith('en');
+        if (!isEnglish) pageTitle.textContent = 'स्टाफ ऐप';
+        else if (isOther) pageTitle.textContent = 'Jobs';
+        else if (isSettings) pageTitle.textContent = 'Profile';
+        else pageTitle.textContent = 'Today';
+      }
+    }
   }
   window.setStaffFilter = setStaffFilter;
 
@@ -755,16 +979,40 @@
   }
   window.saveStaffWhatsAppGroupSetting = saveStaffWhatsAppGroupSetting;
 
+  function updateSettingsPrefButtons() {
+    const lang = (localStorage.getItem('cwp_lang') || 'hi').toLowerCase();
+    const isEn = lang.startsWith('en');
+    const btnLangHi = document.getElementById('btnPrefLangHi');
+    const btnLangEn = document.getElementById('btnPrefLangEn');
+    if (btnLangHi) btnLangHi.classList.toggle('active', !isEn);
+    if (btnLangEn) btnLangEn.classList.toggle('active', isEn);
+
+    const theme = localStorage.getItem('cwp_theme') || 'light';
+    const isDark = (theme === 'dark');
+    const btnLight = document.getElementById('btnPrefThemeLight');
+    const btnDark = document.getElementById('btnPrefThemeDark');
+    if (btnLight) btnLight.classList.toggle('active', !isDark);
+    if (btnDark) btnDark.classList.toggle('active', isDark);
+
+    document.body.classList.toggle('dark-theme', isDark);
+    document.body.classList.toggle('theme-dark', isDark);
+  }
+  window.updateSettingsPrefButtons = updateSettingsPrefButtons;
+
   function setAppThemeMode(theme) {
     state.theme = theme;
     localStorage.setItem('cwp_theme', theme);
-    document.body.classList.toggle('dark-theme', theme === 'dark');
+    updateSettingsPrefButtons();
   }
   window.setAppThemeMode = setAppThemeMode;
 
-  function selectAppLanguage(lang) {
+  function selectAppLanguage(lang, event) {
     state.lang = lang;
     localStorage.setItem('cwp_lang', lang);
+    updateSettingsPrefButtons();
+    if (typeof window.updateLabels === 'function') {
+      window.updateLabels();
+    }
   }
   window.selectAppLanguage = selectAppLanguage;
 
@@ -809,6 +1057,8 @@
 
   // 18. Auto-initialization on load
   document.addEventListener('DOMContentLoaded', async () => {
+    updateSettingsPrefButtons();
+
     // Check existing authentication
     if (state.activeStaffId && state.token) {
       showStaffPortal();

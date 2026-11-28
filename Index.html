@@ -246,6 +246,34 @@
     <div class="route-progress-bar-bg">
     <div class="route-progress-bar-fill" id="routeProgressBarFill" style="width: 0%;"></div></div></div></div>
     </div>
+    <div id="staffPortalProfileDetailsCard" class="staff-settings-info-card" style="display: none;">
+      <div class="settings-card-header">
+        <span class="material-symbols-outlined settings-card-icon" style="color: var(--brand-blue, #2563eb);" aria-hidden="true">badge</span>
+        <span class="settings-card-title">मेरी प्रोफ़ाइल जानकारी (My Staff Profile)</span>
+      </div>
+      <div class="settings-info-grid">
+        <div class="settings-info-item">
+          <span class="info-label">मोबाइल नंबर:</span>
+          <span class="info-value" id="staffPortalPhoneDisplay">-</span>
+        </div>
+        <div class="settings-info-item" id="staffPortalWeeklyOffWrap" style="display: none;">
+          <span class="info-label">साप्ताहिक अवकाश:</span>
+          <span class="info-value" id="staffPortalWeeklyOffDisplay" style="color: #2563eb; font-weight: 700;">-</span>
+        </div>
+        <div class="settings-info-item" id="staffPortalDojWrap" style="display: none;">
+          <span class="info-label">जॉइनिंग तिथि:</span>
+          <span class="info-value" id="staffPortalDojDisplay">-</span>
+        </div>
+        <div class="settings-info-item" id="staffPortalEmailWrap" style="display: none;">
+          <span class="info-label">ईमेल:</span>
+          <span class="info-value" id="staffPortalEmailDisplay">-</span>
+        </div>
+        <div class="settings-info-item" id="staffPortalSalaryWrap" style="display: none;">
+          <span class="info-label">वेतन (Salary):</span>
+          <span class="info-value text-emerald" id="staffPortalSalaryDisplay">-</span>
+        </div>
+      </div>
+    </div>
     <div class="staff-settings-info-card staff-settings-prefs-card">
     <div class="settings-card-header">
     <span class="material-symbols-outlined settings-card-icon" style="color: var(--md-sys-color-primary, #1d4ed8);" aria-hidden="true">tune</span>
@@ -797,7 +825,7 @@
   var initialMode = "<?= typeof initialMode !== 'undefined' ? initialMode : 'staff' ?>";
   var webAppBaseUrl = "<?= typeof webAppUrl !== 'undefined' ? webAppUrl : '' ?>";
   </script>
-  <script src="/js/staff-portal.js?v=1.0.0"></script>
+  <script src="/js/staff-portal.js?v=3.5.8"></script>
   <script src="/js/staff-redesign.js?v=1.0.4" defer></script>
 </body>
 </html>

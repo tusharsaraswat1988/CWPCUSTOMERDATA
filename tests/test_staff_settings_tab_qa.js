@@ -1,0 +1,249 @@
+/**
+ * Automated QA Test Suite for Staff Settings Button & Panel Functionality
+ * Verifies:
+ * 1. setStaffFilter('settings') hides jobsPanel, displays staffSettingsPanel with 'flex'
+ * 2. Bottom nav tab #pillStaffSettings gets .active & aria-current="page"
+ * 3. #pillDailyClean and #pillOtherJobs lose .active
+ * 4. Switching back to 'daily_car_cleaning' or 'other_jobs' restores jobsPanel & hides staffSettingsPanel
+ * 5. updateSettingsPrefButtons() accurately toggles active classes on language and theme buttons
+ * 6. populateStaffProfile() correctly populates staff details and profile card
+ * 7. updateRouteProgressBar() correctly calculates percentage and updates progress counters
+ */
+
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+
+console.log('===============================================================');
+console.log('🛠️  RUNNING STAFF SETTINGS BUTTON & PANEL FUNCTIONALITY QA SUITE');
+console.log('===============================================================\n');
+
+const staffPortalCode = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'staff-portal.js'), 'utf8');
+const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'Index.html'), 'utf8');
+
+// 1. Static Contract & DOM Verification
+console.log('--- Test 1: Static DOM Verification in Index.html ---');
+assert.ok(indexHtml.includes('id="staffSettingsPanel"'), '1.1 #staffSettingsPanel exists in Index.html');
+assert.ok(indexHtml.includes('id="staffJobsPanel"'), '1.2 #staffJobsPanel exists in Index.html');
+assert.ok(indexHtml.includes('id="pillStaffSettings"'), '1.3 #pillStaffSettings exists in Index.html');
+assert.ok(indexHtml.includes('onclick="setStaffFilter(\'settings\')"'), '1.4 onclick="setStaffFilter(\'settings\')" bound');
+assert.ok(indexHtml.includes('id="staffPortalProfileDetailsCard"'), '1.5 #staffPortalProfileDetailsCard exists');
+assert.ok(indexHtml.includes('id="staffInlineProgressChip"'), '1.6 #staffInlineProgressChip exists');
+console.log('✅ PASS 1: All required DOM elements present in Index.html.');
+
+// 2. Behavioral Simulation in JS DOM mock
+console.log('\n--- Test 2: Behavioral Simulation of setStaffFilter & Settings ---');
+
+// Minimal DOM Mock
+class ClassList {
+  constructor() { this.classes = new Set(); }
+  add(...c) { c.forEach(x => this.classes.add(x)); }
+  remove(...c) { c.forEach(x => this.classes.delete(x)); }
+  toggle(c, force) {
+    if (force === undefined) {
+      if (this.classes.has(c)) { this.classes.delete(c); return false; }
+      else { this.classes.add(c); return true; }
+    }
+    if (force) this.classes.add(c);
+    else this.classes.delete(c);
+    return !!force;
+  }
+  contains(c) { return this.classes.has(c); }
+}
+
+class MockElement {
+  constructor(id, tag = 'div') {
+    this.id = id;
+    this.tagName = tag.toUpperCase();
+    this.style = {};
+    this.classList = new ClassList();
+    this.attrs = {};
+    this.textContent = '';
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  removeAttribute(k) { delete this.attrs[k]; }
+  getAttribute(k) { return this.attrs[k] || null; }
+  querySelector() { return null; }
+  querySelectorAll() { return []; }
+}
+
+const elements = {
+  staffJobsPanel: new MockElement('staffJobsPanel'),
+  staffSettingsPanel: new MockElement('staffSettingsPanel'),
+  otherJobsFilterBar: new MockElement('otherJobsFilterBar'),
+  pillDailyClean: new MockElement('pillDailyClean', 'button'),
+  pillOtherJobs: new MockElement('pillOtherJobs', 'button'),
+  pillStaffSettings: new MockElement('pillStaffSettings', 'button'),
+  staffInlineProgressChip: new MockElement('staffInlineProgressChip', 'button'),
+  btnPrefLangHi: new MockElement('btnPrefLangHi', 'button'),
+  btnPrefLangEn: new MockElement('btnPrefLangEn', 'button'),
+  btnPrefThemeLight: new MockElement('btnPrefThemeLight', 'button'),
+  btnPrefThemeDark: new MockElement('btnPrefThemeDark', 'button'),
+  staffNameHeader: new MockElement('staffNameHeader'),
+  staffIdHeader: new MockElement('staffIdHeader'),
+  staffPhoneSubtitle: new MockElement('staffPhoneSubtitle'),
+  staffCarCount: new MockElement('staffCarCount'),
+  staffAvatarImg: new MockElement('staffAvatarImg', 'img'),
+  staffAvatarInitial: new MockElement('staffAvatarInitial', 'span'),
+  staffPortalProfileDetailsCard: new MockElement('staffPortalProfileDetailsCard'),
+  staffPortalPhoneDisplay: new MockElement('staffPortalPhoneDisplay'),
+  staffPortalWeeklyOffWrap: new MockElement('staffPortalWeeklyOffWrap'),
+  staffPortalWeeklyOffDisplay: new MockElement('staffPortalWeeklyOffDisplay'),
+  staffPortalDojWrap: new MockElement('staffPortalDojWrap'),
+  staffPortalDojDisplay: new MockElement('staffPortalDojDisplay'),
+  staffPortalEmailWrap: new MockElement('staffPortalEmailWrap'),
+  staffPortalEmailDisplay: new MockElement('staffPortalEmailDisplay'),
+  staffPortalSalaryWrap: new MockElement('staffPortalSalaryWrap'),
+  staffPortalSalaryDisplay: new MockElement('staffPortalSalaryDisplay'),
+  routeStaffName: new MockElement('routeStaffName'),
+  routeTotalCount: new MockElement('routeTotalCount'),
+  routeProgressCount: new MockElement('routeProgressCount'),
+  routeProgressPercent: new MockElement('routeProgressPercent'),
+  routeProgressBarFill: new MockElement('routeProgressBarFill'),
+  inlineRouteProgressCount: new MockElement('inlineRouteProgressCount'),
+  inlineRouteProgressPercent: new MockElement('inlineRouteProgressPercent'),
+  inlineRouteProgressBarFill: new MockElement('inlineRouteProgressBarFill'),
+  countDailyClean: new MockElement('countDailyClean', 'span'),
+  countOtherJobs: new MockElement('countOtherJobs', 'span'),
+  pageMainTitle: new MockElement('pageMainTitle', 'h1'),
+  staffBottomNav: new MockElement('staffBottomNav', 'nav')
+};
+
+// Initial state
+elements.pillDailyClean.classList.add('active');
+elements.pillDailyClean.setAttribute('aria-current', 'page');
+elements.staffJobsPanel.style.display = 'block';
+elements.staffSettingsPanel.style.display = 'none';
+
+const localStorageMock = {
+  store: {},
+  getItem(k) { return this.store[k] || null; },
+  setItem(k, v) { this.store[k] = String(v); },
+  removeItem(k) { delete this.store[k]; }
+};
+
+const mockWindow = {
+  scrollTo: () => {},
+  localStorage: localStorageMock
+};
+
+const mockDocument = {
+  body: new MockElement('body'),
+  getElementById(id) { return elements[id] || null; },
+  querySelectorAll() { return []; },
+  addEventListener() {},
+  removeEventListener() {}
+};
+mockDocument.body.classList.add('staff-mode-active');
+
+// Load sandbox function
+const sandboxFn = new Function('window', 'document', 'localStorage', staffPortalCode);
+sandboxFn(mockWindow, mockDocument, localStorageMock);
+
+// Test 2.1: Click Settings
+console.log('Testing setStaffFilter("settings")...');
+mockWindow.setStaffFilter('settings');
+
+assert.strictEqual(elements.staffJobsPanel.style.display, 'none', '2.1 staffJobsPanel must be hidden');
+assert.strictEqual(elements.staffSettingsPanel.style.display, 'flex', '2.2 staffSettingsPanel must be shown as flex');
+assert.strictEqual(elements.pillStaffSettings.classList.contains('active'), true, '2.3 pillStaffSettings must have .active');
+assert.strictEqual(elements.pillStaffSettings.getAttribute('aria-current'), 'page', '2.4 pillStaffSettings must have aria-current="page"');
+assert.strictEqual(elements.pillDailyClean.classList.contains('active'), false, '2.5 pillDailyClean must lose .active');
+assert.strictEqual(elements.pillOtherJobs.classList.contains('active'), false, '2.6 pillOtherJobs must lose .active');
+assert.strictEqual(mockDocument.body.classList.contains('staff-active-profile'), true, '2.7 body must have staff-active-profile');
+assert.strictEqual(elements.pageMainTitle.textContent, 'स्टाफ ऐप', '2.8 pageMainTitle matches default Hindi locale');
+
+console.log('✅ PASS 2.1: Clicking Settings correctly activates Settings view.');
+
+// Test 2.2: English Locale Profile Title
+localStorageMock.setItem('cwp_lang', 'en');
+mockWindow.setStaffFilter('settings');
+assert.strictEqual(elements.pageMainTitle.textContent, 'Profile', '2.9 pageMainTitle is "Profile" in English');
+console.log('✅ PASS 2.2: English locale pageTitle correctly displays "Profile".');
+
+// Test 2.3: Switch to other_jobs
+mockWindow.setStaffFilter('other_jobs');
+assert.strictEqual(elements.staffJobsPanel.style.display, 'block', '2.10 staffJobsPanel restored on other_jobs');
+assert.strictEqual(elements.staffSettingsPanel.style.display, 'none', '2.11 staffSettingsPanel hidden on other_jobs');
+assert.strictEqual(elements.pillOtherJobs.classList.contains('active'), true, '2.12 pillOtherJobs is active');
+assert.strictEqual(elements.pillStaffSettings.classList.contains('active'), false, '2.13 pillStaffSettings inactive');
+assert.strictEqual(elements.pageMainTitle.textContent, 'Jobs', '2.14 pageMainTitle is "Jobs" in English');
+
+console.log('✅ PASS 2.3: Switching to Jobs activates Jobs view.');
+
+// Test 2.4: Switch to daily_car_cleaning
+mockWindow.setStaffFilter('daily_car_cleaning');
+assert.strictEqual(elements.staffJobsPanel.style.display, 'block', '2.15 staffJobsPanel visible on daily_car_cleaning');
+assert.strictEqual(elements.staffSettingsPanel.style.display, 'none', '2.16 staffSettingsPanel hidden');
+assert.strictEqual(elements.pillDailyClean.classList.contains('active'), true, '2.17 pillDailyClean is active');
+assert.strictEqual(elements.pageMainTitle.textContent, 'Today', '2.18 pageMainTitle is "Today" in English');
+
+console.log('✅ PASS 2.4: Switching to Today activates Today route view.');
+
+// 3. Preferences Verification
+console.log('\n--- Test 3: Language & Theme Preferences Toggle ---');
+mockWindow.setAppThemeMode('dark');
+assert.strictEqual(localStorageMock.getItem('cwp_theme'), 'dark', '3.1 cwp_theme saved as dark');
+assert.strictEqual(elements.btnPrefThemeDark.classList.contains('active'), true, '3.2 btnPrefThemeDark is active');
+assert.strictEqual(elements.btnPrefThemeLight.classList.contains('active'), false, '3.3 btnPrefThemeLight is inactive');
+assert.strictEqual(mockDocument.body.classList.contains('dark-theme'), true, '3.4 body has dark-theme');
+assert.strictEqual(mockDocument.body.classList.contains('theme-dark'), true, '3.5 body has theme-dark');
+
+mockWindow.setAppThemeMode('light');
+assert.strictEqual(elements.btnPrefThemeLight.classList.contains('active'), true, '3.6 btnPrefThemeLight is active');
+assert.strictEqual(mockDocument.body.classList.contains('dark-theme'), false, '3.7 body dark-theme removed');
+
+mockWindow.selectAppLanguage('hi');
+assert.strictEqual(elements.btnPrefLangHi.classList.contains('active'), true, '3.8 btnPrefLangHi is active');
+assert.strictEqual(elements.btnPrefLangEn.classList.contains('active'), false, '3.9 btnPrefLangEn is inactive');
+
+console.log('✅ PASS 3: Theme and Language preferences toggle accurately.');
+
+// 4. Staff Profile & Route Progress Verification
+console.log('\n--- Test 4: Profile Details & Progress Computation ---');
+mockWindow.populateStaffProfile({
+  staffName: 'Ramesh Kumar',
+  staffId: 'STF01',
+  phone: '9876543210',
+  dateOfJoining: '2025-01-15',
+  weeklyOff: 'सोमवार (Monday)',
+  email: 'ramesh@example.com',
+  salary: 18000
+});
+
+assert.strictEqual(elements.staffNameHeader.textContent, 'Ramesh Kumar', '4.1 staffNameHeader populated');
+assert.strictEqual(elements.staffIdHeader.textContent, 'ID: STF01', '4.2 staffIdHeader populated');
+assert.strictEqual(elements.staffPhoneSubtitle.textContent, '9876543210', '4.3 staffPhoneSubtitle populated');
+assert.strictEqual(elements.staffPortalPhoneDisplay.textContent, '9876543210', '4.4 phone display in profile card populated');
+assert.strictEqual(elements.staffPortalWeeklyOffDisplay.textContent, 'सोमवार (Monday)', '4.5 weekly off populated');
+assert.strictEqual(elements.staffPortalDojDisplay.textContent, '2025-01-15', '4.6 doj populated');
+assert.strictEqual(elements.staffPortalEmailDisplay.textContent, 'ramesh@example.com', '4.7 email populated');
+assert.strictEqual(elements.staffPortalSalaryDisplay.textContent, '₹18000', '4.8 salary populated');
+
+mockWindow.CWP_STAFF.state.dccJobs = [
+  { id: '1', status: 'completed' },
+  { id: '2', status: 'pending' },
+  { id: '3', status: 'completed' },
+  { id: '4', status: 'assigned' }
+];
+mockWindow.updateRouteProgressBar();
+
+assert.strictEqual(elements.routeTotalCount.textContent, 4, '4.9 routeTotalCount is 4');
+assert.strictEqual(elements.routeProgressCount.textContent, '2 / 4', '4.10 routeProgressCount is 2 / 4');
+assert.strictEqual(elements.routeProgressPercent.textContent, '50%', '4.11 routeProgressPercent is 50%');
+assert.strictEqual(elements.routeProgressBarFill.style.width, '50%', '4.12 routeProgressBarFill is 50%');
+assert.strictEqual(elements.inlineRouteProgressCount.textContent, '2/4', '4.13 inlineRouteProgressCount is 2/4');
+assert.strictEqual(elements.inlineRouteProgressPercent.textContent, '(50%)', '4.14 inlineRouteProgressPercent is (50%)');
+
+mockWindow.CWP_STAFF.state.otherJobs = [{ id: '10' }];
+mockWindow.updateFilterCounts();
+assert.strictEqual(elements.countDailyClean.textContent, 4, '4.15 countDailyClean badge is 4');
+assert.strictEqual(elements.countDailyClean.style.display, 'inline-flex', '4.16 countDailyClean visible');
+assert.strictEqual(elements.countOtherJobs.textContent, 1, '4.17 countOtherJobs badge is 1');
+assert.strictEqual(elements.countOtherJobs.style.display, 'inline-flex', '4.18 countOtherJobs visible');
+
+console.log('✅ PASS 4: Staff profile & route progress computing verified.');
+
+console.log('\n===============================================================');
+console.log('🎉 ALL 7 TESTS IN STAFF SETTINGS BUTTON & PANEL SUITE PASSED CLEANLY!');
+console.log('===============================================================\n');
