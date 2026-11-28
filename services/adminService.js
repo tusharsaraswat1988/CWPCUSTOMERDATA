@@ -1610,23 +1610,31 @@ async function saveStaffMember({
       : (active === true || active === 'Yes' || active === 'yes' || active === 'true');
     const effStatus = isNowActive ? 'Active' : 'Inactive';
 
-    // BRD v1.0: Derive 4 boolean capabilities directly
-    const inputCaps = service_capabilities !== undefined ? service_capabilities : (serviceCapabilities !== undefined ? serviceCapabilities : []);
-    const capsArr = Array.isArray(inputCaps) ? inputCaps.map(c => String(c).toLowerCase()) : [];
-    const inputWt = (work_type || workType || '').toLowerCase().trim();
+    // BRD v1.0: Preserve tri-state for 4 boolean capabilities:
+    // undefined (omitted) -> keep existing on update, false on new staff
+    // explicit false -> false
+    // explicit true -> true
+    const hasCapsArray = service_capabilities !== undefined || serviceCapabilities !== undefined;
+    const inputCaps = service_capabilities !== undefined ? service_capabilities : serviceCapabilities;
+    const capsArr = Array.isArray(inputCaps) ? inputCaps.map(c => String(c).toLowerCase().trim()) : [];
 
-    const hasExplicitBooleans = [can_dcc, can_car_wash, can_solar, can_detailing].some(v => v !== undefined);
-    let canDcc = can_dcc !== undefined ? Boolean(can_dcc) : (staff ? Boolean(staff.can_dcc) : (inputWt === 'dcc_only' || inputWt === 'dcc_and_services' || capsArr.includes('daily_car_cleaning') || capsArr.includes('dcc')));
-    let canCarWash = can_car_wash !== undefined ? Boolean(can_car_wash) : (staff ? Boolean(staff.can_car_wash) : (capsArr.includes('car_washing') || capsArr.includes('car_wash')));
-    let canSolar = can_solar !== undefined ? Boolean(can_solar) : (staff ? Boolean(staff.can_solar) : (capsArr.includes('solar_cleaning') || capsArr.includes('solar')));
-    let canDetailing = can_detailing !== undefined ? Boolean(can_detailing) : (staff ? Boolean(staff.can_detailing) : (capsArr.includes('detailing') || capsArr.includes('car_detailing')));
+    const resolveCapBool = (explicitVal, capNames, existingVal) => {
+      if (explicitVal !== undefined && explicitVal !== null) {
+        return explicitVal === true || explicitVal === 1 || explicitVal === 'true';
+      }
+      if (hasCapsArray) {
+        return capNames.some(n => capsArr.includes(n));
+      }
+      if (staff) {
+        return Boolean(existingVal);
+      }
+      return false;
+    };
 
-    if (hasExplicitBooleans && !canDcc && !canCarWash && !canSolar && !canDetailing) {
-      return { success: false, error: 'At least one capability toggle must be enabled.' };
-    }
-    if (!hasExplicitBooleans && !canDcc && !canCarWash && !canSolar && !canDetailing) {
-      canDcc = true;
-    }
+    const canDcc = resolveCapBool(can_dcc, ['daily_car_cleaning', 'dcc'], staff && staff.can_dcc);
+    const canCarWash = resolveCapBool(can_car_wash, ['car_washing', 'car_wash'], staff && staff.can_car_wash);
+    const canSolar = resolveCapBool(can_solar, ['solar_cleaning', 'solar'], staff && staff.can_solar);
+    const canDetailing = resolveCapBool(can_detailing, ['detailing', 'car_detailing'], staff && staff.can_detailing);
 
     const effSalary = salary_amount !== undefined ? salary_amount : salary;
     const effJoining = joining_date !== undefined ? joining_date : dateOfJoining;
@@ -1829,7 +1837,13 @@ async function toggleStaffActive(staffCodeOrId, isActive, adminUser = 'admin') {
  * Route Sequence Management
  */
 async function getStaffSequence(staffCode) {
-  const staff = await repos.staff.findByStaffCode(staffCode);
+  let staff = null;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}/i.test(String(staffCode || ''))) {
+    staff = await repos.staff.findById(staffCode);
+  }
+  if (!staff) {
+    staff = await repos.staff.findByStaffCode(staffCode);
+  }
   if (!staff) {
     return { success: false, error: 'Staff member not found.' };
   }
@@ -1850,7 +1864,13 @@ async function getStaffSequence(staffCode) {
 }
 
 async function saveStaffSequence(staffCode, sequenceStops, adminUser = 'admin') {
-  const staff = await repos.staff.findByStaffCode(staffCode);
+  let staff = null;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}/i.test(String(staffCode || ''))) {
+    staff = await repos.staff.findById(staffCode);
+  }
+  if (!staff) {
+    staff = await repos.staff.findByStaffCode(staffCode);
+  }
   if (!staff) {
     return { success: false, error: 'Staff member not found.' };
   }
@@ -1907,7 +1927,13 @@ async function saveStaffSequence(staffCode, sequenceStops, adminUser = 'admin') 
 }
 
 async function resetStaffSequence(staffCode, adminUser = 'admin') {
-  const staff = await repos.staff.findByStaffCode(staffCode);
+  let staff = null;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}/i.test(String(staffCode || ''))) {
+    staff = await repos.staff.findById(staffCode);
+  }
+  if (!staff) {
+    staff = await repos.staff.findByStaffCode(staffCode);
+  }
   if (!staff) {
     return { success: false, error: 'Staff member not found.' };
   }

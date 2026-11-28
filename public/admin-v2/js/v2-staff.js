@@ -951,7 +951,11 @@
       return;
     }
     try {
-      const res = await window.CWP_ADMIN_V2.api.request('revealStaffPin', { staffId: s.id });
+      const res = await window.CWP_ADMIN_V2.api.request('revealStaffPin', {
+        staffId: s.id,
+        staffCode: s.staffCode || s.staff_code,
+        id: s.id
+      });
       const pin = (res && (res.pin || res.displayPin)) || s.displayPin || 'Protected';
       el.textContent = pin;
       el.dataset.revealed = '1';
@@ -1201,7 +1205,7 @@
     const errId  = context === 'add' ? 'v2AddStaffCapError' : 'v2EditStaffCapError';
     const descId = context === 'add' ? 'v2AddStaffWorkTypeDesc' : 'v2EditStaffWorkTypeDesc';
 
-    const defaults = { can_dcc: true, can_car_wash: false, can_solar: false, can_detailing: false };
+    const defaults = { can_dcc: false, can_car_wash: false, can_solar: false, can_detailing: false };
     const activeCaps = Object.assign({}, defaults, caps || {});
 
     const hintEl = document.getElementById(hintId);
@@ -1243,14 +1247,8 @@
 
   function validateStaffModalCapabilities(context, _ignored, silent = false) {
     const caps = getStaffModalCapBooleans(context);
-    const anySelected = Object.values(caps).some(Boolean);
     const errEl = document.getElementById(context === 'add' ? 'v2AddStaffCapError' : 'v2EditStaffCapError');
     if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
-    if (!anySelected) {
-      const msg = 'Please select at least one service capability.';
-      if (!silent && errEl) { errEl.textContent = msg; errEl.style.display = 'block'; }
-      return { ok: false, error: msg, caps };
-    }
     return { ok: true, caps };
   }
 
@@ -1348,13 +1346,13 @@
     document.getElementById('v2EditStaffTeam').value = s.teamName || '';
     document.getElementById('v2EditStaffReportsTo').value = s.reportsToId || '';
 
-    const normWorkType = (s.workType || s.work_type || 'dcc_only').toLowerCase().trim();
-    // Load 4-boolean capabilities from BRD model
+    // Load 4-boolean capabilities from BRD model (no permissive fallback)
+    const capArr = Array.isArray(s.serviceCapabilities) ? s.serviceCapabilities : (Array.isArray(s.service_capabilities) ? s.service_capabilities : []);
     const activeCaps = {
-      can_dcc:       Boolean(s.can_dcc       !== undefined ? s.can_dcc       : (s.serviceCapabilities || []).includes('daily_car_cleaning')),
-      can_car_wash:  Boolean(s.can_car_wash  !== undefined ? s.can_car_wash  : (s.serviceCapabilities || []).includes('car_washing')),
-      can_solar:     Boolean(s.can_solar     !== undefined ? s.can_solar     : (s.serviceCapabilities || []).includes('solar_cleaning')),
-      can_detailing: Boolean(s.can_detailing !== undefined ? s.can_detailing : (s.serviceCapabilities || []).includes('detailing'))
+      can_dcc:       s.can_dcc       !== undefined ? Boolean(s.can_dcc)       : capArr.includes('daily_car_cleaning'),
+      can_car_wash:  s.can_car_wash  !== undefined ? Boolean(s.can_car_wash)  : capArr.includes('car_washing'),
+      can_solar:     s.can_solar     !== undefined ? Boolean(s.can_solar)     : capArr.includes('solar_cleaning'),
+      can_detailing: s.can_detailing !== undefined ? Boolean(s.can_detailing) : capArr.includes('detailing')
     };
     renderStaffCapabilities('edit', null, activeCaps);
 

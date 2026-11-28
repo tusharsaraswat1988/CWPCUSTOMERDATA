@@ -22,68 +22,64 @@ const db = require('../db/index');
 const repos = require('../db/repositories/index');
 
 function resolveCanonicalCategory(cat) {
-  if (!cat) return 'car_washing';
+  if (!cat || typeof cat !== 'string') return null;
   const c = String(cat).toLowerCase().trim().replace(/[\s-]+/g, '_');
   if (c.includes('daily') || c === 'dcc') return 'daily_car_cleaning';
   if (c.includes('solar')) return 'solar_cleaning';
   if (c.includes('detail')) return 'detailing';
-  return 'car_washing';
+  if (c.includes('wash') || c === 'car_wash' || c === 'car_washing') return 'car_washing';
+  return null;
 }
 
-const serviceCatalog = {
-  resolveCanonicalCategory,
-  getCategory: (id) => ({ id, name: id })
-};
-
-const packageService = {
-  getCustomerPackages: async () => [],
-  redeemPackage: async () => ({})
-};
+function toServiceJobCategory(normCat) {
+  if (normCat === 'car_washing') return 'car_wash';
+  if (normCat === 'solar_cleaning') return 'solar';
+  if (normCat === 'detailing') return 'detailing';
+  return null;
+}
 
 const staffCapabilityService = require('./staffCapabilityService');
 
-const seeEntitlementService = {
-  getCustomerBalance: async () => ({ accounts: [] })
-};
-
-const seeStaffCapabilityService = {
-  resolveStaffRecord: async (id) => repos.staff.findById(id),
-  evaluateStaffEligibility: async () => ({ eligible: true })
-};
-
-const isSeeManagedJob = () => false;
-
-function normalizeMutationUuid(rawId) {
-  if (rawId === undefined || rawId === null) return null;
-  const s = String(rawId).trim();
-  if (!s) return null;
-  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s)) {
-    return s.toLowerCase();
+async function resolveAuthoritativeStaff(staffIdOrCode, client = null) {
+  if (!staffIdOrCode) return null;
+  const raw = String(staffIdOrCode).trim();
+  if (!raw) return null;
+  let staffObj = null;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw)) {
+    staffObj = await repos.staff.findById(raw, client);
   }
-  const hex = crypto.createHash('sha256').update(`cwp-mut:${s}`).digest('hex');
-  const ver = ((parseInt(hex.slice(12, 14), 16) & 0x0f) | 0x40).toString(16).padStart(2, '0');
-  const varByte = ((parseInt(hex.slice(16, 18), 16) & 0x3f) | 0x80).toString(16).padStart(2, '0');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${ver}${hex.slice(14, 16)}-${varByte}${hex.slice(18, 20)}-${hex.slice(20, 32)}`;
+  if (!staffObj && typeof repos.staff.findByStaffCode === 'function') {
+    staffObj = await repos.staff.findByStaffCode(raw, client);
+  }
+  if (!staffObj && typeof repos.staff.findAll === 'function') {
+    const allStaff = await repos.staff.findAll({ includeInactive: true, client });
+    const targetLower = raw.toLowerCase();
+    staffObj = (allStaff || []).find(s =>
+      (s.name && s.name.toLowerCase() === targetLower) ||
+      (s.staff_code && s.staff_code.toLowerCase() === targetLower)
+    ) || null;
+  }
+  return staffObj;
 }
 
-async function checkJobIsSeeManaged(job, client = null) {
-  if (!job) return false;
-  if (isSeeManagedJob(job)) return true;
-  if (isNeonActive() && repos.seeOperations) {
-    const [addons, solar] = await Promise.all([
-      typeof repos.seeOperations.findJobAddons === 'function'
-        ? repos.seeOperations.findJobAddons(job.id, client)
-        : Promise.resolve([]),
-      typeof repos.seeOperations.findSolarVerificationByJob === 'function'
-        ? repos.seeOperations.findSolarVerificationByJob(job.id, client)
-        : Promise.resolve(null)
-    ]);
-    return isSeeManagedJob(job, {
-      hasAddons: Array.isArray(addons) && addons.length > 0,
-      hasSolar: Boolean(solar)
+/**
+ * Authoritative backend staff eligibility evaluator.
+ * Fails closed on missing staff, inactive staff, invalid category, missing capability, or lookup error.
+ */
+async function evaluateStaffEligibility(staffIdOrCode, { serviceCategoryId, job = null } = {}, client = null) {
+  try {
+    const staffObj = (typeof staffIdOrCode === 'object' && staffIdOrCode !== null)
+      ? staffIdOrCode
+      : await resolveAuthoritativeStaff(staffIdOrCode, client);
+    return staffCapabilityService.evaluateStaffEligibility({
+      staff: staffObj,
+      serviceCategoryId,
+      job
     });
+  } catch (err) {
+    const msg = 'Failed to verify staff eligibility.';
+    return { eligible: false, reason: 'ELIGIBILITY_LOOKUP_ERROR', message: msg, reasons: [msg] };
   }
-  return false;
 }
 
 const ALLOWED_BOOKING_SOURCES = ['admin', 'customer_request', 'verbal', 'call_center', 'app'];
@@ -104,21 +100,27 @@ function isNeonActive() {
 const VALID_STATES = [
   'requested',
   'booked',
+  'scheduled',
   'assigned',
+  'enrolled',
   'in_progress',
   'completed',
+  'verified',
   'cancelled',
   'unable_to_complete'
 ];
 
-const TERMINAL_STATES = ['completed', 'cancelled', 'unable_to_complete'];
+const TERMINAL_STATES = ['completed', 'verified', 'cancelled', 'unable_to_complete'];
 
 const PERMITTED_TRANSITIONS = {
-  requested: ['booked', 'assigned', 'cancelled'],
-  booked: ['assigned', 'in_progress', 'cancelled'],
-  assigned: ['in_progress', 'cancelled', 'unable_to_complete'],
+  requested: ['booked', 'scheduled', 'assigned', 'cancelled'],
+  booked: ['assigned', 'enrolled', 'cancelled'],
+  scheduled: ['assigned', 'cancelled'],
+  assigned: ['enrolled', 'cancelled', 'unable_to_complete'],
+  enrolled: ['in_progress', 'cancelled', 'unable_to_complete'],
   in_progress: ['completed', 'unable_to_complete'], // Cancellation disallowed once work has commenced
-  completed: [], // Terminal state
+  completed: ['verified'],
+  verified: [],
   cancelled: [], // Terminal state
   unable_to_complete: [] // Terminal state for this job instance
 };
@@ -140,7 +142,7 @@ function isValidTransition(fromStatus, toStatus) {
 }
 
 /**
- * Find active packages belonging to customer eligible to cover a specific service
+ * Find active bookings belonging to customer eligible to cover a specific service
  */
 async function getEligiblePackagesForBooking(arg1, arg2, arg3 = null) {
   let customerId, serviceCategoryId, vehicleId;
@@ -154,91 +156,22 @@ async function getEligiblePackagesForBooking(arg1, arg2, arg3 = null) {
     vehicleId = arg3;
   }
 
-  if (!customerId) return [];
+  if (!customerId || !isNeonActive()) return [];
 
-  const normCat = serviceCatalog.resolveCanonicalCategory(serviceCategoryId);
-  const legacyPackages = await packageService.getCustomerPackages(customerId, { includeExhausted: false, includeCancelled: false });
-
-  const eligibleLegacy = legacyPackages.filter(pkg => {
-    // 1. Must be active with remaining balance
-    const rem = pkg.remaining_quantity != null ? pkg.remaining_quantity : pkg.remainingQuantity;
-    if (rem <= 0) return false;
-    if ((pkg.status || '').toLowerCase() !== 'active') return false;
-
-    // 2. Category match
-    const pkgCat = serviceCatalog.resolveCanonicalCategory(pkg.service_category_id || pkg.serviceCategoryId);
-    if (normCat && pkgCat !== normCat) return false;
-
-    // 3. Vehicle match if package is asset-specific
-    const pkgVehId = pkg.vehicle_id || pkg.vehicleId || pkg.asset_id || pkg.assetId;
-    if (pkgVehId && vehicleId && pkgVehId !== vehicleId) {
-      return false;
+  const normCat = resolveCanonicalCategory(serviceCategoryId);
+  const bookings = await repos.bookings.findByCustomerId(customerId);
+  const now = new Date();
+  return (bookings || []).filter(b => {
+    if ((b.status || '').toLowerCase() !== 'active') return false;
+    if (Number(b.remaining_count || 0) <= 0) return false;
+    if (b.end_date && new Date(b.end_date) < now) return false;
+    if (normCat && b.service_category) {
+      const bCat = resolveCanonicalCategory(b.service_category);
+      if (bCat && bCat !== normCat) return false;
     }
-
+    if (b.vehicle_id && vehicleId && b.vehicle_id !== vehicleId) return false;
     return true;
-  }).map(p => ({ ...p, source: 'legacy' }));
-
-  const eligibleSee = [];
-  if (isNeonActive()) {
-    try {
-      const bal = await seeEntitlementService.getCustomerBalance(customerId);
-      const accounts = Array.isArray(bal && bal.accounts) ? bal.accounts : [];
-      const now = new Date();
-      for (const acct of accounts) {
-        if (acct.entitlement_kind === 'addon_credit' || !acct.service_id) continue;
-        if ((acct.status || '').toLowerCase() !== 'active') continue;
-        if (acct.valid_to && new Date(acct.valid_to) < now) continue;
-        const rem = Number(acct.remaining_qty || 0);
-        if (rem <= 0) continue;
-
-        const rawAcctCat = acct.service_category_id || (
-          acct.entitlement_kind === 'wash_credit' ? 'car_washing' :
-          acct.entitlement_kind === 'solar_credit' ? 'solar_cleaning' :
-          acct.entitlement_kind === 'dcc_credit' ? 'daily_car_cleaning' : null
-        );
-        if (normCat && rawAcctCat) {
-          const resolvedAcctCat = serviceCatalog.resolveCanonicalCategory(rawAcctCat);
-          const detailingMatch = rawAcctCat === 'detailing' && (normCat === 'interior_detailing' || normCat === 'exterior_detailing');
-          if (!detailingMatch && resolvedAcctCat !== normCat) continue;
-        }
-        if (acct.vehicle_id && vehicleId && acct.vehicle_id !== vehicleId) continue;
-
-        eligibleSee.push({
-          id: acct.id,
-          source: 'see',
-          entitlementAccountId: acct.id,
-          entitlement_account_id: acct.id,
-          purchaseSnapshotId: acct.purchase_snapshot_id || null,
-          purchase_snapshot_id: acct.purchase_snapshot_id || null,
-          serviceId: acct.service_id,
-          service_id: acct.service_id,
-          packageCode: acct.package_code || acct.service_code || 'SEE_PKG',
-          package_code: acct.package_code || acct.service_code || 'SEE_PKG',
-          packageName: acct.package_name || acct.service_name || 'Service Entitlement',
-          package_name: acct.package_name || acct.service_name || 'Service Entitlement',
-          serviceCategoryId: rawAcctCat || normCat,
-          service_category_id: rawAcctCat || normCat,
-          vehicleId: acct.vehicle_id || null,
-          vehicle_id: acct.vehicle_id || null,
-          totalQuantity: Number(acct.purchased_qty || 0),
-          total_quantity: Number(acct.purchased_qty || 0),
-          reservedQuantity: Number(acct.reserved_qty || 0),
-          reserved_quantity: Number(acct.reserved_qty || 0),
-          consumedQuantity: Number(acct.consumed_qty || 0),
-          consumed_quantity: Number(acct.consumed_qty || 0),
-          remainingQuantity: rem,
-          remaining_quantity: rem,
-          expiryDate: acct.valid_to || null,
-          expiry_date: acct.valid_to || null,
-          status: acct.status
-        });
-      }
-    } catch (seeErr) {
-      console.warn('getEligiblePackagesForBooking SEE lookup warning:', seeErr.message);
-    }
-  }
-
-  return [...eligibleSee, ...eligibleLegacy];
+  });
 }
 
 /**
@@ -277,13 +210,9 @@ async function createBooking(params = {}, actor = 'admin') {
     throw new Error('Service type / name is required to create a booking.');
   }
 
-  const normCat = serviceCatalog.resolveCanonicalCategory(serviceCategoryId);
+  const normCat = resolveCanonicalCategory(serviceCategoryId);
   if (!normCat) {
     throw new Error(`Invalid service category: '${serviceCategoryId}'`);
-  }
-
-  if (entitlementAccountIdParam || params.purchaseSnapshotId) {
-    throw new Error('SEE entitlement bookings must use canonical seeExecutionService.createCanonicalJob.');
   }
 
   // 1. Validate Service & Asset combinations
@@ -296,74 +225,28 @@ async function createBooking(params = {}, actor = 'admin') {
     }
   }
 
-  // 2. Legacy Package Validation (SEE entitlement bookings are guarded above)
-  let linkedPackage = null;
-  if (packageId) {
-    const custPackages = await packageService.getCustomerPackages(customerId);
-    linkedPackage = custPackages.find(p => p.id === packageId) || null;
-
-    if (linkedPackage) {
-      if ((linkedPackage.status || '').toLowerCase() !== 'active') {
-        throw new Error(`Cannot book against package '${linkedPackage.package_name || linkedPackage.packageName}' with status '${linkedPackage.status}'.`);
-      }
-
-      const rem = linkedPackage.remaining_quantity != null ? linkedPackage.remaining_quantity : linkedPackage.remainingQuantity;
-      if (rem <= 0) {
-        throw new Error(`Package '${linkedPackage.package_name || linkedPackage.packageName}' has zero remaining entitlement.`);
-      }
-
-      const pkgCat = serviceCatalog.resolveCanonicalCategory(linkedPackage.service_category_id || linkedPackage.serviceCategoryId);
-      if (pkgCat !== normCat) {
-        throw new Error(`Package category '${linkedPackage.service_category || pkgCat}' is not valid for '${serviceCategoryId}'.`);
-      }
-
-      const pkgVehId = linkedPackage.vehicle_id || linkedPackage.vehicleId || linkedPackage.asset_id || linkedPackage.assetId;
-      if (pkgVehId && vehicleId && pkgVehId !== vehicleId) {
-        throw new Error(`Package is restricted to vehicle '${pkgVehId}', but '${vehicleId}' was selected.`);
-      }
-    } else {
-      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(packageId));
-      if (isUuid && isNeonActive() && repos.seeEntitlement && typeof repos.seeEntitlement.findAccountById === 'function') {
-        const seeAcct = await repos.seeEntitlement.findAccountById(packageId);
-        if (seeAcct) {
-          throw new Error('SEE entitlement bookings must use canonical seeExecutionService.createCanonicalJob.');
-        }
-      }
-      throw new Error(`Package '${packageId}' does not belong to this customer or does not exist.`);
+  // 2. Booking/Package Validation in Neon mode
+  let linkedBooking = null;
+  if (packageId && isNeonActive()) {
+    const pkg = await repos.catalog.findPackageById(packageId);
+    if (!pkg) {
+      throw new Error(`Package '${packageId}' does not exist.`);
     }
   }
 
-  // Validate staff capability if staff is assigned (local fallback vs Neon)
+  // Validate staff eligibility in local fallback mode (fail-closed)
   let resolvedLocalStaff = null;
   if (staffId && !isNeonActive()) {
-    let staffObj = null;
-    if (repos.staff && typeof repos.staff.findById === 'function') {
-      try {
-        staffObj = await repos.staff.findById(staffId);
-        if (!staffObj && typeof repos.staff.findByStaffCode === 'function') {
-          staffObj = await repos.staff.findByStaffCode(staffId);
-        }
-      } catch (err) {
-        // If DB is unconfigured in test mode and repos.staff throws, ignore
-      }
+    const elig = await evaluateStaffEligibility(staffId, { serviceCategoryId: normCat });
+    if (!elig.eligible) {
+      throw new Error(elig.message || elig.reasons.join('; '));
     }
-    if (staffObj) {
-      if (!staffObj.is_active) {
-        throw new Error(`Cannot assign booking to deactivated staff member '${staffObj.name}'.`);
-      }
-      if (!staffCapabilityService.hasServiceCapability(staffObj, normCat)) {
-        const eff = staffCapabilityService.getStaffEffectiveCapabilities(staffObj);
-        const catMeta = serviceCatalog.getCategory(normCat);
-        const catName = catMeta ? catMeta.name : normCat;
-        throw new Error(`Staff member '${staffObj.name}' is classified as '${eff.workType}' and does not have the capability for '${catName}'.`);
-      }
-      resolvedLocalStaff = staffObj;
-    }
+    resolvedLocalStaff = await resolveAuthoritativeStaff(staffId);
   }
 
-  // Determine initial status: if staff assigned right away -> 'assigned', else 'booked'
-  const initialStatus = staffId ? 'assigned' : 'booked';
-  const finalPaymentStatus = linkedPackage ? 'package_covered' : (paymentStatus || 'pending');
+  // Determine initial status: if staff assigned right away -> 'assigned', else 'scheduled'
+  const initialStatus = staffId ? 'assigned' : 'scheduled';
+  const finalPaymentStatus = paymentStatus || 'unpaid';
 
   if (isNeonActive()) {
     return db.withTransaction(async (client) => {
@@ -391,89 +274,81 @@ async function createBooking(params = {}, actor = 'admin') {
         throw new Error('Selected location does not belong to this customer.');
       }
 
-      // Validate vehicle
+      // Validate asset ownership
+      const solarId = params.solarId || null;
       if (vehicleId) {
         const veh = await repos.vehicles.findById(vehicleId, client);
         if (!veh || veh.customer_id !== customer.id) {
           throw new Error('Selected vehicle does not belong to this customer.');
         }
       }
+      if (solarId) {
+        const sol = await repos.solarInstallations.findById(solarId, client);
+        if (!sol || sol.customer_id !== customer.id) {
+          throw new Error('Selected solar installation does not belong to this customer.');
+        }
+      }
 
       const effectiveServiceId = serviceIdParam || null;
       let svc = null;
       if (effectiveServiceId) {
-        svc = await repos.seeCatalogue.findServiceById(effectiveServiceId, client);
+        svc = await repos.catalog.findServiceById(effectiveServiceId, client);
+        if (!svc) {
+          throw new Error(`Service '${effectiveServiceId}' not found.`);
+        }
       }
 
-      // Resolve & validate staff eligibility inside transaction with FOR UPDATE lock
+      // Resolve & validate staff eligibility inside transaction (fail-closed)
       let resolvedStaffObj = null;
       if (staffId) {
-        resolvedStaffObj = await seeStaffCapabilityService.resolveStaffRecord(staffId, client);
-        if (!resolvedStaffObj) {
-          const allStaff = await repos.staff.findAll({ client });
-          const targetLower = String(staffId).trim().toLowerCase();
-          resolvedStaffObj = (allStaff || []).find(s =>
-            (s.name && s.name.toLowerCase() === targetLower) ||
-            (s.staff_code && s.staff_code.toLowerCase() === targetLower)
-          ) || null;
-        }
-        if (!resolvedStaffObj) {
-          throw new Error(`Staff member '${staffId}' not found.`);
-        }
-        const reqEquip = Array.isArray(svc && svc.execution_config && svc.execution_config.required_equipment)
-          ? svc.execution_config.required_equipment
-          : [];
-        const elig = await seeStaffCapabilityService.evaluateStaffEligibility(resolvedStaffObj.id, {
-          serviceId: svc ? svc.id : effectiveServiceId,
-          serviceCode: svc ? svc.service_code : null,
-          serviceCategoryId: normCat,
-          city,
-          zone,
-          scheduledDate,
-          scheduledTime,
-          durationMinutes: (svc && svc.expected_duration_minutes) || 60,
-          allowConcurrent: Boolean(svc && svc.execution_config && svc.execution_config.allow_concurrent),
-          requiredEquipment: reqEquip
-        }, client);
+        resolvedStaffObj = await resolveAuthoritativeStaff(staffId, client);
+        const elig = staffCapabilityService.evaluateStaffEligibility({
+          staff: resolvedStaffObj,
+          serviceCategoryId: normCat
+        });
         if (!elig.eligible) {
-          throw new Error(elig.reasons.join('; '));
+          throw new Error(elig.message || elig.reasons.join('; '));
         }
+      }
+
+      const jobCategory = toServiceJobCategory(normCat);
+      if (!jobCategory) {
+        // DCC bookings live in public.bookings
+        const bookingRecord = await repos.bookings.createBooking({
+          customerId: customer.id,
+          packageId: packageId || null,
+          serviceId: effectiveServiceId,
+          assetType: 'vehicle',
+          vehicleId: vehicleId || null,
+          locationId: targetLocId,
+          assignedDccStaffId: resolvedStaffObj ? resolvedStaffObj.id : null,
+          totalAmount: parseFloat(servicePrice) || 0.00,
+          paymentStatus: finalPaymentStatus,
+          notes: specialInstructions ? String(specialInstructions).trim() : null
+        }, [], client);
+
+        return {
+          ...bookingRecord,
+          success: true,
+          booking: bookingRecord,
+          message: 'DCC booking created successfully.'
+        };
       }
 
       const jobRecord = await repos.serviceJobs.createJob({
+        bookingId: params.bookingId || null,
         customerId: customer.id,
-        vehicleId: vehicleId || null,
-        locationId: targetLocId,
-        serviceCategoryId: normCat,
+        serviceCategory: jobCategory,
         serviceId: effectiveServiceId,
-        serviceType: serviceType || normCat,
-        packageDetails: packageDetails || (linkedPackage ? (linkedPackage.package_name || linkedPackage.packageName) : null),
-        packageCode: packageCode || (linkedPackage ? (linkedPackage.package_code || linkedPackage.packageCode) : null),
-        packageId: linkedPackage ? linkedPackage.id : null,
-        seaterType: seaterType || null,
-        panelCount: isSolar ? (parseInt(panelCount, 10) || 10) : null,
-        siteDetails: isSolar ? (siteDetails || { panelCount: parseInt(panelCount, 10) || 10, roofType: 'RCC' }) : null,
-        scheduledDate: scheduledDate || null,
-        scheduledTime: scheduledTime || null,
-        sequenceOrder: sequenceOrder != null ? parseInt(sequenceOrder, 10) : null,
+        assetType: isSolar ? 'solar' : 'vehicle',
+        vehicleId: isSolar ? null : (vehicleId || null),
+        solarId: isSolar ? (solarId || null) : null,
+        locationId: targetLocId,
+        assignedStaffId: resolvedStaffObj ? resolvedStaffObj.id : null,
         status: initialStatus,
-        specialInstructions: specialInstructions ? String(specialInstructions).trim() : null,
-        servicePrice: linkedPackage ? 0.00 : (parseFloat(servicePrice) || 0.00),
-        paymentStatus: finalPaymentStatus,
-        bookingSource,
-        city,
-        zone,
-        entitlementConsumed: false
+        scheduledDate: scheduledDate || null,
+        notes: specialInstructions ? String(specialInstructions).trim() : null
       }, client);
-
-      // Staff assignment if provided
-      if (resolvedStaffObj) {
-        await repos.staffAssignments.assignStaffToJob({
-          staffId: resolvedStaffObj.id,
-          jobId: jobRecord.id,
-          assignedBy: actor || 'admin'
-        }, client);
-      }
 
       return {
         ...jobRecord,
@@ -493,9 +368,9 @@ async function createBooking(params = {}, actor = 'admin') {
     vehicle_id: vehicleId || null,
     service_category_id: normCat,
     service_type: serviceType || normCat,
-    package_details: packageDetails || (linkedPackage ? linkedPackage.package_name : null),
-    package_code: packageCode || (linkedPackage ? linkedPackage.package_code : null),
-    package_id: linkedPackage ? linkedPackage.id : null,
+    package_details: packageDetails || null,
+    package_code: packageCode || null,
+    package_id: packageId || null,
     seater_type: seaterType || null,
     panel_count: isSolar ? (parseInt(panelCount, 10) || 10) : null,
     site_details: isSolar ? (siteDetails || { panelCount: parseInt(panelCount, 10) || 10 }) : null,
@@ -505,7 +380,7 @@ async function createBooking(params = {}, actor = 'admin') {
     status: initialStatus,
     staff_id: staffId || null,
     special_instructions: specialInstructions ? String(specialInstructions).trim() : null,
-    service_price: linkedPackage ? 0.00 : (parseFloat(servicePrice) || 0.00),
+    service_price: parseFloat(servicePrice) || 0.00,
     payment_status: finalPaymentStatus,
     booking_source: bookingSource || 'admin',
     entitlement_consumed: false,
@@ -552,16 +427,14 @@ async function startJob(arg1, arg2 = {}) {
       if (!existing) {
         throw new Error(`Job '${jobId}' not found.`);
       }
-      if (await checkJobIsSeeManaged(existing, client)) {
-        throw new Error(`Job '${jobId}' is a canonical SEE-managed job and must be started via seeExecutionService.`);
+      if (staffId && String(existing.assigned_staff_id || '') !== String(staffId)) {
+        throw new Error('Forbidden: You are not assigned to this job.');
       }
-
       if (isTerminalState(existing.status)) {
         throw new Error(`Cannot start job in ${existing.status} status (terminal).`);
       }
-
-      if (!isValidTransition(existing.status, 'in_progress')) {
-        throw new Error(`Cannot start service: invalid transition from '${existing.status}' to 'in_progress'.`);
+      if (existing.status !== 'enrolled') {
+        throw new Error(`Job must be enrolled before starting (current status: '${existing.status}').`);
       }
 
       const updated = await repos.serviceJobs.startJob(jobId, {
@@ -587,8 +460,8 @@ async function startJob(arg1, arg2 = {}) {
   if (!job) {
     throw new Error(`Job '${jobId}' not found.`);
   }
-  if (await checkJobIsSeeManaged(job)) {
-    throw new Error(`Job '${jobId}' is a canonical SEE-managed job and must be started via seeExecutionService.`);
+  if (staffId && String(job.assigned_staff_id || job.staff_id || '') !== String(staffId)) {
+    throw new Error('Forbidden: You are not assigned to this job.');
   }
   if (isTerminalState(job.status)) {
     throw new Error(`Cannot start job in ${job.status} status (terminal).`);
@@ -647,34 +520,14 @@ async function completeJob(arg1, arg2 = {}) {
         throw new Error(`Job '${jobId}' not found.`);
       }
 
-      if (await checkJobIsSeeManaged(job, client)) {
-        throw new Error(`Job '${jobId}' is a canonical SEE-managed job and must be completed via seeExecutionService.completeExecution.`);
-      }
-
-      const normMutationId = normalizeMutationUuid(clientMutationId);
-      if (normMutationId && repos.serviceLogs && typeof repos.serviceLogs.findByClientMutationId === 'function') {
-        const existingByMut = await repos.serviceLogs.findByClientMutationId(normMutationId, client);
-        if (existingByMut && String(existingByMut.job_id || '') !== String(jobId)) {
-          throw new Error(`clientMutationId '${clientMutationId}' has already been used for another job.`);
+      if (staffId) {
+        const sRec = await resolveAuthoritativeStaff(staffId, client);
+        if (!sRec) {
+          throw new Error(`Staff '${staffId}' not found.`);
         }
-      }
-
-      if (job.status === 'completed') {
-        const existingLog = (repos.serviceLogs && typeof repos.serviceLogs.findByJobId === 'function')
-          ? await repos.serviceLogs.findByJobId(jobId, client)
-          : null;
-        if (normMutationId && existingLog && existingLog.client_mutation_id === normMutationId) {
-          return {
-            ...job,
-            success: true,
-            job,
-            serviceLog: existingLog,
-            entitlementDeducted: Boolean(job.entitlement_consumed),
-            idempotent: true,
-            message: 'Service already completed (idempotent replay).'
-          };
+        if (String(job.assigned_staff_id || '') !== String(sRec.id)) {
+          throw new Error('Forbidden: You are not assigned to this job.');
         }
-        throw new Error(`Cannot complete job in ${job.status} status (terminal).`);
       }
 
       if (isTerminalState(job.status)) {
@@ -685,82 +538,22 @@ async function completeJob(arg1, arg2 = {}) {
         throw new Error(`Cannot complete service: invalid transition from '${job.status}' to 'completed'.`);
       }
 
-      let entitlementDeducted = false;
-      let redemptionRecord = null;
-
-      // 2. Exact-once package entitlement consumption
-      if (job.package_id && !job.entitlement_consumed) {
-        const redResult = await packageService.redeemPackage({
-          packageId: job.package_id,
-          quantity: 1,
-          vehicleId: job.vehicle_id,
-          locationId: job.location_id,
-          serviceJobId: job.id,
-          notes: `Auto-redeemed upon completion of job #${job.id.slice(0, 8)}`,
-          adminUser: actor,
-          client
-        }, actor, client);
-        entitlementDeducted = true;
-        redemptionRecord = redResult.redemption || redResult.redemptionLog;
-      }
-
-      // 3. Mark job completed
+      // 2. Mark job completed
       const afterList = Array.isArray(afterPhotos) ? afterPhotos : [];
       const cleanNotes = completionNotes ? String(completionNotes).trim() : null;
       const updatedJob = await repos.serviceJobs.completeJob(job.id, {
         afterPhotos: afterList,
         completedAt: compAt,
-        completionNotes: cleanNotes
+        notes: cleanNotes
       }, client);
       if (!updatedJob) {
         throw new Error(`Cannot complete job '${job.id}' in status '${job.status}'.`);
-      }
-
-      if (entitlementDeducted) {
-        await repos.serviceJobs.updateJob(job.id, { entitlementConsumed: true }, client);
-        updatedJob.entitlement_consumed = true;
-      }
-
-      // 4. Atomic service_logs insert inside the same transaction
-      let resolvedStaffUuid = null;
-      if (staffId) {
-        const sRec = await seeStaffCapabilityService.resolveStaffRecord(staffId, client);
-        if (!sRec) {
-          throw new Error(`Staff '${staffId}' not found.`);
-        }
-        resolvedStaffUuid = sRec.id;
-      } else if (repos.staffAssignments && typeof repos.staffAssignments.findActiveByJobId === 'function') {
-        const activeAssign = await repos.staffAssignments.findActiveByJobId(job.id, client);
-        resolvedStaffUuid = activeAssign ? activeAssign.staff_id : null;
-      }
-
-      let serviceLog = (repos.serviceLogs && typeof repos.serviceLogs.findByJobId === 'function')
-        ? await repos.serviceLogs.findByJobId(job.id, client)
-        : null;
-      if (!serviceLog && repos.serviceLogs && typeof repos.serviceLogs.recordCompletion === 'function') {
-        const completedAtStr = completedAtDevice || updatedJob.completed_at || compAt;
-        const istDate = repos.serviceLogs.computeIstServiceDate(completedAtStr);
-        const logRes = await repos.serviceLogs.recordCompletion({
-          clientMutationId: normMutationId || crypto.randomUUID(),
-          staffId: resolvedStaffUuid,
-          jobId: job.id,
-          serviceDate: istDate,
-          status: 'completed',
-          completedAtDevice: completedAtStr,
-          notes: cleanNotes || 'Special job completed with photo proof',
-          photoUrl: afterList[0] || null,
-          source: source || (resolvedStaffUuid ? 'staff_portal' : 'admin_manual')
-        }, client);
-        serviceLog = logRes ? logRes.log : null;
       }
 
       return {
         ...updatedJob,
         success: true,
         job: updatedJob,
-        serviceLog,
-        entitlementDeducted,
-        redemptionRecord,
         idempotent: false,
         message: 'Service completed successfully.'
       };
@@ -772,28 +565,8 @@ async function completeJob(arg1, arg2 = {}) {
   if (!job) {
     throw new Error(`Job '${jobId}' not found.`);
   }
-  if (await checkJobIsSeeManaged(job)) {
-    throw new Error(`Job '${jobId}' is a canonical SEE-managed job and must be completed via seeExecutionService.completeExecution.`);
-  }
-  const normMutationId = normalizeMutationUuid(clientMutationId);
-  if (normMutationId) {
-    const conflictJob = localJobsStore.find(other => other.id !== job.id && other._completionMutationId === normMutationId);
-    if (conflictJob) {
-      throw new Error(`clientMutationId '${clientMutationId}' has already been used for another job.`);
-    }
-  }
-  if (job.status === 'completed') {
-    if (normMutationId && job._completionMutationId === normMutationId) {
-      return {
-        ...job,
-        success: true,
-        job,
-        entitlementDeducted: Boolean(job.entitlement_consumed),
-        idempotent: true,
-        message: 'Service already completed (idempotent replay).'
-      };
-    }
-    throw new Error(`Cannot complete job in ${job.status} status (terminal).`);
+  if (staffId && String(job.assigned_staff_id || job.staff_id || '') !== String(staffId)) {
+    throw new Error('Forbidden: You are not assigned to this job.');
   }
   if (isTerminalState(job.status)) {
     throw new Error(`Cannot complete job in ${job.status} status (terminal).`);
@@ -802,38 +575,16 @@ async function completeJob(arg1, arg2 = {}) {
     throw new Error(`Cannot complete service: invalid transition from '${job.status}' to 'completed'.`);
   }
 
-  let entitlementDeducted = false;
-  let redemptionRecord = null;
-
-  // Exact-once package entitlement consumption
-  if (job.package_id && !job.entitlement_consumed) {
-    const redRes = await packageService.redeemPackage({
-      packageId: job.package_id,
-      quantity: 1,
-      vehicleId: job.vehicle_id,
-      locationId: job.location_id,
-      serviceJobId: job.id,
-      notes: `Auto-redeemed upon completion of job #${job.id.slice(0, 8)}`,
-      adminUser: actor
-    });
-    job.entitlement_consumed = true;
-    entitlementDeducted = true;
-    redemptionRecord = redRes.redemption || redRes.redemptionLog;
-  }
-
   job.status = 'completed';
   job.completed_at = compAt;
   job.after_photos = afterPhotos;
   job.completion_notes = completionNotes;
-  job._completionMutationId = normMutationId;
   job.updated_at = new Date().toISOString();
 
   return {
     ...job,
     success: true,
     job,
-    entitlementDeducted,
-    redemptionRecord,
     idempotent: false,
     message: 'Service completed successfully.'
   };
@@ -871,10 +622,6 @@ async function cancelBooking(arg1, arg2 = {}) {
       if (!existing) {
         throw new Error(`Job '${jobId}' not found.`);
       }
-      if (await checkJobIsSeeManaged(existing, client)) {
-        throw new Error(`Job '${jobId}' is a canonical SEE-managed job and must be cancelled via seeExecutionService.terminateJobWithoutCompletion.`);
-      }
-
       if (isTerminalState(existing.status)) {
         throw new Error(`Cannot cancel job in ${existing.status} status (terminal).`);
       }
@@ -887,11 +634,9 @@ async function cancelBooking(arg1, arg2 = {}) {
         throw new Error(`Cannot cancel: invalid transition from '${existing.status}' to 'cancelled'.`);
       }
 
+      const cancelNote = [cancellationReason, cancellationRemarks].filter(Boolean).join(' — ');
       const cancelled = await repos.serviceJobs.cancelJob(jobId, {
-        cancellationReason,
-        cancellationRemarks,
-        cancelledAt: cAt,
-        cancelledBy: cBy
+        notes: cancelNote || null
       }, client);
 
       if (!cancelled) {
@@ -911,9 +656,6 @@ async function cancelBooking(arg1, arg2 = {}) {
   const job = localJobsStore.find(j => j.id === jobId);
   if (!job) {
     throw new Error(`Job '${jobId}' not found.`);
-  }
-  if (await checkJobIsSeeManaged(job)) {
-    throw new Error(`Job '${jobId}' is a canonical SEE-managed job and must be cancelled via seeExecutionService.terminateJobWithoutCompletion.`);
   }
   if (isTerminalState(job.status)) {
     throw new Error(`Cannot cancel job in ${job.status} status (terminal).`);
@@ -973,9 +715,6 @@ async function failJob(arg1, arg2 = {}) {
       if (!existing) {
         throw new Error(`Job '${jobId}' not found.`);
       }
-      if (await checkJobIsSeeManaged(existing, client)) {
-        throw new Error(`Job '${jobId}' is a canonical SEE-managed job and must be terminated via seeExecutionService.terminateJobWithoutCompletion.`);
-      }
       if (isTerminalState(existing.status)) {
         throw new Error(`Cannot fail job in ${existing.status} status (terminal).`);
       }
@@ -983,11 +722,9 @@ async function failJob(arg1, arg2 = {}) {
         throw new Error(`Cannot mark unable to complete: invalid transition from '${existing.status}'.`);
       }
 
-      const failed = await repos.serviceJobs.failJob(jobId, {
-        failureReason,
-        failureRemarks,
-        failedAt: fAt,
-        failedBy: fBy
+      const failNote = [failureReason, failureRemarks].filter(Boolean).join(' — ');
+      const failed = await repos.serviceJobs.cancelJob(jobId, {
+        notes: failNote || null
       }, client);
 
       if (!failed) {
@@ -1007,9 +744,6 @@ async function failJob(arg1, arg2 = {}) {
   const job = localJobsStore.find(j => j.id === jobId);
   if (!job) {
     throw new Error(`Job '${jobId}' not found.`);
-  }
-  if (await checkJobIsSeeManaged(job)) {
-    throw new Error(`Job '${jobId}' is a canonical SEE-managed job and must be terminated via seeExecutionService.terminateJobWithoutCompletion.`);
   }
   if (isTerminalState(job.status)) {
     throw new Error(`Cannot fail job in ${job.status} status (terminal).`);
@@ -1076,6 +810,8 @@ module.exports = {
   VALID_STATES,
   PERMITTED_TRANSITIONS,
   isValidTransition,
+  resolveCanonicalCategory,
+  evaluateStaffEligibility,
   getEligiblePackagesForBooking,
   createBooking,
   startJob,

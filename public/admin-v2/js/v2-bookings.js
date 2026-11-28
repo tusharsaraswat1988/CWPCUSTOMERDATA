@@ -177,25 +177,35 @@
   }
 
   function getStaffCapabilities(s) {
-    if (!s) return [];
-    const caps = [];
-    if (s.can_dcc) caps.push('daily_car_cleaning', 'dcc');
-    if (s.can_car_wash) caps.push('car_washing', 'car_wash');
-    if (s.can_solar) caps.push('solar_cleaning', 'solar');
-    if (s.can_detailing) caps.push('detailing');
-    if (caps.length > 0) return caps;
+    if (!s || typeof s !== 'object') return [];
+    const hasBooleanFields = (
+      typeof s.can_dcc === 'boolean' ||
+      typeof s.can_car_wash === 'boolean' ||
+      typeof s.can_solar === 'boolean' ||
+      typeof s.can_detailing === 'boolean'
+    );
+    if (hasBooleanFields) {
+      const caps = [];
+      if (s.can_dcc === true) caps.push('daily_car_cleaning', 'dcc');
+      if (s.can_car_wash === true) caps.push('car_washing', 'car_wash');
+      if (s.can_solar === true) caps.push('solar_cleaning', 'solar');
+      if (s.can_detailing === true) caps.push('detailing');
+      return caps;
+    }
     if (Array.isArray(s.serviceCapabilities)) return s.serviceCapabilities.map(c => String(c).toLowerCase());
     if (Array.isArray(s.service_capabilities)) return s.service_capabilities.map(c => String(c).toLowerCase());
-    const wt = String(s.workType || s.work_type || '').toLowerCase();
-    if (wt === 'dcc_only') return ['daily_car_cleaning', 'dcc'];
-    return ['daily_car_cleaning', 'dcc', 'car_washing', 'car_wash', 'detailing', 'solar_cleaning', 'solar'];
+    return [];
   }
 
   function staffHasCapability(s, categoryIdOrName) {
+    if (!isStaffActive(s) || !categoryIdOrName) return false;
     const norm = String(categoryIdOrName || '').toLowerCase().trim().replace(/[\s-]+/g, '_');
-    const canonical = norm === 'solar_panel_cleaning' ? 'solar_cleaning' : norm;
+    const canonical = norm === 'solar_panel_cleaning' || norm === 'solar' ? 'solar_cleaning'
+      : (norm === 'car_wash' ? 'car_washing'
+      : (norm === 'dcc' ? 'daily_car_cleaning'
+      : (norm === 'car_detailing' || norm === 'interior_detailing' || norm === 'exterior_detailing' ? 'detailing' : norm)));
     const caps = getStaffCapabilities(s);
-    if (caps.length === 0) return true;
+    if (caps.length === 0) return false;
     return caps.includes(canonical);
   }
 
@@ -955,7 +965,7 @@
       return `
         <tr data-staff-id="${escapeHtml(sid)}" class="${isSelected ? 'is-selected' : ''} ${(!active || !capableAll) ? 'is-unavailable' : ''}">
           <td style="width:28px; text-align:center;">
-            <input type="radio" name="v2BkAssignStaffRadio" value="${escapeHtml(sid)}" ${isSelected ? 'checked' : ''}>
+            <input type="radio" name="v2BkAssignStaffRadio" value="${escapeHtml(sid)}" ${isSelected ? 'checked' : ''} ${(!active || !capableAll) ? 'disabled' : ''}>
           </td>
           <td>
             <div style="font-weight:600; color:#0f172a;">${escapeHtml(s.name || sid)}</div>

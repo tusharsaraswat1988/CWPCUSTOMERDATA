@@ -95,15 +95,14 @@
 
   function isDccEligible(staff) {
     if (!isStaffAvailable(staff)) return false;
-    const workType = String(staff.workType || staff.work_type || 'dcc_only').toLowerCase().trim();
-    if (workType === 'services_only') return false;
+    if (typeof staff.can_dcc === 'boolean') return staff.can_dcc;
     const caps = Array.isArray(staff.serviceCapabilities)
       ? staff.serviceCapabilities
       : (Array.isArray(staff.service_capabilities) ? staff.service_capabilities : null);
-    if (Array.isArray(caps) && caps.length > 0) {
-      return caps.includes('daily_car_cleaning');
+    if (Array.isArray(caps)) {
+      return caps.includes('daily_car_cleaning') || caps.includes('dcc');
     }
-    return workType === 'dcc_only' || workType === 'dcc_and_services';
+    return false;
   }
 
   function getIstTodayKey() {

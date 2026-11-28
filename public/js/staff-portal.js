@@ -491,17 +491,18 @@
 
   // 12. Non-DCC Job Actions (Lifecycle: assigned -> enrolled -> in_progress -> completed)
   async function enrollJob(jobId) {
+    if (!jobId) return;
     try {
       const res = await apiCall('enrollSpecialJob', { jobId, staffId: state.activeStaffId });
-      if (res && res.success) {
+      if (res && res.success === true && res.job && res.job.status === 'enrolled') {
         showToast('जॉब नामांकित (Enrolled) हो गई!', 'success');
         await loadStaffJobs();
       } else {
-        // Fallback: start job if enrollSpecialJob is not supported
-        openStartJobModal(jobId);
+        const errMsg = (res && res.error) ? res.error : 'जॉब नामांकन विफल रहा। कृपया पुनः प्रयास करें।';
+        showToast(errMsg, 'error');
       }
     } catch (err) {
-      openStartJobModal(jobId);
+      showToast('नामांकन त्रुटि: ' + (err && err.message ? err.message : 'Network error'), 'error');
     }
   }
   window.enrollJob = enrollJob;

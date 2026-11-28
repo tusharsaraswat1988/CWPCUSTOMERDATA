@@ -69,8 +69,7 @@
     if (act === 'no' || act === 'false' || act === 'inactive') return false;
     const status = String(s.status || '').toLowerCase();
     if (status === 'inactive' || status === 'resigned' || status === 'terminated') return false;
-    const workType = String(s.workType || s.work_type || 'dcc_only').toLowerCase().trim();
-    if (workType === 'services_only') return false;
+    if (typeof s.can_dcc === 'boolean') return s.can_dcc;
     const caps = Array.isArray(s.serviceCapabilities)
       ? s.serviceCapabilities
       : (Array.isArray(s.service_capabilities)
@@ -78,13 +77,10 @@
         : (Array.isArray(s.serviceCategories)
           ? s.serviceCategories
           : (Array.isArray(s.service_categories) ? s.service_categories : null)));
-    if (caps && caps.length > 0) {
-      return caps.includes('daily_car_cleaning');
+    if (Array.isArray(caps)) {
+      return caps.includes('daily_car_cleaning') || caps.includes('dcc');
     }
-    const role = String(s.designationName || s.designation || s.role || '').toLowerCase();
-    if (role.includes('solar') && !role.includes('car') && !role.includes('clean')) return false;
-    if (role.includes('services_only') || role.includes('services only')) return false;
-    return true;
+    return false;
   }
 
   async function loadAllData(force) {

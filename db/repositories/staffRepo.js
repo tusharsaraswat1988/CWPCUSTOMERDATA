@@ -82,7 +82,9 @@ async function findById(id, client = null) {
   if (!id) return null;
   const target = String(id).trim();
   const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(target);
-  if (!isUuid) return null;
+  if (!isUuid) {
+    return findByStaffCode(target, client);
+  }
 
   const runner = client || db;
   const res = await runner.query(
@@ -94,12 +96,20 @@ async function findById(id, client = null) {
 
 async function findByStaffCode(staffCode, client = null) {
   if (!staffCode) return null;
+  const target = String(staffCode).trim();
   const runner = client || db;
   const res = await runner.query(
     'SELECT * FROM public.staff WHERE UPPER(staff_code) = UPPER($1) AND deleted_at IS NULL LIMIT 1',
-    [String(staffCode).trim()]
+    [target]
   );
-  return res.rows[0] ? normalizeStaffRow(res.rows[0]) : null;
+  if (res.rows[0]) return normalizeStaffRow(res.rows[0]);
+
+  // If input matches UUID format, fall back to lookup by id
+  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(target);
+  if (isUuid) {
+    return findById(target, runner);
+  }
+  return null;
 }
 
 async function findByPhone(phone, client = null) {

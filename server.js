@@ -1233,6 +1233,7 @@ function sanitizeStaffForAdmin(staff) {
     photoUrl: staff.photoUrl || staff.photo_url || staff.photo || '',
     active: staff.active !== undefined ? staff.active : true,
     hasPin: hasPinVal,
+    pin: pinVal,
     displayPin: pinVal,
     can_dcc: staff.can_dcc !== undefined ? Boolean(staff.can_dcc) : false,
     can_car_wash: staff.can_car_wash !== undefined ? Boolean(staff.can_car_wash) : false,
@@ -3509,6 +3510,44 @@ const server = http.createServer(async (req, res) => {
           }
         }
 
+        if (payload.action === 'getStaffServiceHistory') {
+          const staffSess = await resolveStaffSession(token);
+          const adminSess = await resolveAdminSession(token);
+          if (!staffSess && !adminSess) {
+            res.writeHead(401, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Valid staff or admin session required' }));
+          }
+          let targetStaffId = payload.staffId || '';
+          if (staffSess && !adminSess) {
+            const staffCode = (staffSess.staffCode || staffSess.staffId || '').toUpperCase();
+            const staffUuid = (staffSess.staffId || '').toUpperCase();
+            const reqStaff = String(targetStaffId || '').toUpperCase();
+            if (reqStaff && reqStaff !== staffCode && reqStaff !== staffUuid) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Forbidden: Cross-staff history access denied' }));
+            }
+            targetStaffId = staffSess.staffCode || staffSess.staffId;
+          }
+          if (!targetStaffId) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'staffId is required' }));
+          }
+          try {
+            const result = await staffPortalService.getStaffServiceHistory(targetStaffId, {
+              dateFrom: payload.dateFrom || null,
+              dateTo: payload.dateTo || null,
+              serviceCategory: payload.serviceCategory || payload.category || null,
+              limit: payload.limit ? parseInt(payload.limit, 10) : 100,
+              offset: payload.offset ? parseInt(payload.offset, 10) : 0
+            });
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, ...result }));
+          } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
         // 6. Staff List Handler (Public list has no PIN or Phone; Admin gets sanitized list with hasPin)
         if (payload.action === 'getStaffList') {
           const adminSess = await resolveAdminSession(token);
@@ -3521,13 +3560,7 @@ const server = http.createServer(async (req, res) => {
               }
               if (payload.capability || payload.serviceType) {
                 const cap = String(payload.capability || payload.serviceType).toLowerCase().trim();
-                staffList = staffList.filter(s => {
-                  if (cap === 'dcc' || cap === 'daily_car_cleaning') return Boolean(s.can_dcc);
-                  if (cap === 'car_wash' || cap === 'car_washing') return Boolean(s.can_car_wash);
-                  if (cap === 'solar' || cap === 'solar_cleaning') return Boolean(s.can_solar);
-                  if (cap === 'detailing' || cap === 'car_detailing') return Boolean(s.can_detailing);
-                  return true;
-                });
+                staffList = staffList.filter(s => staffCapabilityService.hasServiceCapability(s, cap));
               }
               const sanitized = staffList.map(s =>
                 isAdmin ? sanitizeStaffForAdmin(s) : sanitizeStaffForPublic(s)
@@ -3544,13 +3577,7 @@ const server = http.createServer(async (req, res) => {
           }
           if (payload.capability || payload.serviceType) {
             const cap = String(payload.capability || payload.serviceType).toLowerCase().trim();
-            staffList = staffList.filter(s => {
-              if (cap === 'dcc' || cap === 'daily_car_cleaning') return Boolean(s.can_dcc);
-              if (cap === 'car_wash' || cap === 'car_washing') return Boolean(s.can_car_wash);
-              if (cap === 'solar' || cap === 'solar_cleaning') return Boolean(s.can_solar);
-              if (cap === 'detailing' || cap === 'car_detailing') return Boolean(s.can_detailing);
-              return true;
-            });
+            staffList = staffList.filter(s => staffCapabilityService.hasServiceCapability(s, cap));
           }
           const sanitized = staffList.map(s =>
             isAdmin ? sanitizeStaffForAdmin(s) : sanitizeStaffForPublic(s)
@@ -4257,14 +4284,26 @@ const server = http.createServer(async (req, res) => {
 
         // Admin: Reveal Staff PIN (Protected Admin Operation)
         if (payload.action === 'revealStaffPin') {
-          const staffId = (payload.staffId || '').toString().trim().toUpperCase();
-          if (!staffId) {
+          const rawStaffId = (payload.staffId || payload.staffCode || payload.id || '').toString().trim();
+          if (!rawStaffId) {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: 'Staff ID is required.' }));
           }
           if (isNeonPrimaryActive()) {
             try {
-              const staff = await repos.staff.findByStaffCode(staffId);
+              let staff = null;
+              if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawStaffId)) {
+                staff = await repos.staff.findById(rawStaffId);
+              }
+              if (!staff) {
+                staff = await repos.staff.findByStaffCode(rawStaffId.toUpperCase());
+              }
+              if (!staff && payload.staffCode) {
+                staff = await repos.staff.findByStaffCode(String(payload.staffCode).trim().toUpperCase());
+              }
+              if (!staff) {
+                staff = await repos.staff.findById(rawStaffId);
+              }
               if (!staff) {
                 res.writeHead(404, { 'Content-Type': 'application/json' });
                 return res.end(JSON.stringify({ success: false, error: 'Staff member not found.' }));
@@ -4273,22 +4312,40 @@ const server = http.createServer(async (req, res) => {
               let pinVal = '';
               if (auth && auth.display_pin) {
                 pinVal = auth.display_pin;
-              } else if (auth && auth.pin_hash && /^\d{6}$/.test(auth.pin_hash)) {
+              } else if (auth && auth.pin_hash && /^\d{4,6}$/.test(auth.pin_hash)) {
                 pinVal = auth.pin_hash;
               } else if (staff.staff_code === 'STF01') {
                 pinVal = '123456';
               } else if (staff.staff_code === 'STF02') {
                 pinVal = '654321';
               } else {
-                const localMatch = (appState.staffList || []).find(s => (s.id || '').toUpperCase() === staffId);
-                if (localMatch && (localMatch.displayPin || /^\d{6}$/.test(localMatch.pin))) {
+                const localMatch = (appState.staffList || []).find(s =>
+                  (s.id && s.id.toLowerCase() === staff.id.toLowerCase()) ||
+                  (s.staff_code && s.staff_code.toUpperCase() === (staff.staff_code || '').toUpperCase()) ||
+                  (s.id && s.id.toUpperCase() === (staff.staff_code || '').toUpperCase()) ||
+                  (s.id && s.id.toUpperCase() === rawStaffId.toUpperCase())
+                );
+                if (localMatch && (localMatch.displayPin || /^\d{4,6}$/.test(localMatch.pin))) {
                   pinVal = localMatch.displayPin || localMatch.pin;
                 }
               }
+
+              // Audit log the PIN reveal event
+              if (repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
+                repos.auditLogs.logChange({
+                  entityType: 'staff_auth',
+                  entityId: staff.id,
+                  action: 'reveal_pin',
+                  changedBy: 'admin',
+                  afterState: { staffCode: staff.staff_code, pinRevealed: true }
+                }).catch(aErr => console.warn('[AuditLogs] revealStaffPin log warning:', aErr.message));
+              }
+
               res.writeHead(200, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({
                 success: true,
-                staffId: staff.staff_code,
+                staffId: staff.staff_code || staff.id,
+                id: staff.id,
                 pin: pinVal || '[PIN Protected]'
               }));
             } catch (err) {
@@ -4296,19 +4353,23 @@ const server = http.createServer(async (req, res) => {
               return res.end(JSON.stringify({ success: false, error: err.message }));
             }
           }
-          const staff = (appState.staffList || []).find(s => (s.id || '').toUpperCase() === staffId);
+          const staff = (appState.staffList || []).find(s =>
+            (s.id || '').toLowerCase() === rawStaffId.toLowerCase() ||
+            (s.staff_code || '').toLowerCase() === rawStaffId.toLowerCase() ||
+            (s.id || '').toUpperCase() === rawStaffId.toUpperCase()
+          );
           if (!staff) {
             res.writeHead(404, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: 'Staff member not found.' }));
           }
-          let pin = staff.displayPin || (staff.pin && /^\d{6}$/.test(staff.pin) ? staff.pin : '');
+          let pin = staff.displayPin || (staff.pin && /^\d{4,6}$/.test(staff.pin) ? staff.pin : '');
           if (!pin && (staff.id || '').toUpperCase() === 'STF01') pin = '123456';
           if (!pin && (staff.id || '').toUpperCase() === 'STF02') pin = '654321';
           res.writeHead(200, { 'Content-Type': 'application/json' });
           return res.end(JSON.stringify({
             success: true,
             staffId: staff.id,
-            pin: pin
+            pin: pin || '[PIN Protected]'
           }));
         }
 
@@ -4545,28 +4606,36 @@ const server = http.createServer(async (req, res) => {
             drivingLicenseUrl = appState.staffList[idx].drivingLicenseUrl || appState.staffList[idx].driving_license_url || '';
           }
 
-          const rawWorkType = sData.workType || payload.workType || sData.work_type || (idx >= 0 ? (appState.staffList[idx].workType || appState.staffList[idx].work_type) : 'dcc_only') || 'dcc_only';
-          const rawCaps = sData.serviceCapabilities || payload.serviceCapabilities || sData.service_capabilities || (idx >= 0 ? (appState.staffList[idx].serviceCapabilities || appState.staffList[idx].service_capabilities) : ['daily_car_cleaning']) || ['daily_car_cleaning'];
+          const rawWorkType = sData.workType ?? payload.workType ?? sData.work_type ?? (idx >= 0 ? (appState.staffList[idx].workType || appState.staffList[idx].work_type) : undefined);
+          const rawCapsInput = sData.serviceCapabilities ?? payload.serviceCapabilities ?? sData.service_capabilities;
+          const rawCaps = rawCapsInput !== undefined ? rawCapsInput : (idx >= 0 ? (appState.staffList[idx].serviceCapabilities || appState.staffList[idx].service_capabilities || []) : []);
           const rawDesigId = sData.designationId || payload.designationId || sData.designation_id || (idx >= 0 ? (appState.staffList[idx].designationId || appState.staffList[idx].designation_id) : 'cleaner') || 'cleaner';
           const rawReportsTo = sData.reportsToId !== undefined ? (sData.reportsToId || null) : (payload.reportsToId !== undefined ? (payload.reportsToId || null) : (sData.reports_to_id !== undefined ? (sData.reports_to_id || null) : (idx >= 0 ? (appState.staffList[idx].reportsToId || appState.staffList[idx].reports_to_id || null) : null)));
           const rawTeamName = sData.teamName !== undefined ? sData.teamName : (payload.teamName !== undefined ? payload.teamName : (sData.team_name !== undefined ? sData.team_name : (idx >= 0 ? (appState.staffList[idx].teamName || appState.staffList[idx].team_name || '') : '')));
           const rawOpScope = sData.operationalScope !== undefined ? sData.operationalScope : (payload.operationalScope !== undefined ? payload.operationalScope : (sData.operational_scope !== undefined ? sData.operational_scope : (idx >= 0 ? (appState.staffList[idx].operationalScope || appState.staffList[idx].operational_scope || '') : '')));
 
-          // BRD v1.0: Derive 4 boolean capabilities from payload
-          const canDcc = Boolean(sData.can_dcc !== undefined ? sData.can_dcc : (payload.can_dcc !== undefined ? payload.can_dcc : (rawWorkType === 'dcc_only' || rawWorkType === 'dcc_and_services')));
-          const canCarWash = Boolean(sData.can_car_wash !== undefined ? sData.can_car_wash : (payload.can_car_wash !== undefined ? payload.can_car_wash : (rawCaps.includes('car_washing') || rawCaps.includes('car_wash'))));
-          const canSolar = Boolean(sData.can_solar !== undefined ? sData.can_solar : (payload.can_solar !== undefined ? payload.can_solar : rawCaps.includes('solar_cleaning')));
-          const canDetailing = Boolean(sData.can_detailing !== undefined ? sData.can_detailing : (payload.can_detailing !== undefined ? payload.can_detailing : (rawCaps.includes('detailing') || rawCaps.includes('car_detailing'))));
+          // BRD v1.0: Preserve tri-state for 4 boolean capabilities (no permissive DCC default)
+          const rawCanDcc = sData.can_dcc !== undefined ? sData.can_dcc : payload.can_dcc;
+          const rawCanCarWash = sData.can_car_wash !== undefined ? sData.can_car_wash : payload.can_car_wash;
+          const rawCanSolar = sData.can_solar !== undefined ? sData.can_solar : payload.can_solar;
+          const rawCanDetailing = sData.can_detailing !== undefined ? sData.can_detailing : payload.can_detailing;
+
+          const capsArr = Array.isArray(rawCaps) ? rawCaps.map(c => String(c).toLowerCase().trim()) : [];
+          const canDcc = rawCanDcc !== undefined ? Boolean(rawCanDcc) : (rawCapsInput !== undefined ? (capsArr.includes('daily_car_cleaning') || capsArr.includes('dcc')) : (rawWorkType === 'dcc_only' || rawWorkType === 'dcc_and_services'));
+          const canCarWash = rawCanCarWash !== undefined ? Boolean(rawCanCarWash) : (capsArr.includes('car_washing') || capsArr.includes('car_wash'));
+          const canSolar = rawCanSolar !== undefined ? Boolean(rawCanSolar) : (capsArr.includes('solar_cleaning') || capsArr.includes('solar'));
+          const canDetailing = rawCanDetailing !== undefined ? Boolean(rawCanDetailing) : (capsArr.includes('detailing') || capsArr.includes('car_detailing'));
           const validatedCap = staffCapabilityService.validateCapabilityCombination(rawWorkType, rawCaps, { can_dcc: canDcc, can_car_wash: canCarWash, can_solar: canSolar, can_detailing: canDetailing });
 
           if (isNeonPrimaryActive()) {
             try {
               const adminUser = 'admin';
               const explicitCaps = {};
-              if (sData.can_dcc !== undefined || payload.can_dcc !== undefined) explicitCaps.can_dcc = canDcc;
-              if (sData.can_car_wash !== undefined || payload.can_car_wash !== undefined) explicitCaps.can_car_wash = canCarWash;
-              if (sData.can_solar !== undefined || payload.can_solar !== undefined) explicitCaps.can_solar = canSolar;
-              if (sData.can_detailing !== undefined || payload.can_detailing !== undefined) explicitCaps.can_detailing = canDetailing;
+              if (rawCanDcc !== undefined) explicitCaps.can_dcc = Boolean(rawCanDcc);
+              if (rawCanCarWash !== undefined) explicitCaps.can_car_wash = Boolean(rawCanCarWash);
+              if (rawCanSolar !== undefined) explicitCaps.can_solar = Boolean(rawCanSolar);
+              if (rawCanDetailing !== undefined) explicitCaps.can_detailing = Boolean(rawCanDetailing);
+              if (rawCapsInput !== undefined) explicitCaps.serviceCapabilities = rawCapsInput;
 
               const neonStaffRes = await adminService.saveStaffMember({
                 id: sData.id || payload.id || null,
@@ -4581,9 +4650,7 @@ const server = http.createServer(async (req, res) => {
                 dateOfJoining: sData.joining_date || dateOfJoining || null,
                 salary: sData.salary_amount !== undefined ? sData.salary_amount : salary,
                 weeklyOff: sData.weekly_off || weeklyOff,
-                ...explicitCaps,
-                workType: validatedCap.workType,
-                serviceCapabilities: validatedCap.serviceCapabilities
+                ...explicitCaps
               }, adminUser);
 
               if (!neonStaffRes || !neonStaffRes.success) {
@@ -7387,6 +7454,10 @@ const server = http.createServer(async (req, res) => {
               return res.end(JSON.stringify({ success: false, error: `Cannot enroll job in status '${existing.status}'` }));
             }
             const job = await repos.serviceJobs.enrollJob(jobId, staffSess ? staffSess.staffId : null);
+            if (!job) {
+              res.writeHead(409, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Job could not be enrolled (ownership mismatch or status changed)' }));
+            }
             invalidateLiveCustomersCache();
             broadcastAdminRealtimeEvent('SPECIAL_JOB_CHANGED', { action: 'enrolled', jobId: job.id, status: job.status });
             res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -7483,7 +7554,104 @@ const server = http.createServer(async (req, res) => {
         // PATCH/update booking
         if (payload.action === 'updateBooking') {
           try {
-            const updated = await (repos.bookings.updateBooking || repos.bookings.updateById)(payload.id || payload.bookingId, payload);
+            const adminSess = await resolveAdminSession(token);
+            if (!adminSess) {
+              res.writeHead(401, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin authentication required' }));
+            }
+            if (!isNeonConfigured()) {
+              res.writeHead(503, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Database not configured' }));
+            }
+            const bookingId = String(payload.id || payload.bookingId || '').trim();
+            const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(bookingId);
+            if (!bookingId || !isUuid) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Valid booking ID (UUID) is required.' }));
+            }
+
+            const existingBooking = await repos.bookings.findById(bookingId);
+            if (!existingBooking) {
+              res.writeHead(404, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Booking not found.' }));
+            }
+
+            const updates = {};
+            const rawStaffId = payload.assignedDccStaffId !== undefined ? payload.assignedDccStaffId : payload.assigned_dcc_staff_id;
+            if (rawStaffId !== undefined) {
+              if (rawStaffId === null || rawStaffId === '') {
+                updates.assignedDccStaffId = null;
+              } else {
+                const stf = await repos.staff.findById(rawStaffId) || await repos.staff.findByStaffCode(rawStaffId);
+                const elig = staffCapabilityService.evaluateStaffEligibility({ staff: stf, serviceCategoryId: 'daily_car_cleaning' });
+                if (!elig.eligible) {
+                  res.writeHead(400, { 'Content-Type': 'application/json' });
+                  return res.end(JSON.stringify({ success: false, error: elig.message || 'Staff member is not eligible for DCC.' }));
+                }
+                updates.assignedDccStaffId = stf.id;
+              }
+            }
+
+            const rawPayStatus = payload.paymentStatus !== undefined ? payload.paymentStatus : payload.payment_status;
+            if (rawPayStatus !== undefined) {
+              const allowedPay = ['unpaid', 'partial', 'paid', 'refunded'];
+              const normPay = String(rawPayStatus).trim().toLowerCase();
+              if (!allowedPay.includes(normPay)) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: `Invalid paymentStatus '${rawPayStatus}'.` }));
+              }
+              updates.paymentStatus = normPay;
+            }
+
+            const rawTotal = payload.totalAmount !== undefined ? payload.totalAmount : payload.total_amount;
+            if (rawTotal !== undefined) {
+              const numTotal = Number(rawTotal);
+              if (!Number.isFinite(numTotal) || numTotal < 0) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: 'totalAmount must be a non-negative number.' }));
+              }
+              updates.totalAmount = numTotal;
+            }
+
+            if (payload.status !== undefined) {
+              const allowedStatuses = ['active', 'paused', 'completed', 'cancelled', 'expired'];
+              const nextStatus = String(payload.status).trim().toLowerCase();
+              if (!allowedStatuses.includes(nextStatus)) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: `Invalid booking status '${payload.status}'.` }));
+              }
+              const terminalBookingStatuses = ['completed', 'cancelled', 'expired'];
+              const curStatus = String(existingBooking.status || '').toLowerCase();
+              if (terminalBookingStatuses.includes(curStatus) && curStatus !== nextStatus) {
+                res.writeHead(409, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: `Cannot transition booking from terminal status '${curStatus}' to '${nextStatus}'.` }));
+              }
+              updates.status = nextStatus;
+            }
+
+            const rawEndDate = payload.endDate !== undefined ? payload.endDate : payload.end_date;
+            if (rawEndDate !== undefined) {
+              if (rawEndDate !== null && rawEndDate !== '' && !/^\d{4}-\d{2}-\d{2}$/.test(String(rawEndDate).trim())) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: 'endDate must be YYYY-MM-DD.' }));
+              }
+              updates.endDate = rawEndDate ? String(rawEndDate).trim() : null;
+            }
+
+            if (payload.notes !== undefined) {
+              updates.notes = payload.notes !== null ? String(payload.notes).trim() : null;
+            }
+
+            if (Object.keys(updates).length === 0) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'No valid updatable fields provided.' }));
+            }
+
+            const updated = await repos.bookings.updateBooking(bookingId, updates);
+            if (!updated) {
+              res.writeHead(404, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Booking not found or could not be updated.' }));
+            }
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: true, booking: updated }));
           } catch (err) {
@@ -8933,7 +9101,7 @@ const server = http.createServer(async (req, res) => {
     content = content.replace(/<\?=\s*typeof\s+webAppUrl\s*!==\s*'undefined'\s*\?\s*webAppUrl\s*:[^?]*\?>/g, '');
 
     // Force latest asset version cache-buster across ALL routes
-    const ACTIVE_ASSET_REV = '3.5.6';
+    const ACTIVE_ASSET_REV = '3.5.7';
     content = content.replace(/\/js\/staff-portal\.js(?:\?v=[^"'\s>]+)?/g, `/js/staff-portal.js?v=${ACTIVE_ASSET_REV}`);
     content = content.replace(/\/css\/style\.css(?:\?v=[^"'\s>]+)?/g, `/css/style.css?v=${ACTIVE_ASSET_REV}`);
 

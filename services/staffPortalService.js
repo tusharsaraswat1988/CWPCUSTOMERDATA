@@ -23,9 +23,15 @@ function getCategoryMeta(categoryId) {
   return CAT_MAP[categoryId] || null;
 }
 
-// Stub serviceLogs repo if not present (deleted in BRD cleanup)
-const serviceLogsStub = { findByStaffAndDate: async () => [] };
-const getServiceLogs = () => (repos.serviceLogs || serviceLogsStub);
+function resolveHistoryCategoryFilter(rawCategory) {
+  if (!rawCategory || rawCategory === 'all') return null;
+  const c = String(rawCategory).toLowerCase().trim().replace(/[\s-]+/g, '_');
+  if (c === 'dcc' || c === 'daily_car_cleaning') return 'dcc';
+  if (c === 'car_wash' || c === 'car_washing') return 'car_wash';
+  if (c === 'solar' || c === 'solar_cleaning' || c === 'solar_panel_cleaning') return 'solar';
+  if (c === 'detailing' || c === 'car_detailing' || c === 'interior_detailing' || c === 'exterior_detailing') return 'detailing';
+  throw new Error(`Invalid service category filter '${rawCategory}'.`);
+}
 
 /**
  * Computes deterministic ETag / version hash from staff payload
@@ -83,9 +89,8 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
 
   // 2. Fetch Today's DCC daily jobs for this staff (BRD: routes + route_stops + dcc_daily_jobs)
   let dccJobs = [];
-  const completedJobIds = new Set();
   if (isDccAllowed) {
-    dccJobs = await repos.dccDailyJobs.findByStaffAndDate(staff.id, currentDate).catch(() => []);
+    dccJobs = await repos.dccDailyJobs.findByStaffAndDate(staff.id, currentDate);
   }
 
   // Batch-load all N service_locations per customer & active temp cover routes for this staff
@@ -114,9 +119,7 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
     for (const cr of covRes.rows) coverRouteIds.add(String(cr.route_id));
   }
 
-  // 5. Track non-DCC job completions from service_jobs (serviceLogs repo removed in BRD)
-  const todayLogs = await getServiceLogs().findByStaffAndDate(staff.id, currentDate).catch(() => []);
-  todayLogs.filter(l => l.status === 'completed' && l.job_id).forEach(l => completedJobIds.add(l.job_id));
+  // 5. Non-DCC job completions are tracked directly on service_jobs.status ('completed' / 'verified')
 
   // 6. Build Daily Cleaning Customer Cards from dcc_daily_jobs
   const dailyCarCleaning = dccJobs.map((dj, index) => {
@@ -187,7 +190,7 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
 
   dispatchedJobs.forEach(j => {
     const rawCat = j.service_category || j.service_category_id || 'car_wash';
-    const isCompleted = j.status === 'completed' || j.status === 'verified' || completedJobIds.has(j.id);
+    const isCompleted = j.status === 'completed' || j.status === 'verified';
     let beforePhotos = [];
     if (Array.isArray(j.before_photos)) {
       beforePhotos = j.before_photos;
@@ -336,9 +339,150 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
   return responsePayload;
 }
 
+/**
+ * Fetch real, repository-backed service history for a staff member
+ * across DCC daily jobs and Non-DCC service_jobs.
+ * Propagates repository errors rather than returning fake empty arrays.
+ */
+async function getStaffServiceHistory(staffCodeOrId, {
+  dateFrom = null,
+  dateTo = null,
+  serviceCategory = null,
+  limit = 100,
+  offset = 0
+} = {}) {
+  if (!staffCodeOrId) {
+    throw new Error('Staff ID or code is required.');
+  }
+
+  let staff = null;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}/i.test(String(staffCodeOrId))) {
+    staff = await repos.staff.findById(staffCodeOrId);
+  } else {
+    staff = await repos.staff.findByStaffCode(staffCodeOrId);
+    if (!staff) {
+      staff = await repos.staff.findById(staffCodeOrId);
+    }
+  }
+
+  if (!staff) {
+    throw new Error(`Staff member '${staffCodeOrId}' not found.`);
+  }
+  if (!staff.is_active) {
+    throw new Error('Staff account is deactivated.');
+  }
+
+  const catFilter = resolveHistoryCategoryFilter(serviceCategory);
+  const includeDcc = !catFilter || catFilter === 'dcc';
+  const includeNonDcc = !catFilter || catFilter !== 'dcc';
+
+  const history = [];
+
+  if (includeNonDcc) {
+    const jobs = await repos.serviceJobs.findAll({
+      staffId: staff.id,
+      serviceCategory: catFilter || null,
+      dateFrom,
+      dateTo,
+      limit,
+      offset
+    });
+    for (const j of (jobs || [])) {
+      if (j.status !== 'completed' && j.status !== 'verified') continue;
+      history.push({
+        id: j.id,
+        source: 'service_jobs',
+        serviceCategory: j.service_category,
+        serviceName: j.service_name || j.service_category,
+        status: j.status,
+        customerId: j.customer_id,
+        customerName: j.customer_name || '',
+        vehicleId: j.vehicle_id || null,
+        registrationNo: j.registration_no || '',
+        solarId: j.solar_id || null,
+        panelCount: j.panel_count || null,
+        serviceDate: j.scheduled_date || (j.completed_at ? String(j.completed_at).slice(0, 10) : null),
+        completedAt: j.completed_at || null,
+        verifiedAt: j.verified_at || null,
+        notes: j.notes || ''
+      });
+    }
+  }
+
+  if (includeDcc) {
+    const conditions = [
+      '(dj.assigned_staff_id = $1 OR dj.actual_staff_id = $1)',
+      "dj.status = 'completed'"
+    ];
+    const params = [staff.id];
+    if (dateFrom) {
+      params.push(dateFrom);
+      conditions.push(`dj.job_date >= $${params.length}::date`);
+    }
+    if (dateTo) {
+      params.push(dateTo);
+      conditions.push(`dj.job_date <= $${params.length}::date`);
+    }
+    params.push(limit);
+    const limitIdx = params.length;
+    params.push(offset);
+    const offsetIdx = params.length;
+
+    const dccRes = await db.query(
+      `SELECT dj.*,
+              v.registration_no, v.car_model,
+              c.name AS customer_name,
+              p.name AS package_name
+       FROM public.dcc_daily_jobs dj
+       JOIN public.vehicles v ON dj.vehicle_id = v.id
+       JOIN public.customers c ON dj.customer_id = c.id
+       LEFT JOIN public.bookings b ON dj.booking_id = b.id
+       LEFT JOIN public.packages p ON b.package_id = p.id
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY dj.job_date DESC, dj.completed_at DESC NULLS LAST
+       LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
+      params
+    );
+
+    for (const dj of (dccRes.rows || [])) {
+      history.push({
+        id: dj.id,
+        source: 'dcc_daily_jobs',
+        serviceCategory: 'daily_car_cleaning',
+        serviceName: dj.package_name || 'Daily Car Cleaning',
+        status: dj.status,
+        customerId: dj.customer_id,
+        customerName: dj.customer_name || '',
+        vehicleId: dj.vehicle_id,
+        registrationNo: dj.registration_no || '',
+        solarId: null,
+        panelCount: null,
+        serviceDate: dj.job_date ? String(dj.job_date).slice(0, 10) : null,
+        completedAt: dj.completed_at || null,
+        verifiedAt: null,
+        notes: dj.notes || ''
+      });
+    }
+  }
+
+  history.sort((a, b) => {
+    const da = new Date(a.completedAt || a.serviceDate || 0).getTime();
+    const dbTime = new Date(b.completedAt || b.serviceDate || 0).getTime();
+    return dbTime - da;
+  });
+
+  return {
+    staffId: staff.staff_code,
+    staffUuid: staff.id,
+    history,
+    totalCount: history.length
+  };
+}
+
 module.exports = {
   computeStaffDataVersion,
   getIstCurrentDate,
   getStaffData,
-  getStaffPortalData: getStaffData
+  getStaffPortalData: getStaffData,
+  getStaffServiceHistory
 };
