@@ -9045,18 +9045,18 @@ if (require.main === module) {
 
     server.listen(PORT, '0.0.0.0', () => {
       console.log(`=======================================================`);
-      console.log(`ðŸš— CWP Detailers & Motors - Staff Information Viewer`);
+      console.log(`CWP Detailers & Motors - Staff Information Viewer`);
       console.log(`=======================================================`);
-      console.log(`âœ” Hardened Security & Functional Architecture Active`);
-      console.log(`âœ” Environment: ${startupSummary.runtimeEnv}`);
-      console.log(`âœ” Hosting: ${startupSummary.hostingEnv}`);
-      console.log(`âœ” Server: ${startupSummary.serverEndpoint}`);
-      console.log(`âœ” ${startupSummary.domainLabel}: ${startupSummary.domainUrl}`);
-      console.log(`âœ” Database: ${startupSummary.dbTarget.databaseName} (${startupSummary.dbTarget.provider} | ${startupSummary.dbTarget.classification})`);
-      console.log(`âœ” DB Host: ${startupSummary.dbTarget.sanitizedHost}`);
-      console.log(`âœ” Migration Startup: ${startupSummary.migrationStatusLabel}`);
-      console.log(`âœ” Cloudinary Status: ${isCloudinaryConfigured() ? 'Connected' : 'Pending Environment Variables'}`);
-      console.log(`âœ” Admin Password: ${hasAdminPasswordConfigured() ? 'Configured' : 'NOT CONFIGURED (Must set ADMIN_PASSWORD)'}`);
+      console.log(`[OK] Hardened Security & Functional Architecture Active`);
+      console.log(`[OK] Environment: ${startupSummary.runtimeEnv}`);
+      console.log(`[OK] Hosting: ${startupSummary.hostingEnv}`);
+      console.log(`[OK] Server: ${startupSummary.serverEndpoint}`);
+      console.log(`[OK] ${startupSummary.domainLabel}: ${startupSummary.domainUrl}`);
+      console.log(`[OK] Database: ${startupSummary.dbTarget.databaseName} (${startupSummary.dbTarget.provider} | ${startupSummary.dbTarget.classification})`);
+      console.log(`[OK] DB Host: ${startupSummary.dbTarget.sanitizedHost}`);
+      console.log(`[OK] Migration Startup: ${startupSummary.migrationStatusLabel}`);
+      console.log(`[OK] Cloudinary Status: ${isCloudinaryConfigured() ? 'Connected' : 'Pending Environment Variables'}`);
+      console.log(`[OK] Admin Password: ${hasAdminPasswordConfigured() ? 'Configured' : 'NOT CONFIGURED (Must set ADMIN_PASSWORD)'}`);
       console.log(`=======================================================`);
 
       // ── BRD IST Schedulers ─────────────────────────────────────────────
