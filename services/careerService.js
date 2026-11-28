@@ -39,7 +39,8 @@ function saveLocalApplications(apps) {
 }
 
 async function submitJobApplication(payload, fileData = null) {
-  const { name, mobile, age, gender, city, email, remark } = payload;
+  const { name, age, gender, city, email, remark, role } = payload;
+  const mobile = payload.mobile || payload.phone;
 
   if (!name || !String(name).trim()) {
     throw new Error('Name is required');

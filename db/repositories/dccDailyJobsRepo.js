@@ -306,7 +306,9 @@ async function queryDailyJobs({
     summary: {
       totalJobs: summary.total_jobs || 0,
       completedCount: summary.completed_count || 0,
+      totalCleaned: summary.completed_count || 0,
       carNotAvailableCount: summary.car_not_available_count || 0,
+      carNotPresentCount: summary.car_not_available_count || 0,
       pendingCount: summary.pending_count || 0,
       missedCount: summary.missed_count || 0,
       withPhotoCount: summary.with_photo_count || 0,
@@ -423,9 +425,9 @@ async function updateStatusByAdmin(id, { status, adminNotes = null } = {}, clien
   }
   const res = await runner.query(
     `UPDATE public.dcc_daily_jobs
-     SET status = $2,
+     SET status = $2::varchar,
          admin_notes = COALESCE($3, admin_notes),
-         completed_at = CASE WHEN $2 IN ('completed', 'car_not_available') THEN COALESCE(completed_at, CURRENT_TIMESTAMP) ELSE completed_at END,
+         completed_at = CASE WHEN $2::varchar IN ('completed', 'car_not_available') THEN COALESCE(completed_at, CURRENT_TIMESTAMP) ELSE completed_at END,
          updated_at = CURRENT_TIMESTAMP
      WHERE id = $1
      RETURNING *`,
@@ -459,6 +461,7 @@ module.exports = {
   findById,
   findByClientMutationId,
   queryDailyJobs,
+  punchDccJob,
   markCompleted,
   markCarNotAvailable,
   updateStatusByAdmin,

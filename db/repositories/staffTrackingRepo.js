@@ -993,6 +993,7 @@ async function getCurrentTrackingSummary(date = null, client = null) {
       : 0;
 
     return {
+      id: row.staff_id,
       staffId: row.staff_id,
       staffCode: row.staff_code,
       name: row.name,

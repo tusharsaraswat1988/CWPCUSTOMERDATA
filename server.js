@@ -27,11 +27,6 @@ const path = require('path');
 const crypto = require('crypto');
 const cloudinary = require('cloudinary').v2;
 const adminSecurityService = require('./services/adminSecurityService');
-const seeApiRouter = require('./services/seeApiRouter');
-const seeCatalogueService = require('./services/seeCatalogueService');
-const seeEntitlementService = require('./services/seeEntitlementService');
-const seeExecutionService = require('./services/seeExecutionService');
-const seeStaffCapabilityService = require('./services/seeStaffCapabilityService');
 
 // Load local .env immediately if present (only when not running automated unit/fixture tests)
 if (process.env.NODE_ENV !== 'test' && !process.env.DATA_FILE) {
@@ -66,11 +61,9 @@ const adminService = require('./services/adminService');
 const staffPortalService = require('./services/staffPortalService');
 const offlineSyncService = require('./services/offlineSyncService');
 const indicService = require('./services/indicTransliterateService');
-const serviceCatalog = require('./services/serviceCatalog');
 const homepageConfigService = require('./services/homepageConfigService');
 const careerService = require('./services/careerService');
 const seoConfig = require('./services/seoConfig');
-const packageService = require('./services/packageService');
 const bookingService = require('./services/bookingService');
 const dccService = require('./services/dccService');
 const routeService = require('./services/routeService');
@@ -1240,8 +1233,11 @@ function sanitizeStaffForAdmin(staff) {
     photoUrl: staff.photoUrl || staff.photo_url || staff.photo || '',
     active: staff.active !== undefined ? staff.active : true,
     hasPin: hasPinVal,
-    pin: pinVal,
     displayPin: pinVal,
+    can_dcc: staff.can_dcc !== undefined ? Boolean(staff.can_dcc) : false,
+    can_car_wash: staff.can_car_wash !== undefined ? Boolean(staff.can_car_wash) : false,
+    can_solar: staff.can_solar !== undefined ? Boolean(staff.can_solar) : false,
+    can_detailing: staff.can_detailing !== undefined ? Boolean(staff.can_detailing) : false,
     email: staff.email || '',
     dateOfJoining: staff.date_of_joining ? (staff.date_of_joining.toISOString ? staff.date_of_joining.toISOString().split('T')[0] : String(staff.date_of_joining).split('T')[0]) : (staff.dateOfJoining || ''),
     aadharNumber: staff.aadhar_number || staff.aadharNumber || '',
@@ -1531,7 +1527,7 @@ async function broadcastAuthoritativeDailyCleanEvent(action, details = {}) {
 
     if (isNeonConfigured() && logId) {
       try {
-        const enriched = await repos.serviceLogs.findById(logId);
+        const enriched = await repos.dccDailyJobs.findById(logId);
         if (enriched) {
           staffName = enriched.staff_name || staffName;
           staffCode = enriched.staff_code || staffCode;
@@ -1575,7 +1571,7 @@ async function broadcastAuthoritativeDailyCleanEvent(action, details = {}) {
       log: details.log || null,
       clientMutationId: details.clientMutationId || null,
       status: status,
-      serviceDate: details.serviceDate || repos.serviceLogs?.computeIstServiceDate?.(new Date().toISOString()) || new Date().toISOString().split('T')[0],
+      serviceDate: details.serviceDate || repos.dccDailyJobs?.computeIstServiceDate?.(new Date().toISOString()) || new Date().toISOString().split('T')[0],
       tab: 'cleanReports',
       timestamp: new Date().toISOString(),
       isStaffAction: Boolean(details.isStaffAction !== false)
@@ -2374,6 +2370,10 @@ const server = http.createServer(async (req, res) => {
       'Connection': 'keep-alive'
     });
     res.write('retry: 5000\n\n');
+    if (!global.__staffPingSseClients) global.__staffPingSseClients = new Map();
+    const sKey = String(staffId);
+    if (!global.__staffPingSseClients.has(sKey)) global.__staffPingSseClients.set(sKey, new Set());
+    global.__staffPingSseClients.get(sKey).add(res);
     const interval = setInterval(async () => {
       try {
         if (staffId && isNeonConfigured()) {
@@ -2386,6 +2386,11 @@ const server = http.createServer(async (req, res) => {
     }, 3000);
     req.on('close', () => {
       clearInterval(interval);
+      const set = global.__staffPingSseClients && global.__staffPingSseClients.get(sKey);
+      if (set) {
+        set.delete(res);
+        if (set.size === 0) global.__staffPingSseClients.delete(sKey);
+      }
     });
     return;
   }
@@ -2468,7 +2473,7 @@ const server = http.createServer(async (req, res) => {
     const cfg = await homepageConfigService.getHomepageConfig();
     res.writeHead(200, {
       'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'public, max-age=60, stale-while-revalidate=120'
+      'Cache-Control': 'no-cache, no-store, must-revalidate'
     });
     return res.end(JSON.stringify(cfg));
   }
@@ -2480,6 +2485,16 @@ const server = http.createServer(async (req, res) => {
     if (!adminSess) {
       res.writeHead(401, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin session required' }));
+    }
+    if (isAdminCookieAuth(req)) {
+      const reqCookies = adminSecurityService.parseCookies(req);
+      const cookieCsrf = (reqCookies[adminSecurityService.COOKIE_CSRF] || '').trim();
+      const headerCsrf = (req.headers['x-csrf-token'] || '').toString().trim();
+      if (!cookieCsrf || !headerCsrf || cookieCsrf.length !== headerCsrf.length ||
+          !crypto.timingSafeEqual(Buffer.from(cookieCsrf), Buffer.from(headerCsrf))) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ success: false, error: 'CSRF verification failed' }));
+      }
     }
     let body = '';
     let received = 0;
@@ -2581,7 +2596,7 @@ const server = http.createServer(async (req, res) => {
         }
 
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify({ success: true, lead: saved }));
+        return res.end(JSON.stringify({ success: true, lead: (saved && saved.customer) ? saved.customer : (saved && saved.lead ? saved.lead : saved) }));
       } catch (err) {
         res.writeHead(400, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({ success: false, error: err.message }));
@@ -3262,10 +3277,10 @@ const server = http.createServer(async (req, res) => {
 
               if (authRes.success) {
                 clearRateLimit(clientIp, rateKey);
-                const sCode = authRes.staffId || (authRes.staff && authRes.staff.staff_code) || staffId;
+                const sCode = authRes.staffCode || (authRes.staff && authRes.staff.staff_code) || staffId;
                 const sName = authRes.staffName || (authRes.staff && authRes.staff.name) || '';
                 const sPhone = authRes.phone || (authRes.staff && authRes.staff.phone) || '';
-                const sDbId = (authRes.staff && authRes.staff.id) || sCode;
+                const sDbId = (authRes.staff && authRes.staff.id) || authRes.staffId || sCode;
 
                 recordStaffSession(authRes.token, {
                   staffId: sDbId,
@@ -3280,7 +3295,8 @@ const server = http.createServer(async (req, res) => {
                 return res.end(JSON.stringify({
                   success: true,
                   token: authRes.token,
-                  staffId: sCode,
+                  staffId: sDbId,
+                  staffCode: sCode,
                   staffName: sName,
                   staffPhone: sPhone,
                   expiresAt: authRes.expiresAt
@@ -3499,21 +3515,48 @@ const server = http.createServer(async (req, res) => {
           const isAdmin = !!adminSess;
           if (isNeonConfigured()) {
             try {
-              const staffList = await adminService.getStaffList({ isAdmin });
+              let staffList = await adminService.getStaffList({ isAdmin });
+              if (payload.activeOnly || payload.active === true || payload.active === 'true') {
+                staffList = staffList.filter(s => s.active === true || s.isActive === true || s.active === 'Yes');
+              }
+              if (payload.capability || payload.serviceType) {
+                const cap = String(payload.capability || payload.serviceType).toLowerCase().trim();
+                staffList = staffList.filter(s => {
+                  if (cap === 'dcc' || cap === 'daily_car_cleaning') return Boolean(s.can_dcc);
+                  if (cap === 'car_wash' || cap === 'car_washing') return Boolean(s.can_car_wash);
+                  if (cap === 'solar' || cap === 'solar_cleaning') return Boolean(s.can_solar);
+                  if (cap === 'detailing' || cap === 'car_detailing') return Boolean(s.can_detailing);
+                  return true;
+                });
+              }
               const sanitized = staffList.map(s =>
                 isAdmin ? sanitizeStaffForAdmin(s) : sanitizeStaffForPublic(s)
               );
               res.writeHead(200, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify(sanitized));
+              return res.end(JSON.stringify(isAdmin ? { success: true, staff: sanitized, staffList: sanitized } : sanitized));
             } catch (e) {
               console.warn('Neon getStaffList failed, falling back to local state:', e.message);
             }
           }
-          const sanitized = (appState.staffList || []).map(s =>
+          let staffList = appState.staffList || [];
+          if (payload.activeOnly || payload.active === true || payload.active === 'true') {
+            staffList = staffList.filter(s => s.active === true || s.active === 'Yes');
+          }
+          if (payload.capability || payload.serviceType) {
+            const cap = String(payload.capability || payload.serviceType).toLowerCase().trim();
+            staffList = staffList.filter(s => {
+              if (cap === 'dcc' || cap === 'daily_car_cleaning') return Boolean(s.can_dcc);
+              if (cap === 'car_wash' || cap === 'car_washing') return Boolean(s.can_car_wash);
+              if (cap === 'solar' || cap === 'solar_cleaning') return Boolean(s.can_solar);
+              if (cap === 'detailing' || cap === 'car_detailing') return Boolean(s.can_detailing);
+              return true;
+            });
+          }
+          const sanitized = staffList.map(s =>
             isAdmin ? sanitizeStaffForAdmin(s) : sanitizeStaffForPublic(s)
           );
           res.writeHead(200, { 'Content-Type': 'application/json' });
-          return res.end(JSON.stringify(sanitized));
+          return res.end(JSON.stringify(isAdmin ? { success: true, staff: sanitized, staffList: sanitized } : sanitized));
         }
 
         // =====================================================================
@@ -3530,6 +3573,38 @@ const server = http.createServer(async (req, res) => {
           'updateLeadStage',
           'updateLead',
           'saveCustomer',
+          'getCustomerProfile',
+          'saveCustomerLocation',
+          'deleteCustomerLocation',
+          'saveVehicle',
+          'deleteVehicle',
+          'saveSolarInstallation',
+          'deleteSolarInstallation',
+          'getServices',
+          'saveService',
+          'deleteService',
+          'savePackage',
+          'deletePackage',
+          'getSolarPricingTiers',
+          'saveSolarPricingTier',
+          'deleteSolarPricingTier',
+          'getAddons',
+          'saveAddon',
+          'deleteAddon',
+          'getAdminSettings',
+          'saveAdminSettings',
+          'getBookings',
+          'getAllBookings',
+          'createBooking',
+          'updateBooking',
+          'cancelBooking',
+          'createServiceJob',
+          'verifySpecialJob',
+          'createTempRouteAssignment',
+          'endTempRouteAssignment',
+          'getTempRouteAssignments',
+          'generateDccDailyJobs',
+          'getDccDailyJobs',
           'updateCustomer',
           'deleteCustomer',
           'toggleCustomerActive',
@@ -3604,7 +3679,18 @@ const server = http.createServer(async (req, res) => {
         const adminReadOnlyActions = new Set([
           'verifyAdminSession',
           'getAllCustomers',
+          'getCustomerProfile',
           'getLeads',
+          'getServices',
+          'getPackages',
+          'getPackageCatalog',
+          'getSolarPricingTiers',
+          'getAddons',
+          'getAdminSettings',
+          'getBookings',
+          'getAllBookings',
+          'getTempRouteAssignments',
+          'getDccDailyJobs',
           'getStaffSequence',
           'getDailyCleanReports',
           'getSpecialJobs',
@@ -4056,9 +4142,9 @@ const server = http.createServer(async (req, res) => {
             return res.end(JSON.stringify({ success: false, error: 'Staff ID is required.' }));
           }
 
-          if (!/^\d{6}$/.test(newPin)) {
+          if (!/^\d{4,6}$/.test(newPin)) {
             res.writeHead(400, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: 'Staff PIN must be exactly 6 numeric digits.' }));
+            return res.end(JSON.stringify({ success: false, error: 'Staff PIN must be 4–6 numeric digits.' }));
           }
 
           if (isNeonConfigured()) {
@@ -4233,6 +4319,7 @@ const server = http.createServer(async (req, res) => {
           let id = (sData.id || sData.staffId || sData.staffCode || payload.id || payload.staffId || payload.staffCode || '').trim().toUpperCase();
           const phone = (sData.phone || payload.phone || '').trim();
           const rawPin = (sData.pin || payload.pin || '').toString().trim();
+          const hadExplicitStaffId = Boolean(id);
           const active = sData.active !== undefined ? (sData.active === true || sData.active === 'true' || sData.active === 'Yes' || sData.active === 'yes') : true;
 
           if (!name) {
@@ -4290,7 +4377,7 @@ const server = http.createServer(async (req, res) => {
               try {
                 const duplicateStaff = await repos.staff.findByPhone(normalizedPhone);
                 if (duplicateStaff && (duplicateStaff.id !== id && (duplicateStaff.staff_code || '').toUpperCase() !== id)) {
-                  res.writeHead(400, { 'Content-Type': 'application/json' });
+                  res.writeHead(409, { 'Content-Type': 'application/json' });
                   return res.end(JSON.stringify({
                     success: false,
                     error: `Mobile number ${normalizedPhone} is already registered to another staff member (${duplicateStaff.name}). Staff mobile number must be unique.`
@@ -4344,12 +4431,12 @@ const server = http.createServer(async (req, res) => {
             } else if (rawPin.startsWith('scrypt:') || rawPin.startsWith('sha256:')) {
               pinToStore = rawPin;
               displayPinToStore = idx >= 0 ? (appState.staffList[idx].displayPin || '') : '';
-            } else if (/^\d{6}$/.test(rawPin)) {
+            } else if (/^\d{4,6}$/.test(rawPin)) {
               pinToStore = hashPinScrypt(rawPin);
               displayPinToStore = rawPin;
             } else {
               res.writeHead(400, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ success: false, error: 'Staff PIN must be exactly 6 numeric digits.' }));
+              return res.end(JSON.stringify({ success: false, error: 'Staff PIN must be 4–6 numeric digits.' }));
             }
           } else if (existingHasPin || (idx >= 0 && appState.staffList[idx].pin)) {
             if (idx >= 0) {
@@ -4357,9 +4444,9 @@ const server = http.createServer(async (req, res) => {
               displayPinToStore = appState.staffList[idx].displayPin || '';
             }
           } else {
-            // New staff member with no PIN: Require explicit 6-digit PIN. Never default to 123456!
+            // New staff member with no PIN: Require explicit 4-6 digit PIN. Never default to 123456!
             res.writeHead(400, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: 'A 6-digit PIN is required to create a new staff member. (PIN is required for new staff)' }));
+            return res.end(JSON.stringify({ success: false, error: 'A 4–6 digit PIN is required to create a new staff member. (PIN is required for new staff)' }));
           }
 
           const existingStaff = idx >= 0 ? appState.staffList[idx] : null;
@@ -4465,109 +4552,56 @@ const server = http.createServer(async (req, res) => {
           const rawTeamName = sData.teamName !== undefined ? sData.teamName : (payload.teamName !== undefined ? payload.teamName : (sData.team_name !== undefined ? sData.team_name : (idx >= 0 ? (appState.staffList[idx].teamName || appState.staffList[idx].team_name || '') : '')));
           const rawOpScope = sData.operationalScope !== undefined ? sData.operationalScope : (payload.operationalScope !== undefined ? payload.operationalScope : (sData.operational_scope !== undefined ? sData.operational_scope : (idx >= 0 ? (appState.staffList[idx].operationalScope || appState.staffList[idx].operational_scope || '') : '')));
 
-          let validatedCap;
-          try {
-            validatedCap = staffCapabilityService.validateCapabilityCombination(rawWorkType, rawCaps);
-            if (existingStaff) {
-              await staffCapabilityService.checkCapabilityChangeConflicts(existingStaff.id, validatedCap.workType, validatedCap.serviceCapabilities);
-            }
-          } catch (capErr) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: capErr.message }));
-          }
+          // BRD v1.0: Derive 4 boolean capabilities from payload
+          const canDcc = Boolean(sData.can_dcc !== undefined ? sData.can_dcc : (payload.can_dcc !== undefined ? payload.can_dcc : (rawWorkType === 'dcc_only' || rawWorkType === 'dcc_and_services')));
+          const canCarWash = Boolean(sData.can_car_wash !== undefined ? sData.can_car_wash : (payload.can_car_wash !== undefined ? payload.can_car_wash : (rawCaps.includes('car_washing') || rawCaps.includes('car_wash'))));
+          const canSolar = Boolean(sData.can_solar !== undefined ? sData.can_solar : (payload.can_solar !== undefined ? payload.can_solar : rawCaps.includes('solar_cleaning')));
+          const canDetailing = Boolean(sData.can_detailing !== undefined ? sData.can_detailing : (payload.can_detailing !== undefined ? payload.can_detailing : (rawCaps.includes('detailing') || rawCaps.includes('car_detailing'))));
+          const validatedCap = staffCapabilityService.validateCapabilityCombination(rawWorkType, rawCaps, { can_dcc: canDcc, can_car_wash: canCarWash, can_solar: canSolar, can_detailing: canDetailing });
 
           if (isNeonPrimaryActive()) {
             try {
               const adminUser = 'admin';
+              const explicitCaps = {};
+              if (sData.can_dcc !== undefined || payload.can_dcc !== undefined) explicitCaps.can_dcc = canDcc;
+              if (sData.can_car_wash !== undefined || payload.can_car_wash !== undefined) explicitCaps.can_car_wash = canCarWash;
+              if (sData.can_solar !== undefined || payload.can_solar !== undefined) explicitCaps.can_solar = canSolar;
+              if (sData.can_detailing !== undefined || payload.can_detailing !== undefined) explicitCaps.can_detailing = canDetailing;
+
               const neonStaffRes = await adminService.saveStaffMember({
-                staffId: id,
+                id: sData.id || payload.id || null,
+                staffId: hadExplicitStaffId ? id : null,
                 name: name,
                 phone: normalizedPhone,
                 pin: rawPin,
                 photoUrl: photoUrl,
                 active: active,
-                email: email,
-                dateOfJoining: dateOfJoining || null,
-                aadharNumber: aadharNumber,
-                aadharFrontUrl: aadharFrontUrl,
-                aadharBackUrl: aadharBackUrl,
-                bankPassbookUrl: bankPassbookUrl,
-                panNumber: panNumber,
-                panCardUrl: panCardUrl,
-                drivingLicenseNumber: drivingLicenseNumber,
-                drivingLicenseUrl: drivingLicenseUrl,
-                salary: salary,
-                weeklyOff: weeklyOff,
+                status: sData.status ?? payload.status,
+                address: sData.address ?? payload.address,
+                dateOfJoining: sData.joining_date || dateOfJoining || null,
+                salary: sData.salary_amount !== undefined ? sData.salary_amount : salary,
+                weeklyOff: sData.weekly_off || weeklyOff,
+                ...explicitCaps,
                 workType: validatedCap.workType,
-                serviceCapabilities: validatedCap.serviceCapabilities,
-                designationId: rawDesigId,
-                reportsToId: rawReportsTo,
-                teamName: rawTeamName,
-                operationalScope: rawOpScope
+                serviceCapabilities: validatedCap.serviceCapabilities
               }, adminUser);
 
               if (!neonStaffRes || !neonStaffRes.success) {
-                res.writeHead(400, { 'Content-Type': 'application/json' });
+                res.writeHead((neonStaffRes && neonStaffRes.statusCode) || 400, { 'Content-Type': 'application/json' });
                 return res.end(JSON.stringify({ success: false, error: neonStaffRes ? neonStaffRes.error : 'Failed to save staff member.' }));
               }
 
-              const newObj = {
-                id,
-                name,
-                phone: normalizedPhone,
-                photoUrl: photoUrl,
-                pin: pinToStore,
-                displayPin: displayPinToStore,
-                active,
-                email,
-                dateOfJoining,
-                aadharNumber,
-                aadharFrontUrl,
-                aadharBackUrl,
-                bankPassbookUrl,
-                panNumber,
-                panCardUrl,
-                drivingLicenseNumber,
-                drivingLicenseUrl,
-                salary,
-                weeklyOff,
-                workType: validatedCap.workType,
-                work_type: validatedCap.workType,
-                serviceCapabilities: validatedCap.serviceCapabilities,
-                service_capabilities: validatedCap.serviceCapabilities,
-                designationId: rawDesigId,
-                designation_id: rawDesigId,
-                reportsToId: rawReportsTo,
-                reports_to_id: rawReportsTo,
-                teamName: rawTeamName,
-                team_name: rawTeamName,
-                operationalScope: rawOpScope,
-                operational_scope: rawOpScope
-              };
-              if (idx >= 0) {
-                appState.staffList[idx] = Object.assign({}, appState.staffList[idx], newObj);
-              } else {
-                appState.staffList.push(newObj);
-              }
-              saveLocalData(appState);
               invalidateLiveCustomersCache();
-
-              if (existingStaff && (phoneChanged || pinChanged || deactivated)) {
-                // Neon session revocation is handled by adminService with the resolved staff UUID.
-                if (pinChanged) {
-                  clearAllRateLimitsForIdentifier(newObj.id);
-                  if (newObj.phone) clearAllRateLimitsForIdentifier(newObj.phone);
-                }
-              }
-
               const allStaff = await adminService.getStaffList({ isAdmin: true });
               const sanitizedList = allStaff.map(s => sanitizeStaffForAdmin(s));
 
               res.writeHead(200, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({
                 success: true,
+                staffId: neonStaffRes.staffId,
+                staffCode: neonStaffRes.staffCode,
                 staffList: sanitizedList,
-                staff: sanitizeStaffForAdmin(newObj),
+                staff: neonStaffRes.staff,
                 cascaded: nameChanged,
                 message: neonStaffRes.message || 'Staff member saved successfully.'
               }));
@@ -5082,11 +5116,16 @@ const server = http.createServer(async (req, res) => {
             try {
               const adminUser = 'admin';
               const neonSaveRes = await adminService.saveCustomer(cust, adminUser);
+              if (!neonSaveRes || neonSaveRes.success === false) {
+                res.writeHead((neonSaveRes && neonSaveRes.statusCode) || 400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify(neonSaveRes || { success: false, error: 'Failed to save customer.' }));
+              }
               invalidateLiveCustomersCache();
+              broadcastAdminRealtimeEvent('CUSTOMERS_CHANGED', { customerId: neonSaveRes.customerId });
               res.writeHead(200, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify(neonSaveRes));
             } catch (err) {
-              res.writeHead(500, { 'Content-Type': 'application/json' });
+              res.writeHead(err.statusCode || 500, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: err.message }));
             }
           }
@@ -5491,11 +5530,12 @@ const server = http.createServer(async (req, res) => {
           const completedAt = payload.completedAtDevice || new Date().toISOString();
           const mutationId = payload.clientMutationId || crypto.randomUUID();
 
+          const mappedDccStatus = effectiveStatus === 'car_not_present' ? 'car_not_available' : effectiveStatus;
           if (isNeonConfigured()) {
             try {
-              if (!payload.subscriptionId || !payload.vehicleId) {
+              if (!payload.vehicleId) {
                 res.writeHead(400, { 'Content-Type': 'application/json' });
-                return res.end(JSON.stringify({ success: false, error: 'subscriptionId and vehicleId are required for Daily Clean recording.' }));
+                return res.end(JSON.stringify({ success: false, error: 'vehicleId is required for Daily Clean recording.' }));
               }
 
               let staff = null;
@@ -5515,50 +5555,59 @@ const server = http.createServer(async (req, res) => {
                 return res.end(JSON.stringify({ success: false, error: 'Forbidden: Staff member is not authorized for Daily Car Cleaning (DCC).' }));
               }
 
-              // Authorization: Ensure staff is assigned to the active subscription/route for this stop
-              if (staffSess && !adminSess && payload.subscriptionId) {
-                if (repos.staffAssignments && typeof repos.staffAssignments.findActiveBySubscriptionId === 'function') {
-                  const subAssign = await repos.staffAssignments.findActiveBySubscriptionId(payload.subscriptionId);
-                  if (subAssign && subAssign.staff_id && subAssign.staff_id !== staff.id) {
-                    res.writeHead(403, { 'Content-Type': 'application/json' });
-                    return res.end(JSON.stringify({ success: false, error: 'Forbidden: Subscription is assigned to another staff member.' }));
+              const vehicle = await repos.vehicles.findById(payload.vehicleId);
+              if (!vehicle) {
+                res.writeHead(404, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: `Vehicle '${payload.vehicleId}' not found` }));
+              }
+              if (payload.customerId && String(vehicle.customer_id) !== String(payload.customerId)) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: 'Vehicle does not belong to specified customer.' }));
+              }
+
+              const istDate = repos.dccDailyJobs.computeIstServiceDate(completedAt);
+              const existingDaily = await repos.dccDailyJobs.findByDateAndVehicle(istDate, vehicle.id);
+              const activeStop = repos.routes.findActiveStopByVehicleId
+                ? await repos.routes.findActiveStopByVehicleId(vehicle.id)
+                : null;
+
+              if (staffSess && !adminSess) {
+                let authorized = false;
+                if (existingDaily && String(existingDaily.assigned_staff_id) === String(staff.id)) {
+                  authorized = true;
+                } else if (activeStop) {
+                  if (String(activeStop.assigned_staff_id || '') === String(staff.id)) {
+                    authorized = true;
+                  } else if (repos.routes.findActiveTempAssignments) {
+                    const covers = await repos.routes.findActiveTempAssignments(activeStop.route_id);
+                    if (covers.some(c => String(c.cover_staff_id) === String(staff.id))) {
+                      authorized = true;
+                    }
                   }
                 }
-                if (repos.routes && repos.routes.findActiveStopBySubscriptionAndVehicle) {
-                  const activeStop = await repos.routes.findActiveStopBySubscriptionAndVehicle(payload.subscriptionId, payload.vehicleId);
-                  if (activeStop && activeStop.assigned_staff_id && activeStop.assigned_staff_id !== staff.id) {
-                    res.writeHead(403, { 'Content-Type': 'application/json' });
-                    return res.end(JSON.stringify({ success: false, error: 'Forbidden: You are not assigned to the active route for this stop.' }));
-                  }
+                if (!authorized && (existingDaily || activeStop)) {
+                  res.writeHead(403, { 'Content-Type': 'application/json' });
+                  return res.end(JSON.stringify({ success: false, error: 'Forbidden: You are not assigned to this vehicle route or daily job.' }));
                 }
               }
 
-              const istDate = repos.serviceLogs.computeIstServiceDate(completedAt);
-
-              // Phase 2 Pre-Alignment: Calculate in-house Haversine distance against customer location (non-blocking)
+              // Calculate in-house Haversine distance against customer location (non-blocking)
               let punchDistMeters = null;
               let punchVerified = null;
               let punchStatus = payload.punchVerificationStatus || 'pending';
 
               if (payload.punchLatitude !== undefined && payload.punchLongitude !== undefined && payload.punchLatitude !== null && payload.punchLongitude !== null) {
                 try {
-                  let custId = payload.customerId;
-                  if (!custId && payload.subscriptionId) {
-                    const sub = await repos.subscriptions.findById(payload.subscriptionId);
-                    if (sub) custId = sub.customer_id;
-                  }
-                  if (custId) {
-                    const custLoc = await repos.serviceLocations.findPrimaryByCustomerId(custId);
-                    if (custLoc && custLoc.latitude && custLoc.longitude) {
-                      punchDistMeters = repos.staffTracking.calculateHaversineDistanceMeters(
-                        custLoc.latitude, custLoc.longitude,
-                        payload.punchLatitude, payload.punchLongitude
-                      );
-                      punchVerified = (punchDistMeters <= 200);
-                      punchStatus = punchVerified ? 'verified' : 'out_of_range';
-                    } else {
-                      punchStatus = 'no_customer_coords';
-                    }
+                  const custLoc = vehicle.location_id
+                    ? await repos.serviceLocations.findById(vehicle.location_id)
+                    : await repos.serviceLocations.findPrimaryByCustomerId(vehicle.customer_id);
+                  if (custLoc && custLoc.latitude && custLoc.longitude) {
+                    punchDistMeters = repos.staffTracking.calculateHaversineDistanceMeters(
+                      custLoc.latitude, custLoc.longitude,
+                      payload.punchLatitude, payload.punchLongitude
+                    );
+                    punchVerified = (punchDistMeters <= 200);
+                    punchStatus = punchVerified ? 'verified' : 'out_of_range';
                   } else {
                     punchStatus = 'no_customer_coords';
                   }
@@ -5568,114 +5617,51 @@ const server = http.createServer(async (req, res) => {
               }
 
               const outcome = await db.withTransaction(async (client) => {
-                // 1. Idempotency replay by clientMutationId (with cross-entity check)
-                const existingByMut = await repos.serviceLogs.findByClientMutationId(mutationId, client);
+                const existingByMut = await repos.dccDailyJobs.findByClientMutationId(mutationId, client);
                 if (existingByMut) {
-                  if (
-                    existingByMut.job_id ||
-                    String(existingByMut.subscription_id || '') !== String(payload.subscriptionId) ||
-                    String(existingByMut.vehicle_id || '') !== String(payload.vehicleId)
-                  ) {
+                  if (String(existingByMut.vehicle_id || '') !== String(vehicle.id)) {
                     throw Object.assign(
-                      new Error(`clientMutationId '${mutationId}' has already been used for another record.`),
+                      new Error(`clientMutationId '${mutationId}' has already been used for another vehicle.`),
                       { statusCode: 400 }
                     );
                   }
-                  return { log: existingByMut, idempotent: true };
+                  return { log: existingByMut, job: existingByMut, idempotent: true };
                 }
 
-                // 2. Transactional DCC Eligibility Validation
-                const subRes = await client.query(
-                  `SELECT * FROM public.subscriptions WHERE id = $1 LIMIT 1`,
-                  [payload.subscriptionId]
-                );
-                const sub = subRes.rows[0] || null;
-                if (!sub) {
-                  throw Object.assign(new Error(`Ineligible for DCC: DCC subscription '${payload.subscriptionId}' not found.`), { statusCode: 400 });
-                }
-                if (sub.deleted_at) {
-                  throw Object.assign(new Error('Ineligible for DCC: DCC subscription has been deleted.'), { statusCode: 400 });
-                }
-                if (sub.status !== 'active') {
-                  throw Object.assign(new Error(`Ineligible for DCC: DCC subscription is not active (status: '${sub.status}').`), { statusCode: 400 });
-                }
-                if (payload.customerId && String(sub.customer_id) !== String(payload.customerId)) {
-                  throw Object.assign(new Error(`Ineligible for DCC: DCC subscription does not belong to customer '${payload.customerId}'.`), { statusCode: 400 });
-                }
-                const startStr = sub.start_date
-                  ? (sub.start_date instanceof Date ? sub.start_date.toISOString().split('T')[0] : String(sub.start_date).split('T')[0])
-                  : null;
-                if (startStr && istDate < startStr) {
-                  throw Object.assign(new Error(`Ineligible for DCC: DCC subscription has not started yet (starts on ${startStr}, requested for ${istDate}).`), { statusCode: 400 });
-                }
-                const endStr = sub.end_date
-                  ? (sub.end_date instanceof Date ? sub.end_date.toISOString().split('T')[0] : String(sub.end_date).split('T')[0])
-                  : null;
-                if (endStr && istDate > endStr) {
-                  throw Object.assign(new Error(`Ineligible for DCC: DCC subscription expired on ${endStr} (requested for ${istDate}).`), { statusCode: 400 });
-                }
-                const svRes = await client.query(
-                  `SELECT vehicle_id FROM public.subscription_vehicles WHERE subscription_id = $1`,
-                  [payload.subscriptionId]
-                );
-                if (svRes.rows && svRes.rows.length > 0 && !svRes.rows.some(sv => String(sv.vehicle_id) === String(payload.vehicleId))) {
-                  throw Object.assign(new Error(`Ineligible for DCC: Vehicle '${payload.vehicleId}' is not enrolled under subscription '${payload.subscriptionId}'.`), { statusCode: 400 });
+                if (existingDaily && existingDaily.status === 'completed' && mappedDccStatus !== 'completed' && !adminSess) {
+                  throw Object.assign(
+                    new Error('Cannot overwrite already completed daily clean without admin authorization'),
+                    { statusCode: 400 }
+                  );
                 }
 
-                // 3. Protect existing daily log from silent/unauthorized overwrite
-                const existingDaily = await repos.serviceLogs.findBySubscriptionVehicleAndDate(
-                  payload.subscriptionId,
-                  payload.vehicleId,
-                  istDate,
-                  client
-                );
-                if (existingDaily) {
-                  if (existingDaily.status === effectiveStatus) {
-                    return { log: existingDaily, idempotent: true };
-                  }
-                  if (existingDaily.status === 'completed' && effectiveStatus !== 'completed' && !adminSess) {
-                    throw Object.assign(
-                      new Error('Cannot overwrite already completed daily clean without admin authorization'),
-                      { statusCode: 400 }
-                    );
-                  }
-                  const resolved = await repos.serviceLogs.resolveConflict({
-                    id: existingDaily.id,
-                    status: effectiveStatus,
-                    notes: `${existingDaily.notes ? existingDaily.notes + ' | ' : ''}Updated via Daily Clean Photo: ${effectiveNotes}`,
-                    conflictResolved: true
-                  }, client);
-                  return { log: resolved, conflictResolved: true };
-                }
-
-                // 4. Record new DCC completion atomically with jobId: null
-                return repos.serviceLogs.recordCompletion({
-                  clientMutationId: mutationId,
-                  staffId: staff.id,
-                  subscriptionId: payload.subscriptionId,
-                  vehicleId: payload.vehicleId,
-                  jobId: null,
-                  serviceDate: istDate,
-                  status: effectiveStatus,
-                  completedAtDevice: completedAt,
-                  notes: effectiveNotes,
+                const punchRes = await repos.dccDailyJobs.punchDccJob({
+                  jobDate: istDate,
+                  bookingId: payload.bookingId || existingDaily?.booking_id || null,
+                  routeId: activeStop?.route_id || existingDaily?.route_id || null,
+                  routeStopId: activeStop?.id || existingDaily?.route_stop_id || null,
+                  vehicleId: vehicle.id,
+                  customerId: vehicle.customer_id,
+                  locationId: vehicle.location_id || activeStop?.location_id,
+                  assignedStaffId: existingDaily?.assigned_staff_id || staff.id,
+                  actualStaffId: staff.id,
+                  frequency: existingDaily?.frequency || 'daily',
+                  status: mappedDccStatus,
                   photoUrl: uploadedPhotoUrl,
-                  source: 'staff_portal',
-                  deviceMetadata: payload.deviceMetadata || null,
-                  carNotPresent: isCarNotPresent,
-                  tag: effectiveTag,
-                  punchLatitude: payload.punchLatitude !== undefined ? payload.punchLatitude : null,
-                  punchLongitude: payload.punchLongitude !== undefined ? payload.punchLongitude : null,
-                  punchAccuracyMeters: payload.punchAccuracyMeters !== undefined ? payload.punchAccuracyMeters : null,
-                  punchDistanceMeters: punchDistMeters,
-                  punchVerified: punchVerified,
-                  punchVerificationStatus: punchStatus,
-                  punchMetadata: payload.punchMetadata || null
+                  gpsLat: payload.punchLatitude !== undefined ? payload.punchLatitude : null,
+                  gpsLng: payload.punchLongitude !== undefined ? payload.punchLongitude : null,
+                  gpsAccuracy: payload.punchAccuracyMeters !== undefined ? payload.punchAccuracyMeters : null,
+                  gpsDistanceMeters: punchDistMeters,
+                  gpsVerified: punchVerified,
+                  clientMutationId: mutationId,
+                  notes: effectiveNotes,
+                  completedAt
                 }, client);
+                return { log: punchRes.job, job: punchRes.job, idempotent: punchRes.idempotent };
               });
 
               if (!outcome.idempotent) {
-                await broadcastAuthoritativeDailyCleanEvent(isCarNotPresent ? 'car_not_present' : (outcome.log.status === 'completed' ? 'completed' : outcome.log.status), {
+                await broadcastAuthoritativeDailyCleanEvent(isCarNotPresent ? 'car_not_present' : outcome.log.status, {
                   logId: outcome.log?.id,
                   log: outcome.log,
                   serviceDate: istDate,
@@ -5692,13 +5678,13 @@ const server = http.createServer(async (req, res) => {
               return res.end(JSON.stringify({
                 success: true,
                 log: outcome.log,
+                job: outcome.job,
                 photoUrl: uploadedPhotoUrl,
                 serviceDate: istDate,
-                idempotent: outcome.idempotent || false,
-                ...(outcome.conflictResolved ? { conflictResolved: true } : {})
+                idempotent: outcome.idempotent || false
               }));
             } catch (neonErr) {
-              console.error('Neon recordCompletion error:', neonErr.message);
+              console.error('Neon punchDccJob error:', neonErr.message);
               const statusCode = neonErr.statusCode || (/not found/i.test(neonErr.message) ? 404 : (/ineligible|cannot overwrite|required|already been used/i.test(neonErr.message) ? 400 : 500));
               res.writeHead(statusCode, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: neonErr.message }));
@@ -5805,14 +5791,13 @@ const server = http.createServer(async (req, res) => {
 
           if (isNeonConfigured()) {
             try {
-              const reports = await adminService.getDailyCleanReports({
-                startDate: payload.startDate || null,
-                endDate: payload.endDate || null,
+              const reports = await repos.dccDailyJobs.queryDailyJobs({
+                startDate: payload.startDate || payload.date || null,
+                endDate: payload.endDate || payload.date || null,
                 staffId: payload.staffId || null,
+                routeId: payload.routeId || null,
+                status: payload.status || null,
                 search: payload.search || null,
-                hasPhoto: payload.hasPhoto || null,
-                carNotPresent: payload.carNotPresent || null,
-                tag: payload.tag || null,
                 limit: payload.limit ? parseInt(payload.limit, 10) : 200,
                 offset: payload.offset ? parseInt(payload.offset, 10) : 0
               });
@@ -5918,30 +5903,37 @@ const server = http.createServer(async (req, res) => {
             }));
           }
 
-          if (!payload.reportId) {
+          const targetReportId = payload.reportId || payload.dccJobId;
+          if (!targetReportId) {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: 'reportId is required' }));
           }
 
           if (isNeonConfigured()) {
             try {
-              const resObj = await adminService.updateDailyCleanReportStatus({
-                reportId: payload.reportId,
+              const allowed = ['auto_generated', 'completed', 'car_not_available', 'missed'];
+              if (!allowed.includes(payload.status)) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: `Invalid DCC status '${payload.status}'.` }));
+              }
+              const updated = await repos.dccDailyJobs.updateStatusByAdmin(targetReportId, {
                 status: payload.status,
-                reason: payload.reason || '',
-                adminUser: adminSess.username || 'admin'
+                adminNotes: payload.reason || null
               });
+              if (!updated) {
+                res.writeHead(404, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: 'DCC job not found' }));
+              }
               await broadcastAuthoritativeDailyCleanEvent('updated', {
-                reportId: payload.reportId,
+                reportId: targetReportId,
                 status: payload.status,
-                serviceDate: resObj.report?.service_date
+                serviceDate: updated.job_date
               });
               res.writeHead(200, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify(resObj));
+              return res.end(JSON.stringify({ success: true, job: updated, report: updated }));
             } catch (err) {
               console.error('updateDailyCleanReportStatus error:', err.message);
-              const statusCode = err.statusCode || (/not found/i.test(err.message) ? 404 : (/required|valid|cannot modify|non-dcc/i.test(err.message) ? 400 : 500));
-              res.writeHead(statusCode, { 'Content-Type': 'application/json' });
+              res.writeHead(400, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: err.message }));
             }
           }
@@ -6076,6 +6068,10 @@ const server = http.createServer(async (req, res) => {
           if (!staffIdentifier) {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: 'staffId is required' }));
+          }
+          if (payload.latitude === undefined || payload.latitude === null || payload.longitude === undefined || payload.longitude === null || !Number.isFinite(Number(payload.latitude)) || !Number.isFinite(Number(payload.longitude))) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Valid latitude and longitude coordinates are required' }));
           }
 
           if (isNeonConfigured()) {
@@ -6214,6 +6210,14 @@ const server = http.createServer(async (req, res) => {
                 payload.staffId,
                 adminSess.username || 'admin'
               );
+              const sKey = String(pingResult?.staff_id || payload.staffId);
+              const clients = global.__staffPingSseClients && global.__staffPingSseClients.get(sKey);
+              if (clients && clients.size > 0) {
+                const msg = `data: ${JSON.stringify({ type: 'LOCATION_PING', pings: [pingResult] })}\n\n`;
+                for (const c of clients) {
+                  try { c.write(msg); } catch (_) {}
+                }
+              }
               res.writeHead(200, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify(pingResult));
             } catch (pingErr) {
@@ -6385,89 +6389,13 @@ const server = http.createServer(async (req, res) => {
 
           try {
             const adminUser = 'admin';
-            if (isNeonConfigured()) {
-              const jd = payload.jobData || payload;
-              const targetStaffId = jd.staffId || jd.assignedStaffId || jd.assignedCleanerId || null;
-              let resolvedStaff = null;
-              if (targetStaffId && String(targetStaffId).toLowerCase() !== 'unassigned') {
-                resolvedStaff = await seeStaffCapabilityService.resolveStaffRecord(targetStaffId);
-                if (!resolvedStaff) {
-                  res.writeHead(400, { 'Content-Type': 'application/json' });
-                  return res.end(JSON.stringify({ success: false, error: `Staff '${targetStaffId}' not found.` }));
+              if (isNeonConfigured()) {
+                const jd = payload.jobData || payload;
+                const result = await adminService.assignSpecialJob(jd, adminUser);
+                if (!result || result.success === false) {
+                  res.writeHead((result && result.statusCode) || 400, { 'Content-Type': 'application/json' });
+                  return res.end(JSON.stringify(result || { success: false, error: 'Failed to assign special job.' }));
                 }
-              }
-
-              const catId = jd.serviceCategoryId || jd.serviceCategory || null;
-              const svc = jd.serviceIdOrCode
-                ? (await seeCatalogueService.getServiceDetail(jd.serviceIdOrCode))
-                : (catId ? (await seeCatalogueService.listServices({ categoryId: catId, status: 'active' }))[0] : null);
-
-              // Delegate to canonical SEE locked job creation + assignment when customerId, locationId, and active SEE service exist
-              if (svc && jd.customerId && jd.locationId) {
-                try {
-                  const job = await seeExecutionService.createCanonicalJob({
-                    customerId: jd.customerId,
-                    vehicleId: jd.vehicleId || null,
-                    locationId: jd.locationId,
-                    serviceIdOrCode: svc.id,
-                    serviceType: jd.serviceType || null,
-                    packageCode: jd.packageCode || null,
-                    packageDetails: jd.packageDetails || null,
-                    seaterType: jd.seaterType || null,
-                    panelCount: jd.panelCount ?? null,
-                    siteDetails: jd.siteDetails || null,
-                    sequenceOrder: jd.sequenceOrder ?? null,
-                    servicePrice: jd.servicePrice ?? 0.00,
-                    paymentStatus: jd.paymentStatus || 'pending',
-                    bookingSource: jd.bookingSource || 'admin',
-                    scheduledDate: jd.scheduledDate || null,
-                    scheduledTime: jd.scheduledTime || jd.tentativeTime || null,
-                    city: jd.city || null,
-                    zone: jd.zone || null,
-                    instructions: jd.specialInstructions || null,
-                    entitlementAccountId: jd.entitlementAccountId || null,
-                    purchaseSnapshotId: jd.purchaseSnapshotId || null,
-                    staffId: resolvedStaff ? resolvedStaff.id : null,
-                    actor: adminUser
-                  });
-                  const fullJob = await repos.serviceJobs.findById(job.id);
-                  const enrichedJob = enrichJobForApi(fullJob || job, resolvedStaff);
-                  invalidateLiveCustomersCache();
-                  broadcastAdminRealtimeEvent('SPECIAL_JOB_CHANGED', { action: 'assigned', jobId: enrichedJob.id });
-                  res.writeHead(200, { 'Content-Type': 'application/json' });
-                  return res.end(JSON.stringify({ success: true, job: enrichedJob, message: 'Job assigned via SEE' }));
-                } catch (seeErr) {
-                  res.writeHead(400, { 'Content-Type': 'application/json' });
-                  return res.end(JSON.stringify({ success: false, error: seeErr.message }));
-                }
-              }
-
-              // Legacy composite-payload fallback (e.g. inline vehicleDetails without locationId)
-              if (resolvedStaff) {
-                const reqEquip = Array.isArray(svc?.execution_config?.required_equipment) ? svc.execution_config.required_equipment : [];
-                const allowConcurrent = Boolean(svc?.execution_config?.allow_concurrent);
-                const elig = await seeStaffCapabilityService.evaluateStaffEligibility(resolvedStaff.id, {
-                  serviceId: svc ? svc.id : null,
-                  serviceCode: svc ? svc.service_code : null,
-                  serviceCategoryId: catId,
-                  city: jd.city || null,
-                  zone: jd.zone || null,
-                  scheduledDate: jd.scheduledDate || null,
-                  scheduledTime: jd.scheduledTime || jd.tentativeTime || null,
-                  durationMinutes: svc ? svc.expected_duration_minutes : 60,
-                  allowConcurrent,
-                  requiredEquipment: reqEquip
-                });
-                if (!elig.eligible) {
-                  res.writeHead(400, { 'Content-Type': 'application/json' });
-                  return res.end(JSON.stringify({ success: false, error: `Staff ineligible: ${elig.reasons.join('; ')}` }));
-                }
-              }
-              const result = await adminService.assignSpecialJob(jd, adminUser);
-              if (!result || result.success === false) {
-                res.writeHead(400, { 'Content-Type': 'application/json' });
-                return res.end(JSON.stringify(result || { success: false, error: 'Failed to assign special job.' }));
-              }
               invalidateLiveCustomersCache();
               broadcastAdminRealtimeEvent('SPECIAL_JOB_CHANGED', { action: 'assigned', jobId: result.job?.id });
               res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -6549,88 +6477,10 @@ const server = http.createServer(async (req, res) => {
             const adminUser = 'admin';
             if (isNeonConfigured()) {
               const jd = payload.jobData || payload;
-              const toStaffId = jd.toStaffId || jd.newStaffId || jd.targetStaffId || null;
-              const isUnassign = (jd.unassign === true || toStaffId === 'unassigned');
-              if (jd.jobId) {
-                const job = await repos.serviceJobs.findById(jd.jobId);
-                if (job && (await seeExecutionService.detectSeeManagedJob(job))) {
-                  if (isUnassign) {
-                    try {
-                      const unassignedJob = await seeExecutionService.unassignJob(jd.jobId, adminUser, { reason: jd.reason });
-                      invalidateLiveCustomersCache();
-                      broadcastAdminRealtimeEvent('SPECIAL_JOB_CHANGED', { action: 'unassigned', jobId: unassignedJob.id });
-                      res.writeHead(200, { 'Content-Type': 'application/json' });
-                      return res.end(JSON.stringify({
-                        success: true,
-                        message: 'SEE job unassigned successfully.',
-                        unassigned: true,
-                        jobId: unassignedJob.id,
-                        status: unassignedJob.status
-                      }));
-                    } catch (seeErr) {
-                      res.writeHead(400, { 'Content-Type': 'application/json' });
-                      return res.end(JSON.stringify({ success: false, error: seeErr.message }));
-                    }
-                  }
-                  if (toStaffId) {
-                    const targetStaff = await seeStaffCapabilityService.resolveStaffRecord(toStaffId);
-                    if (!targetStaff) {
-                      res.writeHead(400, { 'Content-Type': 'application/json' });
-                      return res.end(JSON.stringify({ success: false, error: `Staff '${toStaffId}' not found.` }));
-                    }
-                    try {
-                      const updatedJob = await seeExecutionService.assignJob(jd.jobId, targetStaff.id, adminUser, {
-                        scheduledTime: jd.scheduledTime !== undefined ? jd.scheduledTime : jd.tentativeTime,
-                        sequenceOrder: jd.sequenceOrder,
-                        reason: jd.reason
-                      });
-                      const fullJob = await repos.serviceJobs.findById(updatedJob.id);
-                      const enrichedJob = enrichJobForApi(fullJob || updatedJob, targetStaff);
-                      invalidateLiveCustomersCache();
-                      broadcastAdminRealtimeEvent('SPECIAL_JOB_CHANGED', { action: 'reassigned', jobId: enrichedJob.id });
-                      res.writeHead(200, { 'Content-Type': 'application/json' });
-                      return res.end(JSON.stringify({
-                        success: true,
-                        jobId: enrichedJob.id,
-                        job: enrichedJob,
-                        assignedStaff: {
-                          id: targetStaff.id,
-                          staffCode: targetStaff.staff_code,
-                          name: targetStaff.name
-                        },
-                        message: 'Reassigned via SEE'
-                      }));
-                    } catch (seeErr) {
-                      res.writeHead(400, { 'Content-Type': 'application/json' });
-                      return res.end(JSON.stringify({ success: false, error: seeErr.message }));
-                    }
-                  }
-                }
-                if (!isUnassign && toStaffId) {
-                  const targetStaff = await seeStaffCapabilityService.resolveStaffRecord(toStaffId);
-                  if (!targetStaff) {
-                    res.writeHead(400, { 'Content-Type': 'application/json' });
-                    return res.end(JSON.stringify({ success: false, error: `Staff '${toStaffId}' not found.` }));
-                  }
-                  // Non-SEE job: still enforce SEE capability/schedule/equipment check before legacy reassign
-                  if (job) {
-                    const elig = await seeStaffCapabilityService.evaluateStaffEligibility(targetStaff.id, {
-                      serviceCategoryId: job.service_category_id,
-                      city: job.city || null,
-                      zone: job.zone || null,
-                      scheduledDate: job.scheduled_date || null,
-                      scheduledTime: (jd.scheduledTime !== undefined ? jd.scheduledTime : (jd.tentativeTime !== undefined ? jd.tentativeTime : job.scheduled_time)) || null
-                    });
-                    if (!elig.eligible) {
-                      res.writeHead(400, { 'Content-Type': 'application/json' });
-                      return res.end(JSON.stringify({ success: false, error: `Staff ineligible: ${elig.reasons.join('; ')}` }));
-                    }
-                  }
-                }
-              }
+              const isUnassign = (jd.unassign === true || jd.toStaffId === 'unassigned' || jd.newStaffId === 'unassigned' || jd.targetStaffId === 'unassigned');
               const result = await adminService.reassignSpecialJob(jd, adminUser);
               if (!result || result.success === false) {
-                res.writeHead(400, { 'Content-Type': 'application/json' });
+                res.writeHead((result && result.statusCode) || 400, { 'Content-Type': 'application/json' });
                 return res.end(JSON.stringify(result || { success: false, error: 'Failed to reassign job.' }));
               }
               invalidateLiveCustomersCache();
@@ -6821,192 +6671,1126 @@ const server = http.createServer(async (req, res) => {
           }
         }
 
-        // Public / Authenticated: Get Canonical Service Catalog (DB-driven when Neon is configured)
+        // Public / Authenticated: Get Canonical Service Catalog
         if (payload.action === 'getServiceCatalog') {
-          try {
-            if (isNeonConfigured()) {
-              const dbServices = await seeCatalogueService.listServices({ status: 'active' });
-              if (dbServices && dbServices.length > 0) {
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                return res.end(JSON.stringify({
-                  success: true,
-                  source: 'database',
-                  services: dbServices,
-                  categories: serviceCatalog.SERVICE_CATEGORIES,
-                  seaterTypes: serviceCatalog.SEATER_TYPES,
-                  solarConfig: serviceCatalog.SOLAR_UNIT_CONFIG
-                }));
-              }
-            }
-          } catch (e) {
-            console.warn('[SEE] getServiceCatalog DB fallback:', e.message);
-          }
           res.writeHead(200, { 'Content-Type': 'application/json' });
           return res.end(JSON.stringify({
             success: true,
-            source: 'legacy_fallback',
-            categories: serviceCatalog.SERVICE_CATEGORIES,
-            seaterTypes: serviceCatalog.SEATER_TYPES,
-            solarConfig: serviceCatalog.SOLAR_UNIT_CONFIG
+            categories: [
+              { id: 'daily_car_cleaning', name: 'Daily Car Cleaning' },
+              { id: 'car_washing', name: 'Car Washing' },
+              { id: 'solar_cleaning', name: 'Solar Panel Cleaning' },
+              { id: 'detailing', name: 'Detailing' }
+            ],
+            seaterTypes: ['5_seater', '5_plus_seater'],
+            solarConfig: { minPanels: 10, defaultPanels: 20 }
           }));
         }
 
-        // Public / Admin: Get Packages & Entitlements Catalog (DB-driven when Neon is configured)
-        if (payload.action === 'getPackageCatalog') {
+        // BRD Catalog CRUD: getServices, saveService, getAddons, saveAddon, getSolarPricingTiers, saveSolarPricingTier, savePackage, getAdminSettings, saveAdminSettings
+        if (payload.action === 'getServices') {
           try {
-            let catalog = [];
-            if (isNeonConfigured()) {
-              const dbPkgs = await seeCatalogueService.listPackages({ status: 'active' });
-              if (dbPkgs && dbPkgs.length > 0) {
-                catalog = dbPkgs;
-              }
-            }
-            if (catalog.length === 0) {
-              catalog = packageService.getPackageCatalog();
-            }
+            const svcs = isNeonConfigured() ? await repos.catalog.findAllServices() : [];
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: true, catalog }));
+            return res.end(JSON.stringify({ success: true, services: svcs }));
           } catch (err) {
-            console.error('getPackageCatalog error:', err.message);
             res.writeHead(500, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: err.message }));
           }
         }
 
-        // Admin: Get Packages for a Specific Customer
-        if (payload.action === 'getCustomerPackages') {
+        if (payload.action === 'saveService') {
           try {
-            const customerId = payload.customerId || payload.id;
-            if (!customerId) {
+            const d = payload.service || payload;
+            if (!['dcc', 'car_wash', 'solar', 'detailing'].includes(d.category)) {
               res.writeHead(400, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ success: false, error: 'Customer ID is required' }));
+              return res.end(JSON.stringify({ success: false, error: 'Invalid service category; must be dcc, car_wash, solar, or detailing' }));
             }
-            const packages = await packageService.getCustomerPackages(customerId);
+            if (!d.name || !String(d.name).trim()) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Service name is required' }));
+            }
+            const svc = await repos.catalog.saveService({ id: d.id || null, category: d.category, name: String(d.name).trim(), description: d.description || null, price5Seater: d.price_5_seater ?? d.price5Seater ?? null, price5PlusSeater: d.price_5_plus_seater ?? d.price5PlusSeater ?? null, isActive: d.is_active !== false, sortOrder: d.sort_order ?? 0 });
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: true, packages }));
+            return res.end(JSON.stringify({ success: true, service: svc }));
           } catch (err) {
-            console.error('getCustomerPackages error:', err.message);
-            res.writeHead(500, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: err.message }));
-          }
-        }
-
-        // Admin: Sell / Assign Package to Customer (Enforces admin auth & SEE routing)
-        if (payload.action === 'sellCustomerPackage') {
-          try {
-            const adminSess = await resolveAdminSession(token);
-            if (!adminSess) {
-              res.writeHead(401, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin authentication required' }));
-            }
-            const adminUser = adminSess.username || adminSess.user || 'admin';
-            const packageData = payload.packageData || payload.data || payload;
-            if (isNeonConfigured() && (packageData.packageCode || packageData.packageId)) {
-              const seePkg = await seeCatalogueService.getPackageDetail(packageData.packageId || packageData.packageCode);
-              if (seePkg) {
-                const seeResult = await seeEntitlementService.createPurchase({
-                  customerId: packageData.customerId || packageData.id,
-                  vehicleId: packageData.vehicleId || null,
-                  locationId: packageData.locationId || null,
-                  packageIdOrCode: seePkg.id,
-                  vehicleSegment: packageData.vehicleSegment || packageData.seaterType || null,
-                  city: packageData.city || null,
-                  zone: packageData.zone || null,
-                  quantity: packageData.totalQuantity || packageData.quantity || 1,
-                  discountAmount: packageData.discountAmount || 0,
-                  actor: adminUser
-                });
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                return res.end(JSON.stringify({ success: true, package: seeResult.snapshot, accounts: seeResult.accounts, message: 'Package assigned via SEE' }));
-              }
-            }
-            const result = await packageService.sellPackage(packageData, adminUser);
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: true, package: result, message: 'Package assigned successfully' }));
-          } catch (err) {
-            console.error('sellCustomerPackage error:', err.message);
             res.writeHead(400, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: err.message }));
           }
         }
 
-        // Admin: Redeem Package Entitlement (Enforces admin auth & SEE routing)
-        if (payload.action === 'redeemPackageEntitlement') {
+        if (payload.action === 'savePackage') {
           try {
-            const adminSess = await resolveAdminSession(token);
-            if (!adminSess) {
-              res.writeHead(401, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin authentication required' }));
+            const d = payload.packageData || payload;
+            const name = String(d.name || '').trim();
+            const items = Array.isArray(d.items) ? d.items : [];
+            const validityDays = Number(d.validity_days ?? d.validityDays);
+            if (!name || items.length === 0 || !Number.isFinite(validityDays) || validityDays <= 0) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Package name, items, and positive validity_days are required' }));
             }
-            const adminUser = adminSess.username || adminSess.user || 'admin';
-            const redemptionData = payload.redemptionData || payload.data || payload;
-            if (isNeonConfigured() && (redemptionData.accountId || redemptionData.entitlementAccountId)) {
-              const seeRes = await seeEntitlementService.mutateEntitlement({
-                accountId: redemptionData.accountId || redemptionData.entitlementAccountId,
-                entryType: 'consume',
-                quantity: redemptionData.quantity || 1,
-                idempotencyKey: redemptionData.idempotencyKey || null,
-                reason: redemptionData.reason || redemptionData.notes || 'Admin redemption',
-                actor: adminUser
-              });
-              res.writeHead(200, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ success: true, redemption: seeRes.ledgerEntry, account: seeRes.account, message: 'Entitlement redeemed via SEE' }));
+            const pkg = await repos.catalog.savePackage({ id: d.id || null, name, description: d.description || null, price5Seater: d.price_5_seater ?? d.price5Seater ?? null, price5PlusSeater: d.price_5_plus_seater ?? d.price5PlusSeater ?? null, validityDays, items, isActive: d.is_active !== false });
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, package: pkg }));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'getSolarPricingTiers') {
+          try {
+            const tiers = isNeonConfigured() ? await repos.catalog.findAllSolarTiers() : [];
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, tiers }));
+          } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'saveSolarPricingTier') {
+          try {
+            const d = payload.tier || payload;
+            const minP = Number(d.min_panels ?? d.minPanels);
+            const maxP = (d.max_panels !== undefined && d.max_panels !== null) ? Number(d.max_panels) : null;
+            const rate = Number(d.per_panel_rate ?? d.perPanelRate ?? 0);
+            const minOne = Number(d.min_billing_onetime ?? d.minBillingOnetime ?? 0);
+            const minAmc = Number(d.min_billing_amc ?? d.minBillingAmc ?? 0);
+            const tierName = String(d.tier_name || d.tierName || '').trim();
+            if (!tierName) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'tier_name is required' }));
             }
-            const result = await packageService.redeemPackage(redemptionData, adminUser);
+            if (!Number.isFinite(minP) || minP < 1 || rate < 0 || minOne < 0 || minAmc < 0 || (maxP !== null && maxP < minP)) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Invalid solar pricing tier bounds or rates' }));
+            }
+            const tier = await repos.catalog.saveSolarTier({ id: d.id || null, tierName, minPanels: minP, maxPanels: maxP, perPanelRate: rate, minBillingOnetime: minOne, minBillingAmc: minAmc, isActive: d.is_active !== false });
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, tier }));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'getAddons') {
+          try {
+            const addons = isNeonConfigured() ? await repos.catalog.findAllAddons() : [];
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, addons }));
+          } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'saveAddon') {
+          try {
+            const d = payload.addon || payload;
+            const name = String(d.name || '').trim();
+            const price = Number(d.price);
+            const qty = Number(d.default_quantity ?? d.defaultQuantity ?? 1);
+            if (!name || !Number.isFinite(price) || price < 0 || !Number.isInteger(qty) || qty < 1) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Addon name, price >= 0, and default_quantity >= 1 required' }));
+            }
+            const addon = await repos.catalog.saveAddon({ id: d.id || null, name, price, defaultQuantity: qty, isActive: d.is_active !== false });
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, addon }));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'getAdminSettings') {
+          try {
+            const allSettings = isNeonConfigured() ? await repos.settings.getAllAppSettings() : {};
+            const rawH = allSettings.auto_verify_hours;
+            const parsedH = (rawH && typeof rawH === 'object') ? Number(rawH.hours ?? rawH.value ?? 24) : Number(rawH ?? 24);
+            const effectiveHours = (Number.isFinite(parsedH) && parsedH > 0) ? parsedH : 24;
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, settings: { ...allSettings, auto_verify_hours: effectiveHours } }));
+          } catch (err) {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, settings: { auto_verify_hours: 24 } }));
+          }
+        }
+
+        if (payload.action === 'saveAdminSettings') {
+          try {
+            const hours = Number(payload.auto_verify_hours);
+            if (!Number.isFinite(hours) || hours <= 0 || hours > 720) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'auto_verify_hours must be between 1 and 720' }));
+            }
+            if (isNeonConfigured()) {
+              await repos.settings.setAppSetting('auto_verify_hours', hours, 'admin');
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, settings: { auto_verify_hours: hours } }));
+          } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'deleteService') {
+          try {
+            const id = payload.serviceId || payload.id;
+            const deleted = isNeonConfigured() ? await repos.catalog.deleteService(id) : null;
+            if (!deleted) {
+              res.writeHead(404, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Service not found' }));
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, service: deleted }));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'deletePackage') {
+          try {
+            const id = payload.packageId || payload.id;
+            const deleted = isNeonConfigured() ? await repos.catalog.deletePackage(id) : null;
+            if (!deleted) {
+              res.writeHead(404, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Package not found' }));
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, package: deleted }));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'deleteSolarPricingTier') {
+          try {
+            const id = payload.tierId || payload.id;
+            const deleted = isNeonConfigured() ? await repos.catalog.deleteSolarTier(id) : null;
+            if (!deleted) {
+              res.writeHead(404, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Solar pricing tier not found' }));
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, tier: deleted }));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'deleteAddon') {
+          try {
+            const id = payload.addonId || payload.id;
+            const deleted = isNeonConfigured() ? await repos.catalog.deleteAddon(id) : null;
+            if (!deleted) {
+              res.writeHead(404, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Addon not found' }));
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, addon: deleted }));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'getCustomerProfile') {
+          try {
+            if (!isNeonConfigured()) {
+              res.writeHead(503, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Database not configured' }));
+            }
+            const customerId = payload.customerId || payload.id;
+            const customer = customerId ? await repos.customers.findById(customerId) : null;
+            if (!customer) {
+              res.writeHead(404, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Customer not found' }));
+            }
+            const [addresses, vehicles, solarInstallations, bookings, serviceJobs] = await Promise.all([
+              repos.serviceLocations.findByCustomerId(customer.id),
+              repos.vehicles.findByCustomerId(customer.id),
+              repos.solarInstallations.findByCustomerId(customer.id),
+              repos.bookings.findAll({ customerId: customer.id }),
+              repos.serviceJobs.findByCustomerId(customer.id)
+            ]);
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({
               success: true,
-              redemption: result.redemption,
-              package: result.package,
-              message: 'Entitlement redeemed successfully'
+              profile: {
+                viewOnly: true,
+                customer,
+                addresses,
+                vehicles,
+                solarInstallations,
+                bookings,
+                serviceJobs
+              }
             }));
           } catch (err) {
-            console.error('redeemPackageEntitlement error:', err.message);
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: err.message }));
-          }
-        }
-
-        // Admin: Cancel Customer Package
-        if (payload.action === 'cancelCustomerPackage') {
-          try {
-            const adminSess = await resolveAdminSession(token);
-            const adminUser = adminSess?.username || adminSess?.user || 'admin';
-            const packageId = payload.packageId || payload.id;
-            const reason = payload.reason || payload.cancelReason || 'Cancelled by admin';
-            if (!packageId) {
-              res.writeHead(400, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ success: false, error: 'Package ID is required' }));
-            }
-            const result = await packageService.cancelPackage(packageId, reason, adminUser);
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: true, package: result, message: 'Package cancelled successfully' }));
-          } catch (err) {
-            console.error('cancelCustomerPackage error:', err.message);
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: err.message }));
-          }
-        }
-
-        // Admin: Get Package Redemption History
-        if (payload.action === 'getPackageRedemptionHistory') {
-          try {
-            const packageId = payload.packageId || payload.id;
-            if (!packageId) {
-              res.writeHead(400, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ success: false, error: 'Package ID is required' }));
-            }
-            const redemptions = await packageService.getPackageRedemptions(packageId);
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: true, redemptions }));
-          } catch (err) {
-            console.error('getPackageRedemptionHistory error:', err.message);
             res.writeHead(500, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: err.message }));
           }
         }
 
-        // Admin: Create Service Booking (Enforces admin auth & SEE eligibility)
+        if (payload.action === 'saveCustomerLocation') {
+          try {
+            if (!isNeonConfigured()) {
+              res.writeHead(503, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Database not configured' }));
+            }
+            const d = payload.location || payload;
+            const customerId = d.customerId || d.customer_id || payload.customerId;
+            const cust = customerId ? await repos.customers.findById(customerId) : null;
+            if (!cust) {
+              res.writeHead(404, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Customer not found' }));
+            }
+            const addressText = String(d.addressText || d.address_text || '').trim();
+            if (!addressText && !(d.locationId || d.id)) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'addressText is required' }));
+            }
+            const locId = d.locationId || d.id || null;
+            let location = null;
+            if (locId) {
+              location = await repos.serviceLocations.updateLocation(locId, {
+                label: d.label,
+                addressText: addressText || undefined,
+                addressTextHi: d.addressTextHi || d.address_text_hi,
+                parkingDetails: d.parkingDetails || d.parking_details,
+                googleMapsUrl: d.googleMapsUrl || d.google_maps_url,
+                latitude: d.latitude,
+                longitude: d.longitude,
+                isPrimary: d.isPrimary ?? d.is_primary
+              });
+              if (!location) {
+                res.writeHead(404, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: 'Location not found' }));
+              }
+            } else {
+              location = await repos.serviceLocations.createLocation({
+                customerId: cust.id,
+                label: d.label || 'Primary',
+                addressText,
+                addressTextHi: d.addressTextHi || d.address_text_hi || null,
+                parkingDetails: d.parkingDetails || d.parking_details || null,
+                googleMapsUrl: d.googleMapsUrl || d.google_maps_url || null,
+                latitude: d.latitude ?? null,
+                longitude: d.longitude ?? null,
+                isPrimary: Boolean(d.isPrimary ?? d.is_primary)
+              });
+            }
+            invalidateLiveCustomersCache();
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, location }));
+          } catch (err) {
+            res.writeHead(err.statusCode || 400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'deleteCustomerLocation') {
+          try {
+            if (!isNeonConfigured()) {
+              res.writeHead(503, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Database not configured' }));
+            }
+            const locId = payload.locationId || payload.id;
+            const loc = locId ? await repos.serviceLocations.findById(locId) : null;
+            if (!loc) {
+              res.writeHead(404, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Location not found' }));
+            }
+            const [vehicles, solars] = await Promise.all([
+              repos.vehicles.findByCustomerId(loc.customer_id),
+              repos.solarInstallations.findByCustomerId(loc.customer_id)
+            ]);
+            if (vehicles.some((v) => String(v.location_id) === String(loc.id)) || solars.some((s) => String(s.location_id) === String(loc.id))) {
+              res.writeHead(409, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Cannot delete location referenced by active vehicles or solar installations' }));
+            }
+            await repos.serviceLocations.softDelete(loc.id);
+            invalidateLiveCustomersCache();
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true }));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'saveVehicle') {
+          try {
+            if (!isNeonConfigured()) {
+              res.writeHead(503, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Database not configured' }));
+            }
+            const d = payload.vehicle || payload;
+            const customerId = d.customerId || d.customer_id || payload.customerId;
+            const cust = customerId ? await repos.customers.findById(customerId) : null;
+            if (!cust) {
+              res.writeHead(404, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Customer not found' }));
+            }
+            const locationId = d.locationId || d.location_id || null;
+            const loc = locationId ? await repos.serviceLocations.findById(locationId) : null;
+            if (!loc || String(loc.customer_id) !== String(cust.id)) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Valid locationId belonging to customer is required' }));
+            }
+            const seaterType = d.seaterType || d.seater_type || d.carType || d.car_type;
+            if (!['5_seater', '5_plus_seater'].includes(seaterType)) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'seaterType must be 5_seater or 5_plus_seater' }));
+            }
+            const regNo = String(d.registrationNo || d.registration_no || d.carReg || '').trim();
+            if (!regNo) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'registrationNo is required' }));
+            }
+            const vehicleId = d.vehicleId || d.id || null;
+            const existingDup = await repos.vehicles.findByCustomerAndReg(cust.id, regNo);
+            if (existingDup && String(existingDup.id) !== String(vehicleId || '')) {
+              res.writeHead(409, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: `Vehicle with registration '${regNo}' already exists for this customer` }));
+            }
+            let vehicle = null;
+            if (vehicleId) {
+              vehicle = await repos.vehicles.updateVehicle(vehicleId, {
+                locationId: loc.id,
+                registrationNo: regNo,
+                seaterType,
+                carModel: d.carModel ?? d.car_model ?? d.model,
+                carColor: d.carColor ?? d.car_color ?? d.color
+              });
+              if (!vehicle) {
+                res.writeHead(404, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: 'Vehicle not found' }));
+              }
+            } else {
+              vehicle = await repos.vehicles.createVehicle({
+                customerId: cust.id,
+                locationId: loc.id,
+                registrationNo: regNo,
+                seaterType,
+                carModel: d.carModel || d.car_model || d.model || null,
+                carColor: d.carColor || d.car_color || d.color || null
+              });
+            }
+            invalidateLiveCustomersCache();
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, vehicle }));
+          } catch (err) {
+            res.writeHead(err.statusCode || 400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'deleteVehicle') {
+          try {
+            if (!isNeonConfigured()) {
+              res.writeHead(503, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Database not configured' }));
+            }
+            const vehicleId = payload.vehicleId || payload.id;
+            const deleted = vehicleId ? await repos.vehicles.softDelete(vehicleId) : null;
+            if (!deleted) {
+              res.writeHead(404, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Vehicle not found' }));
+            }
+            invalidateLiveCustomersCache();
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true }));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'saveSolarInstallation') {
+          try {
+            if (!isNeonConfigured()) {
+              res.writeHead(503, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Database not configured' }));
+            }
+            const d = payload.solarInstallation || payload.solar || payload;
+            const customerId = d.customerId || d.customer_id || payload.customerId;
+            const cust = customerId ? await repos.customers.findById(customerId) : null;
+            if (!cust) {
+              res.writeHead(404, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Customer not found' }));
+            }
+            const locationId = d.locationId || d.location_id || null;
+            const loc = locationId ? await repos.serviceLocations.findById(locationId) : null;
+            if (!loc || String(loc.customer_id) !== String(cust.id)) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Valid locationId belonging to customer is required' }));
+            }
+            const panelCount = Number(d.panelCount ?? d.panel_count);
+            if (!Number.isInteger(panelCount) || panelCount <= 0) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'panelCount must be an integer greater than 0' }));
+            }
+            const solarId = d.solarId || d.id || null;
+            let solarInstallation = null;
+            if (solarId) {
+              solarInstallation = await repos.solarInstallations.updateSolarInstallation(solarId, {
+                locationId: loc.id,
+                panelCount,
+                capacityKw: d.capacityKw ?? d.capacity_kw,
+                roofType: d.roofType ?? d.roof_type,
+                notes: d.notes
+              });
+              if (!solarInstallation) {
+                res.writeHead(404, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: 'Solar installation not found' }));
+              }
+            } else {
+              solarInstallation = await repos.solarInstallations.createSolarInstallation({
+                customerId: cust.id,
+                locationId: loc.id,
+                panelCount,
+                capacityKw: d.capacityKw ?? d.capacity_kw ?? null,
+                roofType: d.roofType ?? d.roof_type ?? null,
+                notes: d.notes || null
+              });
+            }
+            invalidateLiveCustomersCache();
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, solarInstallation }));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'deleteSolarInstallation') {
+          try {
+            if (!isNeonConfigured()) {
+              res.writeHead(503, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Database not configured' }));
+            }
+            const solarId = payload.solarId || payload.id;
+            const deleted = solarId ? await repos.solarInstallations.softDelete(solarId) : null;
+            if (!deleted) {
+              res.writeHead(404, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Solar installation not found' }));
+            }
+            invalidateLiveCustomersCache();
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true }));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'createTempRouteAssignment') {
+          try {
+            if (!isNeonConfigured()) {
+              res.writeHead(503, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Database not configured' }));
+            }
+            const routeId = payload.routeId || payload.route_id;
+            const coverInput = payload.coverStaffId || payload.cover_staff_id || payload.staffId;
+            const startDate = payload.startDate || payload.start_date;
+            const endDate = payload.endDate || payload.end_date || startDate;
+            const route = routeId ? await repos.routes.findById(routeId) : null;
+            if (!route) {
+              res.writeHead(404, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Route not found' }));
+            }
+            let coverStaff = null;
+            if (coverInput) {
+              coverStaff = await repos.staff.findById(coverInput);
+              if (!coverStaff) coverStaff = await repos.staff.findByStaffCode(coverInput);
+            }
+            if (!coverStaff || !coverStaff.is_active || !coverStaff.can_dcc) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'coverStaffId must reference an active staff member with can_dcc=true' }));
+            }
+            if (!startDate || !endDate || String(startDate) > String(endDate)) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Valid startDate <= endDate is required' }));
+            }
+            const overlapRes = await db.query(
+              `SELECT id FROM public.route_temp_assignments
+               WHERE route_id = $1 AND is_active = TRUE
+                 AND NOT (end_date < $2::date OR start_date > $3::date)
+               LIMIT 1`,
+              [route.id, startDate, endDate]
+            );
+            if (overlapRes.rows.length > 0) {
+              res.writeHead(409, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Route already has an active temporary cover assignment overlapping these dates' }));
+            }
+            const assignment = await repos.routes.createTempAssignment({
+              routeId: route.id,
+              originalStaffId: route.staff_id || null,
+              coverStaffId: coverStaff.id,
+              startDate,
+              endDate,
+              reason: payload.reason || null
+            });
+            const todayIst = repos.routes.getTodayIstDate();
+            if (String(startDate) <= todayIst && todayIst <= String(endDate)) {
+              await db.query(
+                `UPDATE public.dcc_daily_jobs
+                 SET assigned_staff_id = $1, updated_at = CURRENT_TIMESTAMP
+                 WHERE route_id = $2 AND job_date = $3::date AND status = 'auto_generated'`,
+                [coverStaff.id, route.id, todayIst]
+              );
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, assignment }));
+          } catch (err) {
+            res.writeHead(err.statusCode || 400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'endTempRouteAssignment') {
+          try {
+            if (!isNeonConfigured()) {
+              res.writeHead(503, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Database not configured' }));
+            }
+            let targetId = payload.assignmentId || payload.id || null;
+            if (!targetId && payload.routeId) {
+              const actives = await repos.routes.findActiveTempAssignments(payload.routeId);
+              if (actives[0]) targetId = actives[0].id;
+            }
+            const ended = targetId ? await repos.routes.endTempAssignment(targetId) : null;
+            if (!ended) {
+              res.writeHead(404, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Temporary route assignment not found' }));
+            }
+            const route = await repos.routes.findById(ended.route_id);
+            if (route && route.staff_id) {
+              const todayIst = repos.routes.getTodayIstDate();
+              await db.query(
+                `UPDATE public.dcc_daily_jobs
+                 SET assigned_staff_id = $1, updated_at = CURRENT_TIMESTAMP
+                 WHERE route_id = $2 AND job_date = $3::date AND status = 'auto_generated'`,
+                [route.staff_id, route.id, todayIst]
+              );
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, assignment: ended }));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'getTempRouteAssignments') {
+          try {
+            if (!isNeonConfigured()) {
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: true, assignments: [] }));
+            }
+            const conds = [];
+            const params = [];
+            if (payload.routeId) {
+              params.push(payload.routeId);
+              conds.push(`rta.route_id = $${params.length}`);
+            }
+            if (payload.activeOnly) {
+              conds.push('rta.is_active = TRUE');
+            }
+            const whereClause = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+            const resRows = await db.query(
+              `SELECT rta.*, cs.name AS cover_staff_name, cs.staff_code AS cover_staff_code,
+                      os.name AS original_staff_name, os.staff_code AS original_staff_code
+               FROM public.route_temp_assignments rta
+               JOIN public.staff cs ON rta.cover_staff_id = cs.id
+               LEFT JOIN public.staff os ON rta.original_staff_id = os.id
+               ${whereClause}
+               ORDER BY rta.start_date DESC, rta.created_at DESC`,
+              params
+            );
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, assignments: resRows.rows }));
+          } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'generateDccDailyJobs') {
+          try {
+            const targetDate = payload.date || repos.routes.getTodayIstDate();
+            const inserted = isNeonConfigured()
+              ? await repos.dccDailyJobs.generateForDate(targetDate, {
+                  staffId: payload.staffId || null,
+                  vehicleId: payload.vehicleId || null
+                })
+              : [];
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, date: targetDate, generatedCount: inserted.length, jobs: inserted }));
+          } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'getDccDailyJobs') {
+          try {
+            const queryRes = isNeonConfigured()
+              ? await repos.dccDailyJobs.queryDailyJobs({
+                  startDate: payload.startDate || payload.date || null,
+                  endDate: payload.endDate || payload.date || null,
+                  staffId: payload.staffId || null,
+                  routeId: payload.routeId || null,
+                  status: payload.status || null
+                })
+              : { records: [], summary: {} };
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, ...queryRes }));
+          } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'enrollSpecialJob') {
+          try {
+            const staffSess = await resolveStaffSession(token);
+            const adminSess = await resolveAdminSession(token);
+            if (!staffSess && !adminSess) {
+              res.writeHead(401, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Session required' }));
+            }
+            const jobId = payload.jobId || payload.id;
+            if (!jobId) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Job ID is required' }));
+            }
+            const existing = await repos.serviceJobs.findById(jobId);
+            if (!existing) {
+              res.writeHead(404, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Job not found' }));
+            }
+            if (staffSess && !adminSess && String(existing.assigned_staff_id || '') !== String(staffSess.staffId || '')) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Forbidden: You are not assigned to this job' }));
+            }
+            if (existing.status !== 'assigned') {
+              res.writeHead(409, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: `Cannot enroll job in status '${existing.status}'` }));
+            }
+            const job = await repos.serviceJobs.enrollJob(jobId, staffSess ? staffSess.staffId : null);
+            invalidateLiveCustomersCache();
+            broadcastAdminRealtimeEvent('SPECIAL_JOB_CHANGED', { action: 'enrolled', jobId: job.id, status: job.status });
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, job }));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'verifySpecialJob') {
+          try {
+            const adminSess = await resolveAdminSession(token);
+            if (!adminSess) {
+              res.writeHead(401, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin session required' }));
+            }
+            const jobId = payload.jobId || payload.id;
+            const existing = jobId ? await repos.serviceJobs.findById(jobId) : null;
+            if (!existing) {
+              res.writeHead(404, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Job not found' }));
+            }
+            if (existing.status !== 'completed') {
+              res.writeHead(409, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: `Cannot verify job in status '${existing.status}'` }));
+            }
+            const job = await repos.serviceJobs.verifyJob(jobId, { verifiedBy: adminSess.username || 'admin', notes: payload.notes });
+            invalidateLiveCustomersCache();
+            broadcastAdminRealtimeEvent('SPECIAL_JOB_CHANGED', { action: 'verified', jobId: job.id, status: job.status });
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, job }));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        // Public / Admin: Get Packages & Entitlements Catalog (DB-driven when Neon is configured)
+        if (payload.action === 'getPackageCatalog' || payload.action === 'getPackages') {
+          try {
+            const pkgs = isNeonConfigured() ? await repos.catalog.findAllPackages() : [];
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, catalog: pkgs, packages: pkgs }));
+          } catch (err) {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, catalog: [], packages: [] }));
+          }
+        }
+
+        // Admin: Get Packages for a Specific Customer (Legacy Entitlement feature removed in BRD)
+        if (payload.action === 'getCustomerPackages') {
+          res.writeHead(410, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ success: false, error: 'Feature removed in BRD v1.0 rebuild', code: 'FEATURE_REMOVED' }));
+        }
+
+        // Admin: Sell / Assign Package to Customer (Legacy Entitlement feature removed in BRD)
+        if (payload.action === 'sellCustomerPackage') {
+          res.writeHead(410, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ success: false, error: 'Feature removed in BRD v1.0 rebuild', code: 'FEATURE_REMOVED' }));
+        }
+
+        // Admin: Redeem Package Entitlement (Legacy Entitlement feature removed in BRD)
+        if (payload.action === 'redeemPackageEntitlement') {
+          res.writeHead(410, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ success: false, error: 'Feature removed in BRD v1.0 rebuild', code: 'FEATURE_REMOVED' }));
+        }
+
+        // Admin: Cancel Customer Package (Legacy Entitlement feature removed in BRD)
+        if (payload.action === 'cancelCustomerPackage') {
+          res.writeHead(410, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ success: false, error: 'Feature removed in BRD v1.0 rebuild', code: 'FEATURE_REMOVED' }));
+        }
+
+        // Admin: Get Package Redemption History (Legacy Entitlement feature removed in BRD)
+        if (payload.action === 'getPackageRedemptionHistory') {
+          res.writeHead(410, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ success: false, error: 'Feature removed in BRD v1.0 rebuild', code: 'FEATURE_REMOVED' }));
+        }
+
+        // M2-E: Central Bookings Endpoints
+        // GET bookings
+        if (payload.action === 'getBookings' || payload.action === 'getAllBookings') {
+          try {
+            const bookings = isNeonConfigured() ? await repos.bookings.findAll(payload) : [];
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, bookings }));
+          } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        // PATCH/update booking
+        if (payload.action === 'updateBooking') {
+          try {
+            const updated = await (repos.bookings.updateBooking || repos.bookings.updateById)(payload.id || payload.bookingId, payload);
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, booking: updated }));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        // Central Bookings: createBooking (BRD Engine)
+        if (payload.action === 'createBooking') {
+          try {
+            const adminSess = await resolveAdminSession(token);
+            if (!adminSess) {
+              res.writeHead(401, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin authentication required' }));
+            }
+            if (!isNeonConfigured()) {
+              res.writeHead(503, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Database not configured' }));
+            }
+
+            const customerId = payload.customerId || payload.customer_id;
+            const cust = await repos.customers.findById(customerId);
+            if (!cust) {
+              res.writeHead(404, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Customer not found' }));
+            }
+
+            const packageId = payload.packageId || payload.package_id || null;
+            const serviceId = payload.serviceId || payload.service_id || null;
+            let pkg = packageId ? await repos.catalog.findPackageById(packageId) : null;
+            let svc = serviceId ? await repos.catalog.findServiceById(serviceId) : null;
+            if (!pkg && !svc) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Either packageId or serviceId is required' }));
+            }
+
+            const assetType = payload.assetType || (payload.solarId ? 'solar' : 'vehicle');
+            let asset = null;
+            let locationId = payload.locationId || payload.location_id || null;
+            if (assetType === 'vehicle') {
+              const vehicleId = payload.vehicleId || payload.vehicle_id;
+              asset = vehicleId ? await repos.vehicles.findById(vehicleId) : null;
+              if (!asset || String(asset.customer_id) !== String(cust.id)) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: 'Valid vehicleId belonging to customer is required' }));
+              }
+              if (!['5_seater', '5_plus_seater'].includes(asset.seater_type)) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: 'Vehicle must have confirmed 5_seater or 5_plus_seater' }));
+              }
+              locationId = locationId || asset.location_id;
+            } else {
+              const solarId = payload.solarId || payload.solar_id;
+              asset = solarId ? await repos.solarInstallations.findById(solarId) : null;
+              if (!asset || String(asset.customer_id) !== String(cust.id) || asset.panel_count <= 0) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: 'Valid solarId with panel_count > 0 belonging to customer is required' }));
+              }
+              locationId = locationId || asset.location_id;
+            }
+
+            if (!locationId) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Valid locationId belonging to customer is required' }));
+            }
+            const locObj = await repos.serviceLocations.findById(locationId);
+            if (!locObj || String(locObj.customer_id) !== String(cust.id)) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'locationId does not belong to customer' }));
+            }
+
+            const items = pkg ? (pkg.items || []) : [{ service_id: svc.id, service_category: svc.category, quantity: 1, frequency: payload.frequency || null }];
+            const itemCat = (it) => it && (it.service_category || it.category);
+            const hasDcc = items.some((it) => itemCat(it) === 'dcc');
+            const dccItem = items.find((it) => itemCat(it) === 'dcc');
+            const frequency = payload.frequency || (dccItem && dccItem.frequency) || (items[0] && items[0].frequency) || null;
+
+            let assignedDccStaffId = null;
+            if (hasDcc) {
+              assignedDccStaffId = payload.assignedDccStaffId || payload.assigned_dcc_staff_id || null;
+              let dccStaff = null;
+              if (assignedDccStaffId) {
+                dccStaff = await repos.staff.findById(assignedDccStaffId);
+                if (!dccStaff) dccStaff = await repos.staff.findByStaffCode(assignedDccStaffId);
+              }
+              if (!dccStaff || !dccStaff.is_active || !dccStaff.can_dcc) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: 'DCC bookings require an active assigned staff with can_dcc=true' }));
+              }
+              assignedDccStaffId = dccStaff.id;
+            }
+
+            let baseAmount = 0;
+            if (pkg) {
+              if (assetType === 'vehicle' && pkg.price_5_seater !== null) {
+                baseAmount = asset.seater_type === '5_plus_seater' ? Number(pkg.price_5_plus_seater) : Number(pkg.price_5_seater);
+              } else {
+                const solarItem = items.find((it) => itemCat(it) === 'solar');
+                const isAmc = Boolean(solarItem && solarItem.frequency && solarItem.frequency !== 'one_time');
+                const visitCount = Number(solarItem && solarItem.quantity) > 1
+                  ? Number(solarItem.quantity)
+                  : ((solarItem && solarItem.frequency === 'weekly') ? 4 : ((solarItem && solarItem.frequency === 'biweekly') ? 2 : 1));
+                const quote = await repos.catalog.calculateSolarQuote({
+                  panelCount: asset.panel_count,
+                  isAmc,
+                  visitCount
+                });
+                baseAmount = Number(quote.totalAmount || 0);
+              }
+            } else if (svc.category === 'solar') {
+              const isAmc = Boolean(frequency && frequency !== 'one_time');
+              const quote = await repos.catalog.calculateSolarQuote({
+                panelCount: asset.panel_count,
+                isAmc,
+                visitCount: Number(payload.visitCount || payload.quantity || (frequency === 'weekly' ? 4 : (frequency === 'biweekly' ? 2 : 1)))
+              });
+              baseAmount = Number(quote.totalAmount || 0);
+            } else {
+              baseAmount = asset.seater_type === '5_plus_seater' ? 800 : 500;
+            }
+
+            const rawAddons = Array.isArray(payload.addons) ? payload.addons : [];
+            let addonsTotal = 0;
+            const resolvedAddons = [];
+            for (const a of rawAddons) {
+              const addonId = a.addonId || a.addon_id || a.id;
+              const catalogAddon = addonId ? await repos.catalog.findAddonById(addonId) : null;
+              if (!catalogAddon) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: `Invalid addonId '${addonId}'` }));
+              }
+              const qty = Math.max(1, Number(a.quantity || catalogAddon.default_quantity || 1));
+              const unitPrice = Number(a.unitPrice ?? a.unit_price ?? catalogAddon.price ?? 0);
+              addonsTotal += unitPrice * qty;
+              resolvedAddons.push({ addonId: catalogAddon.id, quantity: qty, unitPrice });
+            }
+
+            const nonDccCount = items
+              .filter((it) => itemCat(it) !== 'dcc')
+              .reduce((acc, it) => acc + Number(it.quantity || 1), 0);
+            const validityDays = pkg ? (pkg.validity_days || 30) : Number(payload.validityDays || 30);
+            const startDate = payload.startDate || repos.routes.getTodayIstDate();
+            const startMs = Date.parse(`${startDate}T00:00:00Z`);
+            const endDate = new Date(startMs + validityDays * 86400000).toISOString().slice(0, 10);
+
+            const booking = await repos.bookings.createBooking({
+              customerId: cust.id,
+              packageId: pkg ? pkg.id : null,
+              serviceId: svc ? svc.id : null,
+              assetType,
+              vehicleId: assetType === 'vehicle' ? asset.id : null,
+              solarId: assetType === 'solar' ? asset.id : null,
+              locationId,
+              assignedDccStaffId,
+              frequency,
+              startDate,
+              endDate,
+              totalAmount: baseAmount + addonsTotal,
+              paymentStatus: payload.paymentStatus || 'paid',
+              totalCount: nonDccCount > 0 ? nonDccCount : 30,
+              remainingCount: nonDccCount > 0 ? nonDccCount : 30,
+              status: 'active',
+              notes: payload.notes || null
+            }, resolvedAddons);
+
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, booking }));
+          } catch (err) {
+            console.error('createBooking error:', err.message);
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        // Central Bookings: cancelBooking
+        if (payload.action === 'cancelBooking') {
+          try {
+            const bId = payload.bookingId || payload.id;
+            const updated = await repos.bookings.cancelBooking(bId, { notes: payload.reason || payload.notes });
+            if (!updated) {
+              res.writeHead(404, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Booking not found' }));
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, booking: updated }));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        // Service Jobs: createServiceJob
+        if (payload.action === 'createServiceJob') {
+          try {
+            const adminSess = await resolveAdminSession(token);
+            if (!adminSess) {
+              res.writeHead(401, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
+            }
+            const cust = await repos.customers.findById(payload.customerId);
+            if (!cust) {
+              res.writeHead(404, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Customer not found' }));
+            }
+            const cat = payload.serviceCategory || payload.service_category;
+            if (!['car_wash', 'solar', 'detailing'].includes(cat)) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Non-DCC serviceCategory must be car_wash, solar, or detailing' }));
+            }
+
+            let booking = null;
+            if (payload.bookingId) {
+              booking = await repos.bookings.findById(payload.bookingId);
+              if (!booking || String(booking.customer_id) !== String(cust.id) || booking.status !== 'active') {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: 'Active booking not found for customer' }));
+              }
+              if (booking.remaining_count <= 0) {
+                res.writeHead(409, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: 'No remaining services left on this booking' }));
+              }
+            }
+
+            const locId = payload.locationId || (booking && booking.location_id);
+            if (!locId) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Valid locationId is required' }));
+            }
+
+            let initialStatus = 'scheduled';
+            let assignedStaffId = null;
+            if (payload.staffId) {
+              let stf = await repos.staff.findById(payload.staffId);
+              if (!stf) stf = await repos.staff.findByStaffCode(payload.staffId);
+              const capField = { car_wash: 'can_car_wash', solar: 'can_solar', detailing: 'can_detailing' }[cat];
+              if (!stf || !stf.is_active || !stf[capField]) {
+                res.writeHead(403, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: `Staff lacks required ${cat} capability` }));
+              }
+              initialStatus = 'assigned';
+              assignedStaffId = stf.id;
+            }
+
+            const locObj = await repos.serviceLocations.findById(locId);
+            if (!locObj || String(locObj.customer_id) !== String(cust.id)) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'locationId does not belong to customer' }));
+            }
+            const effVehicleId = payload.vehicleId || (booking && booking.vehicle_id) || null;
+            const effSolarId = payload.solarId || (booking && booking.solar_id) || null;
+            if (effVehicleId) {
+              const vObj = await repos.vehicles.findById(effVehicleId);
+              if (!vObj || String(vObj.customer_id) !== String(cust.id)) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: 'vehicleId does not belong to customer' }));
+              }
+            }
+            if (effSolarId) {
+              const sObj = await repos.solarInstallations.findById(effSolarId);
+              if (!sObj || String(sObj.customer_id) !== String(cust.id)) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: 'solarId does not belong to customer' }));
+              }
+            }
+
+            const job = await db.withTransaction(async (client) => {
+              if (payload.bookingId) {
+                const locked = await repos.bookings.findByIdForUpdate(payload.bookingId, client);
+                if (!locked || String(locked.customer_id) !== String(cust.id) || locked.status !== 'active') {
+                  throw Object.assign(new Error('Active booking not found for customer'), { statusCode: 400 });
+                }
+                if (locked.remaining_count <= 0) {
+                  throw Object.assign(new Error('No remaining services left on this booking'), { statusCode: 409 });
+                }
+                const decremented = await repos.bookings.decrementRemainingCount(locked.id, 1, client);
+                if (!decremented) {
+                  throw Object.assign(new Error('No remaining services left on this booking'), { statusCode: 409 });
+                }
+              }
+              return repos.serviceJobs.createJob({
+                bookingId: booking ? booking.id : null,
+                customerId: cust.id,
+                serviceCategory: cat,
+                serviceId: payload.serviceId || null,
+                assetType: cat === 'solar' ? 'solar' : 'vehicle',
+                vehicleId: effVehicleId,
+                solarId: effSolarId,
+                locationId: locId,
+                assignedStaffId,
+                status: initialStatus,
+                scheduledDate: payload.scheduledDate || repos.routes.getTodayIstDate(),
+                notes: payload.notes || null
+              }, client);
+            });
+
+            broadcastAdminRealtimeEvent('SPECIAL_JOB_CHANGED', { jobId: job.id, status: job.status });
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, job }));
+          } catch (err) {
+            console.error('createServiceJob error:', err.message);
+            res.writeHead(err.statusCode || 400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        // Admin: Create Service Booking (Legacy compatibility)
         if (payload.action === 'createServiceBooking') {
           try {
             const adminSess = await resolveAdminSession(token);
@@ -7016,49 +7800,6 @@ const server = http.createServer(async (req, res) => {
             }
             const adminUser = adminSess.username || adminSess.user || 'admin';
             const bookingData = payload.bookingData || payload.data || payload;
-            const seeIntent = Boolean(bookingData.serviceIdOrCode || bookingData.entitlementAccountId ||
-              bookingData.purchaseSnapshotId || (Array.isArray(bookingData.addonIds) && bookingData.addonIds.length));
-            if (seeIntent && (!bookingData.customerId || !bookingData.serviceIdOrCode || !bookingData.locationId)) {
-              res.writeHead(400, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ success: false, error: 'Canonical SEE booking requires customerId, serviceIdOrCode, and locationId.' }));
-            }
-            if (seeIntent && !isNeonConfigured()) {
-              res.writeHead(503, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ success: false, error: 'Canonical SEE booking is unavailable because the database is not configured.' }));
-            }
-            if (!seeIntent && bookingData.legacyCompatibility !== true) {
-              res.writeHead(400, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ success: false, error: 'Select a canonical service, vehicle, and service location to create a booking.' }));
-            }
-            if (!seeIntent && bookingData.legacyCompatibility === true && isNeonConfigured() && bookingData.packageId) {
-              const seeAccount = await repos.seeEntitlement.findAccountById(bookingData.packageId);
-              if (seeAccount) {
-                res.writeHead(400, { 'Content-Type': 'application/json' });
-                return res.end(JSON.stringify({ success: false, error: 'SEE entitlement bookings must include the canonical serviceIdOrCode and use the SEE job path.' }));
-              }
-            }
-            if (seeIntent && bookingData.serviceIdOrCode && bookingData.locationId) {
-              const targetStaffInput = bookingData.staffId || bookingData.assignedCleanerId || bookingData.assignedStaffId || null;
-              let resolvedStaff = null;
-              if (targetStaffInput && String(targetStaffInput).toLowerCase() !== 'unassigned') {
-                resolvedStaff = await seeStaffCapabilityService.resolveStaffRecord(targetStaffInput);
-                if (!resolvedStaff) {
-                  res.writeHead(400, { 'Content-Type': 'application/json' });
-                  return res.end(JSON.stringify({ success: false, error: `Staff '${targetStaffInput}' not found.` }));
-                }
-              }
-              const job = await seeExecutionService.createCanonicalJob({
-                ...bookingData,
-                staffId: resolvedStaff ? resolvedStaff.id : null,
-                actor: adminUser
-              });
-              const fullJob = await repos.serviceJobs.findById(job.id);
-              const enrichedBooking = enrichJobForApi(fullJob || job, resolvedStaff);
-              invalidateLiveCustomersCache();
-              broadcastAdminRealtimeEvent('SPECIAL_JOB_CHANGED', { action: 'created', jobId: enrichedBooking.id });
-              res.writeHead(200, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ success: true, booking: enrichedBooking, message: 'Booking created via SEE' }));
-            }
             const result = await bookingService.createBooking(bookingData, adminUser);
             const rawBooking = result.job || result;
             const fullBooking = (isNeonConfigured() && rawBooking && rawBooking.id) ? (await repos.serviceJobs.findById(rawBooking.id)) : null;
@@ -7123,67 +7864,42 @@ const server = http.createServer(async (req, res) => {
             }
             const actor = (staffSess && (staffSess.staffCode || staffSess.name)) || (adminSess && adminSess.username) || 'staff';
             const jobId = payload.jobId || payload.id;
-            if (staffSess && !adminSess && isNeonConfigured()) {
-              const activeAssign = await repos.staffAssignments.findActiveByJobId(jobId);
-              if (!activeAssign || activeAssign.staff_id !== staffSess.staffId) {
+            if (!jobId) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Job ID is required' }));
+            }
+            if (isNeonConfigured()) {
+              const existing = await repos.serviceJobs.findById(jobId);
+              if (!existing) {
+                res.writeHead(404, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: 'Job not found' }));
+              }
+              if (staffSess && !adminSess && String(existing.assigned_staff_id || '') !== String(staffSess.staffId || '')) {
                 res.writeHead(403, { 'Content-Type': 'application/json' });
                 return res.end(JSON.stringify({ success: false, error: 'Forbidden: You are not assigned to this job' }));
               }
-            }
-            if (isNeonConfigured()) {
-              const existingJob = await repos.serviceJobs.findById(jobId);
-              if (existingJob && (await seeExecutionService.detectSeeManagedJob(existingJob))) {
-                const outcome = payload.outcome === 'no_show' ? 'no_show' : 'unable_to_complete';
-                const reason = payload.failureReason || payload.reason || outcome;
-                const remarks = payload.failureRemarks || payload.remarks || null;
-                const job = await seeExecutionService.terminateJobWithoutCompletion(jobId, outcome, {
-                  reason,
-                  remarks,
-                  actor
-                });
-                if (repos.auditLogs && repos.auditLogs.logChange) {
-                  try {
-                    await repos.auditLogs.logChange({
-                      entityType: 'service_job',
-                      entityId: jobId,
-                      action: 'FAIL',
-                      beforeState: { status: existingJob.status },
-                      afterState: { status: outcome, failure_reason: reason, failure_remarks: remarks },
-                      changedBy: actor
-                    });
-                  } catch (aErr) {
-                    console.warn('Audit log write error:', aErr.message);
-                  }
-                }
-                const enriched = enrichJobForApi(job);
-                invalidateLiveCustomersCache();
-                await broadcastAuthoritativeSpecialJobEvent(outcome, {
-                  jobId,
-                  status: outcome,
-                  reason,
-                  actor,
-                  isStaffAction: Boolean(staffSess)
-                });
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                return res.end(JSON.stringify({ success: true, job: enriched, message: `Service marked ${outcome} via SEE` }));
+              const failNote = payload.failureReason || payload.reason || payload.failureRemarks || payload.remarks || 'Unable to complete';
+              const updatedJob = await repos.serviceJobs.cancelJob(jobId, { notes: failNote });
+              if (!updatedJob) {
+                res.writeHead(409, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: `Cannot fail job in status '${existing.status}'` }));
               }
+              if (existing.booking_id) {
+                await repos.bookings.restoreRemainingCount(existing.booking_id, 1);
+              }
+              invalidateLiveCustomersCache();
+              await broadcastAuthoritativeSpecialJobEvent('failed', {
+                jobId,
+                status: updatedJob.status,
+                reason: failNote,
+                actor,
+                isStaffAction: Boolean(staffSess)
+              });
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: true, job: updatedJob, message: 'Service marked unable to complete' }));
             }
-            const result = await bookingService.failJob(jobId, {
-              failureReason: payload.failureReason || payload.reason,
-              failureRemarks: payload.failureRemarks || payload.remarks,
-              failedBy: actor,
-              actor
-            });
-            invalidateLiveCustomersCache();
-            await broadcastAuthoritativeSpecialJobEvent('failed', {
-              jobId: jobId,
-              status: 'unable_to_complete',
-              reason: payload.failureReason || payload.reason,
-              actor,
-              isStaffAction: Boolean(staffSess)
-            });
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: true, job: result.job || result, message: 'Service marked unable to complete' }));
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Database not configured' }));
           } catch (err) {
             console.error('failServiceJob error:', err.message);
             res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -7302,7 +8018,7 @@ const server = http.createServer(async (req, res) => {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: true, ...details }));
           } catch (err) {
-            res.writeHead(404, { 'Content-Type': 'application/json' });
+            res.writeHead(err.statusCode || 404, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: err.message }));
           }
         }
@@ -7319,7 +8035,7 @@ const server = http.createServer(async (req, res) => {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify(result));
           } catch (err) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.writeHead(err.statusCode || 400, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: err.message }));
           }
         }
@@ -7334,7 +8050,7 @@ const server = http.createServer(async (req, res) => {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify(result));
           } catch (err) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.writeHead(err.statusCode || 400, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: err.message }));
           }
         }
@@ -7349,7 +8065,7 @@ const server = http.createServer(async (req, res) => {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify(result));
           } catch (err) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.writeHead(err.statusCode || 400, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: err.message }));
           }
         }
@@ -7364,7 +8080,7 @@ const server = http.createServer(async (req, res) => {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify(result));
           } catch (err) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.writeHead(err.statusCode || 400, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: err.message }));
           }
         }
@@ -7383,7 +8099,7 @@ const server = http.createServer(async (req, res) => {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify(result));
           } catch (err) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.writeHead(err.statusCode || 400, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: err.message }));
           }
         }
@@ -7402,7 +8118,7 @@ const server = http.createServer(async (req, res) => {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify(result));
           } catch (err) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.writeHead(err.statusCode || 400, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: err.message }));
           }
         }
@@ -7420,7 +8136,7 @@ const server = http.createServer(async (req, res) => {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify(result));
           } catch (err) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.writeHead(err.statusCode || 400, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: err.message }));
           }
         }
@@ -7440,7 +8156,7 @@ const server = http.createServer(async (req, res) => {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify(result));
           } catch (err) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.writeHead(err.statusCode || 400, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: err.message }));
           }
         }
@@ -7461,7 +8177,7 @@ const server = http.createServer(async (req, res) => {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify(result));
           } catch (err) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.writeHead(err.statusCode || 400, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: err.message }));
           }
         }
@@ -7480,7 +8196,7 @@ const server = http.createServer(async (req, res) => {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify(result));
           } catch (err) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.writeHead(err.statusCode || 400, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: err.message }));
           }
         }
@@ -7673,12 +8389,20 @@ const server = http.createServer(async (req, res) => {
             return res.end(JSON.stringify({ success: false, error: 'Job ID is required' }));
           }
 
-          if (staffSess && !adminSess && isNeonConfigured()) {
-            const activeAssign = await repos.staffAssignments.findActiveByJobId(jobId);
-            if (!activeAssign || activeAssign.staff_id !== staffSess.staffId) {
-              res.writeHead(403, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ success: false, error: 'Forbidden: You are not assigned to this job' }));
-            }
+          const existingJob = isNeonConfigured()
+            ? await repos.serviceJobs.findById(jobId)
+            : ((appState.serviceJobs || []).find((item) => String(item.id || item.job_id) === String(jobId)) || null);
+          if (!existingJob) {
+            res.writeHead(404, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Job not found' }));
+          }
+          if (staffSess && !adminSess && String(existingJob.assigned_staff_id || existingJob.staffId || '') !== String(staffSess.staffId || '')) {
+            res.writeHead(403, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Forbidden: You are not assigned to this job' }));
+          }
+          if (existingJob.status !== 'enrolled') {
+            res.writeHead(409, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: `Job must be enrolled before starting (current status: '${existingJob.status}')` }));
           }
 
           // Upload before photos (up to 2)
@@ -7694,40 +8418,36 @@ const server = http.createServer(async (req, res) => {
               } catch (uErr) {
                 console.error('Before photo upload error:', uErr.message);
               }
-            } else if (typeof pObj === 'string' && pObj.startsWith('http')) {
-              beforePhotoUrls.push(pObj);
+            } else if (typeof pObj === 'string') {
+              if (pObj.startsWith('http')) {
+                beforePhotoUrls.push(pObj);
+              } else {
+                try {
+                  const uUrl = await uploadToCloudinary({ base64: pObj, mimeType: 'image/png' });
+                  if (uUrl) beforePhotoUrls.push(uUrl);
+                } catch (uErr) {
+                  console.error('Before string photo upload error:', uErr.message);
+                }
+              }
             }
           }
           beforePhotoUrls = beforePhotoUrls.slice(0, 2);
+          if (beforePhotoUrls.length === 0) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'At least one before-photo is required to start the job.' }));
+          }
 
           const startedAt = payload.startedAtDevice || new Date().toISOString();
 
           try {
             const startActor = (staffSess && (staffSess.staffCode || staffSess.name)) || (adminSess && adminSess.username) || 'staff';
-            let startedJob = null;
-            if (isNeonConfigured()) {
-              const existingJob = await repos.serviceJobs.findById(jobId);
-              if (existingJob && (await seeExecutionService.detectSeeManagedJob(existingJob))) {
-                let staffUuid = (staffSess && staffSess.staffId) || existingJob.staff_id || null;
-                if (!staffUuid && payload.staffId) {
-                  const sRec = await seeStaffCapabilityService.resolveStaffRecord(payload.staffId);
-                  staffUuid = sRec ? sRec.id : null;
-                }
-                await seeExecutionService.startExecution(jobId, staffUuid, {
-                  beforePhotos: beforePhotoUrls,
-                  startedAt
-                });
-                const refreshed = await repos.serviceJobs.findById(jobId);
-                startedJob = enrichJobForApi(refreshed);
-              }
-            }
+            const startedJob = isNeonConfigured()
+              ? await repos.serviceJobs.startJob(jobId, { beforePhotos: beforePhotoUrls, startedAt })
+              : existingJob;
+
             if (!startedJob) {
-              const startRes = await bookingService.startJob(jobId, {
-                beforePhotos: beforePhotoUrls,
-                startedAt: startedAt,
-                actor: startActor
-              });
-              startedJob = startRes.job || startRes;
+              res.writeHead(409, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Job could not be started (invalid state)' }));
             }
 
             if (appState.serviceJobs) {
@@ -7763,7 +8483,6 @@ const server = http.createServer(async (req, res) => {
         }
 
         // Staff: Upload completion proof before the explicit completion confirmation.
-        // This stores the media only; job status and entitlement state remain untouched.
         if (payload.action === 'uploadSpecialJobProofPhotos') {
           const staffSess = await resolveStaffSession(token);
           const adminSess = await resolveAdminSession(token);
@@ -7777,13 +8496,6 @@ const server = http.createServer(async (req, res) => {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: 'Job ID is required' }));
           }
-          if (staffSess && !adminSess && isNeonConfigured()) {
-            const activeAssign = await repos.staffAssignments.findActiveByJobId(jobId);
-            if (!activeAssign || activeAssign.staff_id !== staffSess.staffId) {
-              res.writeHead(403, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ success: false, error: 'Forbidden: You are not assigned to this job' }));
-            }
-          }
 
           const job = isNeonConfigured()
             ? await repos.serviceJobs.findById(jobId)
@@ -7792,6 +8504,10 @@ const server = http.createServer(async (req, res) => {
             res.writeHead(404, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: 'Job not found' }));
           }
+          if (staffSess && !adminSess && String(job.assigned_staff_id || job.staffId || '') !== String(staffSess.staffId || '')) {
+            res.writeHead(403, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Forbidden: You are not assigned to this job' }));
+          }
           const jobStatus = String(job.status || job.job_status || '').toLowerCase();
           if (jobStatus !== 'in_progress') {
             res.writeHead(409, { 'Content-Type': 'application/json' });
@@ -7799,19 +8515,27 @@ const server = http.createServer(async (req, res) => {
           }
 
           const rawPhotos = Array.isArray(payload.photos) ? payload.photos : [];
-          if (rawPhotos.length < 1 || rawPhotos.length > 2 || rawPhotos.some((photo) => !photo || !photo.base64)) {
+          if (rawPhotos.length < 1 || rawPhotos.length > 2 || rawPhotos.some((photo) => !photo || (typeof photo !== 'string' && !photo.base64))) {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: 'Upload one or two completion photos.' }));
           }
           try {
             const afterPhotoUrls = [];
             for (const photo of rawPhotos) {
-              const url = await uploadToCloudinary(photo);
-              if (!url) throw new Error('Photo storage did not return a URL.');
-              afterPhotoUrls.push(url);
+              if (typeof photo === 'string' && photo.startsWith('http')) {
+                afterPhotoUrls.push(photo);
+              } else {
+                const norm = typeof photo === 'string' ? { base64: photo, mimeType: 'image/png' } : photo;
+                const url = await uploadToCloudinary(norm);
+                if (!url) throw new Error('Photo storage did not return a URL.');
+                afterPhotoUrls.push(url);
+              }
             }
+            const updatedJob = isNeonConfigured()
+              ? await repos.serviceJobs.appendProofPhotos(jobId, { afterPhotos: afterPhotoUrls })
+              : job;
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: true, afterPhotos: afterPhotoUrls, message: 'Completion photos uploaded; job is still in progress.' }));
+            return res.end(JSON.stringify({ success: true, job: updatedJob, afterPhotos: afterPhotoUrls, message: 'Completion photos uploaded; job is still in progress.' }));
           } catch (err) {
             console.error('Special job proof upload error:', err.message);
             res.writeHead(502, { 'Content-Type': 'application/json' });
@@ -7835,15 +8559,21 @@ const server = http.createServer(async (req, res) => {
             return res.end(JSON.stringify({ success: false, error: 'Job ID is required' }));
           }
 
-          if (staffSess && !adminSess && isNeonConfigured()) {
-            const activeAssign = await repos.staffAssignments.findActiveByJobId(jobId);
-            if (!activeAssign || activeAssign.staff_id !== staffSess.staffId) {
-              res.writeHead(403, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ success: false, error: 'Forbidden: You are not assigned to this job' }));
-            }
+          const existingJob = isNeonConfigured()
+            ? await repos.serviceJobs.findById(jobId)
+            : ((appState.serviceJobs || []).find((item) => String(item.id || item.job_id) === String(jobId)) || null);
+          if (!existingJob) {
+            res.writeHead(404, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Job not found' }));
           }
-
-          const staffHint = (staffSess && (staffSess.staffId || staffSess.staffCode)) || payload.staffId || null;
+          if (staffSess && !adminSess && String(existingJob.assigned_staff_id || existingJob.staffId || '') !== String(staffSess.staffId || '')) {
+            res.writeHead(403, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Forbidden: You are not assigned to this job' }));
+          }
+          if (existingJob.status !== 'in_progress') {
+            res.writeHead(409, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: `Only an in-progress job can be completed (current status: '${existingJob.status}')` }));
+          }
 
           // Upload after photos (up to 2)
           let afterPhotoUrls = Array.isArray(payload.afterPhotoUrls) ? payload.afterPhotoUrls.slice(0, 2) : [];
@@ -7858,81 +8588,48 @@ const server = http.createServer(async (req, res) => {
               } catch (uErr) {
                 console.error('After photo upload error:', uErr.message);
               }
-            } else if (typeof pObj === 'string' && pObj.startsWith('http')) {
-              afterPhotoUrls.push(pObj);
+            } else if (typeof pObj === 'string') {
+              if (pObj.startsWith('http')) {
+                afterPhotoUrls.push(pObj);
+              } else {
+                try {
+                  const uUrl = await uploadToCloudinary({ base64: pObj, mimeType: 'image/png' });
+                  if (uUrl) afterPhotoUrls.push(uUrl);
+                } catch (uErr) {
+                  console.error('After string photo upload error:', uErr.message);
+                }
+              }
             }
           }
           afterPhotoUrls = afterPhotoUrls.slice(0, 2);
+          if (afterPhotoUrls.length === 0 && Array.isArray(existingJob.after_photos) && existingJob.after_photos.length > 0) {
+            afterPhotoUrls = existingJob.after_photos.slice(0, 2);
+          }
+          if (afterPhotoUrls.length === 0) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'At least one after-photo is required to complete the job.' }));
+          }
 
           const completedAt = payload.completedAtDevice || new Date().toISOString();
           const notes = (payload.notes || payload.completionNotes || '').trim();
 
           try {
             const actor = (staffSess && (staffSess.staffCode || staffSess.name)) || (adminSess && adminSess.username) || 'staff';
-            if (isNeonConfigured()) {
-              const existingJob = await repos.serviceJobs.findById(jobId);
-              if (existingJob && (await seeExecutionService.detectSeeManagedJob(existingJob))) {
-                // Canonical SEE completion â€” never fall back to legacy bookingService on SEE failure
-                let staffObj = null;
-                if (staffSess && staffSess.staffId) {
-                  staffObj = await repos.staff.findById(staffSess.staffId);
-                } else if (staffHint) {
-                  staffObj = await seeStaffCapabilityService.resolveStaffRecord(staffHint);
-                } else if (existingJob.staff_id) {
-                  staffObj = await repos.staff.findById(existingJob.staff_id);
-                }
-                const execution = await seeExecutionService.completeExecution(jobId, {
-                  staffId: staffObj ? staffObj.id : (existingJob.staff_id || null),
-                  checklistResults: Array.isArray(payload.checklistResults) ? payload.checklistResults : [],
-                  proofPhotos: {
-                    before: Array.isArray(existingJob.before_photos) ? existingJob.before_photos : [],
-                    after: afterPhotoUrls
-                  },
-                  actualQuantity: payload.actualQuantity ?? null,
-                  measurements: payload.measurements || {},
-                  customerConfirmation: payload.customerConfirmation || {},
-                  authorizedException: adminSess ? (payload.authorizedException || null) : null,
-                  completionNotes: notes || null,
-                  clientMutationId: payload.clientMutationId || null,
-                  completedAtDevice: completedAt,
-                  source: staffSess ? 'staff_portal' : 'admin_manual',
-                  actor
-                });
-                // Service log is now created atomically inside completeExecution's transaction.
-                // No redundant out-of-transaction log insertion needed; the execution.serviceLog
-                // return value confirms the log was recorded.
-                const updatedSeeJob = enrichJobForApi(await repos.serviceJobs.findById(jobId), staffObj);
-                invalidateLiveCustomersCache();
-                await broadcastAuthoritativeSpecialJobEvent('completed', {
-                  jobId,
-                  status: 'completed',
-                  clientMutationId: payload.clientMutationId,
-                  actor,
-                  isStaffAction: Boolean(staffSess)
-                });
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                return res.end(JSON.stringify({
-                  success: true,
-                  job: updatedSeeJob,
-                  execution,
+            const rawSetting = isNeonConfigured() ? await repos.settings.get('auto_verify_hours') : 24;
+            const autoVerifyHours = Number((rawSetting && typeof rawSetting === 'object') ? (rawSetting.value ?? rawSetting.hours ?? 24) : (rawSetting ?? 24)) || 24;
+            const updatedJob = isNeonConfigured()
+              ? await repos.serviceJobs.completeJob(jobId, {
                   afterPhotos: afterPhotoUrls,
                   completedAt,
-                  entitlementDeducted: Boolean(existingJob.entitlement_account_id || (existingJob.package_id && !existingJob.entitlement_consumed)),
-                  message: 'Job completed via SEE'
-                }));
-              }
+                  notes: notes || null,
+                  autoVerifyHours
+                })
+              : existingJob;
+
+            if (!updatedJob) {
+              res.writeHead(409, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Job could not be completed (invalid state)' }));
             }
-            const compRes = await bookingService.completeJob(jobId, {
-              afterPhotos: afterPhotoUrls,
-              completedAt: completedAt,
-              completionNotes: notes,
-              staffId: staffHint,
-              clientMutationId: payload.clientMutationId || null,
-              completedAtDevice: completedAt,
-              source: staffSess ? 'staff_portal' : 'admin_manual',
-              actor
-            });
-            const updatedJob = compRes.job || compRes;
 
             invalidateLiveCustomersCache();
             await broadcastAuthoritativeSpecialJobEvent('completed', {
@@ -7948,7 +8645,6 @@ const server = http.createServer(async (req, res) => {
               job: updatedJob,
               afterPhotos: afterPhotoUrls,
               completedAt: completedAt,
-              entitlementDeducted: Boolean(compRes.entitlementDeducted),
               message: 'Job completed successfully'
             }));
           } catch (err) {
@@ -7978,24 +8674,13 @@ const server = http.createServer(async (req, res) => {
                 if (!existingJob) {
                   throw Object.assign(new Error(`Job '${jobId}' not found.`), { statusCode: 404 });
                 }
-                if (existingJob.status === 'completed' || existingJob.status === 'in_progress') {
+                if (existingJob.status === 'completed' || existingJob.status === 'in_progress' || existingJob.status === 'verified') {
                   throw Object.assign(new Error(`Cannot delete job in status '${existingJob.status}'.`), { statusCode: 400 });
                 }
-                if (repos.staffAssignments && typeof repos.staffAssignments.unassignJob === 'function') {
-                  await repos.staffAssignments.unassignJob({
-                    jobId,
-                    unassignedBy: adminSess.username || 'admin',
-                    reason: payload.reason || 'Deleted by admin'
-                  }, client);
+                await repos.serviceJobs.cancelJob(jobId, { notes: payload.reason || 'Deleted by admin' }, client);
+                if (existingJob.booking_id) {
+                  await repos.bookings.restoreRemainingCount(existingJob.booking_id, 1, client);
                 }
-                if (await seeExecutionService.detectSeeManagedJob(existingJob, client)) {
-                  await seeExecutionService.releaseJobEntitlementReservations(existingJob, {
-                    outcome: 'cancelled',
-                    actor: adminSess.username || 'admin',
-                    reason: payload.reason || 'Deleted by admin'
-                  }, client);
-                }
-                await repos.serviceJobs.softDelete(jobId, client);
               });
               invalidateLiveCustomersCache();
               broadcastAdminRealtimeEvent('SPECIAL_JOB_CHANGED', { action: 'deleted', jobId: jobId });
@@ -8037,12 +8722,16 @@ const server = http.createServer(async (req, res) => {
             return res.end(JSON.stringify({ success: false, error: 'Job ID is required' }));
           }
 
-          if (staffSess && !adminSess && isNeonConfigured()) {
-            const activeAssign = await repos.staffAssignments.findActiveByJobId(jobId);
-            if (!activeAssign || activeAssign.staff_id !== staffSess.staffId) {
-              res.writeHead(403, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ success: false, error: 'Forbidden: You are not assigned to this job' }));
-            }
+          const existingJob = isNeonConfigured()
+            ? await repos.serviceJobs.findById(jobId)
+            : ((appState.serviceJobs || []).find((item) => String(item.id || item.job_id) === String(jobId)) || null);
+          if (!existingJob) {
+            res.writeHead(404, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Job not found' }));
+          }
+          if (staffSess && !adminSess && String(existingJob.assigned_staff_id || existingJob.staffId || '') !== String(staffSess.staffId || '')) {
+            res.writeHead(403, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Forbidden: You are not assigned to this job' }));
           }
 
           const reason = (payload.reason || payload.cancellationReason || '').trim();
@@ -8051,63 +8740,30 @@ const server = http.createServer(async (req, res) => {
             return res.end(JSON.stringify({ success: false, error: 'Cancellation reason is required' }));
           }
 
+          if (['verified', 'cancelled'].includes(existingJob.status)) {
+            res.writeHead(409, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: `Cannot cancel job in status '${existingJob.status}'` }));
+          }
+
           const remarks = (payload.remarks || payload.cancellationRemarks || '').trim();
           const cancelledAt = payload.cancelledAt || new Date().toISOString();
           const cancelledBy = (staffSess && (staffSess.staffCode || staffSess.name || staffSess.staffId)) || (adminSess && (adminSess.username || adminSess.id || 'admin')) || 'staff';
 
           try {
+            const combinedNote = remarks ? `${reason} (${remarks})` : reason;
+            let cancelledJob = existingJob;
             if (isNeonConfigured()) {
-              const existingJob = await repos.serviceJobs.findById(jobId);
-              if (existingJob && (await seeExecutionService.detectSeeManagedJob(existingJob))) {
-                const job = await seeExecutionService.terminateJobWithoutCompletion(jobId, 'cancelled', {
-                  reason,
-                  remarks,
-                  cancelledAt,
-                  actor: cancelledBy
-                });
-                if (repos.auditLogs && repos.auditLogs.logChange) {
-                  try {
-                    await repos.auditLogs.logChange({
-                      entityType: 'service_job',
-                      entityId: jobId,
-                      action: 'CANCEL',
-                      beforeState: { status: existingJob.status },
-                      afterState: { status: 'cancelled', cancellation_reason: reason, cancellation_remarks: remarks },
-                      changedBy: cancelledBy
-                    });
-                  } catch (aErr) {
-                    console.warn('Audit log write error:', aErr.message);
-                  }
+              cancelledJob = await db.withTransaction(async (client) => {
+                const jobRow = await repos.serviceJobs.cancelJob(jobId, { notes: combinedNote }, client);
+                if (!jobRow) {
+                  throw Object.assign(new Error(`Cannot cancel job in status '${existingJob.status}'`), { statusCode: 409 });
                 }
-                const enriched = enrichJobForApi(job);
-                invalidateLiveCustomersCache();
-                await broadcastAuthoritativeSpecialJobEvent('cancelled', {
-                  jobId,
-                  status: 'cancelled',
-                  reason,
-                  actor: cancelledBy,
-                  isStaffAction: Boolean(staffSess)
-                });
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                return res.end(JSON.stringify({
-                  success: true,
-                  jobId,
-                  status: 'cancelled',
-                  cancellationReason: reason,
-                  cancellationRemarks: remarks,
-                  cancelledAt,
-                  job: enriched,
-                  message: 'Job cancelled via SEE'
-                }));
-              }
+                if (existingJob.booking_id) {
+                  await repos.bookings.restoreRemainingCount(existingJob.booking_id, 1, client);
+                }
+                return jobRow;
+              });
             }
-            const cancelRes = await bookingService.cancelBooking(jobId, {
-              cancellationReason: reason,
-              cancellationRemarks: remarks,
-              cancelledAt: cancelledAt,
-              cancelledBy: cancelledBy,
-              actor: cancelledBy
-            });
 
             // Audit logging
             if (repos.auditLogs && repos.auditLogs.logChange) {
@@ -8154,12 +8810,12 @@ const server = http.createServer(async (req, res) => {
               cancellationReason: reason,
               cancellationRemarks: remarks,
               cancelledAt: cancelledAt,
-              job: cancelRes.job || cancelRes,
+              job: cancelledJob,
               message: 'Job cancelled successfully'
             }));
           } catch (err) {
             console.error('cancelSpecialJob error:', err.message);
-            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.writeHead(err.statusCode || 400, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: err.message }));
           }
         }
@@ -8177,17 +8833,11 @@ const server = http.createServer(async (req, res) => {
   }
 
   // =========================================================================
-  // SEE-01 REST API ROUTER (/api/see/*)
+  // SEE-01 REST API ROUTER (/api/see/*) - Removed in BRD v1.0
   // =========================================================================
   if (pathname.startsWith('/api/see/')) {
-    const handled = await seeApiRouter.handleSeeRequest(req, res, parsedUrl, {
-      extractAuthToken,
-      resolveAdminSession,
-      resolveStaffSession,
-      uploadImage: uploadToCloudinary,
-      broadcastSpecialJobChange: broadcastAuthoritativeSpecialJobEvent
-    });
-    if (handled === true || res.headersSent || res.writableEnded) return;
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ error: 'Endpoint Not Found', code: 'FEATURE_REMOVED' }));
   }
 
   // =========================================================================
@@ -8283,9 +8933,8 @@ const server = http.createServer(async (req, res) => {
     content = content.replace(/<\?=\s*typeof\s+webAppUrl\s*!==\s*'undefined'\s*\?\s*webAppUrl\s*:[^?]*\?>/g, '');
 
     // Force latest asset version cache-buster across ALL routes
-    const APP_ASSET_VERSION = '3.5.1';
     const ACTIVE_ASSET_REV = '3.5.6';
-    content = content.replace(/\/js\/app\.js(?:\?v=[^"'\s>]+)?/g, `/js/app.js?v=${ACTIVE_ASSET_REV}`);
+    content = content.replace(/\/js\/staff-portal\.js(?:\?v=[^"'\s>]+)?/g, `/js/staff-portal.js?v=${ACTIVE_ASSET_REV}`);
     content = content.replace(/\/css\/style\.css(?:\?v=[^"'\s>]+)?/g, `/css/style.css?v=${ACTIVE_ASSET_REV}`);
 
     res.writeHead(200, {

@@ -43,12 +43,9 @@
       { value: '12 Month Subscription (12 frequencies)', label: '12 Month Subscription (12 frequencies)' },
       { value: 'OTHER', label: 'OTHER (Custom Solar Plan)' }
     ],
-    'Interior Detailing': [
+    'Detailing': [
       { value: 'Interior Deep Cleaning', label: 'Interior Deep Cleaning' },
       { value: 'Roof Cleaning', label: 'Roof Cleaning' },
-      { value: 'OTHER', label: 'OTHER (Custom Detailing)' }
-    ],
-    'Exterior Detailing': [
       { value: 'Ceramic Coating', label: 'Ceramic Coating' },
       { value: 'Graphene Coating', label: 'Graphene Coating' },
       { value: 'Car Waxing', label: 'Car Waxing' },

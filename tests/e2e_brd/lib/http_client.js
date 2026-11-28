@@ -29,7 +29,7 @@ class OpaqueHttpClient {
     this.csrfToken = null;
     this.staffToken = null;
     this.staffId = null;
-    this.defaultTimeoutMs = options.timeoutMs || 10000;
+    this.defaultTimeoutMs = options.timeoutMs || 30000;
   }
 
   clone(overrides = {}) {

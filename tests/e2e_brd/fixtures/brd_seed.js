@@ -25,9 +25,10 @@ function uniqueSuffix(prefix = 'e2e') {
 
 function uniquePhone() {
   phoneSeq += 1;
-  const tail = String(phoneSeq).slice(-6).padStart(6, '0');
+  const tsPart = String(Date.now()).slice(-4);
+  const seqPart = String(phoneSeq).slice(-3).padStart(3, '0');
   const rand2 = String(crypto.randomInt(10, 99));
-  return `98${rand2}${tail}`; // 10 digits starting with 9
+  return `9${tsPart}${seqPart}${rand2}`; // 10 digits starting with 9
 }
 
 function uniqueRegNo(prefix = 'UP65') {

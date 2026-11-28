@@ -96,10 +96,20 @@ async function getAllAppSettings(client = null) {
   return map;
 }
 
+async function get(key, client = null) {
+  const val = await getAppSetting(key, null, client);
+  if (val === null || val === undefined) return null;
+  const unwrapped = (typeof val === 'object' && val !== null) ? (val.hours ?? val.value ?? val.auto_verify_hours) : val;
+  if (unwrapped === null || unwrapped === undefined) return null;
+  return { key, value: typeof unwrapped === 'object' ? JSON.stringify(unwrapped) : String(unwrapped) };
+}
+
 module.exports = {
   getHomepageSettings,
   upsertHomepageSettings,
   getAppSetting,
   setAppSetting,
-  getAllAppSettings
+  getAllAppSettings,
+  get,
+  set: setAppSetting
 };

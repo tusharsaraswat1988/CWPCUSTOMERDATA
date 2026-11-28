@@ -14,44 +14,33 @@
   },
   "gst": {
     "percent": 18,
-    "label": "GST additional",
-    "notice": "GST additional"
+    "label": "(GST Extra)",
+    "notice": "All rates are exclusive of 18% GST (GST Extra)"
   },
   "rates": {
+    "sedan": {
+      "dailyClean": 1100,
+      "ceramicCoating": 11999,
+      "interiorExteriorDetail": 1499
+    },
     "carCare": {
       "dcc": {
         "fiveSeater": {
-          "basic": 1100,
-          "silver": 1500,
-          "gold": 2000
-        },
-        "fivePlusSeater": {
-          "basic": 1200,
-          "silver": 1600,
-          "gold": 2200
+          "basic": 999
         }
-      },
-      "wash": {
-        "fiveSeater": {
-          "oneTime": 600,
-          "subscription4": 1800
-        },
-        "fivePlusSeater": {
-          "oneTime": 700,
-          "subscription4": 2100
-        }
-      },
-      "detailing": {
-        "ceramicCoatingStarts": 11999,
-        "interiorDetailingStarts": 1499
       }
+    },
+    "hatchback": {
+      "dailyClean": 1100,
+      "ceramicCoating": 11999,
+      "interiorExteriorDetail": 1499
     },
     "solarCare": {
       "oneTime": {
         "tier1_30": 60,
+        "minBilling": 800,
         "tier30_100": 50,
-        "tier100Plus": "Site Visit",
-        "minBilling": 800
+        "tier100Plus": "Site Visit"
       },
       "amc6Month": {
         "tier1_30": 50,
@@ -64,77 +53,67 @@
         "tier100Plus": "Site Visit"
       }
     },
-    "hatchback": {
-      "dailyClean": 1100,
-      "interiorExteriorDetail": 1499,
-      "ceramicCoating": 11999
-    },
-    "sedan": {
-      "dailyClean": 1100,
-      "interiorExteriorDetail": 1499,
-      "ceramicCoating": 11999
-    },
     "compactSuv": {
       "dailyClean": 1100,
-      "interiorExteriorDetail": 1499,
-      "ceramicCoating": 11999
+      "ceramicCoating": 11999,
+      "interiorExteriorDetail": 1499
     },
     "fullSuvLuxury": {
       "dailyClean": 1200,
-      "interiorExteriorDetail": 1499,
-      "ceramicCoating": 11999
+      "ceramicCoating": 11999,
+      "interiorExteriorDetail": 1499
     }
   },
   "offers": [
     {
       "id": "offer_1",
       "code": "CWPFIRST300",
-      "title": "Pehla Mahina Welcome Offer",
-      "titleHi": "पहला महीना वेलकम ऑफर",
-      "discountText": "Flat ₹300 OFF",
-      "description": "Flat ₹300 discount on your first month Daily Car Clean subscription.",
       "badge": "New Customer Special",
-      "active": true
+      "title": "Pehla Mahina Welcome Offer",
+      "active": true,
+      "titleHi": "पहला महीना वेलकम ऑफर",
+      "description": "Flat ₹300 discount on your first month Daily Car Clean subscription.",
+      "discountText": "Flat ₹300 OFF"
     },
     {
       "id": "offer_2",
       "code": "MULTICAR15",
-      "title": "Society & Multi-Car Discount",
-      "titleHi": "सोसायटी व मल्टी-कार छूट",
-      "discountText": "Flat 15% OFF",
-      "description": "Register 2 or more cars at the same gate or apartment society and get 15% OFF.",
       "badge": "Society Favorite",
-      "active": true
+      "title": "Society & Multi-Car Discount",
+      "active": true,
+      "titleHi": "सोसायटी व मल्टी-कार छूट",
+      "description": "Register 2 or more cars at the same gate or apartment society and get 15% OFF.",
+      "discountText": "Flat 15% OFF"
     },
     {
       "id": "offer_3",
       "code": "SOLARDETAIL50",
-      "title": "Solar + Detailing Duo Saver",
-      "titleHi": "सोलर + डिटेलिंग डुओ सेवर",
-      "discountText": "50% OFF Solar Clean",
-      "description": "Book any Interior + Exterior Deep Detailing session and get 50% OFF rooftop solar panel cleaning.",
       "badge": "Best Value Combo",
-      "active": true
+      "title": "Solar + Detailing Duo Saver",
+      "active": true,
+      "titleHi": "सोलर + डिटेलिंग डुओ सेवर",
+      "description": "Book any Interior + Exterior Deep Detailing session and get 50% OFF rooftop solar panel cleaning.",
+      "discountText": "50% OFF Solar Clean"
     }
   ],
   "coupons": [
     {
       "code": "CWPFIRST300",
-      "discount": 300,
       "type": "flat",
-      "active": true
+      "active": true,
+      "discount": 300
     },
     {
       "code": "MULTICAR15",
-      "discount": 15,
       "type": "percentage",
-      "active": true
+      "active": true,
+      "discount": 15
     },
     {
       "code": "SOLARDETAIL50",
-      "discount": 50,
       "type": "solar_combo",
-      "active": true
+      "active": true,
+      "discount": 50
     }
   ],
   "stats": {

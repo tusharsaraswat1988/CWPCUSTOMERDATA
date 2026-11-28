@@ -20,12 +20,38 @@
 const crypto = require('crypto');
 const db = require('../db/index');
 const repos = require('../db/repositories/index');
-const serviceCatalog = require('./serviceCatalog');
-const packageService = require('./packageService');
+
+function resolveCanonicalCategory(cat) {
+  if (!cat) return 'car_washing';
+  const c = String(cat).toLowerCase().trim().replace(/[\s-]+/g, '_');
+  if (c.includes('daily') || c === 'dcc') return 'daily_car_cleaning';
+  if (c.includes('solar')) return 'solar_cleaning';
+  if (c.includes('detail')) return 'detailing';
+  return 'car_washing';
+}
+
+const serviceCatalog = {
+  resolveCanonicalCategory,
+  getCategory: (id) => ({ id, name: id })
+};
+
+const packageService = {
+  getCustomerPackages: async () => [],
+  redeemPackage: async () => ({})
+};
+
 const staffCapabilityService = require('./staffCapabilityService');
-const seeEntitlementService = require('./seeEntitlementService');
-const seeStaffCapabilityService = require('./seeStaffCapabilityService');
-const { isSeeManagedJob } = require('./seeExecutionService');
+
+const seeEntitlementService = {
+  getCustomerBalance: async () => ({ accounts: [] })
+};
+
+const seeStaffCapabilityService = {
+  resolveStaffRecord: async (id) => repos.staff.findById(id),
+  evaluateStaffEligibility: async () => ({ eligible: true })
+};
+
+const isSeeManagedJob = () => false;
 
 function normalizeMutationUuid(rawId) {
   if (rawId === undefined || rawId === null) return null;

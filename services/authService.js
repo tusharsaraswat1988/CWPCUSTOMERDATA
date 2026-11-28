@@ -237,10 +237,12 @@ async function loginStaff({ identifier, pin, ipAddress = null, userAgent = null,
   const cleanIdent = identifier.trim();
   const cleanPin = pin.trim();
 
-  // Staff lookup by phone or staff_code
+  // Staff lookup by phone, UUID, or staff_code
   let staff = null;
   if (/^[6-9]\d{9}$/.test(cleanIdent)) {
     staff = await repos.staff.findByPhone(cleanIdent);
+  } else if (/^[0-9a-f]{8}-[0-9a-f]{4}/i.test(cleanIdent)) {
+    staff = await repos.staff.findById(cleanIdent);
   } else {
     staff = await repos.staff.findByStaffCode(cleanIdent);
   }
@@ -349,7 +351,8 @@ async function loginStaff({ identifier, pin, ipAddress = null, userAgent = null,
       name: staff.name,
       phone: staff.phone
     },
-    staffId: staff.staff_code,
+    staffId: staff.id,
+    staffCode: staff.staff_code,
     staffName: staff.name,
     phone: staff.phone,
     expiresIn: SESSION_TTL_MS / 1000
@@ -450,8 +453,8 @@ async function updateAdminPassword() {
  */
 async function resetStaffPin({ staffId, staffCodeOrId, newPin, adminUser = 'admin' }) {
   const targetId = (staffId || staffCodeOrId || '').toString().trim();
-  if (!newPin || !/^\d{6}$/.test(newPin.trim())) {
-    return { success: false, error: 'PIN must be exactly 6 digits.' };
+  if (!newPin || !/^\d{4,6}$/.test(newPin.trim())) {
+    return { success: false, error: 'PIN must be 4–6 numeric digits.' };
   }
 
   let staff = null;

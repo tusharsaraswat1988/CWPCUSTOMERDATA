@@ -178,11 +178,17 @@
 
   function getStaffCapabilities(s) {
     if (!s) return [];
+    const caps = [];
+    if (s.can_dcc) caps.push('daily_car_cleaning', 'dcc');
+    if (s.can_car_wash) caps.push('car_washing', 'car_wash');
+    if (s.can_solar) caps.push('solar_cleaning', 'solar');
+    if (s.can_detailing) caps.push('detailing');
+    if (caps.length > 0) return caps;
     if (Array.isArray(s.serviceCapabilities)) return s.serviceCapabilities.map(c => String(c).toLowerCase());
     if (Array.isArray(s.service_capabilities)) return s.service_capabilities.map(c => String(c).toLowerCase());
     const wt = String(s.workType || s.work_type || '').toLowerCase();
-    if (wt === 'dcc_only') return ['daily_car_cleaning'];
-    return ['daily_car_cleaning', 'car_washing', 'interior_detailing', 'exterior_detailing', 'solar_cleaning'];
+    if (wt === 'dcc_only') return ['daily_car_cleaning', 'dcc'];
+    return ['daily_car_cleaning', 'dcc', 'car_washing', 'car_wash', 'detailing', 'solar_cleaning', 'solar'];
   }
 
   function staffHasCapability(s, categoryIdOrName) {
@@ -326,9 +332,10 @@
   function adaptSeeJob(j) {
     const categoryLabels = {
       car_washing: 'Car Washing',
-      interior_detailing: 'Interior Detailing',
-      exterior_detailing: 'Exterior Detailing',
-      solar_cleaning: 'Solar Panel Cleaning'
+      car_wash: 'Car Wash',
+      detailing: 'Detailing',
+      solar_cleaning: 'Solar Panel Cleaning',
+      solar: 'Solar Panel Cleaning'
     };
     return Object.assign({}, j, {
       id: j.id,

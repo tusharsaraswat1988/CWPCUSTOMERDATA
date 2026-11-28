@@ -702,13 +702,11 @@
     document.getElementById('v2StaffOfDelete')?.addEventListener('click', () => deleteStaffConfirm(s));
 
     // Bind staff and DCC-specific quick actions
-    const qaAssign = document.getElementById('v2StaffQaAssignJob');
     const qaBookings = document.getElementById('v2StaffQaViewBookings');
     const qaRoute = document.getElementById('v2StaffQaChangeRoute');
     const qaLeave = document.getElementById('v2StaffQaMarkLeave');
     const qaMore = document.getElementById('v2StaffQaMore');
 
-    if (qaAssign) qaAssign.onclick = () => openAssignJobModal(s);
     if (qaBookings) qaBookings.onclick = () => window.CWP_ADMIN_V2.bookings?.navigateToStaffBookings(s.staffCode || s.id);
     if (qaRoute) qaRoute.onclick = () => openChangeRouteModal(s);
     if (qaLeave) qaLeave.onclick = () => toggleStaffStatus(s);
@@ -1102,9 +1100,8 @@
     state.addWizard.currentStep = 1;
     const form = document.getElementById('v2AddStaffForm');
     if (form) form.reset();
-    const wtSelect = document.getElementById('v2AddStaffWorkType');
-    if (wtSelect) wtSelect.value = 'dcc_only';
-    renderStaffCapabilities('add', 'dcc_only', ['daily_car_cleaning']);
+    // Reset 4-bool capability checkboxes to defaults (DCC checked, rest unchecked)
+    renderStaffCapabilities('add', null, { can_dcc: true, can_car_wash: false, can_solar: false, can_detailing: false });
     goToAddStaffStep(1);
     if (window.CWP_ADMIN_V2.overlay) window.CWP_ADMIN_V2.overlay.open('v2ModalAddStaff');
   }
@@ -1156,8 +1153,7 @@
         ok = false;
       } else setFieldErr('v2AddStaffPinField', '');
     } else if (step === 4) {
-      const wt = document.getElementById('v2AddStaffWorkType')?.value || 'dcc_only';
-      const capVal = validateStaffModalCapabilities('add', wt);
+      const capVal = validateStaffModalCapabilities('add');
       if (!capVal.ok) {
         ok = false;
       }
@@ -1174,184 +1170,101 @@
   }
 
   // -------------------------------------------------------------------------
-  // WORK TYPE & SERVICE CAPABILITIES CONFIGURATION
+  // BRD v1.0 — 4-BOOLEAN STAFF CAPABILITIES (can_dcc, can_car_wash, can_solar, can_detailing)
   // -------------------------------------------------------------------------
-  const CAPABILITY_CATALOG = [
-    { id: 'daily_car_cleaning', label: 'Daily Car Cleaning', icon: 'directions_car' },
-    { id: 'car_washing', label: 'Car Washing', icon: 'local_car_wash' },
-    { id: 'solar_cleaning', label: 'Solar Panel Cleaning', icon: 'solar_power' },
-    { id: 'interior_detailing', label: 'Interior Detailing', icon: 'airline_seat_recline_extra' },
-    { id: 'exterior_detailing', label: 'Exterior Detailing', icon: 'auto_awesome' }
+  const CAPABILITY_DEFS = [
+    { key: 'can_dcc',       label: 'Daily Car Cleaning (DCC)',  icon: 'directions_car'   },
+    { key: 'can_car_wash',  label: 'Car Wash',                  icon: 'local_car_wash'   },
+    { key: 'can_solar',     label: 'Solar Panel Cleaning',      icon: 'solar_power'      },
+    { key: 'can_detailing', label: 'Detailing',                 icon: 'auto_awesome'     }
   ];
 
-  const WORK_TYPE_CONFIG = {
-    dcc_only: {
-      name: 'Daily Car Cleaning Only (DCC)',
-      themeClass: 'is-dcc',
-      desc: 'Staff is dedicated exclusively to daily subscription car cleaning routes. On-demand specialized service jobs are not permitted.',
-      hint: 'Daily Car Cleaning is locked (mandatory)',
-      allowedCaps: ['daily_car_cleaning'],
-      mandatoryCaps: ['daily_car_cleaning']
-    },
-    services_only: {
-      name: 'On-Demand Services Only',
-      themeClass: 'is-services',
-      desc: 'Staff is authorized exclusively for specialized on-demand service bookings. Excluded from Daily Car Cleaning subscription routes.',
-      hint: 'Select at least 1 service capability',
-      allowedCaps: ['car_washing', 'solar_cleaning', 'interior_detailing', 'exterior_detailing'],
-      mandatoryCaps: []
-    },
-    dcc_and_services: {
-      name: 'DCC + On-Demand Services',
-      themeClass: 'is-combo',
-      desc: 'Staff is authorized for daily car cleaning routes plus selected on-demand service jobs.',
-      hint: 'DCC is mandatory. Select at least 1 additional service capability.',
-      allowedCaps: ['daily_car_cleaning', 'car_washing', 'solar_cleaning', 'interior_detailing', 'exterior_detailing'],
-      mandatoryCaps: ['daily_car_cleaning']
-    }
-  };
-
-  function getStaffModalSelectedCaps(context, workType) {
-    const wt = workType || (context === 'add' ? document.getElementById('v2AddStaffWorkType')?.value : document.getElementById('v2EditStaffWorkType')?.value) || 'dcc_only';
-    const cfg = WORK_TYPE_CONFIG[wt] || WORK_TYPE_CONFIG.dcc_only;
-
-    if (wt === 'dcc_only') {
-      return ['daily_car_cleaning'];
-    }
-
-    const inputName = context === 'add' ? 'addStaffCap' : 'editStaffCap';
-    const gridId = context === 'add' ? 'v2AddStaffCapGrid' : 'v2EditStaffCapGrid';
-    const checked = Array.from(document.querySelectorAll(`#${gridId} input[name="${inputName}"]:checked`)).map(el => el.value);
-
-    // If mandatory capability exists for this work type (e.g. daily_car_cleaning in dcc_and_services), guarantee its inclusion
-    cfg.mandatoryCaps.forEach(c => {
-      if (!checked.includes(c)) checked.unshift(c);
+  /**
+   * Returns { can_dcc, can_car_wash, can_solar, can_detailing } booleans from the modal checkboxes.
+   */
+  function getStaffModalCapBooleans(context) {
+    const prefix = context === 'add' ? 'v2AddStaffCap' : 'v2EditStaffCap';
+    const result = {};
+    CAPABILITY_DEFS.forEach(def => {
+      const el = document.getElementById(prefix + '_' + def.key);
+      result[def.key] = el ? el.checked : false;
     });
-
-    // Prune any capabilities not permitted by this work type
-    return checked.filter(c => cfg.allowedCaps.includes(c));
+    return result;
   }
 
-  function renderStaffCapabilities(context, workType, selectedCaps = null) {
-    const wt = workType || 'dcc_only';
-    const cfg = WORK_TYPE_CONFIG[wt] || WORK_TYPE_CONFIG.dcc_only;
+  /**
+   * Render 4 checkbox toggles for capabilities.
+   * caps: { can_dcc, can_car_wash, can_solar, can_detailing } or null (uses defaults)
+   */
+  function renderStaffCapabilities(context, _ignored, caps) {
+    const prefix = context === 'add' ? 'v2AddStaffCap' : 'v2EditStaffCap';
+    const gridId = context === 'add' ? 'v2AddStaffCapGrid' : 'v2EditStaffCapGrid';
+    const hintId = context === 'add' ? 'v2AddStaffCapHint' : 'v2EditStaffCapHint';
+    const errId  = context === 'add' ? 'v2AddStaffCapError' : 'v2EditStaffCapError';
+    const descId = context === 'add' ? 'v2AddStaffWorkTypeDesc' : 'v2EditStaffWorkTypeDesc';
 
-    const descEl = document.getElementById(context === 'add' ? 'v2AddStaffWorkTypeDesc' : 'v2EditStaffWorkTypeDesc');
-    const hintEl = document.getElementById(context === 'add' ? 'v2AddStaffCapHint' : 'v2EditStaffCapHint');
-    const gridEl = document.getElementById(context === 'add' ? 'v2AddStaffCapGrid' : 'v2EditStaffCapGrid');
-    const errEl = document.getElementById(context === 'add' ? 'v2AddStaffCapError' : 'v2EditStaffCapError');
+    const defaults = { can_dcc: true, can_car_wash: false, can_solar: false, can_detailing: false };
+    const activeCaps = Object.assign({}, defaults, caps || {});
 
+    const hintEl = document.getElementById(hintId);
+    if (hintEl) hintEl.textContent = 'Select all capabilities this staff member can perform.';
+
+    const descEl = document.getElementById(descId);
     if (descEl) {
-      descEl.className = `cwp-v2-staff-worktype-info ${cfg.themeClass}`;
-      descEl.innerHTML = `
-        <span class="material-symbols-outlined" aria-hidden="true">info</span>
-        <div><strong>${escapeHtml(cfg.name)}:</strong> ${escapeHtml(cfg.desc)}</div>
-      `;
+      descEl.className = 'cwp-v2-staff-worktype-info';
+      descEl.innerHTML = `<span class="material-symbols-outlined" aria-hidden="true">badge</span><div><strong>Service Capabilities:</strong> Select the service types this staff member is qualified to perform.</div>`;
     }
 
-    if (hintEl) {
-      hintEl.textContent = cfg.hint;
-    }
+    const errEl = document.getElementById(errId);
+    if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
 
-    if (errEl) {
-      errEl.style.display = 'none';
-      errEl.textContent = '';
-    }
-
+    const gridEl = document.getElementById(gridId);
     if (!gridEl) return;
 
-    // Determine currently checked set pruned to allowed
-    let activeCaps = [];
-    if (Array.isArray(selectedCaps)) {
-      activeCaps = selectedCaps.filter(c => cfg.allowedCaps.includes(c));
-    } else {
-      activeCaps = getStaffModalSelectedCaps(context, wt);
-    }
-
-    cfg.mandatoryCaps.forEach(c => {
-      if (!activeCaps.includes(c)) activeCaps.push(c);
-    });
-
-    const activeSet = new Set(activeCaps);
     gridEl.innerHTML = '';
-
-    const inputName = context === 'add' ? 'addStaffCap' : 'editStaffCap';
-
-    CAPABILITY_CATALOG.forEach(cap => {
-      if (!cfg.allowedCaps.includes(cap.id)) {
-        return; // Strictly omit non-permitted capabilities
-      }
-
-      const isMandatory = cfg.mandatoryCaps.includes(cap.id);
-      const isChecked = isMandatory || activeSet.has(cap.id);
-
+    CAPABILITY_DEFS.forEach(def => {
+      const isChecked = Boolean(activeCaps[def.key]);
       const label = document.createElement('label');
-      label.className = 'cwp-v2-staff-cap-check' + (isMandatory ? ' is-locked' : '');
-
+      label.className = 'cwp-v2-staff-cap-check';
       label.innerHTML = `
-        <input type="checkbox" name="${inputName}" value="${escapeHtml(cap.id)}" ${isChecked ? 'checked' : ''} ${isMandatory ? 'disabled aria-disabled="true"' : ''} />
-        <span class="material-symbols-outlined" style="font-size:16px; color:${isMandatory ? 'var(--cwp-v2-sys-primary, #2563eb)' : 'inherit'};" aria-hidden="true">${escapeHtml(cap.icon)}</span>
-        <span>${escapeHtml(cap.label)}</span>
-        ${isMandatory ? '<span class="cwp-v2-staff-cap-badge-mandatory"><span class="material-symbols-outlined" style="font-size:12px;">lock</span> Mandatory</span>' : ''}
+        <input type="checkbox" id="${prefix}_${def.key}" name="${prefix}_caps" value="${escapeHtml(def.key)}" ${isChecked ? 'checked' : ''} />
+        <span class="material-symbols-outlined" style="font-size:16px;" aria-hidden="true">${escapeHtml(def.icon)}</span>
+        <span>${escapeHtml(def.label)}</span>
       `;
-
-      if (!isMandatory) {
-        label.querySelector('input').addEventListener('change', () => {
-          if (context === 'edit') state.editForm.isDirty = true;
-          validateStaffModalCapabilities(context, wt, true);
-        });
-      }
-
+      label.querySelector('input').addEventListener('change', () => {
+        if (context === 'edit') state.editForm.isDirty = true;
+        validateStaffModalCapabilities(context, null, true);
+      });
       gridEl.appendChild(label);
     });
   }
 
   function handleWorkTypeChange(context, newWorkType) {
-    const currentChecked = getStaffModalSelectedCaps(context, newWorkType);
-    renderStaffCapabilities(context, newWorkType, currentChecked);
+    // No-op in BRD 4-bool model — kept for backward compat event bindings
   }
 
-  function validateStaffModalCapabilities(context, workType, silent = false) {
-    const wt = workType || 'dcc_only';
-    const caps = getStaffModalSelectedCaps(context, wt);
+  function validateStaffModalCapabilities(context, _ignored, silent = false) {
+    const caps = getStaffModalCapBooleans(context);
+    const anySelected = Object.values(caps).some(Boolean);
     const errEl = document.getElementById(context === 'add' ? 'v2AddStaffCapError' : 'v2EditStaffCapError');
-
-    if (errEl) {
-      errEl.style.display = 'none';
-      errEl.textContent = '';
+    if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+    if (!anySelected) {
+      const msg = 'Please select at least one service capability.';
+      if (!silent && errEl) { errEl.textContent = msg; errEl.style.display = 'block'; }
+      return { ok: false, error: msg, caps };
     }
-
-    if (wt === 'dcc_only') {
-      return { ok: true, caps: ['daily_car_cleaning'] };
-    }
-
-    if (wt === 'services_only') {
-      const nonDcc = caps.filter(c => c !== 'daily_car_cleaning');
-      if (nonDcc.length === 0) {
-        const msg = 'Please select at least one service capability for On-Demand Services staff.';
-        if (!silent && errEl) {
-          errEl.textContent = msg;
-          errEl.style.display = 'block';
-        }
-        return { ok: false, error: msg };
-      }
-      return { ok: true, caps: nonDcc };
-    }
-
-    if (wt === 'dcc_and_services') {
-      const nonDcc = caps.filter(c => c !== 'daily_car_cleaning');
-      if (nonDcc.length === 0) {
-        const msg = 'Please select at least one additional service capability (e.g. Car Washing, Solar, Detailing).';
-        if (!silent && errEl) {
-          errEl.textContent = msg;
-          errEl.style.display = 'block';
-        }
-        return { ok: false, error: msg };
-      }
-      return { ok: true, caps: ['daily_car_cleaning', ...nonDcc] };
-    }
-
     return { ok: true, caps };
+  }
+
+  function getStaffModalSelectedCaps(context, _workType) {
+    // Legacy compat: returns array of selected capability IDs
+    const bools = getStaffModalCapBooleans(context);
+    const result = [];
+    if (bools.can_dcc)       result.push('daily_car_cleaning');
+    if (bools.can_car_wash)  result.push('car_washing');
+    if (bools.can_solar)     result.push('solar_cleaning');
+    if (bools.can_detailing) result.push('detailing');
+    return result;
   }
 
   function populateStaffReview() {
@@ -1362,13 +1275,8 @@
     const desig = document.getElementById('v2AddStaffDesig')?.selectedOptions[0]?.text || 'Cleaner';
     const code = document.getElementById('v2AddStaffCode')?.value.trim() || 'Auto-Generated';
     const scope = document.getElementById('v2AddStaffScope')?.value.trim() || 'Standard';
-    const workType = document.getElementById('v2AddStaffWorkType')?.value || 'dcc_only';
-    const cfg = WORK_TYPE_CONFIG[workType] || WORK_TYPE_CONFIG.dcc_only;
-    const caps = getStaffModalSelectedCaps('add', workType);
-    const capLabels = caps.map(cId => {
-      const found = CAPABILITY_CATALOG.find(c => c.id === cId);
-      return found ? found.label : cId.replace(/_/g, ' ');
-    }).join(', ');
+    const capBools = getStaffModalCapBooleans('add');
+    const capLabels = CAPABILITY_DEFS.filter(d => capBools[d.key]).map(d => d.label).join(', ') || 'None';
 
     rev.innerHTML = `
       <div class="cwp-v2-staff-summary-grid">
@@ -1376,21 +1284,20 @@
         <div class="cwp-v2-staff-summary-item"><span class="cwp-v2-staff-summary-label">Primary Phone</span><span class="cwp-v2-staff-summary-val">${formatPhoneDisplay(phone)}</span></div>
         <div class="cwp-v2-staff-summary-item"><span class="cwp-v2-staff-summary-label">Designation</span><span class="cwp-v2-staff-summary-val">${escapeHtml(desig)}</span></div>
         <div class="cwp-v2-staff-summary-item"><span class="cwp-v2-staff-summary-label">Zone / Scope</span><span class="cwp-v2-staff-summary-val">${escapeHtml(scope)}</span></div>
-        <div class="cwp-v2-staff-summary-item"><span class="cwp-v2-staff-summary-label">Work Type</span><span class="cwp-v2-staff-summary-val">${escapeHtml(cfg.name)}</span></div>
-        <div class="cwp-v2-staff-summary-item" style="grid-column: 1 / -1;"><span class="cwp-v2-staff-summary-label">Service Capabilities</span><span class="cwp-v2-staff-summary-val">${escapeHtml(capLabels || 'None')}</span></div>
+        <div class="cwp-v2-staff-summary-item" style="grid-column: 1 / -1;"><span class="cwp-v2-staff-summary-label">Service Capabilities</span><span class="cwp-v2-staff-summary-val">${escapeHtml(capLabels)}</span></div>
       </div>
     `;
   }
 
   async function submitAddStaff() {
-    const workType = document.getElementById('v2AddStaffWorkType')?.value || 'dcc_only';
-    const capVal = validateStaffModalCapabilities('add', workType);
+    const capVal = validateStaffModalCapabilities('add');
     if (!capVal.ok) {
       if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.error(capVal.error);
       goToAddStaffStep(4);
       return;
     }
 
+    const capBools = getStaffModalCapBooleans('add');
     const staffData = {
       name: document.getElementById('v2AddStaffName')?.value.trim(),
       phone: getCleanPhone10(document.getElementById('v2AddStaffPhone')?.value.trim()),
@@ -1404,8 +1311,10 @@
       operationalScope: document.getElementById('v2AddStaffScope')?.value.trim() || '',
       teamName: document.getElementById('v2AddStaffTeam')?.value.trim() || '',
       reportsToId: document.getElementById('v2AddStaffReportsTo')?.value || null,
-      workType: workType,
-      serviceCapabilities: capVal.caps
+      can_dcc: capBools.can_dcc,
+      can_car_wash: capBools.can_car_wash,
+      can_solar: capBools.can_solar,
+      can_detailing: capBools.can_detailing
     };
 
     const btn = document.getElementById('v2StaffWizSubmit');
@@ -1442,13 +1351,14 @@
     document.getElementById('v2EditStaffReportsTo').value = s.reportsToId || '';
 
     const normWorkType = (s.workType || s.work_type || 'dcc_only').toLowerCase().trim();
-    let rawCaps = s.serviceCapabilities || s.service_capabilities || ['daily_car_cleaning'];
-    if (typeof rawCaps === 'string') {
-      try { rawCaps = JSON.parse(rawCaps); } catch (e) { rawCaps = ['daily_car_cleaning']; }
-    }
-    const wtSelect = document.getElementById('v2EditStaffWorkType');
-    if (wtSelect) wtSelect.value = normWorkType;
-    renderStaffCapabilities('edit', normWorkType, rawCaps);
+    // Load 4-boolean capabilities from BRD model
+    const activeCaps = {
+      can_dcc:       Boolean(s.can_dcc       !== undefined ? s.can_dcc       : (s.serviceCapabilities || []).includes('daily_car_cleaning')),
+      can_car_wash:  Boolean(s.can_car_wash  !== undefined ? s.can_car_wash  : (s.serviceCapabilities || []).includes('car_washing')),
+      can_solar:     Boolean(s.can_solar     !== undefined ? s.can_solar     : (s.serviceCapabilities || []).includes('solar_cleaning')),
+      can_detailing: Boolean(s.can_detailing !== undefined ? s.can_detailing : (s.serviceCapabilities || []).includes('detailing'))
+    };
+    renderStaffCapabilities('edit', null, activeCaps);
 
     switchEditStaffTab('basic');
     if (window.CWP_ADMIN_V2.overlay) {
@@ -1478,14 +1388,14 @@
       return;
     }
 
-    const workType = document.getElementById('v2EditStaffWorkType')?.value || 'dcc_only';
-    const capVal = validateStaffModalCapabilities('edit', workType);
+    const capVal = validateStaffModalCapabilities('edit');
     if (!capVal.ok) {
       if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.error(capVal.error);
       switchEditStaffTab('work');
       return;
     }
 
+    const capBools = getStaffModalCapBooleans('edit');
     const staffData = {
       staffCode: code,
       id: code,
@@ -1499,8 +1409,10 @@
       operationalScope: document.getElementById('v2EditStaffScope').value.trim(),
       teamName: document.getElementById('v2EditStaffTeam').value.trim(),
       reportsToId: document.getElementById('v2EditStaffReportsTo').value || null,
-      workType: workType,
-      serviceCapabilities: capVal.caps
+      can_dcc: capBools.can_dcc,
+      can_car_wash: capBools.can_car_wash,
+      can_solar: capBools.can_solar,
+      can_detailing: capBools.can_detailing
       // NOTE: PIN is intentionally omitted so existing credentials are NEVER accidentally reset
     };
 
@@ -1626,7 +1538,6 @@
           if (!s) return;
           if (act === 'view') selectStaff(id);
           else if (act === 'edit') openEditStaffModal(s);
-          else if (act === 'assignJob') openAssignJobModal(s);
           else if (act === 'resetPin') openResetPinModal(s);
           return;
         }

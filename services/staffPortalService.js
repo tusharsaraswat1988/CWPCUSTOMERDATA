@@ -8,9 +8,20 @@
 const crypto = require('crypto');
 const db = require('../db/index');
 const repos = require('../db/repositories/index');
-const serviceCatalog = require('./serviceCatalog');
 const staffCapabilityService = require('./staffCapabilityService');
-const staffDesignationService = require('./staffDesignationService');
+
+function getCategoryMeta(categoryId) {
+  const CAT_MAP = {
+    dcc: { name: 'Daily Car Cleaning', nameHi: 'दैनिक कार सफाई', icon: 'directions_car', iconEmoji: '🚗' },
+    car_wash: { name: 'Car Wash', nameHi: 'कार वॉश', icon: 'local_car_wash', iconEmoji: '🚿' },
+    car_washing: { name: 'Car Wash', nameHi: 'कार वॉश', icon: 'local_car_wash', iconEmoji: '🚿' },
+    solar: { name: 'Solar Panel Cleaning', nameHi: 'सोलर पैनल सफाई', icon: 'solar_power', iconEmoji: '☀️' },
+    solar_cleaning: { name: 'Solar Panel Cleaning', nameHi: 'सोलर पैनल सफाई', icon: 'solar_power', iconEmoji: '☀️' },
+    detailing: { name: 'Detailing', nameHi: 'डिटेलिंग', icon: 'auto_awesome', iconEmoji: '✨' },
+    car_detailing: { name: 'Detailing', nameHi: 'डिटेलिंग', icon: 'auto_awesome', iconEmoji: '✨' }
+  };
+  return CAT_MAP[categoryId] || null;
+}
 
 // Stub serviceLogs repo if not present (deleted in BRD cleanup)
 const serviceLogsStub = { findByStaffAndDate: async () => [] };
@@ -77,6 +88,32 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
     dccJobs = await repos.dccDailyJobs.findByStaffAndDate(staff.id, currentDate).catch(() => []);
   }
 
+  // Batch-load all N service_locations per customer & active temp cover routes for this staff
+  const locsByCust = new Map();
+  const coverRouteIds = new Set();
+  if (dccJobs.length > 0) {
+    const custIds = [...new Set(dccJobs.map(dj => dj.customer_id).filter(Boolean))];
+    const [locsRes, covRes] = await Promise.all([
+      custIds.length > 0
+        ? db.query(
+            'SELECT * FROM public.service_locations WHERE customer_id = ANY($1::uuid[]) AND deleted_at IS NULL ORDER BY is_primary DESC, created_at ASC',
+            [custIds]
+          ).catch(() => ({ rows: [] }))
+        : Promise.resolve({ rows: [] }),
+      db.query(
+        `SELECT route_id FROM public.route_temp_assignments
+         WHERE cover_staff_id = $1 AND is_active = TRUE
+           AND start_date <= $2::date AND end_date >= $2::date`,
+        [staff.id, currentDate]
+      ).catch(() => ({ rows: [] }))
+    ]);
+    for (const l of locsRes.rows) {
+      if (!locsByCust.has(l.customer_id)) locsByCust.set(l.customer_id, []);
+      locsByCust.get(l.customer_id).push(l);
+    }
+    for (const cr of covRes.rows) coverRouteIds.add(String(cr.route_id));
+  }
+
   // 5. Track non-DCC job completions from service_jobs (serviceLogs repo removed in BRD)
   const todayLogs = await getServiceLogs().findByStaffAndDate(staff.id, currentDate).catch(() => []);
   todayLogs.filter(l => l.status === 'completed' && l.job_id).forEach(l => completedJobIds.add(l.job_id));
@@ -86,9 +123,13 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
     const isCompleted = dj.status === 'completed';
     const isCarNotAvailable = dj.status === 'car_not_available';
     const isMissed = dj.status === 'missed';
+    const custAddrs = locsByCust.get(dj.customer_id) || [];
     return {
       dccJobId: dj.id,
       vehicleId: dj.vehicle_id,
+      isTempCover: Boolean(dj.route_id && coverRouteIds.has(String(dj.route_id))),
+      locationId: dj.location_id || null,
+      addresses: custAddrs,
       customerId: dj.customer_id,
       customerCode: dj.customer_code || '',
       customerName: dj.customer_name || '',
@@ -131,23 +172,22 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
     };
   });
 
-    // 7. Fetch Dispatched On-Demand & Instance Jobs (Car Wash, Solar, Interior & Exterior Detailing)
+  // 7. Fetch Dispatched Non-DCC Jobs (Car Wash, Solar, Unified Detailing)
   let dispatchedJobs = [];
-  if (effCaps.workType !== 'dcc_only') {
+  if (staff.can_car_wash || staff.can_solar || staff.can_detailing) {
     const rawJobs = await repos.serviceJobs.findDispatchedForStaff(staff.id);
-    dispatchedJobs = await Promise.all((rawJobs || [])
-      .filter(j => staffCapabilityService.hasServiceCapability(staff, j.service_category_id))
-      .map(async j => ({
-        ...j,
-        seeAddons: []
-      })));
+    dispatchedJobs = (rawJobs || []).filter(j =>
+      staffCapabilityService.hasServiceCapability(staff, j.service_category || j.service_category_id)
+    );
   }
   const otherJobs = [];
   const carWashing = [];
   const solarCleaning = [];
+  const detailingJobs = [];
 
   dispatchedJobs.forEach(j => {
-    const isCompleted = j.status === 'completed' || completedJobIds.has(j.id);
+    const rawCat = j.service_category || j.service_category_id || 'car_wash';
+    const isCompleted = j.status === 'completed' || j.status === 'verified' || completedJobIds.has(j.id);
     let beforePhotos = [];
     if (Array.isArray(j.before_photos)) {
       beforePhotos = j.before_photos;
@@ -161,11 +201,11 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
       try { afterPhotos = JSON.parse(j.after_photos); } catch (e) { afterPhotos = []; }
     }
 
-    const catMeta = serviceCatalog.getCategory(j.service_category_id);
-    const categoryName = catMeta ? catMeta.name : (j.service_category_id === 'solar_cleaning' ? 'Solar Panel Cleaning' : 'Car Washing');
+    const catMeta = getCategoryMeta(rawCat);
+    const categoryName = catMeta ? catMeta.name : (rawCat === 'solar' ? 'Solar Panel Cleaning' : (rawCat === 'detailing' ? 'Detailing' : 'Car Wash'));
     const categoryNameHi = catMeta ? catMeta.nameHi : '';
-    const categoryIcon = catMeta ? catMeta.icon : (j.service_category_id === 'solar_cleaning' ? 'solar_power' : 'local_car_wash');
-    const categoryEmoji = catMeta ? catMeta.iconEmoji : 'âš¡';
+    const categoryIcon = catMeta ? catMeta.icon : (rawCat === 'solar' ? 'solar_power' : (rawCat === 'detailing' ? 'auto_awesome' : 'local_car_wash'));
+    const categoryEmoji = catMeta ? catMeta.iconEmoji : '⚡';
 
     const jobItem = {
       jobId: j.id,
@@ -181,70 +221,51 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
       addressHi: j.address_text_hi || '',
       googleMapsUrl: j.google_maps_url,
       parkingDetails: j.parking_details,
-      vehicle: j.registration_no ? (j.brand_or_model ? `${j.registration_no} (${j.brand_or_model})` : j.registration_no) : '',
-      carMake: j.car_make || '',
+      vehicle: j.registration_no ? (j.car_model ? `${j.registration_no} (${j.car_model})` : j.registration_no) : '',
+      carMake: j.car_model || '',
       carColor: j.car_color || '',
       seaterType: j.seater_type || '',
-      panelCount: j.panel_count || (j.site_details && j.site_details.panelCount ? j.site_details.panelCount : null),
-      packageCode: j.package_code || '',
-      vehiclePhotoUrl: j.vehicle_photo_url,
-      siteDetails: j.site_details,
-      serviceType: j.service_type,
+      panelCount: j.panel_count || null,
+      serviceType: j.service_name || categoryName,
       serviceId: j.service_id || null,
       vehicleId: j.vehicle_id || null,
+      solarId: j.solar_id || null,
       locationId: j.location_id || null,
-      seeManaged: Boolean(j.service_payload && j.service_payload._seeManaged),
-      checklistRequirements: Array.isArray(j.checklist_requirements) ? j.checklist_requirements : [],
-      proofRequirements: j.proof_requirements || { before_min: 0, after_min: 0, required: false },
-      selectedAddons: (j.seeAddons || []).map(addon => ({
-        id: addon.id,
-        addonId: addon.addon_id,
-        name: addon.addon_name_snapshot,
-        executionMode: addon.execution_mode,
-        required: Boolean(addon.is_required),
-        status: addon.status,
-        checklistRequirements: addon.checklist_requirements || [],
-        proofRequirements: addon.proof_requirements || {}
-      })),
-      serviceCategoryId: j.service_category_id,
-      serviceCategory: j.service_category_id,
-      category: j.service_category_id,
-      categoryName: categoryName,
-      categoryNameHi: categoryNameHi,
-      categoryIcon: categoryIcon,
-      categoryEmoji: categoryEmoji,
-      packageDetails: j.package_details,
-      specialInstructions: j.special_instructions,
+      service_category: rawCat,
+      serviceCategoryId: rawCat,
+      serviceCategory: rawCat,
+      category: rawCat,
+      categoryName,
+      categoryNameHi,
+      categoryIcon,
+      categoryEmoji,
+      specialInstructions: j.notes || '',
+      notes: j.notes || '',
       scheduledDate: j.scheduled_date,
-      scheduledTime: j.scheduled_time || '',
-      tentativeTime: j.scheduled_time || '',
-      sequenceOrder: j.sequence_order !== null && j.sequence_order !== undefined ? j.sequence_order : null,
       status: j.status,
       completedToday: isCompleted,
-      cancellationReason: j.cancellation_reason || null,
-      cancellationRemarks: j.cancellation_remarks || null,
-      cancelledAt: j.cancelled_at || null,
-      cancelledBy: j.cancelled_by || null,
-      beforePhotos: beforePhotos,
-      afterPhotos: afterPhotos,
+      beforePhotos,
+      afterPhotos,
       startedAt: j.started_at,
       completedAt: j.completed_at,
-      completionNotes: j.completion_notes,
-      staffId: staff.staff_code,
+      staffId: staff.id,
+      staffCode: staff.staff_code,
       staffName: staff.name
     };
 
     otherJobs.push(jobItem);
 
-    if (j.service_category_id === 'solar_cleaning') {
+    if (rawCat === 'solar' || rawCat === 'solar_cleaning') {
       solarCleaning.push(jobItem);
+    } else if (rawCat === 'detailing') {
+      detailingJobs.push(jobItem);
     } else {
       carWashing.push(jobItem);
     }
   });
 
   const desigId = (staff.designation_id || staff.designationId || 'cleaner').toString().toLowerCase();
-  const designation = await staffDesignationService.getDesignationById(desigId).catch(() => null);
+  const designation = null; // staffDesignationService removed
 
   let manager = null;
   if (staff.reports_to_id) {
@@ -270,11 +291,11 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
     workType: effCaps.workType,
     serviceCapabilities: effCaps.serviceCapabilities,
     isDccEligible: isDccAllowed,
-    designationId: designation ? designation.id : (staff.designation_id || 'cleaner'),
-    designationName: designation ? designation.name : 'Cleaner',
-    designationLevel: designation ? designation.hierarchyLevel : 1,
-    isSupervisory: designation ? Boolean(designation.isSupervisory) : false,
-    authorities: designation ? (designation.authorities || {}) : {},
+    designationId: staff.designation_id || 'cleaner',
+    designationName: 'Cleaner',
+    designationLevel: 1,
+    isSupervisory: false,
+    authorities: {},
     reportsToId: staff.reports_to_id || null,
     reportsToName: manager ? manager.name : '',
     reportsToCode: manager ? manager.staff_code : '',
@@ -284,6 +305,7 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
     otherJobs,
     carWashing,
     solarCleaning,
+    detailingJobs,
     carWashJobs: carWashing,
     solarCleaningJobs: solarCleaning,
     totalCount: dailyCarCleaning.length + otherJobs.length,

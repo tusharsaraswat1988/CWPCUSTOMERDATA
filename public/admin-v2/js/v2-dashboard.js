@@ -126,15 +126,13 @@
   function normalizeCategory(j) {
     const raw = String((j && (j.service_category || j.serviceCategory || j.category || j.serviceType)) || '').toLowerCase();
     if (raw.includes('solar')) return 'solar_cleaning';
-    if (raw.includes('interior')) return 'interior_detailing';
-    if (raw.includes('exterior') || raw.includes('detail')) return 'exterior_detailing';
+    if (raw.includes('detail') || raw.includes('interior') || raw.includes('exterior')) return 'detailing';
     return 'car_washing';
   }
 
   function formatCategoryLabel(cat) {
-    if (cat === 'solar_cleaning') return 'Solar Panel Cleaning';
-    if (cat === 'interior_detailing') return 'Interior Detailing';
-    if (cat === 'exterior_detailing') return 'Exterior Detailing';
+    if (cat === 'solar_cleaning' || cat === 'solar') return 'Solar Panel Cleaning';
+    if (cat === 'detailing') return 'Detailing';
     return 'Car Washing';
   }
 
@@ -987,8 +985,7 @@
         const counts = {
           car_washing: 0,
           solar_cleaning: 0,
-          interior_detailing: 0,
-          exterior_detailing: 0
+          detailing: 0
         };
         jobs.forEach(j => {
           const cat = normalizeCategory(j);
@@ -998,8 +995,7 @@
         const bars = [
           { label: 'Car Washing', count: counts.car_washing, cls: 'is-sky' },
           { label: 'Solar Panel Cleaning', count: counts.solar_cleaning, cls: 'is-amber' },
-          { label: 'Interior Detailing', count: counts.interior_detailing, cls: '' },
-          { label: 'Exterior Detailing', count: counts.exterior_detailing, cls: 'is-emerald' }
+          { label: 'Detailing', count: counts.detailing, cls: 'is-emerald' }
         ];
         jobsChartEl.innerHTML = `<div class="cwp-v2-dash-bar-list">${bars.map(b => {
           const pct = total > 0 ? Math.round((b.count / total) * 100) : 0;

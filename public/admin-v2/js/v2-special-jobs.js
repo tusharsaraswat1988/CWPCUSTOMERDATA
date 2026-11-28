@@ -24,7 +24,7 @@
     selectedJobId: null,
     period: 'today', // today | yesterday | 7days | month | all | custom
     kpiFilter: 'all', // all | unassigned | assigned | in_progress | completed | exceptions
-    categoryFilter: 'all', // all | solar_cleaning | car_washing | interior_detailing | exterior_detailing
+    categoryFilter: 'all', // all | solar_cleaning | car_washing | detailing
     searchQuery: '',
     filters: {
       status: 'all',
@@ -200,11 +200,8 @@
     if (norm === 'car_washing' || norm === 'car_wash') {
       return { id: 'car_washing', label: 'Car Wash', cls: 'cat-wash', icon: 'local_car_wash' };
     }
-    if (norm === 'interior_detailing') {
-      return { id: 'interior_detailing', label: 'Interior Detailing', cls: 'cat-interior', icon: 'auto_awesome' };
-    }
-    if (norm === 'exterior_detailing') {
-      return { id: 'exterior_detailing', label: 'Exterior Detailing', cls: 'cat-exterior', icon: 'shield' };
+    if (norm === 'detailing' || norm.includes('detail')) {
+      return { id: 'detailing', label: 'Detailing', cls: 'cat-interior', icon: 'auto_awesome' };
     }
     if (norm === 'daily_car_cleaning') {
       return { id: 'daily_car_cleaning', label: 'Daily Car Cleaning', cls: 'cat-daily', icon: 'directions_car' };
@@ -415,8 +412,7 @@
     setVal('v2SjCatAll', total);
     setVal('v2SjCatSolar', jobs.filter(j => getCategoryMeta(j.serviceCategoryId).id === 'solar_cleaning').length);
     setVal('v2SjCatCarWash', jobs.filter(j => getCategoryMeta(j.serviceCategoryId).id === 'car_washing').length);
-    setVal('v2SjCatInterior', jobs.filter(j => getCategoryMeta(j.serviceCategoryId).id === 'interior_detailing').length);
-    setVal('v2SjCatExterior', jobs.filter(j => getCategoryMeta(j.serviceCategoryId).id === 'exterior_detailing').length);
+    setVal('v2SjCatDetailing', jobs.filter(j => getCategoryMeta(j.serviceCategoryId).id === 'detailing').length);
     setVal('v2SjCatDaily', dailyCount);
 
     const dailyChip = document.getElementById('v2SjCatDailyChip');

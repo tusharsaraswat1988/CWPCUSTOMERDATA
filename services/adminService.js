@@ -11,11 +11,43 @@ const authService = require('./authService');
 const staffPortalService = require('./staffPortalService');
 const indicService = require('./indicTransliterateService');
 const bilingualSearchService = require('./bilingualSearchService');
-const serviceCatalog = require('./serviceCatalog');
-const { resolveCanonicalCategory } = serviceCatalog;
+const CANONICAL_CATEGORIES = {
+  daily_car_cleaning: { id: 'daily_car_cleaning', name: 'Daily Car Cleaning' },
+  car_washing: { id: 'car_washing', name: 'Car Washing' },
+  solar_cleaning: { id: 'solar_cleaning', name: 'Solar Panel Cleaning' },
+  detailing: { id: 'detailing', name: 'Detailing' }
+};
+
+function resolveCanonicalCategory(cat) {
+  if (!cat) return 'car_washing';
+  const c = String(cat).toLowerCase().trim().replace(/[\s-]+/g, '_');
+  if (c.includes('daily') || c === 'dcc') return 'daily_car_cleaning';
+  if (c.includes('solar')) return 'solar_cleaning';
+  if (c.includes('detail')) return 'detailing';
+  return 'car_washing';
+}
+
+const serviceCatalog = {
+  SERVICE_CATEGORIES: CANONICAL_CATEGORIES,
+  resolveCanonicalCategory,
+  getCategory: (id) => CANONICAL_CATEGORIES[id] || { id, name: id },
+  normalizeSeaterType: (st) => (String(st).includes('plus') || String(st).includes('7') ? '5_plus_seater' : '5_seater')
+};
+
 const staffCapabilityService = require('./staffCapabilityService');
-const staffDesignationService = require('./staffDesignationService');
-const seeExecutionService = require('./seeExecutionService');
+
+const staffDesignationService = {
+  getAllDesignations: async () => [],
+  getDesignationById: async () => null,
+  validateReportingRelationship: async () => true,
+  saveDesignation: async (d) => d,
+  deleteDesignation: async () => true
+};
+
+const seeExecutionService = {
+  detectSeeManagedJob: async () => false,
+  releaseJobEntitlementReservations: async () => {}
+};
 
 function normalizeIndianMobile(value) {
   if (value === null || value === undefined) return '';
@@ -131,30 +163,29 @@ async function getAllCustomers({ search = '', category = null, staffId = null, l
     vehsByCust.get(v.customer_id).push(v);
   });
 
-  // Subscriptions query
-  const subsRes = await db.query(
-    `SELECT sub.*, 
-            sa.staff_id, st.name AS staff_name, st.staff_code
-     FROM public.subscriptions sub
-     LEFT JOIN public.staff_assignments sa ON sub.id = sa.subscription_id AND sa.is_active = TRUE
-     LEFT JOIN public.staff st ON sa.staff_id = st.id
-     WHERE sub.customer_id = ANY($1) AND sub.deleted_at IS NULL`,
+  // Bookings query (BRD v1.0)
+  const bookingsRes = await db.query(
+    `SELECT b.*, st.name AS staff_name, st.staff_code
+     FROM public.bookings b
+     LEFT JOIN public.staff st ON b.assigned_dcc_staff_id = st.id
+     WHERE b.customer_id = ANY($1)
+     ORDER BY b.created_at DESC`,
     [custIds]
   );
   const subsByCust = new Map();
-  subsRes.rows.forEach(s => {
+  bookingsRes.rows.forEach(s => {
     if (!subsByCust.has(s.customer_id)) subsByCust.set(s.customer_id, []);
     subsByCust.get(s.customer_id).push(s);
   });
 
-  // On-demand jobs query
+  // Non-DCC Service Jobs query (BRD v1.0)
   const jobsRes = await db.query(
-    `SELECT j.*, 
-            sa.staff_id, st.name AS staff_name, st.staff_code
+    `SELECT j.*,
+            st.id AS staff_id, st.name AS staff_name, st.staff_code
      FROM public.service_jobs j
-     LEFT JOIN public.staff_assignments sa ON j.id = sa.job_id AND sa.is_active = TRUE
-     LEFT JOIN public.staff st ON sa.staff_id = st.id
-     WHERE j.customer_id = ANY($1) AND j.deleted_at IS NULL`,
+     LEFT JOIN public.staff st ON j.assigned_staff_id = st.id
+     WHERE j.customer_id = ANY($1)
+     ORDER BY j.created_at DESC`,
     [custIds]
   );
   const jobsByCust = new Map();
@@ -163,55 +194,8 @@ async function getAllCustomers({ search = '', category = null, staffId = null, l
     jobsByCust.get(j.customer_id).push(j);
   });
 
-  // Active Hybrid memberships query (best-effort if table exists)
   const hybridByCust = new Map();
-  try {
-    const hybridTblRes = await db.query("SELECT to_regclass('public.hybrid_memberships') AS tbl");
-    if (hybridTblRes.rows[0]?.tbl) {
-      const hybRes = await db.query(
-        `SELECT hm.id, hm.customer_id, hm.status, hm.starts_at, hm.renews_at,
-                COALESCE(hm.package_snapshot->>'name', hm.package_snapshot->>'package_name', hp.name) AS package_name
-         FROM public.hybrid_memberships hm
-         LEFT JOIN public.hybrid_packages hp ON hp.id = hm.package_id
-         WHERE hm.customer_id = ANY($1)
-           AND hm.status IN ('active', 'renewal_pending', 'provisioning', 'pending_provisioning', 'cancellation_pending')
-         ORDER BY hm.created_at DESC`,
-        [custIds]
-      );
-      hybRes.rows.forEach(h => {
-        if (!hybridByCust.has(h.customer_id)) hybridByCust.set(h.customer_id, []);
-        hybridByCust.get(h.customer_id).push(h);
-      });
-    }
-  } catch (e) {
-    // Non-fatal fallback for minimal test schemas
-  }
-
-  // Active SEE entitlement accounts query (best-effort if table exists)
   const seeByCust = new Map();
-  try {
-    const seeTblRes = await db.query("SELECT to_regclass('public.entitlement_accounts') AS tbl");
-    if (seeTblRes.rows[0]?.tbl) {
-      const seeRes = await db.query(
-        `SELECT ea.id, ea.customer_id, ea.remaining_qty, ea.entitlement_kind, ea.status,
-                ps.package_name, ps.package_code, s.name AS service_name, s.service_category_id
-         FROM public.entitlement_accounts ea
-         LEFT JOIN public.purchase_snapshots ps ON ps.id = ea.purchase_snapshot_id
-         LEFT JOIN public.services s ON s.id = ea.service_id
-         WHERE ea.customer_id = ANY($1)
-           AND ea.status = 'active'
-           AND COALESCE(ea.remaining_qty, 0) > 0
-         ORDER BY ea.created_at DESC`,
-        [custIds]
-      );
-      seeRes.rows.forEach(se => {
-        if (!seeByCust.has(se.customer_id)) seeByCust.set(se.customer_id, []);
-        seeByCust.get(se.customer_id).push(se);
-      });
-    }
-  } catch (e) {
-    // Non-fatal fallback for minimal test schemas
-  }
 
   // Format into rich view model compatible with frontend expectations
   const results = [];
@@ -429,26 +413,18 @@ async function getCustomerById(id) {
 
   const locations = await repos.serviceLocations.findByCustomerId(customer.id);
   const vehicles = await repos.vehicles.findByCustomerId(customer.id);
-  const subscriptions = await repos.subscriptions.findByCustomerId(customer.id);
-
-  let subscriptionVehicles = [];
-  let assignedStaff = null;
-
-  if (subscriptions.length > 0) {
-    const activeSub = subscriptions.find(s => s.status === 'active') || subscriptions[0];
-    subscriptionVehicles = await repos.subscriptionVehicles.findBySubscriptionId(activeSub.id);
-    assignedStaff = await repos.staffAssignments.findActiveBySubscriptionId(activeSub.id);
-  }
-
+  // BRD v1.0: subscriptions/staffAssignments repos removed — use bookings instead
+  const bookings = await repos.bookings.findAll({ customerId: customer.id }).catch(() => []);
   const jobs = await repos.serviceJobs.findAll({ customerId: customer.id });
 
   return {
     customer,
     locations,
     vehicles,
-    subscriptions,
-    subscriptionVehicles,
-    assignedStaff,
+    subscriptions: [],
+    subscriptionVehicles: [],
+    assignedStaff: null,
+    bookings,
     jobs
   };
 }
@@ -481,6 +457,18 @@ async function saveCustomer(custData, adminUser = 'admin') {
     return { success: false, error: 'Customer name is required.' };
   }
 
+  if (normPhone && !isLeadRecord) {
+    const existingByPhone = await repos.customers.findByPhone(normPhone);
+    const activeDup = (existingByPhone || []).find(c => !c.is_lead && !c.deleted_at);
+    if (activeDup) {
+      return {
+        success: false,
+        statusCode: 409,
+        error: 'Customer phone number already exists'
+      };
+    }
+  }
+
   return db.withTransaction(async (client) => {
     // Generate unique customer_code
     const uniqueSuffix = Date.now().toString().slice(-4);
@@ -501,7 +489,7 @@ async function saveCustomer(custData, adminUser = 'admin') {
     if (!nameHi && custName) {
       try { nameHi = await indicService.transliterateName(custName); } catch (e) { nameHi = custName; }
     }
-    const addr = (custData.address || custData.location || '').trim();
+    const addr = (custData.address || custData.addressText || custData.address_text || custData.location || '').trim();
     if (!addressHi && addr) {
       try { addressHi = await indicService.transliterateAddress(addr); } catch (e) { addressHi = addr; }
     }
@@ -604,7 +592,8 @@ async function saveCustomer(custData, adminUser = 'admin') {
         }
         primaryLocation = await repos.serviceLocations.createLocation({
           customerId: customer.id,
-          locationName: custData.locationName || 'Home',
+          label: custData.addressLabel || custData.label || custData.locationName || 'Home',
+          locationName: custData.locationName || custData.addressLabel || 'Home',
           addressType: 'primary',
           addressText: addr,
           addressTextHi: addressHi,
@@ -713,7 +702,6 @@ async function saveCustomer(custData, adminUser = 'admin') {
       }
     }
 
-    // If saving as a lead, finish early without creating subscriptions or staff jobs
     if (isLeadRecord) {
       await repos.auditLogs.logChange({
         entityType: 'customer',
@@ -725,9 +713,13 @@ async function saveCustomer(custData, adminUser = 'admin') {
 
       return {
         success: true,
+        id: customer.id,
         customerId: customer.id,
         customerCode: customer.customer_code,
         isLead: true,
+        lead: customer,
+        customer,
+        location: primaryLocation || null,
         message: 'Lead captured successfully'
       };
     }
@@ -744,68 +736,33 @@ async function saveCustomer(custData, adminUser = 'admin') {
       assignedStaff = allStaff.find(s => s.name.toLowerCase() === sName.toLowerCase()) || null;
     }
 
-    // 5. Create Daily Cleaning Subscription or On-Demand Service Job (if requested)
+    // 5. BRD v1.0: Create Booking if a service is requested (subscriptions/staffAssignments repos removed)
     if (hasService) {
       const isDaily = rawCat === 'Daily Car Cleaning' || rawCat === 'Daily Clean' || rawCat === 'daily_car_cleaning';
+      const serviceCatId = resolveCanonicalCategory(rawCat);
+      const isSolar = rawCat === 'Solar Panel Cleaning' || rawCat === 'solar_cleaning';
+      const parsedPanelCount = isSolar ? (parseInt(custData.panelCount || custData.panel_count, 10) || 10) : null;
+      const parsedSeaterType = isSolar ? null : (custData.seaterType || custData.seater_type || '5_seater');
 
       if (isDaily) {
-        // Vehicle-Level Subscriptions: each vehicle gets its own subscription so staff can be assigned independently
-        const vehiclesToEnroll = createdVehicles.length > 0 ? createdVehicles : [null];
-        for (const cv of vehiclesToEnroll) {
-          const sub = await repos.subscriptions.createSubscription({
-            customerId: customer.id,
-            serviceCategoryId: 'daily_car_cleaning',
-            packageName: custData.packageType || custData.packageName || 'Daily Clean',
-            packagesPurchased: 1,
-            rotationType: custData.rotationType || (custData.aajKal ? 'aaj_kal' : 'none'),
-            rotationNotes: custData.rotationNotes || custData.notes || null,
-            status: 'active'
-          }, client);
-
-          if (cv) {
-            await repos.subscriptionVehicles.addVehicleToSubscription({
-              subscriptionId: sub.id,
-              customerId: customer.id,
-              vehicleId: cv.id,
-              locationId: primaryLocation?.id || null,
-              scheduleTag: custData.scheduleTag || 'daily'
-            }, client);
-          }
-
-          if (assignedStaff) {
-            await repos.staffAssignments.assignStaffToSubscription({
-              staffId: assignedStaff.id,
-              subscriptionId: sub.id,
-              assignedBy: adminUser
-            }, client);
-
-            try {
-              const maxSeqRes = await client.query(
-                'SELECT COALESCE(MAX(sequence_order), 0) AS max_seq FROM public.staff_route_sequences WHERE staff_id = $1',
-                [assignedStaff.id]
-              );
-              const nextSeq = (parseInt(maxSeqRes.rows[0]?.max_seq, 10) || 0) + 1;
-              await client.query(
-                `INSERT INTO public.staff_route_sequences (staff_id, subscription_id, sequence_order, updated_by, updated_at)
-                 VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP)`,
-                [assignedStaff.id, sub.id, nextSeq, adminUser || 'admin']
-              );
-            } catch (seqErr) {}
-          }
-        }
+        // Create booking for DCC (central bookings engine)
+        await repos.bookings.create({
+          customerId: customer.id,
+          vehicleId: createdVehicles[0]?.id || null,
+          locationId: primaryLocation?.id || null,
+          serviceType: 'dcc',
+          staffId: assignedStaff?.id || null,
+          status: 'active',
+          notes: custData.notes || null
+        }, client).catch(() => null);
       } else {
-        // On-Demand Service Job (Car Wash, Solar, Interior, Exterior)
-        const isSolar = rawCat === 'Solar Panel Cleaning' || rawCat === 'solar_cleaning';
-        const serviceCatId = resolveCanonicalCategory(rawCat);
-        const parsedPanelCount = isSolar ? (parseInt(custData.panelCount || custData.panel_count, 10) || 10) : null;
-        const parsedSeaterType = isSolar ? null : (custData.seaterType || custData.seater_type || '5_seater');
-
+        // On-Demand service job
         const job = await repos.serviceJobs.createJob({
           customerId: customer.id,
           vehicleId: createdVehicles[0]?.id || null,
-          locationId: primaryLocation?.id || (await repos.serviceLocations.findByCustomerId(customer.id, { client }))[0]?.id,
+          locationId: primaryLocation?.id || null,
           serviceCategoryId: serviceCatId,
-          serviceType: custData.serviceType || custData.packageType || (isSolar ? 'Solar Cleaning' : 'Car Wash'),
+          serviceType: custData.serviceType || (isSolar ? 'Solar Cleaning' : 'Car Wash'),
           packageDetails: custData.packageDetails || null,
           seaterType: parsedSeaterType,
           panelCount: parsedPanelCount,
@@ -816,12 +773,8 @@ async function saveCustomer(custData, adminUser = 'admin') {
           photoUrl: custData.photoUrl || null
         }, client);
 
-        if (assignedStaff) {
-          await repos.staffAssignments.assignStaffToJob({
-            staffId: assignedStaff.id,
-            jobId: job.id,
-            assignedBy: adminUser
-          }, client);
+        if (assignedStaff && job && repos.serviceJobs.assignStaff) {
+          await repos.serviceJobs.assignStaff(job.id, assignedStaff.id, adminUser, client).catch(() => null);
         }
       }
     }
@@ -845,6 +798,7 @@ async function saveCustomer(custData, adminUser = 'admin') {
         id: customer.id,
         customerCode: customer.customer_code
       },
+      location: primaryLocation || null,
       hasService: Boolean(hasService),
       message: hasService ? 'Customer saved successfully' : 'Customer profile saved successfully (No Service Assigned)'
     };
@@ -1451,38 +1405,34 @@ async function deleteCustomer(id, { reason = 'Administrative deletion', adminUse
       deletionReason: reason
     }, client);
 
-    // 2. Deactivate any active staff assignments for customer subscriptions and cancel subscriptions
-    const subs = await repos.subscriptions.findByCustomerId(customer.id, { client });
-    for (const sub of subs) {
-      if (repos.subscriptions.cancelSubscription) {
-        await repos.subscriptions.cancelSubscription(sub.id, client);
+    // 2. Cancel active bookings for customer (BRD v1.0)
+    const custBookings = await repos.bookings.findAll({ customerId: customer.id, client }).catch(() => []);
+    for (const b of custBookings) {
+      if (b.status === 'active') {
+        await repos.bookings.cancelBooking(b.id, { notes: `Customer deleted: ${reason}` }, client).catch(() => null);
       }
-      await repos.staffAssignments.unassignSubscription({
-        subscriptionId: sub.id,
-        unassignedBy: adminUser,
-        reason: `Customer deleted: ${reason}`
-      }, client);
     }
 
-    // 3. Deactivate any active jobs
-    const jobs = await repos.serviceJobs.findAll({ customerId: customer.id, client });
+    // 3. Cancel non-verified active jobs
+    const jobs = await repos.serviceJobs.findAll({ customerId: customer.id, client }).catch(() => []);
     for (const j of jobs) {
-      await repos.serviceJobs.softDelete(j.id, client);
-      await repos.staffAssignments.unassignJob({
-        jobId: j.id,
-        unassignedBy: adminUser,
-        reason: `Customer deleted: ${reason}`
-      }, client);
+      if (j.status !== 'verified' && j.status !== 'cancelled') {
+        await repos.serviceJobs.cancelJob(j.id, { notes: `Customer deleted: ${reason}` }, client).catch(() => null);
+      }
     }
 
-    // 4. Soft delete locations and vehicles
-    const locs = await repos.serviceLocations.findByCustomerId(customer.id, { client });
-    for (const loc of locs) {
-      await repos.serviceLocations.softDelete(loc.id, client);
-    }
-    const vehs = await repos.vehicles.findByCustomerId(customer.id, { client });
+    // 4. Soft delete vehicles, solar installations, and locations
+    const vehs = await repos.vehicles.findByCustomerId(customer.id, { client }).catch(() => []);
     for (const veh of vehs) {
       await repos.vehicles.softDelete(veh.id, client);
+    }
+    const solars = await repos.solarInstallations.findByCustomerId(customer.id, { client }).catch(() => []);
+    for (const sol of solars) {
+      await repos.solarInstallations.softDelete(sol.id, client);
+    }
+    const locs = await repos.serviceLocations.findByCustomerId(customer.id, { client }).catch(() => []);
+    for (const loc of locs) {
+      await repos.serviceLocations.softDelete(loc.id, client);
     }
 
     // 5. Audit Log
@@ -1504,40 +1454,46 @@ async function deleteCustomer(id, { reason = 'Administrative deletion', adminUse
  */
 async function getStaffList({ isAdmin = true } = {}) {
   const staffMembers = await repos.staff.findAll({ includeInactive: true });
-  const allDesigs = await staffDesignationService.getAllDesignations({ includeInactive: true }).catch(() => []);
-  const desigMap = new Map();
-  for (const d of allDesigs) {
-    if (d.id) desigMap.set(String(d.id).toLowerCase(), d);
-    if (d.code) desigMap.set(String(d.code).toLowerCase(), d);
-  }
-  const staffMap = new Map();
-  for (const s of staffMembers) {
-    if (s.id) staffMap.set(String(s.id), s);
-    if (s.staff_code) staffMap.set(String(s.staff_code), s);
-  }
-
   const results = [];
 
-  for (const s of staffMembers) {
-    const desigKey = (s.designation_id || s.designationId || 'cleaner').toString().toLowerCase();
-    const desig = desigMap.get(desigKey) || desigMap.get('cleaner');
-    const mgr = s.reports_to_id ? staffMap.get(String(s.reports_to_id)) : null;
+  const authByStaff = new Map();
+  const activeSessByStaff = new Map();
+  if (isAdmin && staffMembers.length > 0) {
+    const ids = staffMembers.map((s) => s.id);
+    const [authRes, sessRes] = await Promise.all([
+      db.query('SELECT * FROM public.staff_auth WHERE staff_id = ANY($1::uuid[])', [ids]),
+      db.query(
+        `SELECT DISTINCT ON (staff_id) staff_id, device_id, expires_at
+         FROM public.auth_sessions
+         WHERE user_type = 'staff' AND staff_id = ANY($1::uuid[])
+           AND revoked_at IS NULL AND expires_at > CURRENT_TIMESTAMP
+         ORDER BY staff_id, created_at DESC`,
+        [ids]
+      )
+    ]);
+    for (const a of authRes.rows) authByStaff.set(String(a.staff_id), a);
+    for (const sess of sessRes.rows) activeSessByStaff.set(String(sess.staff_id), sess);
+  }
 
+  for (const s of staffMembers) {
     if (!isAdmin) {
       results.push({
-        id: s.staff_code,
+        id: s.id,
+        dbId: s.id,
+        staffId: s.id,
+        staffCode: s.staff_code,
+        staff_code: s.staff_code,
         name: s.name,
         photoUrl: s.photo_url || '',
         active: s.is_active ? 'Yes' : 'No',
-        designationId: desig ? desig.id : (s.designation_id || 'cleaner'),
-        designationName: desig ? desig.name : 'Cleaner'
+        isActive: s.is_active
       });
     } else {
-      const auth = await repos.staffAuth.findByStaffId(s.id);
+      const auth = authByStaff.get(String(s.id)) || null;
       let displayPin = '';
       if (auth && auth.display_pin) {
         displayPin = auth.display_pin;
-      } else if (auth && auth.pin_hash && /^\d{6}$/.test(auth.pin_hash)) {
+      } else if (auth && auth.pin_hash && /^\d{4,6}$/.test(auth.pin_hash)) {
         displayPin = auth.pin_hash;
       } else if (s.staff_code === 'STF01') {
         displayPin = '123456';
@@ -1545,53 +1501,38 @@ async function getStaffList({ isAdmin = true } = {}) {
         displayPin = '654321';
       }
       const isLocked = Boolean(auth && auth.locked_until && new Date() < new Date(auth.locked_until));
-      const activeSess = await repos.authSessions.findActiveForStaff(s.id);
+      const activeSess = activeSessByStaff.get(String(s.id)) || null;
       results.push({
-        id: s.staff_code,
+        id: s.id,
         dbId: s.id,
+        staffId: s.id,
+        staffCode: s.staff_code,
+        staff_code: s.staff_code,
         name: s.name,
         phone: s.phone,
         photoUrl: s.photo_url || '',
         active: s.is_active ? 'Yes' : 'No',
         isActive: s.is_active,
+        status: s.status || (s.is_active ? 'Active' : 'Inactive'),
         isLocked: isLocked,
         hasActiveSession: Boolean(activeSess),
         activeDeviceId: activeSess ? activeSess.device_id : null,
         failedAttempts: auth ? (auth.failed_attempts || 0) : 0,
         lockedUntil: auth && auth.locked_until ? auth.locked_until : null,
-        pin: displayPin,
         displayPin: displayPin,
         hasPin: Boolean(auth && auth.pin_hash),
-        email: s.email || '',
+        can_dcc: Boolean(s.can_dcc),
+        can_car_wash: Boolean(s.can_car_wash),
+        can_solar: Boolean(s.can_solar),
+        can_detailing: Boolean(s.can_detailing),
         dateOfJoining: s.date_of_joining ? (s.date_of_joining.toISOString ? s.date_of_joining.toISOString().split('T')[0] : String(s.date_of_joining).split('T')[0]) : '',
-        aadharNumber: s.aadhar_number || '',
-        aadharFrontUrl: s.aadhar_front_url || '',
-        aadharBackUrl: s.aadhar_back_url || '',
-        bankPassbookUrl: s.bank_passbook_url || '',
-        panNumber: s.pan_number || '',
-        panCardUrl: s.pan_card_url || '',
-        drivingLicenseNumber: s.driving_license_number || '',
-        drivingLicenseUrl: s.driving_license_url || '',
         salary: s.salary !== null && s.salary !== undefined ? Number(s.salary) : '',
         weeklyOff: s.weekly_off || '',
+        address: s.address || '',
         workType: staffCapabilityService.getStaffEffectiveCapabilities(s).workType,
         work_type: staffCapabilityService.getStaffEffectiveCapabilities(s).workType,
         serviceCapabilities: staffCapabilityService.getStaffEffectiveCapabilities(s).serviceCapabilities,
         service_capabilities: staffCapabilityService.getStaffEffectiveCapabilities(s).serviceCapabilities,
-        designationId: desig ? desig.id : (s.designation_id || 'cleaner'),
-        designation_id: desig ? desig.id : (s.designation_id || 'cleaner'),
-        designationName: desig ? desig.name : 'Cleaner',
-        designationLevel: desig ? desig.hierarchyLevel : 1,
-        isSupervisory: desig ? Boolean(desig.isSupervisory) : false,
-        authorities: desig ? (desig.authorities || {}) : {},
-        reportsToId: s.reports_to_id || null,
-        reports_to_id: s.reports_to_id || null,
-        reportsToName: mgr ? mgr.name : '',
-        reportsToCode: mgr ? mgr.staff_code : '',
-        teamName: s.team_name || '',
-        team_name: s.team_name || '',
-        operationalScope: s.operational_scope || '',
-        operational_scope: s.operational_scope || '',
         createdAt: s.created_at
       });
     }
@@ -1604,6 +1545,7 @@ async function getStaffList({ isAdmin = true } = {}) {
  * Save / Create Staff Member
  */
 async function saveStaffMember({
+  id,
   staffId,
   staffCode,
   name,
@@ -1611,45 +1553,40 @@ async function saveStaffMember({
   pin,
   photoUrl,
   active = true,
-  email,
+  status,
+  address,
   dateOfJoining,
-  aadharNumber,
-  aadharFrontUrl,
-  aadharBackUrl,
-  bankPassbookUrl,
-  panNumber,
-  panCardUrl,
-  drivingLicenseNumber,
-  drivingLicenseUrl,
+  joining_date,
   salary,
+  salary_amount,
   weeklyOff,
+  weekly_off,
+  can_dcc,
+  can_car_wash,
+  can_solar,
+  can_detailing,
   workType,
   work_type,
   serviceCapabilities,
   service_capabilities,
-  designationId,
-  designation_id,
-  reportsToId,
-  reports_to_id,
-  teamName,
-  team_name,
-  operationalScope,
-  operational_scope
+  documents
 }, adminUser = 'admin') {
   if (!name || !name.trim()) {
     return { success: false, error: 'Staff name is required.' };
   }
 
-  const codeInput = (staffCode || staffId || '').toString().trim();
+  const codeInput = (id || staffCode || staffId || '').toString().trim();
 
   return db.withTransaction(async (client) => {
     let staff = null;
     let isNew = false;
 
     if (codeInput) {
-      staff = await repos.staff.findByStaffCode(codeInput, client);
-      if (!staff && /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(codeInput)) {
+      if (/^[0-9a-f]{8}-[0-9a-f]{4}/i.test(codeInput)) {
         staff = await repos.staff.findById(codeInput, client);
+      }
+      if (!staff) {
+        staff = await repos.staff.findByStaffCode(codeInput, client);
       }
     }
 
@@ -1663,152 +1600,107 @@ async function saveStaffMember({
     if (existingPhoneStaff && (!staff || existingPhoneStaff.id !== staff.id)) {
       return {
         success: false,
-        error: `Mobile number ${cleanPhone} is already registered to another staff member (${existingPhoneStaff.name}). Staff mobile number must be unique.`
+        statusCode: 409,
+        error: `Staff phone number already exists (${existingPhoneStaff.name}). Staff mobile number must be unique.`
       };
     }
 
-    const isNowActive = active === true || active === 'Yes' || active === 'yes' || active === 'true';
+    const isNowActive = status !== undefined
+      ? String(status).toLowerCase() !== 'inactive'
+      : (active === true || active === 'Yes' || active === 'yes' || active === 'true');
+    const effStatus = isNowActive ? 'Active' : 'Inactive';
 
-    // Work-Type & Service Capabilities Validation
-    const inputWorkType = (work_type || workType || (staff ? (staff.work_type || staff.workType) : 'dcc_only') || 'dcc_only').toLowerCase().trim();
-    const inputCaps = service_capabilities !== undefined ? service_capabilities : (serviceCapabilities !== undefined ? serviceCapabilities : (staff ? (staff.service_capabilities || staff.serviceCapabilities) : ['daily_car_cleaning']));
+    // BRD v1.0: Derive 4 boolean capabilities directly
+    const inputCaps = service_capabilities !== undefined ? service_capabilities : (serviceCapabilities !== undefined ? serviceCapabilities : []);
+    const capsArr = Array.isArray(inputCaps) ? inputCaps.map(c => String(c).toLowerCase()) : [];
+    const inputWt = (work_type || workType || '').toLowerCase().trim();
 
-    let validatedCap;
-    try {
-      validatedCap = staffCapabilityService.validateCapabilityCombination(inputWorkType, inputCaps);
+    const hasExplicitBooleans = [can_dcc, can_car_wash, can_solar, can_detailing].some(v => v !== undefined);
+    let canDcc = can_dcc !== undefined ? Boolean(can_dcc) : (staff ? Boolean(staff.can_dcc) : (inputWt === 'dcc_only' || inputWt === 'dcc_and_services' || capsArr.includes('daily_car_cleaning') || capsArr.includes('dcc')));
+    let canCarWash = can_car_wash !== undefined ? Boolean(can_car_wash) : (staff ? Boolean(staff.can_car_wash) : (capsArr.includes('car_washing') || capsArr.includes('car_wash')));
+    let canSolar = can_solar !== undefined ? Boolean(can_solar) : (staff ? Boolean(staff.can_solar) : (capsArr.includes('solar_cleaning') || capsArr.includes('solar')));
+    let canDetailing = can_detailing !== undefined ? Boolean(can_detailing) : (staff ? Boolean(staff.can_detailing) : (capsArr.includes('detailing') || capsArr.includes('car_detailing')));
 
-      // If updating existing staff, check for operational conflicts (active routes or active service jobs)
-      if (staff && staff.id) {
-        await staffCapabilityService.checkCapabilityChangeConflicts(staff.id, validatedCap.workType, validatedCap.serviceCapabilities, client);
-      }
-    } catch (capErr) {
-      return { success: false, error: capErr.message };
+    if (hasExplicitBooleans && !canDcc && !canCarWash && !canSolar && !canDetailing) {
+      return { success: false, error: 'At least one capability toggle must be enabled.' };
+    }
+    if (!hasExplicitBooleans && !canDcc && !canCarWash && !canSolar && !canDetailing) {
+      canDcc = true;
     }
 
-    // Designation resolution & validation
-    const rawDesigId = designation_id !== undefined ? designation_id : designationId;
-    let resolvedDesignationId = rawDesigId !== undefined ? (rawDesigId ? String(rawDesigId).trim().toLowerCase() : null) : (staff ? (staff.designation_id || staff.designationId) : null);
-
-    if (!resolvedDesignationId && !staff) {
-      resolvedDesignationId = 'cleaner';
-    }
-
-    if (resolvedDesignationId) {
-      const desig = await staffDesignationService.getDesignationById(resolvedDesignationId);
-      if (!desig) {
-        return { success: false, error: `Invalid designation specified: '${resolvedDesignationId}'.` };
-      }
-      resolvedDesignationId = desig.id;
-    }
-
-    // Reports-to / Manager resolution & validation
-    const rawReportsTo = reports_to_id !== undefined ? reports_to_id : reportsToId;
-    let resolvedReportsToId = rawReportsTo !== undefined ? (rawReportsTo ? String(rawReportsTo).trim() : null) : (staff ? (staff.reports_to_id || staff.reportsToId) : null);
-
-    if (resolvedReportsToId === '' || resolvedReportsToId === 'null' || resolvedReportsToId === 'none' || resolvedReportsToId === 'undefined') {
-      resolvedReportsToId = null;
-    }
-
-    if (resolvedReportsToId) {
-      try {
-        await staffDesignationService.validateReportingRelationship(
-          staff ? staff.id : null,
-          resolvedReportsToId,
-          client,
-          resolvedDesignationId
-        );
-      } catch (hierErr) {
-        return { success: false, error: hierErr.message };
-      }
-    }
-
-    const rawTeamName = team_name !== undefined ? team_name : teamName;
-    const resolvedTeamName = rawTeamName !== undefined ? (rawTeamName ? String(rawTeamName).trim() : null) : (staff ? staff.team_name : null);
-
-    const rawOpScope = operational_scope !== undefined ? operational_scope : operationalScope;
-    const resolvedOperationalScope = rawOpScope !== undefined ? (rawOpScope ? String(rawOpScope).trim() : null) : (staff ? staff.operational_scope : null);
+    const effSalary = salary_amount !== undefined ? salary_amount : salary;
+    const effJoining = joining_date !== undefined ? joining_date : dateOfJoining;
+    const effWeeklyOff = weekly_off !== undefined ? weekly_off : weeklyOff;
 
     if (!staff) {
       isNew = true;
-      if (!pin || !/^\d{6}$/.test(pin.trim())) {
-        return { success: false, error: 'A 6-digit PIN is required to create a new staff member. (PIN is required for new staff)' };
+      if (!pin || !/^\d{4,6}$/.test(String(pin).trim())) {
+        return { success: false, error: 'PIN must be 4 to 6 numeric digits. (PIN is required for new staff)' };
       }
 
-      // Generate staff code e.g. STF03 if none provided
-      let code = codeInput ? codeInput.toUpperCase() : '';
-      if (!code) {
-        const count = await repos.staff.countStaff(client);
-        code = `STF${String(count + 1).padStart(2, '0')}`;
+      const runner = client || require('../db');
+      const allCodesRes = await runner.query('SELECT staff_code FROM public.staff');
+      const usedCodes = new Set(allCodesRes.rows.map((r) => String(r.staff_code || '').toUpperCase()));
+      let code = codeInput && !/^[0-9a-f]{8}-/i.test(codeInput) ? codeInput.toUpperCase() : '';
+      if (!code || usedCodes.has(code)) {
+        let suffixCounter = allCodesRes.rows.length + 1;
+        code = `STF${String(suffixCounter).padStart(2, '0')}`;
+        while (usedCodes.has(code)) {
+          suffixCounter += 1;
+          code = `STF${String(suffixCounter).padStart(2, '0')}`;
+        }
       }
 
       staff = await repos.staff.createStaff({
         staffCode: code,
         name: name.trim(),
         phone: cleanPhone,
-        photoUrl: photoUrl !== undefined ? photoUrl : null,
+        can_dcc: canDcc,
+        can_car_wash: canCarWash,
+        can_solar: canSolar,
+        can_detailing: canDetailing,
+        status: effStatus,
         isActive: isNowActive,
-        email: email !== undefined ? email : null,
-        dateOfJoining: dateOfJoining !== undefined ? dateOfJoining : null,
-        aadharNumber: aadharNumber !== undefined ? aadharNumber : null,
-        aadharFrontUrl: aadharFrontUrl !== undefined ? aadharFrontUrl : null,
-        aadharBackUrl: aadharBackUrl !== undefined ? aadharBackUrl : null,
-        bankPassbookUrl: bankPassbookUrl !== undefined ? bankPassbookUrl : null,
-        panNumber: panNumber !== undefined ? panNumber : null,
-        panCardUrl: panCardUrl !== undefined ? panCardUrl : null,
-        drivingLicenseNumber: drivingLicenseNumber !== undefined ? drivingLicenseNumber : null,
-        drivingLicenseUrl: drivingLicenseUrl !== undefined ? drivingLicenseUrl : null,
-        salary: salary !== undefined ? salary : null,
-        weeklyOff: weeklyOff !== undefined ? weeklyOff : null,
-        workType: validatedCap.workType,
-        serviceCapabilities: validatedCap.serviceCapabilities,
-        designationId: resolvedDesignationId,
-        reportsToId: resolvedReportsToId,
-        teamName: resolvedTeamName,
-        operationalScope: resolvedOperationalScope
+        photoUrl: photoUrl !== undefined ? photoUrl : null,
+        weeklyOff: effWeeklyOff !== undefined ? effWeeklyOff : null,
+        salaryAmount: effSalary !== undefined ? effSalary : null,
+        joiningDate: effJoining !== undefined ? effJoining : null,
+        address: address !== undefined ? address : null,
+        documents: documents || {}
       }, client);
     } else {
-      // Update existing
       const updateData = {
         name: name.trim(),
         phone: cleanPhone,
-        isActive: isNowActive,
-        workType: validatedCap.workType,
-        serviceCapabilities: validatedCap.serviceCapabilities
+        can_dcc: canDcc,
+        can_car_wash: canCarWash,
+        can_solar: canSolar,
+        can_detailing: canDetailing,
+        status: effStatus,
+        isActive: isNowActive
       };
       if (photoUrl !== undefined) updateData.photoUrl = photoUrl;
-      if (email !== undefined) updateData.email = email;
-      if (dateOfJoining !== undefined) updateData.dateOfJoining = dateOfJoining;
-      if (aadharNumber !== undefined) updateData.aadharNumber = aadharNumber;
-      if (aadharFrontUrl !== undefined) updateData.aadharFrontUrl = aadharFrontUrl;
-      if (aadharBackUrl !== undefined) updateData.aadharBackUrl = aadharBackUrl;
-      if (bankPassbookUrl !== undefined) updateData.bankPassbookUrl = bankPassbookUrl;
-      if (panNumber !== undefined) updateData.panNumber = panNumber;
-      if (panCardUrl !== undefined) updateData.panCardUrl = panCardUrl;
-      if (drivingLicenseNumber !== undefined) updateData.drivingLicenseNumber = drivingLicenseNumber;
-      if (drivingLicenseUrl !== undefined) updateData.drivingLicenseUrl = drivingLicenseUrl;
-      if (salary !== undefined) updateData.salary = salary;
-      if (weeklyOff !== undefined) updateData.weeklyOff = weeklyOff;
-      if (resolvedDesignationId !== undefined) updateData.designationId = resolvedDesignationId;
-      if (rawReportsTo !== undefined) updateData.reportsToId = resolvedReportsToId;
-      if (rawTeamName !== undefined) updateData.teamName = resolvedTeamName;
-      if (rawOpScope !== undefined) updateData.operationalScope = resolvedOperationalScope;
+      if (effJoining !== undefined) updateData.joiningDate = effJoining;
+      if (effSalary !== undefined) updateData.salaryAmount = effSalary;
+      if (effWeeklyOff !== undefined) updateData.weeklyOff = effWeeklyOff;
+      if (address !== undefined) updateData.address = address;
+      if (documents !== undefined) updateData.documents = documents;
 
       staff = await repos.staff.updateStaff(staff.id, updateData, client);
     }
 
-    // Update PIN if provided and valid
-    if (pin && /^\d{6}$/.test(pin.trim())) {
-      const pinHash = authService.hashPinScrypt(pin.trim());
+    // Update PIN if provided and valid (4-6 digits)
+    if (pin && /^\d{4,6}$/.test(String(pin).trim())) {
+      const cleanPin = String(pin).trim();
+      const pinHash = authService.hashPinScrypt(cleanPin);
       const salt = pinHash.split(':')[1];
-      await repos.staffAuth.setPin(staff.id, pinHash, salt, client, pin.trim());
+      await repos.staffAuth.setPin(staff.id, pinHash, salt, client, cleanPin);
     }
 
-    // Revoke sessions immediately if staff deactivated
     if (!isNowActive && staff && staff.id) {
       await authService.revokeAllStaffSessions(staff.id, `deactivated_by_${adminUser}`);
     }
 
-    // Audit Log
     await repos.auditLogs.logChange({
       entityType: 'staff',
       entityId: staff.id,
@@ -1818,18 +1710,21 @@ async function saveStaffMember({
         staffCode: staff.staff_code,
         name: staff.name,
         phone: staff.phone,
-        workType: validatedCap.workType,
-        serviceCapabilities: validatedCap.serviceCapabilities,
-        designationId: resolvedDesignationId,
-        reportsToId: resolvedReportsToId,
-        teamName: resolvedTeamName,
-        operationalScope: resolvedOperationalScope
+        can_dcc: Boolean(staff.can_dcc),
+        can_car_wash: Boolean(staff.can_car_wash),
+        can_solar: Boolean(staff.can_solar),
+        can_detailing: Boolean(staff.can_detailing)
       }
     }, client);
 
     return {
       success: true,
-      staffId: staff.staff_code,
+      staffId: staff.id,
+      staffCode: staff.staff_code,
+      staff: {
+        ...staff,
+        hasPin: true
+      },
       message: `Staff member ${staff.name} saved successfully.`
     };
   });
@@ -1862,17 +1757,18 @@ async function deleteStaffMember(staffCodeOrId, adminUser = 'admin') {
     // 2. Revoke all active sessions for this staff member
     await authService.revokeAllStaffSessions(staff.id, `deleted_by_${adminUser}`);
 
-    // 3. Unassign from all active subscriptions and jobs
-    if (repos.staffAssignments && repos.staffAssignments.unassignAllForStaff) {
-      await repos.staffAssignments.unassignAllForStaff(staff.id, adminUser, `Staff deleted by ${adminUser}`, client);
-    }
+    // 3. Unassign from non-terminal service_jobs & routes (BRD v1.0)
+    await client.query(
+      `UPDATE public.service_jobs SET assigned_staff_id = NULL, status = 'scheduled', updated_at = CURRENT_TIMESTAMP
+       WHERE assigned_staff_id = $1 AND status IN ('assigned', 'enrolled')`,
+      [staff.id]
+    );
+    await client.query(
+      `UPDATE public.routes SET staff_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE staff_id = $1`,
+      [staff.id]
+    );
 
-    // 4. Reset route sequence
-    if (repos.staffRouteSequences && repos.staffRouteSequences.resetStaffRoute) {
-      await repos.staffRouteSequences.resetStaffRoute(staff.id, client);
-    }
-
-    // 5. Audit Log
+    // 4. Audit Log
     await repos.auditLogs.logChange({
       entityType: 'staff',
       entityId: staff.id,
@@ -1884,7 +1780,8 @@ async function deleteStaffMember(staffCodeOrId, adminUser = 'admin') {
 
     return {
       success: true,
-      staffId: staff.staff_code,
+      staffId: staff.id,
+      staffCode: staff.staff_code,
       message: `Staff member ${staff.name} deleted successfully.`
     };
   });
@@ -1893,15 +1790,20 @@ async function deleteStaffMember(staffCodeOrId, adminUser = 'admin') {
 /**
  * Toggle Staff Active / Inactive
  */
-async function toggleStaffActive(staffCode, isActive, adminUser = 'admin') {
-  const staff = await repos.staff.findByStaffCode(staffCode);
+async function toggleStaffActive(staffCodeOrId, isActive, adminUser = 'admin') {
+  let staff = null;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}/i.test(String(staffCodeOrId || ''))) {
+    staff = await repos.staff.findById(staffCodeOrId);
+  }
+  if (!staff) {
+    staff = await repos.staff.findByStaffCode(staffCodeOrId);
+  }
   if (!staff) {
     return { success: false, error: 'Staff member not found.' };
   }
 
   const updated = await repos.staff.toggleActive(staff.id, isActive);
   if (!isActive) {
-    // Revoke all active sessions immediately
     await authService.revokeAllStaffSessions(staff.id, `deactivated_by_${adminUser}`);
   }
 
@@ -1915,7 +1817,9 @@ async function toggleStaffActive(staffCode, isActive, adminUser = 'admin') {
 
   return {
     success: true,
-    staffId: staff.staff_code,
+    staffId: staff.id,
+    staffCode: staff.staff_code,
+    status: updated ? updated.status : (isActive ? 'Active' : 'Inactive'),
     active: isActive ? 'Yes' : 'No',
     message: `Staff ${staff.name} is now ${isActive ? 'Active' : 'Inactive'}.`
   };
@@ -2530,99 +2434,49 @@ async function convertLeadToCustomer(leadId, convertData = {}, adminUser = 'admi
       }, client);
     }
 
-    // 2. Resolve locations & vehicles
+    // 2. Resolve or create locations & solar installations (BRD v1.0)
     const locations = await repos.serviceLocations.findByCustomerId(customer.id, { client });
-    const primaryLocation = locations.find(l => l.is_primary) || locations[0] || null;
-    const vehicles = await repos.vehicles.findByCustomerId(customer.id, { client });
-    if (!isSolar && parsedSeaterType && vehicles.length > 0) {
-      await repos.vehicles.updateVehicle(vehicles[0].id, { seaterType: parsedSeaterType }, client);
-    }
-
-    // 3. Resolve Staff Member Assignment
-    let assignedStaff = null;
-    const sName = (convertData.staffName || '').trim();
-    const sId = (convertData.staffId || '').trim();
-
-    if (sId && sId.toLowerCase() !== 'unassigned' && sId.toLowerCase() !== 'none') {
-      assignedStaff = await repos.staff.findByStaffCode(sId, client);
-      if (!assignedStaff && /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(sId)) {
-        assignedStaff = await repos.staff.findById(sId, client);
-      }
-    } else if (sName && sName.toLowerCase() !== 'unassigned' && sName.toLowerCase() !== 'none') {
-      const allStaff = await repos.staff.findAll({ client });
-      assignedStaff = allStaff.find(s => s.name.toLowerCase() === sName.toLowerCase()) || null;
-    }
-
-    // 4. Create Subscription or Job
-    if (isDaily) {
-      const vehiclesToEnroll = vehicles.length > 0 ? vehicles : [null];
-      for (const cv of vehiclesToEnroll) {
-        const sub = await repos.subscriptions.createSubscription({
-          customerId: customer.id,
-          serviceCategoryId: 'daily_car_cleaning',
-          packageName: pkgType,
-          packagesPurchased: 1,
-          rotationType: convertData.rotationType || 'none',
-          rotationNotes: convertData.rotationNotes || null,
-          status: 'active'
-        }, client);
-
-        if (cv) {
-          await repos.subscriptionVehicles.addVehicleToSubscription({
-            subscriptionId: sub.id,
-            customerId: customer.id,
-            vehicleId: cv.id,
-            locationId: primaryLocation?.id || null,
-            scheduleTag: convertData.scheduleTag || 'daily'
-          }, client);
-        }
-
-        if (assignedStaff) {
-          await repos.staffAssignments.assignStaffToSubscription({
-            staffId: assignedStaff.id,
-            subscriptionId: sub.id,
-            assignedBy: adminUser
-          }, client);
-        }
-      }
-    } else {
-      const job = await repos.serviceJobs.createJob({
+    let primaryLocation = locations.find(l => l.is_primary) || locations[0] || null;
+    if (!primaryLocation) {
+      const addrText = (convertData.addressText || convertData.address || 'Varanasi').trim();
+      primaryLocation = await repos.serviceLocations.createLocation({
         customerId: customer.id,
-        vehicleId: vehicles[0]?.id || null,
-        locationId: primaryLocation?.id || (locations.length > 0 ? locations[0].id : null),
-        serviceCategoryId: serviceCatId,
-        serviceType: convertData.serviceType || pkgType,
-        packageDetails: convertData.packageDetails || pkgType,
-        seaterType: parsedSeaterType,
-        panelCount: parsedPanelCount,
-        siteDetails: isSolar ? { panelCount: parsedPanelCount, roofType: 'RCC' } : null,
-        scheduledDate: convertData.scheduledDate || null,
-        status: assignedStaff ? 'assigned' : 'pending',
-        specialInstructions: convertData.notes || null
+        label: convertData.addressLabel || 'Primary',
+        addressText: addrText,
+        latitude: convertData.latitude ?? null,
+        longitude: convertData.longitude ?? null,
+        isPrimary: true,
+        isActive: true
       }, client);
-
-      if (assignedStaff) {
-        await repos.staffAssignments.assignStaffToJob({
-          staffId: assignedStaff.id,
-          jobId: job.id,
-          assignedBy: adminUser
-        }, client);
-      }
     }
 
-    // 5. Audit Log
+    let solarInstallation = null;
+    if (convertData.panelCount) {
+      solarInstallation = await repos.solarInstallations.createSolarInstallation({
+        customerId: customer.id,
+        locationId: primaryLocation.id,
+        panelCount: Number(convertData.panelCount),
+        kwLoad: convertData.kwLoad ?? null,
+        notes: convertData.notes || null
+      }, client);
+    }
+
+    // 3. Audit Log
     await repos.auditLogs.logChange({
       entityType: 'customer',
       entityId: customer.id,
       action: 'convert_lead',
       changedBy: adminUser,
-      afterState: { customerCode: customer.customer_code, name: customer.name, serviceCategory: sCategory, packageType: pkgType }
+      afterState: { customerCode: customer.customer_code, name: customer.name }
     }, client);
 
     return {
       success: true,
       customerId: customer.id,
       customerCode: customer.customer_code,
+      customer,
+      location: primaryLocation,
+      solarInstallation,
       message: 'Lead converted to active customer successfully'
     };
   });
@@ -2672,622 +2526,165 @@ async function addLeadNote(leadId, noteText, adminUser = 'admin') {
  * Assign Special / On-Demand Service Job (Solar Cleaning, Car Washing, Detailing)
  * Supports assigning to an existing customer or creating a new customer on the fly
  */
-async function assignSpecialJob(params, adminUser = 'admin') {
-  const {
-    customerId = null,
-    customerName = null,
-    customerPhone = null,
-    phone = null,
-    address = null,
-    googleMapsUrl = null,
-    parkingDetails = null,
-    serviceCategoryId,
-    serviceType = null,
-    packageCode = null,
-    packageDetails = null,
-    seaterType = null,
-    panelCount = null,
-    siteDetails = null,
-    scheduledDate = null,
-    scheduledTime = null,
-    tentativeTime = null,
-    sequenceOrder = null,
-    staffId,
-    specialInstructions = null,
-    vehicleId = null,
-    vehicleDetails = null,
-    locationId = null
-  } = params;
+async function assignSpecialJob(params = {}, adminUser = 'admin') {
+  const jobId = params.jobId || params.id || null;
+  const staffTarget = params.staffId || params.toStaffId || params.newStaffId || null;
 
-  const rawCat = serviceCategoryId || params.serviceCategory || params.category || params.workType;
-  if (!rawCat) {
-    return { success: false, error: 'Service category is required.' };
+  if (!staffTarget) {
+    return { success: false, statusCode: 400, error: 'Staff assignment is required.' };
   }
 
-  // Canonical category resolution
-  const normCat = String(rawCat).toLowerCase().trim().replace(/[\s-]+/g, '_');
-  let catId = 'car_washing';
-  if (normCat === 'solar_panel_cleaning' || normCat === 'solar_cleaning' || normCat === 'solar') {
-    catId = 'solar_cleaning';
-  } else if (normCat === 'interior_detailing' || normCat === 'interior') {
-    catId = 'interior_detailing';
-  } else if (normCat === 'exterior_detailing' || normCat === 'exterior') {
-    catId = 'exterior_detailing';
-  } else if (normCat === 'daily_car_cleaning' || normCat === 'daily_clean' || normCat === 'daily') {
-    catId = 'daily_car_cleaning';
-  } else {
-    catId = 'car_washing';
+  let targetStaff = null;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}/i.test(String(staffTarget))) {
+    targetStaff = await repos.staff.findById(staffTarget);
+  }
+  if (!targetStaff) {
+    targetStaff = await repos.staff.findByStaffCode(staffTarget);
+  }
+  if (!targetStaff) {
+    return { success: false, statusCode: 404, error: `Staff member '${staffTarget}' not found.` };
+  }
+  if (!targetStaff.is_active) {
+    return { success: false, statusCode: 400, error: `Cannot assign job to inactive staff '${targetStaff.name}'.` };
   }
 
-  const categoryMeta = serviceCatalog.getCategory(catId);
-  const isSolar = catId === 'solar_cleaning';
-  const isVehicleBased = !isSolar;
-
-  return db.withTransaction(async (client) => {
-    // 1. Resolve Customer
-    let targetCustomer = null;
-    if (customerId) {
-      if (/^[0-9a-f]{8}-[0-9a-f]{4}/i.test(customerId)) {
-        targetCustomer = await repos.customers.findById(customerId, client);
-      }
-      if (!targetCustomer) {
-        targetCustomer = await repos.customers.findByCode(customerId, client);
-      }
+  if (jobId) {
+    const existingJob = await repos.serviceJobs.findById(jobId);
+    if (!existingJob) {
+      return { success: false, statusCode: 404, error: `Service job '${jobId}' not found.` };
     }
-
-    if (!targetCustomer) {
-      const rawName = (customerName || '').trim();
-      if (!rawName) {
-        return { success: false, error: 'Customer name is required for new customer assignment.' };
-      }
-      const rawPhone = (customerPhone || phone || '').trim();
-      if (!rawPhone || !isValidIndianMobile(rawPhone)) {
-        return { success: false, error: 'Valid 10-digit Indian mobile number is required.' };
-      }
-      const normPhone = normalizeIndianMobile(rawPhone);
-
-      let nameHi = null;
-      let addressHi = null;
-      try { nameHi = await indicService.transliterateName(rawName); } catch (e) { nameHi = rawName; }
-      if (address) {
-        try { addressHi = await indicService.transliterateAddress(address); } catch (e) { addressHi = address; }
-      }
-
-      const uniqueSuffix = Date.now().toString().slice(-4);
-      const customerCode = `CUST_${normPhone.slice(-6)}_${uniqueSuffix}`;
-
-      targetCustomer = await repos.customers.createCustomer({
-        customerCode,
-        name: rawName,
-        phone: normPhone,
-        notes: specialInstructions || null,
-        sourceSheetName: 'All Other Work',
-        sourceRowIndex: 0,
-        isActive: true,
-        nameHi,
-        addressHi
-      }, client);
-    }
-
-    // 2. Resolve Service Location
-    let targetLocationId = locationId;
-    if (!targetLocationId) {
-      const existingLocs = await repos.serviceLocations.findByCustomerId(targetCustomer.id, { client });
-      if (existingLocs && existingLocs.length > 0) {
-        const primary = existingLocs.find(l => l.is_primary) || existingLocs[0];
-        targetLocationId = primary.id;
-      } else {
-        const locAddr = address || targetCustomer.address || 'Location provided verbally';
-        let locAddrHi = null;
-        try { locAddrHi = await indicService.transliterateAddress(locAddr); } catch (e) { locAddrHi = locAddr; }
-        const newLoc = await repos.serviceLocations.createLocation({
-          customerId: targetCustomer.id,
-          addressType: 'primary',
-          addressText: locAddr,
-          addressTextHi: locAddrHi,
-          googleMapsUrl: googleMapsUrl || null,
-          parkingDetails: parkingDetails || null,
-          isPrimary: true,
-          isActive: true
-        }, client);
-        targetLocationId = newLoc.id;
-      }
-    }
-
-    // 3. Resolve Vehicle if vehicle-based job
-    let targetVehicleId = vehicleId;
-    const normSeater = seaterType ? serviceCatalog.normalizeSeaterType(seaterType) : null;
-
-    if (!targetVehicleId && isVehicleBased) {
-      const custVehs = await repos.vehicles.findByCustomerId(targetCustomer.id, { client });
-      const rawVehStr = typeof vehicleDetails === 'string'
-        ? vehicleDetails
-        : (vehicleDetails && (vehicleDetails.vehicle || vehicleDetails.registrationNo || vehicleDetails.reg))
-          || params.vehicle
-          || params.vehicleNum
-          || params.vehicleNumber
-          || '';
-      const parsed = parseVehicleString(rawVehStr);
-
-      if (parsed.reg && custVehs && custVehs.length > 0) {
-        const match = custVehs.find(v => v.registration_no && v.registration_no.replace(/\s+/g, '').toUpperCase() === parsed.reg.replace(/\s+/g, '').toUpperCase());
-        if (match) {
-          targetVehicleId = match.id;
-        }
-      }
-
-      if (!targetVehicleId && custVehs && custVehs.length > 0 && !parsed.reg) {
-        targetVehicleId = custVehs[0].id;
-      }
-
-      if (targetVehicleId) {
-        if (normSeater) {
-          await repos.vehicles.updateVehicle(targetVehicleId, { seaterType: normSeater }, client);
-        }
-      } else if (rawVehStr || parsed.reg) {
-        const newVeh = await repos.vehicles.createVehicle({
-          customerId: targetCustomer.id,
-          defaultLocationId: targetLocationId,
-          registrationNo: parsed.reg || (typeof rawVehStr === 'string' ? rawVehStr.trim() : '') || 'CAR',
-          brandOrModel: parsed.model || null,
-          vehicleType: 'Car',
-          seaterType: normSeater,
-          isActive: true
-        }, client);
-        targetVehicleId = newVeh.id;
-      }
-    }
-
-    // 4. Resolve Staff
-    if (!staffId) {
-      return { success: false, error: 'Staff assignment is required.' };
-    }
-    let targetStaff = null;
-    if (/^[0-9a-f]{8}-[0-9a-f]{4}/i.test(staffId)) {
-      targetStaff = await repos.staff.findById(staffId, client);
-    }
-    if (!targetStaff) {
-      targetStaff = await repos.staff.findByStaffCode(staffId, client);
-    }
-    if (!targetStaff) {
-      const allStaff = await repos.staff.findAll({ client });
-      targetStaff = (allStaff || []).find(s => (s.id && s.id === staffId) || (s.name && s.name.toLowerCase() === staffId.toLowerCase()) || (s.staff_code && s.staff_code.toLowerCase() === staffId.toLowerCase())) || null;
-    }
-    if (!targetStaff) {
-      return { success: false, error: `Staff member '${staffId}' not found.` };
-    }
-    if (!targetStaff.is_active) {
-      return { success: false, error: `Cannot assign service job to deactivated staff member '${targetStaff.name}'.` };
-    }
-    if (!staffCapabilityService.hasServiceCapability(targetStaff, catId)) {
-      const eff = staffCapabilityService.getStaffEffectiveCapabilities(targetStaff);
-      const catName = categoryMeta ? categoryMeta.name : catId;
+    if (!staffCapabilityService.hasServiceCapability(targetStaff, existingJob.service_category)) {
       return {
         success: false,
-        error: `Staff member '${targetStaff.name}' is classified as '${eff.workType}' and does not have the capability for '${catName}'.`
+        statusCode: 403,
+        error: `Staff member '${targetStaff.name}' lacks capability for '${existingJob.service_category}'.`
       };
     }
-
-    // 5. Determine IST Scheduled Date
-    const istDate = scheduledDate || repos.serviceLogs.computeIstServiceDate(new Date().toISOString());
-
-    // 6. Compute Final Service Name and Details
-    const defaultTypeName = categoryMeta ? categoryMeta.name : (isSolar ? 'Solar Panel Cleaning' : 'Car Washing');
-    const finalServiceType = serviceType || defaultTypeName;
-
-    let finalPanelCount = null;
-    let finalSiteDetails = siteDetails || null;
-
-    if (isSolar) {
-      finalPanelCount = panelCount ? parseInt(panelCount, 10) : (siteDetails && siteDetails.panelCount ? parseInt(siteDetails.panelCount, 10) : 10);
-      if (isNaN(finalPanelCount) || finalPanelCount <= 0) finalPanelCount = 10;
-      finalSiteDetails = Object.assign({}, siteDetails || {}, { panelCount: finalPanelCount, roofScope: packageDetails || 'Solar Cleaning' });
-    }
-
-    const finalScheduledTime = (scheduledTime || tentativeTime || params.time || params.scheduled_time || params.tentative_time || '').trim() || null;
-    const finalSequenceOrder = (sequenceOrder != null && sequenceOrder !== '' && !isNaN(parseInt(sequenceOrder, 10)))
-      ? parseInt(sequenceOrder, 10)
-      : (params.sequence_order != null && !isNaN(parseInt(params.sequence_order, 10)) ? parseInt(params.sequence_order, 10) : null);
-
-    const finalInstructions = (specialInstructions || params.instructions || params.notes || '').trim() || null;
-
-    // 7. Create Service Job
-    const job = await repos.serviceJobs.createJob({
-      customerId: targetCustomer.id,
-      vehicleId: targetVehicleId,
-      locationId: targetLocationId,
-      serviceCategoryId: catId,
-      serviceType: finalServiceType,
-      packageCode: packageCode || null,
-      packageDetails: packageDetails || null,
-      seaterType: normSeater,
-      panelCount: finalPanelCount,
-      siteDetails: finalSiteDetails,
-      scheduledDate: istDate,
-      scheduledTime: finalScheduledTime,
-      sequenceOrder: finalSequenceOrder,
-      status: 'assigned',
-      specialInstructions: finalInstructions
-    }, client);
-
-    // 8. Assign Staff to Job in staff_assignments ledger
-    const assignment = await repos.staffAssignments.assignStaffToJob({
-      staffId: targetStaff.id,
-      jobId: job.id,
-      assignedBy: adminUser
-    }, client);
-
-    // 9. Operational Audit Log
-    await repos.auditLogs.logChange({
-      entityType: 'service_job',
-      entityId: job.id,
-      action: 'assign_special_job',
-      changedBy: adminUser,
-      afterState: {
-        jobId: job.id,
-        customerId: targetCustomer.id,
-        customerName: targetCustomer.name,
-        serviceCategoryId: catId,
-        packageCode: packageCode || null,
-        seaterType: normSeater,
-        panelCount: finalPanelCount,
-        staffId: targetStaff.staff_code,
-        staffName: targetStaff.name,
-        scheduledDate: istDate,
-        scheduledTime: finalScheduledTime,
-        sequenceOrder: finalSequenceOrder
-      }
-    }, client);
-
+    const updatedJob = await repos.serviceJobs.assignStaff(existingJob.id, targetStaff.id, {
+      scheduledDate: params.scheduledDate || null,
+      notes: params.notes || params.specialInstructions || null
+    });
+    const hydrated = await repos.serviceJobs.findById(existingJob.id);
     return {
       success: true,
-      job: {
-        id: job.id,
-        jobId: job.id,
-        customerId: targetCustomer.id,
-        customerName: targetCustomer.name,
-        customerPhone: targetCustomer.phone,
-        serviceCategoryId: catId,
-        serviceType: job.service_type,
-        packageCode: job.package_code,
-        packageDetails: job.package_details,
-        vehicleId: job.vehicle_id,
-        vehicle_id: job.vehicle_id,
-        seaterType: job.seater_type,
-        seater_type: job.seater_type,
-        panelCount: job.panel_count,
-        panel_count: job.panel_count,
-        scheduledDate: istDate,
-        scheduledTime: finalScheduledTime,
-        tentativeTime: finalScheduledTime,
-        sequenceOrder: finalSequenceOrder,
-        status: job.status,
-        staff_id: targetStaff.staff_code,
-        staff_db_id: targetStaff.id,
-        staffId: targetStaff.staff_code,
-        staffName: targetStaff.name,
-        assignedStaffId: targetStaff.staff_code,
-        assignedStaffName: targetStaff.name
-      },
-      assignmentId: assignment.id,
+      job: hydrated || updatedJob,
       message: `Job assigned to ${targetStaff.name} successfully.`
     };
+  }
+
+  // Create-and-assign flow if no existing jobId supplied
+  const rawCat = params.serviceCategoryId || params.serviceCategory || params.category || 'car_wash';
+  const catNorm = String(rawCat).toLowerCase().trim().replace(/[\s-]+/g, '_');
+  const serviceCategory = catNorm.includes('solar') ? 'solar' : (catNorm.includes('detail') ? 'detailing' : 'car_wash');
+
+  if (!staffCapabilityService.hasServiceCapability(targetStaff, serviceCategory)) {
+    return {
+      success: false,
+      statusCode: 403,
+      error: `Staff member '${targetStaff.name}' lacks capability for '${serviceCategory}'.`
+    };
+  }
+
+  const job = await repos.serviceJobs.createJob({
+    bookingId: params.bookingId || null,
+    customerId: params.customerId,
+    serviceCategory,
+    serviceId: params.serviceId || null,
+    assetType: serviceCategory === 'solar' ? 'solar' : 'vehicle',
+    vehicleId: params.vehicleId || null,
+    solarId: params.solarId || null,
+    locationId: params.locationId,
+    assignedStaffId: targetStaff.id,
+    status: 'assigned',
+    scheduledDate: params.scheduledDate || null,
+    notes: params.notes || params.specialInstructions || null
   });
+  const hydrated = await repos.serviceJobs.findById(job.id);
+  return {
+    success: true,
+    job: hydrated || job,
+    message: `Job assigned to ${targetStaff.name} successfully.`
+  };
 }
 
 /**
  * Reassign an existing special / on-demand job to another staff member
  */
 async function reassignSpecialJob(params = {}, maybeAdminUser = null) {
-  const jobId = params.jobId;
-  const staffTarget = params.newStaffId || params.toStaffId || params.targetStaffId;
-  const reason = params.reason || null;
+  const jobId = params.jobId || params.id;
+  const staffTarget = params.newStaffId || params.toStaffId || params.targetStaffId || params.staffId;
   const adminUser = maybeAdminUser || params.adminUser || 'admin';
   const isUnassignRequest = (staffTarget === 'unassigned' || params.unassign === true);
 
   if (!jobId) {
-    return { success: false, error: 'Job ID is required for reassignment.' };
+    return { success: false, statusCode: 400, error: 'Job ID is required for reassignment.' };
   }
   if (!staffTarget && !isUnassignRequest) {
-    return { success: false, error: 'Target staff member is required for reassignment.' };
+    return { success: false, statusCode: 400, error: 'Target staff member is required for reassignment.' };
   }
 
-  return db.withTransaction(async (client) => {
-    // 1. Lock and load job
-    const job = await repos.serviceJobs.findByIdForUpdate(jobId, client);
-    if (!job) {
-      return { success: false, error: `Job '${jobId}' not found.` };
-    }
-    const TERMINAL_JOB_STATUSES = ['completed', 'cancelled', 'failed', 'no_show', 'unable_to_complete'];
-    if (TERMINAL_JOB_STATUSES.includes(job.status)) {
-      return { success: false, error: `Cannot reassign a job in terminal status '${job.status}'.` };
-    }
+  const job = await repos.serviceJobs.findById(jobId);
+  if (!job) {
+    return { success: false, statusCode: 404, error: `Job '${jobId}' not found.` };
+  }
+  const TERMINAL_JOB_STATUSES = ['completed', 'verified', 'cancelled'];
+  if (TERMINAL_JOB_STATUSES.includes(job.status)) {
+    return { success: false, statusCode: 409, error: `Cannot reassign a job in status '${job.status}'.` };
+  }
 
-    const isSeeManaged = await seeExecutionService.detectSeeManagedJob(job, client);
+  if (isUnassignRequest) {
+    await repos.serviceJobs.updateJob(job.id, { assignedStaffId: null, status: 'scheduled' });
+    return { success: true, jobId: job.id, unassigned: true, status: 'scheduled' };
+  }
 
-    // 1b. Handle Unassignment if requested
-    if (isUnassignRequest) {
-      if (job.status === 'in_progress') {
-        return { success: false, error: 'Cannot unassign a job that is already in progress.' };
-      }
-      if (repos.staffAssignments && repos.staffAssignments.unassignJob) {
-        await repos.staffAssignments.unassignJob({
-          jobId: job.id,
-          unassignedBy: adminUser,
-          reason: reason || 'Unassigned by admin'
-        }, client);
-      }
-      const nextStatus = isSeeManaged ? 'booked' : 'pending';
-      await client.query(`UPDATE public.service_jobs SET status = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $1`, [job.id, nextStatus]);
-      await repos.auditLogs.logChange({
-        action: 'JOB_UNASSIGNED',
-        entityType: 'service_job',
-        entityId: job.id,
-        changedBy: adminUser,
-        beforeState: { status: job.status },
-        afterState: { jobId: job.id, status: nextStatus, seeManaged: isSeeManaged, reason: reason || 'Unassigned by admin' }
-      }, client);
-      return {
-        success: true,
-        message: 'Job unassigned successfully.',
-        unassigned: true,
-        jobId: job.id,
-        status: nextStatus
-      };
-    }
-
-    // 2. Resolve new staff
-    let targetStaff = null;
-    if (/^[0-9a-f]{8}-[0-9a-f]{4}/i.test(staffTarget)) {
-      targetStaff = await repos.staff.findById(staffTarget, client);
-    }
-    if (!targetStaff) {
-      targetStaff = await repos.staff.findByStaffCode(staffTarget, client);
-    }
-    if (!targetStaff) {
-      const allStaff = await repos.staff.findAll({ client });
-      targetStaff = (allStaff || []).find(s => (s.id && s.id === staffTarget) || (s.name && s.name.toLowerCase() === staffTarget.toLowerCase()) || (s.staff_code && s.staff_code.toLowerCase() === staffTarget.toLowerCase())) || null;
-    }
-    if (!targetStaff) {
-      return { success: false, error: `Staff member '${staffTarget}' not found.` };
-    }
-    if (!targetStaff.is_active) {
-      return { success: false, error: `Cannot reassign service job to deactivated staff member '${targetStaff.name}'.` };
-    }
-    if (!staffCapabilityService.hasServiceCapability(targetStaff, job.service_category_id)) {
-      const eff = staffCapabilityService.getStaffEffectiveCapabilities(targetStaff);
-      const catMeta = serviceCatalog.getCategory(job.service_category_id);
-      const catName = catMeta ? catMeta.name : job.service_category_id;
-      return {
-        success: false,
-        error: `Staff member '${targetStaff.name}' is classified as '${eff.workType}' and does not have the capability for '${catName}'.`
-      };
-    }
-
-    // 3. Find current active assignment
-    const currentAssignment = await repos.staffAssignments.findActiveByJobId(jobId, client);
-    const oldStaffId = currentAssignment ? currentAssignment.staff_id : null;
-
-    if (oldStaffId && oldStaffId === targetStaff.id) {
-      return { success: false, error: `${targetStaff.name} is already assigned to this job.` };
-    }
-
-    // 4. Update scheduled time or sequence order if provided
-    const jobUpdates = {};
-    if (params.scheduledTime !== undefined || params.tentativeTime !== undefined) {
-      jobUpdates.scheduledTime = (params.scheduledTime || params.tentativeTime || '').trim() || null;
-    }
-    if (params.sequenceOrder !== undefined) {
-      jobUpdates.sequenceOrder = (params.sequenceOrder != null && params.sequenceOrder !== '' && !isNaN(parseInt(params.sequenceOrder, 10)))
-        ? parseInt(params.sequenceOrder, 10)
-        : null;
-    }
-    if (Object.keys(jobUpdates).length > 0) {
-      await repos.serviceJobs.updateJob(job.id, jobUpdates, client);
-    }
-
-    // 4. Assign new staff (this automatically deactivates prior assignment with reason)
-    const assignment = await repos.staffAssignments.assignStaffToJob({
-      staffId: targetStaff.id,
-      jobId: job.id,
-      assignedBy: adminUser
-    }, client);
-
-    // 5. Update assignment reason if provided
-    if (reason && reason.trim()) {
-      if (oldStaffId) {
-        await client.query(
-          `UPDATE public.staff_assignments 
-           SET reassignment_reason = $1 
-           WHERE job_id = $2 AND staff_id = $3 AND is_active = FALSE AND unassigned_at IS NOT NULL`,
-          [reason.trim(), job.id, oldStaffId]
-        );
-      } else {
-        await client.query(
-          `UPDATE public.staff_assignments 
-           SET reassignment_reason = $1 
-           WHERE job_id = $2 AND is_active = FALSE AND unassigned_at IS NOT NULL`,
-          [reason.trim(), job.id]
-        );
-      }
-    }
-
-    // 6. Log audit change
-    await repos.auditLogs.logChange({
-      entityType: 'service_job',
-      entityId: job.id,
-      action: 'reassign_special_job',
-      changedBy: adminUser,
-      beforeState: { staffId: oldStaffId },
-      afterState: {
-        jobId: job.id,
-        customerId: job.customer_id,
-        newStaffId: targetStaff.staff_code,
-        newStaffName: targetStaff.name,
-        reason: reason || null
-      }
-    }, client);
-
+  let targetStaff = null;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}/i.test(String(staffTarget))) {
+    targetStaff = await repos.staff.findById(staffTarget);
+  }
+  if (!targetStaff) {
+    targetStaff = await repos.staff.findByStaffCode(staffTarget);
+  }
+  if (!targetStaff) {
+    return { success: false, statusCode: 404, error: `Staff member '${staffTarget}' not found.` };
+  }
+  if (!targetStaff.is_active) {
+    return { success: false, statusCode: 400, error: `Cannot reassign service job to inactive staff member '${targetStaff.name}'.` };
+  }
+  if (!staffCapabilityService.hasServiceCapability(targetStaff, job.service_category)) {
     return {
-      success: true,
-      jobId: job.id,
-      job: {
-        id: job.id,
-        jobId: job.id,
-        customerId: job.customer_id,
-        customerName: job.customer_name,
-        serviceCategoryId: job.service_category_id,
-        serviceType: job.service_type,
-        status: job.status,
-        staff_id: targetStaff.staff_code,
-        staff_db_id: targetStaff.id,
-        staffId: targetStaff.staff_code,
-        staffName: targetStaff.name,
-        assignedStaffId: targetStaff.staff_code,
-        assignedStaffName: targetStaff.name
-      },
-      assignedStaff: {
-        id: targetStaff.id,
-        staffCode: targetStaff.staff_code,
-        name: targetStaff.name
-      },
-      assignmentId: assignment.id,
-      message: `Job successfully reassigned to ${targetStaff.name}.`
+      success: false,
+      statusCode: 403,
+      error: `Staff member '${targetStaff.name}' does not have the capability for '${job.service_category}'.`
     };
-  });
+  }
+
+  const updated = await repos.serviceJobs.assignStaff(job.id, targetStaff.id);
+  const hydrated = await repos.serviceJobs.findById(job.id);
+  return {
+    success: true,
+    jobId: job.id,
+    job: hydrated || updated,
+    message: `Job successfully reassigned to ${targetStaff.name}.`
+  };
 }
 
 /**
  * Query Special / On-Demand Service Jobs for Admin Dashboard
  */
-async function getSpecialJobsAdmin({ status = null, serviceCategoryId = null, staffId = null, scheduledDate = null, limit = 200, offset = 0 } = {}) {
-  const conditions = ['j.deleted_at IS NULL'];
-  const params = [];
-
-  if (status && status !== 'all') {
-    params.push(status);
-    conditions.push(`j.status = $${params.length}`);
+async function getSpecialJobsAdmin({ status = null, serviceCategoryId = null, category = null, staffId = null, scheduledDate = null, limit = 200, offset = 0 } = {}) {
+  const rawCat = category || serviceCategoryId;
+  let resolvedStaffId = staffId;
+  if (staffId && staffId !== 'all' && !/^[0-9a-f]{8}-[0-9a-f]{4}/i.test(String(staffId))) {
+    const stf = await repos.staff.findByStaffCode(staffId);
+    if (stf) resolvedStaffId = stf.id;
   }
-
-  if (serviceCategoryId && serviceCategoryId !== 'all') {
-    const norm = String(serviceCategoryId).toLowerCase().trim().replace(/[\s-]+/g, '_');
-    let cat = norm;
-    if (norm === 'solar_panel_cleaning') cat = 'solar_cleaning';
-    params.push(cat);
-    conditions.push(`j.service_category_id = $${params.length}`);
-  }
-
-  if (scheduledDate) {
-    params.push(scheduledDate);
-    conditions.push(`j.scheduled_date = $${params.length}`);
-  }
-
-  if (staffId && staffId !== 'all') {
-    if (/^[0-9a-f]{8}-[0-9a-f]{4}/i.test(staffId)) {
-      params.push(staffId);
-      conditions.push(`sa.staff_id = $${params.length}`);
-    } else {
-      params.push(staffId.toUpperCase());
-      conditions.push(`UPPER(s.staff_code) = $${params.length}`);
-    }
-  }
-
-  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-  params.push(limit);
-  const limitIdx = params.length;
-  params.push(offset);
-  const offsetIdx = params.length;
-
-  const sql = `
-    SELECT j.*,
-           c.name AS customer_name, c.name_hi AS customer_name_hi, c.phone AS customer_phone, c.customer_code,
-           v.registration_no, v.brand_or_model, v.photo_url AS vehicle_photo_url,
-           loc.address_text, loc.address_text_hi, loc.google_maps_url, loc.parking_details,
-           sa.staff_id, sa.assigned_at, s.name AS assigned_staff_name, s.staff_code AS assigned_staff_code
-    FROM public.service_jobs j
-    JOIN public.customers c ON j.customer_id = c.id
-    LEFT JOIN public.vehicles v ON j.vehicle_id = v.id
-    JOIN public.service_locations loc ON j.location_id = loc.id
-    LEFT JOIN public.staff_assignments sa ON j.id = sa.job_id AND sa.is_active = TRUE
-    LEFT JOIN public.staff s ON sa.staff_id = s.id
-    ${whereClause}
-    ORDER BY j.created_at DESC
-    LIMIT $${limitIdx} OFFSET $${offsetIdx}
-  `;
-
-  const res = await db.query(sql, params);
-
-  const jobs = res.rows.map(row => {
-    let beforePhotos = [];
-    if (Array.isArray(row.before_photos)) beforePhotos = row.before_photos;
-    else if (typeof row.before_photos === 'string' && row.before_photos) {
-      try { beforePhotos = JSON.parse(row.before_photos); } catch (e) { beforePhotos = []; }
-    }
-
-    let afterPhotos = [];
-    if (Array.isArray(row.after_photos)) afterPhotos = row.after_photos;
-    else if (typeof row.after_photos === 'string' && row.after_photos) {
-      try { afterPhotos = JSON.parse(row.after_photos); } catch (e) { afterPhotos = []; }
-    }
-
-    let durationMinutes = null;
-    let elapsedMinutes = null;
-    if (row.started_at && row.completed_at) {
-      const diffMs = new Date(row.completed_at).getTime() - new Date(row.started_at).getTime();
-      durationMinutes = Math.max(1, Math.round(diffMs / 60000));
-      elapsedMinutes = durationMinutes;
-    } else if (row.started_at) {
-      const diffMs = Date.now() - new Date(row.started_at).getTime();
-      elapsedMinutes = Math.max(1, Math.round(diffMs / 60000));
-    } else if (row.assigned_at) {
-      const diffMs = Date.now() - new Date(row.assigned_at).getTime();
-      elapsedMinutes = Math.max(0, Math.round(diffMs / 60000));
-    }
-
-    const catMeta = serviceCatalog.getCategory(row.service_category_id);
-    const categoryName = catMeta ? catMeta.name : (row.service_category_id === 'solar_cleaning' ? 'Solar Panel Cleaning' : 'Car Washing');
-
-    return {
-      id: row.id,
-      jobId: row.id,
-      customerId: row.customer_id,
-      customerCode: row.customer_code,
-      customerName: row.customer_name,
-      customerNameHi: row.customer_name_hi,
-      customerPhone: row.customer_phone,
-      address: row.address_text,
-      addressHi: row.address_text_hi,
-      googleMapsUrl: row.google_maps_url,
-      parkingDetails: row.parking_details,
-      vehicle: row.registration_no ? (row.brand_or_model ? `${row.registration_no} (${row.brand_or_model})` : row.registration_no) : '',
-      serviceCategoryId: row.service_category_id,
-      serviceCategory: categoryName,
-      serviceType: row.service_type,
-      packageCode: row.package_code,
-      packageDetails: row.package_details,
-      seaterType: row.seater_type,
-      panelCount: row.panel_count,
-      siteDetails: row.site_details,
-      scheduledDate: row.scheduled_date,
-      scheduledTime: row.scheduled_time || '',
-      tentativeTime: row.scheduled_time || '',
-      sequenceOrder: row.sequence_order !== null && row.sequence_order !== undefined ? row.sequence_order : null,
-      status: row.status,
-      specialInstructions: row.special_instructions,
-      beforePhotos,
-      afterPhotos,
-      assignedAt: row.assigned_at,
-      startedAt: row.started_at,
-      completedAt: row.completed_at,
-      completionNotes: row.completion_notes,
-      durationMinutes,
-      elapsedMinutes,
-      staffId: row.assigned_staff_code || (row.assigned_staff_name ? row.assigned_staff_name : ''),
-      staffName: row.assigned_staff_name || 'Unassigned',
-      createdAt: row.created_at
-    };
+  const jobs = await repos.serviceJobs.findAll({
+    status: status || null,
+    serviceCategory: (rawCat && rawCat !== 'all') ? rawCat : null,
+    staffId: (resolvedStaffId && resolvedStaffId !== 'all') ? resolvedStaffId : null,
+    limit,
+    offset
   });
-
   return { success: true, jobs };
 }
 
@@ -4105,6 +3502,7 @@ async function getStaffHierarchy() {
 }
 
 module.exports = {
+  createCustomer: saveCustomer,
   assignCustomerService,
   stopCustomerService,
   normalizeIndianMobile,

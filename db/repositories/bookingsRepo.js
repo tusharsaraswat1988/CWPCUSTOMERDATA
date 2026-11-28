@@ -21,10 +21,14 @@ async function hydrateBookings(rows, runner) {
   const addonsByBooking = new Map();
   for (const ba of addonsRes.rows) {
     if (!addonsByBooking.has(ba.booking_id)) addonsByBooking.set(ba.booking_id, []);
-    addonsByBooking.get(ba.booking_id).push(ba);
+    addonsByBooking.get(ba.booking_id).push({
+      ...ba,
+      unit_price: ba.unit_price !== null && ba.unit_price !== undefined ? Number(ba.unit_price) : 0
+    });
   }
   return rows.map(r => ({
     ...r,
+    total_amount: r.total_amount !== null && r.total_amount !== undefined ? Number(r.total_amount) : 0,
     addons: addonsByBooking.get(r.id) || []
   }));
 }

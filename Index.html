@@ -108,7 +108,7 @@
     <div class="auth-input-icon">
     <span class="material-symbols-outlined" style="font-size: 18px;" aria-hidden="true">lock</span>
     </div>
-    <input type="password" id="staffPinInput" class="auth-field-input" placeholder="6-à¤…à¤‚à¤•à¥‹à¤‚ à¤•à¤¾ à¤ªà¤¿à¤¨ à¤¦à¤°à¥à¤œ à¤•à¤°à¥‡à¤‚" maxlength="6" pattern="[0-9]{6}" inputmode="numeric" autocomplete="current-password" required style="letter-spacing: 2px;">
+    <input type="password" id="staffPinInput" class="auth-field-input" placeholder="4-6 अंकों का पिन दर्ज करें" minlength="4" maxlength="6" pattern="[0-9]{4,6}" inputmode="numeric" autocomplete="current-password" required style="letter-spacing: 2px;">
     <button type="button" class="btn-toggle-eye" id="btnToggleStaffPin" onclick="togglePasswordVisibility('staffPinInput', this)" title="à¤ªà¤¿à¤¨ à¤¦à¥‡à¤–à¥‡à¤‚ / à¤›à¤¿à¤ªà¤¾à¤à¤‚">
     <span class="material-symbols-outlined" style="font-size: 18px;" aria-hidden="true">visibility</span>
     </button>
@@ -178,11 +178,8 @@
     <button type="button" class="other-job-chip" id="chipOtherSolar" role="tab" aria-selected="false" data-filter="solar_cleaning" onclick="setOtherJobsSubFilter('solar_cleaning')">
     <span>â˜€ï¸ à¤¸à¥‹à¤²à¤°</span>
     </button>
-    <button type="button" class="other-job-chip" id="chipOtherInterior" role="tab" aria-selected="false" data-filter="interior_detailing" onclick="setOtherJobsSubFilter('interior_detailing')">
-    <span>âœ¨ à¤‡à¤‚à¤Ÿà¥€à¤°à¤¿à¤¯à¤°</span>
-    </button>
-    <button type="button" class="other-job-chip" id="chipOtherExterior" role="tab" aria-selected="false" data-filter="exterior_detailing" onclick="setOtherJobsSubFilter('exterior_detailing')">
-    <span>ðŸ›¡ï¸ à¤à¤•à¥à¤¸à¤Ÿà¥€à¤°à¤¿à¤¯à¤°</span>
+    <button type="button" class="other-job-chip" id="chipOtherDetailing" role="tab" aria-selected="false" data-filter="detailing" data-category="detailing" onclick="setOtherJobsSubFilter('detailing')">
+    <span>✨ डिटेलिंग</span>
     </button>
     </div>
     <div class="customer-feed-grid" id="customerFeed">
@@ -800,13 +797,7 @@
   var initialMode = "<?= typeof initialMode !== 'undefined' ? initialMode : 'staff' ?>";
   var webAppBaseUrl = "<?= typeof webAppUrl !== 'undefined' ? webAppUrl : '' ?>";
   </script>
-  <script>
-    (function () {
-      var staffMode = document.body && document.body.classList.contains('staff-mode-active');
-      var assetPath = '/js/' + 'app.js?v=' + (staffMode ? '3.5.11' : '3.5.7');
-      document.write('<script src="' + assetPath + '"><\/script>');
-    })();
-  </script>
+  <script src="/js/staff-portal.js?v=1.0.0"></script>
   <script src="/js/staff-redesign.js?v=1.0.3" defer></script>
 </body>
 </html>

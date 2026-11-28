@@ -198,8 +198,7 @@
     if (catMap.size === 0) {
       catMap.set('car_washing', 'Car Wash');
       catMap.set('solar_cleaning', 'Solar Panel Cleaning');
-      catMap.set('interior_detailing', 'Interior Detailing');
-      catMap.set('exterior_detailing', 'Exterior Detailing');
+      catMap.set('detailing', 'Detailing');
     }
     const current = sel.value;
     sel.innerHTML = Array.from(catMap.entries())

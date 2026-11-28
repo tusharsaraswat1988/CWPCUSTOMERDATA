@@ -976,16 +976,12 @@
 /* Aura Outlined Inputs inside Customer Modals (Overrides transparent inner rule when standalone) */
 #v2ModalAddCustomer .cwp-v2-input,
 #v2ModalEditCustomer .cwp-v2-input,
-#v2ModalAssignJob .cwp-v2-input,
 #v2ModalLogService .cwp-v2-input,
 #v2ModalAddVehicle .cwp-v2-input,
-#v2ModalUpdatePlan .cwp-v2-input,
 #v2ModalAddCustomer .cwp-v2-select,
 #v2ModalEditCustomer .cwp-v2-select,
-#v2ModalAssignJob .cwp-v2-select,
 #v2ModalLogService .cwp-v2-select,
-#v2ModalAddVehicle .cwp-v2-select,
-#v2ModalUpdatePlan .cwp-v2-select {
+#v2ModalAddVehicle .cwp-v2-select {
   width: 100%;
   box-sizing: border-box;
   height: 42px;
@@ -1001,7 +997,6 @@
 
 #v2ModalAddCustomer textarea.cwp-v2-input,
 #v2ModalEditCustomer textarea.cwp-v2-input,
-#v2ModalAssignJob textarea.cwp-v2-input,
 #v2ModalLogService textarea.cwp-v2-input {
   height: auto;
   min-height: 80px;
@@ -1012,31 +1007,23 @@
 
 #v2ModalAddCustomer .cwp-v2-input:hover,
 #v2ModalEditCustomer .cwp-v2-input:hover,
-#v2ModalAssignJob .cwp-v2-input:hover,
 #v2ModalLogService .cwp-v2-input:hover,
 #v2ModalAddVehicle .cwp-v2-input:hover,
-#v2ModalUpdatePlan .cwp-v2-input:hover,
 #v2ModalAddCustomer .cwp-v2-select:hover,
 #v2ModalEditCustomer .cwp-v2-select:hover,
-#v2ModalAssignJob .cwp-v2-select:hover,
 #v2ModalLogService .cwp-v2-select:hover,
-#v2ModalAddVehicle .cwp-v2-select:hover,
-#v2ModalUpdatePlan .cwp-v2-select:hover {
+#v2ModalAddVehicle .cwp-v2-select:hover {
   border-color: var(--cwp-v2-ref-slate-400, #94a3b8) !important;
 }
 
 #v2ModalAddCustomer .cwp-v2-input:focus,
 #v2ModalEditCustomer .cwp-v2-input:focus,
-#v2ModalAssignJob .cwp-v2-input:focus,
 #v2ModalLogService .cwp-v2-input:focus,
 #v2ModalAddVehicle .cwp-v2-input:focus,
-#v2ModalUpdatePlan .cwp-v2-input:focus,
 #v2ModalAddCustomer .cwp-v2-select:focus,
 #v2ModalEditCustomer .cwp-v2-select:focus,
-#v2ModalAssignJob .cwp-v2-select:focus,
 #v2ModalLogService .cwp-v2-select:focus,
-#v2ModalAddVehicle .cwp-v2-select:focus,
-#v2ModalUpdatePlan .cwp-v2-select:focus {
+#v2ModalAddVehicle .cwp-v2-select:focus {
   border-color: var(--cwp-v2-sys-border-focus, #2563eb) !important;
   box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.2) !important;
 }

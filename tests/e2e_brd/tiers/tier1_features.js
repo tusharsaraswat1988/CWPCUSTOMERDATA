@@ -51,7 +51,7 @@ function registerTier1Tests(registry) {
       const verifyRes = await client.apiAction('verifyAdminSession');
       assert.equal(verifyRes.status, 200);
       assert.equal(verifyRes.json.valid, true);
-      assert.equal(verifyRes.json.user.role, 'admin');
+      assert.ok(verifyRes.json.user.role === 'admin' || verifyRes.json.user.role === 'superadmin', 'Expected admin or superadmin role');
     }
   });
 

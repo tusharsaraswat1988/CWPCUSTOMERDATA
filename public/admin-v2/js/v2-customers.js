@@ -139,9 +139,7 @@
           if (window.CWP_ADMIN_V2.overlay) {
             window.CWP_ADMIN_V2.overlay.close('v2ModalAddCustomer', { pushHistory: false });
             window.CWP_ADMIN_V2.overlay.close('v2ModalEditCustomer', { pushHistory: false });
-            window.CWP_ADMIN_V2.overlay.close('v2ModalAssignJob', { pushHistory: false });
             window.CWP_ADMIN_V2.overlay.close('v2ModalAddVehicle', { pushHistory: false });
-            window.CWP_ADMIN_V2.overlay.close('v2ModalUpdatePlan', { pushHistory: false });
           }
         }
       }
@@ -560,9 +558,6 @@
                   <span class="material-symbols-outlined" style="color:#16a34a;">chat</span>
                 </a>
               ` : ''}
-              <button type="button" class="cwp-v2-cust-action-btn" data-action="assignJob" data-id="${escapeHtml(c.id)}" title="Assign DCC Schedule">
-                <span class="material-symbols-outlined">assignment_ind</span>
-              </button>
             </div>
           </td>
         </tr>
@@ -820,12 +815,12 @@
       </div>
 
       <div>
-        <div class="cwp-v2-cust-section-title"><span>SEE Entitlements</span><button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-xs" id="v2CustSeePurchaseOpen">Purchase Package</button></div>
-        <div id="v2CustSeeBalance" aria-live="polite">Loading canonical entitlement balanceâ€¦</div>
+        <div class="cwp-v2-cust-section-title"><span>SEE Entitlements</span></div>
+        <div id="v2CustSeeBalance" aria-live="polite">Loading canonical entitlement balance…</div>
       </div>
       <div>
         <div class="cwp-v2-cust-section-title"><span>Service &amp; booking history</span></div>
-        <div id="v2CustSeeHistory" aria-live="polite">Loading recorded service historyâ€¦</div>
+        <div id="v2CustSeeHistory" aria-live="polite">Loading recorded service history…</div>
       </div>
     `;
 
@@ -847,7 +842,7 @@
       balanceEl.innerHTML = accounts.length ? `<div class="cwp-v2-cust-activity-list">${accounts.map(account => {
         const remaining = Number(account.remaining_qty || 0);
         const available = Number(account.available_qty ?? remaining);
-        return `<div class="cwp-v2-cust-activity-item"><span class="material-symbols-outlined cwp-v2-cust-activity-icon">account_balance_wallet</span><div class="cwp-v2-cust-activity-info"><span class="cwp-v2-cust-activity-title">${escapeHtml(account.package_name || account.service_name || account.addon_name || 'Entitlement')} Â· ${escapeHtml(account.status || 'unknown')}</span><span class="cwp-v2-cust-activity-time">Purchased ${Number(account.purchased_qty || 0)} Â· Reserved ${Number(account.reserved_qty || 0)} Â· Consumed ${Number(account.consumed_qty || 0)} Â· Available ${available} Â· Remaining balance ${remaining}${account.valid_to ? ` Â· Valid to ${escapeHtml(String(account.valid_to).slice(0, 10))}` : ''}</span><span class="cwp-v2-cust-activity-time">Purchase ${escapeHtml(account.purchase_snapshot_id || 'â€”')} Â· Account ${escapeHtml(account.id)}</span><button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" data-see-ledger="${escapeHtml(account.id)}">View ledger</button><div data-see-ledger-content="${escapeHtml(account.id)}"></div></div></div>`;
+        return `<div class="cwp-v2-cust-activity-item"><span class="material-symbols-outlined cwp-v2-cust-activity-icon">account_balance_wallet</span><div class="cwp-v2-cust-activity-info"><span class="cwp-v2-cust-activity-title">${escapeHtml(account.package_name || account.service_name || account.addon_name || 'Entitlement')} · ${escapeHtml(account.status || 'unknown')}</span><span class="cwp-v2-cust-activity-time">Purchased ${Number(account.purchased_qty || 0)} · Reserved ${Number(account.reserved_qty || 0)} · Consumed ${Number(account.consumed_qty || 0)} · Available ${available} · Remaining balance ${remaining}${account.valid_to ? ` · Valid to ${escapeHtml(String(account.valid_to).slice(0, 10))}` : ''}</span><span class="cwp-v2-cust-activity-time">Purchase ${escapeHtml(account.purchase_snapshot_id || '—')} · Account ${escapeHtml(account.id)}</span><button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" data-see-ledger="${escapeHtml(account.id)}">View ledger</button><div data-see-ledger-content="${escapeHtml(account.id)}"></div></div></div>`;
       }).join('')}</div>` : '<div class="cwp-v2-cust-activity-time">No canonical SEE entitlement accounts are recorded for this customer.</div>';
     } catch (error) {
       balanceEl.textContent = `Entitlement balance unavailable: ${error.message}`;
@@ -859,145 +854,16 @@
       const jobs = Array.isArray(history.all) ? history.all : [];
       historyEl.innerHTML = jobs.length ? `<div class="cwp-v2-cust-activity-list">${jobs.map(job => {
         const canonical = Boolean(job.service_payload && job.service_payload._seeManaged);
-        const executionText = canonical ? (job.latest_execution_id ? `Execution ${job.latest_execution_id} Â· ${escapeHtml(job.latest_execution_outcome || 'recorded')}` : 'No canonical execution record') : 'Standard record';
+        const executionText = canonical ? (job.latest_execution_id ? `Execution ${job.latest_execution_id} · ${escapeHtml(job.latest_execution_outcome || 'recorded')}` : 'No canonical execution record') : 'Standard record';
         const proof = job.latest_proof_photos || {};
         const assignedStaff = job.assigned_staff_name || job.staff_name || job.assignedStaffName || 'Unassigned';
-        const scheduled = [job.scheduled_date || 'Unscheduled', job.scheduled_time || job.scheduledTime].filter(Boolean).join(' Â· ');
-        const proofText = job.latest_execution_id ? ` Â· Proof ${Array.isArray(proof.before) ? proof.before.length : 0} before / ${Array.isArray(proof.after) ? proof.after.length : 0} after` : '';
+        const scheduled = [job.scheduled_date || 'Unscheduled', job.scheduled_time || job.scheduledTime].filter(Boolean).join(' · ');
+        const proofText = job.latest_execution_id ? ` · Proof ${Array.isArray(proof.before) ? proof.before.length : 0} before / ${Array.isArray(proof.after) ? proof.after.length : 0} after` : '';
         const bookingId = job.id || job.jobId || job.job_id;
-        return `<div class="cwp-v2-cust-activity-item"><span class="material-symbols-outlined cwp-v2-cust-activity-icon">${job.status === 'completed' ? 'check_circle' : 'event_note'}</span><div class="cwp-v2-cust-activity-info"><span class="cwp-v2-cust-activity-title">${escapeHtml(job.service_name_snapshot || job.service_type || 'Service booking')} Â· ${escapeHtml(job.status || 'unknown')}</span><span class="cwp-v2-cust-activity-time">${escapeHtml(scheduled)} Â· Staff ${escapeHtml(assignedStaff)} Â· ${canonical ? 'SEE canonical job' : 'Standard job'} Â· Job ${escapeHtml(bookingId || 'â€”')}</span><span class="cwp-v2-cust-activity-time">${executionText}${proofText}</span>${bookingId ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" data-customer-booking-id="${escapeHtml(bookingId)}">View Booking</button>` : ''}</div></div>`;
+        return `<div class="cwp-v2-cust-activity-item"><span class="material-symbols-outlined cwp-v2-cust-activity-icon">${job.status === 'completed' ? 'check_circle' : 'event_note'}</span><div class="cwp-v2-cust-activity-info"><span class="cwp-v2-cust-activity-title">${escapeHtml(job.service_name_snapshot || job.service_type || 'Service booking')} · ${escapeHtml(job.status || 'unknown')}</span><span class="cwp-v2-cust-activity-time">${escapeHtml(scheduled)} · Staff ${escapeHtml(assignedStaff)} · ${canonical ? 'SEE canonical job' : 'Standard job'} · Job ${escapeHtml(bookingId || '—')}</span><span class="cwp-v2-cust-activity-time">${executionText}${proofText}</span>${bookingId ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" data-customer-booking-id="${escapeHtml(bookingId)}">View Booking</button>` : ''}</div></div>`;
       }).join('')}</div>` : '<div class="cwp-v2-cust-activity-time">No recorded service jobs.</div>';
     } catch (error) {
       historyEl.textContent = `Service history unavailable: ${error.message}`;
-    }
-  }
-
-  const seePurchaseDraft = { customerId: null, saleReference: null, packages: [], vehicles: [], locations: [], quote: null, quoting: false, quoteSequence: 0 };
-
-  function createPurchaseReference() {
-    if (window.crypto?.randomUUID) return `CWP-${window.crypto.randomUUID()}`;
-    const bytes = new Uint8Array(16);
-    window.crypto.getRandomValues(bytes);
-    return `CWP-${Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')}`;
-  }
-
-  async function openCustomerPurchase(cust) {
-    if (!cust?.id) return;
-    const errorEl = document.getElementById('v2CustPurchaseError');
-    if (errorEl) { errorEl.hidden = true; errorEl.textContent = ''; }
-    seePurchaseDraft.customerId = cust.id;
-    seePurchaseDraft.saleReference = createPurchaseReference();
-    seePurchaseDraft.quote = null;
-    document.getElementById('v2CustPurchaseCustomerId').value = cust.id;
-    document.getElementById('v2CustPurchaseQuantity').value = '1';
-    document.getElementById('v2CustPurchaseCity').value = '';
-    document.getElementById('v2CustPurchaseZone').value = '';
-    document.getElementById('v2CustPurchaseTerms').value = '';
-    document.getElementById('v2CustPurchasePrice').textContent = 'Select an active package to calculate its price.';
-    document.getElementById('v2CustPurchaseReview').textContent = `Sale reference: ${seePurchaseDraft.saleReference}. This reference remains fixed for safe retries.`;
-    try {
-      const [packagesResponse, contextResponse] = await Promise.all([
-        fetch('/api/see/packages?status=active&limit=200&offset=0', { credentials: 'same-origin' }).then(r => r.json().then(b => { if (!r.ok || b.success === false) throw new Error(b.error || `HTTP ${r.status}`); return b; })),
-        fetch(`/api/see/customers/${encodeURIComponent(cust.id)}/context`, { credentials: 'same-origin' }).then(r => r.json().then(b => { if (!r.ok || b.success === false) throw new Error(b.error || `HTTP ${r.status}`); return b; }))
-      ]);
-      seePurchaseDraft.packages = (packagesResponse.packages || []).filter(pkg => pkg.status === 'active' && pkg.service_category_id !== 'daily_car_cleaning' && pkg.main_service_code !== 'DCC_DAILY');
-      seePurchaseDraft.vehicles = contextResponse.vehicles || [];
-      seePurchaseDraft.locations = contextResponse.locations || [];
-      const packageSel = document.getElementById('v2CustPurchasePackage');
-      const vehicleSel = document.getElementById('v2CustPurchaseVehicle');
-      const locationSel = document.getElementById('v2CustPurchaseLocation');
-      packageSel.innerHTML = '<option value="">Select packageâ€¦</option>' + seePurchaseDraft.packages.map(pkg => `<option value="${escapeHtml(pkg.id)}">${escapeHtml(pkg.name)} Â· v${escapeHtml(pkg.version || 1)}</option>`).join('');
-      vehicleSel.innerHTML = '<option value="">Select vehicleâ€¦</option>' + seePurchaseDraft.vehicles.filter(vehicle => vehicle.is_active !== false).map(vehicle => `<option value="${escapeHtml(vehicle.id)}">${escapeHtml(vehicle.registration_no || vehicle.brand_or_model || 'Vehicle')}</option>`).join('');
-      locationSel.innerHTML = '<option value="">Select service locationâ€¦</option>' + seePurchaseDraft.locations.map(location => `<option value="${escapeHtml(location.id)}">${escapeHtml(location.location_name || location.address_text || 'Service location')}</option>`).join('');
-      if (!seePurchaseDraft.packages.length) throw new Error('No active SEE packages are available for purchase.');
-      if (!seePurchaseDraft.vehicles.length) throw new Error('This customer has no registered vehicle for package purchase.');
-      if (!seePurchaseDraft.locations.length) throw new Error('This customer has no service location for package purchase.');
-      window.CWP_ADMIN_V2.overlay?.open('v2CustPurchaseModal');
-      await updateCustomerPurchaseQuote();
-    } catch (error) {
-      if (errorEl) { errorEl.hidden = false; errorEl.textContent = error.message; }
-      window.CWP_ADMIN_V2.overlay?.open('v2CustPurchaseModal');
-    }
-  }
-
-  async function updateCustomerPurchaseQuote() {
-    const requestSequence = ++seePurchaseDraft.quoteSequence;
-    const packageId = document.getElementById('v2CustPurchasePackage')?.value;
-    const pkg = seePurchaseDraft.packages.find(item => item.id === packageId);
-    const quantity = parseInt(document.getElementById('v2CustPurchaseQuantity')?.value || '1', 10);
-    const output = document.getElementById('v2CustPurchasePrice');
-    const review = document.getElementById('v2CustPurchaseReview');
-    seePurchaseDraft.quote = null;
-    if (!pkg || !Number.isInteger(quantity) || quantity < 1) {
-      seePurchaseDraft.quote = null;
-      if (output) output.textContent = 'Select an active package and a valid quantity to calculate price.';
-      return;
-    }
-    seePurchaseDraft.quoting = true;
-    if (output) output.textContent = 'Calculating package priceâ€¦';
-    try {
-      const location = seePurchaseDraft.locations.find(item => item.id === document.getElementById('v2CustPurchaseLocation')?.value);
-      const response = await fetch(`/api/see/packages/${encodeURIComponent(packageId)}/price`, {
-        method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ city: document.getElementById('v2CustPurchaseCity')?.value.trim() || location?.city || null, zone: document.getElementById('v2CustPurchaseZone')?.value.trim() || location?.zone || null, vehicleSegment: pkg.vehicle_segment || null, quantity, effectiveDate: new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()) })
-      });
-      const body = await response.json();
-      if (!response.ok || body.success === false) throw new Error(body.error || `HTTP ${response.status}`);
-      if (requestSequence !== seePurchaseDraft.quoteSequence || document.getElementById('v2CustPurchasePackage')?.value !== packageId) return;
-      const eligibility = pkg.city_zone_eligibility || { all_cities: true, cities: [], zones: [] };
-      const city = document.getElementById('v2CustPurchaseCity')?.value.trim() || location?.city || '';
-      const zone = document.getElementById('v2CustPurchaseZone')?.value.trim() || location?.zone || '';
-      if (eligibility.all_cities === false && (!city || !(eligibility.cities || []).some(value => String(value).toLowerCase() === city.toLowerCase()))) throw new Error(`Package is not available for city ${city || '(missing)'}.`);
-      if ((eligibility.zones || []).length && (!zone || !eligibility.zones.some(value => String(value).toLowerCase() === zone.toLowerCase()))) throw new Error(`Package is not available for zone ${zone || '(missing)'}.`);
-      seePurchaseDraft.quote = body.pricing;
-      if (output) output.textContent = `Price: â‚¹${Number(body.pricing.basePrice).toFixed(2)} Â· ${body.pricing.pricingModel}${body.pricing.matchedRuleId ? ` Â· Pricing rule ${body.pricing.matchedRuleId}` : ''}`;
-      const vehicle = seePurchaseDraft.vehicles.find(item => item.id === document.getElementById('v2CustPurchaseVehicle')?.value);
-      if (review) review.textContent = `${pkg.name} Â· version ${pkg.version || 1} Â· ${quantity} unit(s) Â· ${vehicle?.registration_no || 'vehicle pending'} Â· ${location?.location_name || location?.address_text || 'location pending'} Â· â‚¹${Number(body.pricing.basePrice).toFixed(2)} Â· ${pkg.validity_value} ${pkg.validity_unit}`;
-    } catch (error) {
-      if (requestSequence !== seePurchaseDraft.quoteSequence) return;
-      seePurchaseDraft.quote = null;
-      if (output) output.textContent = `Price could not be calculated: ${error.message}`;
-    } finally { if (requestSequence === seePurchaseDraft.quoteSequence) seePurchaseDraft.quoting = false; }
-  }
-
-  async function submitCustomerPurchase(event) {
-    event.preventDefault();
-    const packageId = document.getElementById('v2CustPurchasePackage')?.value;
-    const vehicleId = document.getElementById('v2CustPurchaseVehicle')?.value;
-    const locationId = document.getElementById('v2CustPurchaseLocation')?.value;
-    const errorEl = document.getElementById('v2CustPurchaseError');
-    if (!packageId || !vehicleId || !locationId || !seePurchaseDraft.quote || seePurchaseDraft.quoting) {
-      if (errorEl) { errorEl.hidden = false; errorEl.textContent = 'Select an active package, vehicle and location, then wait for the price quote before confirming.'; }
-      return;
-    }
-    const button = document.getElementById('v2CustPurchaseConfirm');
-    try {
-      await window.CWP_ADMIN_V2.api.withLoadingButton(button, async () => {
-        const csrf = window.CWP_ADMIN_V2.auth?.getCsrfToken?.();
-        const response = await fetch('/api/see/purchases', {
-          method: 'POST', credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json', ...(csrf ? { 'X-CSRF-Token': csrf } : {}) },
-          body: JSON.stringify({
-            customerId: seePurchaseDraft.customerId,
-            packageIdOrCode: packageId,
-            vehicleId,
-            locationId,
-            city: document.getElementById('v2CustPurchaseCity').value.trim() || null,
-            zone: document.getElementById('v2CustPurchaseZone').value.trim() || null,
-            quantity: parseInt(document.getElementById('v2CustPurchaseQuantity').value, 10),
-            saleReference: seePurchaseDraft.saleReference,
-            terms: { adminNotes: document.getElementById('v2CustPurchaseTerms').value.trim() || null }
-          })
-        });
-        const body = await response.json();
-        if (!response.ok || body.success === false) throw new Error(body.error || `HTTP ${response.status}`);
-        window.CWP_ADMIN_V2.overlay?.close('v2CustPurchaseModal');
-        if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.success(`${body.snapshot?.package_name || 'Package'} purchased. Snapshot ${body.snapshot?.id || 'created'}; ${body.accounts?.length || 0} entitlement account(s) created.`);
-        const customer = state.allCustomers.find(item => String(item.id) === String(seePurchaseDraft.customerId)) || state.selectedCustomer;
-        if (customer) await loadCustomerSeeInspector(customer);
-      });
-    } catch (error) {
-      if (errorEl) { errorEl.hidden = false; errorEl.textContent = error.message; }
     }
   }
 
@@ -1650,53 +1516,6 @@
   // -------------------------------------------------------------------------
   // OPERATIONAL ACTION MODALS & WORKFLOWS
   // -------------------------------------------------------------------------
-  // 1. Assign Job
-  function openAssignJobModal(cust = null) {
-    const target = cust || state.selectedCustomer;
-    if (!target) return;
-
-    document.getElementById('v2AssignJobCustName').textContent = target.customerName || target.name;
-    document.getElementById('v2AssignJobCustId').value = target.id;
-    document.getElementById('v2AssignJobStaffSelect').value = target.staffId || '';
-
-    if (window.CWP_ADMIN_V2.overlay) {
-      window.CWP_ADMIN_V2.overlay.open('v2ModalAssignJob');
-    }
-  }
-
-  async function submitAssignJob() {
-    const custId = document.getElementById('v2AssignJobCustId')?.value;
-    const staffId = document.getElementById('v2AssignJobStaffSelect')?.value;
-    const staffNotes = document.getElementById('v2AssignJobNotes')?.value.trim();
-
-    if (!custId || !staffId) {
-      if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.warning('Please select a staff member.');
-      return;
-    }
-
-    const btn = document.getElementById('v2BtnSubmitAssignJob');
-    try {
-      await window.CWP_ADMIN_V2.api.withLoadingButton(btn, async () => {
-        const res = await window.CWP_ADMIN_V2.api.request('assignDailyCleanCustomer', {
-          customerId: custId,
-          staffId: staffId,
-          staffNotes: staffNotes
-        });
-
-        if (window.CWP_ADMIN_V2.toast) {
-          window.CWP_ADMIN_V2.toast.success(res.message || 'Cleaner assigned to customer successfully!');
-        }
-        if (window.CWP_ADMIN_V2.overlay) {
-          window.CWP_ADMIN_V2.overlay.close('v2ModalAssignJob');
-        }
-        await loadData(true);
-        selectCustomer(custId);
-      });
-    } catch (err) {
-      if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.error(err.message || 'Assignment failed');
-    }
-  }
-
   // Add Vehicle Direct
   function openAddVehicleModal(cust = null) {
     const target = cust || state.selectedCustomer;
@@ -1761,52 +1580,6 @@
       });
     } catch (err) {
       if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.error(err.message || 'Failed to add vehicle');
-    }
-  }
-
-  // 4. Update Plan
-  function openUpdatePlanModal(cust = null) {
-    const target = cust || state.selectedCustomer;
-    if (!target) return;
-
-    document.getElementById('v2UpdatePlanCustName').textContent = target.customerName || target.name;
-    document.getElementById('v2UpdatePlanCustId').value = target.id;
-    document.getElementById('v2UpdatePlanCategory').value = target.serviceCategory || 'Daily Car Cleaning';
-    document.getElementById('v2UpdatePlanPackage').value = target.packageName || 'DCC ONLY';
-
-    if (window.CWP_ADMIN_V2.overlay) {
-      window.CWP_ADMIN_V2.overlay.open('v2ModalUpdatePlan');
-    }
-  }
-
-  async function submitUpdatePlan() {
-    const custId = document.getElementById('v2UpdatePlanCustId')?.value;
-    const category = document.getElementById('v2UpdatePlanCategory')?.value;
-    const pkg = document.getElementById('v2UpdatePlanPackage')?.value;
-
-    const btn = document.getElementById('v2BtnSubmitUpdatePlan');
-    try {
-      await window.CWP_ADMIN_V2.api.withLoadingButton(btn, async () => {
-        const res = await window.CWP_ADMIN_V2.api.request('updateCustomer', {
-          customerData: {
-            id: custId,
-            serviceCategory: category,
-            packageType: pkg,
-            packageName: pkg
-          }
-        });
-
-        if (window.CWP_ADMIN_V2.toast) {
-          window.CWP_ADMIN_V2.toast.success('Customer plan updated successfully!');
-        }
-        if (window.CWP_ADMIN_V2.overlay) {
-          window.CWP_ADMIN_V2.overlay.close('v2ModalUpdatePlan');
-        }
-        await loadData(true);
-        selectCustomer(custId);
-      });
-    } catch (err) {
-      if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.error(err.message || 'Failed to update plan');
     }
   }
 
@@ -2037,9 +1810,6 @@
             case 'edit':
               openEditCustomerModal(cust);
               break;
-            case 'assignJob':
-              openAssignJobModal(cust);
-              break;
           }
           return;
         }
@@ -2177,16 +1947,9 @@
     const addVehBtn = document.getElementById('v2BtnAddVehicleDirect');
     if (addVehBtn) addVehBtn.addEventListener('click', () => openAddVehicleModal(cust));
 
-    // 4 Persistent Quick Actions in Footer
-    const qaAssign = document.getElementById('v2CustQaAssignJob');
+    // Customer Profile is strictly VIEW-ONLY (BRD v1.0)
     const qaAddVeh = document.getElementById('v2CustQaAddVehicle');
-    const qaUpdatePlan = document.getElementById('v2CustQaUpdatePlan');
-
-    if (qaAssign) qaAssign.onclick = () => openAssignJobModal(cust);
-    const purchaseBtn = document.getElementById('v2CustSeePurchaseOpen');
-    if (purchaseBtn) purchaseBtn.addEventListener('click', () => openCustomerPurchase(cust));
     if (qaAddVeh) qaAddVeh.onclick = () => openAddVehicleModal(cust);
-    if (qaUpdatePlan) qaUpdatePlan.onclick = () => openUpdatePlanModal(cust);
   }
 
   function bindWizardEvents() {
@@ -2241,29 +2004,15 @@
   }
 
   function bindActionModalEvents() {
-    // Assign Job
-    const assignBtn = document.getElementById('v2BtnSubmitAssignJob');
-    if (assignBtn) assignBtn.addEventListener('click', submitAssignJob);
-
     // Add Vehicle Direct
     const addVehBtn = document.getElementById('v2BtnSubmitAddVehDirect');
     if (addVehBtn) addVehBtn.addEventListener('click', submitAddVehicleDirect);
-
-    // Update Plan
-    const updatePlanBtn = document.getElementById('v2BtnSubmitUpdatePlan');
-    if (updatePlanBtn) updatePlanBtn.addEventListener('click', submitUpdatePlan);
-    document.getElementById('v2CustPurchaseForm')?.addEventListener('submit', submitCustomerPurchase);
-    ['v2CustPurchasePackage', 'v2CustPurchaseQuantity', 'v2CustPurchaseVehicle', 'v2CustPurchaseLocation', 'v2CustPurchaseCity', 'v2CustPurchaseZone'].forEach(id => {
-      document.getElementById(id)?.addEventListener('change', updateCustomerPurchaseQuote);
-      document.getElementById(id)?.addEventListener('input', updateCustomerPurchaseQuote);
-    });
   }
 
   function populateStaffDropdowns() {
     const selects = [
       document.getElementById('v2AddCustStaff'),
       document.getElementById('v2EditCustStaff'),
-      document.getElementById('v2AssignJobStaffSelect'),
       document.getElementById('v2CustFilterStaff')
     ];
 

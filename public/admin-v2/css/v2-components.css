@@ -1375,7 +1375,8 @@
 /* =========================================================================
    7. UI Playground Dedicated Showcase Components (Task 01.1 Polish)
    ========================================================================= */
-.cwp-v2-playground-section {
+.cwp-v2-showcase-section,
+.cwp-v2-section {
   margin-bottom: var(--cwp-v2-space-5); /* Consistent 20px rhythm */
 }
 

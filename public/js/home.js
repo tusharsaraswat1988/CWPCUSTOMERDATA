@@ -887,9 +887,16 @@
     }
 
     // 1. Daily Car Cleaning (DCC)
-    const dccRates = isFiveSeater
+    const cfgDcc = homepageConfig && homepageConfig.rates && homepageConfig.rates.carCare && homepageConfig.rates.carCare.dcc;
+    const cfgTier = cfgDcc && (isFiveSeater ? cfgDcc.fiveSeater : cfgDcc.fivePlusSeater);
+    const dccDefaults = isFiveSeater
       ? { basic: 1100, silver: 1500, gold: 2000 }
       : { basic: 1200, silver: 1600, gold: 2200 };
+    const dccRates = {
+      basic: Number(cfgTier && cfgTier.basic) || dccDefaults.basic,
+      silver: Number(cfgTier && cfgTier.silver) || dccDefaults.silver,
+      gold: Number(cfgTier && cfgTier.gold) || dccDefaults.gold
+    };
 
     pricingCardsContainer.className = 'pricing-cards-grid';
     pricingCardsContainer.innerHTML = `

@@ -12,6 +12,37 @@ const db = require('../index');
 
 const ALLOWED_CATEGORIES = ['dcc', 'car_wash', 'solar', 'detailing'];
 
+function toNum(v) {
+  return (v !== null && v !== undefined && v !== '') ? Number(v) : null;
+}
+
+function normalizeServiceRow(row) {
+  if (!row) return null;
+  return {
+    ...row,
+    price_5_seater: toNum(row.price_5_seater),
+    price_5_plus_seater: toNum(row.price_5_plus_seater)
+  };
+}
+
+function normalizeSolarTierRow(row) {
+  if (!row) return null;
+  return {
+    ...row,
+    per_panel_rate: toNum(row.per_panel_rate),
+    min_billing_onetime: toNum(row.min_billing_onetime),
+    min_billing_amc: toNum(row.min_billing_amc)
+  };
+}
+
+function normalizeAddonRow(row) {
+  if (!row) return null;
+  return {
+    ...row,
+    price: toNum(row.price) ?? 0
+  };
+}
+
 // =========================================================================
 // SERVICES
 // =========================================================================
@@ -38,13 +69,13 @@ async function findAllServices({ category = null, activeOnly = false, client = n
     `SELECT * FROM public.services ${where} ORDER BY sort_order ASC, name ASC`,
     params
   );
-  return res.rows;
+  return res.rows.map(normalizeServiceRow);
 }
 
 async function findServiceById(id, client = null) {
   const runner = client || db;
   const res = await runner.query('SELECT * FROM public.services WHERE id = $1 LIMIT 1', [id]);
-  return res.rows[0] || null;
+  return normalizeServiceRow(res.rows[0] || null);
 }
 
 async function saveService({
@@ -83,7 +114,7 @@ async function saveService({
        RETURNING *`,
       [id, cleanCat, cleanName, description || null, p5, p5p, Boolean(isActive), Number(sortOrder) || 0]
     );
-    return res.rows[0] || null;
+    return normalizeServiceRow(res.rows[0] || null);
   }
 
   const res = await runner.query(
@@ -93,7 +124,7 @@ async function saveService({
      RETURNING *`,
     [cleanCat, cleanName, description || null, p5, p5p, Boolean(isActive), Number(sortOrder) || 0]
   );
-  return res.rows[0];
+  return normalizeServiceRow(res.rows[0]);
 }
 
 async function deleteService(id, client = null) {
@@ -127,6 +158,8 @@ async function hydratePackages(pkgRows, runner) {
     const categories = new Set(items.map(i => i.service_category));
     return {
       ...p,
+      price_5_seater: toNum(p.price_5_seater),
+      price_5_plus_seater: toNum(p.price_5_plus_seater),
       items,
       includes_dcc: categories.has('dcc'),
       includes_solar: categories.has('solar'),
@@ -258,13 +291,13 @@ async function findAllSolarTiers({ activeOnly = false, client = null } = {}) {
   const res = await runner.query(
     `SELECT * FROM public.solar_pricing_tiers ${where} ORDER BY min_panels ASC`
   );
-  return res.rows;
+  return res.rows.map(normalizeSolarTierRow);
 }
 
 async function findSolarTierById(id, client = null) {
   const runner = client || db;
   const res = await runner.query('SELECT * FROM public.solar_pricing_tiers WHERE id = $1 LIMIT 1', [id]);
-  return res.rows[0] || null;
+  return normalizeSolarTierRow(res.rows[0] || null);
 }
 
 async function findSolarTierForPanels(panelCount, client = null) {
@@ -280,7 +313,7 @@ async function findSolarTierForPanels(panelCount, client = null) {
      LIMIT 1`,
     [panels]
   );
-  return res.rows[0] || null;
+  return normalizeSolarTierRow(res.rows[0] || null);
 }
 
 async function calculateSolarQuote({ panelCount, isAmc = false, visitCount = 1 } = {}, client = null) {
@@ -334,7 +367,7 @@ async function saveSolarTier({
        RETURNING *`,
       [id, cleanName, minP, maxP, Number(perPanelRate), Number(minBillingOnetime), Number(minBillingAmc), Boolean(isActive)]
     );
-    return res.rows[0] || null;
+    return normalizeSolarTierRow(res.rows[0] || null);
   }
 
   const res = await runner.query(
@@ -344,7 +377,7 @@ async function saveSolarTier({
      RETURNING *`,
     [cleanName, minP, maxP, Number(perPanelRate), Number(minBillingOnetime), Number(minBillingAmc), Boolean(isActive)]
   );
-  return res.rows[0];
+  return normalizeSolarTierRow(res.rows[0]);
 }
 
 async function deleteSolarTier(id, client = null) {
@@ -363,13 +396,13 @@ async function findAllAddons({ activeOnly = false, client = null } = {}) {
   const res = await runner.query(
     `SELECT * FROM public.addons ${where} ORDER BY name ASC`
   );
-  return res.rows;
+  return res.rows.map(normalizeAddonRow);
 }
 
 async function findAddonById(id, client = null) {
   const runner = client || db;
   const res = await runner.query('SELECT * FROM public.addons WHERE id = $1 LIMIT 1', [id]);
-  return res.rows[0] || null;
+  return normalizeAddonRow(res.rows[0] || null);
 }
 
 async function saveAddon({
@@ -403,7 +436,7 @@ async function saveAddon({
        RETURNING *`,
       [id, cleanName, numPrice, qty, Boolean(isActive)]
     );
-    return res.rows[0] || null;
+    return normalizeAddonRow(res.rows[0] || null);
   }
 
   const res = await runner.query(
@@ -412,7 +445,7 @@ async function saveAddon({
      RETURNING *`,
     [cleanName, numPrice, qty, Boolean(isActive)]
   );
-  return res.rows[0];
+  return normalizeAddonRow(res.rows[0]);
 }
 
 async function deleteAddon(id, client = null) {
