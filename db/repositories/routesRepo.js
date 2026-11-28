@@ -435,11 +435,13 @@ async function findUnassignedDccVehicles(client = null) {
   const runner = client || db;
   const res = await runner.query(
     `SELECT v.*,
+            v.id AS vehicle_id,
             c.name AS customer_name,
             c.phone AS customer_phone,
             loc.label AS location_label,
             loc.address_text,
             b.id AS booking_id,
+            b.id AS subscription_id,
             b.frequency,
             b.assigned_dcc_staff_id
      FROM public.vehicles v

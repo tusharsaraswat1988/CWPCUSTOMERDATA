@@ -262,7 +262,10 @@
   }
 
   function getUnassignedKey(u) {
-    return `${u.subscription_id}::${u.vehicle_id}`;
+    if (!u) return '';
+    const vId = u.vehicle_id || u.id || '';
+    const bId = u.subscription_id || u.booking_id || '';
+    return bId ? `${bId}::${vId}` : String(vId);
   }
 
   function renderUnassignedWorkbench() {
@@ -297,6 +300,14 @@
       const selCount = state.selectedUnassignedKeys.size;
       batchBar.hidden = selCount === 0;
       batchCount.textContent = String(selCount);
+    }
+
+    const selectAllCb = document.getElementById('v2SeqSelectAllUnassigned');
+    if (selectAllCb) {
+      const allSelected = filtered.length > 0 && filtered.every(u => state.selectedUnassignedKeys.has(getUnassignedKey(u)));
+      const someSelected = !allSelected && filtered.some(u => state.selectedUnassignedKeys.has(getUnassignedKey(u)));
+      selectAllCb.checked = allSelected;
+      selectAllCb.indeterminate = someSelected;
     }
 
     if (!filtered.length) {
@@ -621,8 +632,9 @@
       try {
         await apiRequest('addStopToRoute', {
           routeId: targetRouteId,
-          subscriptionId: u.subscription_id,
-          vehicleId: u.vehicle_id,
+          subscriptionId: u.subscription_id || u.booking_id || null,
+          bookingId: u.booking_id || u.subscription_id || null,
+          vehicleId: u.vehicle_id || u.id,
           customerId: u.customer_id,
           locationId: u.location_id || null
         });
@@ -765,9 +777,24 @@
       else if (id === 'v2SeqUnassignedAreaFilter') { state.filters.unassignedArea = e.target.value; renderUnassignedWorkbench(); }
       else if (id === 'v2SeqSelectAllUnassigned') {
         const checked = e.target.checked;
-        state.selectedUnassignedKeys.clear();
+        const q = state.filters.unassignedSearch.trim().toLowerCase();
+        const area = state.filters.unassignedArea;
+        const filtered = state.unassigned.filter(u => {
+          if (area !== 'all') {
+            const addr = (u.address_text || '').toLowerCase();
+            if (!addr.includes(area.toLowerCase())) return false;
+          }
+          if (q) {
+            const hay = `${u.customer_name || ''} ${u.customer_phone || ''} ${u.registration_no || ''} ${u.brand_or_model || ''} ${u.address_text || ''}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+
         if (checked) {
-          state.unassigned.forEach(u => state.selectedUnassignedKeys.add(getUnassignedKey(u)));
+          filtered.forEach(u => state.selectedUnassignedKeys.add(getUnassignedKey(u)));
+        } else {
+          filtered.forEach(u => state.selectedUnassignedKeys.delete(getUnassignedKey(u)));
         }
         renderUnassignedWorkbench();
       } else if (e.target.classList.contains('cwp-v2-seq-unassigned-cb')) {
@@ -845,8 +872,9 @@
         try {
           await apiRequest('addStopToRoute', {
             routeId,
-            subscriptionId: u.subscription_id,
-            vehicleId: u.vehicle_id,
+            subscriptionId: u.subscription_id || u.booking_id || null,
+            bookingId: u.booking_id || u.subscription_id || null,
+            vehicleId: u.vehicle_id || u.id,
             customerId: u.customer_id,
             locationId: u.location_id || null
           });
