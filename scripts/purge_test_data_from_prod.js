@@ -11,6 +11,12 @@ const { Client } = require('pg');
 const PROD_URL = 'postgresql://neondb_owner:npg_uIVJGzdgT84w@ep-gentle-flower-aoym4u09.c-2.ap-southeast-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require';
 
 async function executePurge() {
+  if (process.env.CONFIRM_PROD_PURGE !== 'YES_I_UNDERSTAND_THIS_DELETES_PROD_ROWS') {
+    throw new Error(
+      '[SAFETY ABORT] purge_test_data_from_prod.js deletes rows from the production database. ' +
+      'Set CONFIRM_PROD_PURGE=YES_I_UNDERSTAND_THIS_DELETES_PROD_ROWS to run intentionally.'
+    );
+  }
   console.log('========================================================================');
   console.log('🧹 CWP DATA APP — PRODUCTION DATABASE TEST DATA PURGE');
   console.log('Timestamp:', new Date().toISOString());
