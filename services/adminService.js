@@ -3016,28 +3016,28 @@ async function getDailyCleanAssignments({ staffId = null, unassignedOnly = false
   const sql = `
     SELECT c.id AS customer_id, c.customer_code, c.name AS customer_name, c.name_hi AS customer_name_hi,
            c.phone AS customer_phone, c.is_active,
-           v.id AS vehicle_id, v.registration_no, v.brand_or_model, v.car_make, v.car_color,
-           COALESCE(sv_loc.id, loc.id) AS location_id,
-           COALESCE(sv_loc.location_name, loc.location_name, 'Home') AS location_name,
-           COALESCE(sv_loc.address_text, loc.address_text) AS address_text,
-           COALESCE(sv_loc.google_maps_url, loc.google_maps_url) AS google_maps_url,
-           COALESCE(sv_loc.latitude, loc.latitude) AS latitude,
-           COALESCE(sv_loc.longitude, loc.longitude) AS longitude,
-           COALESCE(sv_loc.parking_details, loc.parking_details) AS parking_details,
-           sub.id AS subscription_id, sub.package_name, sub.status AS subscription_status,
-           sa.staff_id, st.name AS staff_name, st.staff_code,
-           srs.sequence_order
-    FROM public.customers c
-    JOIN public.subscriptions sub ON sub.customer_id = c.id AND sub.status = 'active' AND sub.deleted_at IS NULL
-    LEFT JOIN public.staff_assignments sa ON sa.subscription_id = sub.id AND sa.is_active = TRUE
-    LEFT JOIN public.staff st ON sa.staff_id = st.id
-    LEFT JOIN public.staff_route_sequences srs ON srs.staff_id = st.id AND srs.subscription_id = sub.id
-    LEFT JOIN public.subscription_vehicles sv ON sv.subscription_id = sub.id
-    LEFT JOIN public.service_locations sv_loc ON sv_loc.id = sv.location_id AND sv_loc.deleted_at IS NULL
+           v.id AS vehicle_id, v.registration_no, v.car_model AS brand_or_model, v.car_model AS car_make, v.car_color,
+           COALESCE(v_loc.id, loc.id) AS location_id,
+           COALESCE(v_loc.label, loc.label, 'Home') AS location_name,
+           COALESCE(v_loc.address_text, loc.address_text) AS address_text,
+           COALESCE(v_loc.google_maps_url, loc.google_maps_url) AS google_maps_url,
+           COALESCE(v_loc.latitude, loc.latitude) AS latitude,
+           COALESCE(v_loc.longitude, loc.longitude) AS longitude,
+           COALESCE(v_loc.parking_details, loc.parking_details) AS parking_details,
+           b.id AS subscription_id, COALESCE(p.name, 'DCC ONLY') AS package_name, b.status AS subscription_status,
+           COALESCE(r.staff_id, b.assigned_dcc_staff_id) AS staff_id, st.name AS staff_name, st.staff_code,
+           rs.sequence_order
+    FROM public.route_stops rs
+    JOIN public.routes r ON rs.route_id = r.id AND r.is_active = TRUE
+    JOIN public.vehicles v ON rs.vehicle_id = v.id AND v.deleted_at IS NULL
+    JOIN public.customers c ON v.customer_id = c.id AND c.deleted_at IS NULL AND c.is_active = TRUE
+    LEFT JOIN public.bookings b ON rs.booking_id = b.id AND b.status = 'active'
+    LEFT JOIN public.packages p ON b.package_id = p.id
+    LEFT JOIN public.staff st ON COALESCE(r.staff_id, b.assigned_dcc_staff_id) = st.id
+    LEFT JOIN public.service_locations v_loc ON v_loc.id = v.location_id AND v_loc.deleted_at IS NULL
     LEFT JOIN public.service_locations loc ON loc.customer_id = c.id AND loc.is_primary = TRUE AND loc.deleted_at IS NULL
-    LEFT JOIN public.vehicles v ON (v.id = sv.vehicle_id OR (sv.vehicle_id IS NULL AND v.customer_id = c.id)) AND v.deleted_at IS NULL
-    WHERE c.deleted_at IS NULL AND c.is_active = TRUE
-    ORDER BY (st.name IS NULL) DESC, st.name ASC, srs.sequence_order ASC NULLS LAST, c.name ASC
+    WHERE rs.is_active = TRUE
+    ORDER BY (st.name IS NULL) DESC, st.name ASC, rs.sequence_order ASC NULLS LAST, c.name ASC
   `;
   const res = await db.query(sql);
   let rows = res.rows.map(r => ({

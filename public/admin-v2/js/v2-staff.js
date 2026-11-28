@@ -171,8 +171,10 @@
         })
       ]);
 
-      if (staffRes.status === 'fulfilled' && Array.isArray(staffRes.value)) {
-        state.allStaff = staffRes.value;
+      const staffVal = staffRes.status === 'fulfilled' ? staffRes.value : null;
+      const staffArr = Array.isArray(staffVal) ? staffVal : (Array.isArray(staffVal && staffVal.staff) ? staffVal.staff : (Array.isArray(staffVal && staffVal.staffList) ? staffVal.staffList : null));
+      if (staffArr) {
+        state.allStaff = staffArr;
       } else {
         throw new Error((staffRes.reason && staffRes.reason.message) || 'Failed to load staff roster');
       }
