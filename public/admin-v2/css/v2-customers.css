@@ -977,11 +977,7 @@
 #v2ModalAddCustomer .cwp-v2-input,
 #v2ModalEditCustomer .cwp-v2-input,
 #v2ModalLogService .cwp-v2-input,
-#v2ModalAddVehicle .cwp-v2-input,
-#v2ModalAddCustomer .cwp-v2-select,
-#v2ModalEditCustomer .cwp-v2-select,
-#v2ModalLogService .cwp-v2-select,
-#v2ModalAddVehicle .cwp-v2-select {
+#v2ModalAddVehicle .cwp-v2-input {
   width: 100%;
   box-sizing: border-box;
   height: 42px;
@@ -993,6 +989,38 @@
   color: var(--cwp-v2-sys-on-surface, #0f172a);
   outline: none !important;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+#v2ModalAddCustomer .cwp-v2-select,
+#v2ModalEditCustomer .cwp-v2-select,
+#v2ModalLogService .cwp-v2-select,
+#v2ModalAddVehicle .cwp-v2-select {
+  width: 100%;
+  box-sizing: border-box;
+  height: 42px;
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  -moz-appearance: none !important;
+  padding: 0 34px 0 12px !important;
+  background-color: var(--cwp-v2-sys-surface, #ffffff) !important;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%2364748b'%3E%3Cpath d='M7 10l5 5 5-5z'/%3E%3C/svg%3E") !important;
+  background-repeat: no-repeat !important;
+  background-position: right 10px center !important;
+  background-size: 18px !important;
+  border: 1px solid var(--cwp-v2-sys-border, #cbd5e1) !important;
+  border-radius: var(--cwp-v2-radius-md, 8px);
+  font-size: 14px;
+  color: var(--cwp-v2-sys-on-surface, #0f172a);
+  outline: none !important;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+#v2ModalAddCustomer select::-ms-expand,
+#v2ModalEditCustomer select::-ms-expand,
+#v2ModalLogService select::-ms-expand,
+#v2ModalAddVehicle select::-ms-expand {
+  display: none !important;
 }
 
 #v2ModalAddCustomer textarea.cwp-v2-input,

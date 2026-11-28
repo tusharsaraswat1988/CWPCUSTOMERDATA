@@ -32,10 +32,10 @@
 
   <!-- Admin V2 Scoped Stylesheets (Self-hosted Material Symbols, Zero External CDN Fonts, Completely isolated from V1) -->
   <link rel="stylesheet" href="/admin-v2/css/v2-tokens.css?v=2.2.0">
-  <link rel="stylesheet" href="/admin-v2/css/v2-base.css?v=2.2.1">
+  <link rel="stylesheet" href="/admin-v2/css/v2-base.css?v=2.2.2">
   <link rel="stylesheet" href="/admin-v2/css/v2-layout.css?v=2.2.1">
-  <link rel="stylesheet" href="/admin-v2/css/v2-components.css?v=2.2.1">
-  <link rel="stylesheet" href="/admin-v2/css/v2-customers.css?v=2.2.1">
+  <link rel="stylesheet" href="/admin-v2/css/v2-components.css?v=2.2.3">
+  <link rel="stylesheet" href="/admin-v2/css/v2-customers.css?v=2.2.3">
   <link rel="stylesheet" href="/admin-v2/css/v2-staff.css?v=2.2.0">
   <link rel="stylesheet" href="/admin-v2/css/v2-bookings.css?v=2.2.0">
   <link rel="stylesheet" href="/admin-v2/css/v2-leads.css?v=2.2.0">
@@ -174,6 +174,11 @@
                 <span class="cwp-v2-nav-label">Packages</span>
                 <span id="v2BadgeSeePackages" class="cwp-v2-nav-badge">—</span>
               </button>
+              <button type="button" id="v2NavBtnSeeAddons" class="cwp-v2-nav-item" data-tab="seeAddons" title="Add-ons">
+                <span class="material-symbols-outlined" aria-hidden="true">extension</span>
+                <span class="cwp-v2-nav-label">Add-ons</span>
+                <span id="v2BadgeSeeAddons" class="cwp-v2-nav-badge">—</span>
+              </button>
                                         </div>
           </div>
 
@@ -277,35 +282,7 @@
 
           
           
-          <div id="v2HybridPackageModal" class="cwp-v2-overlay-backdrop" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="v2HybridModalTitle" aria-hidden="true">
-            <div class="cwp-v2-modal cwp-v2-modal-lg" role="document">
-              <div class="cwp-v2-modal-header"><div class="cwp-v2-modal-header-content"><h3 id="v2HybridModalTitle" class="cwp-v2-modal-title">New Hybrid Package</h3><div class="cwp-v2-modal-subtitle">Configure one customer package with Daily Cleaning and Car Wash credits.</div></div><button type="button" id="v2HybridModalClose" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-icon cwp-v2-btn-sm" aria-label="Close modal">Ã—</button></div>
-              <form id="v2HybridForm" novalidate>
-                <div class="cwp-v2-modal-body">
-                  <div id="v2HybridFormError" class="cwp-v2-empty-state-panel" role="alert" style="display:none;margin:0 0 14px;"></div>
-                  <div class="v2-hybrid-form-grid">
-                    <div class="cwp-v2-field"><label class="cwp-v2-field-label" for="v2HybridName">Package name <span class="cwp-v2-req-star">*</span></label><input id="v2HybridName" class="cwp-v2-input" required maxlength="160" autocomplete="off"><small class="v2-hybrid-error" data-error-for="name"></small></div>
-                    <div class="cwp-v2-field"><label class="cwp-v2-field-label" for="v2HybridCode">Package code <span class="cwp-v2-req-star">*</span></label><input id="v2HybridCode" class="cwp-v2-input" required maxlength="80" pattern="[A-Za-z0-9_-]+" autocomplete="off"><small class="v2-hybrid-error" data-error-for="packageCode"></small></div>
-                    <div class="cwp-v2-field"><label class="cwp-v2-field-label" for="v2HybridPrice">Selling price (INR) <span class="cwp-v2-req-star">*</span></label><input id="v2HybridPrice" class="cwp-v2-input" type="number" min="0" step="0.01" required><small class="v2-hybrid-error" data-error-for="price"></small></div>
-                    <div class="cwp-v2-field"><label class="cwp-v2-field-label" for="v2HybridCity">Eligible city names</label><input id="v2HybridCity" class="cwp-v2-input" placeholder="All cities, or comma-separated cities"><small>Leave blank for all cities.</small></div>
-                    <div class="cwp-v2-field"><label class="cwp-v2-field-label" for="v2HybridZones">Eligible zones / areas</label><input id="v2HybridZones" class="cwp-v2-input" placeholder="All zones, or comma-separated zones"><small>Leave blank for all zones.</small></div>
-                    <fieldset class="cwp-v2-field v2-hybrid-segments"><legend class="cwp-v2-field-label">Vehicle segments</legend><div id="v2HybridSegments" class="v2-hybrid-checks"></div><small>Leave all unchecked to allow every segment.</small></fieldset>
-                    <div class="v2-hybrid-subhead">Billing &amp; validity</div>
-                    <div class="cwp-v2-field"><label class="cwp-v2-field-label" for="v2HybridBilling">Billing cycle <span class="cwp-v2-req-star">*</span></label><select id="v2HybridBilling" class="cwp-v2-select" required><option value="monthly">Monthly</option><option value="quarterly">Quarterly</option><option value="annual">Annual</option></select></div>
-                    <div class="cwp-v2-field"><label class="cwp-v2-field-label" for="v2HybridDuration">Entitlement validity <span class="cwp-v2-req-star">*</span></label><div class="v2-hybrid-inline"><input id="v2HybridDuration" class="cwp-v2-input" type="number" min="1" max="120" value="1" required><select id="v2HybridValidityUnit" class="cwp-v2-select"><option value="months">Months</option><option value="days">Days</option><option value="years">Years</option></select></div><small>This expiry applies to the membership and wash credits.</small></div>
-                    <div class="v2-hybrid-subhead">Daily Car Cleaning</div>
-                    <div class="cwp-v2-field"><label class="cwp-v2-field-label" for="v2HybridDccName">Subscription label</label><input id="v2HybridDccName" class="cwp-v2-input" maxlength="160"><small>DCC is a required component of a hybrid package.</small></div>
-                    <div class="cwp-v2-field"><label class="cwp-v2-field-label" for="v2HybridRotation">Cleaning frequency</label><select id="v2HybridRotation" class="cwp-v2-select"><option value="none">Default schedule</option><option value="daily">Daily</option><option value="alternate">Alternate days</option><option value="weekly">Weekly</option></select></div>
-                    <div class="v2-hybrid-subhead">Car Wash credits</div>
-                    <div class="cwp-v2-field"><label class="cwp-v2-field-label" for="v2HybridWashService">Eligible wash service <span class="cwp-v2-req-star">*</span></label><select id="v2HybridWashService" class="cwp-v2-select" required><option value="">Loading Car Wash services…</option></select><small class="v2-hybrid-error" data-error-for="serviceId"></small></div>
-                    <div class="cwp-v2-field"><label class="cwp-v2-field-label" for="v2HybridCredits">Credits per billing cycle <span class="cwp-v2-req-star">*</span></label><input id="v2HybridCredits" class="cwp-v2-input" type="number" min="1" max="100" step="1" value="2" required><small class="v2-hybrid-error" data-error-for="creditsPerCycle"></small></div>
-                    <div class="v2-hybrid-note">Packages save as drafts. Renewal uses the saved validity and server-set price, opens 30 days before expiry, and is initiated manually. Cancellation is scheduled for the end of the current term; it does not remove wash credits or immediately stop cleaning.</div>
-                  </div>
-                </div>
-                <div class="cwp-v2-modal-footer"><button type="button" id="v2HybridCancel" class="cwp-v2-btn cwp-v2-btn-secondary">Cancel</button><button type="submit" id="v2HybridSave" class="cwp-v2-btn cwp-v2-btn-primary"><span id="v2HybridSaveLabel">Save draft</span></button></div>
-              </form>
-            </div>
-          </div>
+
 
           <!-- ============================================================= -->
           <!-- VIEW: SECURITY & DEVICES (SECURITY CENTER)                    -->
@@ -2216,12 +2193,13 @@
                     <input type="text" id="v2SeeProdAddonSearch" class="cwp-v2-input" placeholder="Search add-on code or name...">
                   </div>
                   <select id="v2SeeProdAddonModeFilter" class="cwp-v2-select-compact" aria-label="Filter by Execution Mode">
-                    <option value="ALL">All 5 Execution Modes</option>
-                    <option value="per_main_service">per_main_service</option>
-                    <option value="during_main_service">during_main_service</option>
-                    <option value="separate_job">separate_job</option>
-                    <option value="customer_redemption">customer_redemption</option>
-                    <option value="scheduled_independently">scheduled_independently</option>
+                    <option value="ALL">All Execution Modes</option>
+                    <option value="standard">Standard (Default)</option>
+                    <option value="during_main_service">During Main Service</option>
+                    <option value="per_main_service">Per Main Service</option>
+                    <option value="separate_job">Separate Job</option>
+                    <option value="customer_redemption">Customer Redemption</option>
+                    <option value="scheduled_independently">Scheduled Independently</option>
                   </select>
                   <select id="v2SeeProdAddonStatusFilter" class="cwp-v2-select-compact" aria-label="Filter by Status">
                     <option value="ALL">All Statuses</option>
@@ -2625,11 +2603,11 @@
               <div class="cwp-v2-field-group">
                 <label class="cwp-v2-field-label" for="v2SeeProdAddonMode">Execution Mode <span class="cwp-v2-required-mark">*</span></label>
                 <select id="v2SeeProdAddonMode" class="cwp-v2-select">
-                  <option value="per_main_service">per_main_service</option>
-                  <option value="during_main_service" selected>during_main_service</option>
-                  <option value="separate_job">separate_job</option>
-                  <option value="customer_redemption">customer_redemption</option>
-                  <option value="scheduled_independently">scheduled_independently</option>
+                  <option value="during_main_service" selected>During Main Service (technician executes)</option>
+                  <option value="per_main_service">Per Main Service (included on every visit)</option>
+                  <option value="separate_job">Separate Job (standalone job assignment)</option>
+                  <option value="customer_redemption">Customer Redemption (on-demand balance)</option>
+                  <option value="scheduled_independently">Scheduled Independently</option>
                 </select>
               </div>
               <div id="v2SeeProdAddonValidityWrap" class="cwp-v2-field-group" style="display:none;">
@@ -2870,32 +2848,45 @@
                 <div class="cwp-v2-field">
                   <label for="v2AddCustCategory">Service Category</label>
                   <select id="v2AddCustCategory" class="cwp-v2-select">
-                    <option value="Daily Car Cleaning">Daily Car Cleaning</option>
-                    <option value="Car Washing">Car Washing</option>
-                    <option value="Solar Panel Cleaning">Solar Panel Cleaning</option>
-                    <option value="Detailing">Detailing</option>
+                    <option value="dcc">Daily Car Cleaning (DCC)</option>
+                    <option value="car_wash">Car Washing</option>
+                    <option value="solar">Solar Panel Cleaning</option>
+                    <option value="detailing">Detailing</option>
                   </select>
                 </div>
                 <div class="cwp-v2-field">
                   <label for="v2AddCustPackage">Package / Plan</label>
                   <select id="v2AddCustPackage" class="cwp-v2-select">
-                    <option value="DCC ONLY">DCC ONLY (Daily Exterior + Alternate Interior)</option>
-                    <option value="Daily Clean">Daily Clean Standard</option>
-                    <option value="DCC + Interior">DCC + Deep Interior</option>
-                    <option value="On-Demand Wash">On-Demand Wash</option>
+                    <option value="">No Initial Package (Pay Per Service / On-Demand)</option>
+                  </select>
+                </div>
+                <div id="v2AddCustPackageSummary" class="cwp-v2-form-col-full" style="padding: 12px 14px; background: #f8fafc; border-radius: 8px; border: 1px solid #e2e8f0; font-size: 12.5px; color: #1e293b;">
+                  Select a category and package to view included services, pricing, and validity.
+                </div>
+                <div class="cwp-v2-field">
+                  <label for="v2AddCustStartDate">Service Start Date</label>
+                  <input type="date" id="v2AddCustStartDate" class="cwp-v2-input" />
+                </div>
+                <div class="cwp-v2-field">
+                  <label for="v2AddCustPrice">Agreed Billing Amount (₹)</label>
+                  <input type="number" id="v2AddCustPrice" class="cwp-v2-input" min="0" step="1" placeholder="Auto-filled from package" />
+                </div>
+                <div class="cwp-v2-field">
+                  <label for="v2AddCustBillingCycle">Billing Cycle</label>
+                  <select id="v2AddCustBillingCycle" class="cwp-v2-select">
+                    <option value="monthly" selected>Monthly Pre-paid</option>
+                    <option value="quarterly">Quarterly Pre-paid</option>
+                    <option value="annual">Annual Pre-paid</option>
+                    <option value="on_demand">Pay Per Service / Post-paid</option>
                   </select>
                 </div>
                 <div class="cwp-v2-field">
-                  <label for="v2AddCustFrequency">Service Frequency</label>
-                  <select id="v2AddCustFrequency" class="cwp-v2-select">
-                    <option value="Daily">Daily Morning</option>
-                    <option value="Alternate">Alternate Days</option>
-                    <option value="Weekly">Weekly Once</option>
+                  <label for="v2AddCustPaymentStatus">Payment Status</label>
+                  <select id="v2AddCustPaymentStatus" class="cwp-v2-select">
+                    <option value="pending" selected>Pending / Unpaid</option>
+                    <option value="cash">Collected Cash / Field Staff</option>
+                    <option value="upi">Paid Online / UPI</option>
                   </select>
-                </div>
-                <div class="cwp-v2-field">
-                  <label for="v2AddCustBillingNotes">Billing / Price Notes</label>
-                  <input type="text" id="v2AddCustBillingNotes" class="cwp-v2-input" placeholder="e.g. ₹1500 / month pre-paid" />
                 </div>
               </div>
             </div>
@@ -3029,22 +3020,19 @@
                 <div class="cwp-v2-field">
                   <label for="v2EditCustCategory">Service Category</label>
                   <select id="v2EditCustCategory" class="cwp-v2-select">
-                    <option value="Daily Car Cleaning">Daily Car Cleaning</option>
-                    <option value="Car Washing">Car Washing</option>
-                    <option value="Solar Panel Cleaning">Solar Panel Cleaning</option>
-                    <option value="Detailing">Detailing</option>
+                    <option value="dcc">Daily Car Cleaning (DCC)</option>
+                    <option value="car_wash">Car Washing</option>
+                    <option value="solar">Solar Panel Cleaning</option>
+                    <option value="detailing">Detailing</option>
                   </select>
                 </div>
                 <div class="cwp-v2-field">
                   <label for="v2EditCustPackage">Package Type</label>
                   <select id="v2EditCustPackage" class="cwp-v2-select">
-                    <option value="DCC ONLY">DCC ONLY</option>
-                    <option value="Daily Clean">Daily Clean Standard</option>
-                    <option value="DCC + Interior">DCC + Deep Interior</option>
-                    <option value="On-Demand Wash">On-Demand Wash</option>
+                    <option value="">No Active Plan</option>
                   </select>
                 </div>
-                <div id="v2EditCustPackageNote" class="v2-hybrid-note" style="grid-column:1/-1;margin:0">Current service and plan are display only. Assignments must use the Catalogue / Service Engine workflow; Hybrid memberships require Hybrid provisioning.</div>
+                <div id="v2EditCustPackageNote" class="v2-hybrid-note" style="grid-column:1/-1;margin:0">Current service and plan are display only. Package bookings and renewals must be managed through the Bookings &amp; Service Engine.</div>
               </div>
             </div>
 
@@ -3993,13 +3981,12 @@
               <div class="cwp-v2-field"><label for="v2SeePackageName" class="cwp-v2-field-label"><span class="cwp-v2-field-label-text">Package name <span class="cwp-v2-req-star">*</span></span></label><div class="cwp-v2-input-box"><input id="v2SeePackageName" class="cwp-v2-input" required maxlength="160"></div></div>
               <div class="cwp-v2-field"><label for="v2SeePackageMainService" class="cwp-v2-field-label"><span class="cwp-v2-field-label-text">Primary service <span class="cwp-v2-req-star">*</span></span></label><select id="v2SeePackageMainService" class="cwp-v2-select" required></select></div>
               <div class="cwp-v2-field"><label for="v2SeePackageStatus" class="cwp-v2-field-label">Status</label><select id="v2SeePackageStatus" class="cwp-v2-select"><option value="draft">Draft</option><option value="active">Active</option><option value="retired">Retired</option></select></div>
-              <div class="cwp-v2-field"><label for="v2SeePackageValidity" class="cwp-v2-field-label">Validity quantity</label><div class="cwp-v2-input-box"><input type="number" min="1" step="1" id="v2SeePackageValidity" class="cwp-v2-input" required></div></div>
-              <div class="cwp-v2-field"><label for="v2SeePackageValidityUnit" class="cwp-v2-field-label">Validity unit</label><select id="v2SeePackageValidityUnit" class="cwp-v2-select"><option value="days">Days</option><option value="months">Months</option><option value="years">Years</option></select></div>
-              <div class="cwp-v2-field"><label for="v2SeePackagePricingModel" class="cwp-v2-field-label">Pricing model</label><select id="v2SeePackagePricingModel" class="cwp-v2-select"><option value="fixed">Fixed</option><option value="vehicle_segment">Vehicle segment</option><option value="per_unit">Per unit</option><option value="per_panel">Per panel</option><option value="pricing_bands">Pricing bands</option><option value="minimum_charge">Minimum charge</option><option value="custom">Custom</option></select></div>
-              <div class="cwp-v2-field"><label for="v2SeePackageBasePrice" class="cwp-v2-field-label">Base price (INR)</label><div class="cwp-v2-input-box"><input type="number" min="0" step="0.01" id="v2SeePackageBasePrice" class="cwp-v2-input" required></div></div>
-              <div class="cwp-v2-field"><label for="v2SeePackageVehicleSegment" class="cwp-v2-field-label">Vehicle segment</label><div class="cwp-v2-input-box"><input id="v2SeePackageVehicleSegment" class="cwp-v2-input" maxlength="80"></div></div>
-              <div class="cwp-v2-field"><label for="v2SeePackageEffectiveFrom" class="cwp-v2-field-label">Effective from</label><div class="cwp-v2-input-box"><input type="date" id="v2SeePackageEffectiveFrom" class="cwp-v2-input"></div></div>
-              <div class="cwp-v2-field"><label for="v2SeePackageEffectiveTo" class="cwp-v2-field-label">Effective to</label><div class="cwp-v2-input-box"><input type="date" id="v2SeePackageEffectiveTo" class="cwp-v2-input"></div></div>
+              <div class="cwp-v2-field"><label for="v2SeePackageValidity" class="cwp-v2-field-label">Validity (Days) <span class="cwp-v2-req-star">*</span></label><div class="cwp-v2-input-box"><input type="number" min="1" step="1" id="v2SeePackageValidity" class="cwp-v2-input" required placeholder="30"></div></div>
+              <div class="cwp-v2-field"><label for="v2SeePackageBasePrice" class="cwp-v2-field-label">5-Seater Price (INR) <span class="cwp-v2-req-star">*</span></label><div class="cwp-v2-input-box"><input type="number" min="0" step="0.01" id="v2SeePackageBasePrice" class="cwp-v2-input" required placeholder="1499"></div></div>
+              <div class="cwp-v2-field"><label for="v2SeePackagePrice5Plus" class="cwp-v2-field-label">5+ Seater Price (INR) <span class="cwp-v2-req-star">*</span></label><div class="cwp-v2-input-box"><input type="number" min="0" step="0.01" id="v2SeePackagePrice5Plus" class="cwp-v2-input" required placeholder="1999"></div></div>
+              <input type="hidden" id="v2SeePackageValidityUnit" value="days">
+              <input type="hidden" id="v2SeePackagePricingModel" value="fixed">
+              <input type="hidden" id="v2SeePackageVehicleSegment" value="">
             </div>
             <div class="cwp-v2-field"><label for="v2SeePackageDetails" class="cwp-v2-field-label">Package details</label><textarea id="v2SeePackageDetails" class="cwp-v2-textarea" rows="2"></textarea></div>
             <section class="cwp-v2-form-section" aria-labelledby="v2SeePackageBenefitsTitle">
@@ -4018,34 +4005,36 @@
               <div id="v2SeePackageAddonsList" class="cwp-v2-see-package-list" aria-live="polite"></div>
               <button type="button" id="v2SeePackageAddonAdd" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm"><span class="material-symbols-outlined" aria-hidden="true">add</span><span>Add add-on</span></button>
             </section>
-            <section class="cwp-v2-form-section" aria-labelledby="v2SeePackagePricingTitle">
-              <div class="cwp-v2-form-section-header">
-                <h3 class="cwp-v2-form-section-title" id="v2SeePackagePricingTitle">Pricing options</h3>
-                <div class="cwp-v2-form-section-desc">Add location or vehicle-specific rates when the base price needs an override.</div>
-              </div>
-              <div class="cwp-v2-form-grid">
-                <div class="cwp-v2-field"><label for="v2SeePackageMinimumCharge" class="cwp-v2-field-label">Minimum charge (INR)</label><div class="cwp-v2-input-box"><input type="number" min="0" step="0.01" id="v2SeePackageMinimumCharge" class="cwp-v2-input" value="0"></div></div>
-              </div>
-              <div class="cwp-v2-field">
-                <label class="cwp-v2-field-label">Quantity price bands</label>
-                <div class="cwp-v2-field-helper">Optional rates used when the pricing model is “Pricing bands”.</div>
-                <div id="v2SeePackageBaseBandsList" class="cwp-v2-see-package-list"></div>
-                <button type="button" id="v2SeePackageBaseBandAdd" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm"><span class="material-symbols-outlined" aria-hidden="true">add</span><span>Add quantity band</span></button>
-              </div>
-              <div id="v2SeePackagePricingRulesList" class="cwp-v2-see-package-list" aria-live="polite"></div>
-              <button type="button" id="v2SeePackagePricingRuleAdd" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm"><span class="material-symbols-outlined" aria-hidden="true">add</span><span>Add price override</span></button>
-            </section>
-            <section class="cwp-v2-form-section" aria-labelledby="v2SeePackageAvailabilityTitle">
-              <div class="cwp-v2-form-section-header">
-                <h3 class="cwp-v2-form-section-title" id="v2SeePackageAvailabilityTitle">Availability</h3>
-                <div class="cwp-v2-form-section-desc">Limit package sales to selected cities or zones if needed.</div>
-              </div>
-              <label class="cwp-v2-see-package-availability"><input type="checkbox" id="v2SeePackageAllCities" checked><span>Available in all cities</span></label>
-              <div id="v2SeePackageLocationLimits" class="cwp-v2-form-grid" style="display:none;">
-                <div class="cwp-v2-field"><label for="v2SeePackageCities" class="cwp-v2-field-label">Allowed cities</label><div class="cwp-v2-input-box"><input id="v2SeePackageCities" class="cwp-v2-input" placeholder="e.g. Bengaluru, Mysuru"></div><small class="cwp-v2-field-helper">Separate city names with commas.</small></div>
-                <div class="cwp-v2-field"><label for="v2SeePackageZones" class="cwp-v2-field-label">Allowed zones</label><div class="cwp-v2-input-box"><input id="v2SeePackageZones" class="cwp-v2-input" placeholder="e.g. Whitefield, South Bengaluru"></div><small class="cwp-v2-field-helper">Separate zone names with commas.</small></div>
-              </div>
-            </section>
+            <div style="display:none;">
+              <section class="cwp-v2-form-section" aria-labelledby="v2SeePackagePricingTitle">
+                <div class="cwp-v2-form-section-header">
+                  <h3 class="cwp-v2-form-section-title" id="v2SeePackagePricingTitle">Pricing options</h3>
+                  <div class="cwp-v2-form-section-desc">Add location or vehicle-specific rates when the base price needs an override.</div>
+                </div>
+                <div class="cwp-v2-form-grid">
+                  <div class="cwp-v2-field"><label for="v2SeePackageMinimumCharge" class="cwp-v2-field-label">Minimum charge (INR)</label><div class="cwp-v2-input-box"><input type="number" min="0" step="0.01" id="v2SeePackageMinimumCharge" class="cwp-v2-input" value="0"></div></div>
+                </div>
+                <div class="cwp-v2-field">
+                  <label class="cwp-v2-field-label">Quantity price bands</label>
+                  <div class="cwp-v2-field-helper">Optional rates used when the pricing model is “Pricing bands”.</div>
+                  <div id="v2SeePackageBaseBandsList" class="cwp-v2-see-package-list"></div>
+                  <button type="button" id="v2SeePackageBaseBandAdd" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm"><span class="material-symbols-outlined" aria-hidden="true">add</span><span>Add quantity band</span></button>
+                </div>
+                <div id="v2SeePackagePricingRulesList" class="cwp-v2-see-package-list" aria-live="polite"></div>
+                <button type="button" id="v2SeePackagePricingRuleAdd" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm"><span class="material-symbols-outlined" aria-hidden="true">add</span><span>Add price override</span></button>
+              </section>
+              <section class="cwp-v2-form-section" aria-labelledby="v2SeePackageAvailabilityTitle">
+                <div class="cwp-v2-form-section-header">
+                  <h3 class="cwp-v2-form-section-title" id="v2SeePackageAvailabilityTitle">Availability</h3>
+                  <div class="cwp-v2-form-section-desc">Limit package sales to selected cities or zones if needed.</div>
+                </div>
+                <label class="cwp-v2-see-package-availability"><input type="checkbox" id="v2SeePackageAllCities" checked><span>Available in all cities</span></label>
+                <div id="v2SeePackageLocationLimits" class="cwp-v2-form-grid" style="display:none;">
+                  <div class="cwp-v2-field"><label for="v2SeePackageCities" class="cwp-v2-field-label">Allowed cities</label><div class="cwp-v2-input-box"><input id="v2SeePackageCities" class="cwp-v2-input" placeholder="e.g. Bengaluru, Mysuru"></div><small class="cwp-v2-field-helper">Separate city names with commas.</small></div>
+                  <div class="cwp-v2-field"><label for="v2SeePackageZones" class="cwp-v2-field-label">Allowed zones</label><div class="cwp-v2-input-box"><input id="v2SeePackageZones" class="cwp-v2-input" placeholder="e.g. Whitefield, South Bengaluru"></div><small class="cwp-v2-field-helper">Separate zone names with commas.</small></div>
+                </div>
+              </section>
+            </div>
             <div id="v2SeePackageFormError" class="cwp-v2-form-alert is-error" role="alert" hidden></div>
           </div>
           <div class="cwp-v2-modal-footer"><button type="button" class="cwp-v2-btn cwp-v2-btn-secondary" data-overlay-close>Cancel</button><button type="submit" id="v2SeePackageSave" class="cwp-v2-btn cwp-v2-btn-primary">Save Package</button></div>
@@ -4086,7 +4075,7 @@
               <div id="v2BkCreateServiceSummary" class="cwp-v2-field-hint" aria-live="polite"></div>
             </div>
             <div class="cwp-v2-field">
-              <label for="v2BkCreatePackage" class="cwp-v2-field-label">Service entitlement (Optional)</label>
+              <label for="v2BkCreatePackage" class="cwp-v2-field-label">Package (Optional)</label>
               <select id="v2BkCreatePackage" class="cwp-v2-select"><option value="">Pay per service</option></select>
             </div>
             <div class="cwp-v2-field">
@@ -4565,7 +4554,7 @@
   <script src="/admin-v2/js/v2-search.js?v=2.1.3"></script>
   <script src="/admin-v2/js/v2-notifications.js?v=2.1.4"></script>
   <script src="/admin-v2/js/v2-shell.js?v=2.1.3"></script>
-  <script src="/admin-v2/js/v2-customers.js?v=2.3.1"></script>
+  <script src="/admin-v2/js/v2-customers.js?v=2.5.1"></script>
   <script src="/admin-v2/js/v2-staff.js?v=2.3.5"></script>
   <script src="/admin-v2/js/v2-bookings.js?v=2.2.2"></script>
   <script src="/admin-v2/js/v2-leads.js?v=2.2.0"></script>
@@ -4575,9 +4564,9 @@
     <script src="/admin-v2/js/v2-sequence.js?v=2.1.5"></script>
   <script src="/admin-v2/js/v2-dashboard.js?v=2.2.0"></script>
   <script src="/admin-v2/js/v2-security.js?v=2.1.2"></script>
-  <script src="/admin-v2/js/v2-see-services.js?v=2.2.1"></script>
-  <script src="/admin-v2/js/v2-see-packages.js?v=2.1.5"></script>
-    <script src="/admin-v2/js/v2-see-addons.js?v=2.1.2"></script>
+  <script src="/admin-v2/js/v2-see-services.js?v=2.3.2"></script>
+  <script src="/admin-v2/js/v2-see-packages.js?v=2.3.0"></script>
+    <script src="/admin-v2/js/v2-see-addons.js?v=2.3.1"></script>
   <script src="/admin-v2/js/v2-app.js?v=2.1.2"></script>
 
   </body>

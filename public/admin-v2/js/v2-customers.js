@@ -32,6 +32,7 @@
     selectedCustomer: null,
     staffList: [],
     routesList: [],
+    packagesList: [],
     kpiFilter: null,
     searchQuery: '',
     filters: {
@@ -173,11 +174,12 @@
         throw new Error('API helper not available');
       }
 
-      // Fetch customers, staff, and routes in parallel
-      const [custRes, staffRes, routesRes] = await Promise.allSettled([
+      // Fetch customers, staff, routes, and packages in parallel
+      const [custRes, staffRes, routesRes, pkgRes] = await Promise.allSettled([
         api.request('getAllCustomers', { forceRefresh }),
         api.request('getStaffList'),
-        api.request('getAllRoutes')
+        api.request('getAllRoutes'),
+        api.request('getPackages')
       ]);
 
       if (custRes.status === 'fulfilled' && Array.isArray(custRes.value)) {
@@ -196,6 +198,12 @@
         const rv = routesRes.value;
         state.routesList = Array.isArray(rv) ? rv : (Array.isArray(rv.routes) ? rv.routes : []);
         populateRoutesDropdowns();
+      }
+
+      if (pkgRes.status === 'fulfilled' && pkgRes.value) {
+        const pkgs = Array.isArray(pkgRes.value) ? pkgRes.value : (pkgRes.value.packages || []);
+        state.packagesList = pkgs;
+        populatePackagesDropdowns();
       }
 
       updateKpis();
@@ -815,11 +823,11 @@
       </div>
 
       <div>
-        <div class="cwp-v2-cust-section-title"><span>SEE Entitlements</span></div>
-        <div id="v2CustSeeBalance" aria-live="polite">Loading canonical entitlement balance…</div>
+        <div class="cwp-v2-cust-section-title"><span>Active Bookings &amp; Packages</span></div>
+        <div id="v2CustSeeBalance" aria-live="polite">Loading bookings…</div>
       </div>
       <div>
-        <div class="cwp-v2-cust-section-title"><span>Service &amp; booking history</span></div>
+        <div class="cwp-v2-cust-section-title"><span>Service &amp; Job History</span></div>
         <div id="v2CustSeeHistory" aria-live="polite">Loading recorded service history…</div>
       </div>
     `;
@@ -834,24 +842,28 @@
     if (!balanceEl || !historyEl) return;
     const customerId = cust.id;
     try {
-      const response = await fetch(`/api/see/customers/${encodeURIComponent(customerId)}/balance`, { credentials: 'same-origin' });
-      const body = await response.json();
-      if (!response.ok || body.success === false) throw new Error(body.error || `HTTP ${response.status}`);
+      const res = await window.CWP_ADMIN_V2.api.request('getBookings', { customerId });
       if (document.getElementById('v2CustSeeBalance') !== balanceEl) return;
-      const accounts = Array.isArray(body.accounts) ? body.accounts : [];
-      balanceEl.innerHTML = accounts.length ? `<div class="cwp-v2-cust-activity-list">${accounts.map(account => {
-        const remaining = Number(account.remaining_qty || 0);
-        const available = Number(account.available_qty ?? remaining);
-        return `<div class="cwp-v2-cust-activity-item"><span class="material-symbols-outlined cwp-v2-cust-activity-icon">account_balance_wallet</span><div class="cwp-v2-cust-activity-info"><span class="cwp-v2-cust-activity-title">${escapeHtml(account.package_name || account.service_name || account.addon_name || 'Entitlement')} · ${escapeHtml(account.status || 'unknown')}</span><span class="cwp-v2-cust-activity-time">Purchased ${Number(account.purchased_qty || 0)} · Reserved ${Number(account.reserved_qty || 0)} · Consumed ${Number(account.consumed_qty || 0)} · Available ${available} · Remaining balance ${remaining}${account.valid_to ? ` · Valid to ${escapeHtml(String(account.valid_to).slice(0, 10))}` : ''}</span><span class="cwp-v2-cust-activity-time">Purchase ${escapeHtml(account.purchase_snapshot_id || '—')} · Account ${escapeHtml(account.id)}</span><button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" data-see-ledger="${escapeHtml(account.id)}">View ledger</button><div data-see-ledger-content="${escapeHtml(account.id)}"></div></div></div>`;
-      }).join('')}</div>` : '<div class="cwp-v2-cust-activity-time">No canonical SEE entitlement accounts are recorded for this customer.</div>';
+      const bookings = (res && Array.isArray(res.bookings)) ? res.bookings : [];
+      balanceEl.innerHTML = bookings.length ? `<div class="cwp-v2-cust-activity-list">${bookings.map(b => {
+        const pkgOrSvc = b.package_name || b.service_name || 'Booking';
+        const status = b.status || 'active';
+        const assetDesc = b.registration_no ? `Vehicle ${b.registration_no} (${b.seater_type || '5_seater'})` : (b.panel_count ? `Solar (${b.panel_count} panels)` : 'Standard');
+        const remainingText = (b.remaining_count !== null && b.remaining_count !== undefined) ? `Remaining ${b.remaining_count}/${b.total_count || '—'}` : '';
+        const dateText = b.start_date ? `Valid from ${String(b.start_date).slice(0, 10)}${b.end_date ? ` to ${String(b.end_date).slice(0, 10)}` : ''}` : '';
+        const priceText = b.price_charged ? `₹${Number(b.price_charged).toLocaleString('en-IN')}` : '';
+        const staffText = b.assigned_dcc_staff_name ? `Staff: ${b.assigned_dcc_staff_name}` : '';
+        const details = [assetDesc, remainingText, dateText, priceText, staffText].filter(Boolean).join(' · ');
+        return `<div class="cwp-v2-cust-activity-item"><span class="material-symbols-outlined cwp-v2-cust-activity-icon">assignment</span><div class="cwp-v2-cust-activity-info"><span class="cwp-v2-cust-activity-title">${escapeHtml(pkgOrSvc)} · ${escapeHtml(status)}</span><span class="cwp-v2-cust-activity-time">${escapeHtml(details)}</span><span class="cwp-v2-cust-activity-time">Booking ID: ${escapeHtml(b.id || '—')} · Payment: ${escapeHtml(b.payment_status || 'unpaid')}</span></div></div>`;
+      }).join('')}</div>` : '<div class="cwp-v2-cust-activity-time">No active packages or bookings recorded for this customer.</div>';
     } catch (error) {
-      balanceEl.textContent = `Entitlement balance unavailable: ${error.message}`;
+      balanceEl.textContent = `Bookings unavailable: ${error.message}`;
     }
 
     try {
       const history = await window.CWP_ADMIN_V2.api.request('getCustomerServiceJobs', { customerId });
       if (document.getElementById('v2CustSeeHistory') !== historyEl) return;
-      const jobs = Array.isArray(history.all) ? history.all : [];
+      const jobs = Array.isArray(history.all) ? history.all : (Array.isArray(history.jobs) ? history.jobs : []);
       historyEl.innerHTML = jobs.length ? `<div class="cwp-v2-cust-activity-list">${jobs.map(job => {
         const canonical = Boolean(job.service_payload && job.service_payload._seeManaged);
         const executionText = canonical ? (job.latest_execution_id ? `Execution ${job.latest_execution_id} · ${escapeHtml(job.latest_execution_outcome || 'recorded')}` : 'No canonical execution record') : 'Standard record';
@@ -860,7 +872,7 @@
         const scheduled = [job.scheduled_date || 'Unscheduled', job.scheduled_time || job.scheduledTime].filter(Boolean).join(' · ');
         const proofText = job.latest_execution_id ? ` · Proof ${Array.isArray(proof.before) ? proof.before.length : 0} before / ${Array.isArray(proof.after) ? proof.after.length : 0} after` : '';
         const bookingId = job.id || job.jobId || job.job_id;
-        return `<div class="cwp-v2-cust-activity-item"><span class="material-symbols-outlined cwp-v2-cust-activity-icon">${job.status === 'completed' ? 'check_circle' : 'event_note'}</span><div class="cwp-v2-cust-activity-info"><span class="cwp-v2-cust-activity-title">${escapeHtml(job.service_name_snapshot || job.service_type || 'Service booking')} · ${escapeHtml(job.status || 'unknown')}</span><span class="cwp-v2-cust-activity-time">${escapeHtml(scheduled)} · Staff ${escapeHtml(assignedStaff)} · ${canonical ? 'SEE canonical job' : 'Standard job'} · Job ${escapeHtml(bookingId || '—')}</span><span class="cwp-v2-cust-activity-time">${executionText}${proofText}</span>${bookingId ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" data-customer-booking-id="${escapeHtml(bookingId)}">View Booking</button>` : ''}</div></div>`;
+        return `<div class="cwp-v2-cust-activity-item"><span class="material-symbols-outlined cwp-v2-cust-activity-icon">${job.status === 'completed' ? 'check_circle' : 'event_note'}</span><div class="cwp-v2-cust-activity-info"><span class="cwp-v2-cust-activity-title">${escapeHtml(job.service_name_snapshot || job.service_type || 'Service booking')} · ${escapeHtml(job.status || 'unknown')}</span><span class="cwp-v2-cust-activity-time">${escapeHtml(scheduled)} · Staff ${escapeHtml(assignedStaff)} · Job ${escapeHtml(bookingId || '—')}</span><span class="cwp-v2-cust-activity-time">${executionText}${proofText}</span>${bookingId ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" data-customer-booking-id="${escapeHtml(bookingId)}">View Booking</button>` : ''}</div></div>`;
       }).join('')}</div>` : '<div class="cwp-v2-cust-activity-time">No recorded service jobs.</div>';
     } catch (error) {
       historyEl.textContent = `Service history unavailable: ${error.message}`;
@@ -924,6 +936,15 @@
     const form = document.getElementById('v2AddCustomerForm');
     if (form) form.reset();
 
+    const startDateInput = document.getElementById('v2AddCustStartDate');
+    if (startDateInput) startDateInput.value = new Date().toISOString().split('T')[0];
+    const priceInput = document.getElementById('v2AddCustPrice');
+    if (priceInput) {
+      priceInput.value = '';
+      priceInput.dataset.autoFilled = 'true';
+    }
+
+    populatePackagesDropdowns();
     renderWizardVehicles();
     goToAddCustomerStep(1);
 
@@ -976,7 +997,10 @@
     if (nextBtn) nextBtn.style.display = stepNum === 5 ? 'none' : 'inline-flex';
     if (submitBtn) submitBtn.style.display = stepNum === 5 ? 'inline-flex' : 'none';
 
-    if (stepNum === 5) {
+    if (stepNum === 3) {
+      syncWizardVehiclesFromInputs();
+      updatePackageSummary();
+    } else if (stepNum === 5) {
       populateReviewStep();
     }
   }
@@ -1140,17 +1164,30 @@
     const phone = document.getElementById('v2AddCustPhone')?.value.trim() || '—';
     const altPhone = document.getElementById('v2AddCustAltPhone')?.value.trim() || 'None';
     const address = document.getElementById('v2AddCustAddress')?.value.trim() || '—';
-    const category = document.getElementById('v2AddCustCategory')?.value || 'Daily Car Cleaning';
+    const category = document.getElementById('v2AddCustCategory')?.value || 'dcc';
     const pkg = document.getElementById('v2AddCustPackage')?.value || 'DCC ONLY';
+    const catMap = {
+      'dcc': 'Daily Car Cleaning (DCC)',
+      'car_wash': 'Car Washing',
+      'solar': 'Solar Panel Cleaning',
+      'detailing': 'Detailing'
+    };
+    const categoryLabel = catMap[category] || category;
+    const startDate = document.getElementById('v2AddCustStartDate')?.value || 'Today';
+    const rawPrice = document.getElementById('v2AddCustPrice')?.value;
+    const agreedPrice = rawPrice ? `₹${Number(rawPrice).toLocaleString('en-IN')}` : 'As per plan';
+    const billingCycle = document.getElementById('v2AddCustBillingCycle')?.selectedOptions[0]?.text || 'Monthly Pre-paid';
+    const paymentStatus = document.getElementById('v2AddCustPaymentStatus')?.selectedOptions[0]?.text || 'Pending / Unpaid';
     const staff = document.getElementById('v2AddCustStaff')?.selectedOptions[0]?.text || 'Unassigned';
     const route = document.getElementById('v2AddCustRoute')?.value || 'Auto-Route';
 
     const revContainer = document.getElementById('v2WizardReviewContainer');
     if (!revContainer) return;
 
-    let vehSummary = state.addWizard.vehicles.map((v, i) =>
-      `• ${v.registrationNo || 'No Plate'} (${v.carMake || 'Car'}, ${v.carColor}, ${v.seaterType})`
-    ).join('<br/>');
+    let vehSummary = state.addWizard.vehicles.map((v, i) => {
+      const seaterLabel = v.seaterType === '5_plus_seater' ? '5+ Seater' : '5 Seater';
+      return `• ${v.registrationNo || 'No Plate'} (${v.carMake || 'Car'}, ${v.carColor}, ${seaterLabel})`;
+    }).join('<br/>');
 
     revContainer.innerHTML = `
       <div class="cwp-v2-cust-summary-grid" style="padding:12px;">
@@ -1168,7 +1205,15 @@
         </div>
         <div class="cwp-v2-cust-summary-item">
           <span class="cwp-v2-cust-summary-label">Selected Plan</span>
-          <span class="cwp-v2-cust-summary-val">${escapeHtml(pkg)} (${escapeHtml(category)})</span>
+          <span class="cwp-v2-cust-summary-val">${escapeHtml(pkg)} (${escapeHtml(categoryLabel)})</span>
+        </div>
+        <div class="cwp-v2-cust-summary-item">
+          <span class="cwp-v2-cust-summary-label">Plan Start &amp; Terms</span>
+          <span class="cwp-v2-cust-summary-val">${escapeHtml(startDate)} &bull; ${escapeHtml(billingCycle)}</span>
+        </div>
+        <div class="cwp-v2-cust-summary-item">
+          <span class="cwp-v2-cust-summary-label">Agreed Amount &amp; Payment</span>
+          <span class="cwp-v2-cust-summary-val">${escapeHtml(agreedPrice)} &bull; ${escapeHtml(paymentStatus)}</span>
         </div>
         <div class="cwp-v2-cust-summary-item" style="grid-column:1 / -1;">
           <span class="cwp-v2-cust-summary-label">Service Address</span>
@@ -1198,8 +1243,16 @@
     const altPhone = document.getElementById('v2AddCustAltPhone')?.value.trim();
     const email = document.getElementById('v2AddCustEmail')?.value.trim();
     const address = document.getElementById('v2AddCustAddress')?.value.trim();
-    const category = document.getElementById('v2AddCustCategory')?.value || 'Daily Car Cleaning';
-    const pkg = document.getElementById('v2AddCustPackage')?.value || 'DCC ONLY';
+    const category = document.getElementById('v2AddCustCategory')?.value || 'dcc';
+    const pkgSelect = document.getElementById('v2AddCustPackage');
+    const pkg = pkgSelect?.value || 'DCC ONLY';
+    const selectedPkgOption = pkgSelect ? pkgSelect.options[pkgSelect.selectedIndex] : null;
+    const packageId = selectedPkgOption ? selectedPkgOption.getAttribute('data-pkg-id') : null;
+    const startDate = document.getElementById('v2AddCustStartDate')?.value || new Date().toISOString().split('T')[0];
+    const rawPrice = parseFloat(document.getElementById('v2AddCustPrice')?.value);
+    const agreedPrice = !isNaN(rawPrice) && rawPrice >= 0 ? rawPrice : null;
+    const billingCycle = document.getElementById('v2AddCustBillingCycle')?.value || 'monthly';
+    const paymentStatus = document.getElementById('v2AddCustPaymentStatus')?.value || 'pending';
     const staffId = document.getElementById('v2AddCustStaff')?.value || '';
     const route = document.getElementById('v2AddCustRoute')?.value || '';
     const notes = document.getElementById('v2AddCustNotes')?.value.trim();
@@ -1221,8 +1274,13 @@
       email: email || '',
       address: address,
       serviceCategory: category,
+      packageId: packageId || null,
       packageType: pkg,
       packageName: pkg,
+      startDate: startDate,
+      agreedPrice: agreedPrice,
+      billingCycle: billingCycle,
+      paymentStatus: paymentStatus,
       staffId: staffId || null,
       route: route || '',
       notes: notes || '',
@@ -1888,28 +1946,11 @@
 
   function bindDetailPanelEvents(cust) {
     const detailScroll = document.getElementById('v2CustDetailScroll');
-    if (detailScroll) detailScroll.onclick = async (event) => {
+    if (detailScroll) detailScroll.onclick = (event) => {
       const bookingButton = event.target.closest('[data-customer-booking-id]');
       if (bookingButton) {
         window.CWP_ADMIN_V2.bookings?.navigateToBooking(bookingButton.getAttribute('data-customer-booking-id'));
         return;
-      }
-      const ledgerButton = event.target.closest('[data-see-ledger]');
-      if (!ledgerButton) return;
-      const accountId = ledgerButton.getAttribute('data-see-ledger');
-      const content = document.querySelector(`[data-see-ledger-content="${CSS.escape(accountId)}"]`);
-      if (!content || ledgerButton.disabled) return;
-      ledgerButton.disabled = true;
-      content.textContent = 'Loading ledger…';
-      try {
-        const response = await fetch(`/api/see/entitlements/${encodeURIComponent(accountId)}/ledger?limit=25&offset=0`, { credentials: 'same-origin' });
-        const body = await response.json();
-        if (!response.ok || body.success === false) throw new Error(body.error || `HTTP ${response.status}`);
-        const rows = Array.isArray(body.ledger) ? body.ledger : [];
-        content.innerHTML = rows.length ? rows.map(row => `<div class="cwp-v2-cust-activity-time">${escapeHtml(row.entry_type)} ${Number(row.quantity) > 0 ? '+' : ''}${Number(row.quantity)} · balance ${escapeHtml(row.balance_after)} · ${escapeHtml(row.reason || row.reference_id || '—')}</div>`).join('') : '<div class="cwp-v2-cust-activity-time">No ledger entries.</div>';
-      } catch (error) {
-        content.textContent = `Ledger unavailable: ${error.message}`;
-        ledgerButton.disabled = false;
       }
     };
 
@@ -1985,6 +2026,27 @@
     if (addVehBtn) {
       addVehBtn.addEventListener('click', addWizardVehicle);
     }
+
+    const catSelect = document.getElementById('v2AddCustCategory');
+    if (catSelect) {
+      catSelect.addEventListener('change', () => {
+        populatePackagesDropdowns();
+      });
+    }
+
+    const pkgSelect = document.getElementById('v2AddCustPackage');
+    if (pkgSelect) {
+      pkgSelect.addEventListener('change', () => {
+        updatePackageSummary();
+      });
+    }
+
+    const priceInput = document.getElementById('v2AddCustPrice');
+    if (priceInput) {
+      priceInput.addEventListener('input', () => {
+        delete priceInput.dataset.autoFilled;
+      });
+    }
   }
 
   function bindEditEvents() {
@@ -2053,6 +2115,108 @@
 
       sel.innerHTML = html;
     });
+  }
+
+  function populatePackagesDropdowns() {
+    const pkgSelect = document.getElementById('v2AddCustPackage');
+    if (!pkgSelect) return;
+    const catSelect = document.getElementById('v2AddCustCategory');
+    const selectedCat = (catSelect ? catSelect.value : 'dcc').toLowerCase();
+
+    if (!Array.isArray(state.packagesList) || state.packagesList.length === 0) {
+      pkgSelect.innerHTML = '<option value="">No packages available (On-Demand / Pay per service)</option>';
+      updatePackageSummary();
+      return;
+    }
+
+    const filtered = state.packagesList.filter(p => {
+      if (!p || p.is_active === false) return false;
+      const items = Array.isArray(p.items) ? p.items : [];
+      if (selectedCat === 'dcc') {
+        return p.includes_dcc || items.some(i => i.service_category === 'dcc' || i.service_category === 'daily_car_cleaning') || (p.name && /dcc|daily/i.test(p.name));
+      } else if (selectedCat === 'car_wash') {
+        return (!p.includes_dcc && !p.includes_solar && items.some(i => i.service_category === 'car_wash' || i.service_category === 'car_washing')) || (p.name && /wash/i.test(p.name) && !/dcc|daily/i.test(p.name));
+      } else if (selectedCat === 'solar') {
+        return p.includes_solar || items.some(i => i.service_category === 'solar' || i.service_category === 'solar_cleaning') || (p.name && /solar/i.test(p.name));
+      } else if (selectedCat === 'detailing') {
+        return items.some(i => i.service_category === 'detailing') || (p.name && /detail/i.test(p.name));
+      }
+      return true;
+    });
+
+    const listToRender = filtered.length ? filtered : state.packagesList;
+    let html = '<option value="">No Initial Package (Pay Per Service / On-Demand)</option>';
+    listToRender.forEach(p => {
+      const pName = escapeHtml(p.name || p.title || 'Package');
+      const pId = escapeHtml(p.id);
+      const price5 = p.price_5_seater != null ? `₹${Number(p.price_5_seater).toLocaleString('en-IN')}` : '';
+      const price5Plus = p.price_5_plus_seater != null ? ` / ₹${Number(p.price_5_plus_seater).toLocaleString('en-IN')}` : '';
+      const priceText = price5 ? ` — ${price5}${price5Plus}` : '';
+      const validity = p.validity_days ? ` (${p.validity_days}d)` : '';
+      html += `<option value="${pName}" data-pkg-id="${pId}">${pName}${validity}${priceText}</option>`;
+    });
+    pkgSelect.innerHTML = html;
+    updatePackageSummary();
+  }
+
+  function updatePackageSummary() {
+    const summaryEl = document.getElementById('v2AddCustPackageSummary');
+    if (!summaryEl) return;
+    const pkgSelect = document.getElementById('v2AddCustPackage');
+    const selectedOption = pkgSelect ? pkgSelect.options[pkgSelect.selectedIndex] : null;
+    const pkgId = selectedOption ? selectedOption.getAttribute('data-pkg-id') : null;
+    const priceInput = document.getElementById('v2AddCustPrice');
+
+    if (!pkgId) {
+      summaryEl.innerHTML = '<span style="color:#64748b;">No initial package selected. Customer will be enrolled for On-Demand / Pay-per-service booking.</span>';
+      if (priceInput && priceInput.dataset.autoFilled === 'true') {
+        priceInput.value = '';
+      }
+      return;
+    }
+
+    const pkg = (state.packagesList || []).find(p => String(p.id) === String(pkgId));
+    if (!pkg) {
+      summaryEl.innerHTML = '<span style="color:#64748b;">Package details loaded from catalogue.</span>';
+      return;
+    }
+
+    const firstVeh = (state.addWizard && Array.isArray(state.addWizard.vehicles) && state.addWizard.vehicles[0]) ? state.addWizard.vehicles[0] : null;
+    const is5Plus = firstVeh && firstVeh.seaterType === '5_plus_seater';
+    const applicablePrice = is5Plus ? (pkg.price_5_plus_seater ?? pkg.price_5_seater) : (pkg.price_5_seater ?? pkg.price_5_plus_seater);
+
+    if (priceInput && (priceInput.value === '' || priceInput.dataset.autoFilled === 'true')) {
+      if (applicablePrice != null) {
+        priceInput.value = applicablePrice;
+        priceInput.dataset.autoFilled = 'true';
+      }
+    }
+
+    const p5 = pkg.price_5_seater != null ? `₹${Number(pkg.price_5_seater).toLocaleString('en-IN')}` : 'Custom';
+    const p5p = pkg.price_5_plus_seater != null ? `₹${Number(pkg.price_5_plus_seater).toLocaleString('en-IN')}` : 'Custom';
+    const val = pkg.validity_days ? `${pkg.validity_days} Days Validity` : 'Ongoing';
+    const items = (Array.isArray(pkg.items) && pkg.items.length)
+      ? pkg.items.map(i => `<span style="display:inline-block; margin:2px 4px 2px 0; padding:2px 8px; border-radius:12px; background:#e2e8f0; font-size:11px; font-weight:500; color:#334155;">${escapeHtml(i.service_name || 'Service')} (${escapeHtml(i.frequency || 'incl.')} ×${i.quantity || 1})</span>`).join('')
+      : '<span style="color:#64748b;">Standard inclusions</span>';
+
+    const vehBadge = firstVeh && (firstVeh.registrationNo || firstVeh.carMake)
+      ? `<div style="margin-top:6px; font-size:11.5px; color:#1e40af; font-weight:600;">Enrolling: ${escapeHtml(firstVeh.registrationNo || 'Vehicle 1')} (${is5Plus ? '5+ Seater' : '5 Seater'}) &rarr; Applicable Rate: ₹${Number(applicablePrice || 0).toLocaleString('en-IN')}</div>`
+      : '';
+
+    summaryEl.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+        <strong style="font-size:13.5px; color:#0f172a;">${escapeHtml(pkg.name)}</strong>
+        <span class="cwp-v2-cust-vehicle-count" style="font-size:11px; background:#dbeafe; color:#1e40af; font-weight:600; padding:2px 8px; border-radius:12px;">${val}</span>
+      </div>
+      <div style="margin-top:5px; font-size:12px; color:#475569;">
+        <strong>Standard Pricing:</strong> 5-Seater: <strong>${p5}</strong> &nbsp;|&nbsp; 5+ Seater: <strong>${p5p}</strong>
+      </div>
+      ${vehBadge}
+      <div style="margin-top:6px; font-size:11px; color:#475569;">
+        <div style="font-weight:600; margin-bottom:3px;">Included Services:</div>
+        <div style="display:flex; flex-wrap:wrap;">${items}</div>
+      </div>
+    `;
   }
 
   // Export module interface

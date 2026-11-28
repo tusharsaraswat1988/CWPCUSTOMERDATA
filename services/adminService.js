@@ -738,40 +738,76 @@ async function saveCustomer(custData, adminUser = 'admin') {
 
     // 5. BRD v1.0: Create Booking if a service is requested (subscriptions/staffAssignments repos removed)
     if (hasService) {
-      const isDaily = rawCat === 'Daily Car Cleaning' || rawCat === 'Daily Clean' || rawCat === 'daily_car_cleaning';
-      const serviceCatId = resolveCanonicalCategory(rawCat);
-      const isSolar = rawCat === 'Solar Panel Cleaning' || rawCat === 'solar_cleaning';
+      const isDaily = rawCat === 'Daily Car Cleaning' || rawCat === 'Daily Clean' || rawCat === 'daily_car_cleaning' || rawCat === 'dcc';
+      const isSolar = rawCat === 'Solar Panel Cleaning' || rawCat === 'solar_cleaning' || rawCat === 'solar';
       const parsedPanelCount = isSolar ? (parseInt(custData.panelCount || custData.panel_count, 10) || 10) : null;
       const parsedSeaterType = isSolar ? null : (custData.seaterType || custData.seater_type || '5_seater');
 
       if (isDaily) {
-        // Create booking for DCC (central bookings engine)
-        await repos.bookings.create({
-          customerId: customer.id,
-          vehicleId: createdVehicles[0]?.id || null,
-          locationId: primaryLocation?.id || null,
-          serviceType: 'dcc',
-          staffId: assignedStaff?.id || null,
-          status: 'active',
-          notes: custData.notes || null
-        }, client).catch(() => null);
+        let dccSvc = null;
+        try {
+          const svcs = await repos.catalog.findAllServices({ category: 'dcc', activeOnly: true, client });
+          dccSvc = svcs && svcs[0] ? svcs[0] : null;
+        } catch (e) { /* ignore */ }
+
+        let pkg = null;
+        if (custData.packageId) {
+          try { pkg = await repos.catalog.findPackageById(custData.packageId, client); } catch (e) {}
+        } else if (custData.package && custData.package !== 'DCC ONLY' && custData.package !== 'None') {
+          try {
+            const allPkgs = await repos.catalog.findAllPackages({ activeOnly: true, client });
+            pkg = allPkgs.find(p => p.name.toLowerCase() === String(custData.package).toLowerCase()) || null;
+          } catch (e) {}
+        }
+
+        if (primaryLocation && createdVehicles[0] && (dccSvc || pkg)) {
+          try {
+            await repos.bookings.createBooking({
+              customerId: customer.id,
+              packageId: pkg ? pkg.id : null,
+              serviceId: pkg ? null : (dccSvc ? dccSvc.id : null),
+              assetType: 'vehicle',
+              vehicleId: createdVehicles[0].id,
+              locationId: primaryLocation.id,
+              assignedDccStaffId: (assignedStaff && assignedStaff.can_dcc) ? assignedStaff.id : null,
+              frequency: 'daily',
+              startDate: custData.startDate || new Date().toISOString().split('T')[0],
+              status: 'active',
+              notes: custData.notes || null
+            }, [], client);
+          } catch (bErr) {
+            console.warn('[AdminService] DCC booking creation error:', bErr.message);
+          }
+        }
       } else {
-        // On-Demand service job
+        const catMap = {
+          'car_washing': 'car_wash',
+          'car_wash': 'car_wash',
+          'solar_cleaning': 'solar',
+          'solar': 'solar',
+          'detailing': 'detailing'
+        };
+        const rawResolved = resolveCanonicalCategory(rawCat);
+        const normJobCat = catMap[rawResolved] || (isSolar ? 'solar' : (rawCat.includes('detail') ? 'detailing' : 'car_wash'));
+
         const job = await repos.serviceJobs.createJob({
           customerId: customer.id,
-          vehicleId: createdVehicles[0]?.id || null,
+          vehicleId: isSolar ? null : (createdVehicles[0]?.id || null),
           locationId: primaryLocation?.id || null,
-          serviceCategoryId: serviceCatId,
-          serviceType: custData.serviceType || (isSolar ? 'Solar Cleaning' : 'Car Wash'),
-          packageDetails: custData.packageDetails || null,
+          serviceCategory: normJobCat,
+          serviceId: custData.serviceId || null,
+          assetType: isSolar ? 'solar' : 'vehicle',
+          assignedStaffId: assignedStaff?.id || null,
           seaterType: parsedSeaterType,
           panelCount: parsedPanelCount,
           siteDetails: isSolar ? { panelCount: parsedPanelCount, roofType: 'RCC' } : null,
           scheduledDate: custData.scheduledDate || null,
-          status: 'assigned',
-          specialInstructions: custData.notes || null,
-          photoUrl: custData.photoUrl || null
-        }, client);
+          status: assignedStaff ? 'assigned' : 'scheduled',
+          notes: custData.notes || null
+        }, client).catch(err => {
+          console.warn('[AdminService] Non-DCC job creation error:', err.message);
+          return null;
+        });
 
         if (assignedStaff && job && repos.serviceJobs.assignStaff) {
           await repos.serviceJobs.assignStaff(job.id, assignedStaff.id, adminUser, client).catch(() => null);

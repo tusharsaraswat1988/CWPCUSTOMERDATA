@@ -1,7 +1,7 @@
 /**
  * CWP Admin V2 — SEE Services Catalogue Module (Production)
  * STRICTLY SCOPED to window.CWP_ADMIN_V2.seeServices
- * Connected to canonical /api/see/services & /api/see/media/upload endpoints. Zero mock data.
+ * Connected to canonical /api actions (getServiceCatalog, saveServiceCatalog). Zero dead endpoints.
  */
 
 (function (window) {
@@ -434,29 +434,8 @@
       state.width = parsed.width;
       state.height = parsed.height;
       state.filename = parsed.filename;
-      if (editingService && editingService.id) {
-        state.uploading = true;
-        renderMediaSlot(slot);
-        const res = await seeFetch('/api/see/media/upload', {
-          method: 'POST',
-          body: JSON.stringify({
-            entityType: 'service',
-            entityId: editingService.id,
-            mediaSlot: slot,
-            base64: parsed.dataUrl,
-            mimeType: file.type,
-            altText: (document.getElementById('v2SeeProdSvcName')?.value || editingService.name || 'Service image').trim(),
-            width: parsed.width,
-            height: parsed.height
-          })
-        });
-        state.assetId = res.media?.id || null;
-        state.url = res.media?.storage_url || '';
-        state.pendingFile = null;
-        notifyToast(`${slot === 'square_1_1' ? 'Square (1:1)' : 'Rectangle (4:3)'} image uploaded.`, 'success');
-      } else {
-        state.pendingFile = { dataUrl: parsed.dataUrl, mimeType: file.type, width: parsed.width, height: parsed.height, filename: parsed.filename };
-      }
+      state.pendingFile = { dataUrl: parsed.dataUrl, mimeType: file.type, width: parsed.width, height: parsed.height, filename: parsed.filename };
+      state.url = parsed.dataUrl;
     } catch (err) {
       state.error = err.message || 'Image upload failed.';
     } finally {
@@ -466,23 +445,9 @@
   }
 
   async function handleMediaRemove(slot) {
-    const state = mediaSlots[slot];
-    state.error = '';
-    if (state.assetId) {
-      state.uploading = true;
-      renderMediaSlot(slot);
-      try {
-        await seeFetch(`/api/see/media/${encodeURIComponent(state.assetId)}`, { method: 'DELETE' });
-        notifyToast('Media asset removed.', 'info');
-      } catch (err) {
-        state.error = err.message || 'Failed to remove media.';
-        state.uploading = false;
-        renderMediaSlot(slot);
-        return;
-      }
-    }
     mediaSlots[slot] = { assetId: null, url: '', filename: '', width: null, height: null, pendingFile: null, uploading: false, error: '' };
     renderMediaSlot(slot);
+    notifyToast('Media slot cleared.', 'info');
   }
 
   // -------------------------------------------------------------------------
@@ -689,10 +654,7 @@
 
     let detailSvc = svc;
     if (svc && svc.id) {
-      try {
-        const res = await seeFetch(`/api/see/services/${encodeURIComponent(svc.id)}`);
-        if (res && res.service) detailSvc = res.service;
-      } catch (e) {}
+      detailSvc = services.find(s => String(s.id) === String(svc.id)) || svc;
     }
 
     const codeInp = document.getElementById('v2SeeProdSvcCode');
@@ -908,41 +870,6 @@
           is_active: status !== 'retired'
         }
       });
-      const savedSvc = res && res.service ? res.service : null;
-      if (false && savedSvc && savedSvc.id) {
-        const postOps = [];
-        ['square_1_1', 'rectangle_4_3'].forEach(slot => {
-          const st = mediaSlots[slot];
-          if (st.pendingFile) {
-            postOps.push(seeFetch('/api/see/media/upload', {
-              method: 'POST',
-              body: JSON.stringify({
-                entityType: 'service',
-                entityId: savedSvc.id,
-                mediaSlot: slot,
-                base64: st.pendingFile.dataUrl,
-                mimeType: st.pendingFile.mimeType,
-                altText: name,
-                width: st.pendingFile.width,
-                height: st.pendingFile.height
-              })
-            }));
-          }
-        });
-        const newTagIds = Array.from(selectedTagIds).filter(id => !initialTagIds.has(id));
-        newTagIds.forEach((tagId, idx) => {
-          postOps.push(seeFetch('/api/see/marketing-tags/attach', {
-            method: 'POST',
-            body: JSON.stringify({
-              entityType: 'service',
-              entityId: savedSvc.id,
-              tagId,
-              sortOrder: idx + 1
-            })
-          }));
-        });
-        if (postOps.length) await Promise.all(postOps);
-      }
 
       notifyToast(editingService ? `Service ${editingService.service_code} updated.` : `Service ${code} created.`, 'success');
       if (window.CWP_ADMIN_V2.overlay) window.CWP_ADMIN_V2.overlay.close('v2SeeProdServiceModal');
@@ -974,8 +901,8 @@
     if (window.CWP_ADMIN_V2.overlay) window.CWP_ADMIN_V2.overlay.open('v2SeeProdServiceDrawer');
 
     try {
-      const res = await seeFetch(`/api/see/services/${encodeURIComponent(serviceId)}`);
-      const svc = res.service;
+      const svc = services.find(s => String(s.id) === String(serviceId));
+      if (!svc) throw new Error('Service not found');
       inspectingService = svc;
       const dcc = isDccService(svc);
 

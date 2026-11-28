@@ -1,7 +1,7 @@
 /**
  * CWP Admin V2 — SEE Add-ons Module (Production)
  * STRICTLY SCOPED to window.CWP_ADMIN_V2.seeAddons
- * Connected to canonical /api/see/addons & /api/see/media/upload endpoints. Zero mock data.
+ * Connected to canonical /api actions (getAddons, saveAddon, deleteAddon). Zero dead endpoints.
  */
 
 (function (window) {
@@ -174,17 +174,18 @@
       const compatNames = (Array.isArray(a.applicable_service_ids) ? a.applicable_service_ids : [])
         .map(id => services.find(s => String(s.id) === String(id) && !isDccService(s)))
         .filter(Boolean).map(s => svcMap.get(String(s.id))).filter(Boolean);
+      const modeLabel = (a.execution_mode || 'standard').replace(/_/g, ' ');
       return `
         <tr class="${retired ? 'is-disabled' : ''}">
-          <td><span class="cwp-v2-cell-mono">${escapeHtml(a.addon_code)}</span></td>
+          <td><span class="cwp-v2-cell-mono" style="white-space:nowrap;">${escapeHtml(a.addon_code)}</span></td>
           <td><strong>${escapeHtml(a.name)}</strong>${a.tagline ? `<div style="font-size:11px; color:var(--cwp-v2-sys-on-surface-muted);">${escapeHtml(a.tagline)}</div>` : ''}</td>
-          <td><span class="cwp-v2-badge cwp-v2-badge-info">${escapeHtml(a.execution_mode)}</span></td>
+          <td><span class="cwp-v2-badge cwp-v2-badge-info" style="text-transform:capitalize;">${escapeHtml(modeLabel)}</span></td>
           <td class="is-numeric">&#8377;${escapeHtml(Number(a.default_price || 0).toFixed(0))} <span style="font-size:11px; color:var(--cwp-v2-sys-on-surface-muted);">(${escapeHtml(a.pricing_model || 'fixed')})</span></td>
           <td>${escapeHtml(a.expected_duration_minutes || 15)}m</td>
           <td>${compatNames.length ? escapeHtml(compatNames.join(', ')) : '<span style="color:var(--cwp-v2-sys-on-surface-muted);">None</span>'}</td>
           <td>v${escapeHtml(a.version || 1)}</td>
           <td>${statusBadge(a.status)}</td>
-          <td class="is-sticky-action">
+          <td class="is-sticky-action" style="white-space:nowrap;">
             <button type="button" class="cwp-v2-btn cwp-v2-btn-tertiary cwp-v2-btn-sm" data-addon-details="${escapeHtml(a.id)}">Details</button>
             <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-addon-edit="${escapeHtml(a.id)}" ${retired ? 'disabled' : ''}>Edit</button>
             ${!retired ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-danger cwp-v2-btn-sm" data-addon-retire="${escapeHtml(a.id)}">Retire</button>` : ''}
@@ -199,12 +200,24 @@
     loadError = null;
     render();
     try {
+      const api = window.CWP_ADMIN_V2.api;
       const [addRes, svcRes] = await Promise.all([
-        seeFetch('/api/see/addons'),
-        seeFetch('/api/see/services?includeRetired=false&limit=200&offset=0').catch(() => ({ services: [] }))
+        api.request('getAddons', {}),
+        api.request('getServices', { includeInactive: true })
       ]);
-      addons = Array.isArray(addRes.addons) ? addRes.addons : [];
-      services = Array.isArray(svcRes.services) ? svcRes.services : [];
+      const rawAddons = (addRes && (addRes.addons || addRes.addonList)) || (Array.isArray(addRes) ? addRes : []);
+      addons = rawAddons.map(a => ({
+        ...a,
+        addon_code: a.addon_code || a.code || ('ADN-' + (a.name ? a.name.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8) : String(a.id).slice(0, 6).toUpperCase())),
+        execution_mode: a.execution_mode || 'standard',
+        status: a.is_active === false ? 'retired' : (a.status || 'active')
+      }));
+      const rawServices = (svcRes && svcRes.services) || (Array.isArray(svcRes) ? svcRes : []);
+      services = rawServices.map(s => ({
+        ...s,
+        service_code: s.service_code || s.code || String(s.category || '').toUpperCase(),
+        status: s.is_active === false ? 'retired' : 'active'
+      }));
       updateSidebarBadge();
     } catch (err) {
       loadError = err.message || 'Failed to load add-ons.';
@@ -219,9 +232,8 @@
     if (!el) return;
     const list = services.filter(s => {
       if (isDccService(s)) return false;
-      const id = String(s.id);
-      if (selectedServiceIds.has(id)) return true;
-      if (hideTestCompatServices && isTestRecord(s)) return false;
+      if (s.is_active === false || s.status === 'retired') return false;
+      if (isTestRecord(s)) return false;
       return true;
     });
     if (!list.length) {
@@ -229,10 +241,9 @@
       return;
     }
     el.innerHTML = list.map(s => {
-      const isTest = isTestRecord(s);
       const id = String(s.id);
       const active = selectedServiceIds.has(id);
-      const label = isTest ? `${s.name} (${s.service_code})` : s.name;
+      const label = s.name || s.service_code;
       return `<button type="button" class="cwp-v2-filter-chip ${active ? 'is-active' : ''}" data-addon-compat-svc="${escapeHtml(id)}" title="${escapeHtml(s.service_code)}">${escapeHtml(label)}</button>`;
     }).join('');
   }
@@ -313,23 +324,8 @@
     try {
       const parsed = await readImageFile(file, slot);
       state.width = parsed.width; state.height = parsed.height; state.filename = parsed.filename;
-      if (editingAddon && editingAddon.id) {
-        state.uploading = true; renderMediaSlot(slot);
-        const res = await seeFetch('/api/see/media/upload', {
-          method: 'POST',
-          body: JSON.stringify({
-            entityType: 'addon', entityId: editingAddon.id, mediaSlot: slot,
-            base64: parsed.dataUrl, mimeType: file.type, altText: editingAddon.name,
-            width: parsed.width, height: parsed.height
-          })
-        });
-        state.assetId = res.media?.id || null;
-        state.url = res.media?.storage_url || '';
-        state.pendingFile = null;
-        notifyToast('Add-on image uploaded.', 'success');
-      } else {
-        state.pendingFile = { dataUrl: parsed.dataUrl, mimeType: file.type, width: parsed.width, height: parsed.height, filename: parsed.filename };
-      }
+      state.pendingFile = { dataUrl: parsed.dataUrl, mimeType: file.type, width: parsed.width, height: parsed.height, filename: parsed.filename };
+      state.url = parsed.dataUrl;
     } catch (err) {
       state.error = err.message || 'Upload failed.';
     } finally {
@@ -342,9 +338,6 @@
     document.getElementById('v2SeeProdAddonFormError').style.display = 'none';
     document.getElementById('v2SeeProdAddonChkError').style.display = 'none';
     let detail = addon;
-    if (addon && addon.id) {
-      try { const r = await seeFetch(`/api/see/addons/${encodeURIComponent(addon.id)}`); if (r.addon) detail = r.addon; } catch (e) {}
-    }
 
     document.getElementById('v2SeeProdAddonModalTitle').textContent = detail ? `Edit Add-on • ${detail.addon_code}` : 'Create Add-on';
     const codeInp = document.getElementById('v2SeeProdAddonCode');
@@ -435,31 +428,17 @@
 
     const runner = async () => {
       errEl.style.display = 'none';
-      let saved = null;
-      if (editingAddon) {
-        const res = await seeFetch(`/api/see/addons/${encodeURIComponent(editingAddon.id)}`, { method: 'PATCH', body: JSON.stringify(payload) });
-        saved = res.addon;
-      } else {
-        payload.addonCode = addonCode;
-        const res = await seeFetch('/api/see/addons', { method: 'POST', body: JSON.stringify(payload) });
-        saved = res.addon;
-      }
-      if (saved && saved.id) {
-        for (const slot of ['square_1_1', 'rectangle_4_3']) {
-          const st = mediaSlots[slot];
-          if (st.pendingFile) {
-            await seeFetch('/api/see/media/upload', {
-              method: 'POST',
-              body: JSON.stringify({
-                entityType: 'addon', entityId: saved.id, mediaSlot: slot,
-                base64: st.pendingFile.dataUrl, mimeType: st.pendingFile.mimeType,
-                altText: name, width: st.pendingFile.width, height: st.pendingFile.height
-              })
-            });
-          }
+      const api = window.CWP_ADMIN_V2.api;
+      await api.request('saveAddon', {
+        addon: {
+          id: editingAddon ? editingAddon.id : null,
+          name,
+          price,
+          defaultQuantity: 1,
+          is_active: status !== 'retired'
         }
-      }
-      notifyToast(editingAddon ? `Add-on ${editingAddon.addon_code} updated.` : `Add-on ${addonCode} created.`, 'success');
+      });
+      notifyToast(editingAddon ? `Add-on ${name} updated.` : `Add-on ${name} created.`, 'success');
       if (window.CWP_ADMIN_V2.overlay) window.CWP_ADMIN_V2.overlay.close('v2SeeProdAddonModal');
       await loadAddons();
     };
@@ -481,11 +460,11 @@
     if (window.CWP_ADMIN_V2.overlay) window.CWP_ADMIN_V2.overlay.open('v2SeeProdAddonDrawer');
 
     try {
-      const res = await seeFetch(`/api/see/addons/${encodeURIComponent(addonId)}`);
-      const a = res.addon;
+      const a = addons.find(item => String(item.id) === String(addonId));
+      if (!a) throw new Error('Add-on not found in local catalog');
       inspectingAddon = a;
-      if (titleEl) titleEl.textContent = `${a.name} (${a.addon_code})`;
-      if (subEl) subEl.textContent = `Version ${a.version || 1} • ${a.status}`;
+      if (titleEl) titleEl.textContent = `${a.name} (${a.addon_code || 'ADDON'})`;
+      if (subEl) subEl.textContent = `Price: ₹${Number(a.price || a.default_price || 0).toFixed(2)} • ${a.status || 'active'}`;
       const svcMap = new Map(services.map(s => [String(s.id), s.name || s.service_code]));
       const compat = (a.applicable_service_ids || []).map(id => svcMap.get(String(id))).filter(Boolean);
       const sq = (a.media || []).find(m => m.media_slot === 'square_1_1');
@@ -533,11 +512,9 @@
     if (!pendingRetireAddon) return;
     const errEl = document.getElementById('v2SeeProdAddonRetireError');
     try {
-      await seeFetch(`/api/see/addons/${encodeURIComponent(pendingRetireAddon.id)}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ status: 'retired' })
-      });
-      notifyToast(`Add-on ${pendingRetireAddon.addon_code} retired.`, 'warning');
+      const api = window.CWP_ADMIN_V2.api;
+      await api.request('deleteAddon', { id: pendingRetireAddon.id });
+      notifyToast(`Add-on ${pendingRetireAddon.name || pendingRetireAddon.addon_code} retired.`, 'warning');
       pendingRetireAddon = null;
       if (window.CWP_ADMIN_V2.overlay) {
         window.CWP_ADMIN_V2.overlay.close('v2SeeProdAddonConfirm');
@@ -665,10 +642,6 @@
       const rem = e.target.closest('[data-addon-media-rem]');
       if (rem) {
         const slot = rem.getAttribute('data-addon-media-rem');
-        const st = mediaSlots[slot];
-        if (st.assetId) {
-          try { await seeFetch(`/api/see/media/${encodeURIComponent(st.assetId)}`, { method: 'DELETE' }); } catch (err) {}
-        }
         mediaSlots[slot] = { assetId: null, url: '', filename: '', width: null, height: null, pendingFile: null, uploading: false, error: '' };
         renderMediaSlot(slot);
         return;

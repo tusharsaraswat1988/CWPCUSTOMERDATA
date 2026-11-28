@@ -6750,9 +6750,9 @@ const server = http.createServer(async (req, res) => {
           return res.end(JSON.stringify({
             success: true,
             categories: [
-              { id: 'daily_car_cleaning', name: 'Daily Car Cleaning' },
-              { id: 'car_washing', name: 'Car Washing' },
-              { id: 'solar_cleaning', name: 'Solar Panel Cleaning' },
+              { id: 'dcc', name: 'Daily Car Cleaning' },
+              { id: 'car_wash', name: 'Car Wash' },
+              { id: 'solar', name: 'Solar Panel Cleaning' },
               { id: 'detailing', name: 'Detailing' }
             ],
             seaterTypes: ['5_seater', '5_plus_seater'],

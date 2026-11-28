@@ -1872,8 +1872,9 @@ body.cwp-v2-modal-open {
 
 /* 1. Native Select / Dropdown */
 .cwp-v2-select {
-  appearance: none;
-  -webkit-appearance: none;
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  -moz-appearance: none !important;
   width: 100%;
   box-sizing: border-box;
   height: var(--cwp-v2-input-h-form, 42px); /* 42px comfortable standard */
