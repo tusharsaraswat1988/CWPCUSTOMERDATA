@@ -1,0 +1,17 @@
+.git
+.gitignore
+node_modules
+.env
+.env.*
+!.env.example
+uploads
+screenshots
+tests/screenshots
+scratch
+*.log
+.vscode
+.chrome_qa_profile
+.edge_profile
+.*_profile*
+local_data.json
+data/job_applications.json
