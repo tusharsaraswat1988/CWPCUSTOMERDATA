@@ -382,6 +382,7 @@ async function main() {
     assert(!bookingsSrc.includes("if (caps.length === 0) return true"), 'v2-bookings.js must not treat empty caps as true');
     assert(!bookingsSrc.includes("return ['daily_car_cleaning', 'dcc', 'car_washing'"), 'v2-bookings.js must not grant all capabilities as fallback');
     assert(bookingsSrc.includes('disabled'), 'v2-bookings.js must disable ineligible staff selection');
+    assert(!bookingsSrc.includes('/api/see/'), 'v2-bookings.js must not call removed /api/see/* endpoints');
 
     const assignSrc = fs.readFileSync(path.join(__dirname, '../public/admin-v2/js/v2-assign-jobs.js'), 'utf8');
     assert(!assignSrc.includes("workType === 'dcc_only' || workType === 'dcc_and_services'"), 'v2-assign-jobs.js must not infer DCC from workType fallback');

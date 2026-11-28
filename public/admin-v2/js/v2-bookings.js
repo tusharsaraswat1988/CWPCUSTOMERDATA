@@ -263,13 +263,12 @@
     }
 
     try {
-      const [jobsRes, seeJobsRes, custRes, staffRes, routesRes, catalogRes] = await Promise.allSettled([
+      const [jobsRes, custRes, staffRes, routesRes, catalogRes] = await Promise.allSettled([
         api.request('getSpecialJobs', {}),
-        readSeeJson('/api/see/jobs?limit=200&offset=0'),
         api.request('getAllCustomers', {}),
         api.request('getStaffList', {}),
         api.request('getAllRoutes', {}),
-        api.request('getServiceCatalog', {})
+        api.request('getServices', {})
       ]);
 
       if (custRes.status === 'fulfilled' && Array.isArray(custRes.value)) {
@@ -299,17 +298,10 @@
         const rawJobs = Array.isArray(jobsRes.value.jobs)
           ? jobsRes.value.jobs
           : (Array.isArray(jobsRes.value) ? jobsRes.value : []);
-        const legacyBookings = rawJobs.map(j => enrichBooking(j));
-        const canonicalBookings = seeJobsRes.status === 'fulfilled'
-          ? (seeJobsRes.value.jobs || []).map(adaptSeeJob).map(j => enrichBooking(j))
-          : [];
-        if (seeJobsRes.status === 'rejected') {
-          showToast(`Canonical SEE bookings could not be loaded: ${seeJobsRes.reason?.message || 'request failed'}`, 'error');
-        }
-        const bookingById = new Map(legacyBookings.map(j => [String(j.id || j.jobId), j]));
-        canonicalBookings.forEach(j => bookingById.set(String(j.id || j.jobId), j));
-        state.allBookings = Array.from(bookingById.values());
+        state.allBookings = rawJobs.map(j => enrichBooking(j));
         state.hasLoadedOnce = true;
+      } else if (jobsRes.status === 'rejected') {
+        showToast(`Could not load bookings: ${jobsRes.reason?.message || 'request failed'}`, 'error');
       }
 
       if (state.pendingNavigationBookingId || state.pendingNavigationStaffId) {
@@ -1061,22 +1053,10 @@
 
         for (const jobId of state.assignModal.jobIds) {
           try {
-            const booking = state.allBookings.find(item => String(item.id || item.jobId) === String(jobId));
-            if (booking?.seeManaged) {
-              const body = { staffId: sid };
-              if (scheduledTime) body.scheduledTime = scheduledTime;
-              if (reason) body.reason = reason;
-              await readSeeJson(`/api/see/jobs/${encodeURIComponent(jobId)}/assign`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(body)
-              });
-            } else {
-              const payload = { jobId, newStaffId: sid };
-              if (scheduledTime) payload.scheduledTime = scheduledTime;
-              if (reason) payload.reason = reason;
-              await api.request('reassignSpecialJob', payload);
-            }
+            const payload = { jobId, newStaffId: sid };
+            if (scheduledTime) payload.scheduledTime = scheduledTime;
+            if (reason) payload.reason = reason;
+            await api.request('reassignSpecialJob', payload);
             succeeded += 1;
           } catch (err) {
             console.error('[V2-Bookings] reassignSpecialJob failed:', err);
@@ -1167,31 +1147,23 @@
     }
   }
 
-  async function readSeeJson(url, options = {}) {
-    const response = await fetch(url, { credentials: 'same-origin', ...options });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok || body.success === false) throw new Error(body.error || `Request failed (${response.status})`);
-    return body;
-  }
-
   async function loadSeeServicesForBooking() {
     const select = document.getElementById('v2BkCreateService');
     if (!select) return;
     select.innerHTML = '<option value="">Loading services…</option>';
     try {
-      const response = await readSeeJson('/api/see/services?status=active&limit=200&offset=0');
-      state.seeServices = (response.services || []).filter(service => {
-        const code = String(service.service_code || '').toUpperCase();
-        const name = String(service.name || '').toUpperCase();
-        const dcc = service.service_category_id === 'daily_car_cleaning' || code.startsWith('SVC-DCC') || code === 'DCC_DAILY';
-        const test = /^(TEST_|S03_|S07_|SEE03|SEE07)/.test(code) || name.includes('SEE03 TEST') || name.includes('SEE07') || name.includes('TEST CERAMIC');
-        return !dcc && !test;
+      const response = await window.CWP_ADMIN_V2.api.request('getServices', {});
+      const list = Array.isArray(response) ? response : (response.services || []);
+      state.seeServices = list.filter(service => {
+        if (service.is_active === false) return false;
+        const cat = String(service.category || service.service_category_id || '').toLowerCase();
+        return cat !== 'dcc' && cat !== 'daily_car_cleaning';
       });
-      select.innerHTML = '<option value="">Select a canonical service…</option>' + state.seeServices
-        .map(service => `<option value="${escapeHtml(service.id)}">${escapeHtml(service.name)} (${escapeHtml(service.service_code)})</option>`).join('');
+      select.innerHTML = '<option value="">Select a service…</option>' + state.seeServices
+        .map(service => `<option value="${escapeHtml(service.id)}">${escapeHtml(service.name)}</option>`).join('');
     } catch (error) {
       select.innerHTML = '<option value="">Service catalogue unavailable</option>';
-      showToast(`Could not load canonical services: ${error.message}`, 'error');
+      showToast(`Could not load services: ${error.message}`, 'error');
     }
   }
 
@@ -1206,40 +1178,38 @@
       return;
     }
     try {
-      const [context, balance] = await Promise.all([
-        readSeeJson(`/api/see/customers/${encodeURIComponent(customerId)}/context`),
-        readSeeJson(`/api/see/customers/${encodeURIComponent(customerId)}/balance`)
-      ]);
+      const profile = await window.CWP_ADMIN_V2.api.request('getCustomerProfile', { customerId });
       if (document.getElementById('v2BkCreateCustomer')?.value !== customerId) return;
-      const vehicles = context.vehicles || [];
-      const locations = context.locations || [];
+      const vehicles = profile.vehicles || [];
+      const locations = profile.locations || [];
+      state.customerBookings = profile.bookings || [];
       if (vehicleSel) {
         vehicleSel.innerHTML = '<option value="">Select vehicle…</option>' + vehicles.filter(v => v.is_active !== false)
-          .map(v => `<option value="${escapeHtml(v.id)}">${escapeHtml(v.registration_no || v.brand_or_model || 'Vehicle')}</option>`).join('');
+          .map(v => `<option value="${escapeHtml(v.id)}">${escapeHtml(v.registration_no || v.car_model || 'Vehicle')}</option>`).join('');
         vehicleSel.disabled = vehicles.length === 0;
       }
       if (locationSel) {
         locationSel.innerHTML = '<option value="">Select service location…</option>' + locations
-          .map(loc => `<option value="${escapeHtml(loc.id)}">${escapeHtml(loc.location_name || loc.address_text || 'Service location')}</option>`).join('');
+          .map(loc => `<option value="${escapeHtml(loc.id)}">${escapeHtml(loc.label || loc.address_text || 'Service location')}</option>`).join('');
         locationSel.disabled = locations.length === 0;
       }
       const selectedServiceId = document.getElementById('v2BkCreateService')?.value;
-      renderBookingEntitlements(balance.accounts || [], selectedServiceId);
+      renderBookingEntitlements(state.customerBookings, selectedServiceId);
     } catch (error) {
-      showToast(`Could not load customer vehicles, locations, or entitlements: ${error.message}`, 'error');
+      showToast(`Could not load customer vehicles or locations: ${error.message}`, 'error');
       if (vehicleSel) vehicleSel.disabled = true;
       if (locationSel) locationSel.disabled = true;
     }
   }
 
-  function renderBookingEntitlements(accounts, serviceId) {
+  function renderBookingEntitlements(bookings, serviceId) {
     const select = document.getElementById('v2BkCreatePackage');
     if (!select) return;
     select.innerHTML = '<option value="">Pay per service</option>';
-    (accounts || []).filter(account => account.service_id === serviceId && account.status === 'active' && Number(account.remaining_qty) > 0)
-      .forEach(account => {
-        const label = `${account.package_name || account.package_code || account.service_name || 'Entitlement'} — ${account.remaining_qty} remaining`;
-        select.insertAdjacentHTML('beforeend', `<option value="${escapeHtml(account.id)}" data-snapshot="${escapeHtml(account.purchase_snapshot_id || '')}">${escapeHtml(label)}</option>`);
+    (bookings || []).filter(b => b.status === 'active' && Number(b.remaining_count || 0) > 0 && (!serviceId || !b.service_id || b.service_id === serviceId))
+      .forEach(b => {
+        const label = `${b.package_name || b.service_name || 'Active Booking'} — ${b.remaining_count} remaining`;
+        select.insertAdjacentHTML('beforeend', `<option value="${escapeHtml(b.id)}">${escapeHtml(label)}</option>`);
       });
   }
 
@@ -1271,21 +1241,15 @@
     if (addonsEl) addonsEl.textContent = service ? 'Loading compatible add-ons…' : 'Select a service to view compatible add-ons.';
     if (!service) return;
     try {
-      const addonResponse = await readSeeJson(`/api/see/addons?status=active&serviceId=${encodeURIComponent(service.id)}`);
+      const addonResponse = await window.CWP_ADMIN_V2.api.request('getAddons', {});
       if (document.getElementById('v2BkCreateService')?.value !== service.id) return;
-      const addons = (addonResponse.addons || []).filter(addon => !Array.isArray(addon.applicable_service_ids) || !addon.applicable_service_ids.length || addon.applicable_service_ids.includes(service.id));
-      if (addonsEl) addonsEl.innerHTML = addons.length ? addons.map(addon => `<label style="display:flex;align-items:center;gap:8px;margin:4px 0;"><input type="checkbox" name="v2BkCreateAddon" value="${escapeHtml(addon.id)}" ${addon.is_optional === false ? 'checked disabled' : ''}> <span>${escapeHtml(addon.name)}${addon.is_optional === false ? ' (required)' : ''}</span></label>`).join('') : 'No compatible add-ons.';
+      const addons = (Array.isArray(addonResponse) ? addonResponse : (addonResponse.addons || [])).filter(a => a.is_active !== false);
+      if (addonsEl) addonsEl.innerHTML = addons.length ? addons.map(addon => `<label style="display:flex;align-items:center;gap:8px;margin:4px 0;"><input type="checkbox" name="v2BkCreateAddon" value="${escapeHtml(addon.id)}"> <span>${escapeHtml(addon.name)}</span></label>`).join('') : 'No compatible add-ons.';
     } catch (error) {
       if (addonsEl) addonsEl.textContent = `Could not load add-ons: ${error.message}`;
     }
-    const customerId = document.getElementById('v2BkCreateCustomer')?.value;
-    if (customerId) {
-      try {
-        const balance = await readSeeJson(`/api/see/customers/${encodeURIComponent(customerId)}/balance`);
-        renderBookingEntitlements(balance.accounts || [], service.id);
-      } catch (error) {
-        showToast(`Could not load service entitlements: ${error.message}`, 'error');
-      }
+    if (Array.isArray(state.customerBookings)) {
+      renderBookingEntitlements(state.customerBookings, service.id);
     }
   }
 
@@ -1377,20 +1341,11 @@
     state.isSubmitting = true;
     try {
       await window.CWP_ADMIN_V2.api.withLoadingButton(submitBtn, async () => {
-        const booking = state.allBookings.find(item => String(item.id || item.jobId) === String(state.cancelModal.jobId));
-        if (booking?.seeManaged) {
-          await readSeeJson(`/api/see/jobs/${encodeURIComponent(state.cancelModal.jobId)}/terminate`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ outcome: 'cancelled', reason, remarks })
-          });
-        } else {
-          await window.CWP_ADMIN_V2.api.request('cancelBooking', {
-            jobId: state.cancelModal.jobId,
-            reason,
-            remarks
-          });
-        }
+        await window.CWP_ADMIN_V2.api.request('cancelBooking', {
+          jobId: state.cancelModal.jobId,
+          reason,
+          remarks
+        });
         showToast('Booking cancelled.', 'success');
         if (window.CWP_ADMIN_V2.overlay) {
           window.CWP_ADMIN_V2.overlay.close('v2ModalCancelBooking');
@@ -1428,20 +1383,11 @@
     state.isSubmitting = true;
     try {
       await window.CWP_ADMIN_V2.api.withLoadingButton(submitBtn, async () => {
-        const booking = state.allBookings.find(item => String(item.id || item.jobId) === String(state.failModal.jobId));
-        if (booking?.seeManaged) {
-          await readSeeJson(`/api/see/jobs/${encodeURIComponent(state.failModal.jobId)}/terminate`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ outcome: 'unable_to_complete', reason: failureReason, remarks: failureRemarks })
-          });
-        } else {
-          await window.CWP_ADMIN_V2.api.request('failServiceBooking', {
-            jobId: state.failModal.jobId,
-            failureReason,
-            failureRemarks
-          });
-        }
+        await window.CWP_ADMIN_V2.api.request('failServiceJob', {
+          jobId: state.failModal.jobId,
+          failureReason,
+          failureRemarks
+        });
         showToast('Booking marked unable to complete.', 'success');
         if (window.CWP_ADMIN_V2.overlay) {
           window.CWP_ADMIN_V2.overlay.close('v2ModalFailBooking');
