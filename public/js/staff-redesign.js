@@ -227,7 +227,7 @@
     }
 
     document.querySelectorAll('#staffAuthForm input').forEach(function (input) {
-      var label = input.id === 'staffPhoneInput' ? 'Mobile number' : (input.id === 'staffPinInput' ? 'Six-digit PIN' : '');
+      var label = input.id === 'staffPhoneInput' ? 'Mobile number' : (input.id === 'staffPinInput' ? '4 to 6 digit PIN' : '');
       if (label && !input.getAttribute('aria-label')) input.setAttribute('aria-label', label);
     });
     var authError = document.getElementById('staffAuthError');

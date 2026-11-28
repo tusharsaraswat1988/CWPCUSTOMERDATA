@@ -32,19 +32,33 @@
   -webkit-backdrop-filter: blur(8px) !important;
 }
 
+.top-header {
+  max-width: 100vw !important;
+  overflow: hidden !important;
+}
+
 .top-header .header-inner {
   padding: 0 12px !important;
   gap: 8px !important;
   display: flex !important;
   align-items: center !important;
   justify-content: space-between !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  box-sizing: border-box !important;
 }
 
 .top-header .header-brand-group {
   display: flex !important;
   align-items: center !important;
   gap: 8px !important;
-  flex-shrink: 0 !important;
+  min-width: 0 !important;
+  flex: 1 1 auto !important;
+}
+
+.top-header .header-context {
+  min-width: 0 !important;
+  overflow: hidden !important;
 }
 
 .top-header .brand-logo-img {
@@ -67,6 +81,9 @@
   font-weight: 700 !important;
   color: #ffffff !important;
   letter-spacing: -0.1px !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
 }
 
 .top-header .header-utility-group {
@@ -341,6 +358,12 @@ body.staff-mode-active #adminLogoutBtn,
 #staffAuthGate #staffPinInput {
   letter-spacing: 4px !important;
   font-family: 'JetBrains Mono', Consolas, monospace !important;
+}
+
+#staffAuthGate #staffPinInput::placeholder {
+  letter-spacing: 0 !important;
+  font-family: 'Poppins', 'Noto Sans Devanagari', sans-serif !important;
+  font-size: 12.5px !important;
 }
 
 #staffAuthGate .btn-toggle-eye {
