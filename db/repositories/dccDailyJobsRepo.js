@@ -265,6 +265,7 @@ async function queryDailyJobs({
     SELECT dj.*,
            s.staff_code, s.name AS staff_name, s.phone AS staff_phone,
            act.staff_code AS actual_staff_code, act.name AS actual_staff_name,
+           COALESCE(dj.actual_staff_id, dj.assigned_staff_id) AS staff_id,
            c.customer_code, c.name AS customer_name, c.phone AS customer_phone,
            v.registration_no, v.seater_type, v.car_model, v.car_color,
            loc.label AS location_label, loc.address_text, loc.parking_details, loc.google_maps_url,
@@ -311,6 +312,9 @@ async function queryDailyJobs({
 
   return {
     records: recordsRes.rows,
+    // Split pending (auto_generated) into a separate array for the admin UI.
+    // The UI reads res.pendingRecords to classify rows as pending without re-checking status.
+    pendingRecords: recordsRes.rows.filter(r => r.status === 'auto_generated'),
     summary: {
       totalJobs: summary.total_jobs || 0,
       completedCount: summary.completed_count || 0,

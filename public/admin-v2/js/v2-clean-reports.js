@@ -14,21 +14,28 @@
 
   const IST_TZ = 'Asia/Kolkata';
 
+  // DB statuses: auto_generated | completed | car_not_available | missed
+  // Legacy service_log statuses (local fallback): car_not_present | customer_absent | vehicle_not_available | skipped | unable_to_complete
   const NON_COMPLETED_STATUSES = new Set([
     'car_not_present',
+    'car_not_available',
     'customer_absent',
     'vehicle_not_available',
     'skipped',
-    'unable_to_complete'
+    'unable_to_complete',
+    'missed'
   ]);
 
   const STATUS_META = {
     completed: { label: 'Completed', pillClass: 'is-completed', icon: 'check_circle' },
     pending: { label: 'Pending', pillClass: 'is-pending', icon: 'schedule' },
+    auto_generated: { label: 'Pending', pillClass: 'is-pending', icon: 'schedule' },
+    car_not_available: { label: 'Car Not Present', pillClass: 'is-warning', icon: 'event_busy' },
     car_not_present: { label: 'Car Not Present', pillClass: 'is-warning', icon: 'event_busy' },
     customer_absent: { label: 'Customer Absent', pillClass: 'is-warning', icon: 'person_off' },
     vehicle_not_available: { label: 'Vehicle Not Avail', pillClass: 'is-warning', icon: 'no_crash' },
     skipped: { label: 'Skipped', pillClass: 'is-pending', icon: 'skip_next' },
+    missed: { label: 'Missed', pillClass: 'is-danger', icon: 'cancel' },
     unable_to_complete: { label: 'Unable to Complete', pillClass: 'is-danger', icon: 'cancel' }
   };
 
@@ -147,19 +154,31 @@
   }
 
   function normalizeRow(raw, isPending) {
-    const isCnp = !isPending && (raw.car_not_present === true || raw.tag === 'car_not_present' || raw.status === 'car_not_present');
+    // DB statuses: auto_generated (pending), completed, car_not_available, missed
+    // Legacy fallback statuses: car_not_present, customer_absent, vehicle_not_available, skipped, unable_to_complete
+    const rawStatus = raw.status || '';
+    const isDbPending = rawStatus === 'auto_generated';
+
+    // Determine effective pending state: either explicitly flagged or auto_generated DB status
+    const effectiveIsPending = isPending || isDbPending;
+
+    // Normalise status to a UI key
     let normStatus = 'pending';
-    if (!isPending) {
+    if (!effectiveIsPending) {
+      // Map DB car_not_available → car_not_available (has its own STATUS_META entry now)
+      const isCnp = raw.car_not_present === true || raw.tag === 'car_not_present' || rawStatus === 'car_not_present';
       if (isCnp) normStatus = 'car_not_present';
-      else if (raw.status && STATUS_META[raw.status]) normStatus = raw.status;
+      else if (rawStatus && STATUS_META[rawStatus]) normStatus = rawStatus;
       else normStatus = 'completed';
     }
 
-    const photoUrl = !isPending && raw.photo_url ? String(raw.photo_url).trim() : '';
+    // The DB repo returns completed_at; legacy local fallback returns completed_at_device
+    const photoUrl = !effectiveIsPending && raw.photo_url ? String(raw.photo_url).trim() : '';
     const hasPhoto = Boolean(photoUrl);
-    const staffId = raw.staff_id || '';
-    const staffCode = raw.staff_code || '';
-    const staffName = raw.staff_name || (staffCode ? staffCode : 'Unassigned');
+    // Prefer actual staff (who did the job) over assigned staff
+    const staffId = raw.staff_id || raw.actual_staff_id || raw.assigned_staff_id || '';
+    const staffCode = raw.actual_staff_code || raw.staff_code || '';
+    const staffName = raw.actual_staff_name || raw.staff_name || (staffCode ? staffCode : 'Unassigned');
     const isUnassigned = !staffId && !staffCode;
     const regNo = raw.registration_no ? String(raw.registration_no).trim() : '';
     const areaText = (raw.address_text || raw.parking_details || '').trim();
@@ -180,9 +199,9 @@
 
     return {
       id: String(raw.id || `${raw.subscription_id || ''}_${raw.vehicle_id || ''}_${normStatus}`),
-      recordType: isPending ? 'pending' : 'logged',
-      isPending: Boolean(isPending),
-      serviceDate: raw.service_date || state.selectedDate,
+      recordType: effectiveIsPending ? 'pending' : 'logged',
+      isPending: Boolean(effectiveIsPending),
+      serviceDate: raw.service_date || raw.job_date || state.selectedDate,
       status: normStatus,
       customerId: raw.customer_id || '',
       customerCode: raw.customer_code || '',
@@ -191,7 +210,7 @@
       customerAltPhone: raw.customer_alt_phone || '',
       vehicleId: raw.vehicle_id || '',
       registrationNo: regNo,
-      brandOrModel: raw.brand_or_model || raw.car_make || '',
+      brandOrModel: raw.brand_or_model || raw.car_model || raw.car_make || '',
       carColor: raw.car_color || '',
       packageName: raw.package_name || '',
       staffId,
@@ -203,7 +222,8 @@
       parkingDetails: raw.parking_details || '',
       googleMapsUrl: raw.google_maps_url || '',
       sequenceOrder: raw.sequence_order || null,
-      completedAt: raw.completed_at_device || null,
+      // DB repo uses completed_at; legacy local fallback uses completed_at_device
+      completedAt: raw.completed_at || raw.completed_at_device || null,
       syncedAt: raw.synced_at_server || null,
       cleaningDurationMinutes: raw.cleaningDurationMinutes ?? null,
       transitDurationMinutes: raw.transitDurationMinutes ?? null,
@@ -221,8 +241,17 @@
   }
 
   function buildCombinedDataset(res) {
-    const loggedRaw = Array.isArray(res && res.records) ? res.records : [];
-    const pendingRaw = Array.isArray(res && res.pendingRecords) ? res.pendingRecords : [];
+    // The Neon DB repo returns all rows in `records` with status auto_generated for pending.
+    // Split them here so pending rows are correctly classified.
+    const allRecordsRaw = Array.isArray(res && res.records) ? res.records : [];
+    const explicitPendingRaw = Array.isArray(res && res.pendingRecords) ? res.pendingRecords : [];
+
+    // Split records array: auto_generated → pending, everything else → logged
+    const loggedRaw = allRecordsRaw.filter(r => r.status !== 'auto_generated');
+    const splitPendingRaw = allRecordsRaw.filter(r => r.status === 'auto_generated');
+
+    // Merge explicit pendingRecords (legacy fallback path) with the split ones
+    const pendingRaw = [...splitPendingRaw, ...explicitPendingRaw];
 
     const seenKeys = new Set();
     const rows = [];
