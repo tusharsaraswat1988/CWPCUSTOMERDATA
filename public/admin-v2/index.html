@@ -7937,10 +7937,30 @@
                   <label for="v2AddCustEmail">Email Address (Optional)</label>
                   <input type="email" id="v2AddCustEmail" class="cwp-v2-input" placeholder="name@domain.com" autocomplete="email" />
                 </div>
+                <div class="cwp-v2-field">
+                  <label for="v2AddCustAddrLabel">Label (e.g. Home, Office)</label>
+                  <input type="text" id="v2AddCustAddrLabel" class="cwp-v2-input" placeholder="e.g. Home" />
+                </div>
+                <div class="cwp-v2-field">
+                  <label for="v2AddCustAddrType">Address Type</label>
+                  <select id="v2AddCustAddrType" class="cwp-v2-select">
+                    <option value="primary">Primary / Home</option>
+                    <option value="office">Office</option>
+                    <option value="other">Other</option>
+                  </select>
+                </div>
                 <div class="cwp-v2-field cwp-v2-form-col-full" id="v2AddCustAddressField">
-                  <label class="is-required" for="v2AddCustAddress">Complete Service Address</label>
-                  <textarea id="v2AddCustAddress" class="cwp-v2-input" rows="2" placeholder="House/Flat No., Tower, Society, Street..." required></textarea>
+                  <label class="is-required" for="v2AddCustAddress">Full Address</label>
+                  <textarea id="v2AddCustAddress" class="cwp-v2-input" rows="2" placeholder="Flat / House No., Building, Locality, City" required></textarea>
                   <span class="cwp-v2-field-error"></span>
+                </div>
+                <div class="cwp-v2-field cwp-v2-form-col-full">
+                  <label for="v2AddCustMapsUrl">Google Maps Link (optional)</label>
+                  <input type="url" id="v2AddCustMapsUrl" class="cwp-v2-input" placeholder="https://maps.google.com/..." />
+                </div>
+                <div class="cwp-v2-field cwp-v2-form-col-full">
+                  <label for="v2AddCustParking">Parking / Entry Notes (optional)</label>
+                  <input type="text" id="v2AddCustParking" class="cwp-v2-input" placeholder="e.g. Gate 2, Basement B1" />
                 </div>
               </div>
             </div>
@@ -9859,7 +9879,7 @@
   <script src="/admin-v2/js/v2-search.js?v=2.1.3"></script>
   <script src="/admin-v2/js/v2-notifications.js?v=2.1.4"></script>
   <script src="/admin-v2/js/v2-shell.js?v=2.1.5"></script>
-  <script src="/admin-v2/js/v2-customers.js?v=2.5.11"></script>
+  <script src="/admin-v2/js/v2-customers.js?v=2.5.15"></script>
   <script src="/admin-v2/js/v2-staff.js?v=2.3.5"></script>
   <script src="/admin-v2/js/v2-bookings.js?v=2.3.2"></script>
   <script src="/admin-v2/js/v2-leads.js?v=2.2.1"></script>

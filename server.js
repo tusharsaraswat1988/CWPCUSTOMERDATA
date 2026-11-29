@@ -8682,11 +8682,6 @@ const server = http.createServer(async (req, res) => {
             }
           }
           beforePhotoUrls = beforePhotoUrls.slice(0, 2);
-          if (beforePhotoUrls.length === 0) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: 'At least one before-photo is required to start the job.' }));
-          }
-
           const startedAt = payload.startedAtDevice || new Date().toISOString();
 
           try {
@@ -8867,14 +8862,24 @@ const server = http.createServer(async (req, res) => {
             const actor = (staffSess && (staffSess.staffCode || staffSess.name)) || (adminSess && adminSess.username) || 'staff';
             const rawSetting = isNeonConfigured() ? await repos.settings.get('auto_verify_hours') : 24;
             const autoVerifyHours = Number((rawSetting && typeof rawSetting === 'object') ? (rawSetting.value ?? rawSetting.hours ?? 24) : (rawSetting ?? 24)) || 24;
-            const updatedJob = isNeonConfigured()
+            let updatedJob = isNeonConfigured()
               ? await repos.serviceJobs.completeJob(jobId, {
                   afterPhotos: afterPhotoUrls,
                   completedAt,
                   notes: notes || null,
                   autoVerifyHours
                 })
-              : existingJob;
+              : (() => {
+                  const localJob = (appState.serviceJobs || []).find((item) => String(item.id || item.job_id) === String(jobId));
+                  if (!localJob) return null;
+                  localJob.status = 'completed';
+                  localJob.completed_at = completedAt;
+                  localJob.after_photos = afterPhotoUrls;
+                  localJob.completion_notes = notes || null;
+                  localJob.auto_verify_at = new Date(new Date(completedAt).getTime() + autoVerifyHours * 60 * 60 * 1000).toISOString();
+                  saveLocalData(appState);
+                  return localJob;
+                })();
 
             if (!updatedJob) {
               res.writeHead(409, { 'Content-Type': 'application/json' });
@@ -9183,7 +9188,7 @@ const server = http.createServer(async (req, res) => {
     content = content.replace(/<\?=\s*typeof\s+webAppUrl\s*!==\s*'undefined'\s*\?\s*webAppUrl\s*:[^?]*\?>/g, '');
 
     // Force latest asset version cache-buster across ALL routes
-    const ACTIVE_ASSET_REV = '3.6.7';
+    const ACTIVE_ASSET_REV = '3.6.8';
     content = content.replace(/\/js\/staff-portal\.js(?:\?v=[^"'\s>]+)?/g, `/js/staff-portal.js?v=${ACTIVE_ASSET_REV}`);
     content = content.replace(/\/css\/style\.css(?:\?v=[^"'\s>]+)?/g, `/css/style.css?v=${ACTIVE_ASSET_REV}`);
 

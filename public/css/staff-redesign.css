@@ -962,3 +962,11 @@ body.staff-mode-active #whatsAppImageShareModal .wa-share-copy-notice { min-heig
   body.staff-active-today #customerFeed .staff-dcc-task-card .card-status-actions-bar-split { grid-template-columns: minmax(0, 1fr) 72px; }
   body.staff-active-today #customerFeed .staff-dcc-task-card .status-chip { grid-column: 1 / -1; justify-self: start; }
 }
+/* Keep the daily route scan-friendly: remove decorative height while retaining usable controls. */
+body.staff-active-today #customerFeed .staff-dcc-task-card .card-header-row { padding-block: 8px 6px !important; }
+body.staff-active-today #customerFeed .staff-dcc-task-card .card-vehicle-row { padding-block: 5px !important; }
+body.staff-active-today #customerFeed .staff-dcc-task-card .btn-photo-thumb { width: 54px; min-width: 54px; height: 48px; min-height: 48px; }
+body.staff-active-today #customerFeed .staff-dcc-task-card .card-address-row { margin-bottom: 2px !important; padding-block: 5px !important; }
+body.staff-active-today #customerFeed .staff-dcc-task-card .card-status-actions-bar-split { padding-block: 6px 8px !important; }
+body.staff-active-today #customerFeed .staff-dcc-task-card .status-chip.is-pending { display: none !important; }
+body.staff-active-today #customerFeed .staff-dcc-task-card .card-status-actions-bar-split:has(.btn-clean-done):not(:has(.dcc-wa-share-btn)):not(:has(.status-chip)) { grid-template-columns: minmax(0, 1fr); }

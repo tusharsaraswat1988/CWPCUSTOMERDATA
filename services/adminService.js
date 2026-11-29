@@ -487,7 +487,7 @@ async function saveCustomer(custData, adminUser = 'admin') {
       return {
         success: false,
         statusCode: 409,
-        error: 'Customer phone number already exists'
+        error: `Customer phone number already exists (${activeDup.name}${activeDup.customer_code ? ` • ${activeDup.customer_code}` : ''})`
       };
     }
   }

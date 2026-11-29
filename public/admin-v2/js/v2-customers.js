@@ -423,12 +423,15 @@
 
     // 2. Search Query (Truthful live search)
     const q = (state.searchQuery || '').trim().toLowerCase();
+    const qDigits = q.replace(/\D/g, '');
     if (q) {
       result = result.filter(c => {
         const name = (c.customerName || c.name || '').toLowerCase();
         const nameHi = (c.nameHi || '').toLowerCase();
         const phone = (c.phone || c.customerNumber || '').toLowerCase();
         const altPhone = (c.altPhone || '').toLowerCase();
+        const phoneDigits = phone.replace(/\D/g, '');
+        const altPhoneDigits = altPhone.replace(/\D/g, '');
         const vehicle = (c.vehicle || '').toLowerCase();
         const address = (c.address || '').toLowerCase();
         const staff = (c.staffName || '').toLowerCase();
@@ -443,8 +446,10 @@
           );
         }
 
+        const phoneDigitMatch = qDigits.length >= 3 && (phoneDigits.includes(qDigits) || altPhoneDigits.includes(qDigits));
+
         return name.includes(q) || nameHi.includes(q) || phone.includes(q) ||
-               altPhone.includes(q) || vehicle.includes(q) || address.includes(q) ||
+               altPhone.includes(q) || phoneDigitMatch || vehicle.includes(q) || address.includes(q) ||
                staff.includes(q) || pkg.includes(q) || vehicleMatch;
       });
     }
@@ -1418,7 +1423,11 @@
     const phone = document.getElementById('v2AddCustPhone')?.value.trim();
     const altPhone = document.getElementById('v2AddCustAltPhone')?.value.trim();
     const email = document.getElementById('v2AddCustEmail')?.value.trim();
+    const addrLabel = document.getElementById('v2AddCustAddrLabel')?.value.trim() || 'Home';
+    const addrType = document.getElementById('v2AddCustAddrType')?.value || 'primary';
     const address = document.getElementById('v2AddCustAddress')?.value.trim();
+    const mapsUrl = document.getElementById('v2AddCustMapsUrl')?.value.trim();
+    const parking = document.getElementById('v2AddCustParking')?.value.trim();
     const category = document.getElementById('v2AddCustCategory')?.value || 'dcc';
     const pkgSelect = document.getElementById('v2AddCustPackage');
     const pkg = pkgSelect?.value || 'DCC ONLY';
@@ -1450,6 +1459,12 @@
       altPhone: altPhone || '',
       email: email || '',
       address: address,
+      addressLabel: addrLabel,
+      label: addrLabel,
+      locationName: addrLabel,
+      addressType: addrType,
+      googleMapsUrl: mapsUrl || null,
+      parkingDetails: parking || null,
       serviceCategory: category,
       packageId: packageId || null,
       packageType: pkg,
@@ -1751,6 +1766,7 @@
     const phone = document.getElementById('v2EditCustPhone')?.value.trim();
     const altPhone = document.getElementById('v2EditCustAltPhone')?.value.trim();
     const email = document.getElementById('v2EditCustEmail')?.value.trim();
+    const address = document.getElementById('v2EditCustAddress')?.value.trim();
     const statusVal = document.getElementById('v2EditCustStatus')?.value;
     const notes = document.getElementById('v2EditCustNotes')?.value.trim();
     const mapsUrl = document.getElementById('v2EditCustMapsUrl')?.value.trim();
@@ -1781,6 +1797,7 @@
       customerNumber: getCleanPhone10(phone),
       altPhone: altPhone || '',
       email: email || '',
+      address: address || '',
       profileOnly: true,
       active: statusVal === 'active' ? 'Yes' : 'No',
       notes: notes || '',
@@ -1788,8 +1805,7 @@
       carColor: firstVeh.carColor || 'White',
       seaterType: firstVeh.seaterType || '5_seater',
       vehicle: vehicleString,
-      googleMapsUrl: mapsUrl || null,
-      locations: state.editForm.locations || [],
+      googleMapsUrl: mapsUrl || undefined,
       vehicles: state.editForm.vehicles.map(v => ({
         id: v.id || null,
         registration_no: v.registrationNo,
@@ -2532,6 +2548,14 @@
           try {
             await window.CWP_ADMIN_V2.api.request('deleteCustomerLocation', { locationId: locId, customerId: custId });
             await renderEditAddresses();
+            await loadData(true);
+            selectCustomer(custId);
+            const refreshed = state.customers.find(c => String(c.id) === String(custId));
+            if (refreshed) {
+              state.editForm.customer = refreshed;
+              const custAddrEl = document.getElementById('v2EditCustAddress');
+              if (custAddrEl) custAddrEl.value = refreshed.address || '';
+            }
             if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.success('Address removed.');
           } catch (e) {
             if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.error(e.message || 'Failed to remove address.');
@@ -2576,6 +2600,14 @@
       resetAddrForm();
       syncEditCustomerFooterVisibility();
       await renderEditAddresses();
+      await loadData(true);
+      selectCustomer(custId);
+      const refreshed = state.customers.find(c => String(c.id) === String(custId));
+      if (refreshed) {
+        state.editForm.customer = refreshed;
+        const custAddrEl = document.getElementById('v2EditCustAddress');
+        if (custAddrEl) custAddrEl.value = refreshed.address || '';
+      }
       if (window.CWP_ADMIN_V2.toast) {
         window.CWP_ADMIN_V2.toast.success(locationId ? 'Address updated successfully.' : 'Address added successfully.');
       }
@@ -2750,12 +2782,23 @@
     if (listToRender.length === 0) {
       html = '<option value="">No packages for this category (Pay Per Service / On-Demand)</option>';
     } else {
+      const firstVeh = (state.addWizard && Array.isArray(state.addWizard.vehicles) && state.addWizard.vehicles[0]) ? state.addWizard.vehicles[0] : null;
+      const hasSeater = Boolean(firstVeh && firstVeh.seaterType);
+      const is5Plus = hasSeater && firstVeh.seaterType === '5_plus_seater';
       listToRender.forEach(p => {
         const pName = escapeHtml(p.name || p.title || 'Package');
         const pId = escapeHtml(p.id);
-        const price5 = p.price_5_seater != null ? `₹${Number(p.price_5_seater).toLocaleString('en-IN')}` : '';
-        const price5Plus = p.price_5_plus_seater != null ? ` / ₹${Number(p.price_5_plus_seater).toLocaleString('en-IN')}` : '';
-        const priceText = price5 ? ` — ${price5}${price5Plus}` : '';
+        let priceText = '';
+        if (hasSeater) {
+          const applicablePrice = is5Plus ? (p.price_5_plus_seater ?? p.price_5_seater) : (p.price_5_seater ?? p.price_5_plus_seater);
+          if (applicablePrice != null) {
+            priceText = ` — ₹${Number(applicablePrice).toLocaleString('en-IN')} (${is5Plus ? '5+ Seater' : '5 Seater'})`;
+          }
+        } else {
+          const price5 = p.price_5_seater != null ? `₹${Number(p.price_5_seater).toLocaleString('en-IN')}` : '';
+          const price5Plus = p.price_5_plus_seater != null ? ` / ₹${Number(p.price_5_plus_seater).toLocaleString('en-IN')}` : '';
+          priceText = price5 ? ` — ${price5}${price5Plus}` : '';
+        }
         const validity = p.validity_days ? ` (${p.validity_days}d)` : '';
         html += `<option value="${pName}" data-pkg-id="${pId}">${pName}${validity}${priceText}</option>`;
       });
@@ -2808,13 +2851,17 @@
       ? `<div style="margin-top:6px; font-size:11.5px; color:#1e40af; font-weight:600;">Enrolling: ${escapeHtml(firstVeh.registrationNo || 'Vehicle 1')} (${is5Plus ? '5+ Seater' : '5 Seater'}) &rarr; Applicable Rate: ₹${Number(applicablePrice || 0).toLocaleString('en-IN')}</div>`
       : '';
 
+    const pricingLine = (firstVeh && firstVeh.seaterType)
+      ? `<strong>Rate (${is5Plus ? '5+ Seater' : '5-Seater'}):</strong> <strong>${applicablePrice != null ? `₹${Number(applicablePrice).toLocaleString('en-IN')}` : 'Custom'}</strong>`
+      : `<strong>Standard Pricing:</strong> 5-Seater: <strong>${p5}</strong> &nbsp;|&nbsp; 5+ Seater: <strong>${p5p}</strong>`;
+
     summaryEl.innerHTML = `
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
         <strong style="font-size:13.5px; color:#0f172a;">${escapeHtml(pkg.name)}</strong>
         <span class="cwp-v2-cust-vehicle-count" style="font-size:11px; background:#dbeafe; color:#1e40af; font-weight:600; padding:2px 8px; border-radius:12px;">${val}</span>
       </div>
       <div style="margin-top:5px; font-size:12px; color:#475569;">
-        <strong>Standard Pricing:</strong> 5-Seater: <strong>${p5}</strong> &nbsp;|&nbsp; 5+ Seater: <strong>${p5p}</strong>
+        ${pricingLine}
       </div>
       ${vehBadge}
       <div style="margin-top:6px; font-size:11px; color:#475569;">

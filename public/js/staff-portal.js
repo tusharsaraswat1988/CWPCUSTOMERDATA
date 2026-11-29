@@ -703,7 +703,7 @@
     const vehicleText = String(registration || '').trim();
     const parts = vehicleText.match(/^(.*?)\s*\((.*?)\)\s*$/);
     const plate = parts ? parts[1].trim() : vehicleText;
-    const make = job.carMake || job.car_make || vehicle.brandOrModel || vehicle.carMake || (parts && parts[2]) || '';
+    const make = job.carMake || job.car_make || vehicle.brandOrModel || vehicle.brand_or_model || vehicle.carMake || (parts && parts[2]) || '';
     const color = job.carColor || job.car_color || vehicle.carColor || '';
     const photo = job.vehiclePhotoUrl || job.vehicle_photo_url || vehicle.vehiclePhotoUrl || vehicle.photoUrl || vehicle.photo || '';
     const cleaningProof = job.photoUrl || job.photo_url || '';
@@ -719,7 +719,7 @@
       ? (isEnglish ? 'Service stopped' : 'सेवा रोकी गई')
       : isDone
         ? (String(job.status || '').toLowerCase() === 'car_not_available' ? (isEnglish ? 'Car unavailable' : 'गाड़ी उपलब्ध नहीं थी') : (isEnglish ? '✓ Done' : '✓ पूरा'))
-        : (isEnglish ? 'Pending' : 'बाकी');
+        : '';
     const statusClass = stopped ? 'is-cancelled' : isDone ? 'is-completed' : 'is-pending';
     const photoActionText = dccStatus === 'car_not_available'
         ? (isEnglish ? 'Submit photo & mark cleaned' : 'फोटो भेजें और सफाई पूरी करें')
@@ -743,7 +743,7 @@
       </div>
       <div class="card-vehicle-row">
         <div class="vehicle-details-wrap">
-          <span class="vehicle-plate-badge"><span class="vehicle-plate-icon" aria-hidden="true">🚘</span><span class="vehicle-plate-reg"><strong>${escapeHtml(plate || (isEnglish ? 'Vehicle details unavailable' : 'गाड़ी का विवरण उपलब्ध नहीं'))}</strong></span>${make && !parts ? `<span class="vehicle-plate-model">${escapeHtml(make)}</span>` : ''}</span>
+          <span class="vehicle-plate-badge"><span class="vehicle-plate-icon" aria-hidden="true">🚘</span><span class="vehicle-plate-reg"><strong>${escapeHtml(plate || (isEnglish ? 'Vehicle details unavailable' : 'गाड़ी का विवरण उपलब्ध नहीं'))}</strong></span></span>
           ${(make || color) ? `<span class="vehicle-make-color-pill">${escapeHtml([make, color].filter(Boolean).join(' · '))}</span>` : ''}
         </div>
         ${photo ? `<button type="button" class="btn-photo-thumb" data-open-photo="${escapeHtml(photo)}" data-photo-title="${escapeHtml(plate)}" aria-label="${isEnglish ? 'View saved vehicle photo' : 'सेव की गई गाड़ी की फोटो देखें'}"><img src="${escapeHtml(photo)}" alt="${escapeHtml(plate || 'Vehicle')}" class="card-mini-thumb" loading="lazy"><span class="photo-thumb-label">${isEnglish ? 'Vehicle photo' : 'गाड़ी की फोटो'}</span></button>` : ''}
@@ -756,7 +756,7 @@
           ? `<div class="btn-clean-blocked" role="status">🚫 ${isEnglish ? 'Service stopped — do not clean' : 'सेवा रोकी गई है — सफाई न करें'}</div>`
           : !isConfirmedClean ? `<button type="button" class="btn-clean-done" data-camera-target="${escapeHtml(cameraTarget)}" aria-label="${escapeHtml(photoActionText)}"><span class="material-symbols-outlined" aria-hidden="true">photo_camera</span><span>${escapeHtml(photoActionText)}</span></button>` : ''}
         ${!stopped && isDone && cleaningProof ? `<button type="button" class="btn-clean-wa wa-ready dcc-wa-share-btn" data-whatsapp-vehicle="${escapeHtml(job.vehicleId || vehicle.id || '')}" aria-label="${isEnglish ? 'Share cleaning photo on WhatsApp' : 'सफाई की फोटो WhatsApp पर भेजें'}" title="${isEnglish ? 'Share photo to WhatsApp' : 'फोटो WhatsApp पर भेजें'}"><span class="material-symbols-outlined" aria-hidden="true">chat</span><span>WhatsApp</span></button>` : ''}
-        <span class="status-chip ${statusClass}">${escapeHtml(statusText)}</span>
+        ${statusText ? `<span class="status-chip ${statusClass}">${escapeHtml(statusText)}</span>` : ''}
       </div>
     </article>`;
   }
@@ -1000,6 +1000,8 @@
   window.enrollJob = enrollJob;
 
   function openStartJobModal(jobId) {
+    state.photoDraft.before = [];
+    resetJobPhotoPicker('start');
     state.currentJobAction = { jobId, type: 'start' };
     const modal = document.getElementById('startSpecialJobModal');
     if (modal) {
@@ -1024,8 +1026,7 @@
   async function submitStartSpecialJob() {
     if (!state.currentJobAction) return;
     const { jobId } = state.currentJobAction;
-    await submitStartSpecialJobDirect(jobId);
-    closeStartSpecialJobModal();
+    if (await submitStartSpecialJobDirect(jobId)) closeStartSpecialJobModal();
   }
   window.submitStartSpecialJob = submitStartSpecialJob;
 
@@ -1039,15 +1040,26 @@
       if (res && res.success) {
         showToast('काम शुरू हो गया (In Progress)', 'success');
         await loadStaffJobs();
+        return true;
       } else {
         showToast((res && res.error) || 'शुरू करने में त्रुटि', 'error');
+        return false;
       }
     } catch (err) {
       showToast('शुरू करने में त्रुटि: ' + err.message, 'error');
+      return false;
     }
   }
 
   function openCompleteJobModal(jobId) {
+    state.photoDraft.after = [];
+    resetJobPhotoPicker('complete');
+    const edit = document.getElementById('completeJobEditStage');
+    const confirm = document.getElementById('completeJobConfirmStage');
+    const success = document.getElementById('completeJobSuccessStage');
+    if (edit) edit.hidden = false;
+    if (confirm) confirm.hidden = true;
+    if (success) success.hidden = true;
     state.currentJobAction = { jobId, type: 'complete' };
     const modal = document.getElementById('completeSpecialJobModal');
     if (modal) {
@@ -1071,12 +1083,28 @@
 
   async function submitCompleteSpecialJob() {
     if (!state.currentJobAction) return;
-    const { jobId } = state.currentJobAction;
-    await confirmCompleteSpecialJobDirect(jobId);
-    closeCompleteSpecialJobModal();
+    if (!state.photoDraft.after.length) {
+      showToast('काम पूरा करने के लिए कम से कम एक बाद की फोटो जोड़ें।', 'error');
+      return;
+    }
+    const edit = document.getElementById('completeJobEditStage');
+    const confirm = document.getElementById('completeJobConfirmStage');
+    const summary = document.getElementById('completeJobConfirmSummary');
+    const photos = document.getElementById('completeJobConfirmPhotos');
+    if (summary) summary.textContent = `${state.photoDraft.after.length} फोटो · ${document.getElementById('completeJobNotes')?.value.trim() || 'कोई टिप्पणी नहीं'}`;
+    if (photos) photos.innerHTML = state.photoDraft.after.map((photo, i) => `<img src="${photo.dataUrl}" alt="After photo ${i + 1}" style="width:72px;height:60px;object-fit:cover;border-radius:8px;">`).join('');
+    if (edit) edit.hidden = true;
+    if (confirm) confirm.hidden = false;
   }
   window.submitCompleteSpecialJob = submitCompleteSpecialJob;
-  window.confirmCompleteSpecialJob = submitCompleteSpecialJob;
+  window.confirmCompleteSpecialJob = async function () {
+    if (!state.currentJobAction) return;
+    const { jobId } = state.currentJobAction;
+    const button = document.getElementById('btnConfirmCompleteJob');
+    if (button) button.disabled = true;
+    await confirmCompleteSpecialJobDirect(jobId);
+    if (button) button.disabled = false;
+  };
 
   async function confirmCompleteSpecialJobDirect(jobId) {
     try {
@@ -1084,13 +1112,20 @@
         jobId,
         staffId: state.activeStaffId,
         outcome: 'completed',
-        afterPhotos: state.photoDraft.after,
-        proofPhotos: { after: state.photoDraft.after }
+        photos: state.photoDraft.after.map(({ base64, mimeType }) => ({ base64, mimeType })),
+        notes: document.getElementById('completeJobNotes')?.value.trim() || ''
       });
       if (res && res.success) {
         showToast('काम सफलता से पूरा हुआ! ✓', 'success');
+        const confirm = document.getElementById('completeJobConfirmStage');
+        const success = document.getElementById('completeJobSuccessStage');
+        if (confirm) confirm.hidden = true;
+        if (success) success.hidden = false;
         await loadStaffJobs();
+        window.setTimeout(closeCompleteSpecialJobModal, 1100);
       } else {
+        const error = document.getElementById('completeJobConfirmError');
+        if (error) { error.textContent = (res && res.error) || 'पूरा करने में त्रुटि'; error.hidden = false; }
         showToast((res && res.error) || 'पूरा करने में त्रुटि', 'error');
       }
     } catch (err) {
@@ -1418,11 +1453,66 @@
   document.addEventListener('visibilitychange', function () {
     if (document.hidden && state.cameraStream) stopCleaningCamera();
   });
-  function handleStartJobPhotoSelect(input) {}
+  function resetJobPhotoPicker(type) {
+    const prefix = type === 'start' ? 'startJob' : 'completeJob';
+    const input = document.getElementById(type === 'start' ? 'startJobPhotoInput' : 'completeJobPhotoInput');
+    const preview = document.getElementById(`${prefix}PhotosPreview`);
+    const count = document.getElementById(`${prefix}PhotoCountHint`);
+    const draft = type === 'start' ? state.photoDraft.before : state.photoDraft.after;
+    if (input) input.value = '';
+    if (preview) preview.innerHTML = '';
+    if (count) count.textContent = `0 / 2 फोटो चुनी गई`;
+    draft.length = 0;
+  }
+  function handleStaffJobPhotoSelect(input, type) {
+    const file = input && input.target && input.target.files && input.target.files[0];
+    if (!file) return;
+    const draft = type === 'start' ? state.photoDraft.before : state.photoDraft.after;
+    if (draft.length >= 2) { showToast('अधिकतम 2 फोटो चुनी जा सकती हैं।', 'error'); input.target.value = ''; return; }
+    if (!/^image\/(jpeg|jpg|png|webp)$/i.test(file.type || '')) { showToast('कृपया JPEG, PNG या WebP फोटो चुनें।', 'error'); input.target.value = ''; return; }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const image = new Image();
+      image.onload = () => {
+        const scale = Math.min(1, 1600 / image.width);
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(image.width * scale));
+        canvas.height = Math.max(1, Math.round(image.height * scale));
+        canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+        draft.push({ base64: dataUrl.split(',')[1], mimeType: 'image/jpeg', dataUrl });
+        const prefix = type === 'start' ? 'startJob' : 'completeJob';
+        const preview = document.getElementById(`${prefix}PhotosPreview`);
+        const count = document.getElementById(`${prefix}PhotoCountHint`);
+        if (preview) preview.innerHTML = draft.map((photo, i) => `<div style="position:relative"><img src="${photo.dataUrl}" alt="${type} photo ${i + 1}" style="width:76px;height:64px;object-fit:cover;border-radius:8px"><button type="button" aria-label="Remove photo ${i + 1}" onclick="removeStaffJobPhoto('${type}',${i})" style="position:absolute;right:2px;top:2px;border:0;border-radius:50%;background:#111827;color:white;width:22px;height:22px">×</button></div>`).join('');
+        if (count) count.textContent = `${draft.length} / 2 फोटो चुनी गई`;
+        input.target.value = '';
+      };
+      image.onerror = () => showToast('फोटो खोला नहीं जा सका। दूसरा फोटो चुनें।', 'error');
+      image.src = reader.result;
+    };
+    reader.onerror = () => showToast('फोटो पढ़ा नहीं जा सका। फिर प्रयास करें।', 'error');
+    reader.readAsDataURL(file);
+  }
+  window.removeStaffJobPhoto = function (type, index) {
+    const draft = type === 'start' ? state.photoDraft.before : state.photoDraft.after;
+    draft.splice(index, 1);
+    const prefix = type === 'start' ? 'startJob' : 'completeJob';
+    const preview = document.getElementById(`${prefix}PhotosPreview`);
+    const count = document.getElementById(`${prefix}PhotoCountHint`);
+    if (preview) preview.innerHTML = draft.map((photo, i) => `<div style="position:relative"><img src="${photo.dataUrl}" alt="${type} photo ${i + 1}" style="width:76px;height:64px;object-fit:cover;border-radius:8px"><button type="button" aria-label="Remove photo ${i + 1}" onclick="removeStaffJobPhoto('${type}',${i})" style="position:absolute;right:2px;top:2px;border:0;border-radius:50%;background:#111827;color:white;width:22px;height:22px">×</button></div>`).join('');
+    if (count) count.textContent = `${draft.length} / 2 फोटो चुनी गई`;
+  };
+  function handleStartJobPhotoSelect(input) { handleStaffJobPhotoSelect(input, 'start'); }
   window.handleStartJobPhotoSelect = handleStartJobPhotoSelect;
-  function handleCompleteJobPhotoSelect(input) {}
+  function handleCompleteJobPhotoSelect(input) { handleStaffJobPhotoSelect(input, 'complete'); }
   window.handleCompleteJobPhotoSelect = handleCompleteJobPhotoSelect;
-  function returnToCompleteJobEdit() {}
+  function returnToCompleteJobEdit() {
+    const edit = document.getElementById('completeJobEditStage');
+    const confirm = document.getElementById('completeJobConfirmStage');
+    if (edit) edit.hidden = false;
+    if (confirm) confirm.hidden = true;
+  }
   window.returnToCompleteJobEdit = returnToCompleteJobEdit;
 
   // 14. Search
