@@ -1163,7 +1163,7 @@
     if (locationSel) { locationSel.innerHTML = '<option value="">Select customer first</option>'; locationSel.disabled = true; }
 
     const paymentStatusSel = document.getElementById('v2BkCreatePaymentStatus');
-    if (paymentStatusSel) paymentStatusSel.value = 'pending';
+    if (paymentStatusSel) paymentStatusSel.value = 'unpaid';
 
     const priceInput = document.getElementById('v2BkCreatePrice');
     if (priceInput) priceInput.value = '';
@@ -1474,11 +1474,11 @@
     const priceInput = document.getElementById('v2BkCreatePrice');
 
     if (pkgSel && pkgSel.value) {
-      if (paymentStatusSel) paymentStatusSel.value = 'package_covered';
+      if (paymentStatusSel) paymentStatusSel.value = 'paid';
       if (priceInput) priceInput.value = '0';
     } else {
-      if (paymentStatusSel && paymentStatusSel.value === 'package_covered') {
-        paymentStatusSel.value = 'pending';
+      if (paymentStatusSel && paymentStatusSel.value === 'paid') {
+        paymentStatusSel.value = 'unpaid';
       }
     }
     updateBookingCalculatedPrice();
@@ -1608,9 +1608,9 @@
     const paymentStatusSel = document.getElementById('v2BkCreatePaymentStatus');
     if (paymentStatusSel) {
       if (isCoveredByPackage) {
-        paymentStatusSel.value = 'package_covered';
-      } else if (paymentStatusSel.value === 'package_covered') {
-        paymentStatusSel.value = 'pending';
+        paymentStatusSel.value = 'paid';
+      } else if (paymentStatusSel.value === 'paid') {
+        paymentStatusSel.value = 'unpaid';
       }
     }
   }
@@ -1633,7 +1633,8 @@
     const addonIds = Array.from(document.querySelectorAll('input[name="v2BkCreateAddon"]:checked')).map(input => input.value);
     const specialInstructions = (document.getElementById('v2BkCreateNotes')?.value || '').trim();
     const servicePrice = Number(document.getElementById('v2BkCreatePrice')?.value || 0);
-    const paymentStatus = document.getElementById('v2BkCreatePaymentStatus')?.value || (entitlementAccountId ? 'package_covered' : 'pending');
+    const rawPaymentStatus = document.getElementById('v2BkCreatePaymentStatus')?.value || (entitlementAccountId ? 'paid' : 'unpaid');
+    const paymentStatus = ['paid', 'partial', 'unpaid'].includes(rawPaymentStatus) ? rawPaymentStatus : (['cash', 'upi', 'package_covered'].includes(rawPaymentStatus) ? 'paid' : 'unpaid');
 
     if (!customerId) {
       showToast('Customer selection is required.', 'warning');

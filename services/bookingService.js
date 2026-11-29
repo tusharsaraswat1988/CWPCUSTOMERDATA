@@ -38,6 +38,18 @@ function toServiceJobCategory(normCat) {
   return null;
 }
 
+function normalizePaymentStatus(val) {
+  if (!val) return 'unpaid';
+  const s = String(val).trim().toLowerCase();
+  if (['paid', 'cash', 'upi', 'package_covered', 'completed'].includes(s)) {
+    return 'paid';
+  }
+  if (['partial', 'partially_paid'].includes(s)) {
+    return 'partial';
+  }
+  return 'unpaid';
+}
+
 const staffCapabilityService = require('./staffCapabilityService');
 
 async function resolveAuthoritativeStaff(staffIdOrCode, client = null) {
@@ -246,7 +258,7 @@ async function createBooking(params = {}, actor = 'admin') {
 
   // Determine initial status: if staff assigned right away -> 'assigned', else 'scheduled'
   const initialStatus = staffId ? 'assigned' : 'scheduled';
-  const finalPaymentStatus = paymentStatus || 'unpaid';
+  const finalPaymentStatus = normalizePaymentStatus(paymentStatus);
 
   if (isNeonActive()) {
     return db.withTransaction(async (client) => {

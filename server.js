@@ -244,6 +244,21 @@ if (process.env.CLOUDINARY_URL) {
   });
 }
 
+function normalizeBookingPaymentStatus(val) {
+  if (!val) return 'unpaid';
+  const s = String(val).trim().toLowerCase();
+  if (['paid', 'cash', 'upi', 'package_covered', 'completed'].includes(s)) {
+    return 'paid';
+  }
+  if (['partial', 'partially_paid'].includes(s)) {
+    return 'partial';
+  }
+  if (s === 'refunded') {
+    return 'refunded';
+  }
+  return 'unpaid';
+}
+
 /**
  * Uploads image to Cloudinary CDN and returns viewable HTTPS link
  * If Cloudinary keys are not set yet, falls back to hosted uploads
@@ -7600,13 +7615,7 @@ const server = http.createServer(async (req, res) => {
 
             const rawPayStatus = payload.paymentStatus !== undefined ? payload.paymentStatus : payload.payment_status;
             if (rawPayStatus !== undefined) {
-              const allowedPay = ['unpaid', 'partial', 'paid', 'refunded'];
-              const normPay = String(rawPayStatus).trim().toLowerCase();
-              if (!allowedPay.includes(normPay)) {
-                res.writeHead(400, { 'Content-Type': 'application/json' });
-                return res.end(JSON.stringify({ success: false, error: `Invalid paymentStatus '${rawPayStatus}'.` }));
-              }
-              updates.paymentStatus = normPay;
+              updates.paymentStatus = normalizeBookingPaymentStatus(rawPayStatus);
             }
 
             const rawTotal = payload.totalAmount !== undefined ? payload.totalAmount : payload.total_amount;
@@ -7817,7 +7826,7 @@ const server = http.createServer(async (req, res) => {
               startDate,
               endDate,
               totalAmount: baseAmount + addonsTotal,
-              paymentStatus: payload.paymentStatus || 'paid',
+              paymentStatus: normalizeBookingPaymentStatus(payload.paymentStatus),
               totalCount: nonDccCount > 0 ? nonDccCount : 30,
               remainingCount: nonDccCount > 0 ? nonDccCount : 30,
               status: 'active',

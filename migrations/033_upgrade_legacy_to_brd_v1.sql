@@ -40,6 +40,28 @@ CREATE INDEX IF NOT EXISTS idx_customers_active
     ON public.customers (is_active, is_lead)
     WHERE deleted_at IS NULL;
 
+DO $$
+BEGIN
+    -- Drop NOT NULL and set defaults on legacy provenance columns if present
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'customers' AND column_name = 'source_sheet_name'
+    ) THEN
+        ALTER TABLE public.customers ALTER COLUMN source_sheet_name DROP NOT NULL;
+        ALTER TABLE public.customers ALTER COLUMN source_sheet_name SET DEFAULT 'App';
+        EXECUTE 'UPDATE public.customers SET source_sheet_name = ''App'' WHERE source_sheet_name IS NULL';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'customers' AND column_name = 'source_row_index'
+    ) THEN
+        ALTER TABLE public.customers ALTER COLUMN source_row_index DROP NOT NULL;
+        ALTER TABLE public.customers ALTER COLUMN source_row_index SET DEFAULT 0;
+        EXECUTE 'UPDATE public.customers SET source_row_index = 0 WHERE source_row_index IS NULL';
+    END IF;
+END $$;
+
 -- =========================================================================
 -- 2. SERVICE LOCATIONS
 -- =========================================================================

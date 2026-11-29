@@ -7,6 +7,18 @@
 
 const db = require('../index');
 
+function normalizePaymentStatus(val) {
+  if (!val) return 'unpaid';
+  const s = String(val).trim().toLowerCase();
+  if (['paid', 'cash', 'upi', 'package_covered', 'completed'].includes(s)) {
+    return 'paid';
+  }
+  if (['partial', 'partially_paid'].includes(s)) {
+    return 'partial';
+  }
+  return 'unpaid';
+}
+
 async function hydrateBookings(rows, runner) {
   if (!rows || rows.length === 0) return [];
   const ids = rows.map(r => r.id);
@@ -198,7 +210,7 @@ async function createBooking({
         startDate || null,
         endDate || null,
         Number(totalAmount) || 0,
-        paymentStatus || 'unpaid',
+        normalizePaymentStatus(paymentStatus),
         effTotalCount,
         effRemaining,
         status || 'active',
@@ -241,7 +253,7 @@ async function updateBooking(id, updates = {}, client = null) {
     fields.push(`assigned_dcc_staff_id = $${params.length}`);
   }
   if (updates.paymentStatus !== undefined) {
-    params.push(updates.paymentStatus);
+    params.push(normalizePaymentStatus(updates.paymentStatus));
     fields.push(`payment_status = $${params.length}`);
   }
   if (updates.totalAmount !== undefined) {

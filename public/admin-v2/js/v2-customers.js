@@ -1254,7 +1254,8 @@
     const rawPrice = parseFloat(document.getElementById('v2AddCustPrice')?.value);
     const agreedPrice = !isNaN(rawPrice) && rawPrice >= 0 ? rawPrice : null;
     const billingCycle = document.getElementById('v2AddCustBillingCycle')?.value || 'monthly';
-    const paymentStatus = document.getElementById('v2AddCustPaymentStatus')?.value || 'pending';
+    const rawPaymentStatus = document.getElementById('v2AddCustPaymentStatus')?.value || 'unpaid';
+    const paymentStatus = ['paid', 'partial', 'unpaid'].includes(rawPaymentStatus) ? rawPaymentStatus : (['cash', 'upi', 'package_covered'].includes(rawPaymentStatus) ? 'paid' : 'unpaid');
     const staffId = document.getElementById('v2AddCustStaff')?.value || '';
     const route = document.getElementById('v2AddCustRoute')?.value || '';
     const notes = document.getElementById('v2AddCustNotes')?.value.trim();
