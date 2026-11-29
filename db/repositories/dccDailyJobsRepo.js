@@ -126,7 +126,7 @@ async function findByStaffAndDate(staffId, istDate = null, client = null) {
   const targetDate = istDate || getTodayIstDate();
   const res = await runner.query(
     `SELECT dj.*,
-            v.registration_no, v.seater_type, v.car_model, v.car_color,
+            v.registration_no, v.seater_type, v.car_model, v.car_color, v.photo_url AS vehicle_photo_url,
             c.name AS customer_name, c.name_hi AS customer_name_hi, c.phone AS customer_phone, c.customer_code,
             loc.label AS location_label, loc.address_text, loc.address_text_hi, loc.google_maps_url, loc.parking_details, loc.latitude, loc.longitude,
             rs.sequence_order,
@@ -161,7 +161,7 @@ async function findById(id, client = null) {
   const runner = client || db;
   const res = await runner.query(
     `SELECT dj.*,
-            v.registration_no, v.seater_type, v.car_model, v.car_color,
+            v.registration_no, v.seater_type, v.car_model, v.car_color, v.photo_url AS vehicle_photo_url,
             c.name AS customer_name, c.phone AS customer_phone, c.customer_code,
             loc.label AS location_label, loc.address_text, loc.google_maps_url, loc.parking_details,
             s.name AS staff_name, s.staff_code,

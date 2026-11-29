@@ -68,7 +68,7 @@ async function findAll({
   const res = await runner.query(
     `SELECT j.*,
             c.name AS customer_name, c.name_hi AS customer_name_hi, c.phone AS customer_phone, c.customer_code,
-            v.registration_no, v.seater_type, v.car_model, v.car_color,
+            v.registration_no, v.seater_type, v.car_model, v.car_color, v.photo_url AS vehicle_photo_url,
             si.panel_count, si.kw_load,
             loc.label AS location_label, loc.address_text, loc.address_text_hi, loc.google_maps_url, loc.parking_details, loc.latitude, loc.longitude,
             s.name AS assigned_staff_name, s.staff_code AS assigned_staff_code, s.phone AS assigned_staff_phone,
@@ -95,7 +95,7 @@ async function findById(id, client = null) {
   const res = await runner.query(
     `SELECT j.*,
             c.name AS customer_name, c.name_hi AS customer_name_hi, c.phone AS customer_phone, c.customer_code,
-            v.registration_no, v.seater_type, v.car_model, v.car_color,
+            v.registration_no, v.seater_type, v.car_model, v.car_color, v.photo_url AS vehicle_photo_url,
             si.panel_count, si.kw_load,
             loc.label AS location_label, loc.address_text, loc.address_text_hi, loc.google_maps_url, loc.parking_details, loc.latitude, loc.longitude,
             s.name AS assigned_staff_name, s.staff_code AS assigned_staff_code, s.phone AS assigned_staff_phone,
@@ -148,7 +148,7 @@ async function findDispatchedForStaff(staffId, client = null) {
   const res = await runner.query(
     `SELECT j.*,
             c.name AS customer_name, c.name_hi AS customer_name_hi, c.phone AS customer_phone, c.customer_code,
-            v.registration_no, v.seater_type, v.car_model, v.car_color,
+            v.registration_no, v.seater_type, v.car_model, v.car_color, v.photo_url AS vehicle_photo_url,
             si.panel_count, si.kw_load,
             loc.label AS location_label, loc.address_text, loc.address_text_hi, loc.google_maps_url, loc.parking_details, loc.latitude, loc.longitude,
             svc.name AS service_name

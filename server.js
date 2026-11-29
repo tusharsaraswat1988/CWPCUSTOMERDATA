@@ -303,6 +303,49 @@ function saveLocalUpload(photoObj) {
   return `/uploads/${filename}`;
 }
 
+async function processVehiclePhotos(vehicles) {
+  if (!Array.isArray(vehicles) || vehicles.length === 0) return;
+  for (const v of vehicles) {
+    if (!v || typeof v !== 'object') continue;
+    let b64 = null;
+    let mime = 'image/jpeg';
+    if (v.photoFile && v.photoFile.base64) {
+      b64 = v.photoFile.base64;
+      mime = v.photoFile.mimeType || mime;
+    } else if (v.photoData && v.photoData.base64) {
+      b64 = v.photoData.base64;
+      mime = v.photoData.mimeType || mime;
+    } else if (typeof v.photo === 'string' && v.photo.startsWith('data:')) {
+      b64 = v.photo;
+    } else if (typeof v.photoUrl === 'string' && v.photoUrl.startsWith('data:')) {
+      b64 = v.photoUrl;
+    } else if (typeof v.photo_url === 'string' && v.photo_url.startsWith('data:')) {
+      b64 = v.photo_url;
+    }
+
+    if (b64) {
+      try {
+        const uUrl = await uploadToCloudinary({ base64: b64, mimeType: mime });
+        if (uUrl) {
+          v.photoUrl = uUrl;
+          v.photo_url = uUrl;
+          v.photo = uUrl;
+        }
+      } catch (err) {
+        console.error('Vehicle photo upload failed:', err);
+      }
+      delete v.photoFile;
+      delete v.photoData;
+    } else {
+      const existingUrl = v.photoUrl || v.photo_url || (typeof v.photo === 'string' && !v.photo.startsWith('data:') ? v.photo : null);
+      if (existingUrl) {
+        v.photoUrl = existingUrl;
+        v.photo_url = existingUrl;
+      }
+    }
+  }
+}
+
 /**
  * =========================================================================
  * SECURITY: PIN HASHING & PIN VERIFICATION (crypto.scrypt with legacy migration)
@@ -5163,6 +5206,7 @@ const server = http.createServer(async (req, res) => {
             delete cust.photoFile;
             delete cust.photoData;
           }
+          await processVehiclePhotos(cust.vehicles);
 
           const cat = (cust.serviceCategory || cust.category || cust.sheetName || '').toString().trim();
           if (cat === 'Daily Car Cleaning' || cat === 'Daily Clean' || cat === 'daily_car_cleaning') {
@@ -5342,6 +5386,7 @@ const server = http.createServer(async (req, res) => {
             delete cust.photoFile;
             delete cust.photoData;
           }
+          await processVehiclePhotos(cust.vehicles);
 
           if (cust.staffName !== undefined || cust.staffId !== undefined) {
             const sNameRaw = (cust.staffName || '').toString().trim();

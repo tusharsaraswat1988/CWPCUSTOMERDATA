@@ -103,6 +103,8 @@ async function createVehicle({
   car_make = null,
   carColor = null,
   car_color = null,
+  photoUrl = null,
+  photo_url = null,
   isActive = true
 }, client = null) {
   const runner = client || db;
@@ -117,11 +119,12 @@ async function createVehicle({
   const cleanSeater = validateSeaterType(seaterType !== null ? seaterType : seater_type);
   const modelVal = carModel || brandOrModel || carMake || car_make;
   const colorVal = carColor || car_color;
+  const photoVal = photoUrl || photo_url;
 
   const res = await runner.query(
     `INSERT INTO public.vehicles (
-       customer_id, location_id, registration_no, seater_type, car_model, car_color, is_active
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+       customer_id, location_id, registration_no, seater_type, car_model, car_color, photo_url, is_active
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
      RETURNING *`,
     [
       customerId,
@@ -130,6 +133,7 @@ async function createVehicle({
       cleanSeater,
       modelVal ? String(modelVal).trim() : null,
       colorVal ? String(colorVal).trim() : null,
+      photoVal ? String(photoVal).trim() : null,
       Boolean(isActive)
     ]
   );
@@ -148,6 +152,8 @@ async function updateVehicle(id, {
   car_make,
   carColor,
   car_color,
+  photoUrl,
+  photo_url,
   isActive
 } = {}, client = null) {
   const runner = client || db;
@@ -180,6 +186,11 @@ async function updateVehicle(id, {
   if (effColor !== undefined) {
     params.push(effColor ? String(effColor).trim() : null);
     updates.push(`car_color = $${params.length}`);
+  }
+  const effPhoto = photoUrl !== undefined ? photoUrl : photo_url;
+  if (effPhoto !== undefined) {
+    params.push(effPhoto ? String(effPhoto).trim() : null);
+    updates.push(`photo_url = $${params.length}`);
   }
   if (isActive !== undefined) {
     params.push(Boolean(isActive));

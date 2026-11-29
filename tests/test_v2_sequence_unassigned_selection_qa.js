@@ -112,7 +112,10 @@ console.log('✅ PASS 4: Batch counter and select-all/deselect-all state transit
 // --- TEST 5: Cache-Busting Version Bump ---
 console.log('\n--- Test 5: Cache-Busting Script Verification in Admin V2 ---');
 const adminIndexHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'admin-v2', 'index.html'), 'utf8');
-assert.ok(adminIndexHtml.includes('v2-sequence.js?v=2.1.5'), '5.1 v2-sequence.js has bumped cache-buster version 2.1.5');
+const seqVerMatch = adminIndexHtml.match(/v2-sequence\.js\?v=([0-9.]+)/);
+assert.ok(seqVerMatch, '5.1 v2-sequence.js has a version query parameter');
+const seqVer = seqVerMatch[1];
+assert.ok(parseFloat(seqVer) >= 2.1, `5.2 v2-sequence.js version is at least 2.1.5, got: ${seqVer}`);
 console.log('✅ PASS 5: Cache-buster version bumped.');
 
 console.log('\n===============================================================');

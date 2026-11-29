@@ -331,7 +331,7 @@
             <div class="cwp-v2-seq-cell-plate">${esc(u.registration_no || 'No Plate')}</div>
             <div class="cwp-v2-seq-cell-sub">${esc(u.brand_or_model || u.car_make || 'Vehicle')}</div>
           </td>
-          <td><span class="cwp-v2-seq-cell-pkg">${esc(u.package_name || 'Daily Car Cleaning')}</span></td>
+          <td><span class="cwp-v2-seq-cell-pkg">${esc(u.package_name || u.service_name || 'Daily Car Cleaning')}</span></td>
           <td><span class="cwp-v2-seq-cell-addr">${esc(u.address_text || 'Address pending')}</span></td>
           <td class="cwp-v2-seq-col-right">
             <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-seq-action="quick-assign-unassigned" data-unassigned-key="${esc(key)}">

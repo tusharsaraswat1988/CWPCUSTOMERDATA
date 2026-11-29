@@ -443,12 +443,27 @@ async function findUnassignedDccVehicles(client = null) {
             b.id AS booking_id,
             b.id AS subscription_id,
             b.frequency,
-            b.assigned_dcc_staff_id
-     FROM public.vehicles v
+            b.assigned_dcc_staff_id,
+            COALESCE(p.name, svc.name, 'Daily Car Cleaning') AS package_name
+     FROM public.bookings b
+     JOIN public.vehicles v ON b.vehicle_id = v.id
      JOIN public.customers c ON v.customer_id = c.id
      JOIN public.service_locations loc ON v.location_id = loc.id
-     LEFT JOIN public.bookings b ON b.vehicle_id = v.id AND b.status = 'active' AND b.assigned_dcc_staff_id IS NOT NULL
-     WHERE v.deleted_at IS NULL
+     LEFT JOIN public.services svc ON b.service_id = svc.id
+     LEFT JOIN public.packages p ON b.package_id = p.id
+     WHERE b.status = 'active'
+       AND (
+         svc.category = 'dcc'
+         OR svc.name ILIKE '%Daily Car Cleaning%'
+         OR p.name ILIKE '%DCC%'
+         OR p.name ILIKE '%Daily Car Cleaning%'
+         OR EXISTS (
+           SELECT 1 FROM public.package_items pi
+           JOIN public.services s2 ON pi.service_id = s2.id
+           WHERE pi.package_id = b.package_id AND (s2.category = 'dcc' OR s2.name ILIKE '%Daily Car Cleaning%')
+         )
+       )
+       AND v.deleted_at IS NULL
        AND v.is_active = TRUE
        AND c.deleted_at IS NULL
        AND NOT EXISTS (

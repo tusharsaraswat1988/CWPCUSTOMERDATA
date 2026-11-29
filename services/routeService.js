@@ -291,7 +291,8 @@ async function getUnassignedDccVehicles() {
   const unassigned = await repos.routes.findUnassignedDccVehicles();
   const normalized = (unassigned || []).map(u => Object.assign({}, u, {
     vehicle_id: u.vehicle_id || u.id,
-    subscription_id: u.subscription_id || u.booking_id || null
+    subscription_id: u.subscription_id || u.booking_id || null,
+    package_name: u.package_name || null
   }));
   return {
     success: true,
