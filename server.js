@@ -5717,6 +5717,9 @@ const server = http.createServer(async (req, res) => {
 
               const istDate = repos.dccDailyJobs.computeIstServiceDate(completedAt);
               const existingDaily = await repos.dccDailyJobs.findByDateAndVehicle(istDate, vehicle.id);
+              // Treat a completed stop with a new completed proof as a photo replacement even
+              // when an older client omitted or miscomputed the retakePhoto hint.
+              const isPhotoRetake = Boolean(existingDaily && existingDaily.status === 'completed' && mappedDccStatus === 'completed');
               const activeStop = repos.routes.findActiveStopByVehicleId
                 ? await repos.routes.findActiveStopByVehicleId(vehicle.id)
                 : null;
@@ -5819,7 +5822,8 @@ const server = http.createServer(async (req, res) => {
                   clientMutationId: mutationId,
                   staffName: staff.name,
                   staffCode: staff.staff_code || staff.id,
-                  isStaffAction: true
+                  isStaffAction: true,
+                  isPhotoRetake
                 });
               } else {
                 broadcastAdminRealtimeEvent('DAILY_CLEAN_CHANGED', { action: 'recorded', log: outcome.log, serviceDate: istDate, idempotent: true });
@@ -5830,6 +5834,7 @@ const server = http.createServer(async (req, res) => {
                 log: outcome.log,
                 job: outcome.job,
                 photoUrl: uploadedPhotoUrl,
+                photoReplaced: isPhotoRetake,
                 serviceDate: istDate,
                 idempotent: outcome.idempotent || false
               }));
@@ -9178,7 +9183,7 @@ const server = http.createServer(async (req, res) => {
     content = content.replace(/<\?=\s*typeof\s+webAppUrl\s*!==\s*'undefined'\s*\?\s*webAppUrl\s*:[^?]*\?>/g, '');
 
     // Force latest asset version cache-buster across ALL routes
-    const ACTIVE_ASSET_REV = '3.6.2';
+    const ACTIVE_ASSET_REV = '3.6.6';
     content = content.replace(/\/js\/staff-portal\.js(?:\?v=[^"'\s>]+)?/g, `/js/staff-portal.js?v=${ACTIVE_ASSET_REV}`);
     content = content.replace(/\/css\/style\.css(?:\?v=[^"'\s>]+)?/g, `/css/style.css?v=${ACTIVE_ASSET_REV}`);
 

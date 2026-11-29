@@ -32,7 +32,7 @@
   <link rel="stylesheet" href="/css/style.css?v=3.6.0">
   <link rel="stylesheet" href="/css/m3-tokens.css?v=3.5.5">
   <link rel="stylesheet" href="/css/staff-m3.css?v=3.5.6">
-  <link rel="stylesheet" href="/css/staff-redesign.css?v=1.0.15">
+  <link rel="stylesheet" href="/css/staff-redesign.css?v=1.0.18">
   <style>
   .is-hidden, [hidden], .header-dropdown-wrap.is-hidden, .header-account-trigger.is-hidden { display: none !important; }
   </style>
@@ -522,8 +522,8 @@
     <span style="font-size: 18px;">📋</span>
     <strong style="color: #065f46; font-size: 13.5px;">सफाई फोटो कॉपी हो चुकी है!</strong>
     </div>
-    <p style="font-size: 12.5px; color: #047857; margin: 0; line-height: 1.4;">
-    WhatsApp खुलने पर चैट में केवल <strong>Paste (Ctrl+V)</strong> दबाएं और सीधे फोटो भेजें।
+    <p class="wa-share-copy-notice" style="font-size: 12.5px; color: #047857; margin: 0; line-height: 1.4;">
+    फोटो कॉपी हो चुकी है। WhatsApp खुलने पर चैट में <strong>Paste (Ctrl+V)</strong> दबाएं और Send करें।
     </p>
     </div>
     <div style="display: flex; flex-direction: column; gap: 8px;">
@@ -829,8 +829,8 @@
   var initialMode = "<?= typeof initialMode !== 'undefined' ? initialMode : 'staff' ?>";
   var webAppBaseUrl = "<?= typeof webAppUrl !== 'undefined' ? webAppUrl : '' ?>";
   </script>
-  <script src="/js/staff-portal.js?v=3.6.2"></script>
-  <script src="/js/staff-redesign.js?v=1.0.5" defer></script>
+  <script src="/js/staff-portal.js?v=3.6.6"></script>
+  <script src="/js/staff-redesign.js?v=1.0.6" defer></script>
 </body>
 </html>
 

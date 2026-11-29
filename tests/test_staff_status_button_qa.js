@@ -33,8 +33,8 @@ console.log('✅ PASS: CSS styles for status toggle button & dark mode verified'
 
 // 4. Verify Index.html versioning
 assert(indexHtml.includes('style.css?v=3.6.0'), 'Index.html has the current staff CSS cache-buster');
-assert(indexHtml.includes('staff-portal.js?v=3.6.2'), 'Index.html has the current active staff portal bundle');
-assert(indexHtml.includes('staff-redesign.js?v=1.0.5'), 'Index.html has the current staff presentation bundle');
+assert(indexHtml.includes('staff-portal.js?v=3.6.6'), 'Index.html has the current active staff portal bundle');
+assert(indexHtml.includes('staff-redesign.js?v=1.0.6'), 'Index.html has the current staff presentation bundle');
 console.log('✅ PASS: Index.html version bump verified');
 
 console.log('===============================================================');

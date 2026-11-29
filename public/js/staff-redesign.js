@@ -60,7 +60,9 @@
 
   function enforceDailyProofActions(root) {
     (root || document).querySelectorAll('#customerFeed .smart-card').forEach(function (card) {
-      var button = card.querySelector('.card-status-actions-bar-split .btn-clean-wa');
+      // DCC proof sharing is driven by the active DCC job and saved proof URL.
+      // Keep this legacy completion check scoped to customer cards only.
+      var button = card.querySelector('.card-status-actions-bar-split .btn-clean-wa:not([data-whatsapp-vehicle])');
       if (!button) return;
       var custId = card.getAttribute('data-customer-id');
       var completion = custId && typeof window.getCustomerCompletionData === 'function'

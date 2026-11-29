@@ -19,8 +19,10 @@ console.log('🛠️  RUNNING STAFF SETTINGS BUTTON & PANEL FUNCTIONALITY QA SUI
 console.log('===============================================================\n');
 
 const staffPortalCode = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'staff-portal.js'), 'utf8');
+const staffRedesignCode = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'staff-redesign.js'), 'utf8');
 const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'Index.html'), 'utf8');
 const staffCss = fs.readFileSync(path.join(__dirname, '..', 'public', 'css', 'staff-redesign.css'), 'utf8');
+const serverCode = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
 
 // 1. Static Contract & DOM Verification
 console.log('--- Test 1: Static DOM Verification in Index.html ---');
@@ -43,8 +45,18 @@ assert.ok(indexHtml.includes('सभी (All)'), '1.16 Jobs filter label uses va
 assert.ok(staffCss.includes('.staff-task-card-heading') && staffCss.includes('@media (max-width: 400px)'), '1.17 Staff cards adapt their header hierarchy for narrow phones');
 assert.ok(staffPortalCode.includes('function renderDccTaskCard(job, idx)'), '1.18 DCC route stops use the full staff card renderer');
 assert.ok(staffPortalCode.includes('function speakStaffCustomerDetails(name, address, event)'), '1.19 Customer audio playback is implemented in the active Staff bundle');
-assert.ok(staffPortalCode.includes('Submit cleaning photo') && staffPortalCode.includes('Done · View / retake photo'), '1.20 Photo submit and completed-stop retake actions remain visible');
+assert.ok(staffPortalCode.includes('Submit cleaning photo') && staffPortalCode.includes('Replace photo'), '1.20 Photo submit and completed-stop replacement actions remain visible');
+assert.ok(staffPortalCode.includes("${photo ? `<button type=\"button\" class=\"btn-photo-thumb\"") && !staffPortalCode.includes("isEnglish ? 'No car photo'"), '1.20a DCC cards omit the empty vehicle-photo placeholder to avoid wasted height');
+assert.ok(staffPortalCode.includes('View submitted photo') && !staffPortalCode.includes("isEnglish ? 'Submitted proof'"), '1.20b Saved proof has one compact, explicit view action');
 assert.ok(staffPortalCode.includes("feed.querySelectorAll('.btn-clean-done[data-camera-target]')"), '1.21 The DCC photo action opens the active camera flow');
+assert.ok(staffPortalCode.includes('function renderSpecialTaskCard(job, idx)'), '1.22 Assigned Jobs uses a purpose-built detailed card renderer');
+assert.ok(staffPortalCode.includes('job.beforePhotos') && staffPortalCode.includes('job.afterPhotos') && staffPortalCode.includes('data-open-photo'), '1.23 Job cards display their stored proof and vehicle photos');
+assert.ok(staffPortalCode.includes('retakePhoto: isRetake') && staffPortalCode.includes('isSavingCleaningPhoto'), '1.24 DCC proof replacements send an explicit retake flag and prevent duplicate submissions');
+assert.ok(serverCode.includes("const isPhotoRetake = Boolean(existingDaily && existingDaily.status === 'completed'") && serverCode.includes('photoReplaced: isPhotoRetake') && !serverCode.includes('This stop is no longer eligible for replacing its completed photo'), '1.25 Completed DCC stops accept and report replacement photos even if a client retake flag is stale');
+assert.ok(staffPortalCode.includes('navigator.share({ files: [photo.file]') && staffPortalCode.includes('shareCleaningPhotoToWhatsApp(jobForShare, uploadedPhoto'), '1.26 A saved DCC photo automatically opens the native WhatsApp share flow');
+assert.ok(staffPortalCode.includes('data-whatsapp-vehicle') && staffPortalCode.includes('proceedToWhatsAppChat'), '1.27 Completed DCC cards expose a manual WhatsApp photo share action');
+assert.ok(staffRedesignCode.includes('.btn-clean-wa:not([data-whatsapp-vehicle])'), '1.28 Legacy proof visibility rules do not hide the DCC WhatsApp share button');
+assert.ok(staffPortalCode.includes("localStorage.setItem('cwp_staff_wa_group_' + staffId, value)"), '1.29 Staff WhatsApp destinations persist for future share actions');
 console.log('✅ PASS 1: All required DOM elements present in Index.html.');
 
 // 2. Behavioral Simulation in JS DOM mock

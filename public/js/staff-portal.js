@@ -41,6 +41,12 @@
     cameraFacingMode: 'environment',
     cleaningPhotoBase64: '',
     cleaningPhotoMimeType: 'image/jpeg',
+    isSavingCleaningPhoto: false,
+    waShareBlob: null,
+    waShareFile: null,
+    waSharePhotoUrl: '',
+    waShareCaption: '',
+    waShareJob: null,
     isSubmitting: false,
     lastHeartbeat: null
   };
@@ -678,6 +684,12 @@
     feed.querySelectorAll('.btn-clean-done[data-camera-target]').forEach(button => {
       button.addEventListener('click', () => openCleaningCamera(button.dataset.cameraTarget));
     });
+    feed.querySelectorAll('[data-open-photo]').forEach(button => {
+      button.addEventListener('click', () => openVehiclePhotoModal(button.dataset.openPhoto, button.dataset.photoTitle || 'Photo'));
+    });
+    feed.querySelectorAll('[data-whatsapp-vehicle]').forEach(button => {
+      button.addEventListener('click', () => shareDccPhotoToWhatsApp(button.dataset.whatsappVehicle));
+    });
   }
 
   function renderDccTaskCard(job, idx) {
@@ -693,8 +705,8 @@
     const plate = parts ? parts[1].trim() : vehicleText;
     const make = job.carMake || job.car_make || vehicle.brandOrModel || vehicle.carMake || (parts && parts[2]) || '';
     const color = job.carColor || job.car_color || vehicle.carColor || '';
-    const packageName = job.packageType || job.packageName || job.package_name || (isEnglish ? 'Daily cleaning' : 'डेली कार क्लीनिंग');
     const photo = job.vehiclePhotoUrl || job.vehicle_photo_url || vehicle.vehiclePhotoUrl || vehicle.photoUrl || vehicle.photo || '';
+    const cleaningProof = job.photoUrl || job.photo_url || '';
     const stopped = Boolean(job.isStopped);
     const isDone = Boolean(job.completedToday) || ['completed', 'car_not_available'].includes(String(job.status || '').toLowerCase());
     const sequence = job.sequenceOrder || job.sequence_order || idx + 1;
@@ -707,9 +719,11 @@
         ? (String(job.status || '').toLowerCase() === 'car_not_available' ? (isEnglish ? 'Car unavailable' : 'गाड़ी उपलब्ध नहीं थी') : (isEnglish ? '✓ Done' : '✓ पूरा'))
         : (isEnglish ? 'Pending' : 'बाकी');
     const statusClass = stopped ? 'is-cancelled' : isDone ? 'is-completed' : 'is-pending';
-    const photoActionText = isDone
-      ? (isEnglish ? '✓ Done · View / retake photo' : '✓ पूरा · फोटो देखें / दोबारा लें')
-      : (isEnglish ? 'Submit cleaning photo' : 'सफाई का फोटो सबमिट करें');
+    const photoActionText = String(job.status || '').toLowerCase() === 'completed'
+      ? (isEnglish ? 'Replace photo' : 'फोटो बदलें')
+      : String(job.status || '').toLowerCase() === 'car_not_available'
+        ? (isEnglish ? 'Submit photo & mark cleaned' : 'फोटो भेजें और सफाई पूरी करें')
+        : (isEnglish ? 'Submit cleaning photo' : 'सफाई का फोटो सबमिट करें');
 
     return `<article class="smart-card staff-task-card staff-dcc-task-card${stopped ? ' card-service-stopped' : isDone ? ' card-cleaned-done' : ''}" data-job-id="${escapeHtml(cameraTarget)}" data-customer-id="${escapeHtml(customerId)}">
       ${stopped ? `<div class="staff-stopped-card-banner" role="status"><strong>🛑 ${isEnglish ? 'Do not clean' : 'काम रोका गया है — सफाई न करें'}</strong><span>${escapeHtml(job.stoppedReason || '')}</span></div>` : ''}
@@ -730,32 +744,63 @@
       <div class="card-vehicle-row">
         <div class="vehicle-details-wrap">
           <span class="vehicle-plate-badge"><span class="vehicle-plate-icon" aria-hidden="true">🚘</span><span class="vehicle-plate-reg"><strong>${escapeHtml(plate || (isEnglish ? 'Vehicle details unavailable' : 'गाड़ी का विवरण उपलब्ध नहीं'))}</strong></span>${make && !parts ? `<span class="vehicle-plate-model">${escapeHtml(make)}</span>` : ''}</span>
-          <span class="package-pill-badge">${escapeHtml(packageName)}</span>
-          ${(color || job.seaterType || job.seater_type) ? `<span class="vehicle-make-color-pill">${escapeHtml([color, job.seaterType || job.seater_type].filter(Boolean).join(' · '))}</span>` : ''}
+          ${(make || color) ? `<span class="vehicle-make-color-pill">${escapeHtml([make, color].filter(Boolean).join(' · '))}</span>` : ''}
         </div>
-        ${photo ? `<button type="button" class="btn-photo-thumb" onclick="openVehiclePhotoModal('${escapeHtml(photo)}', '${escapeHtml(plate)}')" aria-label="${isEnglish ? 'View vehicle photo' : 'गाड़ी की फोटो देखें'}"><img src="${escapeHtml(photo)}" alt="${escapeHtml(plate || 'Vehicle')}" class="card-mini-thumb" loading="lazy"><span class="photo-thumb-label">${isEnglish ? 'Vehicle photo' : 'गाड़ी का फोटो'}</span></button>` : ''}
+        ${photo ? `<button type="button" class="btn-photo-thumb" data-open-photo="${escapeHtml(photo)}" data-photo-title="${escapeHtml(plate)}" aria-label="${isEnglish ? 'View saved vehicle photo' : 'सेव की गई गाड़ी की फोटो देखें'}"><img src="${escapeHtml(photo)}" alt="${escapeHtml(plate || 'Vehicle')}" class="card-mini-thumb" loading="lazy"><span class="photo-thumb-label">${isEnglish ? 'Vehicle photo' : 'गाड़ी की फोटो'}</span></button>` : ''}
       </div>
       ${address ? `<div class="card-address-row"><div class="card-address-content"><span class="addr-icon" aria-hidden="true">📍</span><div class="addr-text-wrap"><span class="addr-primary">${escapeHtml(address)}</span>${job.parkingDetails || job.parking_details ? `<span class="addr-secondary">${escapeHtml(job.parkingDetails || job.parking_details)}</span>` : ''}</div></div>${mapsUrl ? `<a class="btn-card-map-direct" href="${escapeHtml(mapsUrl)}" target="_blank" rel="noopener noreferrer">${isEnglish ? 'Directions ↗' : 'दिशा ↗'}</a>` : ''}</div>` : ''}
       ${job.staffNotes || job.notes ? `<div class="card-notes-row"><span aria-hidden="true">📝</span><div><strong>${isEnglish ? 'Instructions' : 'निर्देश'}:</strong> ${escapeHtml(job.staffNotes || job.notes)}</div></div>` : ''}
+      ${isDone && cleaningProof ? `<div class="dcc-proof-row"><button type="button" data-open-photo="${escapeHtml(cleaningProof)}" data-photo-title="${isEnglish ? 'Daily cleaning proof' : 'डेली क्लीनिंग फोटो प्रमाण'}"><span class="material-symbols-outlined" aria-hidden="true">photo_camera</span>${isEnglish ? 'View submitted photo' : 'जमा की गई फोटो देखें'}</button></div>` : ''}
       <div class="card-status-actions-bar-split">
         ${stopped
           ? `<div class="btn-clean-blocked" role="status">🚫 ${isEnglish ? 'Service stopped — do not clean' : 'सेवा रोकी गई है — सफाई न करें'}</div>`
-          : `<button type="button" class="btn-clean-done${isDone ? ' done-active' : ''}" data-camera-target="${escapeHtml(cameraTarget)}" aria-label="${escapeHtml(photoActionText)}"><span class="material-symbols-outlined" aria-hidden="true">${isDone ? 'task_alt' : 'photo_camera'}</span><span>${escapeHtml(photoActionText)}</span></button>`}
+          : `<button type="button" class="btn-clean-done${isDone ? ' done-active' : ''}" data-camera-target="${escapeHtml(cameraTarget)}" aria-label="${escapeHtml(photoActionText)}"><span class="material-symbols-outlined" aria-hidden="true">photo_camera</span><span>${escapeHtml(photoActionText)}</span></button>`}
+        ${!stopped && isDone && cleaningProof ? `<button type="button" class="btn-clean-wa wa-ready dcc-wa-share-btn" data-whatsapp-vehicle="${escapeHtml(job.vehicleId || vehicle.id || '')}" aria-label="${isEnglish ? 'Share cleaning photo on WhatsApp' : 'सफाई की फोटो WhatsApp पर भेजें'}" title="${isEnglish ? 'Share photo to WhatsApp' : 'फोटो WhatsApp पर भेजें'}"><span class="material-symbols-outlined" aria-hidden="true">chat</span><span>WhatsApp</span></button>` : ''}
         <span class="status-chip ${statusClass}">${escapeHtml(statusText)}</span>
       </div>
     </article>`;
   }
 
   function renderSpecialTaskCard(job, idx) {
-    const name = job.customerName || job.customer_name || job.name || 'Customer';
-    const reg = job.registration_no || job.regNo || job.vehicle || 'Vehicle';
-    const address = job.address || job.address_text || job.location_name || '';
+    const isEnglish = String(state.lang || '').toLowerCase().startsWith('en');
+    const nameRaw = job.customerName || job.customer_name || job.name || 'Customer';
+    const name = !isEnglish && (job.nameHi || job.name_hi) ? (job.nameHi || job.name_hi) : nameRaw;
+    const address = !isEnglish && (job.addressHi || job.address_hi) ? (job.addressHi || job.address_hi) : (job.address || job.address_text || job.location_name || '');
+    const phone = String(job.customerNumber || job.customerPhone || job.phone || '').replace(/\D/g, '');
+    const vehicleText = job.vehicle || job.registration_no || job.regNo || (isEnglish ? 'Vehicle details unavailable' : 'गाड़ी का विवरण उपलब्ध नहीं');
+    const category = isEnglish ? (job.categoryName || job.serviceType || 'Service job') : (job.categoryNameHi || job.categoryName || job.serviceType || 'सर्विस जॉब');
     const status = String(job.status || 'assigned').toLowerCase();
+    const isCompleted = status === 'completed' || status === 'verified';
+    const isCancelled = status === 'cancelled' || status === 'failed';
+    const statusText = isCompleted ? (isEnglish ? 'Completed' : 'काम पूरा हुआ') : isCancelled ? (isEnglish ? 'Cancelled' : 'रद्द') : status === 'in_progress' ? (isEnglish ? 'In progress' : 'काम जारी है') : status === 'enrolled' ? (isEnglish ? 'Ready to start' : 'शुरू करने के लिए तैयार') : (isEnglish ? 'New job' : 'नया काम');
+    const statusClass = isCompleted ? 'job-status-completed' : isCancelled ? 'job-status-cancelled' : status === 'in_progress' ? 'job-status-in-progress' : 'job-status-assigned';
+    const jobId = job.jobId || job.id || job.job_id;
+    const before = Array.isArray(job.beforePhotos) ? job.beforePhotos : [];
+    const after = Array.isArray(job.afterPhotos) ? job.afterPhotos : [];
+    const vehiclePhoto = job.vehiclePhotoUrl || job.vehicle_photo_url || '';
+    const mapUrl = job.googleMapsUrl || job.google_maps_url || (address ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}` : '');
     let action = '';
-    if (status === 'assigned') action = `<button type="button" class="btn-job-action" onclick="enrollJob('${escapeHtml(job.id || job.job_id)}')">📋 Enroll Job</button>`;
-    else if (status === 'enrolled') action = `<button type="button" class="btn-job-action" onclick="openStartJobModal('${escapeHtml(job.id || job.job_id)}')">▶️ Start job</button>`;
-    else if (status === 'in_progress') action = `<button type="button" class="btn-job-action" onclick="openCompleteJobModal('${escapeHtml(job.id || job.job_id)}')">✓ Complete</button>`;
-    return `<article class="smart-card staff-task-card" data-job-id="${escapeHtml(job.id || job.job_id || idx)}"><div class="staff-task-card-heading"><div class="staff-task-card-title"><strong>${escapeHtml(name)}</strong><div>${escapeHtml(job.service_name_snapshot || job.serviceType || 'Service Job')}</div></div><span class="status-chip ${status === 'completed' ? 'is-completed' : 'is-pending'}">${escapeHtml(status)}</span></div><div class="card-vehicle-row"><strong>${escapeHtml(reg)}</strong></div>${address ? `<div class="card-address-row">📍 ${escapeHtml(address)}</div>` : ''}<div class="staff-task-card-actions">${action}</div></article>`;
+    if (status === 'assigned') action = `<button type="button" class="btn-job-action btn-job-start" onclick="enrollJob('${escapeHtml(jobId)}')"><span class="material-symbols-outlined" aria-hidden="true">assignment_add</span>${isEnglish ? 'Accept job' : 'काम स्वीकारें'}</button><button type="button" class="btn-job-action btn-job-cancel" onclick="openCancelJobModal('${escapeHtml(jobId)}')">${isEnglish ? 'Exception' : 'समस्या'}</button>`;
+    else if (status === 'enrolled') action = `<button type="button" class="btn-job-action btn-job-start" onclick="openStartJobModal('${escapeHtml(jobId)}')"><span class="material-symbols-outlined" aria-hidden="true">play_arrow</span>${isEnglish ? 'Start job' : 'काम शुरू करें'}</button><button type="button" class="btn-job-action btn-job-cancel" onclick="openCancelJobModal('${escapeHtml(jobId)}')">${isEnglish ? 'Exception' : 'समस्या'}</button>`;
+    else if (status === 'in_progress') action = `<button type="button" class="btn-job-action btn-job-complete" onclick="openCompleteJobModal('${escapeHtml(jobId)}')"><span class="material-symbols-outlined" aria-hidden="true">task_alt</span>${isEnglish ? 'Complete job' : 'काम पूरा करें'}</button><button type="button" class="btn-job-action btn-job-cancel" onclick="openCancelJobModal('${escapeHtml(jobId)}')">${isEnglish ? 'Exception' : 'समस्या'}</button>`;
+    const proofTiles = [...before.map((url, i) => ({ url, label: `${isEnglish ? 'Before' : 'पहले'} ${i + 1}` })), ...after.map((url, i) => ({ url, label: `${isEnglish ? 'After' : 'बाद'} ${i + 1}` }))];
+    const scheduled = [formatStaffJobDate(job.scheduledDate), job.scheduledTime || job.tentativeTime].filter(Boolean).join(' · ');
+    const jobMoment = formatStaffJobDateTime(job.completedAt || job.startedAt);
+    const vehiclePhotoControl = vehiclePhoto
+      ? `<button type="button" class="btn-photo-thumb" data-open-photo="${escapeHtml(vehiclePhoto)}" data-photo-title="${escapeHtml(vehicleText)}"><img src="${escapeHtml(vehiclePhoto)}" alt="${escapeHtml(vehicleText)}" class="card-mini-thumb" loading="lazy"><span class="photo-thumb-label">${isEnglish ? 'Vehicle' : 'गाड़ी की फोटो'}</span></button>`
+      : '';
+    return `<article class="smart-card staff-task-card staff-special-task-card" data-job-id="${escapeHtml(jobId || idx)}">
+      <div class="card-header-row"><div class="card-title-group"><span class="cust-route-seq-badge special-route-seq-badge">${idx + 1}</span><div class="cust-name-with-audio"><h3 class="cust-full-name">${escapeHtml(name)}</h3>${!isEnglish && name !== nameRaw ? `<span class="cust-bilingual-sub">${escapeHtml(nameRaw)}</span>` : ''}<span class="staff-job-category">${escapeHtml(category)}</span></div><button type="button" class="btn-card-audio" data-name="${escapeHtml(name)}" data-address="${escapeHtml(address)}" aria-label="${isEnglish ? 'Listen to customer and address' : 'नाम और पता सुनें'}"><span class="material-symbols-outlined" aria-hidden="true">volume_up</span></button></div>
+        <span class="status-chip ${isCompleted ? 'is-completed' : isCancelled ? 'is-cancelled' : 'is-pending'}">${escapeHtml(statusText)}</span></div>
+      <div class="card-vehicle-row"><div class="vehicle-details-wrap"><span class="vehicle-plate-badge"><span class="vehicle-plate-icon" aria-hidden="true">🚘</span><strong>${escapeHtml(vehicleText)}</strong></span>${job.carColor || job.carMake ? `<span class="vehicle-make-color-pill">${escapeHtml([job.carMake, job.carColor].filter(Boolean).join(' · '))}</span>` : ''}</div>${vehiclePhotoControl}</div>
+      ${address ? `<div class="card-address-row"><div class="card-address-content"><span class="addr-icon" aria-hidden="true">📍</span><div class="addr-text-wrap"><span class="addr-primary">${escapeHtml(address)}</span>${job.parkingDetails ? `<span class="addr-secondary">${escapeHtml(job.parkingDetails)}</span>` : ''}</div></div>${mapUrl ? `<a class="btn-card-map-direct" href="${escapeHtml(mapUrl)}" target="_blank" rel="noopener noreferrer">${isEnglish ? 'Directions ↗' : 'दिशा ↗'}</a>` : ''}</div>` : ''}
+      ${phone ? `<div class="staff-job-contact-row"><a href="tel:${escapeHtml(phone)}"><span class="material-symbols-outlined" aria-hidden="true">call</span>${escapeHtml(job.customerNumber || job.customerPhone || job.phone)}</a>${scheduled ? `<span><span class="material-symbols-outlined" aria-hidden="true">schedule</span>${escapeHtml(scheduled)}</span>` : ''}</div>` : scheduled ? `<div class="staff-job-contact-row"><span><span class="material-symbols-outlined" aria-hidden="true">schedule</span>${escapeHtml(scheduled)}</span></div>` : ''}
+      ${job.specialInstructions || job.notes ? `<div class="card-notes-row"><span aria-hidden="true">📝</span><div><strong>${isEnglish ? 'Instructions' : 'निर्देश'}:</strong> ${escapeHtml(job.specialInstructions || job.notes)}</div></div>` : ''}
+      <div class="card-special-job-journey"><div class="job-card-journey-bar ${statusClass}"><span>${escapeHtml(statusText)}</span><span class="job-time-chip">${escapeHtml(jobMoment)}</span></div>
+        ${proofTiles.length ? `<div class="job-photos-grid">${proofTiles.map(tile => `<button type="button" class="job-photo-item" data-open-photo="${escapeHtml(tile.url)}" data-photo-title="${escapeHtml(name + ' · ' + tile.label)}"><img src="${escapeHtml(tile.url)}" alt="${escapeHtml(tile.label)}" loading="lazy"><span class="job-photo-label">${escapeHtml(tile.label)}</span></button>`).join('')}</div>` : isCompleted ? `<div class="staff-job-proof-empty">${isEnglish ? 'No completion photos were attached to this job.' : 'इस काम के साथ पूरी होने की फोटो नहीं मिली।'}</div>` : ''}
+        ${action ? `<div class="job-action-buttons-row">${action}</div>` : ''}
+      </div>
+    </article>`;
   }
 
   function speakStaffCustomerDetails(name, address, event) {
@@ -771,6 +816,163 @@
     window.speechSynthesis.cancel();
     window.speechSynthesis.speak(utterance);
   }
+
+  function formatStaffJobDate(value) {
+    if (!value) return '';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    return new Intl.DateTimeFormat(String(state.lang || '').startsWith('en') ? 'en-IN' : 'hi-IN', { day: 'numeric', month: 'short' }).format(date);
+  }
+
+  function formatStaffJobDateTime(value) {
+    if (!value) return '';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    return new Intl.DateTimeFormat(String(state.lang || '').startsWith('en') ? 'en-IN' : 'hi-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }).format(date);
+  }
+
+  function getStaffWhatsAppGroup() {
+    const staffId = state.activeStaffId || 'STF01';
+    return localStorage.getItem('cwp_staff_wa_group_' + staffId) || localStorage.getItem('cwp_staff_wa_group') || '';
+  }
+
+  async function fetchCleaningPhotoFile(photoUrl, vehicle) {
+    if (!photoUrl) throw new Error('Cleaning proof photo is not available.');
+    const response = await fetch(photoUrl, { credentials: 'same-origin' });
+    if (!response.ok) throw new Error('Could not load the saved photo for WhatsApp.');
+    const blob = await response.blob();
+    const mime = blob.type && blob.type.startsWith('image/') ? blob.type : 'image/jpeg';
+    const safeVehicle = String(vehicle || 'Car').replace(/[^a-z0-9_-]/gi, '_');
+    const filename = `CWP_Clean_${safeVehicle}_${Date.now()}.jpg`;
+    const file = typeof File === 'function' ? new File([blob], filename, { type: mime }) : blob;
+    return { blob, file };
+  }
+
+  function buildCleaningPhotoCaption(job) {
+    const vehicle = job.vehicle || job.registration_no || job.vehicles?.[0]?.registrationNo || 'Vehicle';
+    const customer = job.customerName || job.customer_name || job.name || 'Customer';
+    const staff = state.staffData?.staffName || state.activeStaffName || 'CWP Staff';
+    const time = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date());
+    return `🚗 CWP Daily Cleaning Update\nNamaste ${customer} ji, ${vehicle} cleaning photo proof.\nTechnician: ${staff}\nTime: ${time} IST`;
+  }
+
+  async function copyWhatsAppImageToClipboard(blob) {
+    if (!blob || !navigator.clipboard || typeof navigator.clipboard.write !== 'function' || typeof ClipboardItem === 'undefined') return false;
+    try {
+      let pngBlob = blob;
+      if (blob.type !== 'image/png') {
+        const bitmap = await createImageBitmap(blob);
+        const canvas = document.createElement('canvas');
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        canvas.getContext('2d').drawImage(bitmap, 0, 0);
+        bitmap.close && bitmap.close();
+        pngBlob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+      }
+      if (!pngBlob) return false;
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function shareCleaningPhotoToWhatsApp(job, photoUrl, { automatic = false } = {}) {
+    if (!job || !photoUrl) {
+      showToast('सफाई फोटो उपलब्ध नहीं है।', 'warning');
+      return;
+    }
+    state.waShareJob = job;
+    state.waSharePhotoUrl = photoUrl;
+    state.waShareCaption = buildCleaningPhotoCaption(job);
+    state.waShareBlob = null;
+    state.waShareFile = null;
+    try {
+      const photo = await fetchCleaningPhotoFile(photoUrl, job.vehicle || job.registration_no);
+      state.waShareBlob = photo.blob;
+      state.waShareFile = photo.file;
+      if (typeof navigator.share === 'function' && typeof navigator.canShare === 'function' && navigator.canShare({ files: [photo.file] })) {
+        try {
+          await navigator.share({ files: [photo.file], title: 'CWP Cleaning Photo Proof', text: state.waShareCaption });
+          return;
+        } catch (err) {
+          if (err && err.name === 'AbortError') return;
+        }
+      }
+    } catch (err) {
+      if (!automatic) showToast(err.message || 'फोटो WhatsApp के लिए तैयार नहीं हो सकी।', 'warning');
+    }
+    showWhatsAppImageShareModal(job, photoUrl);
+  }
+
+  async function showWhatsAppImageShareModal(job, photoUrl) {
+    const modal = document.getElementById('whatsAppImageShareModal');
+    const image = document.getElementById('waShareModalPreviewImg');
+    const vehicleTag = document.getElementById('waShareModalVehTag');
+    const staffTag = document.getElementById('waShareModalStaffTag');
+    const copyNotice = document.querySelector('#whatsAppImageShareModal .wa-share-copy-notice');
+    const vehicle = job && (job.vehicle || job.registration_no || job.vehicles?.[0]?.registrationNo) || 'गाड़ी';
+    if (image) image.src = photoUrl;
+    if (vehicleTag) vehicleTag.textContent = '🚗 ' + vehicle;
+    if (staffTag) staffTag.textContent = '👨‍🔧 ' + (state.staffData?.staffName || state.activeStaffName || 'Staff');
+    if (modal) modal.style.display = 'flex';
+    const copied = await copyWhatsAppImageToClipboard(state.waShareBlob);
+    if (copyNotice) {
+      copyNotice.textContent = copied
+        ? 'फोटो कॉपी हो चुकी है। WhatsApp चैट में Paste करें और भेजें।'
+        : 'WhatsApp खोलकर फोटो पेस्ट करें। अगर पेस्ट उपलब्ध न हो, तो फोटो डाउनलोड करके अटैच करें।';
+    }
+  }
+
+  async function shareDccPhotoToWhatsApp(vehicleId) {
+    const job = (state.dccJobs || []).find(item => String(item.vehicleId || item.vehicle_id) === String(vehicleId));
+    if (!job || !(job.photoUrl || job.photo_url)) {
+      showToast('सफाई की भेजी गई फोटो नहीं मिली।', 'warning');
+      return;
+    }
+    await shareCleaningPhotoToWhatsApp(job, job.photoUrl || job.photo_url);
+  }
+  window.shareDccPhotoToWhatsApp = shareDccPhotoToWhatsApp;
+
+  function closeWhatsAppImageModal() {
+    const modal = document.getElementById('whatsAppImageShareModal');
+    if (modal) modal.style.display = 'none';
+  }
+  window.closeWhatsAppImageModal = closeWhatsAppImageModal;
+  window.closeWhatsAppImageShareModal = closeWhatsAppImageModal;
+
+  function proceedToWhatsAppChat() {
+    const target = getStaffWhatsAppGroup().trim();
+    let url = 'https://web.whatsapp.com/';
+    if (/^https?:\/\//i.test(target)) url = target;
+    else {
+      const digits = target.replace(/\D/g, '');
+      if (digits.length === 10) url = `https://web.whatsapp.com/send?phone=91${digits}`;
+      else if (digits.length === 12 && digits.startsWith('91')) url = `https://web.whatsapp.com/send?phone=${digits}`;
+    }
+    window.open(url, '_blank', 'noopener');
+    showToast('WhatsApp चैट में फोटो Paste करें और Send दबाएं।', 'info');
+    closeWhatsAppImageModal();
+  }
+  window.proceedToWhatsAppChat = proceedToWhatsAppChat;
+
+  async function copyWaModalImageAgain() {
+    const copied = await copyWhatsAppImageToClipboard(state.waShareBlob);
+    showToast(copied ? 'फोटो क्लिपबोर्ड में कॉपी हो गई।' : 'क्लिपबोर्ड कॉपी नहीं हुई। फोटो डाउनलोड करके भेजें।', copied ? 'success' : 'warning');
+  }
+  window.copyWaModalImageAgain = copyWaModalImageAgain;
+
+  function downloadWaModalImage() {
+    if (!state.waSharePhotoUrl) return;
+    const anchor = document.createElement('a');
+    anchor.href = state.waSharePhotoUrl;
+    anchor.download = 'CWP_Cleaning_Proof_' + Date.now() + '.jpg';
+    anchor.target = '_blank';
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+  }
+  window.downloadWaModalImage = downloadWaModalImage;
 
   function escapeHtml(str) {
     if (!str) return '';
@@ -945,7 +1147,7 @@
       showToast('यह रूट स्टॉप नहीं मिला। सूची रीफ़्रेश करके फिर प्रयास करें।', 'error');
       return;
     }
-    state.currentJobAction = { jobId: job.dccJobId || job.id || job.job_id, vehicleId: job.vehicleId || job.vehicle_id || job.vehicles?.[0]?.id, customerId: job.customerId || job.customer_id, job, type: 'dcc_proof' };
+    state.currentJobAction = { jobId: job.dccJobId || job.id || job.job_id, vehicleId: job.vehicleId || job.vehicle_id || job.vehicles?.[0]?.id, customerId: job.customerId || job.customer_id, job, isRetake: String(job.status || '').toLowerCase() === 'completed' && Boolean(job.photoUrl || job.photo_url), type: 'dcc_proof' };
     state.cleaningPhotoBase64 = '';
     const video = document.getElementById('cleaningCameraFeed');
     const preview = document.getElementById('cameraPreviewImg');
@@ -1130,11 +1332,14 @@
 
   async function confirmAndSaveCleaningPhoto() {
     if (!state.currentJobAction) return;
+    if (state.isSavingCleaningPhoto) return;
     const { vehicleId, customerId } = state.currentJobAction;
+    const isRetake = state.currentJobAction.isRetake;
     if (!state.cleaningPhotoBase64) {
       showToast('पहले गाड़ी या खाली पार्किंग का फोटो लें।', 'warning');
       return;
     }
+    state.isSavingCleaningPhoto = true;
     const carNotPresent = Boolean(document.getElementById('cameraCarNotPresentCheck')?.checked);
     const reason = document.getElementById('cameraNonCompletionReasonSelect')?.value || '';
     const notes = document.getElementById('cameraNonCompletionNotes')?.value || '';
@@ -1145,6 +1350,7 @@
     if (reviewView) reviewView.style.display = 'none';
     if (uploadingView) uploadingView.style.display = 'block';
     try {
+      const jobForShare = state.currentJobAction.job;
       const res = await apiCall('recordDailyCleanWithPhoto', {
         vehicleId,
         customerId,
@@ -1153,12 +1359,17 @@
         mimeType: state.cleaningPhotoMimeType,
         completedAtDevice: new Date().toISOString(),
         carNotPresent,
+        retakePhoto: isRetake,
         tag: carNotPresent ? 'car_not_present' : null,
         status: carNotPresent ? 'car_not_present' : 'completed',
         notes: [carNotPresent ? reason : '', notes].filter(Boolean).join(': ')
       });
       if (res && res.success) {
-        showToast(carNotPresent ? 'खाली पार्किंग का फोटो और कारण दर्ज हुआ।' : 'सफाई पूरी हुई और फोटो प्रमाण सुरक्षित हुआ।', 'success');
+        showToast(carNotPresent
+          ? 'खाली पार्किंग का फोटो और कारण दर्ज हुआ।'
+          : res.photoReplaced ? 'नई फोटो सर्वर पर सेव हुई और पुरानी फोटो बदल दी गई।' : 'सफाई पूरी हुई और फोटो प्रमाण सुरक्षित हुआ।', 'success');
+        const uploadedPhoto = res.photoUrl || `data:${state.cleaningPhotoMimeType};base64,${state.cleaningPhotoBase64}`;
+        window.setTimeout(() => shareCleaningPhotoToWhatsApp(jobForShare, uploadedPhoto, { automatic: true }), 400);
         await loadStaffJobs();
       } else {
         if (uploadingView) uploadingView.style.display = 'none';
@@ -1173,6 +1384,7 @@
       return;
     } finally {
       if (uploadingView && uploadingView.style.display === 'block' && state.cleaningPhotoBase64) closeCleaningCameraModal();
+      state.isSavingCleaningPhoto = false;
     }
   }
   window.confirmAndSaveCleaningPhoto = confirmAndSaveCleaningPhoto;
@@ -1248,6 +1460,8 @@
   // 16. WhatsApp Settings & Language / Theme
   function openStaffWhatsAppGroupModal() {
     const m = document.getElementById('staffWhatsAppGroupModal');
+    const input = document.getElementById('staffWaGroupInput');
+    if (input) input.value = getStaffWhatsAppGroup();
     if (m) m.style.display = 'flex';
   }
   window.openStaffWhatsAppGroupModal = openStaffWhatsAppGroupModal;
@@ -1259,8 +1473,13 @@
   window.closeStaffWhatsAppGroupModal = closeStaffWhatsAppGroupModal;
 
   function saveStaffWhatsAppGroupSetting() {
+    const input = document.getElementById('staffWaGroupInput');
+    const value = (input ? input.value : '').trim();
+    const staffId = state.activeStaffId || 'STF01';
+    localStorage.setItem('cwp_staff_wa_group_' + staffId, value);
+    localStorage.setItem('cwp_staff_wa_group', value);
     closeStaffWhatsAppGroupModal();
-    showToast('व्हाट्सएप सेटिंग्स सुरक्षित की गईं', 'success');
+    showToast('WhatsApp गंतव्य सुरक्षित हो गया।', 'success');
   }
   window.saveStaffWhatsAppGroupSetting = saveStaffWhatsAppGroupSetting;
 
