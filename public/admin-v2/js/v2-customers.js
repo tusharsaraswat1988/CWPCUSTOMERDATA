@@ -1582,6 +1582,21 @@
     }
   }
 
+  function syncEditCustomerFooterVisibility() {
+    const modal = document.getElementById('v2ModalEditCustomer');
+    if (!modal) return;
+    const footer = modal.querySelector('.cwp-v2-modal-footer');
+    const submitBtn = document.getElementById('v2EditBtnSubmit');
+    const closeBtn = footer ? footer.querySelector('[data-overlay-close]') : null;
+    const addrForm = document.getElementById('v2EditAddrForm');
+    const isAddressesTab = state.editForm.currentTab === 'addresses';
+    const isAddrFormOpen = Boolean(addrForm && addrForm.style.display !== 'none');
+
+    if (footer) footer.style.display = (isAddressesTab && isAddrFormOpen) ? 'none' : '';
+    if (submitBtn) submitBtn.style.display = isAddressesTab ? 'none' : '';
+    if (closeBtn) closeBtn.textContent = isAddressesTab ? 'Close' : 'Cancel';
+  }
+
   function switchEditCustomerTab(tabName) {
     state.editForm.currentTab = tabName;
 
@@ -1594,6 +1609,8 @@
     panes.forEach(p => {
       p.classList.toggle('is-active', p.getAttribute('data-edit-pane') === tabName);
     });
+
+    syncEditCustomerFooterVisibility();
   }
 
   function renderEditVehicles() {
@@ -2405,11 +2422,13 @@
       resetAddrForm();
       const form = document.getElementById('v2EditAddrForm');
       if (form) form.style.display = '';
+      syncEditCustomerFooterVisibility();
     });
     const cancelAddrBtn = document.getElementById('v2EditAddrCancelBtn');
     if (cancelAddrBtn) cancelAddrBtn.addEventListener('click', () => {
       const form = document.getElementById('v2EditAddrForm');
       if (form) { form.style.display = 'none'; resetAddrForm(); }
+      syncEditCustomerFooterVisibility();
     });
     const saveAddrBtn = document.getElementById('v2EditAddrSaveBtn');
     if (saveAddrBtn) saveAddrBtn.addEventListener('click', submitAddServiceLocation);
@@ -2498,6 +2517,7 @@
           if (titleEl) titleEl.textContent = 'Edit Address';
           if (form) {
             form.style.display = '';
+            syncEditCustomerFooterVisibility();
             form.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
           }
         });
@@ -2554,6 +2574,7 @@
       const form = document.getElementById('v2EditAddrForm');
       if (form) form.style.display = 'none';
       resetAddrForm();
+      syncEditCustomerFooterVisibility();
       await renderEditAddresses();
       if (window.CWP_ADMIN_V2.toast) {
         window.CWP_ADMIN_V2.toast.success(locationId ? 'Address updated successfully.' : 'Address added successfully.');
