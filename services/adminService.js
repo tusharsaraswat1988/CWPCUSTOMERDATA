@@ -1375,7 +1375,7 @@ async function updateCustomer(custData, adminUser = 'admin') {
       for (const bk of activeDccBookings) {
         await repos.bookings.cancelBooking(bk.id, { notes: `Changed service category to ${normCategory}` }, client).catch(() => null);
       }
-      const existingJobs = await repos.serviceJobs.findByCustomerId(customer.id, { client });
+      const existingJobs = await repos.serviceJobs.findByCustomerId(customer.id, client);
       const isSolar = normCategory === 'Solar Panel Cleaning';
       const sCatId = resolveCanonicalCategory(normCategory);
       const parsedPanelCount = isSolar ? (parseInt(custData.panelCount || custData.panel_count, 10) || customer.panel_count || 10) : null;
@@ -1422,7 +1422,7 @@ async function updateCustomer(custData, adminUser = 'admin') {
     } else {
       // Profile-only edits may update staff on an existing on-demand job, but
       // cannot change/create/cancel service or package records.
-      const existingJobs = await repos.serviceJobs.findByCustomerId(customer.id, { client });
+      const existingJobs = await repos.serviceJobs.findByCustomerId(customer.id, client);
       const existingJob = existingJobs[0];
       if (existingJob && targetStaff) {
         await repos.serviceJobs.assignStaff(existingJob.id, targetStaff.id, {}, client);
@@ -3393,7 +3393,7 @@ async function assignCustomerService(serviceData, adminUser = 'admin') {
     } else {
       // On-Demand Job (Decoupled: does not alter active recurring subscriptions)
       const sCatId = resolveCanonicalCategory(cat);
-      const existingJobs = await repos.serviceJobs.findByCustomerId(customer.id, { client });
+      const existingJobs = await repos.serviceJobs.findByCustomerId(customer.id, client);
       const primaryLoc = await repos.serviceLocations.findPrimaryByCustomerId(customer.id, client);
 
       let jobId = null;

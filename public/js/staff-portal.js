@@ -304,6 +304,8 @@
     const sPhone = data.staffPhone || data.phone || state.staffPhone || '';
     const sPhoto = (data.photoUrl || data.staffPhotoUrl || '').trim();
 
+    updateStaffGreeting(sName);
+
     const nameEl = document.getElementById('staffNameHeader');
     if (nameEl) nameEl.textContent = sName;
 
@@ -390,6 +392,40 @@
     }
   }
   window.populateStaffProfile = populateStaffProfile;
+
+  function updateStaffGreeting(name) {
+    const nameEl = document.getElementById('staffHeaderName');
+    if (!nameEl) return;
+    const firstName = String(name || '').trim().split(/\s+/)[0] || 'Staff';
+    nameEl.textContent = firstName;
+  }
+
+  function hasOtherJobRoles(data) {
+    const otherCapabilities = ['car_washing', 'solar_cleaning', 'detailing'];
+    if (Array.isArray(data && data.serviceCapabilities)) {
+      return data.serviceCapabilities.some(cap => otherCapabilities.includes(String(cap).toLowerCase()));
+    }
+    return Boolean(data && (data.can_car_wash || data.can_solar || data.can_detailing));
+  }
+
+  function updateStaffRoleNotice(data) {
+    const otherJobsTab = document.getElementById('pillOtherJobs');
+    const notice = document.getElementById('staffRoleNotice');
+    const noticeText = document.getElementById('staffRoleNoticeText');
+    const isDccOnly = Boolean(data && data.isDccEligible) && !hasOtherJobRoles(data);
+
+    if (otherJobsTab) otherJobsTab.hidden = isDccOnly;
+    if (notice) notice.hidden = !isDccOnly;
+    if (noticeText && isDccOnly) {
+      const isEnglish = (localStorage.getItem('cwp_lang') || 'hi').toLowerCase().startsWith('en');
+      noticeText.textContent = isEnglish
+        ? 'This account is assigned to DCC work only. For other job roles, please contact support.'
+        : 'आपका अकाउंट केवल DCC काम के लिए है। अन्य काम की भूमिकाओं के लिए सहायता से संपर्क करें।';
+    }
+
+    if (isDccOnly && state.activeFilter === 'other_jobs') setStaffFilter('daily_car_cleaning');
+    return isDccOnly;
+  }
 
   function updateRouteProgressBar() {
     const dcc = state.dccJobs || [];
@@ -478,10 +514,10 @@
 
       if (res.staffName) {
         state.activeStaffName = res.staffName;
-        const nameEl = document.getElementById('staffHeaderName');
-        if (nameEl) nameEl.textContent = res.staffName;
+        updateStaffGreeting(res.staffName);
       }
 
+      updateStaffRoleNotice(res);
       populateStaffProfile(res);
       updateRouteProgressBar();
       updateFilterCounts();
@@ -497,6 +533,10 @@
 
   // 11. Filtering and Rendering
   function setStaffFilter(filter) {
+    if (filter === 'other_jobs' && state.staffData && state.staffData.isDccEligible && !hasOtherJobRoles(state.staffData)) {
+      updateStaffRoleNotice(state.staffData);
+      return;
+    }
     state.activeFilter = filter;
 
     const pillDaily = document.getElementById('pillDailyClean');
@@ -551,14 +591,6 @@
       document.body.classList.toggle('staff-active-today', isDaily);
       document.body.classList.toggle('staff-active-jobs', isOther);
       document.body.classList.toggle('staff-active-profile', isSettings);
-      const pageTitle = document.getElementById('pageMainTitle');
-      if (pageTitle) {
-        const isEnglish = (localStorage.getItem('cwp_lang') || 'hi').toLowerCase().startsWith('en');
-        if (!isEnglish) pageTitle.textContent = 'स्टाफ ऐप';
-        else if (isOther) pageTitle.textContent = 'Jobs';
-        else if (isSettings) pageTitle.textContent = 'Profile';
-        else pageTitle.textContent = 'Today';
-      }
     }
   }
   window.setStaffFilter = setStaffFilter;

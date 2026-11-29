@@ -29,10 +29,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&family=Noto+Sans+Devanagari:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/css/style.css?v=3.5.6">
+  <link rel="stylesheet" href="/css/style.css?v=3.6.0">
   <link rel="stylesheet" href="/css/m3-tokens.css?v=3.5.5">
   <link rel="stylesheet" href="/css/staff-m3.css?v=3.5.6">
-  <link rel="stylesheet" href="/css/staff-redesign.css?v=1.0.12">
+  <link rel="stylesheet" href="/css/staff-redesign.css?v=1.0.13">
   <style>
   .is-hidden, [hidden], .header-dropdown-wrap.is-hidden, .header-account-trigger.is-hidden { display: none !important; }
   </style>
@@ -46,7 +46,7 @@
     </a>
     <div class="brand-separator" aria-hidden="true"></div>
     <div class="header-context">
-    <h1 class="header-app-title" id="pageMainTitle">स्टाफ पोर्टल</h1>
+    <h1 class="header-app-title staff-greeting" id="pageMainTitle"><span class="staff-greeting-prefix">Hi,</span> <span class="staff-greeting-name" id="staffHeaderName">Staff</span></h1>
     </div></div>
     <div class="header-utility-group staff-header-utility">
     <button type="button" id="staffPwaInstallBtn" class="header-util-btn pwa-install-header-btn" onclick="triggerPwaInstallPrompt()" style="display: none;" title="Install CWP Staff App on your device">
@@ -168,6 +168,10 @@
     </div>
     <div id="staffNewTaskAlertBanner" style="display: none;"></div>
     <div id="staffOfflineBannerContainer" style="display: none;"></div>
+    <div id="staffRoleNotice" class="staff-role-notice" role="status" hidden>
+      <span class="material-symbols-outlined" aria-hidden="true">info</span>
+      <span id="staffRoleNoticeText"></span>
+    </div>
     <div id="otherJobsFilterBar" class="other-jobs-subfilter-bar" style="display: none;" role="tablist" aria-label="Other Jobs Categories">
     <button type="button" class="other-job-chip active" id="chipOtherAll" role="tab" aria-selected="true" data-filter="all" onclick="setOtherJobsSubFilter('all')">
     <span>सभ६ (All)</span>
@@ -825,8 +829,8 @@
   var initialMode = "<?= typeof initialMode !== 'undefined' ? initialMode : 'staff' ?>";
   var webAppBaseUrl = "<?= typeof webAppUrl !== 'undefined' ? webAppUrl : '' ?>";
   </script>
-  <script src="/js/staff-portal.js?v=3.5.9"></script>
-  <script src="/js/staff-redesign.js?v=1.0.4" defer></script>
+  <script src="/js/staff-portal.js?v=3.6.0"></script>
+  <script src="/js/staff-redesign.js?v=1.0.5" defer></script>
 </body>
 </html>
 

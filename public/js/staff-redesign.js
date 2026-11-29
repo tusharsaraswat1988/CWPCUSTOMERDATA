@@ -283,14 +283,6 @@
     if (heading) heading.textContent = isEnglish ? "Today's route" : 'आज का रूट';
     var jobsHeading = document.getElementById('staffJobsHeading');
     if (jobsHeading) jobsHeading.textContent = isEnglish ? 'Assigned jobs' : 'आज के असाइन किए गए काम';
-    var pageTitle = document.getElementById('pageMainTitle');
-    var staffContent = document.getElementById('staffContent');
-    if (pageTitle && staffContent && staffContent.style.display !== 'none') {
-      if (!isEnglish) pageTitle.textContent = 'स्टाफ ऐप';
-      else if (document.getElementById('pillOtherJobs')?.classList.contains('active')) pageTitle.textContent = 'Jobs';
-      else if (document.getElementById('pillStaffSettings')?.classList.contains('active')) pageTitle.textContent = 'Profile';
-      else pageTitle.textContent = 'Today';
-    }
   }
 
   function updateActiveDestination() {

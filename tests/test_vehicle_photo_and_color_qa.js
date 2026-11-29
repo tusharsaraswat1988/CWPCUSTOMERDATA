@@ -164,7 +164,7 @@ async function runTests() {
 
   const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'Index.html'), 'utf8');
   assert.match(indexHtml, /id="imageModal"/i, 'Index.html must have #imageModal container');
-  assert.match(indexHtml, /staff-portal\.js\?v=3\.5\.9/i, 'Index.html must load bumped staff-portal.js?v=3.5.9');
+  assert.match(indexHtml, /staff-portal\.js\?v=3\.6\.0/i, 'Index.html must load bumped staff-portal.js?v=3.6.0');
 
   console.log('  ✅ PASS: Staff Portal renders vehicle photo thumbnail with modal preview.');
 

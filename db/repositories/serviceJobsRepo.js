@@ -126,7 +126,10 @@ async function findByIdForUpdate(id, client) {
 }
 
 async function findByCustomerId(customerId, client = null) {
-  return findAll({ customerId, client });
+  const resolvedClient = (client && typeof client === 'object' && typeof client.query !== 'function' && 'client' in client)
+    ? client.client
+    : client;
+  return findAll({ customerId, client: resolvedClient });
 }
 
 async function findByBookingId(bookingId, client = null) {

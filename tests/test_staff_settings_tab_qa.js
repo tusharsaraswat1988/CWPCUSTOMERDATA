@@ -20,6 +20,7 @@ console.log('===============================================================\n')
 
 const staffPortalCode = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'staff-portal.js'), 'utf8');
 const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'Index.html'), 'utf8');
+const staffCss = fs.readFileSync(path.join(__dirname, '..', 'public', 'css', 'staff-redesign.css'), 'utf8');
 
 // 1. Static Contract & DOM Verification
 console.log('--- Test 1: Static DOM Verification in Index.html ---');
@@ -29,6 +30,11 @@ assert.ok(indexHtml.includes('id="pillStaffSettings"'), '1.3 #pillStaffSettings 
 assert.ok(indexHtml.includes('onclick="setStaffFilter(\'settings\')"'), '1.4 onclick="setStaffFilter(\'settings\')" bound');
 assert.ok(indexHtml.includes('id="staffPortalProfileDetailsCard"'), '1.5 #staffPortalProfileDetailsCard exists');
 assert.ok(indexHtml.includes('id="staffInlineProgressChip"'), '1.6 #staffInlineProgressChip exists');
+assert.ok(indexHtml.includes('class="header-app-title staff-greeting"'), '1.7 Header uses the staff greeting');
+assert.ok(indexHtml.includes('id="staffHeaderName"'), '1.8 Header has a dynamic staff first-name target');
+assert.ok(indexHtml.includes('id="staffRoleNotice"'), '1.9 DCC-only role notice exists');
+assert.ok(staffPortalCode.includes('updateStaffRoleNotice'), '1.10 Jobs navigation follows staff capabilities');
+assert.ok(staffCss.includes('.staff-greeting-name') && staffCss.includes('font-weight: 500'), '1.11 Greeting uses a medium, non-bold weight');
 console.log('✅ PASS 1: All required DOM elements present in Index.html.');
 
 // 2. Behavioral Simulation in JS DOM mock
@@ -106,6 +112,9 @@ const elements = {
   countDailyClean: new MockElement('countDailyClean', 'span'),
   countOtherJobs: new MockElement('countOtherJobs', 'span'),
   pageMainTitle: new MockElement('pageMainTitle', 'h1'),
+  staffHeaderName: new MockElement('staffHeaderName', 'span'),
+  staffRoleNotice: new MockElement('staffRoleNotice', 'div'),
+  staffRoleNoticeText: new MockElement('staffRoleNoticeText', 'span'),
   staffBottomNav: new MockElement('staffBottomNav', 'nav')
 };
 
@@ -114,6 +123,7 @@ elements.pillDailyClean.classList.add('active');
 elements.pillDailyClean.setAttribute('aria-current', 'page');
 elements.staffJobsPanel.style.display = 'block';
 elements.staffSettingsPanel.style.display = 'none';
+elements.pageMainTitle.textContent = 'Hi, ';
 
 const localStorageMock = {
   store: {},
@@ -151,15 +161,15 @@ assert.strictEqual(elements.pillStaffSettings.getAttribute('aria-current'), 'pag
 assert.strictEqual(elements.pillDailyClean.classList.contains('active'), false, '2.5 pillDailyClean must lose .active');
 assert.strictEqual(elements.pillOtherJobs.classList.contains('active'), false, '2.6 pillOtherJobs must lose .active');
 assert.strictEqual(mockDocument.body.classList.contains('staff-active-profile'), true, '2.7 body must have staff-active-profile');
-assert.strictEqual(elements.pageMainTitle.textContent, 'स्टाफ ऐप', '2.8 pageMainTitle matches default Hindi locale');
+assert.strictEqual(elements.pageMainTitle.textContent, 'Hi, ', '2.8 Tab navigation keeps the greeting in the header');
 
 console.log('✅ PASS 2.1: Clicking Settings correctly activates Settings view.');
 
-// Test 2.2: English Locale Profile Title
+// Test 2.2: Header greeting stays stable across tabs
 localStorageMock.setItem('cwp_lang', 'en');
 mockWindow.setStaffFilter('settings');
-assert.strictEqual(elements.pageMainTitle.textContent, 'Profile', '2.9 pageMainTitle is "Profile" in English');
-console.log('✅ PASS 2.2: English locale pageTitle correctly displays "Profile".');
+assert.strictEqual(elements.pageMainTitle.textContent, 'Hi, ', '2.9 Profile tab keeps the greeting');
+console.log('✅ PASS 2.2: Profile tab keeps the staff greeting.');
 
 // Test 2.3: Switch to other_jobs
 mockWindow.setStaffFilter('other_jobs');
@@ -167,18 +177,26 @@ assert.strictEqual(elements.staffJobsPanel.style.display, 'block', '2.10 staffJo
 assert.strictEqual(elements.staffSettingsPanel.style.display, 'none', '2.11 staffSettingsPanel hidden on other_jobs');
 assert.strictEqual(elements.pillOtherJobs.classList.contains('active'), true, '2.12 pillOtherJobs is active');
 assert.strictEqual(elements.pillStaffSettings.classList.contains('active'), false, '2.13 pillStaffSettings inactive');
-assert.strictEqual(elements.pageMainTitle.textContent, 'Jobs', '2.14 pageMainTitle is "Jobs" in English');
+assert.strictEqual(elements.pageMainTitle.textContent, 'Hi, ', '2.14 Jobs tab keeps the greeting');
 
-console.log('✅ PASS 2.3: Switching to Jobs activates Jobs view.');
+console.log('✅ PASS 2.3: Switching to Jobs keeps the staff greeting.');
 
 // Test 2.4: Switch to daily_car_cleaning
 mockWindow.setStaffFilter('daily_car_cleaning');
 assert.strictEqual(elements.staffJobsPanel.style.display, 'block', '2.15 staffJobsPanel visible on daily_car_cleaning');
 assert.strictEqual(elements.staffSettingsPanel.style.display, 'none', '2.16 staffSettingsPanel hidden');
 assert.strictEqual(elements.pillDailyClean.classList.contains('active'), true, '2.17 pillDailyClean is active');
-assert.strictEqual(elements.pageMainTitle.textContent, 'Today', '2.18 pageMainTitle is "Today" in English');
+assert.strictEqual(elements.pageMainTitle.textContent, 'Hi, ', '2.18 Daily tab keeps the greeting');
 
-console.log('✅ PASS 2.4: Switching to Today activates Today route view.');
+console.log('✅ PASS 2.4: Switching to the daily route keeps the staff greeting.');
+
+// Test 2.5: A DCC-only staff member sees guidance instead of the Jobs tab
+mockWindow.CWP_STAFF.state.staffData = { isDccEligible: true, serviceCapabilities: ['daily_car_cleaning'] };
+mockWindow.setStaffFilter('other_jobs');
+assert.strictEqual(elements.pillOtherJobs.hidden, true, '2.19 Jobs tab is hidden for DCC-only staff');
+assert.strictEqual(elements.staffRoleNotice.hidden, false, '2.20 Role guidance is shown for DCC-only staff');
+assert.ok(elements.staffRoleNoticeText.textContent.includes('contact support'), '2.21 Role guidance directs staff to support');
+console.log('✅ PASS 2.5: DCC-only staff receive role guidance without an irrelevant Jobs tab.');
 
 // 3. Preferences Verification
 console.log('\n--- Test 3: Language & Theme Preferences Toggle ---');
@@ -211,6 +229,7 @@ mockWindow.populateStaffProfile({
   salary: 18000
 });
 
+assert.strictEqual(elements.staffHeaderName.textContent, 'Ramesh', '4.0 Header greeting uses the staff first name');
 assert.strictEqual(elements.staffNameHeader.textContent, 'Ramesh Kumar', '4.1 staffNameHeader populated');
 assert.strictEqual(elements.staffIdHeader.textContent, 'ID: STF01', '4.2 staffIdHeader populated');
 assert.strictEqual(elements.staffPhoneSubtitle.textContent, '9876543210', '4.3 staffPhoneSubtitle populated');

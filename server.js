@@ -2002,7 +2002,7 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('Permissions-Policy', 'camera=(self), geolocation=(self), microphone=()');
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; script-src 'self' 'unsafe-inline' https://maps.googleapis.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https://res.cloudinary.com https://*.tile.openstreetmap.org https://tile.openstreetmap.org https://maps.gstatic.com https://maps.googleapis.com https://*.ggpht.com; connect-src 'self' https://maps.googleapis.com https://tile.openstreetmap.org https://*.tile.openstreetmap.org; font-src 'self' data: https://fonts.gstatic.com; worker-src 'self' blob:; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
+    "default-src 'self'; script-src 'self' 'unsafe-inline' https://maps.googleapis.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https://res.cloudinary.com https://*.tile.openstreetmap.org https://tile.openstreetmap.org https://maps.gstatic.com https://maps.googleapis.com https://*.ggpht.com; connect-src 'self' https://fonts.googleapis.com https://maps.googleapis.com https://tile.openstreetmap.org https://*.tile.openstreetmap.org; font-src 'self' data: https://fonts.gstatic.com; worker-src 'self' blob:; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
   );
   if (process.env.NODE_ENV === 'production' && adminSecurityService.isHttpsRequest(req)) {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
@@ -3316,7 +3316,7 @@ const server = http.createServer(async (req, res) => {
 
           if ((!cleanPhone && !staffId) || !pin) {
             res.writeHead(400, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: 'à¤ªà¤‚à¤œà¥€à¤•à¥ƒà¤¤ à¤®à¥‹à¤¬à¤¾à¤‡à¤² à¤¨à¤‚à¤¬à¤° à¤”à¤° 6-à¤…à¤‚à¤•à¥‹à¤‚ à¤•à¤¾ à¤ªà¤¿à¤¨ à¤¦à¥‹à¤¨à¥‹à¤‚ à¤†à¤µà¤¶à¥à¤¯à¤• à¤¹à¥ˆà¤‚à¥¤' }));
+            return res.end(JSON.stringify({ success: false, error: 'पंजीकृत मोबाइल नंबर और 6-अंकों का पिन दोनों आवश्यक हैं।' }));
           }
 
           if (isNeonPrimaryActive()) {
@@ -3387,18 +3387,18 @@ const server = http.createServer(async (req, res) => {
           if (!staff) {
             recordFailedLogin(clientIp, rateKey);
             res.writeHead(404, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: 'à¤¯à¤¹ à¤®à¥‹à¤¬à¤¾à¤‡à¤² à¤¨à¤‚à¤¬à¤° à¤¯à¤¾ à¤¸à¥à¤Ÿà¤¾à¤« à¤†à¤ˆà¤¡à¥€ à¤ªà¤‚à¤œà¥€à¤•à¥ƒà¤¤ à¤¨à¤¹à¥€à¤‚ à¤®à¤¿à¤²à¤¾à¥¤' }));
+            return res.end(JSON.stringify({ success: false, error: 'यह मोबाइल नंबर या स्टाफ आईडी पंजीकृत नहीं मिला।' }));
           }
 
           const isActive = staff.active !== undefined ? (staff.active === true || staff.active === 'Yes' || staff.active === 'yes' || staff.active === 'Active') : true;
           if (!isActive) {
             res.writeHead(403, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, inactive: true, error: 'à¤†à¤ªà¤•à¤¾ à¤¸à¥à¤Ÿà¤¾à¤« à¤…à¤•à¤¾à¤‰à¤‚à¤Ÿ à¤¨à¤¿à¤·à¥à¤•à¥à¤°à¤¿à¤¯ (Inactive) à¤•à¤° à¤¦à¤¿à¤¯à¤¾ à¤—à¤¯à¤¾ à¤¹à¥ˆà¥¤ à¤•à¥ƒà¤ªà¤¯à¤¾ à¤…à¤ªà¤¨à¥‡ à¤à¤¡à¤®à¤¿à¤¨ à¤¸à¥‡ à¤¸à¤‚à¤ªà¤°à¥à¤• à¤•à¤°à¥‡à¤‚à¥¤' }));
+            return res.end(JSON.stringify({ success: false, inactive: true, error: 'आपका स्टाफ अकाउंट निष्क्रिय कर दिया गया है। कृपया अपने एडमिन से संपर्क करें।' }));
           }
 
           if (!staff.pin || !isValidCredentialFormat(staff.pin)) {
             res.writeHead(401, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: 'à¤‡à¤¸ à¤¸à¥à¤Ÿà¤¾à¤« à¤…à¤•à¤¾à¤‰à¤‚à¤Ÿ à¤•à¥‡ à¤²à¤¿à¤ à¤ªà¤¿à¤¨ à¤¸à¥‡à¤Ÿ à¤¨à¤¹à¥€à¤‚ à¤¹à¥ˆà¥¤ à¤•à¥ƒà¤ªà¤¯à¤¾ à¤à¤¡à¤®à¤¿à¤¨ à¤¸à¥‡ à¤¸à¤‚à¤ªà¤°à¥à¤• à¤•à¤°à¥‡à¤‚à¥¤' }));
+            return res.end(JSON.stringify({ success: false, error: 'इस स्टाफ अकाउंट के लिए पिन सेट नहीं है। कृपया एडमिन से संपर्क करें।' }));
           }
 
           const isPinValid = verifyPin(pin, staff.pin);
@@ -3421,7 +3421,7 @@ const server = http.createServer(async (req, res) => {
                 return res.end(JSON.stringify({
                   success: false,
                   sessionConflict: true,
-                  error: 'à¤¯à¤¹ à¤¸à¥à¤Ÿà¤¾à¤« à¤…à¤•à¤¾à¤‰à¤‚à¤Ÿ à¤ªà¤¹à¤²à¥‡ à¤¸à¥‡ à¤•à¤¿à¤¸à¥€ à¤…à¤¨à¥à¤¯ à¤®à¥‹à¤¬à¤¾à¤‡à¤²/à¤¡à¤¿à¤µà¤¾à¤‡à¤¸ à¤ªà¤° à¤à¤•à¥à¤Ÿà¤¿à¤µ à¤¹à¥ˆà¥¤ à¤¸à¥à¤°à¤•à¥à¤·à¤¾ à¤”à¤° à¤—à¥‹à¤ªà¤¨à¥€à¤¯à¤¤à¤¾ à¤•à¥‡ à¤²à¤¿à¤ à¤¨à¤¯à¤¾ à¤²à¥‰à¤—à¤¿à¤¨ à¤¬à¥à¤²à¥‰à¤• à¤•à¤¿à¤¯à¤¾ à¤—à¤¯à¤¾ à¤¹à¥ˆà¥¤ à¤•à¥ƒà¤ªà¤¯à¤¾ à¤ªà¤¹à¤²à¥‡ à¤ªà¥à¤°à¤¾à¤¨à¥‡ à¤«à¥‹à¤¨ à¤¸à¥‡ à¤²à¥‰à¤—à¤†à¤‰à¤Ÿ à¤•à¤°à¥‡à¤‚ à¤¯à¤¾ à¤à¤¡à¤®à¤¿à¤¨ à¤¸à¥‡ à¤°à¥€à¤¸à¥‡à¤Ÿ à¤•à¤°à¤µà¤¾à¤à¤‚à¥¤'
+                  error: 'यह स्टाफ अकाउंट पहले से किसी दूसरे फोन या डिवाइस पर सक्रिय है। सुरक्षा के लिए नया लॉगिन रोका गया है। कृपया पुराने फोन से लॉगआउट करें या एडमिन से रीसेट करवाएं।'
                 }));
               }
             }
@@ -3451,7 +3451,7 @@ const server = http.createServer(async (req, res) => {
           } else {
             recordFailedLogin(clientIp, rateKey);
             res.writeHead(401, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: 'à¤—à¤²à¤¤ 6-à¤¡à¤¿à¤œà¤¿à¤Ÿ à¤ªà¤¾à¤¸à¤µà¤°à¥à¤¡! à¤•à¥ƒà¤ªà¤¯à¤¾ à¤¸à¤¹à¥€ à¤ªà¤¿à¤¨ à¤¦à¤°à¥à¤œ à¤•à¤°à¥‡à¤‚à¥¤' }));
+            return res.end(JSON.stringify({ success: false, error: 'गलत 6-अंकों का पिन। कृपया सही पिन दर्ज करें।' }));
           }
         }
 
@@ -9178,7 +9178,7 @@ const server = http.createServer(async (req, res) => {
     content = content.replace(/<\?=\s*typeof\s+webAppUrl\s*!==\s*'undefined'\s*\?\s*webAppUrl\s*:[^?]*\?>/g, '');
 
     // Force latest asset version cache-buster across ALL routes
-    const ACTIVE_ASSET_REV = '3.5.9';
+    const ACTIVE_ASSET_REV = '3.6.0';
     content = content.replace(/\/js\/staff-portal\.js(?:\?v=[^"'\s>]+)?/g, `/js/staff-portal.js?v=${ACTIVE_ASSET_REV}`);
     content = content.replace(/\/css\/style\.css(?:\?v=[^"'\s>]+)?/g, `/css/style.css?v=${ACTIVE_ASSET_REV}`);
 
@@ -9317,14 +9317,20 @@ if (require.main === module) {
         const ms = msUntilISTTime(5, 0);
         setTimeout(async () => {
           try {
-            if (typeof dccService !== 'undefined' && dccService.generateDailyJobs) {
-              await dccService.generateDailyJobs();
-              console.log('[Scheduler] DCC daily jobs generated at 05:00 IST');
-            }
+            const generated = await repos.dccDailyJobs.generateForDate(repos.routes.getTodayIstDate());
+            console.log(`[Scheduler] DCC daily jobs generated at 05:00 IST (${generated.length} created/updated)`);
           } catch (e) { console.error('[Scheduler] DCC generation error:', e.message); }
           scheduleDCCGeneration();
         }, ms);
         console.log('[Scheduler] DCC job generation in ' + Math.round(ms/60000) + 'min');
+      }
+      async function catchUpDCCGeneration() {
+        try {
+          const generated = await repos.dccDailyJobs.generateForDate(repos.routes.getTodayIstDate());
+          console.log(`[Scheduler] DCC startup catch-up complete (${generated.length} created/updated)`);
+        } catch (e) {
+          console.error('[Scheduler] DCC startup catch-up failed:', e.message);
+        }
       }
       function scheduleDCCMissed() {
         const ms = msUntilISTTime(23, 55);
@@ -9351,6 +9357,7 @@ if (require.main === module) {
         } catch (e) { console.error('[Scheduler] Auto-verify error:', e.message); }
       }
       scheduleDCCGeneration();
+      catchUpDCCGeneration();
       scheduleDCCMissed();
       setInterval(autoVerifyServiceJobs, 60 * 60 * 1000);
       autoVerifyServiceJobs();

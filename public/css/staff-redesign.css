@@ -40,12 +40,18 @@ body.staff-mode-active .top-header {
 
 body.staff-mode-active .top-header .header-inner { min-height: 56px; }
 body.staff-mode-active .top-header .header-app-title { font-size: 16px !important; letter-spacing: 0 !important; }
+body.staff-mode-active .top-header .staff-greeting { display: flex; align-items: baseline; gap: 5px; font-weight: 500 !important; }
+body.staff-mode-active .top-header .staff-greeting-prefix { color: rgb(255 255 255 / 76%); font-weight: 400; }
+body.staff-mode-active .top-header .staff-greeting-name { color: #fff; font-weight: 500; }
 body.staff-mode-active .top-header .brand-logo-img { width: 34px !important; height: 34px !important; max-height: 34px !important; object-fit: contain !important; }
 body.staff-mode-active .staff-header-utility { min-height: 48px; }
 body.staff-mode-active .staff-offline-badge { min-height: 36px; align-items: center; border-radius: 999px; padding: 0 12px; font-size: 12px; font-weight: 700; }
 body.staff-mode-active #staffPwaInstallBanner { display: none !important; }
 body.staff-mode-active #staffContent { padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px)) !important; }
 body.staff-mode-active #staffJobsPanel { display: block; }
+body.staff-mode-active .staff-role-notice:not([hidden]) { display: flex; align-items: flex-start; gap: 9px; margin: 0 0 12px; padding: 10px 12px; color: var(--staff-muted); background: #edf4f7; border: 1px solid #d5e3e9; border-radius: 12px; font-size: 12px; line-height: 1.5; }
+body.staff-mode-active .staff-role-notice .material-symbols-outlined { flex: 0 0 auto; color: var(--staff-primary); font-size: 18px; }
+body.staff-mode-active #pillOtherJobs[hidden] { display: none !important; }
 body.staff-mode-active .staff-destination-heading { display: none; margin: 2px 0 10px; color: var(--staff-ink); font-size: 19px; font-weight: 750; line-height: 1.4; }
 body.staff-active-jobs .staff-destination-heading { display: block; }
 

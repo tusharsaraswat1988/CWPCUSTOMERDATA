@@ -108,7 +108,8 @@ async function generateForDate(istDate = null, { staffId = null, vehicleId = nul
              route_id = EXCLUDED.route_id,
              route_stop_id = EXCLUDED.route_stop_id,
              updated_at = CURRENT_TIMESTAMP
-       WHERE public.dcc_daily_jobs.actual_staff_id IS NULL
+       WHERE public.dcc_daily_jobs.status = 'auto_generated'
+         AND public.dcc_daily_jobs.actual_staff_id IS NULL
          AND public.dcc_daily_jobs.photo_url IS NULL
        RETURNING *`,
       [

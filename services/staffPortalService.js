@@ -39,7 +39,10 @@ function resolveHistoryCategoryFilter(rawCategory) {
 function computeStaffDataVersion(data) {
   const str = JSON.stringify({
     staffId: data.staffId,
-    dc: (data.dailyCarCleaning || []).map(c => [c.customerName, c.vehicle, c.active, c.isStopped, c.status, c.completedToday]),
+    staffName: data.staffName,
+    workType: data.workType,
+    serviceCapabilities: data.serviceCapabilities,
+    dc: (data.dailyCarCleaning || []).map(c => [c.customerName, c.vehicle, c.active, c.isStopped, c.stoppedReason, c.status, c.completedToday]),
     cw: (data.carWashing || []).map(j => [j.jobId || j.id, j.status, j.startedAt, j.completedAt, j.cancellationReason]),
     sc: (data.solarCleaning || []).map(j => [j.jobId || j.id, j.status, j.startedAt, j.completedAt, j.cancellationReason]),
     oj: (data.otherJobs || []).map(j => [j.jobId || j.id, j.status, j.startedAt, j.completedAt, j.serviceCategoryId, j.seaterType, j.panelCount, j.cancellationReason])
@@ -96,9 +99,11 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
   // Batch-load all N service_locations per customer & active temp cover routes for this staff
   const locsByCust = new Map();
   const coverRouteIds = new Set();
+  const stoppedSubscriptionByVehicle = new Map();
   if (dccJobs.length > 0) {
     const custIds = [...new Set(dccJobs.map(dj => dj.customer_id).filter(Boolean))];
-    const [locsRes, covRes] = await Promise.all([
+    const vehicleIds = [...new Set(dccJobs.map(dj => dj.vehicle_id).filter(Boolean))];
+    const [locsRes, covRes, stoppedRes] = await Promise.all([
       custIds.length > 0
         ? db.query(
             'SELECT * FROM public.service_locations WHERE customer_id = ANY($1::uuid[]) AND deleted_at IS NULL ORDER BY is_primary DESC, created_at ASC',
@@ -110,13 +115,30 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
          WHERE cover_staff_id = $1 AND is_active = TRUE
            AND start_date <= $2::date AND end_date >= $2::date`,
         [staff.id, currentDate]
-      ).catch(() => ({ rows: [] }))
+      ).catch(() => ({ rows: [] })),
+      vehicleIds.length > 0
+        ? db.query(
+            `SELECT DISTINCT ON (sv.vehicle_id)
+                    sv.vehicle_id, sub.status, sub.stopped_reason
+             FROM public.subscription_vehicles sv
+             JOIN public.subscriptions sub ON sub.id = sv.subscription_id
+             WHERE sv.vehicle_id = ANY($1::uuid[])
+               AND sub.service_category_id = 'daily_car_cleaning'
+               AND sub.deleted_at IS NULL
+               AND sub.status IN ('active', 'stopped')
+             ORDER BY sv.vehicle_id,
+                      CASE WHEN sub.status = 'active' THEN 0 ELSE 1 END,
+                      sub.updated_at DESC NULLS LAST`,
+            [vehicleIds]
+          ).catch(() => ({ rows: [] }))
+        : Promise.resolve({ rows: [] })
     ]);
     for (const l of locsRes.rows) {
       if (!locsByCust.has(l.customer_id)) locsByCust.set(l.customer_id, []);
       locsByCust.get(l.customer_id).push(l);
     }
     for (const cr of covRes.rows) coverRouteIds.add(String(cr.route_id));
+    for (const sub of stoppedRes.rows) stoppedSubscriptionByVehicle.set(String(sub.vehicle_id), sub);
   }
 
   // 5. Non-DCC job completions are tracked directly on service_jobs.status ('completed' / 'verified')
@@ -126,6 +148,8 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
     const isCompleted = dj.status === 'completed';
     const isCarNotAvailable = dj.status === 'car_not_available';
     const isMissed = dj.status === 'missed';
+    const serviceRecord = stoppedSubscriptionByVehicle.get(String(dj.vehicle_id));
+    const isStopped = serviceRecord?.status === 'stopped';
     const custAddrs = locsByCust.get(dj.customer_id) || [];
     return {
       dccJobId: dj.id,
@@ -173,7 +197,8 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
       staffName: staff.name, staffId: staff.staff_code,
       sequenceOrder: dj.sequence_order != null ? dj.sequence_order : index + 1,
       completedToday: isCompleted || isCarNotAvailable,
-      isStopped: false, status: dj.status, serviceStatus: dj.status,
+      isStopped, stoppedReason: isStopped ? (serviceRecord.stopped_reason || 'Service stopped by admin') : '',
+      status: dj.status, serviceStatus: isStopped ? 'stopped' : dj.status,
       carNotAvailable: isCarNotAvailable, isMissed: isMissed, active: 'Yes'
     };
   });
