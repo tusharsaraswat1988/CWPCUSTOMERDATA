@@ -35,6 +35,12 @@ assert.ok(indexHtml.includes('id="staffHeaderName"'), '1.8 Header has a dynamic 
 assert.ok(indexHtml.includes('id="staffRoleNotice"'), '1.9 DCC-only role notice exists');
 assert.ok(staffPortalCode.includes('updateStaffRoleNotice'), '1.10 Jobs navigation follows staff capabilities');
 assert.ok(staffCss.includes('.staff-greeting-name') && staffCss.includes('font-weight: 500'), '1.11 Greeting uses a medium, non-bold weight');
+assert.ok(/activeFilter:\s*'daily_car_cleaning'/.test(staffPortalCode), '1.12 Today is the default staff destination');
+assert.ok(staffPortalCode.includes("recordDailyCleanWithPhoto") && !staffPortalCode.includes("recordCleaningProof'"), '1.13 DCC proof uses the canonical daily-clean API');
+assert.ok(staffPortalCode.includes('navigator.mediaDevices.getUserMedia') && staffPortalCode.includes('function handleNativeCameraFile(input)'), '1.14 Camera preview and native photo fallback are implemented');
+assert.ok(staffPortalCode.includes('function handleCarNotPresentToggle(input)'), '1.15 Car-not-present toggle has an active staff handler');
+assert.ok(indexHtml.includes('सभी (All)'), '1.16 Jobs filter label uses valid Hindi text');
+assert.ok(staffCss.includes('.staff-task-card-heading') && staffCss.includes('@media (max-width: 400px)'), '1.17 Staff cards adapt their header hierarchy for narrow phones');
 console.log('✅ PASS 1: All required DOM elements present in Index.html.');
 
 // 2. Behavioral Simulation in JS DOM mock

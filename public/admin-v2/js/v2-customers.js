@@ -2432,7 +2432,10 @@
     container.innerHTML = '<div style="color:#64748b; font-size:12px; padding:8px;">Loading addresses…</div>';
     try {
       const res = await window.CWP_ADMIN_V2.api.request('getCustomerProfile', { customerId: custId });
-      const locations = (res && Array.isArray(res.serviceLocations)) ? res.serviceLocations : [];
+      const profile = (res && res.profile) ? res.profile : (res || {});
+      const locations = Array.isArray(profile.addresses)
+        ? profile.addresses
+        : (Array.isArray(res && res.serviceLocations) ? res.serviceLocations : []);
       if (locations.length === 0) {
         container.innerHTML = '<div style="color:#94a3b8; font-size:12px; padding:8px;">No addresses added yet. Click "Add Address" to add one.</div>';
         return;
@@ -2463,10 +2466,11 @@
           if (!locId) return;
           if (!confirm('Remove this address?')) return;
           try {
-            await window.CWP_ADMIN_V2.api.request('deleteServiceLocation', { locationId: locId, customerId: custId });
+            await window.CWP_ADMIN_V2.api.request('deleteCustomerLocation', { locationId: locId, customerId: custId });
             await renderEditAddresses();
+            if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.success('Address removed.');
           } catch (e) {
-            showToast(e.message || 'Failed to remove address.', 'error');
+            if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.error(e.message || 'Failed to remove address.');
           }
         });
       });
@@ -2484,7 +2488,7 @@
     const parking = (document.getElementById('v2EditAddrParking')?.value || '').trim();
 
     if (!addrText) {
-      showToast('Address text is required.', 'warning');
+      if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.warning('Address text is required.');
       return;
     }
     if (!custId) return;
@@ -2492,22 +2496,21 @@
     const saveBtn = document.getElementById('v2EditAddrSaveBtn');
     if (saveBtn) saveBtn.disabled = true;
     try {
-      await window.CWP_ADMIN_V2.api.request('addServiceLocation', {
+      await window.CWP_ADMIN_V2.api.request('saveCustomerLocation', {
         customerId: custId,
-        locationName: label,
-        addressType: addrType,
+        label,
         addressText: addrText,
         googleMapsUrl: mapsUrl || null,
         parkingDetails: parking || null,
-        isPrimary: false
+        isPrimary: addrType === 'primary'
       });
       const form = document.getElementById('v2EditAddrForm');
       if (form) form.style.display = 'none';
       resetAddrForm();
       await renderEditAddresses();
-      showToast('Address added successfully.', 'success');
+      if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.success('Address added successfully.');
     } catch (e) {
-      showToast(e.message || 'Failed to add address.', 'error');
+      if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.error(e.message || 'Failed to add address.');
     } finally {
       if (saveBtn) saveBtn.disabled = false;
     }

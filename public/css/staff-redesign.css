@@ -857,3 +857,23 @@ body.staff-mode-active #completeSpecialJobModal #completeJobConfirmStage .staff-
   body.staff-mode-active .staff-job-success-check,
   body.staff-mode-active .staff-job-success-check .material-symbols-outlined { animation-duration: .01ms; animation-delay: 0ms; }
 }
+/* Staff task cards: keep identity and status readable at narrow phone widths. */
+body.staff-mode-active #customerFeed .staff-task-card { min-width: 0; overflow: hidden; padding: 14px !important; border-color: var(--staff-line) !important; border-radius: 15px !important; box-shadow: 0 2px 8px rgb(16 42 67 / 6%) !important; }
+body.staff-mode-active #customerFeed .staff-task-card-heading { display: flex; align-items: flex-start; gap: 10px; }
+body.staff-mode-active #customerFeed .staff-task-card-title { flex: 1 1 auto; min-width: 0; }
+body.staff-mode-active #customerFeed .staff-task-customer-name { color: var(--staff-ink) !important; font-size: 16px !important; line-height: 1.35 !important; }
+body.staff-mode-active #customerFeed .staff-task-card-status { flex: 0 0 auto; max-width: 42%; white-space: normal; text-align: right; }
+body.staff-mode-active #customerFeed .staff-task-card-actions { flex-wrap: wrap; }
+body.staff-mode-active #customerFeed .staff-task-card-actions > button { min-height: 44px; }
+body.staff-mode-active #customerFeed .staff-dcc-task-card .btn-clean-camera { min-height: 46px; padding-inline: 16px !important; border-radius: 11px !important; }
+body.staff-mode-active #cleaningCameraFeed { display: block; width: 100%; height: 100%; min-height: 240px; object-fit: cover; background: #101820; }
+body.staff-mode-active #cameraGuideText { max-width: 90%; padding: 8px 12px; border-radius: 999px; background: rgb(16 42 67 / 82%); color: #fff; line-height: 1.45; }
+body.staff-mode-active #cleaningCameraModal .camera-viewport-wrap { min-height: 240px; background: #101820; }
+body.staff-mode-active #cameraReviewView #cameraPreviewImg { display: block; width: 100%; max-height: 44dvh; object-fit: contain; background: #101820; }
+@media (max-width: 400px) {
+  body.staff-mode-active #customerFeed .staff-task-card { padding: 12px !important; }
+  body.staff-mode-active #customerFeed .staff-task-card-heading { flex-wrap: wrap; }
+  body.staff-mode-active #customerFeed .staff-task-card-title { flex-basis: 100%; }
+  body.staff-mode-active #customerFeed .staff-task-card-status { max-width: none; text-align: left; }
+  body.staff-mode-active #cleaningCameraModal .camera-controls-row { gap: 10px; }
+}

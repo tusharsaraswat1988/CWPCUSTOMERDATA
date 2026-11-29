@@ -32,12 +32,15 @@
     dccJobs: [],
     otherJobs: [],
     filteredList: [],
-    activeFilter: 'all',
+    activeFilter: 'daily_car_cleaning',
     otherJobsSubFilter: 'all',
     searchQuery: '',
     currentJobAction: null,
     photoDraft: { before: [], after: [] },
     cameraStream: null,
+    cameraFacingMode: 'environment',
+    cleaningPhotoBase64: '',
+    cleaningPhotoMimeType: 'image/jpeg',
     isSubmitting: false,
     lastHeartbeat: null
   };
@@ -612,7 +615,7 @@
   window.setOtherJobsSubFilter = setOtherJobsSubFilter;
 
   function applyFiltersAndRender() {
-    let list = state.jobs.slice();
+    let list = state.dccJobs.slice();
 
     // Primary filter
     if (state.activeFilter === 'pending') {
@@ -630,7 +633,7 @@
           return true;
         });
       }
-    } else if (state.activeFilter === 'daily_car_cleaning') {
+    } else if (state.activeFilter === 'daily_car_cleaning' || state.activeFilter === 'all') {
       list = state.dccJobs.slice();
     }
 
@@ -687,7 +690,7 @@
       if (isDcc) {
         if (status !== 'completed') {
           actionButtons = `
-            <button type="button" class="btn-clean-camera" onclick="openCleaningCamera('${job.id || job.job_id || idx}')" style="background:#2563eb; color:#fff; border:none; padding:8px 14px; border-radius:6px; font-weight:600; cursor:pointer;">
+            <button type="button" class="btn-clean-camera" onclick="openCleaningCamera('${job.dccJobId || job.id || job.job_id || job.vehicleId || idx}')" style="background:#2563eb; color:#fff; border:none; padding:8px 14px; border-radius:6px; font-weight:600; cursor:pointer;">
               📷 Clean Photo
             </button>
           `;
@@ -719,13 +722,13 @@
       }
 
       return `
-        <div class="smart-card" data-job-id="${job.id || job.job_id || idx}" style="background:#fff; border:1px solid #e2e8f0; border-radius:12px; padding:16px; margin-bottom:12px; box-shadow:0 1px 3px rgba(0,0,0,0.05);">
-          <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:8px;">
-            <div>
-              <div style="font-weight:700; font-size:15px; color:#0f172a;">${escapeHtml(name)}</div>
+        <div class="smart-card staff-task-card${isDcc ? ' staff-dcc-task-card' : ''}" data-job-id="${job.id || job.job_id || job.dccJobId || idx}" style="background:#fff; border:1px solid #e2e8f0; border-radius:12px; padding:16px; margin-bottom:12px; box-shadow:0 1px 3px rgba(0,0,0,0.05);">
+          <div class="staff-task-card-heading" style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; margin-bottom:8px;">
+            <div class="staff-task-card-title" style="min-width:0;">
+              <div class="staff-task-customer-name" style="font-weight:700; font-size:15px; color:#0f172a; overflow-wrap:anywhere;">${escapeHtml(name)}</div>
               <div style="font-size:13px; color:#475569; margin-top:2px;">${escapeHtml(serviceName)}</div>
             </div>
-            <div>${statusBadge}</div>
+            <div class="staff-task-card-status">${statusBadge}</div>
           </div>
           <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:10px;">
             <div style="font-size:13px; color:#334155; flex:1;">
@@ -739,7 +742,7 @@
               </div>
             ` : ''}
           </div>
-          <div style="display:flex; gap:8px; align-items:center; margin-top:12px;">
+          <div class="staff-task-card-actions" style="display:flex; gap:8px; align-items:center; margin-top:12px;">
             ${actionButtons}
           </div>
         </div>
@@ -915,16 +918,85 @@
 
   // 13. Camera & Proof helpers
   function openCleaningCamera(jobId) {
-    state.currentJobAction = { jobId, type: 'dcc_proof' };
+    const job = (state.dccJobs || []).find((item, index) => String(item.dccJobId || item.id || item.job_id || item.vehicleId) === String(jobId) || String(index) === String(jobId));
+    if (!job) {
+      showToast('यह रूट स्टॉप नहीं मिला। सूची रीफ़्रेश करके फिर प्रयास करें।', 'error');
+      return;
+    }
+    state.currentJobAction = { jobId: job.dccJobId || job.id || job.job_id, vehicleId: job.vehicleId || job.vehicle_id || job.vehicles?.[0]?.id, customerId: job.customerId || job.customer_id, job, type: 'dcc_proof' };
+    state.cleaningPhotoBase64 = '';
+    const video = document.getElementById('cleaningCameraFeed');
+    const preview = document.getElementById('cameraPreviewImg');
+    const captureView = document.getElementById('cameraCaptureView');
+    const reviewView = document.getElementById('cameraReviewView');
+    const uploadingView = document.getElementById('cameraUploadingView');
+    const fileInput = document.getElementById('cameraNativeFileInput');
+    const carNotPresentCheck = document.getElementById('cameraCarNotPresentCheck');
+    const nonCompletionBox = document.getElementById('cameraNonCompletionReasonBox');
+    if (carNotPresentCheck) carNotPresentCheck.checked = false;
+    if (nonCompletionBox) nonCompletionBox.style.display = 'none';
+    if (typeof window.handleCarNotPresentToggle === 'function') window.handleCarNotPresentToggle(carNotPresentCheck);
+    if (video) video.style.display = 'block';
+    if (preview) preview.removeAttribute('src');
+    if (captureView) captureView.style.display = 'block';
+    if (reviewView) reviewView.style.display = 'none';
+    if (uploadingView) uploadingView.style.display = 'none';
+    if (fileInput) fileInput.value = '';
+    const customer = document.getElementById('cameraModalCustName');
+    const vehicle = document.getElementById('cameraModalVehInfo');
+    if (customer) customer.textContent = job.customerName || job.customer_name || job.name || 'कार सफाई फोटो';
+    if (vehicle) vehicle.textContent = job.vehicle || job.registration_no || job.vehicles?.[0]?.registrationNo || 'गाड़ी नंबर';
+    const status = document.getElementById('cameraGuideText');
+    if (status) status.textContent = 'पूरी गाड़ी को फ्रेम में रखें';
     const modal = document.getElementById('cleaningCameraModal');
     if (modal) {
       modal.classList.add('is-active');
       modal.style.display = 'flex';
     }
+    startCleaningCamera();
   }
   window.openCleaningCamera = openCleaningCamera;
 
+  async function startCleaningCamera() {
+    stopCleaningCamera();
+    const video = document.getElementById('cleaningCameraFeed');
+    const guide = document.getElementById('cameraGuideText');
+    const fallback = document.getElementById('lblCameraFallback');
+    if (!video) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      if (guide) guide.textContent = 'कैमरा उपलब्ध नहीं है। फ़ोन कैमरा से फोटो चुनें।';
+      if (fallback) fallback.style.display = 'inline-flex';
+      return;
+    }
+    try {
+      state.cameraStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: state.cameraFacingMode }, width: { ideal: 1600 }, height: { ideal: 1200 } },
+        audio: false
+      });
+      video.srcObject = state.cameraStream;
+      video.style.display = 'block';
+      await video.play();
+      if (guide) guide.textContent = 'पूरी गाड़ी को फ्रेम में रखें';
+      if (fallback) fallback.style.display = 'inline-flex';
+    } catch (err) {
+      video.srcObject = null;
+      video.style.display = 'none';
+      if (guide) guide.textContent = err && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError')
+        ? 'कैमरा अनुमति बंद है। अनुमति दें या फ़ोन कैमरा से फोटो चुनें।'
+        : 'कैमरा शुरू नहीं हुआ। फ़ोन कैमरा से फोटो चुनें।';
+      if (fallback) fallback.style.display = 'inline-flex';
+    }
+  }
+
+  function stopCleaningCamera() {
+    if (state.cameraStream) state.cameraStream.getTracks().forEach(track => track.stop());
+    state.cameraStream = null;
+    const video = document.getElementById('cleaningCameraFeed');
+    if (video) video.srcObject = null;
+  }
+
   function closeCleaningCameraModal() {
+    stopCleaningCamera();
     const modal = document.getElementById('cleaningCameraModal');
     if (modal) {
       modal.classList.remove('is-active');
@@ -969,36 +1041,151 @@
   }
   window.closeImageModal = closeImageModal;
 
-  function snapCleaningPhoto() {}
+  function snapCleaningPhoto() {
+    const video = document.getElementById('cleaningCameraFeed');
+    if (!video || !video.videoWidth || !video.videoHeight) {
+      showToast('कैमरा तैयार नहीं है। फ़ोन कैमरा से फोटो चुनें।', 'warning');
+      return;
+    }
+    const maxWidth = 1600;
+    const scale = Math.min(1, maxWidth / video.videoWidth);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(video.videoWidth * scale);
+    canvas.height = Math.round(video.videoHeight * scale);
+    canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+    state.cleaningPhotoBase64 = canvas.toDataURL('image/jpeg', 0.82).split(',')[1];
+    state.cleaningPhotoMimeType = 'image/jpeg';
+    showCleaningPhotoReview('data:image/jpeg;base64,' + state.cleaningPhotoBase64);
+  }
   window.snapCleaningPhoto = snapCleaningPhoto;
-  function retakeCleaningPhoto() {}
+  function showCleaningPhotoReview(dataUrl) {
+    const preview = document.getElementById('cameraPreviewImg');
+    const captureView = document.getElementById('cameraCaptureView');
+    const reviewView = document.getElementById('cameraReviewView');
+    if (preview) preview.src = dataUrl;
+    if (captureView) captureView.style.display = 'none';
+    if (reviewView) reviewView.style.display = 'block';
+    const job = state.currentJobAction && state.currentJobAction.job || {};
+    const car = document.getElementById('reviewCarTag');
+    const cust = document.getElementById('reviewCustTag');
+    const staff = document.getElementById('reviewStaffTag');
+    const time = document.getElementById('reviewTimeTag');
+    if (car) car.textContent = job.vehicle || job.registration_no || job.vehicles?.[0]?.registrationNo || 'गाड़ी';
+    if (cust) cust.textContent = job.customerName || job.customer_name || job.name || 'ग्राहक';
+    if (staff) staff.textContent = state.activeStaffName || 'स्टाफ';
+    if (time) time.textContent = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+    stopCleaningCamera();
+  }
+  function retakeCleaningPhoto() {
+    state.cleaningPhotoBase64 = '';
+    const captureView = document.getElementById('cameraCaptureView');
+    const reviewView = document.getElementById('cameraReviewView');
+    const preview = document.getElementById('cameraPreviewImg');
+    if (captureView) captureView.style.display = 'block';
+    if (reviewView) reviewView.style.display = 'none';
+    if (preview) preview.removeAttribute('src');
+    startCleaningCamera();
+  }
   window.retakeCleaningPhoto = retakeCleaningPhoto;
-  function flipCleaningCamera() {}
+  function flipCleaningCamera() {
+    state.cameraFacingMode = state.cameraFacingMode === 'environment' ? 'user' : 'environment';
+    startCleaningCamera();
+  }
   window.flipCleaningCamera = flipCleaningCamera;
+
+  function handleCarNotPresentToggle(input) {
+    const checked = Boolean(input && input.checked);
+    const row = document.getElementById('cameraCarNotPresentTagRow');
+    const badge = document.getElementById('cameraCarNotPresentBadge');
+    const reasonBox = document.getElementById('cameraNonCompletionReasonBox');
+    const confirmLabel = document.getElementById('btnConfirmCleanPhotoLabel');
+    if (row) row.classList.toggle('is-checked', checked);
+    if (badge) badge.style.display = checked ? 'inline-block' : 'none';
+    if (reasonBox) reasonBox.style.display = checked ? 'block' : 'none';
+    if (confirmLabel) confirmLabel.textContent = checked ? 'दर्ज करें: सफाई नहीं हो पाई' : 'पुष्टि करें और सहेजें';
+  }
+  window.handleCarNotPresentToggle = handleCarNotPresentToggle;
 
   async function confirmAndSaveCleaningPhoto() {
     if (!state.currentJobAction) return;
-    const { jobId } = state.currentJobAction;
+    const { vehicleId, customerId } = state.currentJobAction;
+    if (!state.cleaningPhotoBase64) {
+      showToast('पहले गाड़ी या खाली पार्किंग का फोटो लें।', 'warning');
+      return;
+    }
+    const carNotPresent = Boolean(document.getElementById('cameraCarNotPresentCheck')?.checked);
+    const reason = document.getElementById('cameraNonCompletionReasonSelect')?.value || '';
+    const notes = document.getElementById('cameraNonCompletionNotes')?.value || '';
+    const captureView = document.getElementById('cameraCaptureView');
+    const reviewView = document.getElementById('cameraReviewView');
+    const uploadingView = document.getElementById('cameraUploadingView');
+    if (captureView) captureView.style.display = 'none';
+    if (reviewView) reviewView.style.display = 'none';
+    if (uploadingView) uploadingView.style.display = 'block';
     try {
-      const res = await apiCall('recordCleaningProof', {
-        jobId,
+      const res = await apiCall('recordDailyCleanWithPhoto', {
+        vehicleId,
+        customerId,
         staffId: state.activeStaffId,
-        photos: ['data:image/jpeg;base64,/9j/proof-stub']
+        photoBase64: state.cleaningPhotoBase64,
+        mimeType: state.cleaningPhotoMimeType,
+        completedAtDevice: new Date().toISOString(),
+        carNotPresent,
+        tag: carNotPresent ? 'car_not_present' : null,
+        status: carNotPresent ? 'car_not_present' : 'completed',
+        notes: [carNotPresent ? reason : '', notes].filter(Boolean).join(': ')
       });
       if (res && res.success) {
-        showToast('सफाई का फोटो प्रमाण सहेजा गया! ✓', 'success');
+        showToast(carNotPresent ? 'खाली पार्किंग का फोटो और कारण दर्ज हुआ।' : 'सफाई पूरी हुई और फोटो प्रमाण सुरक्षित हुआ।', 'success');
         await loadStaffJobs();
+      } else {
+        if (uploadingView) uploadingView.style.display = 'none';
+        if (reviewView) reviewView.style.display = 'block';
+        showToast((res && res.error) || 'फोटो सेव नहीं हुआ। फिर प्रयास करें।', 'error');
+        return;
       }
     } catch (err) {
+      if (uploadingView) uploadingView.style.display = 'none';
+      if (reviewView) reviewView.style.display = 'block';
       showToast('फोटो सहेजने में त्रुटि: ' + err.message, 'error');
+      return;
     } finally {
-      closeCleaningCameraModal();
+      if (uploadingView && uploadingView.style.display === 'block' && state.cleaningPhotoBase64) closeCleaningCameraModal();
     }
   }
   window.confirmAndSaveCleaningPhoto = confirmAndSaveCleaningPhoto;
 
-  function handleNativeCameraFile(input) {}
+  function handleNativeCameraFile(input) {
+    const file = input && input.target ? input.target.files && input.target.files[0] : input && input.files && input.files[0];
+    if (!file) return;
+    if (!/^image\/(jpeg|jpg|png|webp)$/i.test(file.type || '')) {
+      showToast('कृपया JPEG, PNG या WebP फोटो चुनें।', 'error');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = function () {
+      const image = new Image();
+      image.onload = function () {
+        const scale = Math.min(1, 1600 / image.width);
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(image.width * scale);
+        canvas.height = Math.round(image.height * scale);
+        canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+        state.cleaningPhotoBase64 = dataUrl.split(',')[1];
+        state.cleaningPhotoMimeType = 'image/jpeg';
+        showCleaningPhotoReview(dataUrl);
+      };
+      image.onerror = () => showToast('फोटो खोला नहीं जा सका। दूसरा फोटो चुनें।', 'error');
+      image.src = reader.result;
+    };
+    reader.onerror = () => showToast('फोटो पढ़ा नहीं जा सका। फिर प्रयास करें।', 'error');
+    reader.readAsDataURL(file);
+  }
   window.handleNativeCameraFile = handleNativeCameraFile;
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden && state.cameraStream) stopCleaningCamera();
+  });
   function handleStartJobPhotoSelect(input) {}
   window.handleStartJobPhotoSelect = handleStartJobPhotoSelect;
   function handleCompleteJobPhotoSelect(input) {}
