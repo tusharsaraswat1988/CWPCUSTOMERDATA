@@ -263,8 +263,9 @@
     }
 
     try {
-      const [jobsRes, custRes, staffRes, routesRes, catalogRes] = await Promise.allSettled([
+      const [jobsRes, dccRes, custRes, staffRes, routesRes, catalogRes] = await Promise.allSettled([
         api.request('getSpecialJobs', {}),
+        api.request('getAllBookings', {}),
         api.request('getAllCustomers', {}),
         api.request('getStaffList', {}),
         api.request('getAllRoutes', {}),
@@ -294,13 +295,22 @@
         state.serviceCatalog = catalogRes.value;
       }
 
-      if (jobsRes.status === 'fulfilled' && jobsRes.value) {
-        const rawJobs = Array.isArray(jobsRes.value.jobs)
-          ? jobsRes.value.jobs
-          : (Array.isArray(jobsRes.value) ? jobsRes.value : []);
-        state.allBookings = rawJobs.map(j => enrichBooking(j));
-        state.hasLoadedOnce = true;
-      } else if (jobsRes.status === 'rejected') {
+      // Merge service_jobs (car wash, solar, detailing) + DCC bookings
+      const rawJobs = (jobsRes.status === 'fulfilled' && jobsRes.value)
+        ? (Array.isArray(jobsRes.value.jobs) ? jobsRes.value.jobs : (Array.isArray(jobsRes.value) ? jobsRes.value : []))
+        : [];
+
+      const rawDccBookings = (dccRes.status === 'fulfilled' && dccRes.value)
+        ? (Array.isArray(dccRes.value.bookings) ? dccRes.value.bookings : [])
+        : [];
+
+      // Adapt DCC bookings to the same shape as special jobs so the table renders them
+      const adaptedDcc = rawDccBookings.map(b => adaptDccBooking(b));
+
+      state.allBookings = [...rawJobs.map(j => enrichBooking(j)), ...adaptedDcc.map(j => enrichBooking(j))];
+      state.hasLoadedOnce = true;
+
+      if (jobsRes.status === 'rejected' && dccRes.status === 'rejected') {
         showToast(`Could not load bookings: ${jobsRes.reason?.message || 'request failed'}`, 'error');
       }
 
@@ -319,6 +329,40 @@
     } finally {
       state.isLoading = false;
     }
+  }
+
+  // Adapt a DCC booking record (from /bookings table) to the same shape used by service_jobs
+  function adaptDccBooking(b) {
+    const staffId = b.assigned_dcc_staff_id || b.assignedDccStaffId || null;
+    const staffName = b.assigned_dcc_staff_name || b.assignedDccStaffName || '';
+    const vehicle = [b.registration_no, b.car_model].filter(Boolean).join(' · ');
+    return {
+      id: b.id,
+      jobId: b.id,
+      bookingId: b.id,
+      isDccBooking: true,
+      customerId: b.customer_id,
+      customerName: b.customer_name,
+      customerPhone: b.customer_phone,
+      vehicle,
+      vehicleId: b.vehicle_id,
+      serviceType: b.package_name || 'Daily Car Cleaning',
+      serviceCategory: 'Daily Car Cleaning',
+      serviceCategoryId: 'dcc',
+      scheduledDate: b.start_date,
+      address: b.address_text,
+      googleMapsUrl: b.google_maps_url,
+      staffId,
+      staffName: staffName || (staffId ? staffId : 'Unassigned'),
+      status: staffId ? 'assigned' : 'unassigned',
+      seaterType: b.seater_type,
+      panelCount: null,
+      startDate: b.start_date,
+      endDate: b.end_date,
+      totalAmount: b.total_amount,
+      paymentStatus: b.payment_status,
+      notes: b.notes
+    };
   }
 
   function enrichBooking(j) {

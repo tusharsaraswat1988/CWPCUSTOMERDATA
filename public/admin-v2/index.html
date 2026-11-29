@@ -8068,7 +8068,7 @@
           </button>
         </div>
 
-        <!-- 4-Tab Segmented Navigation -->
+        <!-- 3-Tab Segmented Navigation (Plan & Billing removed — managed via Bookings) -->
         <div class="cwp-v2-edit-tabs-bar" role="tablist">
           <button type="button" class="cwp-v2-edit-tab-btn is-active" data-edit-tab="info" role="tab">
             <span class="material-symbols-outlined" style="font-size:16px;">person</span>
@@ -8078,9 +8078,9 @@
             <span class="material-symbols-outlined" style="font-size:16px;">directions_car</span>
             <span>Vehicles</span>
           </button>
-          <button type="button" class="cwp-v2-edit-tab-btn" data-edit-tab="plan" role="tab">
-            <span class="material-symbols-outlined" style="font-size:16px;">receipt_long</span>
-            <span>Plan &amp; Billing</span>
+          <button type="button" class="cwp-v2-edit-tab-btn" data-edit-tab="addresses" role="tab">
+            <span class="material-symbols-outlined" style="font-size:16px;">location_on</span>
+            <span>Addresses</span>
           </button>
           <button type="button" class="cwp-v2-edit-tab-btn" data-edit-tab="operations" role="tab">
             <span class="material-symbols-outlined" style="font-size:16px;">build</span>
@@ -8091,7 +8091,7 @@
         <form id="v2EditCustomerForm" onsubmit="return false;">
           <input type="hidden" id="v2EditCustId" />
           <div class="cwp-v2-modal-body" style="max-height: calc(85vh - 180px); overflow-y: auto; padding:0;">
-            <!-- Tab 1: Info -->
+          <!-- Tab 1: Info -->
             <div class="cwp-v2-edit-tab-pane is-active" data-edit-pane="info">
               <div class="cwp-v2-form-grid">
                 <div class="cwp-v2-field">
@@ -8111,8 +8111,16 @@
                   <input type="email" id="v2EditCustEmail" class="cwp-v2-input" />
                 </div>
                 <div class="cwp-v2-field cwp-v2-form-col-full">
-                  <label class="is-required" for="v2EditCustAddress">Service Address</label>
-                  <textarea id="v2EditCustAddress" class="cwp-v2-input" rows="2" required></textarea>
+                  <label for="v2EditCustAddress">Service Address</label>
+                  <input type="text" id="v2EditCustAddress" class="cwp-v2-input" placeholder="House/Flat No., Tower, Society, Street..." />
+                </div>
+                <div class="cwp-v2-field cwp-v2-form-col-full">
+                  <label for="v2EditCustNotes">Staff Instructions &amp; Parking</label>
+                  <textarea id="v2EditCustNotes" class="cwp-v2-input" rows="2"></textarea>
+                </div>
+                <div class="cwp-v2-field cwp-v2-form-col-full">
+                  <label for="v2EditCustMapsUrl">Google Maps Location (optional)</label>
+                  <input type="url" id="v2EditCustMapsUrl" class="cwp-v2-input" placeholder="https://maps.google.com/..." />
                 </div>
               </div>
             </div>
@@ -8129,37 +8137,66 @@
               <div id="v2EditVehiclesContainer" style="display:flex; flex-direction:column; gap:10px;"></div>
             </div>
 
-            <!-- Tab 3: Plan & Billing -->
-            <div class="cwp-v2-edit-tab-pane" data-edit-pane="plan">
-              <div class="cwp-v2-form-grid">
-                <div class="cwp-v2-field">
-                  <label for="v2EditCustCategory">Service Category</label>
-                  <select id="v2EditCustCategory" class="cwp-v2-select">
-                    <option value="dcc">Daily Car Cleaning (DCC)</option>
-                    <option value="car_wash">Car Washing</option>
-                    <option value="solar">Solar Panel Cleaning</option>
-                    <option value="detailing">Detailing</option>
-                  </select>
+            <!-- Tab 3: Addresses (Multiple service locations) -->
+            <div class="cwp-v2-edit-tab-pane" data-edit-pane="addresses">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                <span style="font-size:12px; color:var(--cwp-v2-sys-on-surface-variant);">Service addresses — select one per booking</span>
+                <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" id="v2EditBtnAddAddr">
+                  <span class="material-symbols-outlined" style="font-size:14px;">add</span>
+                  <span>Add Address</span>
+                </button>
+              </div>
+              <div id="v2EditAddressesContainer" style="display:flex; flex-direction:column; gap:10px;"></div>
+              <!-- Add Address Form (hidden by default) -->
+              <div id="v2EditAddrForm" style="display:none; border:1px solid var(--cwp-v2-sys-outline-variant); border-radius:8px; padding:12px; margin-top:10px; background:var(--cwp-v2-sys-surface-container-low);">
+                <div style="font-weight:600; font-size:13px; margin-bottom:8px;">New Address</div>
+                <div class="cwp-v2-form-grid">
+                  <div class="cwp-v2-field">
+                    <label for="v2EditAddrLabel">Label (e.g. Home, Office)</label>
+                    <input type="text" id="v2EditAddrLabel" class="cwp-v2-input" placeholder="e.g. Home" />
+                  </div>
+                  <div class="cwp-v2-field">
+                    <label for="v2EditAddrType">Address Type</label>
+                    <select id="v2EditAddrType" class="cwp-v2-select">
+                      <option value="primary">Primary / Home</option>
+                      <option value="office">Office</option>
+                      <option value="other">Other</option>
+                    </select>
+                  </div>
+                  <div class="cwp-v2-field cwp-v2-form-col-full">
+                    <label for="v2EditAddrText">Full Address <span class="cwp-v2-req-star">*</span></label>
+                    <textarea id="v2EditAddrText" class="cwp-v2-input" rows="2" placeholder="Flat / House No., Building, Locality, City"></textarea>
+                  </div>
+                  <div class="cwp-v2-field cwp-v2-form-col-full">
+                    <label for="v2EditAddrMapsUrl">Google Maps Link (optional)</label>
+                    <input type="url" id="v2EditAddrMapsUrl" class="cwp-v2-input" placeholder="https://maps.google.com/..." />
+                  </div>
+                  <div class="cwp-v2-field cwp-v2-form-col-full">
+                    <label for="v2EditAddrParking">Parking / Entry Notes (optional)</label>
+                    <input type="text" id="v2EditAddrParking" class="cwp-v2-input" placeholder="e.g. Gate 2, Basement B1" />
+                  </div>
                 </div>
-                <div class="cwp-v2-field">
-                  <label for="v2EditCustPackage">Package Type</label>
-                  <select id="v2EditCustPackage" class="cwp-v2-select">
-                    <option value="">No Active Plan</option>
-                  </select>
+                <div style="display:flex; gap:8px; margin-top:8px;">
+                  <button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-sm" id="v2EditAddrSaveBtn">Save Address</button>
+                  <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" id="v2EditAddrCancelBtn">Cancel</button>
                 </div>
-                <div id="v2EditCustPackageNote" class="v2-hybrid-note" style="grid-column:1/-1;margin:0">Current service and plan are display only. Package bookings and renewals must be managed through the Bookings &amp; Service Engine.</div>
               </div>
             </div>
 
-            <!-- Tab 4: Operations -->
+            <!-- Tab 4: Plan & Billing (read-only info panel — managed via Bookings) -->
+            <div class="cwp-v2-edit-tab-pane" data-edit-pane="plan">
+              <div style="border-radius:8px; background:var(--cwp-v2-sys-surface-container-low); padding:16px; color:var(--cwp-v2-sys-on-surface-variant); font-size:13px; display:flex; gap:12px; align-items:flex-start;">
+                <span class="material-symbols-outlined" style="font-size:22px; color:var(--cwp-v2-sys-primary); flex-shrink:0; margin-top:2px;">info</span>
+                <div>
+                  <div style="font-weight:600; color:var(--cwp-v2-sys-on-surface); margin-bottom:4px;">Plan &amp; Billing managed via Assign Booking</div>
+                  <div>To assign or change a service plan for this customer, use the <strong>Assign Booking</strong> module from the left navigation. Plans, packages and renewals are booked from there, not from the customer profile.</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Tab 5: Operations -->
             <div class="cwp-v2-edit-tab-pane" data-edit-pane="operations">
               <div class="cwp-v2-form-grid">
-                <div class="cwp-v2-field">
-                  <label for="v2EditCustStaff">Assigned Cleaner</label>
-                  <select id="v2EditCustStaff" class="cwp-v2-select">
-                    <!-- Populated dynamically -->
-                  </select>
-                </div>
                 <div class="cwp-v2-field">
                   <label for="v2EditCustStatus">Account Status</label>
                   <select id="v2EditCustStatus" class="cwp-v2-select">
@@ -8167,10 +8204,10 @@
                     <option value="inactive">Inactive / Suspended</option>
                   </select>
                 </div>
-                <div class="cwp-v2-field cwp-v2-form-col-full">
-                  <label for="v2EditCustNotes">Staff Instructions &amp; Parking</label>
-                  <textarea id="v2EditCustNotes" class="cwp-v2-input" rows="2"></textarea>
-                </div>
+              </div>
+              <div style="margin-top:12px; padding:10px 12px; border-radius:6px; background:var(--cwp-v2-sys-surface-container-low); font-size:12px; color:var(--cwp-v2-sys-on-surface-variant);">
+                <span class="material-symbols-outlined" style="font-size:14px; vertical-align:middle; margin-right:4px;">info</span>
+                Staff assignment is managed per booking in <strong>Assign Booking</strong>, not at the customer level.
               </div>
             </div>
           </div>
@@ -8852,31 +8889,33 @@
                   </button>
                 </div>
               </div>
-              <div class="cwp-v2-field">
-                <label for="v2LeadVehicleInput" class="cwp-v2-field-label">Vehicle Registration / Model</label>
-                <input type="text" id="v2LeadVehicleInput" class="cwp-v2-input cwp-v2-input-md" placeholder="e.g. UP32 AB 1234 (Creta)">
-              </div>
-              <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+              <div id="v2LeadVehicleGroup">
                 <div class="cwp-v2-field">
-                  <label for="v2LeadCarMakeInput" class="cwp-v2-field-label">Make</label>
-                  <input type="text" id="v2LeadCarMakeInput" class="cwp-v2-input cwp-v2-input-md" placeholder="e.g. Hyundai">
+                  <label for="v2LeadVehicleInput" class="cwp-v2-field-label">Vehicle Registration / Model</label>
+                  <input type="text" id="v2LeadVehicleInput" class="cwp-v2-input cwp-v2-input-md" placeholder="e.g. UP32 AB 1234 (Creta)">
                 </div>
-                <div class="cwp-v2-field">
-                  <label for="v2LeadCarColorInput" class="cwp-v2-field-label">Color</label>
-                  <select id="v2LeadCarColorInput" class="cwp-v2-select cwp-v2-select-md">
-                    <option value="">Select Colour</option>
-                    <option value="White">White</option>
-                    <option value="Silver">Silver</option>
-                    <option value="Grey">Grey</option>
-                    <option value="Black">Black</option>
-                    <option value="Blue">Blue</option>
-                    <option value="Red">Red</option>
-                    <option value="Brown">Brown</option>
-                    <option value="Golden">Golden / Beige</option>
-                    <option value="Green">Green</option>
-                    <option value="Orange">Orange</option>
-                    <option value="Other">Other</option>
-                  </select>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                  <div class="cwp-v2-field">
+                    <label for="v2LeadCarMakeInput" class="cwp-v2-field-label">Make</label>
+                    <input type="text" id="v2LeadCarMakeInput" class="cwp-v2-input cwp-v2-input-md" placeholder="e.g. Hyundai">
+                  </div>
+                  <div class="cwp-v2-field">
+                    <label for="v2LeadCarColorInput" class="cwp-v2-field-label">Color</label>
+                    <select id="v2LeadCarColorInput" class="cwp-v2-select cwp-v2-select-md">
+                      <option value="">Select Colour</option>
+                      <option value="White">White</option>
+                      <option value="Silver">Silver</option>
+                      <option value="Grey">Grey</option>
+                      <option value="Black">Black</option>
+                      <option value="Blue">Blue</option>
+                      <option value="Red">Red</option>
+                      <option value="Brown">Brown</option>
+                      <option value="Golden">Golden / Beige</option>
+                      <option value="Green">Green</option>
+                      <option value="Orange">Orange</option>
+                      <option value="Other">Other</option>
+                    </select>
+                  </div>
                 </div>
               </div>
             </div>
@@ -8910,6 +8949,13 @@
         </div>
         <form id="v2ConvertLeadForm" novalidate>
           <input type="hidden" id="v2ConvertLeadId">
+          <!-- Hidden fields: carry lead vehicle/address data through conversion -->
+          <input type="hidden" id="v2ConvertHidVehicle">
+          <input type="hidden" id="v2ConvertHidCarMake">
+          <input type="hidden" id="v2ConvertHidCarModel">
+          <input type="hidden" id="v2ConvertHidCarColor">
+          <input type="hidden" id="v2ConvertHidAddress">
+          <input type="hidden" id="v2ConvertHidMapsUrl">
           <div class="cwp-v2-modal-body" style="display:flex; flex-direction:column; gap:12px;">
             <div id="v2ConvertLeadAlert" class="cwp-v2-form-alert is-error" role="alert" hidden></div>
             <div class="cwp-v2-ld-convert-summary">

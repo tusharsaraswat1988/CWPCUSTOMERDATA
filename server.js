@@ -4010,6 +4010,15 @@ const server = http.createServer(async (req, res) => {
           cust.packageType = conv.packageType || cust.packageType || 'DCC ONLY';
           cust.packageName = cust.packageType;
           cust.sheetName = (cust.serviceCategory === 'Daily Car Cleaning') ? 'Daily Clean' : 'All Other Work';
+          // Carry over vehicle details from lead
+          if (conv.carMake) cust.carMake = conv.carMake;
+          if (conv.car_make) cust.car_make = conv.car_make;
+          if (conv.carModel) cust.carModel = conv.carModel;
+          if (conv.car_model) cust.car_model = conv.car_model;
+          if (conv.carColor) cust.carColor = conv.carColor;
+          if (conv.car_color) cust.car_color = conv.car_color;
+          if (conv.vehicle) cust.vehicle = conv.vehicle;
+          if (conv.vehicleDetails) cust.vehicleDetails = conv.vehicleDetails;
           if (conv.staffId) cust.staffId = conv.staffId;
           if (conv.staffName) cust.staffName = conv.staffName;
           if (conv.notes) {

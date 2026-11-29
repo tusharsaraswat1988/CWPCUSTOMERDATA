@@ -1671,13 +1671,12 @@
     const phone = document.getElementById('v2EditCustPhone')?.value.trim();
     const altPhone = document.getElementById('v2EditCustAltPhone')?.value.trim();
     const email = document.getElementById('v2EditCustEmail')?.value.trim();
-    const address = document.getElementById('v2EditCustAddress')?.value.trim();
-    const staffId = document.getElementById('v2EditCustStaff')?.value;
     const statusVal = document.getElementById('v2EditCustStatus')?.value;
     const notes = document.getElementById('v2EditCustNotes')?.value.trim();
+    const mapsUrl = document.getElementById('v2EditCustMapsUrl')?.value.trim();
 
-    if (!name || !isValidIndianPhone(phone) || !address) {
-      if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.error('Please verify required fields.');
+    if (!name || !isValidIndianPhone(phone)) {
+      if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.error('Please verify required fields: Name and Phone are required.');
       switchEditCustomerTab('info');
       return;
     }
@@ -1692,15 +1691,15 @@
       customerNumber: getCleanPhone10(phone),
       altPhone: altPhone || '',
       email: email || '',
-      address: address,
       profileOnly: true,
-      staffId: staffId || null,
       active: statusVal === 'active' ? 'Yes' : 'No',
       notes: notes || '',
       carMake: firstVeh.carMake || '',
       carColor: firstVeh.carColor || 'White',
       seaterType: firstVeh.seaterType || '5_seater',
       vehicle: vehicleString,
+      googleMapsUrl: mapsUrl || null,
+      locations: state.editForm.locations || [],
       vehicles: state.editForm.vehicles.map(v => ({
         id: v.id || null,
         registration_no: v.registrationNo,
@@ -2246,6 +2245,7 @@
     tabBtns.forEach(btn => {
       btn.addEventListener('click', () => {
         const tab = btn.getAttribute('data-edit-tab');
+        if (tab === 'addresses') renderEditAddresses();
         switchEditCustomerTab(tab);
       });
     });
@@ -2253,8 +2253,121 @@
     const addVehBtn = document.getElementById('v2EditBtnAddVeh');
     if (addVehBtn) addVehBtn.addEventListener('click', addEditVehicle);
 
+    // Addresses tab events
+    const addAddrBtn = document.getElementById('v2EditBtnAddAddr');
+    if (addAddrBtn) addAddrBtn.addEventListener('click', () => {
+      const form = document.getElementById('v2EditAddrForm');
+      if (form) form.style.display = '';
+    });
+    const cancelAddrBtn = document.getElementById('v2EditAddrCancelBtn');
+    if (cancelAddrBtn) cancelAddrBtn.addEventListener('click', () => {
+      const form = document.getElementById('v2EditAddrForm');
+      if (form) { form.style.display = 'none'; resetAddrForm(); }
+    });
+    const saveAddrBtn = document.getElementById('v2EditAddrSaveBtn');
+    if (saveAddrBtn) saveAddrBtn.addEventListener('click', submitAddServiceLocation);
+
     const submitBtn = document.getElementById('v2EditBtnSubmit');
     if (submitBtn) submitBtn.addEventListener('click', submitEditCustomer);
+  }
+
+  // -------------------------------------------------------------------------
+  // ADDRESSES TAB — Multiple Service Locations
+  // -------------------------------------------------------------------------
+  function resetAddrForm() {
+    const ids = ['v2EditAddrLabel', 'v2EditAddrText', 'v2EditAddrMapsUrl', 'v2EditAddrParking'];
+    ids.forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+    const typeEl = document.getElementById('v2EditAddrType');
+    if (typeEl) typeEl.value = 'primary';
+  }
+
+  async function renderEditAddresses() {
+    const custId = document.getElementById('v2EditCustId')?.value;
+    const container = document.getElementById('v2EditAddressesContainer');
+    if (!container || !custId) return;
+
+    container.innerHTML = '<div style="color:#64748b; font-size:12px; padding:8px;">Loading addresses…</div>';
+    try {
+      const res = await window.CWP_ADMIN_V2.api.request('getCustomerProfile', { customerId: custId });
+      const locations = (res && Array.isArray(res.serviceLocations)) ? res.serviceLocations : [];
+      if (locations.length === 0) {
+        container.innerHTML = '<div style="color:#94a3b8; font-size:12px; padding:8px;">No addresses added yet. Click "Add Address" to add one.</div>';
+        return;
+      }
+      container.innerHTML = locations.map(loc => {
+        const isPrimary = loc.is_primary || loc.isPrimary;
+        const label = loc.label || loc.location_name || loc.locationName || (isPrimary ? 'Home' : 'Address');
+        const addressText = loc.address_text || loc.addressText || '';
+        const mapsUrl = loc.google_maps_url || loc.googleMapsUrl || '';
+        const parking = loc.parking_details || loc.parkingDetails || '';
+        return `<div style="border:1px solid var(--cwp-v2-sys-outline-variant); border-radius:8px; padding:12px; background:var(--cwp-v2-sys-surface-container-low); position:relative;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+            <div style="font-weight:600; font-size:13px;">${escapeHtml(label)}${isPrimary ? ' <span style="font-size:10px; background:#0ea5e9; color:#fff; padding:1px 6px; border-radius:9px; margin-left:4px;">Primary</span>' : ''}</div>
+            <button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" data-del-loc="${escapeHtml(loc.id)}" title="Remove address" style="color:#ef4444;" ${isPrimary ? 'disabled title="Cannot remove primary address"' : ''}>
+              <span class="material-symbols-outlined" style="font-size:14px;">delete</span>
+            </button>
+          </div>
+          <div style="font-size:12px; color:var(--cwp-v2-sys-on-surface-variant);">${escapeHtml(addressText)}</div>
+          ${parking ? `<div style="font-size:11.5px; color:#64748b; margin-top:2px;">🅿 ${escapeHtml(parking)}</div>` : ''}
+          ${mapsUrl ? `<a href="${escapeHtml(mapsUrl)}" target="_blank" rel="noopener noreferrer" style="font-size:11.5px; color:var(--cwp-v2-sys-primary); display:inline-flex; align-items:center; gap:3px; margin-top:4px;"><span class="material-symbols-outlined" style="font-size:13px;">map</span>View on Maps</a>` : ''}
+        </div>`;
+      }).join('');
+
+      // Bind delete buttons
+      container.querySelectorAll('[data-del-loc]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const locId = btn.getAttribute('data-del-loc');
+          if (!locId) return;
+          if (!confirm('Remove this address?')) return;
+          try {
+            await window.CWP_ADMIN_V2.api.request('deleteServiceLocation', { locationId: locId, customerId: custId });
+            await renderEditAddresses();
+          } catch (e) {
+            showToast(e.message || 'Failed to remove address.', 'error');
+          }
+        });
+      });
+    } catch (e) {
+      container.innerHTML = '<div style="color:#ef4444; font-size:12px; padding:8px;">Failed to load addresses.</div>';
+    }
+  }
+
+  async function submitAddServiceLocation() {
+    const custId = document.getElementById('v2EditCustId')?.value;
+    const label = (document.getElementById('v2EditAddrLabel')?.value || '').trim() || 'Home';
+    const addrType = document.getElementById('v2EditAddrType')?.value || 'primary';
+    const addrText = (document.getElementById('v2EditAddrText')?.value || '').trim();
+    const mapsUrl = (document.getElementById('v2EditAddrMapsUrl')?.value || '').trim();
+    const parking = (document.getElementById('v2EditAddrParking')?.value || '').trim();
+
+    if (!addrText) {
+      showToast('Address text is required.', 'warning');
+      return;
+    }
+    if (!custId) return;
+
+    const saveBtn = document.getElementById('v2EditAddrSaveBtn');
+    if (saveBtn) saveBtn.disabled = true;
+    try {
+      await window.CWP_ADMIN_V2.api.request('addServiceLocation', {
+        customerId: custId,
+        locationName: label,
+        addressType: addrType,
+        addressText: addrText,
+        googleMapsUrl: mapsUrl || null,
+        parkingDetails: parking || null,
+        isPrimary: false
+      });
+      const form = document.getElementById('v2EditAddrForm');
+      if (form) form.style.display = 'none';
+      resetAddrForm();
+      await renderEditAddresses();
+      showToast('Address added successfully.', 'success');
+    } catch (e) {
+      showToast(e.message || 'Failed to add address.', 'error');
+    } finally {
+      if (saveBtn) saveBtn.disabled = false;
+    }
   }
 
   function bindActionModalEvents() {

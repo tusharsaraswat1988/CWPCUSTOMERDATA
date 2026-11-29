@@ -167,7 +167,9 @@ async function updateCustomer(id, {
   leadStatus,
   leadSource,
   leadNotes,
-  interestedService
+  interestedService,
+  carMake,
+  carColor
 } = {}, client = null) {
   const runner = client || db;
   const updates = [];
@@ -218,6 +220,14 @@ async function updateCustomer(id, {
   if (interestedService !== undefined) {
     params.push(interestedService ? String(interestedService).trim() : null);
     updates.push(`interested_service = $${params.length}`);
+  }
+  if (carMake !== undefined) {
+    params.push(carMake ? String(carMake).trim() : null);
+    updates.push(`car_make = $${params.length}`);
+  }
+  if (carColor !== undefined) {
+    params.push(carColor ? String(carColor).trim() : null);
+    updates.push(`car_color = $${params.length}`);
   }
 
   updates.push('updated_at = CURRENT_TIMESTAMP');

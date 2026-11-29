@@ -2474,29 +2474,45 @@ async function convertLeadToCustomer(leadId, convertData = {}, adminUser = 'admi
     if (convertData.notes && convertData.notes.trim()) {
       const ts = new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
       updatedNotes = updatedNotes ? `${updatedNotes}\n[Converted ${ts}] ${convertData.notes.trim()}` : `[Converted ${ts}] ${convertData.notes.trim()}`;
-      await repos.customers.updateCustomer(customer.id, {
-        notes: updatedNotes,
-        sourceSheetName: isDaily ? 'Daily Clean' : 'All Other Work',
-        panelCount: parsedPanelCount
-      }, client);
-    } else {
-      await repos.customers.updateCustomer(customer.id, {
-        sourceSheetName: isDaily ? 'Daily Clean' : 'All Other Work',
-        panelCount: parsedPanelCount
-      }, client);
     }
+
+    // Carry over vehicle make, color from lead if the customer record doesn't already have them
+    const incomingCarMake = (convertData.carMake || convertData.car_make || '').trim() || customer.car_make || null;
+    const incomingCarColor = (convertData.carColor || convertData.car_color || '').trim() || customer.car_color || null;
+
+    const customerUpdatePayload = {
+      sourceSheetName: isDaily ? 'Daily Clean' : 'All Other Work',
+      panelCount: parsedPanelCount,
+      carMake: incomingCarMake,
+      car_make: incomingCarMake,
+      carColor: incomingCarColor,
+      car_color: incomingCarColor,
+    };
+    if (updatedNotes !== (customer.notes || '')) {
+      customerUpdatePayload.notes = updatedNotes;
+    }
+    await repos.customers.updateCustomer(customer.id, customerUpdatePayload, client);
 
     // 2. Resolve or create locations & solar installations (BRD v1.0)
     const locations = await repos.serviceLocations.findByCustomerId(customer.id, { client });
     let primaryLocation = locations.find(l => l.is_primary) || locations[0] || null;
     if (!primaryLocation) {
-      const addrText = (convertData.addressText || convertData.address || 'Varanasi').trim();
+      const addrText = (convertData.addressText || convertData.address || customer.address || 'Varanasi').trim();
+      const mapsUrl = (convertData.googleMapsUrl || convertData.mapsUrl || '').trim() || null;
+      let lat = convertData.latitude ?? null;
+      let lng = convertData.longitude ?? null;
+      if ((lat == null || lng == null) && mapsUrl) {
+        const coords = extractCoordinates(mapsUrl);
+        if (coords.latitude != null) { lat = coords.latitude; lng = coords.longitude; }
+      }
       primaryLocation = await repos.serviceLocations.createLocation({
         customerId: customer.id,
         label: convertData.addressLabel || 'Primary',
+        locationName: convertData.addressLabel || 'Home',
         addressText: addrText,
-        latitude: convertData.latitude ?? null,
-        longitude: convertData.longitude ?? null,
+        googleMapsUrl: mapsUrl,
+        latitude: lat,
+        longitude: lng,
         isPrimary: true,
         isActive: true
       }, client);

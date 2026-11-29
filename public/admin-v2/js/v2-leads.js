@@ -916,6 +916,7 @@
         initialFocus: '#v2LeadNameInput'
       });
     }
+    toggleLeadVehicleFields();
   }
 
   async function handleLeadFormSubmit(e) {
@@ -1042,6 +1043,20 @@
     }
   }
 
+  function toggleLeadVehicleFields() {
+    const svcSel = document.getElementById('v2LeadServiceInput');
+    const vehGroup = document.getElementById('v2LeadVehicleGroup');
+    if (!svcSel || !vehGroup) return;
+    const isSolar = svcSel.value === 'Solar Panel Cleaning';
+    vehGroup.hidden = isSolar;
+    // Clear vehicle values when hidden
+    if (isSolar) {
+      document.getElementById('v2LeadVehicleInput').value = '';
+      document.getElementById('v2LeadCarMakeInput').value = '';
+      document.getElementById('v2LeadCarColorInput').value = '';
+    }
+  }
+
   function openConvertLeadModal(leadId, triggerEl) {
     const lead = getLeadById(leadId);
     if (!lead) {
@@ -1055,6 +1070,18 @@
     document.getElementById('v2ConvertSummaryPhone').textContent = formatPhoneDisplay(lead.customerNumber || lead.phone) || 'Not provided';
     document.getElementById('v2ConvertSummaryVehicle').textContent = lead.vehicle || lead.vehicleDetails || 'Not provided';
     document.getElementById('v2ConvertSummaryAddress').textContent = lead.address || 'Not provided';
+
+    // Store lead vehicle/address data in hidden fields so submit can pass them through
+    const hidVeh = document.getElementById('v2ConvertHidVehicle');
+    const hidMake = document.getElementById('v2ConvertHidCarMake');
+    const hidColor = document.getElementById('v2ConvertHidCarColor');
+    const hidAddr = document.getElementById('v2ConvertHidAddress');
+    const hidMaps = document.getElementById('v2ConvertHidMapsUrl');
+    if (hidVeh) hidVeh.value = lead.vehicle || lead.vehicleDetails || '';
+    if (hidMake) hidMake.value = lead.carMake || lead.car_make || '';
+    if (hidColor) hidColor.value = lead.carColor || lead.car_color || '';
+    if (hidAddr) hidAddr.value = lead.address || '';
+    if (hidMaps) hidMaps.value = lead.googleMapsUrl || lead.mapsUrl || '';
 
     const catSelect = document.getElementById('v2ConvertServiceInput');
     const svc = lead.interestedService || lead.serviceCategory || 'Daily Car Cleaning';
@@ -1098,6 +1125,14 @@
     }
     const notes = (document.getElementById('v2ConvertNotesInput').value || '').trim();
 
+    // Retrieve lead vehicle/address data from hidden fields
+    const vehicleReg = (document.getElementById('v2ConvertHidVehicle')?.value || '').trim();
+    const carMake = (document.getElementById('v2ConvertHidCarMake')?.value || '').trim();
+    const carModel = (document.getElementById('v2ConvertHidCarModel')?.value || '').trim();
+    const carColor = (document.getElementById('v2ConvertHidCarColor')?.value || '').trim();
+    const addressText = (document.getElementById('v2ConvertHidAddress')?.value || '').trim();
+    const mapsUrl = (document.getElementById('v2ConvertHidMapsUrl')?.value || '').trim();
+
     setFormAlert('v2ConvertLeadAlert', '');
     state.isSubmitting = true;
     const btn = document.getElementById('v2ConvertLeadSubmitBtn');
@@ -1115,7 +1150,20 @@
             seater_type: seaterType,
             staffId,
             staffName,
-            notes
+            notes,
+            // Pass lead vehicle/address data so they are retained on the customer record
+            vehicle: vehicleReg,
+            vehicleDetails: vehicleReg,
+            carMake,
+            car_make: carMake,
+            carModel,
+            car_model: carModel,
+            carColor,
+            car_color: carColor,
+            address: addressText,
+            addressText,
+            googleMapsUrl: mapsUrl,
+            mapsUrl
           }
         });
 
@@ -1525,6 +1573,11 @@
 
     const convertForm = document.getElementById('v2ConvertLeadForm');
     if (convertForm) convertForm.addEventListener('submit', handleConvertLeadSubmit);
+
+    const leadSvc = document.getElementById('v2LeadServiceInput');
+    if (leadSvc) {
+      leadSvc.addEventListener('change', toggleLeadVehicleFields);
+    }
 
     const convertSvc = document.getElementById('v2ConvertServiceInput');
     if (convertSvc) {

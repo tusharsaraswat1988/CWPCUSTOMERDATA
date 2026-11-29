@@ -78,7 +78,7 @@ async function findAll({
      JOIN public.customers c ON j.customer_id = c.id
      LEFT JOIN public.vehicles v ON j.vehicle_id = v.id
      LEFT JOIN public.solar_installations si ON j.solar_id = si.id
-     JOIN public.service_locations loc ON j.location_id = loc.id
+     LEFT JOIN public.service_locations loc ON j.location_id = loc.id
      LEFT JOIN public.staff s ON j.assigned_staff_id = s.id
      LEFT JOIN public.services svc ON j.service_id = svc.id
      LEFT JOIN public.bookings b ON j.booking_id = b.id
@@ -104,7 +104,7 @@ async function findById(id, client = null) {
      JOIN public.customers c ON j.customer_id = c.id
      LEFT JOIN public.vehicles v ON j.vehicle_id = v.id
      LEFT JOIN public.solar_installations si ON j.solar_id = si.id
-     JOIN public.service_locations loc ON j.location_id = loc.id
+     LEFT JOIN public.service_locations loc ON j.location_id = loc.id
      LEFT JOIN public.staff s ON j.assigned_staff_id = s.id
      LEFT JOIN public.services svc ON j.service_id = svc.id
      WHERE j.id = $1
