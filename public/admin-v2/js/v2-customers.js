@@ -1483,7 +1483,6 @@
     document.getElementById('v2EditCustAddress').value = target.address || '';
     setCustomerEditIdentityDisplayOnly('v2EditCustCategory', target.serviceCategory || target.interestedService, 'None');
     setCustomerEditIdentityDisplayOnly('v2EditCustPackage', target.activePackageName || target.packageName || target.packageType, 'No Active Plan');
-    document.getElementById('v2EditCustStaff').value = target.staffId || '';
     document.getElementById('v2EditCustStatus').value = (target.active === 'No' || target.isStopped) ? 'inactive' : 'active';
     document.getElementById('v2EditCustNotes').value = target.notes || '';
 
