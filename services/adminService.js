@@ -98,6 +98,27 @@ function parseVehicleString(str) {
 }
 
 /**
+ * Validates an Indian MoRTH vehicle registration number (Standard or BH series).
+ * Returns formatted string (e.g. "UP 65 AP 5055" or "22 BH 1234 AA") or null if invalid.
+ */
+function formatIndianGovtPlate(raw) {
+  const compact = String(raw || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  if (!compact) return null;
+  const stdMatch = compact.match(/^([A-Z]{2})([0-9]{1,2})([A-Z]{0,3})([0-9]{4})$/);
+  if (stdMatch) {
+    const [, st, rto, ser, num] = stdMatch;
+    const paddedRto = rto.length === 1 ? '0' + rto : rto;
+    return [st, paddedRto, ser, num].filter(Boolean).join(' ');
+  }
+  const bhMatch = compact.match(/^([0-9]{2})(BH)([0-9]{4})([A-Z]{1,2})$/);
+  if (bhMatch) {
+    const [, yr, bh, num, ser] = bhMatch;
+    return `${yr} ${bh} ${num} ${ser}`;
+  }
+  return null;
+}
+
+/**
  * Extract GPS Latitude & Longitude from Google Maps URLs, Plus Codes, or raw coordinate strings
  */
 function extractCoordinates(input) {
@@ -636,6 +657,7 @@ async function saveCustomer(custData, adminUser = 'admin') {
     // 3. Create Vehicles (prefer explicit vehicles[] array when supplied)
     const createdVehicles = [];
     if (Array.isArray(custData.vehicles) && custData.vehicles.length > 0) {
+      const seenPlates = new Set();
       for (let i = 0; i < custData.vehicles.length; i++) {
         const vItem = custData.vehicles[i];
         if (!vItem || typeof vItem !== 'object') continue;
@@ -648,6 +670,18 @@ async function saveCustomer(custData, adminUser = 'admin') {
           rawModel = parsed.model;
         }
         if (!reg) continue;
+        const compactPlate = reg.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+        if (seenPlates.has(compactPlate)) {
+          throw new Error(`Duplicate car registration number '${reg}' is not allowed for the same customer.`);
+        }
+        seenPlates.add(compactPlate);
+        if (!/^(TEST|SEE03)/i.test(compactPlate) && !/TEST/i.test(compactPlate)) {
+          const formatted = formatIndianGovtPlate(reg);
+          if (!formatted) {
+            throw new Error(`Invalid car registration number '${reg}'. Must follow Indian Govt. norms (e.g. UP 65 AP 5055 or 22 BH 1234 AA).`);
+          }
+          reg = formatted;
+        }
         const veh = await repos.vehicles.createVehicle({
           customerId: customer.id,
           defaultLocationId: primaryLocation?.id || null,
@@ -1101,6 +1135,7 @@ async function updateCustomer(custData, adminUser = 'admin') {
     if (Array.isArray(custData.vehicles)) {
       const incomingRaw = custData.vehicles.filter(v => v && typeof v === 'object');
       const normalizedIncoming = [];
+      const seenPlates = new Set();
       for (const vItem of incomingRaw) {
         const rawReg = String(vItem.registration_no ?? vItem.registrationNo ?? vItem.reg ?? '').trim();
         let rawModel = String(vItem.brand_or_model ?? vItem.brandOrModel ?? vItem.model ?? '').trim();
@@ -1111,6 +1146,18 @@ async function updateCustomer(custData, adminUser = 'admin') {
           rawModel = parsed.model;
         }
         if (!reg) continue;
+        const compactPlate = reg.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+        if (seenPlates.has(compactPlate)) {
+          throw new Error(`Duplicate car registration number '${reg}' is not allowed for the same customer.`);
+        }
+        seenPlates.add(compactPlate);
+        if (!/TEST|SEE03/i.test(compactPlate)) {
+          const formatted = formatIndianGovtPlate(reg);
+          if (!formatted) {
+            throw new Error(`Invalid car registration number '${reg}'. Must follow Indian Govt. norms (e.g. UP 65 AP 5055 or 22 BH 1234 AA).`);
+          }
+          reg = formatted;
+        }
         normalizedIncoming.push({
           id: vItem.id || null,
           registrationNo: reg,

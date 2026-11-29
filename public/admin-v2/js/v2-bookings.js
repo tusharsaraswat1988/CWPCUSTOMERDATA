@@ -336,6 +336,8 @@
     const staffId = b.assigned_dcc_staff_id || b.assignedDccStaffId || null;
     const staffName = b.assigned_dcc_staff_name || b.assignedDccStaffName || '';
     const vehicle = [b.registration_no, b.car_model].filter(Boolean).join(' · ');
+    const totalCount = b.total_count !== null && b.total_count !== undefined ? Number(b.total_count) : 0;
+    const remainingCount = b.remaining_count !== null && b.remaining_count !== undefined ? Number(b.remaining_count) : 0;
     return {
       id: b.id,
       jobId: b.id,
@@ -346,6 +348,8 @@
       customerPhone: b.customer_phone,
       vehicle,
       vehicleId: b.vehicle_id,
+      locationId: b.location_id || null,
+      packageId: b.package_id || null,
       serviceType: b.package_name || 'Daily Car Cleaning',
       serviceCategory: 'Daily Car Cleaning',
       serviceCategoryId: 'dcc',
@@ -359,6 +363,9 @@
       panelCount: null,
       startDate: b.start_date,
       endDate: b.end_date,
+      totalCount,
+      remainingCount,
+      consumedCount: Math.max(0, totalCount - remainingCount),
       totalAmount: b.total_amount,
       paymentStatus: b.payment_status,
       notes: b.notes
@@ -630,9 +637,22 @@
       const routeSub = b.routeName ? `Route: ${escapeHtml(b.routeName)}` : '';
 
       const actionLabel = unassigned ? 'Assign' : (terminal ? 'View' : 'Reassign');
+      const hasWashCredits = Boolean(b.isDccBooking && b.remainingCount > 0 && /wash/i.test(b.serviceType || ''));
+      const redeemBtn = hasWashCredits
+        ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-sm" style="color:#0284c7; border:1px solid #bae6fd; background:#f0f9ff; margin-right:4px;" data-bk-action="redeem-wash" data-job-id="${escapeHtml(id)}" title="Schedule 1 included wash from this package">+ Wash (${b.remainingCount})</button>`
+        : '';
       const actionBtn = terminal
         ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-sm" data-bk-action="view" data-job-id="${escapeHtml(id)}">View</button>`
-        : `<button type="button" class="cwp-v2-btn ${unassigned ? 'cwp-v2-btn-primary' : 'cwp-v2-btn-secondary'} cwp-v2-btn-sm" data-bk-action="assign" data-job-id="${escapeHtml(id)}">${actionLabel}</button>`;
+        : `${redeemBtn}<button type="button" class="cwp-v2-btn ${unassigned ? 'cwp-v2-btn-primary' : 'cwp-v2-btn-secondary'} cwp-v2-btn-sm" data-bk-action="assign" data-job-id="${escapeHtml(id)}">${actionLabel}</button>`;
+
+      const typeBadge = b.isDccBooking
+        ? '<span style="display:inline-block; font-size:10px; font-weight:600; padding:1px 6px; border-radius:4px; background:#eff6ff; color:#1d4ed8; margin-right:4px;">DCC Plan</span>'
+        : (b.booking_id || b.bookingId
+          ? '<span style="display:inline-block; font-size:10px; font-weight:600; padding:1px 6px; border-radius:4px; background:#f0fdf4; color:#15803d; margin-right:4px;">Package Wash</span>'
+          : '<span style="display:inline-block; font-size:10px; font-weight:600; padding:1px 6px; border-radius:4px; background:#f8fafc; color:#475569; margin-right:4px;">On-Demand</span>');
+      const washBalanceText = (b.isDccBooking && (b.totalCount > 0 || /wash/i.test(b.serviceType || '')))
+        ? ` • Washes: ${b.consumedCount || 0}/${b.totalCount || 0} Used, ${b.remainingCount || 0} Left`
+        : '';
 
       return `
         <tr data-job-id="${escapeHtml(id)}" class="${isSelected ? 'is-selected-row' : ''} ${isChecked ? 'is-checked-row' : ''}">
@@ -648,7 +668,7 @@
           </td>
           <td>
             <div class="cwp-v2-bk-cell-primary">${escapeHtml(b.serviceType || b.serviceCategory || 'Service')}</div>
-            <div class="cwp-v2-bk-cell-sub">${escapeHtml(b.serviceCategory || '')}${b.packageCode ? ' • Pkg' : ''}</div>
+            <div class="cwp-v2-bk-cell-sub">${typeBadge}${escapeHtml(b.serviceCategory || '')}${escapeHtml(washBalanceText)}</div>
           </td>
           <td style="white-space:nowrap;">
             <div class="cwp-v2-bk-cell-primary">${escapeHtml(formatDateDisplay(b.scheduledDate))}</div>
@@ -1097,13 +1117,18 @@
 
         for (const jobId of state.assignModal.jobIds) {
           try {
-            const payload = { jobId, newStaffId: sid };
-            if (scheduledTime) payload.scheduledTime = scheduledTime;
-            if (reason) payload.reason = reason;
-            await api.request('reassignSpecialJob', payload);
+            const targetJob = state.allBookings.find(b => (b.id || b.jobId) === jobId);
+            if (targetJob && targetJob.isDccBooking) {
+              await api.request('updateBooking', { id: jobId, assignedDccStaffId: sid });
+            } else {
+              const payload = { jobId, newStaffId: sid };
+              if (scheduledTime) payload.scheduledTime = scheduledTime;
+              if (reason) payload.reason = reason;
+              await api.request('reassignSpecialJob', payload);
+            }
             succeeded += 1;
           } catch (err) {
-            console.error('[V2-Bookings] reassignSpecialJob failed:', err);
+            console.error('[V2-Bookings] assignment failed:', err);
             errors.push(err.message || `Failed for ${jobId}`);
           }
         }
@@ -1139,7 +1164,12 @@
     const api = window.CWP_ADMIN_V2.api;
     state.isSubmitting = true;
     try {
-      await api.request('reassignSpecialJob', { jobId, unassign: true, reason: 'Unassigned by admin' });
+      const targetJob = state.allBookings.find(b => (b.id || b.jobId) === jobId);
+      if (targetJob && targetJob.isDccBooking) {
+        await api.request('updateBooking', { id: jobId, assignedDccStaffId: null });
+      } else {
+        await api.request('reassignSpecialJob', { jobId, unassign: true, reason: 'Unassigned by admin' });
+      }
       showToast('Booking unassigned.', 'success');
       await loadData();
     } catch (err) {
@@ -1242,38 +1272,37 @@
     }
   }
 
-  function filterStaffForCategory(category) {
-    const staffSel = document.getElementById('v2BkCreateStaff');
-    if (!staffSel) return;
-    const currentVal = staffSel.value;
-    const staffSource = state.staffList || [];
-    if (!staffSource.length) {
-      ensureStaffLoaded().then(() => filterStaffForCategory(category));
-      return;
+  function getSelectedVehicleSeater() {
+    const vehicleSel = document.getElementById('v2BkCreateVehicle');
+    const selectedOpt = vehicleSel?.selectedOptions?.[0];
+    return selectedOpt?.getAttribute('data-seater') || '5_seater';
+  }
+
+  function formatSingleOptionPrice(item, category) {
+    if (!item) return '';
+    if (category === 'solar') {
+      return ' (Panel-Tier Planned)';
     }
-    const qualified = staffSource.filter(isStaffActive).filter(s => staffHasCapability(s, category));
-    let opts = '<option value="">-- Leave Unassigned (Dispatch Pool) --</option>';
-    qualified.forEach(s => {
-      const sid = s.id || s.staffCode;
-      opts += `<option value="${escapeHtml(sid)}">${escapeHtml(s.name)} (${escapeHtml(s.designationName || s.designation || 'Staff')})</option>`;
-    });
-    staffSel.innerHTML = opts;
-    if (currentVal && qualified.some(s => (s.id || s.staffCode) === currentVal)) {
-      staffSel.value = currentVal;
-    }
+    const seater = getSelectedVehicleSeater();
+    const is5Plus = seater === '5_plus_seater' || seater === '7_seater';
+    const rawPrice = is5Plus
+      ? (item.price_5_plus_seater ?? item.price_5_seater ?? item.price)
+      : (item.price_5_seater ?? item.price_5_plus_seater ?? item.price);
+    if (rawPrice === null || rawPrice === undefined || rawPrice === '') return '';
+    return ` (₹${Number(rawPrice).toLocaleString('en-IN')})`;
   }
 
   function onBookingCategoryChanged() {
     const categorySel = document.getElementById('v2BkCreateCategory');
     const category = categorySel ? categorySel.value : 'car_wash';
 
-    // 1. Filter services & packages matching category
+    // 1. Filter services & packages matching category (with single seater-specific price)
     const serviceSel = document.getElementById('v2BkCreateService');
+    const prevServiceId = serviceSel ? serviceSel.value : '';
     if (serviceSel) {
       const pkgsSource = (state.seePackages && state.seePackages.length) ? state.seePackages : (state.packagesList || []);
 
       if (category === 'dcc') {
-        // Daily Car Cleaning: show actual DCC subscription packages created by user
         const dccPkgs = pkgsSource.filter(p => {
           if (!p || p.is_active === false) return false;
           if (/pkg-mx0|p-mx0|TEST/i.test(p.name || '')) return false;
@@ -1283,9 +1312,7 @@
 
         if (dccPkgs.length) {
           serviceSel.innerHTML = dccPkgs.map((p, idx) => {
-            const p5 = p.price_5_seater != null ? `₹${Number(p.price_5_seater).toLocaleString('en-IN')}` : '';
-            const p5p = p.price_5_plus_seater != null ? ` / ₹${Number(p.price_5_plus_seater).toLocaleString('en-IN')}` : '';
-            const priceLabel = p5 ? ` (${p5}${p5p})` : '';
+            const priceLabel = formatSingleOptionPrice(p, category);
             return `<option value="${escapeHtml(p.id)}" data-is-pkg="true" ${idx === 0 ? 'selected' : ''}>${escapeHtml(p.name)}${priceLabel}</option>`;
           }).join('');
         } else {
@@ -1308,15 +1335,13 @@
         let opts = '';
         if (washSvcs.length) {
           opts += washSvcs.map((s, idx) => {
-            const priceLabel = s.price_5_seater ? ` (₹${Number(s.price_5_seater).toLocaleString('en-IN')} / ₹${Number(s.price_5_plus_seater || s.price_5_seater).toLocaleString('en-IN')})` : (s.price ? ` (₹${s.price})` : '');
+            const priceLabel = formatSingleOptionPrice(s, category);
             return `<option value="${escapeHtml(s.id)}" data-is-pkg="false" ${idx === 0 && !opts ? 'selected' : ''}>${escapeHtml(s.name)}${priceLabel}</option>`;
           }).join('');
         }
         if (washPkgs.length) {
           opts += washPkgs.map((p, idx) => {
-            const p5 = p.price_5_seater != null ? `₹${Number(p.price_5_seater).toLocaleString('en-IN')}` : '';
-            const p5p = p.price_5_plus_seater != null ? ` / ₹${Number(p.price_5_plus_seater).toLocaleString('en-IN')}` : '';
-            const priceLabel = p5 ? ` (${p5}${p5p})` : '';
+            const priceLabel = formatSingleOptionPrice(p, category);
             return `<option value="${escapeHtml(p.id)}" data-is-pkg="true" ${!opts && idx === 0 ? 'selected' : ''}>${escapeHtml(p.name)} [Package]${priceLabel}</option>`;
           }).join('');
         }
@@ -1337,12 +1362,15 @@
 
         if (filtered.length) {
           serviceSel.innerHTML = filtered.map((s, idx) => {
-            const priceLabel = s.price_5_seater ? ` (₹${Number(s.price_5_seater).toLocaleString('en-IN')} / ₹${Number(s.price_5_plus_seater || s.price_5_seater).toLocaleString('en-IN')})` : (s.price ? ` (₹${s.price})` : '');
+            const priceLabel = formatSingleOptionPrice(s, category);
             return `<option value="${escapeHtml(s.id)}" data-is-pkg="false" ${idx === 0 ? 'selected' : ''}>${escapeHtml(s.name)}${priceLabel}</option>`;
           }).join('');
         } else {
           serviceSel.innerHTML = '<option value="">No services configured in this category</option>';
         }
+      }
+      if (prevServiceId && Array.from(serviceSel.options).some(o => o.value === prevServiceId)) {
+        serviceSel.value = prevServiceId;
       }
     }
 
@@ -1373,10 +1401,7 @@
       if (!panelInput.value || Number(panelInput.value) <= 0) panelInput.value = '10';
     }
 
-    // 3. Filter staff by category capability
-    filterStaffForCategory(category);
-
-    // 4. Load compatible add-ons
+    // 3. Load compatible add-ons
     loadBookingAddons(category);
 
     // 5. Update service summary and recalculate price
@@ -1438,6 +1463,91 @@
     updateBookingCalculatedPrice();
   }
 
+  function renderActivePackagesAlert() {
+    const alertEl = document.getElementById('v2BkActivePackagesAlert');
+    if (!alertEl) return;
+
+    const activeEnts = (state.customerBookings || []).filter(b => (b.status || '').toLowerCase() === 'active' && Number(b.remaining_count || 0) > 0);
+    if (activeEnts.length === 0) {
+      alertEl.style.display = 'none';
+      alertEl.innerHTML = '';
+      return;
+    }
+
+    const selectedPkgId = document.getElementById('v2BkCreatePackage')?.value || '';
+    alertEl.style.display = 'block';
+    alertEl.innerHTML = `
+      <div style="display:flex; align-items:flex-start; gap:10px;">
+        <span class="material-symbols-outlined" style="font-size:20px; color:#1d4ed8; margin-top:2px;">card_membership</span>
+        <div style="flex:1;">
+          <div style="font-size:12.5px; font-weight:700; color:#1e3a8a; margin-bottom:4px;">
+            Active Package Entitlement Available
+          </div>
+          <div style="display:flex; flex-direction:column; gap:6px;">
+            ${activeEnts.map(b => {
+              const total = Number(b.total_count || b.remaining_count || 0);
+              const rem = Number(b.remaining_count || 0);
+              const used = Math.max(0, total - rem);
+              const isSelected = selectedPkgId === b.id;
+              const vehLabel = b.registration_no ? ` • ${b.registration_no}` : '';
+              return `
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; background:#fff; border:1px solid ${isSelected ? '#2563eb' : '#cbd5e1'}; border-radius:6px; padding:7px 10px;">
+                  <div style="font-size:12px;">
+                    <strong style="color:#0f172a;">${escapeHtml(b.package_name || b.service_name || 'Active Package')}${escapeHtml(vehLabel)}</strong>
+                    <div style="color:#475569; font-size:11.5px; margin-top:1px;">
+                      <span style="color:#15803d; font-weight:600;">${rem} Remaining</span> &bull; ${used}/${total} Consumed
+                    </div>
+                  </div>
+                  ${isSelected
+                    ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" data-clear-entitlement="${escapeHtml(b.id)}" style="color:#dc2626; border:1px solid #fecaca; background:#fef2f2;">Selected (₹0) • Switch to New Paid Booking</button>`
+                    : `<button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-xs" data-use-entitlement="${escapeHtml(b.id)}">Use 1 Wash from Package (₹0)</button>`
+                  }
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function applyPackageEntitlement(bookingId) {
+    const b = (state.customerBookings || []).find(item => item.id === bookingId);
+    if (!b) return;
+
+    const vehicleSel = document.getElementById('v2BkCreateVehicle');
+    if (vehicleSel && b.vehicle_id && Array.from(vehicleSel.options).some(o => o.value === b.vehicle_id)) {
+      vehicleSel.value = b.vehicle_id;
+    }
+    const locSel = document.getElementById('v2BkCreateLocation');
+    if (locSel && b.location_id && Array.from(locSel.options).some(o => o.value === b.location_id)) {
+      locSel.value = b.location_id;
+    }
+
+    const catSel = document.getElementById('v2BkCreateCategory');
+    if (catSel) {
+      catSel.value = 'car_wash';
+    }
+    onBookingCategoryChanged();
+
+    const serviceSel = document.getElementById('v2BkCreateService');
+    if (serviceSel && b.service_id && Array.from(serviceSel.options).some(o => o.value === b.service_id)) {
+      serviceSel.value = b.service_id;
+      onBookingServiceChanged();
+    }
+
+    const pkgSel = document.getElementById('v2BkCreatePackage');
+    if (pkgSel) {
+      if (!Array.from(pkgSel.options).some(o => o.value === b.id)) {
+        const label = `${b.package_name || b.service_name || 'Active Package'} — ${b.remaining_count} remaining`;
+        pkgSel.insertAdjacentHTML('beforeend', `<option value="${escapeHtml(b.id)}">${escapeHtml(label)}</option>`);
+      }
+      pkgSel.value = b.id;
+      onBookingPackageChanged();
+    }
+    renderActivePackagesAlert();
+  }
+
   async function loadBookingCustomerContext() {
     const customerId = document.getElementById('v2BkCreateCustomer')?.value;
     const vehicleSel = document.getElementById('v2BkCreateVehicle');
@@ -1449,7 +1559,8 @@
       if (locationSel) { locationSel.innerHTML = '<option value="">Select customer first</option>'; locationSel.disabled = true; }
       if (entitlementSel) entitlementSel.innerHTML = '<option value="">One-time Booking (Pay per service)</option>';
       state.customerBookings = [];
-      updateBookingCalculatedPrice();
+      renderActivePackagesAlert();
+      onBookingCategoryChanged();
       return;
     }
 
@@ -1491,6 +1602,8 @@
         }
       }
 
+      renderActivePackagesAlert();
+      onBookingCategoryChanged();
       const selectedServiceId = document.getElementById('v2BkCreateService')?.value;
       renderBookingEntitlements(state.customerBookings, selectedServiceId);
       updateBookingCalculatedPrice();
@@ -1504,12 +1617,19 @@
   function renderBookingEntitlements(bookings, serviceId) {
     const select = document.getElementById('v2BkCreatePackage');
     if (!select) return;
+    const prevVal = select.value;
     select.innerHTML = '<option value="">One-time Booking (Pay per service)</option>';
     (bookings || []).filter(b => b.status === 'active' && Number(b.remaining_count || 0) > 0 && (!serviceId || !b.service_id || b.service_id === serviceId))
       .forEach(b => {
-        const label = `${b.package_name || b.service_name || 'Active Booking'} — ${b.remaining_count} remaining`;
+        const total = Number(b.total_count || b.remaining_count || 0);
+        const rem = Number(b.remaining_count || 0);
+        const used = Math.max(0, total - rem);
+        const label = `${b.package_name || b.service_name || 'Active Booking'} — ${rem} remaining (${used}/${total} used)`;
         select.insertAdjacentHTML('beforeend', `<option value="${escapeHtml(b.id)}">${escapeHtml(label)}</option>`);
       });
+    if (prevVal && Array.from(select.options).some(o => o.value === prevVal)) {
+      select.value = prevVal;
+    }
   }
 
   function onBookingPackageChanged() {
@@ -1526,6 +1646,7 @@
       }
     }
     updateBookingCalculatedPrice();
+    renderActivePackagesAlert();
   }
 
   async function loadBookingAddons(category) {
@@ -1672,7 +1793,6 @@
     const serviceIdOrCode = document.getElementById('v2BkCreateService')?.value;
     const scheduledDate = document.getElementById('v2BkCreateDate')?.value || '';
     const scheduledTime = (document.getElementById('v2BkCreateTime')?.value || '').trim();
-    const staffId = document.getElementById('v2BkCreateStaff')?.value || '';
     const entitlementAccountId = document.getElementById('v2BkCreatePackage')?.value || '';
     const addonIds = Array.from(document.querySelectorAll('input[name="v2BkCreateAddon"]:checked')).map(input => input.value);
     const specialInstructions = (document.getElementById('v2BkCreateNotes')?.value || '').trim();
@@ -1722,12 +1842,13 @@
             serviceCategoryId: category,
             servicePrice,
             paymentStatus,
+            bookingId: entitlementAccountId || null,
             entitlementAccountId: entitlementAccountId || (state.selectedSeePackage ? state.selectedSeePackage.id : null),
             packageId: entitlementAccountId || (state.selectedSeePackage ? state.selectedSeePackage.id : null),
             addonIds,
             scheduledDate: scheduledDate || null,
             scheduledTime: scheduledTime || null,
-            staffId: staffId || null,
+            staffId: null,
             specialInstructions: specialInstructions || null,
             bookingSource: 'admin'
           }
@@ -1973,6 +2094,20 @@
           const jobId = actBtn.getAttribute('data-job-id');
           if (act === 'assign') openAssignModal([jobId]);
           else if (act === 'view') openDetail(jobId);
+          else if (act === 'redeem-wash') {
+            const targetBooking = state.allBookings.find(b => (b.id || b.jobId) === jobId);
+            if (targetBooking && targetBooking.customerId) {
+              openCreateModal().then(() => {
+                const custSel = document.getElementById('v2BkCreateCustomer');
+                if (custSel) {
+                  custSel.value = targetBooking.customerId;
+                  loadBookingCustomerContext().then(() => {
+                    applyPackageEntitlement(targetBooking.bookingId || targetBooking.id);
+                  });
+                }
+              });
+            }
+          }
           return;
         }
         const row = e.target.closest('tr[data-job-id]');
@@ -2059,10 +2194,27 @@
     document.getElementById('v2BkCreateCategory')?.addEventListener('change', onBookingCategoryChanged);
     document.getElementById('v2BkCreateCustomer')?.addEventListener('change', loadBookingCustomerContext);
     document.getElementById('v2BkCreateService')?.addEventListener('change', onBookingServiceChanged);
-    document.getElementById('v2BkCreateVehicle')?.addEventListener('change', updateBookingCalculatedPrice);
+    document.getElementById('v2BkCreateVehicle')?.addEventListener('change', () => {
+      onBookingCategoryChanged();
+    });
     document.getElementById('v2BkCreatePanelCount')?.addEventListener('input', updateBookingCalculatedPrice);
     document.getElementById('v2BkCreatePanelCount')?.addEventListener('change', updateBookingCalculatedPrice);
     document.getElementById('v2BkCreatePackage')?.addEventListener('change', onBookingPackageChanged);
+    document.getElementById('v2BkActivePackagesAlert')?.addEventListener('click', (e) => {
+      const useBtn = e.target.closest('[data-use-entitlement]');
+      if (useBtn) {
+        applyPackageEntitlement(useBtn.getAttribute('data-use-entitlement'));
+        return;
+      }
+      const clearBtn = e.target.closest('[data-clear-entitlement]');
+      if (clearBtn) {
+        const pkgSel = document.getElementById('v2BkCreatePackage');
+        if (pkgSel) {
+          pkgSel.value = '';
+          onBookingPackageChanged();
+        }
+      }
+    });
     document.getElementById('v2BkCreateForm')?.addEventListener('submit', submitCreateModal);
   }
 

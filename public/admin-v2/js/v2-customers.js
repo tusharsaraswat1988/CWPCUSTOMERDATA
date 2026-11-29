@@ -90,6 +90,63 @@
     return clean.length > 10 ? clean.slice(-10) : clean;
   }
 
+  function normalizePlateCompact(raw) {
+    return String(raw || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  }
+
+  function parseGovtPlate(raw) {
+    const compact = normalizePlateCompact(raw);
+    if (!compact) return null;
+    // Standard Indian MoRTH format: 2 letters state, 1-2 digits RTO, 0-3 letters series, 4 digits number
+    const stdMatch = compact.match(/^([A-Z]{2})([0-9]{1,2})([A-Z]{0,3})([0-9]{4})$/);
+    if (stdMatch) {
+      const [, stateCode, rto, series, num] = stdMatch;
+      const paddedRto = rto.length === 1 ? '0' + rto : rto;
+      const formatted = [stateCode, paddedRto, series, num].filter(Boolean).join(' ');
+      return { compact: `${stateCode}${paddedRto}${series}${num}`, formatted };
+    }
+    // Bharat (BH) Series: 2 digits year, BH, 4 digits, 1-2 letters
+    const bhMatch = compact.match(/^([0-9]{2})(BH)([0-9]{4})([A-Z]{1,2})$/);
+    if (bhMatch) {
+      const [, yr, bh, num, series] = bhMatch;
+      const formatted = `${yr} ${bh} ${num} ${series}`;
+      return { compact: `${yr}${bh}${num}${series}`, formatted };
+    }
+    return null;
+  }
+
+  function formatPlateDisplay(raw) {
+    const parsed = parseGovtPlate(raw);
+    return parsed ? parsed.formatted : String(raw || '').trim().toUpperCase();
+  }
+
+  function validateVehicleListPlates(vehicles) {
+    const seen = new Set();
+    for (let i = 0; i < vehicles.length; i++) {
+      const raw = (vehicles[i].registrationNo || vehicles[i].registration_no || '').trim();
+      if (!raw) {
+        return { valid: false, error: `Vehicle #${i + 1}: Car registration number is required.` };
+      }
+      const parsed = parseGovtPlate(raw);
+      if (!parsed) {
+        return {
+          valid: false,
+          error: `Invalid car number "${raw}". Must follow Indian Govt. norms (e.g. UP 65 AP 5055 or 22 BH 1234 AA).`
+        };
+      }
+      if (seen.has(parsed.compact)) {
+        return {
+          valid: false,
+          error: `Duplicate car registration number "${parsed.formatted}" is not allowed for the same customer.`
+        };
+      }
+      seen.add(parsed.compact);
+      if ('registrationNo' in vehicles[i]) vehicles[i].registrationNo = parsed.formatted;
+      if ('registration_no' in vehicles[i]) vehicles[i].registration_no = parsed.formatted;
+    }
+    return { valid: true };
+  }
+
   function escapeHtml(val) {
     if (window.CWP_ADMIN_V2.ui && typeof window.CWP_ADMIN_V2.ui.escapeHtml === 'function') {
       return window.CWP_ADMIN_V2.ui.escapeHtml(val);
@@ -558,7 +615,7 @@
       if (Array.isArray(c.vehicles) && c.vehicles.length > 0) {
         vehCount = c.vehicles.length;
         const v1 = c.vehicles[0];
-        const plate = v1.registration_no || v1.plateNumber || '';
+        const plate = formatPlateDisplay(v1.registration_no || v1.plateNumber || '');
         const model = v1.brand_or_model || v1.car_make || '';
         vehSummary = `${plate} ${model}`.trim();
       } else if (c.vehicle) {
@@ -765,7 +822,7 @@
 
     if (vehList.length > 0) {
       vehiclesHtml = vehList.map((v, i) => {
-        const plate = escapeHtml(v.registration_no || v.plateNumber || 'NO PLATE');
+        const plate = escapeHtml(formatPlateDisplay(v.registration_no || v.plateNumber || '') || 'NO PLATE');
         const make = escapeHtml(v.car_make || v.brand_or_model || cust.carMake || 'Sedan / Hatchback');
         const color = escapeHtml(v.car_color || cust.carColor || 'Standard');
         const seater = escapeHtml(v.seater_type || v.seaterType || cust.seaterType || '5_seater').replace('_', ' ').toUpperCase();
@@ -1112,10 +1169,12 @@
         if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.warning('Please add at least one vehicle.');
         isValid = false;
       } else {
-        const first = state.addWizard.vehicles[0];
-        if (!first.registrationNo || !first.registrationNo.trim()) {
-          if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.warning('Vehicle registration number is required.');
+        const check = validateVehicleListPlates(state.addWizard.vehicles);
+        if (!check.valid) {
+          if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.warning(check.error);
           isValid = false;
+        } else {
+          renderWizardVehicles();
         }
       }
     }
@@ -1680,6 +1739,16 @@
       return;
     }
 
+    if (state.editForm.vehicles.length > 0) {
+      const check = validateVehicleListPlates(state.editForm.vehicles);
+      if (!check.valid) {
+        if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.warning(check.error);
+        switchEditCustomerTab('vehicles');
+        return;
+      }
+      renderEditVehicles();
+    }
+
     const firstVeh = state.editForm.vehicles[0] || {};
     const vehSummaryParts = state.editForm.vehicles.map(v => `${v.registrationNo} ${v.carMake}`.trim()).filter(Boolean);
     const vehicleString = vehSummaryParts.join(' / ');
@@ -1781,13 +1850,29 @@
       return;
     }
 
+    const parsedPlate = parseGovtPlate(reg);
+    if (!parsedPlate) {
+      if (window.CWP_ADMIN_V2.toast) {
+        window.CWP_ADMIN_V2.toast.warning(`Invalid car number "${reg}". Must follow Indian Govt. norms (e.g. UP 65 AP 5055 or 22 BH 1234 AA).`);
+      }
+      return;
+    }
+
     const cust = state.allCustomers.find(c => c.id === custId);
     if (!cust) return;
 
     // Existing vehicles + new one
     const existingVehs = Array.isArray(cust.vehicles) ? [...cust.vehicles] : parseVehicleStringToArray(cust.vehicle, cust);
+    const alreadyExists = existingVehs.some(v => normalizePlateCompact(v.registration_no || v.plateNumber || '') === parsedPlate.compact);
+    if (alreadyExists) {
+      if (window.CWP_ADMIN_V2.toast) {
+        window.CWP_ADMIN_V2.toast.warning(`Duplicate car registration number "${parsedPlate.formatted}" is not allowed for this customer.`);
+      }
+      return;
+    }
+
     const newVeh = {
-      registration_no: reg,
+      registration_no: parsedPlate.formatted,
       brand_or_model: make,
       car_make: make,
       car_color: color,

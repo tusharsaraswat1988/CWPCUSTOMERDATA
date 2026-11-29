@@ -9256,16 +9256,43 @@
         <form id="v2BkCreateForm" style="display:flex; flex-direction:column; max-height:calc(88vh - 80px);">
           <div class="cwp-v2-modal-body" style="overflow-y:auto; max-height:calc(88vh - 150px); padding:18px 24px; display:flex; flex-direction:column; gap:14px;">
 
-            <!-- Section 1: Customer & Category -->
+            <!-- Section 1: Customer & Vehicle / Asset -->
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
               <div class="cwp-v2-field">
-                <label for="v2BkCreateCustomer" class="cwp-v2-field-label">Customer <span class="cwp-v2-req-star">*</span></label>
+                <label for="v2BkCreateCustomer" class="cwp-v2-field-label">1. Customer <span class="cwp-v2-req-star">*</span></label>
                 <select id="v2BkCreateCustomer" class="cwp-v2-select" required>
                   <option value="">-- Select Customer --</option>
                 </select>
               </div>
+
+              <!-- Vehicle Field (Vehicle Services) -->
+              <div class="cwp-v2-field" id="v2BkCreateVehicleField">
+                <label for="v2BkCreateVehicle" class="cwp-v2-field-label">2. Customer Vehicle <span class="cwp-v2-req-star">*</span></label>
+                <select id="v2BkCreateVehicle" class="cwp-v2-select" required disabled>
+                  <option value="">Select customer first</option>
+                </select>
+              </div>
+
+              <!-- Solar Panels Field (Solar Cleaning) -->
+              <div class="cwp-v2-field" id="v2BkCreateSolarField" style="display:none;">
+                <label for="v2BkCreatePanelCount" class="cwp-v2-field-label">2. Number of Solar Panels <span class="cwp-v2-req-star">*</span></label>
+                <input type="number" id="v2BkCreatePanelCount" class="cwp-v2-input" min="1" step="1" value="10" placeholder="e.g. 10 panels" />
+              </div>
+            </div>
+
+            <!-- Active Package Entitlements Alert Banner -->
+            <div id="v2BkActivePackagesAlert" style="display:none; background:#eff6ff; border:1px solid #93c5fd; border-radius:8px; padding:10px 14px;"></div>
+
+            <!-- Section 2: Service Location & Service Category -->
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
               <div class="cwp-v2-field">
-                <label for="v2BkCreateCategory" class="cwp-v2-field-label">Service Category <span class="cwp-v2-req-star">*</span></label>
+                <label for="v2BkCreateLocation" class="cwp-v2-field-label">3. Service Location / Address <span class="cwp-v2-req-star">*</span></label>
+                <select id="v2BkCreateLocation" class="cwp-v2-select" required disabled>
+                  <option value="">Select customer first</option>
+                </select>
+              </div>
+              <div class="cwp-v2-field">
+                <label for="v2BkCreateCategory" class="cwp-v2-field-label">4. Service Category <span class="cwp-v2-req-star">*</span></label>
                 <select id="v2BkCreateCategory" class="cwp-v2-select" required>
                   <option value="car_wash" selected>Car Washing</option>
                   <option value="detailing">Detailing</option>
@@ -9275,41 +9302,17 @@
               </div>
             </div>
 
-            <!-- Section 2: Service & Target Asset -->
+            <!-- Section 3: Specific Service & Package Coverage -->
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
               <div class="cwp-v2-field">
-                <label for="v2BkCreateService" class="cwp-v2-field-label">Specific Service <span class="cwp-v2-req-star">*</span></label>
+                <label for="v2BkCreateService" class="cwp-v2-field-label">5. Specific Service <span class="cwp-v2-req-star">*</span></label>
                 <select id="v2BkCreateService" class="cwp-v2-select" required>
                   <option value="">Select category first...</option>
                 </select>
                 <div id="v2BkCreateServiceSummary" class="cwp-v2-field-hint" aria-live="polite" style="font-size:11.5px; margin-top:4px; color:#64748b;"></div>
               </div>
-
-              <!-- Vehicle Field (Vehicle Services) -->
-              <div class="cwp-v2-field" id="v2BkCreateVehicleField">
-                <label for="v2BkCreateVehicle" class="cwp-v2-field-label">Customer Vehicle <span class="cwp-v2-req-star">*</span></label>
-                <select id="v2BkCreateVehicle" class="cwp-v2-select" required disabled>
-                  <option value="">Select customer first</option>
-                </select>
-              </div>
-
-              <!-- Solar Panels Field (Solar Cleaning) -->
-              <div class="cwp-v2-field" id="v2BkCreateSolarField" style="display:none;">
-                <label for="v2BkCreatePanelCount" class="cwp-v2-field-label">Number of Solar Panels <span class="cwp-v2-req-star">*</span></label>
-                <input type="number" id="v2BkCreatePanelCount" class="cwp-v2-input" min="1" step="1" value="10" placeholder="e.g. 10 panels" />
-              </div>
-            </div>
-
-            <!-- Service Location & Package Entitlement -->
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
               <div class="cwp-v2-field">
-                <label for="v2BkCreateLocation" class="cwp-v2-field-label">Service Location <span class="cwp-v2-req-star">*</span></label>
-                <select id="v2BkCreateLocation" class="cwp-v2-select" required disabled>
-                  <option value="">Select customer first</option>
-                </select>
-              </div>
-              <div class="cwp-v2-field">
-                <label for="v2BkCreatePackage" class="cwp-v2-field-label">Package Coverage / Booking</label>
+                <label for="v2BkCreatePackage" class="cwp-v2-field-label">6. Package Coverage / Booking</label>
                 <select id="v2BkCreatePackage" class="cwp-v2-select">
                   <option value="">One-time Booking (Pay per service)</option>
                 </select>
@@ -9374,18 +9377,10 @@
               </div>
             </div>
 
-            <!-- Assigned Staff & Instructions -->
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
-              <div class="cwp-v2-field">
-                <label for="v2BkCreateStaff" class="cwp-v2-field-label">Assign Qualified Staff (Optional)</label>
-                <select id="v2BkCreateStaff" class="cwp-v2-select">
-                  <option value="">-- Leave Unassigned (Dispatch Pool) --</option>
-                </select>
-              </div>
-              <div class="cwp-v2-field">
-                <label for="v2BkCreateNotes" class="cwp-v2-field-label">Special Instructions (Optional)</label>
-                <input type="text" id="v2BkCreateNotes" class="cwp-v2-input" placeholder="Parking pillar, gate code, or customer notes">
-              </div>
+            <!-- Special Instructions -->
+            <div class="cwp-v2-field">
+              <label for="v2BkCreateNotes" class="cwp-v2-field-label">Special Instructions (Optional)</label>
+              <input type="text" id="v2BkCreateNotes" class="cwp-v2-input" placeholder="Parking pillar, gate code, or customer notes">
             </div>
 
           </div>
@@ -9840,9 +9835,9 @@
   <script src="/admin-v2/js/v2-search.js?v=2.1.3"></script>
   <script src="/admin-v2/js/v2-notifications.js?v=2.1.4"></script>
   <script src="/admin-v2/js/v2-shell.js?v=2.1.5"></script>
-  <script src="/admin-v2/js/v2-customers.js?v=2.5.6"></script>
+  <script src="/admin-v2/js/v2-customers.js?v=2.5.7"></script>
   <script src="/admin-v2/js/v2-staff.js?v=2.3.5"></script>
-  <script src="/admin-v2/js/v2-bookings.js?v=2.3.0"></script>
+  <script src="/admin-v2/js/v2-bookings.js?v=2.3.1"></script>
   <script src="/admin-v2/js/v2-leads.js?v=2.2.1"></script>
   <script src="/admin-v2/js/v2-track-staff.js?v=2.1.2"></script>
   <script src="/admin-v2/js/v2-clean-reports.js?v=2.1.2"></script>

@@ -347,8 +347,18 @@ async function createBooking(params = {}, actor = 'admin') {
         };
       }
 
+      const targetBookingId = params.bookingId || entitlementAccountIdParam || null;
+      let linkedBookingId = null;
+      if (targetBookingId && /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(String(targetBookingId))) {
+        const decremented = await repos.bookings.decrementRemainingCount(String(targetBookingId), 1, client);
+        if (!decremented) {
+          throw new Error('Selected package entitlement has no remaining washes or is no longer active.');
+        }
+        linkedBookingId = decremented.id;
+      }
+
       const jobRecord = await repos.serviceJobs.createJob({
-        bookingId: params.bookingId || null,
+        bookingId: linkedBookingId || params.bookingId || null,
         customerId: customer.id,
         serviceCategory: jobCategory,
         serviceId: effectiveServiceId,
@@ -655,6 +665,10 @@ async function cancelBooking(arg1, arg2 = {}) {
         throw new Error(`Cannot cancel job '${jobId}' in status '${existing.status}'.`);
       }
 
+      if (existing.booking_id) {
+        await repos.bookings.restoreRemainingCount(existing.booking_id, 1, client);
+      }
+
       return {
         ...cancelled,
         success: true,
@@ -741,6 +755,10 @@ async function failJob(arg1, arg2 = {}) {
 
       if (!failed) {
         throw new Error(`Cannot fail job '${jobId}' in status '${existing.status}'.`);
+      }
+
+      if (existing.booking_id) {
+        await repos.bookings.restoreRemainingCount(existing.booking_id, 1, client);
       }
 
       return {
