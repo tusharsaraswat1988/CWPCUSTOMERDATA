@@ -1515,6 +1515,9 @@
       });
     } catch (err) {
       console.error('[AddCustomer] Submission failed:', err);
+      if (err && (err.status === 409 || /already exists/i.test(err.message || ''))) {
+        loadData(true);
+      }
       if (window.CWP_ADMIN_V2.toast) {
         window.CWP_ADMIN_V2.toast.error(err.message || 'Submission failed');
       }
@@ -2550,7 +2553,7 @@
             await renderEditAddresses();
             await loadData(true);
             selectCustomer(custId);
-            const refreshed = state.customers.find(c => String(c.id) === String(custId));
+            const refreshed = (state.allCustomers || []).find(c => String(c.id) === String(custId));
             if (refreshed) {
               state.editForm.customer = refreshed;
               const custAddrEl = document.getElementById('v2EditCustAddress');
@@ -2602,7 +2605,7 @@
       await renderEditAddresses();
       await loadData(true);
       selectCustomer(custId);
-      const refreshed = state.customers.find(c => String(c.id) === String(custId));
+      const refreshed = (state.allCustomers || []).find(c => String(c.id) === String(custId));
       if (refreshed) {
         state.editForm.customer = refreshed;
         const custAddrEl = document.getElementById('v2EditCustAddress');
