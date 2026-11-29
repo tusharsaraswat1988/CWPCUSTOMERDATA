@@ -944,6 +944,7 @@
       priceInput.dataset.autoFilled = 'true';
     }
 
+    ensurePackagesLoaded();
     populatePackagesDropdowns();
     renderWizardVehicles();
     goToAddCustomerStep(1);
@@ -999,6 +1000,7 @@
 
     if (stepNum === 3) {
       syncWizardVehiclesFromInputs();
+      populatePackagesDropdowns();
       updatePackageSummary();
     } else if (stepNum === 5) {
       populateReviewStep();
@@ -2117,6 +2119,26 @@
     });
   }
 
+  async function ensurePackagesLoaded(force = false) {
+    if (!force && Array.isArray(state.packagesList) && state.packagesList.length > 0) {
+      return state.packagesList;
+    }
+    try {
+      const api = window.CWP_ADMIN_V2.api;
+      if (!api || typeof api.request !== 'function') return [];
+      const pkgRes = await api.request('getPackages');
+      const pkgs = Array.isArray(pkgRes) ? pkgRes : (pkgRes.packages || pkgRes.catalog || []);
+      if (Array.isArray(pkgs) && pkgs.length > 0) {
+        state.packagesList = pkgs;
+        populatePackagesDropdowns();
+      }
+      return state.packagesList || [];
+    } catch (e) {
+      console.warn('[CustomerModule] Failed to ensure packages loaded:', e.message);
+      return [];
+    }
+  }
+
   function populatePackagesDropdowns() {
     const pkgSelect = document.getElementById('v2AddCustPackage');
     if (!pkgSelect) return;
@@ -2124,7 +2146,8 @@
     const selectedCat = (catSelect ? catSelect.value : 'dcc').toLowerCase();
 
     if (!Array.isArray(state.packagesList) || state.packagesList.length === 0) {
-      pkgSelect.innerHTML = '<option value="">No packages available (On-Demand / Pay per service)</option>';
+      pkgSelect.innerHTML = '<option value="">Loading packages…</option>';
+      ensurePackagesLoaded().then(() => populatePackagesDropdowns());
       updatePackageSummary();
       return;
     }
@@ -2139,7 +2162,7 @@
       if (selectedCat === 'dcc') {
         return p.includes_dcc || items.some(i => i.service_category === 'dcc' || i.service_category === 'daily_car_cleaning') || /dcc|daily/i.test(pName);
       } else if (selectedCat === 'car_wash') {
-        return (!p.includes_dcc && !p.includes_solar && items.some(i => i.service_category === 'car_wash' || i.service_category === 'car_washing')) || (/wash/i.test(pName) && !/dcc|daily/i.test(pName));
+        return (!p.includes_dcc && !p.includes_solar && items.some(i => i.service_category === 'car_wash' || i.service_category === 'car_washing')) || (/wash|cws/i.test(pName) && !/dcc|daily/i.test(pName));
       } else if (selectedCat === 'solar') {
         return p.includes_solar || items.some(i => i.service_category === 'solar' || i.service_category === 'solar_cleaning') || /solar/i.test(pName);
       } else if (selectedCat === 'detailing') {
@@ -2149,17 +2172,21 @@
     });
 
     const cleanList = filtered.filter(p => !/pkg-mx0|p-mx0|TEST/i.test(p.name || ''));
-    const listToRender = cleanList.length ? cleanList : (filtered.length ? filtered : state.packagesList);
+    const listToRender = cleanList;
     let html = '<option value="">No Initial Package (Pay Per Service / On-Demand)</option>';
-    listToRender.forEach(p => {
-      const pName = escapeHtml(p.name || p.title || 'Package');
-      const pId = escapeHtml(p.id);
-      const price5 = p.price_5_seater != null ? `₹${Number(p.price_5_seater).toLocaleString('en-IN')}` : '';
-      const price5Plus = p.price_5_plus_seater != null ? ` / ₹${Number(p.price_5_plus_seater).toLocaleString('en-IN')}` : '';
-      const priceText = price5 ? ` — ${price5}${price5Plus}` : '';
-      const validity = p.validity_days ? ` (${p.validity_days}d)` : '';
-      html += `<option value="${pName}" data-pkg-id="${pId}">${pName}${validity}${priceText}</option>`;
-    });
+    if (listToRender.length === 0) {
+      html = '<option value="">No packages for this category (Pay Per Service / On-Demand)</option>';
+    } else {
+      listToRender.forEach(p => {
+        const pName = escapeHtml(p.name || p.title || 'Package');
+        const pId = escapeHtml(p.id);
+        const price5 = p.price_5_seater != null ? `₹${Number(p.price_5_seater).toLocaleString('en-IN')}` : '';
+        const price5Plus = p.price_5_plus_seater != null ? ` / ₹${Number(p.price_5_plus_seater).toLocaleString('en-IN')}` : '';
+        const priceText = price5 ? ` — ${price5}${price5Plus}` : '';
+        const validity = p.validity_days ? ` (${p.validity_days}d)` : '';
+        html += `<option value="${pName}" data-pkg-id="${pId}">${pName}${validity}${priceText}</option>`;
+      });
+    }
     pkgSelect.innerHTML = html;
     updatePackageSummary();
   }

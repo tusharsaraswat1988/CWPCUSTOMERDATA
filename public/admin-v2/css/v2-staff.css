@@ -201,14 +201,32 @@
 
 .cwp-v2-staff-filter-select {
   height: 38px;
-  padding: 4px 10px;
+  padding: 0 32px 0 10px !important;
   font-size: 13.5px;
   border: 1px solid var(--cwp-v2-sys-outline-variant, #cbd5e1);
   border-radius: var(--cwp-v2-radius-md, 8px);
-  background: var(--cwp-v2-sys-surface, #ffffff);
+  background-color: var(--cwp-v2-sys-surface, #ffffff);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23334155' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E") !important;
+  background-repeat: no-repeat !important;
+  background-position: calc(100% - 10px) center !important;
+  background-size: 14px 14px !important;
+  -webkit-appearance: none !important;
+  -moz-appearance: none !important;
+  appearance: none !important;
   color: var(--cwp-v2-sys-on-surface, #1e293b);
   outline: none;
   cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.cwp-v2-staff-filter-select:hover {
+  border-color: #94a3b8;
+  background-color: #f8fafc;
+}
+
+.cwp-v2-staff-filter-select:focus {
+  border-color: var(--cwp-v2-sys-primary, #1e40af);
+  box-shadow: 0 0 0 2px rgba(30, 64, 175, 0.12);
 }
 
 /* 4. SPLIT-VIEW WORKSPACE (DIRECTORY + DISMISSIBLE DETAIL PANEL) */

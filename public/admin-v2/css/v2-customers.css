@@ -1001,19 +1001,40 @@
   appearance: none !important;
   -webkit-appearance: none !important;
   -moz-appearance: none !important;
-  padding: 0 34px 0 12px !important;
+  padding: 0 44px 0 12px !important;
   background-color: var(--cwp-v2-sys-surface, #ffffff) !important;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%2364748b'%3E%3Cpath d='M7 10l5 5 5-5z'/%3E%3C/svg%3E") !important;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23334155' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E") !important;
   background-repeat: no-repeat !important;
-  background-position: right 10px center !important;
-  background-size: 18px !important;
+  background-position: calc(100% - 14px) center !important;
+  background-size: 16px 16px !important;
   border: 1px solid var(--cwp-v2-sys-border, #cbd5e1) !important;
   border-radius: var(--cwp-v2-radius-md, 8px);
   font-size: 14px;
   color: var(--cwp-v2-sys-on-surface, #0f172a);
   outline: none !important;
   cursor: pointer;
+  white-space: nowrap !important;
+  text-overflow: ellipsis !important;
+  overflow: hidden !important;
+  line-height: 40px !important;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+#v2ModalAddCustomer .cwp-v2-select:hover:not(:disabled),
+#v2ModalEditCustomer .cwp-v2-select:hover:not(:disabled),
+#v2ModalLogService .cwp-v2-select:hover:not(:disabled),
+#v2ModalAddVehicle .cwp-v2-select:hover:not(:disabled) {
+  border-color: #94a3b8 !important;
+  background-color: #f8fafc !important;
+}
+
+#v2ModalAddCustomer .cwp-v2-select:focus,
+#v2ModalEditCustomer .cwp-v2-select:focus,
+#v2ModalLogService .cwp-v2-select:focus,
+#v2ModalAddVehicle .cwp-v2-select:focus {
+  border-color: #2563eb !important;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15) !important;
+  background-color: #ffffff !important;
 }
 
 #v2ModalAddCustomer select::-ms-expand,

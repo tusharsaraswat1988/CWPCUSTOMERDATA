@@ -1169,7 +1169,7 @@
     if (priceInput) priceInput.value = '';
 
     await Promise.all([
-      loadSeeServicesForBooking(),
+      loadSeeServicesForBooking(true),
       ensureStaffLoaded()
     ]);
     onBookingCategoryChanged();
@@ -1179,8 +1179,8 @@
     }
   }
 
-  async function loadSeeServicesForBooking() {
-    if (state.seeServices && state.seeServices.length && state.seePackages && state.seePackages.length) return;
+  async function loadSeeServicesForBooking(force = false) {
+    if (!force && state.seeServices && state.seeServices.length && state.seePackages && state.seePackages.length) return;
     const select = document.getElementById('v2BkCreateService');
     if (select && (!state.seeServices || !state.seeServices.length)) select.innerHTML = '<option value="">Loading services & packages…</option>';
     try {
@@ -1226,9 +1226,13 @@
     // 1. Filter services & packages matching category
     const serviceSel = document.getElementById('v2BkCreateService');
     if (serviceSel) {
+      const pkgsSource = (state.seePackages && state.seePackages.length) ? state.seePackages : (state.packagesList || []);
+
       if (category === 'dcc') {
-        // Daily Car Cleaning: show actual DCC packages created by user
-        const dccPkgs = (state.seePackages || []).filter(p => {
+        // Daily Car Cleaning: show actual DCC subscription packages created by user
+        const dccPkgs = pkgsSource.filter(p => {
+          if (!p || p.is_active === false) return false;
+          if (/pkg-mx0|p-mx0|TEST/i.test(p.name || '')) return false;
           const items = Array.isArray(p.items) ? p.items : [];
           return p.includes_dcc || items.some(i => i.service_category === 'dcc' || i.service_category === 'daily_car_cleaning') || /dcc|daily/i.test(p.name);
         });
@@ -1241,23 +1245,43 @@
             return `<option value="${escapeHtml(p.id)}" data-is-pkg="true" ${idx === 0 ? 'selected' : ''}>${escapeHtml(p.name)}${priceLabel}</option>`;
           }).join('');
         } else {
-          // Fallback to DCC services
-          const dccSvcs = (state.seeServices || []).filter(s => s.category === 'dcc' || /daily/i.test(s.name));
-          if (dccSvcs.length) {
-            serviceSel.innerHTML = dccSvcs.map((s, idx) => {
-              const priceLabel = s.price_5_seater ? ` (₹${s.price_5_seater} / ₹${s.price_5_plus_seater || s.price_5_seater})` : '';
-              return `<option value="${escapeHtml(s.id)}" data-is-pkg="false" ${idx === 0 ? 'selected' : ''}>${escapeHtml(s.name)}${priceLabel}</option>`;
-            }).join('');
-          } else {
-            serviceSel.innerHTML = '<option value="">No DCC packages or services configured</option>';
-          }
+          serviceSel.innerHTML = '<option value="">No active DCC packages configured in Catalogue</option>';
         }
+      } else if (category === 'car_wash') {
+        const washSvcs = (state.seeServices || []).filter(s => {
+          if (!s || s.is_active === false) return false;
+          if (/pkg-mx0|p-mx0|TEST/i.test(s.name || '')) return false;
+          const cat = String(s.category || s.service_category_id || '').toLowerCase();
+          return cat === 'car_wash' || cat === 'car_washing' || /wash/i.test(s.name);
+        });
+        const washPkgs = pkgsSource.filter(p => {
+          if (!p || p.is_active === false) return false;
+          if (/pkg-mx0|p-mx0|TEST/i.test(p.name || '')) return false;
+          const items = Array.isArray(p.items) ? p.items : [];
+          return (!p.includes_dcc && !p.includes_solar && items.some(i => i.service_category === 'car_wash' || i.service_category === 'car_washing')) || (/wash|cws/i.test(p.name) && !/dcc|daily/i.test(p.name));
+        });
+
+        let opts = '';
+        if (washSvcs.length) {
+          opts += washSvcs.map((s, idx) => {
+            const priceLabel = s.price_5_seater ? ` (₹${Number(s.price_5_seater).toLocaleString('en-IN')} / ₹${Number(s.price_5_plus_seater || s.price_5_seater).toLocaleString('en-IN')})` : (s.price ? ` (₹${s.price})` : '');
+            return `<option value="${escapeHtml(s.id)}" data-is-pkg="false" ${idx === 0 && !opts ? 'selected' : ''}>${escapeHtml(s.name)}${priceLabel}</option>`;
+          }).join('');
+        }
+        if (washPkgs.length) {
+          opts += washPkgs.map((p, idx) => {
+            const p5 = p.price_5_seater != null ? `₹${Number(p.price_5_seater).toLocaleString('en-IN')}` : '';
+            const p5p = p.price_5_plus_seater != null ? ` / ₹${Number(p.price_5_plus_seater).toLocaleString('en-IN')}` : '';
+            const priceLabel = p5 ? ` (${p5}${p5p})` : '';
+            return `<option value="${escapeHtml(p.id)}" data-is-pkg="true" ${!opts && idx === 0 ? 'selected' : ''}>${escapeHtml(p.name)} [Package]${priceLabel}</option>`;
+          }).join('');
+        }
+        serviceSel.innerHTML = opts || '<option value="">No car wash services or packages configured</option>';
       } else {
         const filtered = (state.seeServices || []).filter(s => {
+          if (!s || s.is_active === false) return false;
+          if (/pkg-mx0|p-mx0|TEST/i.test(s.name || '')) return false;
           const cat = String(s.category || s.service_category_id || '').toLowerCase();
-          if (category === 'car_wash') {
-            return cat === 'car_wash' || cat === 'car_washing' || /wash/i.test(s.name);
-          }
           if (category === 'detailing') {
             return cat === 'detailing' || /detail|ceramic/i.test(s.name);
           }
@@ -1269,7 +1293,7 @@
 
         if (filtered.length) {
           serviceSel.innerHTML = filtered.map((s, idx) => {
-            const priceLabel = s.price_5_seater ? ` (₹${s.price_5_seater} / ₹${s.price_5_plus_seater || s.price_5_seater})` : (s.price ? ` (₹${s.price})` : '');
+            const priceLabel = s.price_5_seater ? ` (₹${Number(s.price_5_seater).toLocaleString('en-IN')} / ₹${Number(s.price_5_plus_seater || s.price_5_seater).toLocaleString('en-IN')})` : (s.price ? ` (₹${s.price})` : '');
             return `<option value="${escapeHtml(s.id)}" data-is-pkg="false" ${idx === 0 ? 'selected' : ''}>${escapeHtml(s.name)}${priceLabel}</option>`;
           }).join('');
         } else {

@@ -180,7 +180,31 @@
   display: inline-flex;
 }
 
-.cwp-v2-bk-filter-select,
+.cwp-v2-bk-filter-select {
+  height: 38px;
+  border: 1px solid #cbd5e1;
+  border-radius: var(--cwp-v2-radius-md, 8px);
+  background-color: #ffffff;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23334155' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E") !important;
+  background-repeat: no-repeat !important;
+  background-position: calc(100% - 10px) center !important;
+  background-size: 14px 14px !important;
+  -webkit-appearance: none !important;
+  -moz-appearance: none !important;
+  appearance: none !important;
+  color: #0f172a;
+  font-size: 13.5px;
+  padding: 0 32px 0 10px !important;
+  outline: none;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.cwp-v2-bk-filter-select:hover {
+  border-color: #94a3b8;
+  background-color: #f8fafc;
+}
+
 .cwp-v2-bk-filter-date {
   height: 38px;
   border: 1px solid #cbd5e1;
@@ -596,9 +620,12 @@
   width: 100%;
   box-sizing: border-box;
   height: 42px;
-  padding: 0 28px 0 12px !important;
+  padding: 0 44px 0 12px !important;
   background-color: var(--cwp-v2-sys-surface, #ffffff) !important;
-  background-image: none !important;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23334155' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E") !important;
+  background-repeat: no-repeat !important;
+  background-position: calc(100% - 14px) center !important;
+  background-size: 16px 16px !important;
   border: 1px solid var(--cwp-v2-sys-border, #cbd5e1) !important;
   border-radius: var(--cwp-v2-radius-md, 8px);
   font-size: 14px;
@@ -609,7 +636,27 @@
   text-overflow: ellipsis !important;
   overflow: hidden !important;
   line-height: 40px !important;
+  -webkit-appearance: none !important;
+  -moz-appearance: none !important;
+  appearance: none !important;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+#v2ModalAssignBooking .cwp-v2-select:hover:not(:disabled),
+#v2ModalCreateBooking .cwp-v2-select:hover:not(:disabled),
+#v2ModalCancelBooking .cwp-v2-select:hover:not(:disabled),
+#v2ModalFailBooking .cwp-v2-select:hover:not(:disabled) {
+  border-color: #94a3b8 !important;
+  background-color: #f8fafc !important;
+}
+
+#v2ModalAssignBooking .cwp-v2-select:focus,
+#v2ModalCreateBooking .cwp-v2-select:focus,
+#v2ModalCancelBooking .cwp-v2-select:focus,
+#v2ModalFailBooking .cwp-v2-select:focus {
+  border-color: #2563eb !important;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15) !important;
+  background-color: #ffffff !important;
 }
 
 #v2ModalAssignBooking select,

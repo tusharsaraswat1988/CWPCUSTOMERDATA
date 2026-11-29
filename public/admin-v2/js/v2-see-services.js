@@ -130,7 +130,7 @@
     return ['daily_car_cleaning', 'daily_clean', 'dcc'].includes(catId) || code === 'DCC_DAILY' || code.startsWith('SVC-DCC') || cfg.dcc_isolated === true;
   }
 
-  function isGenericSeeService(svc) { return !!svc && !isDccService(svc); }
+  function isGenericSeeService(svc) { return !!svc; }
 
   function isTestRecord(svc) {
     const code = String(svc?.service_code || '').toUpperCase();

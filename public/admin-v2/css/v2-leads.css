@@ -195,12 +195,25 @@
   height: 38px;
   border: 1px solid #cbd5e1;
   border-radius: var(--cwp-v2-radius-md, 8px);
-  background: #ffffff;
+  background-color: #ffffff;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23334155' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E") !important;
+  background-repeat: no-repeat !important;
+  background-position: calc(100% - 10px) center !important;
+  background-size: 14px 14px !important;
+  -webkit-appearance: none !important;
+  -moz-appearance: none !important;
+  appearance: none !important;
   color: #0f172a;
   font-size: 13.5px;
-  padding: 0 10px;
+  padding: 0 32px 0 10px !important;
   outline: none;
   cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.cwp-v2-ld-filter-select:hover {
+  border-color: #94a3b8;
+  background-color: #f8fafc;
 }
 
 .cwp-v2-ld-filter-select:focus {

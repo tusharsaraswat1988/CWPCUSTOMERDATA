@@ -33,15 +33,15 @@
   <!-- Admin V2 Scoped Stylesheets (Self-hosted Material Symbols, Zero External CDN Fonts, Completely isolated from V1) -->
   <link rel="stylesheet" href="/admin-v2/css/v2-tokens.css?v=2.2.0">
   <link rel="stylesheet" href="/admin-v2/css/v2-base.css?v=2.2.3">
-  <link rel="stylesheet" href="/admin-v2/css/v2-layout.css?v=2.2.1">
-  <link rel="stylesheet" href="/admin-v2/css/v2-components.css?v=2.2.5">
-  <link rel="stylesheet" href="/admin-v2/css/v2-customers.css?v=2.2.4">
-  <link rel="stylesheet" href="/admin-v2/css/v2-staff.css?v=2.2.0">
-  <link rel="stylesheet" href="/admin-v2/css/v2-bookings.css?v=2.2.5">
-  <link rel="stylesheet" href="/admin-v2/css/v2-leads.css?v=2.2.0">
+  <link rel="stylesheet" href="/admin-v2/css/v2-layout.css?v=2.2.2">
+  <link rel="stylesheet" href="/admin-v2/css/v2-components.css?v=2.2.6">
+  <link rel="stylesheet" href="/admin-v2/css/v2-customers.css?v=2.2.6">
+  <link rel="stylesheet" href="/admin-v2/css/v2-staff.css?v=2.2.1">
+  <link rel="stylesheet" href="/admin-v2/css/v2-bookings.css?v=2.2.7">
+  <link rel="stylesheet" href="/admin-v2/css/v2-leads.css?v=2.2.1">
   <link rel="stylesheet" href="/admin-v2/css/v2-track-staff.css?v=2.2.0">
   <link rel="stylesheet" href="/admin-v2/css/v2-clean-reports.css?v=2.2.0">
-  <link rel="stylesheet" href="/admin-v2/css/v2-special-jobs.css?v=2.2.0">
+  <link rel="stylesheet" href="/admin-v2/css/v2-special-jobs.css?v=2.2.1">
     <link rel="stylesheet" href="/admin-v2/css/v2-sequence.css?v=2.2.0">
   <link rel="stylesheet" href="/admin-v2/css/v2-dashboard.css?v=2.2.0">
     <script>
@@ -199,6 +199,10 @@
                   </nav>
 
         <div class="cwp-v2-sidebar-footer">
+          <button type="button" id="v2SidebarLockToggleBtn" class="cwp-v2-sidebar-action-btn cwp-v2-sidebar-lock-btn is-locked" aria-pressed="true" title="Sidebar is locked open. Click to unlock auto-collapse.">
+            <span class="material-symbols-outlined cwp-v2-sidebar-lock-icon" aria-hidden="true" style="font-size:18px;">push_pin</span>
+            <span class="cwp-v2-sidebar-footer-label cwp-v2-sidebar-lock-label">Lock Sidebar</span>
+          </button>
           <button type="button" id="v2SidebarLogoutBtn" class="cwp-v2-sidebar-action-btn is-danger" title="Sign out of Admin V2">
             <span class="material-symbols-outlined" aria-hidden="true" style="font-size:18px;">logout</span>
             <span class="cwp-v2-sidebar-footer-label">Sign Out</span>
@@ -9172,13 +9176,13 @@
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
               <div class="cwp-v2-field">
                 <label for="v2BkCreateCustomer" class="cwp-v2-field-label">Customer <span class="cwp-v2-req-star">*</span></label>
-                <select id="v2BkCreateCustomer" class="cwp-v2-select" style="background-image:none !important; padding:0 28px 0 12px !important; text-overflow:ellipsis;" required>
+                <select id="v2BkCreateCustomer" class="cwp-v2-select" required>
                   <option value="">-- Select Customer --</option>
                 </select>
               </div>
               <div class="cwp-v2-field">
                 <label for="v2BkCreateCategory" class="cwp-v2-field-label">Service Category <span class="cwp-v2-req-star">*</span></label>
-                <select id="v2BkCreateCategory" class="cwp-v2-select" style="background-image:none !important; padding:0 28px 0 12px !important; text-overflow:ellipsis;" required>
+                <select id="v2BkCreateCategory" class="cwp-v2-select" required>
                   <option value="car_wash" selected>Car Washing</option>
                   <option value="detailing">Detailing</option>
                   <option value="solar">Solar Panel Cleaning</option>
@@ -9191,7 +9195,7 @@
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
               <div class="cwp-v2-field">
                 <label for="v2BkCreateService" class="cwp-v2-field-label">Specific Service <span class="cwp-v2-req-star">*</span></label>
-                <select id="v2BkCreateService" class="cwp-v2-select" style="background-image:none !important; padding:0 28px 0 12px !important; text-overflow:ellipsis;" required>
+                <select id="v2BkCreateService" class="cwp-v2-select" required>
                   <option value="">Select category first...</option>
                 </select>
                 <div id="v2BkCreateServiceSummary" class="cwp-v2-field-hint" aria-live="polite" style="font-size:11.5px; margin-top:4px; color:#64748b;"></div>
@@ -9200,7 +9204,7 @@
               <!-- Vehicle Field (Vehicle Services) -->
               <div class="cwp-v2-field" id="v2BkCreateVehicleField">
                 <label for="v2BkCreateVehicle" class="cwp-v2-field-label">Customer Vehicle <span class="cwp-v2-req-star">*</span></label>
-                <select id="v2BkCreateVehicle" class="cwp-v2-select" style="background-image:none !important; padding:0 28px 0 12px !important; text-overflow:ellipsis;" required disabled>
+                <select id="v2BkCreateVehicle" class="cwp-v2-select" required disabled>
                   <option value="">Select customer first</option>
                 </select>
               </div>
@@ -9216,13 +9220,13 @@
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
               <div class="cwp-v2-field">
                 <label for="v2BkCreateLocation" class="cwp-v2-field-label">Service Location <span class="cwp-v2-req-star">*</span></label>
-                <select id="v2BkCreateLocation" class="cwp-v2-select" style="background-image:none !important; padding:0 28px 0 12px !important; text-overflow:ellipsis;" required disabled>
+                <select id="v2BkCreateLocation" class="cwp-v2-select" required disabled>
                   <option value="">Select customer first</option>
                 </select>
               </div>
               <div class="cwp-v2-field">
                 <label for="v2BkCreatePackage" class="cwp-v2-field-label">Package Coverage / Booking</label>
-                <select id="v2BkCreatePackage" class="cwp-v2-select" style="background-image:none !important; padding:0 28px 0 12px !important; text-overflow:ellipsis;">
+                <select id="v2BkCreatePackage" class="cwp-v2-select">
                   <option value="">One-time Booking (Pay per service)</option>
                 </select>
               </div>
@@ -9258,7 +9262,7 @@
               </div>
               <div class="cwp-v2-field">
                 <label for="v2BkCreatePaymentStatus" class="cwp-v2-field-label">Payment Status</label>
-                <select id="v2BkCreatePaymentStatus" class="cwp-v2-select" style="background-image:none !important; padding:0 28px 0 12px !important; text-overflow:ellipsis;">
+                <select id="v2BkCreatePaymentStatus" class="cwp-v2-select">
                   <option value="pending" selected>Pending / Unpaid</option>
                   <option value="cash">Collected Cash / Field Staff</option>
                   <option value="upi">Paid Online / UPI</option>
@@ -9275,7 +9279,7 @@
               </div>
               <div class="cwp-v2-field">
                 <label for="v2BkCreateTime" class="cwp-v2-field-label">Time Slot</label>
-                <select id="v2BkCreateTime" class="cwp-v2-select" style="background-image:none !important; padding:0 28px 0 12px !important; text-overflow:ellipsis;">
+                <select id="v2BkCreateTime" class="cwp-v2-select">
                   <option value="07:00 AM - 09:00 AM">07:00 AM - 09:00 AM (Early Morning)</option>
                   <option value="09:00 AM - 11:00 AM" selected>09:00 AM - 11:00 AM (Morning)</option>
                   <option value="11:00 AM - 01:00 PM">11:00 AM - 01:00 PM (Mid-Day)</option>
@@ -9291,7 +9295,7 @@
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
               <div class="cwp-v2-field">
                 <label for="v2BkCreateStaff" class="cwp-v2-field-label">Assign Qualified Staff (Optional)</label>
-                <select id="v2BkCreateStaff" class="cwp-v2-select" style="background-image:none !important; padding:0 28px 0 12px !important; text-overflow:ellipsis;">
+                <select id="v2BkCreateStaff" class="cwp-v2-select">
                   <option value="">-- Leave Unassigned (Dispatch Pool) --</option>
                 </select>
               </div>
@@ -9752,10 +9756,10 @@
   <script src="/admin-v2/js/v2-overlay.js?v=2.1.2"></script>
   <script src="/admin-v2/js/v2-search.js?v=2.1.3"></script>
   <script src="/admin-v2/js/v2-notifications.js?v=2.1.4"></script>
-  <script src="/admin-v2/js/v2-shell.js?v=2.1.4"></script>
-  <script src="/admin-v2/js/v2-customers.js?v=2.5.2"></script>
+  <script src="/admin-v2/js/v2-shell.js?v=2.1.5"></script>
+  <script src="/admin-v2/js/v2-customers.js?v=2.5.4"></script>
   <script src="/admin-v2/js/v2-staff.js?v=2.3.5"></script>
-  <script src="/admin-v2/js/v2-bookings.js?v=2.2.7"></script>
+  <script src="/admin-v2/js/v2-bookings.js?v=2.2.9"></script>
   <script src="/admin-v2/js/v2-leads.js?v=2.2.0"></script>
   <script src="/admin-v2/js/v2-track-staff.js?v=2.1.2"></script>
   <script src="/admin-v2/js/v2-clean-reports.js?v=2.1.2"></script>
