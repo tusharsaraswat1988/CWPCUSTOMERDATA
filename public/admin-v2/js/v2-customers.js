@@ -623,7 +623,9 @@
         vehCount = c.vehicle.includes('/') ? c.vehicle.split('/').length : 1;
       }
       const vehBadge = vehSummary ? `<span class="cwp-v2-cust-vehicle-badge" title="${escapeHtml(vehSummary)}">${escapeHtml(vehSummary)}</span>` : '<span style="color:#94a3b8;">None</span>';
-      const countPill = vehCount > 1 ? `<span class="cwp-v2-cust-vehicle-count">+${vehCount - 1}</span>` : '';
+      const countPill = vehCount > 1
+        ? `<button type="button" class="cwp-v2-cust-vehicle-count" data-action="vehicles" data-id="${escapeHtml(c.id)}" title="Click to view all ${vehCount} vehicles" style="cursor:pointer; border:none;">+${vehCount - 1}</button>`
+        : '';
 
       // 4. Plan / Package
       const planName = (c.activePackageName || c.packageName || c.packageType || '').trim();
@@ -1838,6 +1840,60 @@
     }
   }
 
+  function openCustomerVehiclesDialog(cust) {
+    if (!cust) return;
+    const titleEl = document.getElementById('v2CustVehModalTitle');
+    const subEl = document.getElementById('v2CustVehModalSubtitle');
+    const bodyEl = document.getElementById('v2CustVehModalBody');
+
+    const vehList = (Array.isArray(cust.vehicles) && cust.vehicles.length > 0)
+      ? cust.vehicles
+      : (cust.vehicle ? parseVehicleStringToArray(cust.vehicle, cust) : []);
+
+    if (titleEl) {
+      titleEl.textContent = `${cust.customerName || cust.name || 'Customer'} • Vehicles (${vehList.length})`;
+    }
+    if (subEl) {
+      subEl.textContent = formatPhoneDisplay(cust.customerNumber || cust.phone || '');
+    }
+    if (bodyEl) {
+      if (vehList.length === 0) {
+        bodyEl.innerHTML = '<div style="font-size:12.5px; color:#64748b; text-align:center; padding:16px;">No vehicles registered.</div>';
+      } else {
+        bodyEl.innerHTML = vehList.map((v, idx) => {
+          const plate = escapeHtml(formatPlateDisplay(v.registration_no || v.plateNumber || '') || 'NO PLATE');
+          const make = escapeHtml(v.car_make || v.brand_or_model || cust.carMake || 'Model not specified');
+          const color = escapeHtml(v.car_color || cust.carColor || 'Standard');
+          const rawSeater = v.seater_type || v.seaterType || cust.seaterType || '5_seater';
+          const seaterLabel = (rawSeater === '5_plus_seater' || rawSeater === '7_seater') ? '5+ Seater (SUV/MPV)' : '5 Seater';
+          const photoUrl = v.photo_url || v.photoUrl || v.photo || '';
+          const thumbHtml = photoUrl
+            ? `<img src="${escapeHtml(photoUrl)}" alt="${plate}" style="width:44px; height:44px; object-fit:cover; border-radius:6px; border:1px solid #cbd5e1; flex-shrink:0;" />`
+            : `<div style="width:44px; height:44px; border-radius:6px; background:#eff6ff; color:#1d4ed8; display:flex; align-items:center; justify-content:center; flex-shrink:0;"><span class="material-symbols-outlined" style="font-size:20px;">directions_car</span></div>`;
+
+          return `
+            <div style="display:flex; align-items:center; gap:12px; padding:10px 12px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px;">
+              ${thumbHtml}
+              <div style="flex:1; min-width:0;">
+                <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                  <strong style="font-size:13.5px; color:#0f172a; letter-spacing:0.3px;">${plate}</strong>
+                  ${idx === 0 ? '<span style="font-size:10px; font-weight:600; padding:1px 6px; border-radius:4px; background:#dbeafe; color:#1e40af;">Primary</span>' : ''}
+                </div>
+                <div style="font-size:12px; color:#475569; margin-top:2px;">
+                  ${make} &bull; ${color} &bull; ${seaterLabel}
+                </div>
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+    }
+
+    if (window.CWP_ADMIN_V2.overlay) {
+      window.CWP_ADMIN_V2.overlay.open('v2ModalCustomerVehicles');
+    }
+  }
+
   async function submitAddVehicleDirect() {
     const custId = document.getElementById('v2AddVehDirectCustId')?.value;
     const reg = document.getElementById('v2AddVehDirectReg')?.value.trim().toUpperCase();
@@ -2142,6 +2198,9 @@
               break;
             case 'edit':
               openEditCustomerModal(cust);
+              break;
+            case 'vehicles':
+              openCustomerVehiclesDialog(cust);
               break;
           }
           return;

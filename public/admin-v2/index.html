@@ -8324,6 +8324,26 @@
       </div>
     </div>
 
+    <!-- Quick View: Customer Vehicles Dialog -->
+    <div id="v2ModalCustomerVehicles" class="cwp-v2-overlay-backdrop" aria-hidden="true" style="display:none;">
+      <div class="cwp-v2-modal cwp-v2-modal-sm" role="dialog" aria-modal="true" aria-labelledby="v2CustVehModalTitle">
+        <div class="cwp-v2-modal-header">
+          <div>
+            <h2 id="v2CustVehModalTitle" class="cwp-v2-modal-title">Customer Vehicles</h2>
+            <div id="v2CustVehModalSubtitle" style="font-size:12px; color:var(--cwp-v2-sys-on-surface-variant, #64748b);">Registered vehicles & details</div>
+          </div>
+          <button type="button" class="cwp-v2-modal-close-btn" data-overlay-close aria-label="Close vehicles dialog">
+            <span class="material-symbols-outlined" aria-hidden="true">close</span>
+          </button>
+        </div>
+        <div id="v2CustVehModalBody" class="cwp-v2-modal-body" style="padding:16px 20px; max-height:60vh; overflow-y:auto; display:flex; flex-direction:column; gap:10px;">
+        </div>
+        <div class="cwp-v2-modal-footer">
+          <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary" data-overlay-close>Close</button>
+        </div>
+      </div>
+    </div>
+
     <!-- Operational Action: Add Vehicle Direct Modal -->
     <div id="v2ModalAddVehicle" class="cwp-v2-overlay-backdrop" aria-hidden="true" style="display:none;">
       <div class="cwp-v2-modal cwp-v2-modal-md" role="dialog" aria-modal="true" aria-labelledby="v2AddVehDirectTitle">
@@ -9835,7 +9855,7 @@
   <script src="/admin-v2/js/v2-search.js?v=2.1.3"></script>
   <script src="/admin-v2/js/v2-notifications.js?v=2.1.4"></script>
   <script src="/admin-v2/js/v2-shell.js?v=2.1.5"></script>
-  <script src="/admin-v2/js/v2-customers.js?v=2.5.7"></script>
+  <script src="/admin-v2/js/v2-customers.js?v=2.5.8"></script>
   <script src="/admin-v2/js/v2-staff.js?v=2.3.5"></script>
   <script src="/admin-v2/js/v2-bookings.js?v=2.3.1"></script>
   <script src="/admin-v2/js/v2-leads.js?v=2.2.1"></script>
