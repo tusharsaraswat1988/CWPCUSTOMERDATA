@@ -96,13 +96,17 @@ async function cloneDatabase() {
     const tables = tablesRes.rows.map(r => r.table_name);
     console.log(`Found ${tables.length} tables in public schema:`, tables.join(', '));
 
+    // Tables excluded from clone — these contain environment-specific or operational state
+// that must never be copied from dev to production (e.g., dcc_daily_jobs has date-specific
+// completed status that collides with production's same dates).
+    const EXCLUDE_FROM_CLONE = ['dcc_daily_jobs', 'audit_logs', 'auth_sessions'];
+
     // Order of insertion respecting dependencies (though replica mode disables FKs)
     const preferredOrder = [
       'service_categories',
       'admin_users',
       'staff',
       'staff_auth',
-      'auth_sessions',
       'customers',
       'service_locations',
       'vehicles',
@@ -111,14 +115,13 @@ async function cloneDatabase() {
       'service_jobs',
       'staff_assignments',
       'staff_route_sequences',
-      'service_logs',
-      'audit_logs'
+      'service_logs'
     ];
 
-    // Ensure all discovered tables are included
+    // Ensure all discovered tables are included, excluding env-specific tables
     const orderedTables = [
-      ...preferredOrder.filter(t => tables.includes(t)),
-      ...tables.filter(t => !preferredOrder.includes(t))
+      ...preferredOrder.filter(t => tables.includes(t) && !EXCLUDE_FROM_CLONE.includes(t)),
+      ...tables.filter(t => !preferredOrder.includes(t) && !EXCLUDE_FROM_CLONE.includes(t))
     ];
 
     // -------------------------------------------------------------

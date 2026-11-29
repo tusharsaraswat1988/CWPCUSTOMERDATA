@@ -102,7 +102,14 @@ async function generateForDate(istDate = null, { staffId = null, vehicleId = nul
          job_date, booking_id, route_id, route_stop_id, vehicle_id, customer_id, location_id,
          assigned_staff_id, frequency, status
        ) VALUES ($1::date, $2, $3, $4, $5, $6, $7, $8, $9, 'auto_generated')
-       ON CONFLICT (job_date, vehicle_id) DO NOTHING
+       ON CONFLICT (job_date, vehicle_id) DO UPDATE
+         SET status = 'auto_generated',
+             assigned_staff_id = EXCLUDED.assigned_staff_id,
+             route_id = EXCLUDED.route_id,
+             route_stop_id = EXCLUDED.route_stop_id,
+             updated_at = CURRENT_TIMESTAMP
+       WHERE public.dcc_daily_jobs.actual_staff_id IS NULL
+         AND public.dcc_daily_jobs.photo_url IS NULL
        RETURNING *`,
       [
         targetDate,
