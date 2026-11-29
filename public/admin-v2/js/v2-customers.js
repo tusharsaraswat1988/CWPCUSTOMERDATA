@@ -60,6 +60,7 @@
       customer: null,
       vehicles: []
     },
+    directAddVehiclePhoto: null,
     isLoading: false,
     initialized: false
   };
@@ -113,6 +114,69 @@
       ? window.CWP_ADMIN_V2.auth.getToken()
       : (sessionStorage.getItem('cwp_admin_token') || localStorage.getItem('cwp_admin_token') || '');
     return Boolean(token && token.trim());
+  }
+
+  const VEHICLE_COLORS = [
+    { value: 'White', label: 'White' },
+    { value: 'Silver', label: 'Silver' },
+    { value: 'Grey', label: 'Grey' },
+    { value: 'Black', label: 'Black' },
+    { value: 'Blue', label: 'Blue' },
+    { value: 'Red', label: 'Red' },
+    { value: 'Brown', label: 'Brown' },
+    { value: 'Golden', label: 'Golden / Beige' },
+    { value: 'Green', label: 'Green' },
+    { value: 'Orange', label: 'Orange' },
+    { value: 'Other', label: 'Other' }
+  ];
+
+  function renderColorOptionsHtml(selectedVal) {
+    const sel = String(selectedVal || 'White').trim();
+    let hasMatch = false;
+    let html = VEHICLE_COLORS.map(c => {
+      const isSelected = c.value.toLowerCase() === sel.toLowerCase();
+      if (isSelected) hasMatch = true;
+      return `<option value="${c.value}" ${isSelected ? 'selected' : ''}>${c.label}</option>`;
+    }).join('');
+    if (!hasMatch && sel && sel !== 'White') {
+      html = `<option value="${escapeHtml(sel)}" selected>${escapeHtml(sel)}</option>` + html;
+    }
+    return html;
+  }
+
+  function readAndCompressImage(file, maxDimension = 1200, quality = 0.8) {
+    return new Promise((resolve, reject) => {
+      if (!file || !file.type || !file.type.startsWith('image/')) {
+        return reject(new Error('Selected file is not an image'));
+      }
+      const reader = new FileReader();
+      reader.onerror = reject;
+      reader.onload = (e) => {
+        const img = new Image();
+        img.onerror = reject;
+        img.onload = () => {
+          let width = img.width;
+          let height = img.height;
+          if (width > maxDimension || height > maxDimension) {
+            if (width > height) {
+              height = Math.round((height * maxDimension) / width);
+              width = maxDimension;
+            } else {
+              width = Math.round((width * maxDimension) / height);
+              height = maxDimension;
+            }
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, width, height);
+          resolve(canvas.toDataURL('image/jpeg', quality));
+        };
+        img.src = e.target.result;
+      };
+      reader.readAsDataURL(file);
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -707,6 +771,8 @@
         const seater = escapeHtml(v.seater_type || v.seaterType || cust.seaterType || '5_seater').replace('_', ' ').toUpperCase();
         const isPrimary = i === 0;
 
+        const vehPhotoUrl = v.photo_url || v.photoUrl || v.photo || '';
+
         return `
           <div class="cwp-v2-cust-rich-vehicle-card" data-vehicle-idx="${i}">
             <div class="cwp-v2-cust-rvc-header">
@@ -716,9 +782,14 @@
                 <span class="cwp-v2-badge is-neutral" style="font-size:9.5px;">${seater}</span>
               </div>
             </div>
-            <div class="cwp-v2-cust-rvc-body">
-              <span class="cwp-v2-cust-color-dot" style="background:${getColorHex(color)};" title="Colour: ${color}"></span>
-              <span>${make} • ${color}</span>
+            <div class="cwp-v2-cust-rvc-body" style="display:flex; justify-content:space-between; align-items:center;">
+              <div style="display:flex; align-items:center; gap:6px;">
+                <span class="cwp-v2-cust-color-dot" style="background:${getColorHex(color)};" title="Colour: ${color}"></span>
+                <span>${make} • ${color}</span>
+              </div>
+              ${vehPhotoUrl ? `
+                <img src="${escapeHtml(vehPhotoUrl)}" alt="Vehicle" style="width:38px; height:38px; object-fit:cover; border-radius:4px; border:1px solid #cbd5e1; cursor:pointer;" onclick="event.stopPropagation(); window.CWP_ADMIN_V2.customers.viewVehiclePhoto('${escapeHtml(vehPhotoUrl)}', '${plate}')" title="Click to view full vehicle photo" />
+              ` : ''}
             </div>
             <div class="cwp-v2-cust-rvc-extra" style="display:none;" id="rvcExtra_${i}">
               <div><strong>Default Location:</strong> ${escapeHtml(cust.address || 'Standard Location')}</div>
@@ -1076,6 +1147,7 @@
 
     let html = '';
     state.addWizard.vehicles.forEach((v, idx) => {
+      const vehPhoto = v.photoUrl || v.photo || '';
       html += `
         <div class="cwp-v2-cust-rich-vehicle-card" data-wiz-idx="${idx}" style="padding:10px;">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
@@ -1099,13 +1171,7 @@
             <div class="cwp-v2-field">
               <label>Vehicle Colour</label>
               <select class="cwp-v2-select wiz-veh-color">
-                <option value="White" ${v.carColor === 'White' ? 'selected' : ''}>White</option>
-                <option value="Black" ${v.carColor === 'Black' ? 'selected' : ''}>Black</option>
-                <option value="Silver" ${v.carColor === 'Silver' ? 'selected' : ''}>Silver</option>
-                <option value="Grey" ${v.carColor === 'Grey' ? 'selected' : ''}>Grey</option>
-                <option value="Red" ${v.carColor === 'Red' ? 'selected' : ''}>Red</option>
-                <option value="Blue" ${v.carColor === 'Blue' ? 'selected' : ''}>Blue</option>
-                <option value="Brown" ${v.carColor === 'Brown' ? 'selected' : ''}>Brown</option>
+                ${renderColorOptionsHtml(v.carColor || v.car_color || v.color)}
               </select>
             </div>
             <div class="cwp-v2-field">
@@ -1115,12 +1181,59 @@
                 <option value="5_plus_seater" ${v.seaterType === '5_plus_seater' ? 'selected' : ''}>5+ Seater</option>
               </select>
             </div>
+            <div class="cwp-v2-field cwp-v2-form-col-full" style="margin-top:2px;">
+              <label>Vehicle Photo (Optional)</label>
+              <div class="wiz-veh-photo-zone" style="display:flex; align-items:center; gap:10px; border:1px dashed #cbd5e1; border-radius:6px; padding:6px 10px; background:#f8fafc;">
+                <input type="file" class="wiz-veh-photo-file" accept="image/*" capture="environment" style="display:none;" onchange="window.CWP_ADMIN_V2.customers.handleWizardVehiclePhoto(event, ${idx})" />
+                ${vehPhoto ? `
+                  <img src="${escapeHtml(vehPhoto)}" alt="Vehicle" style="width:44px; height:44px; object-fit:cover; border-radius:4px; border:1px solid #cbd5e1;" />
+                  <div style="flex:1; font-size:12px; color:#334155;">Photo selected</div>
+                  <button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" onclick="window.CWP_ADMIN_V2.customers.removeWizardVehiclePhoto(${idx})" style="color:#dc2626;">
+                    <span class="material-symbols-outlined" style="font-size:14px;">delete</span>
+                    <span>Remove</span>
+                  </button>
+                ` : `
+                  <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" onclick="this.previousElementSibling.click()">
+                    <span class="material-symbols-outlined" style="font-size:14px;">add_a_photo</span>
+                    <span>Upload / Take Photo</span>
+                  </button>
+                  <span style="font-size:11px; color:#64748b;">Optional photo for cleaner &amp; staff</span>
+                `}
+              </div>
+            </div>
           </div>
         </div>
       `;
     });
 
     container.innerHTML = html;
+  }
+
+  async function handleWizardVehiclePhoto(event, idx) {
+    const file = event.target.files && event.target.files[0];
+    if (!file) return;
+    try {
+      syncWizardVehiclesFromInputs();
+      const compressed = await readAndCompressImage(file);
+      if (state.addWizard.vehicles[idx]) {
+        state.addWizard.vehicles[idx].photo = compressed;
+        state.addWizard.vehicles[idx].photoUrl = compressed;
+        state.addWizard.vehicles[idx].photo_url = compressed;
+      }
+      renderWizardVehicles();
+    } catch (err) {
+      if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.error('Could not process photo: ' + err.message);
+    }
+  }
+
+  function removeWizardVehiclePhoto(idx) {
+    syncWizardVehiclesFromInputs();
+    if (state.addWizard.vehicles[idx]) {
+      delete state.addWizard.vehicles[idx].photo;
+      delete state.addWizard.vehicles[idx].photoUrl;
+      delete state.addWizard.vehicles[idx].photo_url;
+    }
+    renderWizardVehicles();
   }
 
   function addWizardVehicle() {
@@ -1296,7 +1409,9 @@
         brand_or_model: v.carMake,
         car_make: v.carMake,
         car_color: v.carColor,
-        seater_type: v.seaterType
+        seater_type: v.seaterType,
+        photo: v.photo || v.photoUrl || null,
+        photoUrl: v.photoUrl || v.photo || null
       }))
     };
 
@@ -1375,20 +1490,25 @@
     // Vehicles
     state.editForm.vehicles = (Array.isArray(target.vehicles) && target.vehicles.length > 0)
       ? target.vehicles.map(v => ({
+          id: v.id || null,
           registrationNo: v.registration_no || v.plateNumber || '',
           carMake: v.brand_or_model || v.car_make || '',
           carColor: v.car_color || target.carColor || 'White',
-          seaterType: v.seater_type || target.seaterType || '5_seater'
+          seaterType: v.seater_type || target.seaterType || '5_seater',
+          photoUrl: v.photo_url || v.photoUrl || v.photo || '',
+          photo: v.photo_url || v.photoUrl || v.photo || ''
         }))
       : parseVehicleStringToArray(target.vehicle, target).map(v => ({
           registrationNo: v.registration_no,
           carMake: v.car_make,
           carColor: v.car_color,
-          seaterType: v.seater_type
+          seaterType: v.seater_type,
+          photoUrl: v.photo_url || target.photoUrl || '',
+          photo: v.photo_url || target.photoUrl || ''
         }));
 
     if (state.editForm.vehicles.length === 0) {
-      state.editForm.vehicles = [{ registrationNo: '', carMake: '', carColor: 'White', seaterType: '5_seater' }];
+      state.editForm.vehicles = [{ registrationNo: '', carMake: '', carColor: 'White', seaterType: '5_seater', photoUrl: '', photo: '' }];
     }
 
     renderEditVehicles();
@@ -1419,6 +1539,7 @@
 
     let html = '';
     state.editForm.vehicles.forEach((v, idx) => {
+      const vehPhoto = v.photoUrl || v.photo || '';
       html += `
         <div class="cwp-v2-cust-rich-vehicle-card" data-edit-veh-idx="${idx}" style="padding:10px;">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
@@ -1442,13 +1563,7 @@
             <div class="cwp-v2-field">
               <label>Vehicle Colour</label>
               <select class="cwp-v2-select edit-veh-color">
-                <option value="White" ${v.carColor === 'White' ? 'selected' : ''}>White</option>
-                <option value="Black" ${v.carColor === 'Black' ? 'selected' : ''}>Black</option>
-                <option value="Silver" ${v.carColor === 'Silver' ? 'selected' : ''}>Silver</option>
-                <option value="Grey" ${v.carColor === 'Grey' ? 'selected' : ''}>Grey</option>
-                <option value="Red" ${v.carColor === 'Red' ? 'selected' : ''}>Red</option>
-                <option value="Blue" ${v.carColor === 'Blue' ? 'selected' : ''}>Blue</option>
-                <option value="Brown" ${v.carColor === 'Brown' ? 'selected' : ''}>Brown</option>
+                ${renderColorOptionsHtml(v.carColor || v.car_color || v.color)}
               </select>
             </div>
             <div class="cwp-v2-field">
@@ -1458,12 +1573,59 @@
                 <option value="5_plus_seater" ${v.seaterType === '5_plus_seater' ? 'selected' : ''}>5+ Seater</option>
               </select>
             </div>
+            <div class="cwp-v2-field cwp-v2-form-col-full" style="margin-top:2px;">
+              <label>Vehicle Photo (Optional)</label>
+              <div class="edit-veh-photo-zone" style="display:flex; align-items:center; gap:10px; border:1px dashed #cbd5e1; border-radius:6px; padding:6px 10px; background:#f8fafc;">
+                <input type="file" class="edit-veh-photo-file" accept="image/*" capture="environment" style="display:none;" onchange="window.CWP_ADMIN_V2.customers.handleEditVehiclePhoto(event, ${idx})" />
+                ${vehPhoto ? `
+                  <img src="${escapeHtml(vehPhoto)}" alt="Vehicle" style="width:44px; height:44px; object-fit:cover; border-radius:4px; border:1px solid #cbd5e1;" />
+                  <div style="flex:1; font-size:12px; color:#334155;">Photo attached</div>
+                  <button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" onclick="window.CWP_ADMIN_V2.customers.removeEditVehiclePhoto(${idx})" style="color:#dc2626;">
+                    <span class="material-symbols-outlined" style="font-size:14px;">delete</span>
+                    <span>Remove</span>
+                  </button>
+                ` : `
+                  <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" onclick="this.previousElementSibling.click()">
+                    <span class="material-symbols-outlined" style="font-size:14px;">add_a_photo</span>
+                    <span>Upload / Take Photo</span>
+                  </button>
+                  <span style="font-size:11px; color:#64748b;">Optional photo for cleaner &amp; staff</span>
+                `}
+              </div>
+            </div>
           </div>
         </div>
       `;
     });
 
     container.innerHTML = html;
+  }
+
+  async function handleEditVehiclePhoto(event, idx) {
+    const file = event.target.files && event.target.files[0];
+    if (!file) return;
+    try {
+      syncEditVehiclesFromInputs();
+      const compressed = await readAndCompressImage(file);
+      if (state.editForm.vehicles[idx]) {
+        state.editForm.vehicles[idx].photo = compressed;
+        state.editForm.vehicles[idx].photoUrl = compressed;
+        state.editForm.vehicles[idx].photo_url = compressed;
+      }
+      renderEditVehicles();
+    } catch (err) {
+      if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.error('Could not process photo: ' + err.message);
+    }
+  }
+
+  function removeEditVehiclePhoto(idx) {
+    syncEditVehiclesFromInputs();
+    if (state.editForm.vehicles[idx]) {
+      state.editForm.vehicles[idx].photo = null;
+      state.editForm.vehicles[idx].photoUrl = null;
+      state.editForm.vehicles[idx].photo_url = null;
+    }
+    renderEditVehicles();
   }
 
   function addEditVehicle() {
@@ -1540,11 +1702,14 @@
       seaterType: firstVeh.seaterType || '5_seater',
       vehicle: vehicleString,
       vehicles: state.editForm.vehicles.map(v => ({
+        id: v.id || null,
         registration_no: v.registrationNo,
         brand_or_model: v.carMake,
         car_make: v.carMake,
         car_color: v.carColor,
-        seater_type: v.seaterType
+        seater_type: v.seaterType,
+        photo: v.photo || v.photoUrl || null,
+        photoUrl: v.photoUrl || v.photo || null
       }))
     };
 
@@ -1586,6 +1751,20 @@
     document.getElementById('v2AddVehDirectCustId').value = target.id;
     document.getElementById('v2AddVehDirectReg').value = '';
     document.getElementById('v2AddVehDirectMake').value = '';
+    const colorEl = document.getElementById('v2AddVehDirectColor');
+    if (colorEl) colorEl.value = 'White';
+    const seaterEl = document.getElementById('v2AddVehDirectSeater');
+    if (seaterEl) seaterEl.value = '5_seater';
+
+    state.directAddVehiclePhoto = null;
+    const photoInput = document.getElementById('v2AddVehDirectPhoto');
+    if (photoInput) photoInput.value = '';
+    const placeholder = document.getElementById('v2AddVehDirectPhotoPlaceholder');
+    if (placeholder) placeholder.style.display = 'flex';
+    const previewWrap = document.getElementById('v2AddVehDirectPhotoPreviewWrap');
+    if (previewWrap) previewWrap.style.display = 'none';
+    const previewImg = document.getElementById('v2AddVehDirectPhotoPreview');
+    if (previewImg) previewImg.src = '';
 
     if (window.CWP_ADMIN_V2.overlay) {
       window.CWP_ADMIN_V2.overlay.open('v2ModalAddVehicle');
@@ -1609,13 +1788,19 @@
 
     // Existing vehicles + new one
     const existingVehs = Array.isArray(cust.vehicles) ? [...cust.vehicles] : parseVehicleStringToArray(cust.vehicle, cust);
-    existingVehs.push({
+    const newVeh = {
       registration_no: reg,
       brand_or_model: make,
       car_make: make,
       car_color: color,
       seater_type: seater
-    });
+    };
+    if (state.directAddVehiclePhoto) {
+      newVeh.photo = state.directAddVehiclePhoto;
+      newVeh.photoUrl = state.directAddVehiclePhoto;
+      newVeh.photo_url = state.directAddVehiclePhoto;
+    }
+    existingVehs.push(newVeh);
 
     const summaryStr = existingVehs.map(v => `${v.registration_no} ${v.brand_or_model || v.car_make}`.trim()).join(' / ');
 
@@ -1625,6 +1810,9 @@
         const res = await window.CWP_ADMIN_V2.api.request('updateCustomer', {
           customerData: {
             id: custId,
+            customerName: cust.customerName || cust.name,
+            customerNumber: cust.customerNumber || cust.phone,
+            phone: cust.phone || cust.customerNumber,
             vehicle: summaryStr,
             vehicles: existingVehs
           }
@@ -1636,6 +1824,7 @@
         if (window.CWP_ADMIN_V2.overlay) {
           window.CWP_ADMIN_V2.overlay.close('v2ModalAddVehicle');
         }
+        state.directAddVehiclePhoto = null;
         await loadData(true);
         selectCustomer(custId);
       });
@@ -2072,6 +2261,60 @@
     // Add Vehicle Direct
     const addVehBtn = document.getElementById('v2BtnSubmitAddVehDirect');
     if (addVehBtn) addVehBtn.addEventListener('click', submitAddVehicleDirect);
+
+    const photoInput = document.getElementById('v2AddVehDirectPhoto');
+    if (photoInput) {
+      photoInput.addEventListener('change', async (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        try {
+          const compressed = await readAndCompressImage(file);
+          state.directAddVehiclePhoto = compressed;
+          const placeholder = document.getElementById('v2AddVehDirectPhotoPlaceholder');
+          const previewWrap = document.getElementById('v2AddVehDirectPhotoPreviewWrap');
+          const previewImg = document.getElementById('v2AddVehDirectPhotoPreview');
+          const photoName = document.getElementById('v2AddVehDirectPhotoName');
+          if (placeholder) placeholder.style.display = 'none';
+          if (previewWrap) previewWrap.style.display = 'flex';
+          if (previewImg) previewImg.src = compressed;
+          if (photoName) photoName.textContent = file.name || 'Photo selected';
+        } catch (err) {
+          if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.error('Could not load photo: ' + err.message);
+        }
+      });
+    }
+
+    const removeBtn = document.getElementById('v2AddVehDirectPhotoRemove');
+    if (removeBtn) {
+      removeBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        state.directAddVehiclePhoto = null;
+        const photoInput = document.getElementById('v2AddVehDirectPhoto');
+        if (photoInput) photoInput.value = '';
+        const placeholder = document.getElementById('v2AddVehDirectPhotoPlaceholder');
+        const previewWrap = document.getElementById('v2AddVehDirectPhotoPreviewWrap');
+        const previewImg = document.getElementById('v2AddVehDirectPhotoPreview');
+        if (placeholder) placeholder.style.display = 'flex';
+        if (previewWrap) previewWrap.style.display = 'none';
+        if (previewImg) previewImg.src = '';
+      });
+    }
+  }
+
+  function viewVehiclePhoto(url, title = 'Vehicle Photo') {
+    if (!url) return;
+    const titleEl = document.getElementById('v2CrPhotoModalTitle');
+    const metaEl = document.getElementById('v2CrPhotoMeta');
+    const imgEl = document.getElementById('v2CrPhotoImg');
+    const linkEl = document.getElementById('v2CrPhotoOpenLink');
+    if (titleEl) titleEl.textContent = title;
+    if (metaEl) metaEl.textContent = 'Registered Vehicle Photo';
+    if (imgEl) imgEl.src = url;
+    if (linkEl) linkEl.href = url;
+    if (window.CWP_ADMIN_V2.overlay) {
+      window.CWP_ADMIN_V2.overlay.open('v2ModalCleanReportPhoto');
+    }
   }
 
   function populateStaffDropdowns() {
@@ -2263,8 +2506,13 @@
     toggleVehicleExtra,
     addWizardVehicle,
     removeWizardVehicle,
+    handleWizardVehiclePhoto,
+    removeWizardVehiclePhoto,
     addEditVehicle,
     removeEditVehicle,
+    handleEditVehiclePhoto,
+    removeEditVehiclePhoto,
+    viewVehiclePhoto,
     switchEditCustomerTab,
     getState: () => state
   };

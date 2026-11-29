@@ -5349,7 +5349,10 @@ const server = http.createServer(async (req, res) => {
           const rawCustPhone = (cust.customerNumber || cust.phone || cust.custPhone || cust.mobile || '').toString().trim();
           let localCust = null;
           if (appState.customers && appState.customers.length > 0) {
-            localCust = appState.customers.find(c => c.sheetName === cust.sheetName && parseInt(c.rowIndex, 10) === rowIdx);
+            localCust = appState.customers.find(c =>
+              (cust.id && (c.id === cust.id || c._id === cust.id)) ||
+              (c.sheetName === cust.sheetName && parseInt(c.rowIndex, 10) === rowIdx)
+            );
           }
 
           if (rawCustPhone) {
@@ -5365,8 +5368,13 @@ const server = http.createServer(async (req, res) => {
             if (cust.phone) cust.phone = normCustPhone;
             if (cust.custPhone) cust.custPhone = normCustPhone;
             if (cust.mobile) cust.mobile = normCustPhone;
-          } else if (localCust && localCust.customerNumber) {
-            cust.customerNumber = localCust.customerNumber;
+          } else if (localCust && (localCust.customerNumber || localCust.phone)) {
+            const preservedPhone = localCust.customerNumber || localCust.phone;
+            cust.customerNumber = preservedPhone;
+            if (cust.phone) cust.phone = preservedPhone;
+          } else if (cust.id && (isNeonConfigured() || localCust)) {
+            // Partial update for existing customer (e.g. register vehicle, toggle status)
+            // Existing customer phone is preserved in customer master.
           } else {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({
@@ -9161,7 +9169,7 @@ const server = http.createServer(async (req, res) => {
     content = content.replace(/<\?=\s*typeof\s+webAppUrl\s*!==\s*'undefined'\s*\?\s*webAppUrl\s*:[^?]*\?>/g, '');
 
     // Force latest asset version cache-buster across ALL routes
-    const ACTIVE_ASSET_REV = '3.5.8';
+    const ACTIVE_ASSET_REV = '3.5.9';
     content = content.replace(/\/js\/staff-portal\.js(?:\?v=[^"'\s>]+)?/g, `/js/staff-portal.js?v=${ACTIVE_ASSET_REV}`);
     content = content.replace(/\/css\/style\.css(?:\?v=[^"'\s>]+)?/g, `/css/style.css?v=${ACTIVE_ASSET_REV}`);
 

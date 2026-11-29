@@ -8315,12 +8315,16 @@
               <label for="v2AddVehDirectColor">Colour</label>
               <select id="v2AddVehDirectColor" class="cwp-v2-select">
                 <option value="White">White</option>
-                <option value="Black">Black</option>
                 <option value="Silver">Silver</option>
                 <option value="Grey">Grey</option>
-                <option value="Red">Red</option>
+                <option value="Black">Black</option>
                 <option value="Blue">Blue</option>
+                <option value="Red">Red</option>
                 <option value="Brown">Brown</option>
+                <option value="Golden">Golden / Beige</option>
+                <option value="Green">Green</option>
+                <option value="Orange">Orange</option>
+                <option value="Other">Other</option>
               </select>
             </div>
             <div class="cwp-v2-field">
@@ -8329,6 +8333,27 @@
                 <option value="5_seater">5 Seater</option>
                 <option value="5_plus_seater">5+ Seater</option>
               </select>
+            </div>
+            <div class="cwp-v2-field">
+              <label for="v2AddVehDirectPhoto">Vehicle Photo (Optional)</label>
+              <div class="cwp-v2-photo-upload-zone" id="v2AddVehDirectPhotoZone" style="border: 1.5px dashed var(--cwp-v2-sys-outline-variant, #cbd5e1); border-radius: 8px; padding: 12px; text-align: center; background: #f8fafc; position: relative;">
+                <input type="file" id="v2AddVehDirectPhoto" accept="image/*" capture="environment" style="position:absolute; inset:0; opacity:0; cursor:pointer; width:100%; height:100%; z-index:2;" />
+                <div id="v2AddVehDirectPhotoPlaceholder" style="display:flex; flex-direction:column; align-items:center; gap:4px; pointer-events:none;">
+                  <span class="material-symbols-outlined" style="font-size:26px; color:var(--cwp-v2-sys-primary, #0284c7);">add_a_photo</span>
+                  <span style="font-size:12px; font-weight:600; color:var(--cwp-v2-sys-on-surface);">Upload or Take Vehicle Photo</span>
+                  <span style="font-size:11px; color:var(--cwp-v2-sys-on-surface-variant);">Optional vehicle photo for field staff (JPG/PNG)</span>
+                </div>
+                <div id="v2AddVehDirectPhotoPreviewWrap" style="display:none; align-items:center; justify-content:center; gap:10px; position:relative; z-index:3;">
+                  <img id="v2AddVehDirectPhotoPreview" src="" alt="Vehicle Preview" style="width:68px; height:68px; object-fit:cover; border-radius:6px; border:1px solid #cbd5e1;" />
+                  <div style="display:flex; flex-direction:column; align-items:flex-start; gap:4px;">
+                    <span id="v2AddVehDirectPhotoName" style="font-size:11.5px; font-weight:600; color:#334155; word-break:break-all;">Photo selected</span>
+                    <button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" id="v2AddVehDirectPhotoRemove" style="color:#dc2626; padding:2px 6px;">
+                      <span class="material-symbols-outlined" style="font-size:13px;">delete</span>
+                      <span>Remove</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
           <div class="cwp-v2-modal-footer">
@@ -8838,7 +8863,20 @@
                 </div>
                 <div class="cwp-v2-field">
                   <label for="v2LeadCarColorInput" class="cwp-v2-field-label">Color</label>
-                  <input type="text" id="v2LeadCarColorInput" class="cwp-v2-input cwp-v2-input-md" placeholder="e.g. White">
+                  <select id="v2LeadCarColorInput" class="cwp-v2-select cwp-v2-select-md">
+                    <option value="">Select Colour</option>
+                    <option value="White">White</option>
+                    <option value="Silver">Silver</option>
+                    <option value="Grey">Grey</option>
+                    <option value="Black">Black</option>
+                    <option value="Blue">Blue</option>
+                    <option value="Red">Red</option>
+                    <option value="Brown">Brown</option>
+                    <option value="Golden">Golden / Beige</option>
+                    <option value="Green">Green</option>
+                    <option value="Orange">Orange</option>
+                    <option value="Other">Other</option>
+                  </select>
                 </div>
               </div>
             </div>
@@ -9756,10 +9794,10 @@
   <script src="/admin-v2/js/v2-search.js?v=2.1.3"></script>
   <script src="/admin-v2/js/v2-notifications.js?v=2.1.4"></script>
   <script src="/admin-v2/js/v2-shell.js?v=2.1.5"></script>
-  <script src="/admin-v2/js/v2-customers.js?v=2.5.5"></script>
+  <script src="/admin-v2/js/v2-customers.js?v=2.5.6"></script>
   <script src="/admin-v2/js/v2-staff.js?v=2.3.5"></script>
   <script src="/admin-v2/js/v2-bookings.js?v=2.3.0"></script>
-  <script src="/admin-v2/js/v2-leads.js?v=2.2.0"></script>
+  <script src="/admin-v2/js/v2-leads.js?v=2.2.1"></script>
   <script src="/admin-v2/js/v2-track-staff.js?v=2.1.2"></script>
   <script src="/admin-v2/js/v2-clean-reports.js?v=2.1.2"></script>
   <script src="/admin-v2/js/v2-special-jobs.js?v=2.2.0"></script>

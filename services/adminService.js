@@ -1162,7 +1162,8 @@ async function updateCustomer(custData, adminUser = 'admin') {
           }
         });
 
-        const activeSubForVehs = await repos.subscriptions.findActiveByCustomerId(customer.id, client);
+        const customerBookings = await repos.bookings.findByCustomerId(customer.id, client).catch(() => []);
+        const activeBookingForVehs = customerBookings.find(b => b.status === 'active' && b.frequency === 'daily') || null;
         const targetPrimLoc = primaryLoc || await repos.serviceLocations.findPrimaryByCustomerId(customer.id, client);
 
         for (let idx = 0; idx < normalizedIncoming.length; idx++) {
@@ -1191,37 +1192,54 @@ async function updateCustomer(custData, adminUser = 'admin') {
               seaterType: inc.seaterType || '5_seater'
             }, client);
             if (normCategory === 'Daily Car Cleaning') {
-              const newSub = await repos.subscriptions.createSubscription({
-                customerId: customer.id,
-                serviceCategoryId: 'daily_car_cleaning',
-                packageName: activeSubForVehs?.package_name || custData.packageType || custData.packageName || 'Daily Clean',
-                packagesPurchased: 1,
-                status: 'active'
-              }, client);
-              await repos.subscriptionVehicles.addVehicleToSubscription({
-                subscriptionId: newSub.id,
-                customerId: customer.id,
-                vehicleId: createdVeh.id,
-                locationId: targetPrimLoc?.id || null,
-                scheduleTag: custData.scheduleTag || 'daily'
-              }, client);
+              let dccSvc = null;
+              try {
+                const svcs = await repos.catalog.findAllServices({ category: 'dcc', activeOnly: true, client });
+                dccSvc = svcs && svcs[0] ? svcs[0] : null;
+              } catch (e) {}
+
+              let pkg = null;
+              if (activeBookingForVehs?.package_id) {
+                try { pkg = await repos.catalog.findPackageById(activeBookingForVehs.package_id, client); } catch (e) {}
+              } else if (custData.packageId) {
+                try { pkg = await repos.catalog.findPackageById(custData.packageId, client); } catch (e) {}
+              } else if (custData.package && custData.package !== 'DCC ONLY' && custData.package !== 'None') {
+                try {
+                  const allPkgs = await repos.catalog.findAllPackages({ activeOnly: true, client });
+                  pkg = allPkgs.find(p => p.name.toLowerCase() === String(custData.package).toLowerCase()) || null;
+                } catch (e) {}
+              }
+
+              if (targetPrimLoc && (dccSvc || pkg)) {
+                try {
+                  await repos.bookings.createBooking({
+                    customerId: customer.id,
+                    packageId: pkg ? pkg.id : null,
+                    serviceId: pkg ? null : (dccSvc ? dccSvc.id : null),
+                    assetType: 'vehicle',
+                    vehicleId: createdVeh.id,
+                    locationId: targetPrimLoc.id,
+                    assignedDccStaffId: activeBookingForVehs?.assigned_dcc_staff_id || null,
+                    frequency: 'daily',
+                    startDate: custData.startDate || new Date().toISOString().split('T')[0],
+                    status: 'active',
+                    notes: custData.notes || null
+                  }, [], client);
+                } catch (bErr) {
+                  console.warn('[AdminService] DCC booking creation error for new vehicle:', bErr.message);
+                }
+              }
             }
           }
         }
 
-        // Soft-delete genuinely removed vehicles and clean their subscription_vehicles links
+        // Soft-delete genuinely removed vehicles and cancel their active bookings
         for (const ev of existingVehs) {
           if (!matchedExistingIds.has(ev.id)) {
-            const svSubRes = await client.query('SELECT subscription_id FROM public.subscription_vehicles WHERE vehicle_id = $1', [ev.id]);
-            for (const row of svSubRes.rows) {
-              const countRes = await client.query('SELECT count(*) FROM public.subscription_vehicles WHERE subscription_id = $1', [row.subscription_id]);
-              if (parseInt(countRes.rows[0].count, 10) <= 1) {
-                await repos.subscriptions.updateStatus(row.subscription_id, 'cancelled', client);
-                await repos.staffAssignments.unassignSubscription({ subscriptionId: row.subscription_id, unassignedBy: adminUser, reason: 'Vehicle removed' }, client);
-                await client.query('DELETE FROM public.staff_route_sequences WHERE subscription_id = $1', [row.subscription_id]);
-              }
+            const evBookings = customerBookings.filter(b => b.vehicle_id === ev.id && b.status === 'active');
+            for (const eb of evBookings) {
+              await repos.bookings.cancelBooking(eb.id, { notes: 'Vehicle removed' }, client).catch(() => null);
             }
-            await client.query('DELETE FROM public.subscription_vehicles WHERE vehicle_id = $1', [ev.id]);
             await repos.vehicles.softDelete(ev.id, client);
           }
         }
@@ -1277,52 +1295,38 @@ async function updateCustomer(custData, adminUser = 'admin') {
       targetStaff = allStaff.find(s => s.name.toLowerCase() === sName.toLowerCase()) || null;
     }
 
-    // Check existing subscription
-    const sub = await repos.subscriptions.findActiveByCustomerId(customer.id, client);
+    // Check existing DCC bookings for customer
+    const custBookings = await repos.bookings.findByCustomerId(customer.id, client).catch(() => []);
+    const activeDccBookings = custBookings.filter(b => b.status === 'active' && b.frequency === 'daily');
+
     if (normCategory === 'Daily Car Cleaning') {
-      if (sub) {
+      if (activeDccBookings.length > 0) {
+        let pkg = null;
         if (!custData.profileOnly && (custData.packageType || custData.packageName)) {
-          await repos.subscriptions.updateSubscription(sub.id, {
-            packageName: custData.packageType || custData.packageName
-          }, client);
+          const reqPkg = custData.packageType || custData.packageName;
+          try {
+            const allPkgs = await repos.catalog.findAllPackages({ activeOnly: true, client });
+            pkg = allPkgs.find(p => p.name.toLowerCase() === String(reqPkg).toLowerCase()) || null;
+          } catch (e) {}
         }
-        if (targetStaff) {
-          await repos.staffAssignments.assignStaffToSubscription({
-            staffId: targetStaff.id,
-            subscriptionId: sub.id,
-            assignedBy: adminUser
-          }, client);
-        } else if (hasExplicitStaffField && (sName.toLowerCase() === 'unassigned' || sId.toLowerCase() === 'unassigned')) {
-          await repos.staffAssignments.unassignSubscription({
-            subscriptionId: sub.id,
-            unassignedBy: adminUser,
-            reason: 'Customer unassigned by admin'
-          }, client);
-        }
-      } else if (!custData.profileOnly) {
-        const newSub = await repos.subscriptions.createSubscription({
-          customerId: customer.id,
-          serviceCategoryId: 'daily_car_cleaning',
-          packageName: custData.packageType || custData.packageName || 'Daily Clean',
-          status: 'active'
-        }, client);
-        if (targetStaff) {
-          await repos.staffAssignments.assignStaffToSubscription({
-            staffId: targetStaff.id,
-            subscriptionId: newSub.id,
-            assignedBy: adminUser
-          }, client);
+
+        for (const bk of activeDccBookings) {
+          const updates = {};
+          if (pkg) updates.packageId = pkg.id;
+          if (targetStaff) {
+            updates.assignedDccStaffId = targetStaff.id;
+          } else if (hasExplicitStaffField && (sName.toLowerCase() === 'unassigned' || sId.toLowerCase() === 'unassigned')) {
+            updates.assignedDccStaffId = null;
+          }
+          if (Object.keys(updates).length > 0) {
+            await repos.bookings.updateBooking(bk.id, updates, client);
+          }
         }
       }
     } else if (!custData.profileOnly) {
       // On-demand service category (Solar, Car Wash, Detailing)
-      if (sub) {
-        await repos.subscriptions.cancelSubscription(sub.id, client);
-        await repos.staffAssignments.unassignSubscription({
-          subscriptionId: sub.id,
-          unassignedBy: adminUser,
-          reason: `Changed service category to ${normCategory}`
-        }, client);
+      for (const bk of activeDccBookings) {
+        await repos.bookings.cancelBooking(bk.id, { notes: `Changed service category to ${normCategory}` }, client).catch(() => null);
       }
       const existingJobs = await repos.serviceJobs.findByCustomerId(customer.id, { client });
       const isSolar = normCategory === 'Solar Panel Cleaning';
@@ -1364,17 +1368,9 @@ async function updateCustomer(custData, adminUser = 'admin') {
 
       // Synchronize Staff Assignment for On-Demand Job
       if (targetStaff && targetJobId) {
-        await repos.staffAssignments.assignStaffToJob({
-          staffId: targetStaff.id,
-          jobId: targetJobId,
-          assignedBy: adminUser
-        }, client);
+        await repos.serviceJobs.assignStaff(targetJobId, targetStaff.id, {}, client);
       } else if (targetJobId && hasExplicitStaffField && (sName.toLowerCase() === 'unassigned' || sId.toLowerCase() === 'unassigned')) {
-        await repos.staffAssignments.unassignJob({
-          jobId: targetJobId,
-          unassignedBy: adminUser,
-          reason: 'Customer unassigned by admin'
-        }, client);
+        await repos.serviceJobs.updateJob(targetJobId, { assignedStaffId: null, status: 'pending' }, client);
       }
     } else {
       // Profile-only edits may update staff on an existing on-demand job, but
@@ -1382,18 +1378,10 @@ async function updateCustomer(custData, adminUser = 'admin') {
       const existingJobs = await repos.serviceJobs.findByCustomerId(customer.id, { client });
       const existingJob = existingJobs[0];
       if (existingJob && targetStaff) {
-        await repos.staffAssignments.assignStaffToJob({
-          staffId: targetStaff.id,
-          jobId: existingJob.id,
-          assignedBy: adminUser
-        }, client);
+        await repos.serviceJobs.assignStaff(existingJob.id, targetStaff.id, {}, client);
       } else if (existingJob && hasExplicitStaffField &&
         (sName.toLowerCase() === 'unassigned' || sId.toLowerCase() === 'unassigned')) {
-        await repos.staffAssignments.unassignJob({
-          jobId: existingJob.id,
-          unassignedBy: adminUser,
-          reason: 'Customer unassigned by admin'
-        }, client);
+        await repos.serviceJobs.updateJob(existingJob.id, { assignedStaffId: null, status: 'pending' }, client);
       }
     }
 

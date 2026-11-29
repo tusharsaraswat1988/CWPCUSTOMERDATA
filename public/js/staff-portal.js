@@ -639,6 +639,8 @@
       const phone = job.customerPhone || job.customer_phone || job.phone || '';
       const reg = job.registration_no || job.regNo || job.vehicle || 'Vehicle';
       const make = job.brand_or_model || job.make || '';
+      const color = job.carColor || job.car_color || (Array.isArray(job.vehicles) && job.vehicles[0] && (job.vehicles[0].carColor || job.vehicles[0].car_color)) || '';
+      const vehPhoto = job.vehiclePhotoUrl || job.vehicle_photo_url || (Array.isArray(job.vehicles) && job.vehicles[0] && (job.vehicles[0].photoUrl || job.vehicles[0].photo)) || '';
       const address = job.address || job.address_text || job.location_name || '';
       const status = String(job.status || 'assigned').toLowerCase();
       const serviceName = job.service_name_snapshot || job.serviceType || (isDcc ? 'Daily Car Cleaning' : 'Service Job');
@@ -693,10 +695,17 @@
             </div>
             <div>${statusBadge}</div>
           </div>
-          <div style="font-size:13px; color:#334155; margin-bottom:10px;">
-            <div>🚗 <strong>${escapeHtml(reg)}</strong> ${escapeHtml(make)}</div>
-            ${address ? `<div style="margin-top:3px; color:#64748b;">📍 ${escapeHtml(address)}</div>` : ''}
-            ${phone ? `<div style="margin-top:3px;"><a href="tel:${phone}" style="color:#2563eb; text-decoration:none;">📞 ${phone}</a></div>` : ''}
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:10px;">
+            <div style="font-size:13px; color:#334155; flex:1;">
+              <div>🚗 <strong>${escapeHtml(reg)}</strong> ${escapeHtml(make)}${color ? ` <span style="font-size:11.5px; color:#64748b;">(${escapeHtml(color)})</span>` : ''}</div>
+              ${address ? `<div style="margin-top:3px; color:#64748b;">📍 ${escapeHtml(address)}</div>` : ''}
+              ${phone ? `<div style="margin-top:3px;"><a href="tel:${phone}" style="color:#2563eb; text-decoration:none;">📞 ${phone}</a></div>` : ''}
+            </div>
+            ${vehPhoto ? `
+              <div style="margin-left:8px; flex-shrink:0;">
+                <img src="${escapeHtml(vehPhoto)}" alt="Vehicle" style="width:52px; height:52px; object-fit:cover; border-radius:6px; border:1px solid #cbd5e1; cursor:pointer;" onclick="openVehiclePhotoModal('${escapeHtml(vehPhoto)}', '${escapeHtml(reg)}')" title="गाड़ी की फोटो देखें" />
+              </div>
+            ` : ''}
           </div>
           <div style="display:flex; gap:8px; align-items:center; margin-top:12px;">
             ${actionButtons}
@@ -892,6 +901,41 @@
     state.currentJobAction = null;
   }
   window.closeCleaningCameraModal = closeCleaningCameraModal;
+
+  function openVehiclePhotoModal(photoUrl, title) {
+    const modal = document.getElementById('imageModal');
+    const img = document.getElementById('imageModalImg');
+    const newTab = document.getElementById('imageModalOpenNewTab');
+    const titleEl = document.getElementById('imageModalTitleText');
+    const noPhotoBox = document.getElementById('imageModalNoPhoto');
+    if (!modal) return;
+    if (titleEl) {
+      titleEl.innerHTML = '<span class="material-symbols-outlined" style="font-size: 18px; vertical-align: middle; margin-right: 6px;" aria-hidden="true">directions_car</span>' + escapeHtml(title || 'Vehicle Photo');
+    }
+    if (photoUrl) {
+      if (img) {
+        img.src = photoUrl;
+        img.style.display = 'block';
+      }
+      if (noPhotoBox) noPhotoBox.style.display = 'none';
+      if (newTab) {
+        newTab.href = photoUrl;
+        newTab.style.display = 'inline-block';
+      }
+    } else {
+      if (img) img.style.display = 'none';
+      if (noPhotoBox) noPhotoBox.style.display = 'block';
+      if (newTab) newTab.style.display = 'none';
+    }
+    modal.style.display = 'flex';
+  }
+  window.openVehiclePhotoModal = openVehiclePhotoModal;
+
+  function closeImageModal() {
+    const modal = document.getElementById('imageModal');
+    if (modal) modal.style.display = 'none';
+  }
+  window.closeImageModal = closeImageModal;
 
   function snapCleaningPhoto() {}
   window.snapCleaningPhoto = snapCleaningPhoto;
