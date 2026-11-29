@@ -956,6 +956,7 @@ body.staff-mode-active #customerFeed .staff-dcc-task-card .btn-clean-done.done-a
 body.staff-active-today #customerFeed .staff-dcc-task-card .card-status-actions-bar-split { grid-template-columns: minmax(0, 1fr) 72px auto; }
 body.staff-active-today #customerFeed .staff-dcc-task-card .dcc-wa-share-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 72px; min-height: 44px; height: 44px; padding: 0 7px !important; border-radius: 10px !important; font-size: 11px; }
 body.staff-active-today #customerFeed .staff-dcc-task-card .dcc-wa-share-btn .material-symbols-outlined { font-size: 17px; }
+body.staff-active-today #customerFeed .staff-dcc-task-card.card-confirmed-clean .card-status-actions-bar-split { display: flex; justify-content: flex-end; }
 body.staff-mode-active #whatsAppImageShareModal .wa-share-copy-notice { min-height: 34px; }
 @media (max-width: 360px) {
   body.staff-active-today #customerFeed .staff-dcc-task-card .card-status-actions-bar-split { grid-template-columns: minmax(0, 1fr) 72px; }

@@ -708,7 +708,9 @@
     const photo = job.vehiclePhotoUrl || job.vehicle_photo_url || vehicle.vehiclePhotoUrl || vehicle.photoUrl || vehicle.photo || '';
     const cleaningProof = job.photoUrl || job.photo_url || '';
     const stopped = Boolean(job.isStopped);
-    const isDone = Boolean(job.completedToday) || ['completed', 'car_not_available'].includes(String(job.status || '').toLowerCase());
+    const dccStatus = String(job.status || '').toLowerCase();
+    const isConfirmedClean = dccStatus === 'completed';
+    const isDone = Boolean(job.completedToday) || ['completed', 'car_not_available'].includes(dccStatus);
     const sequence = job.sequenceOrder || job.sequence_order || idx + 1;
     const customerId = job.customerId || job.customer_id || '';
     const cameraTarget = job.dccJobId || job.id || job.job_id || job.vehicleId || vehicle.id || idx;
@@ -719,13 +721,11 @@
         ? (String(job.status || '').toLowerCase() === 'car_not_available' ? (isEnglish ? 'Car unavailable' : 'गाड़ी उपलब्ध नहीं थी') : (isEnglish ? '✓ Done' : '✓ पूरा'))
         : (isEnglish ? 'Pending' : 'बाकी');
     const statusClass = stopped ? 'is-cancelled' : isDone ? 'is-completed' : 'is-pending';
-    const photoActionText = String(job.status || '').toLowerCase() === 'completed'
-      ? (isEnglish ? 'Replace photo' : 'फोटो बदलें')
-      : String(job.status || '').toLowerCase() === 'car_not_available'
+    const photoActionText = dccStatus === 'car_not_available'
         ? (isEnglish ? 'Submit photo & mark cleaned' : 'फोटो भेजें और सफाई पूरी करें')
         : (isEnglish ? 'Submit cleaning photo' : 'सफाई का फोटो सबमिट करें');
 
-    return `<article class="smart-card staff-task-card staff-dcc-task-card${stopped ? ' card-service-stopped' : isDone ? ' card-cleaned-done' : ''}" data-job-id="${escapeHtml(cameraTarget)}" data-customer-id="${escapeHtml(customerId)}">
+    return `<article class="smart-card staff-task-card staff-dcc-task-card${stopped ? ' card-service-stopped' : isDone ? ' card-cleaned-done' : ''}${isConfirmedClean ? ' card-confirmed-clean' : ''}" data-job-id="${escapeHtml(cameraTarget)}" data-customer-id="${escapeHtml(customerId)}">
       ${stopped ? `<div class="staff-stopped-card-banner" role="status"><strong>🛑 ${isEnglish ? 'Do not clean' : 'काम रोका गया है — सफाई न करें'}</strong><span>${escapeHtml(job.stoppedReason || '')}</span></div>` : ''}
       <div class="card-header-row">
         <div class="card-title-group">
@@ -754,7 +754,7 @@
       <div class="card-status-actions-bar-split">
         ${stopped
           ? `<div class="btn-clean-blocked" role="status">🚫 ${isEnglish ? 'Service stopped — do not clean' : 'सेवा रोकी गई है — सफाई न करें'}</div>`
-          : `<button type="button" class="btn-clean-done${isDone ? ' done-active' : ''}" data-camera-target="${escapeHtml(cameraTarget)}" aria-label="${escapeHtml(photoActionText)}"><span class="material-symbols-outlined" aria-hidden="true">photo_camera</span><span>${escapeHtml(photoActionText)}</span></button>`}
+          : !isConfirmedClean ? `<button type="button" class="btn-clean-done" data-camera-target="${escapeHtml(cameraTarget)}" aria-label="${escapeHtml(photoActionText)}"><span class="material-symbols-outlined" aria-hidden="true">photo_camera</span><span>${escapeHtml(photoActionText)}</span></button>` : ''}
         ${!stopped && isDone && cleaningProof ? `<button type="button" class="btn-clean-wa wa-ready dcc-wa-share-btn" data-whatsapp-vehicle="${escapeHtml(job.vehicleId || vehicle.id || '')}" aria-label="${isEnglish ? 'Share cleaning photo on WhatsApp' : 'सफाई की फोटो WhatsApp पर भेजें'}" title="${isEnglish ? 'Share photo to WhatsApp' : 'फोटो WhatsApp पर भेजें'}"><span class="material-symbols-outlined" aria-hidden="true">chat</span><span>WhatsApp</span></button>` : ''}
         <span class="status-chip ${statusClass}">${escapeHtml(statusText)}</span>
       </div>
@@ -1147,7 +1147,7 @@
       showToast('यह रूट स्टॉप नहीं मिला। सूची रीफ़्रेश करके फिर प्रयास करें।', 'error');
       return;
     }
-    state.currentJobAction = { jobId: job.dccJobId || job.id || job.job_id, vehicleId: job.vehicleId || job.vehicle_id || job.vehicles?.[0]?.id, customerId: job.customerId || job.customer_id, job, isRetake: String(job.status || '').toLowerCase() === 'completed' && Boolean(job.photoUrl || job.photo_url), type: 'dcc_proof' };
+    state.currentJobAction = { jobId: job.dccJobId || job.id || job.job_id, vehicleId: job.vehicleId || job.vehicle_id || job.vehicles?.[0]?.id, customerId: job.customerId || job.customer_id, job, type: 'dcc_proof' };
     state.cleaningPhotoBase64 = '';
     const video = document.getElementById('cleaningCameraFeed');
     const preview = document.getElementById('cameraPreviewImg');
@@ -1334,7 +1334,6 @@
     if (!state.currentJobAction) return;
     if (state.isSavingCleaningPhoto) return;
     const { vehicleId, customerId } = state.currentJobAction;
-    const isRetake = state.currentJobAction.isRetake;
     if (!state.cleaningPhotoBase64) {
       showToast('पहले गाड़ी या खाली पार्किंग का फोटो लें।', 'warning');
       return;
@@ -1359,7 +1358,6 @@
         mimeType: state.cleaningPhotoMimeType,
         completedAtDevice: new Date().toISOString(),
         carNotPresent,
-        retakePhoto: isRetake,
         tag: carNotPresent ? 'car_not_present' : null,
         status: carNotPresent ? 'car_not_present' : 'completed',
         notes: [carNotPresent ? reason : '', notes].filter(Boolean).join(': ')
