@@ -94,6 +94,7 @@
           <td class="is-sticky-action">
             <button type="button" class="cwp-v2-btn cwp-v2-btn-tertiary cwp-v2-btn-sm" data-package-details="${esc(pkg.id)}">Details</button>
             <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-package-edit="${esc(pkg.id)}" ${pkg.status === 'retired' ? 'disabled' : ''}>Edit</button>
+            ${pkg.status === 'draft' ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-sm" data-package-activate="${esc(pkg.id)}" style="background:#16a34a; border-color:#16a34a;">Activate</button>` : ''}
           </td>
         </tr>`;
     }).join('');
@@ -365,7 +366,40 @@
         }
       }
     });
-    $('v2SeePackagesBody')?.addEventListener('click', event => {
+    $('v2SeePackagesBody')?.addEventListener('click', async event => {
+      const activate = event.target.closest('[data-package-activate]');
+      if (activate) {
+        const id = activate.getAttribute('data-package-activate');
+        const targetPkg = state.packages.find(p => p.id === id);
+        if (targetPkg) {
+          try {
+            activate.disabled = true;
+            await window.CWP_ADMIN_V2.api.request('savePackage', {
+              packageData: {
+                id: targetPkg.id,
+                name: targetPkg.name,
+                description: targetPkg.description || null,
+                validity_days: targetPkg.validity_value || targetPkg.validity_days || 30,
+                price_5_seater: targetPkg.price_5_seater,
+                price_5_plus_seater: targetPkg.price_5_plus_seater,
+                is_active: true,
+                status: 'active',
+                items: (targetPkg.items || []).map(it => ({
+                  serviceId: it.service_id || it.serviceId,
+                  quantity: it.quantity || 1,
+                  frequency: it.frequency || 'daily'
+                }))
+              }
+            });
+            notify('Package activated successfully.', 'success');
+            await load();
+          } catch (e) {
+            notify(`Failed to activate package: ${e.message}`, 'error');
+            activate.disabled = false;
+          }
+        }
+        return;
+      }
       const details = event.target.closest('[data-package-details]');
       const edit = event.target.closest('[data-package-edit]');
       if (details) openEditor(details.getAttribute('data-package-details'), true);

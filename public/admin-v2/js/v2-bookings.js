@@ -1180,13 +1180,18 @@
   }
 
   async function loadSeeServicesForBooking() {
-    if (state.seeServices && state.seeServices.length) return;
+    if (state.seeServices && state.seeServices.length && state.seePackages && state.seePackages.length) return;
     const select = document.getElementById('v2BkCreateService');
-    if (select) select.innerHTML = '<option value="">Loading services…</option>';
+    if (select && (!state.seeServices || !state.seeServices.length)) select.innerHTML = '<option value="">Loading services & packages…</option>';
     try {
-      const response = await window.CWP_ADMIN_V2.api.request('getServices', {});
-      const list = Array.isArray(response) ? response : (response.services || []);
+      const [svcRes, pkgRes] = await Promise.all([
+        window.CWP_ADMIN_V2.api.request('getServices', {}),
+        window.CWP_ADMIN_V2.api.request('getPackages', {})
+      ]);
+      const list = Array.isArray(svcRes) ? svcRes : (svcRes.services || []);
       state.seeServices = list.filter(service => service.is_active !== false);
+      const pkgList = Array.isArray(pkgRes) ? pkgRes : (pkgRes.packages || pkgRes.catalog || []);
+      state.seePackages = pkgList.filter(p => p.is_active !== false && !/pkg-mx0|p-mx0|TEST/i.test(p.name || ''));
     } catch (error) {
       if (select) select.innerHTML = '<option value="">Service catalogue unavailable</option>';
       showToast(`Could not load services: ${error.message}`, 'error');
@@ -1218,33 +1223,58 @@
     const categorySel = document.getElementById('v2BkCreateCategory');
     const category = categorySel ? categorySel.value : 'car_wash';
 
-    // 1. Filter services matching category
+    // 1. Filter services & packages matching category
     const serviceSel = document.getElementById('v2BkCreateService');
     if (serviceSel) {
-      const filtered = (state.seeServices || []).filter(s => {
-        const cat = String(s.category || s.service_category_id || '').toLowerCase();
-        if (category === 'car_wash') {
-          return cat === 'car_wash' || cat === 'car_washing' || /wash/i.test(s.name);
-        }
-        if (category === 'detailing') {
-          return cat === 'detailing' || /detail|ceramic/i.test(s.name);
-        }
-        if (category === 'solar') {
-          return cat === 'solar' || cat === 'solar_cleaning' || cat === 'solar_panel_cleaning' || /solar/i.test(s.name);
-        }
-        if (category === 'dcc') {
-          return cat === 'dcc' || cat === 'daily_car_cleaning' || /daily/i.test(s.name);
-        }
-        return true;
-      });
+      if (category === 'dcc') {
+        // Daily Car Cleaning: show actual DCC packages created by user
+        const dccPkgs = (state.seePackages || []).filter(p => {
+          const items = Array.isArray(p.items) ? p.items : [];
+          return p.includes_dcc || items.some(i => i.service_category === 'dcc' || i.service_category === 'daily_car_cleaning') || /dcc|daily/i.test(p.name);
+        });
 
-      if (filtered.length) {
-        serviceSel.innerHTML = filtered.map((s, idx) => {
-          const priceLabel = s.price_5_seater ? ` (₹${s.price_5_seater} / ₹${s.price_5_plus_seater || s.price_5_seater})` : (s.price ? ` (₹${s.price})` : '');
-          return `<option value="${escapeHtml(s.id)}" ${idx === 0 ? 'selected' : ''}>${escapeHtml(s.name)}${priceLabel}</option>`;
-        }).join('');
+        if (dccPkgs.length) {
+          serviceSel.innerHTML = dccPkgs.map((p, idx) => {
+            const p5 = p.price_5_seater != null ? `₹${Number(p.price_5_seater).toLocaleString('en-IN')}` : '';
+            const p5p = p.price_5_plus_seater != null ? ` / ₹${Number(p.price_5_plus_seater).toLocaleString('en-IN')}` : '';
+            const priceLabel = p5 ? ` (${p5}${p5p})` : '';
+            return `<option value="${escapeHtml(p.id)}" data-is-pkg="true" ${idx === 0 ? 'selected' : ''}>${escapeHtml(p.name)}${priceLabel}</option>`;
+          }).join('');
+        } else {
+          // Fallback to DCC services
+          const dccSvcs = (state.seeServices || []).filter(s => s.category === 'dcc' || /daily/i.test(s.name));
+          if (dccSvcs.length) {
+            serviceSel.innerHTML = dccSvcs.map((s, idx) => {
+              const priceLabel = s.price_5_seater ? ` (₹${s.price_5_seater} / ₹${s.price_5_plus_seater || s.price_5_seater})` : '';
+              return `<option value="${escapeHtml(s.id)}" data-is-pkg="false" ${idx === 0 ? 'selected' : ''}>${escapeHtml(s.name)}${priceLabel}</option>`;
+            }).join('');
+          } else {
+            serviceSel.innerHTML = '<option value="">No DCC packages or services configured</option>';
+          }
+        }
       } else {
-        serviceSel.innerHTML = '<option value="">No services configured in this category</option>';
+        const filtered = (state.seeServices || []).filter(s => {
+          const cat = String(s.category || s.service_category_id || '').toLowerCase();
+          if (category === 'car_wash') {
+            return cat === 'car_wash' || cat === 'car_washing' || /wash/i.test(s.name);
+          }
+          if (category === 'detailing') {
+            return cat === 'detailing' || /detail|ceramic/i.test(s.name);
+          }
+          if (category === 'solar') {
+            return cat === 'solar' || cat === 'solar_cleaning' || cat === 'solar_panel_cleaning' || /solar/i.test(s.name);
+          }
+          return true;
+        });
+
+        if (filtered.length) {
+          serviceSel.innerHTML = filtered.map((s, idx) => {
+            const priceLabel = s.price_5_seater ? ` (₹${s.price_5_seater} / ₹${s.price_5_plus_seater || s.price_5_seater})` : (s.price ? ` (₹${s.price})` : '');
+            return `<option value="${escapeHtml(s.id)}" data-is-pkg="false" ${idx === 0 ? 'selected' : ''}>${escapeHtml(s.name)}${priceLabel}</option>`;
+          }).join('');
+        } else {
+          serviceSel.innerHTML = '<option value="">No services configured in this category</option>';
+        }
       }
     }
 
@@ -1288,19 +1318,44 @@
   function onBookingServiceChanged() {
     const serviceSel = document.getElementById('v2BkCreateService');
     const serviceId = serviceSel?.value;
-    const service = (state.seeServices || []).find(s => s.id === serviceId) || null;
-    state.selectedSeeService = service;
+    const selectedOpt = serviceSel?.selectedOptions?.[0];
+    const isPkg = selectedOpt?.getAttribute('data-is-pkg') === 'true';
 
+    if (isPkg) {
+      const pkg = (state.seePackages || []).find(p => String(p.id) === String(serviceId)) || null;
+      state.selectedSeePackage = pkg;
+      state.selectedSeeService = (pkg && pkg.items && pkg.items[0]) ? {
+        id: pkg.items[0].service_id || pkg.id,
+        name: pkg.name,
+        category: 'dcc',
+        price_5_seater: pkg.price_5_seater,
+        price_5_plus_seater: pkg.price_5_plus_seater,
+        description: pkg.description || `${pkg.validity_days || 30} days daily car cleaning package subscription`
+      } : null;
+    } else {
+      state.selectedSeePackage = null;
+      const service = (state.seeServices || []).find(s => String(s.id) === String(serviceId)) || null;
+      state.selectedSeeService = service;
+    }
+
+    const item = state.selectedSeePackage || state.selectedSeeService;
     const summary = document.getElementById('v2BkCreateServiceSummary');
     if (summary) {
-      if (service) {
+      if (item) {
         const parts = [];
-        if (service.description) parts.push(service.description);
-        if (service.checklist_requirements && service.checklist_requirements.length) {
-          parts.push(`Checklist: ${service.checklist_requirements.length} tasks`);
-        }
-        if (service.photo_requirements?.required) {
-          parts.push('Photo proof required');
+        if (item.description) parts.push(item.description);
+        if (state.selectedSeePackage) {
+          parts.push(`Plan: ${state.selectedSeePackage.validity_days || 30} Days Validity`);
+          if (Array.isArray(state.selectedSeePackage.items) && state.selectedSeePackage.items.length) {
+            parts.push(`Includes: ${state.selectedSeePackage.items.map(i => i.service_name || 'Service').join(' + ')}`);
+          }
+        } else {
+          if (item.checklist_requirements && item.checklist_requirements.length) {
+            parts.push(`Checklist: ${item.checklist_requirements.length} tasks`);
+          }
+          if (item.photo_requirements?.required) {
+            parts.push('Photo proof required');
+          }
         }
         summary.textContent = parts.join(' • ');
       } else {
@@ -1462,7 +1517,7 @@
     const category = categorySel ? categorySel.value : 'car_wash';
     const isSolar = category === 'solar';
 
-    const service = state.selectedSeeService;
+    const service = state.selectedSeePackage || state.selectedSeeService;
     const pkgSel = document.getElementById('v2BkCreatePackage');
     const isCoveredByPackage = Boolean(pkgSel && pkgSel.value);
 
@@ -1592,14 +1647,14 @@
             seaterType,
             panelCount: isSolar ? panelCount : null,
             locationId,
-            serviceId: serviceIdOrCode,
+            serviceId: state.selectedSeePackage ? (state.selectedSeePackage.items?.[0]?.service_id || serviceIdOrCode) : serviceIdOrCode,
             serviceIdOrCode,
-            serviceType: state.selectedSeeService?.name || null,
+            serviceType: (state.selectedSeePackage || state.selectedSeeService)?.name || null,
             serviceCategoryId: category,
             servicePrice,
             paymentStatus,
-            entitlementAccountId: entitlementAccountId || null,
-            packageId: entitlementAccountId || null,
+            entitlementAccountId: entitlementAccountId || (state.selectedSeePackage ? state.selectedSeePackage.id : null),
+            packageId: entitlementAccountId || (state.selectedSeePackage ? state.selectedSeePackage.id : null),
             addonIds,
             scheduledDate: scheduledDate || null,
             scheduledTime: scheduledTime || null,

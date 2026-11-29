@@ -1178,7 +1178,7 @@ function registerTier2Tests(registry) {
     id: 'T2-F11-03',
     tier: 2,
     feature: 'E2E-F11',
-    title: '/admin HTML & linked JS/CSS assets contain ZERO eliminated Hybrid/UI-Lab/7_seater/Profile-Mutation controls',
+    title: '/admin HTML & linked JS/CSS assets contain ZERO eliminated Hybrid/7_seater/Profile-Mutation controls',
     async fn(ctx) {
       const page = await ctx.browser.goto('/admin');
       const assets = await ctx.browser.fetchLinkedAssets();
@@ -1193,12 +1193,9 @@ function registerTier2Tests(registry) {
       const bannedTokens = [
         'v2NavBtnHybridPackages',
         'v2View_hybridPackages',
-        'v2NavBtnUiLab',
-        'v2View_ui-lab',
         'v2NavBtnJobAssignment',
         'v2View_jobAssignment',
         'v2-hybrid-packages',
-        'v2-playground',
         'v2CustQaAssignJob',
         'v2CustQaUpdatePlan',
         'v2CustSeePurchaseOpen',

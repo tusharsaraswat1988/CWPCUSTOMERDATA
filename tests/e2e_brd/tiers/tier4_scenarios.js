@@ -460,11 +460,9 @@ function registerTier4Tests(registry) {
 
         const adminBanned = [
           'v2NavBtnHybridPackages',
-          'v2NavBtnUiLab',
           'v2NavBtnJobAssignment',
           'v2View_jobAssignment',
           'v2-hybrid-packages',
-          'v2-playground',
           '/js/app.js',
           '7_seater',
           'Gomti Nagar',

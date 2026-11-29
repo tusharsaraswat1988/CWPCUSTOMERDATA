@@ -1375,6 +1375,7 @@
 /* =========================================================================
    7. UI Playground Dedicated Showcase Components (Task 01.1 Polish)
    ========================================================================= */
+.cwp-v2-playground-section,
 .cwp-v2-showcase-section,
 .cwp-v2-section {
   margin-bottom: var(--cwp-v2-space-5); /* Consistent 20px rhythm */
@@ -1878,29 +1879,31 @@ body.cwp-v2-modal-open {
   width: 100%;
   box-sizing: border-box;
   height: var(--cwp-v2-input-h-form, 42px); /* 42px comfortable standard */
-  padding: 0 34px 0 12px;
-  background-color: var(--cwp-v2-sys-surface);
-  border: 1px solid var(--cwp-v2-sys-border);
-  border-radius: var(--cwp-v2-radius-md);
+  padding: 0 38px 0 12px !important;
+  background-color: var(--cwp-v2-sys-surface, #ffffff);
+  border: 1px solid var(--cwp-v2-sys-border, #cbd5e1);
+  border-radius: var(--cwp-v2-radius-md, 8px);
   font-family: var(--cwp-v2-font-sans);
   font-size: var(--cwp-v2-input-font-lg, 14px);
-  color: var(--cwp-v2-sys-on-surface);
-  cursor: pointer;
+  color: var(--cwp-v2-sys-on-surface, #0f172a);
+  cursor: pointer !important;
   outline: none;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%2364748b'%3E%3Cpath d='M7 10l5 5 5-5z'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 10px center;
-  background-size: var(--cwp-v2-select-arrow-size, 18px);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23334155' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E") !important;
+  background-repeat: no-repeat !important;
+  background-position: calc(100% - 12px) center !important;
+  background-size: 16px 16px !important;
   transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
 }
 
 .cwp-v2-select:hover:not(:disabled):not(.has-error) {
-  border-color: var(--cwp-v2-ref-slate-400);
+  border-color: var(--cwp-v2-ref-slate-400, #94a3b8);
+  background-color: #f8fafc;
 }
 
 .cwp-v2-select:focus:not(.has-error) {
-  border-color: var(--cwp-v2-sys-border-focus);
-  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.2);
+  border-color: var(--cwp-v2-sys-border-focus, #2563eb);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15);
+  background-color: #ffffff;
 }
 
 .cwp-v2-select.has-error {

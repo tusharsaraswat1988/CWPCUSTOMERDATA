@@ -2131,20 +2131,25 @@
 
     const filtered = state.packagesList.filter(p => {
       if (!p || p.is_active === false) return false;
+      const pName = String(p.name || '');
+      // Exclude automated test packages
+      if (/pkg-mx0|p-mx0|TEST|test_pkg/i.test(pName)) return false;
+
       const items = Array.isArray(p.items) ? p.items : [];
       if (selectedCat === 'dcc') {
-        return p.includes_dcc || items.some(i => i.service_category === 'dcc' || i.service_category === 'daily_car_cleaning') || (p.name && /dcc|daily/i.test(p.name));
+        return p.includes_dcc || items.some(i => i.service_category === 'dcc' || i.service_category === 'daily_car_cleaning') || /dcc|daily/i.test(pName);
       } else if (selectedCat === 'car_wash') {
-        return (!p.includes_dcc && !p.includes_solar && items.some(i => i.service_category === 'car_wash' || i.service_category === 'car_washing')) || (p.name && /wash/i.test(p.name) && !/dcc|daily/i.test(p.name));
+        return (!p.includes_dcc && !p.includes_solar && items.some(i => i.service_category === 'car_wash' || i.service_category === 'car_washing')) || (/wash/i.test(pName) && !/dcc|daily/i.test(pName));
       } else if (selectedCat === 'solar') {
-        return p.includes_solar || items.some(i => i.service_category === 'solar' || i.service_category === 'solar_cleaning') || (p.name && /solar/i.test(p.name));
+        return p.includes_solar || items.some(i => i.service_category === 'solar' || i.service_category === 'solar_cleaning') || /solar/i.test(pName);
       } else if (selectedCat === 'detailing') {
-        return items.some(i => i.service_category === 'detailing') || (p.name && /detail/i.test(p.name));
+        return items.some(i => i.service_category === 'detailing') || /detail|ceramic/i.test(pName);
       }
       return true;
     });
 
-    const listToRender = filtered.length ? filtered : state.packagesList;
+    const cleanList = filtered.filter(p => !/pkg-mx0|p-mx0|TEST/i.test(p.name || ''));
+    const listToRender = cleanList.length ? cleanList : (filtered.length ? filtered : state.packagesList);
     let html = '<option value="">No Initial Package (Pay Per Service / On-Demand)</option>';
     listToRender.forEach(p => {
       const pName = escapeHtml(p.name || p.title || 'Package');

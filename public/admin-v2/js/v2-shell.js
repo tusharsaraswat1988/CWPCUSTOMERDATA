@@ -139,11 +139,11 @@
       subtitleHi: 'अतिरिक्त सेवाएं और संगतता नियम'
     },
     'ui-lab': {
-      group: 'DESIGN LAB',
-      groupEn: 'Design Lab',
-      groupHi: 'डिज़ाइन लैब',
-      title: 'UI Playground',
-      titleHi: 'UI प्लेग्राउंड',
+      group: 'PLAYGROUND',
+      groupEn: 'Playground',
+      groupHi: 'प्लेग्राउंड',
+      title: 'Playground',
+      titleHi: 'प्लेग्राउंड',
       subtitle: 'CWP Aura Tokens, Buttons, Inputs, Overlays & Data Grid Showcase',
       subtitleHi: 'CWP Aura घटक और डिज़ाइन सिस्टम प्रदर्शनी'
     },
@@ -161,7 +161,9 @@
   const TAB_ALIASES = {
     washSolar: 'specialJobs',
     addCust: 'records',
-    customers: 'records'
+    customers: 'records',
+    playground: 'ui-lab',
+    'ui-playground': 'ui-lab'
   };
 
   let activeTab = 'records';
