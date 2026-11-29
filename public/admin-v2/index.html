@@ -9304,14 +9304,14 @@
             <div id="v2BkActivePackagesAlert" style="display:none; background:#eff6ff; border:1px solid #93c5fd; border-radius:8px; padding:10px 14px;"></div>
 
             <!-- Section 2: Service Location & Service Category -->
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
+            <div id="v2BkLocationRow" style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
               <div class="cwp-v2-field">
                 <label for="v2BkCreateLocation" class="cwp-v2-field-label">3. Service Location / Address <span class="cwp-v2-req-star">*</span></label>
                 <select id="v2BkCreateLocation" class="cwp-v2-select" required disabled>
                   <option value="">Select customer first</option>
                 </select>
               </div>
-              <div class="cwp-v2-field">
+              <div class="cwp-v2-field" id="v2BkNewBookingCategoryCol">
                 <label for="v2BkCreateCategory" class="cwp-v2-field-label">4. Service Category <span class="cwp-v2-req-star">*</span></label>
                 <select id="v2BkCreateCategory" class="cwp-v2-select" required>
                   <option value="car_wash" selected>Car Washing</option>
@@ -9322,58 +9322,61 @@
               </div>
             </div>
 
-            <!-- Section 3: Specific Service & Package Coverage -->
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
-              <div class="cwp-v2-field">
-                <label for="v2BkCreateService" class="cwp-v2-field-label">5. Specific Service <span class="cwp-v2-req-star">*</span></label>
-                <select id="v2BkCreateService" class="cwp-v2-select" required>
-                  <option value="">Select category first...</option>
-                </select>
-                <div id="v2BkCreateServiceSummary" class="cwp-v2-field-hint" aria-live="polite" style="font-size:11.5px; margin-top:4px; color:#64748b;"></div>
-              </div>
-              <div class="cwp-v2-field">
-                <label for="v2BkCreatePackage" class="cwp-v2-field-label">6. Package Coverage / Booking</label>
-                <select id="v2BkCreatePackage" class="cwp-v2-select">
-                  <option value="">One-time Booking (Pay per service)</option>
-                </select>
-              </div>
-            </div>
-
-            <!-- Compatible Add-ons -->
-            <div class="cwp-v2-field">
-              <label class="cwp-v2-field-label">Add-ons Available</label>
-              <div id="v2BkCreateAddons" style="display:flex; flex-wrap:wrap; gap:8px; padding:10px 12px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; min-height:42px; font-size:12px; color:#64748b;">
-                Select a service to view compatible add-ons.
-              </div>
-            </div>
-
-            <!-- Live Booking Summary & Pricing Card -->
-            <div id="v2BkCreatePriceCard" style="background:#f1f5f9; border:1px solid #cbd5e1; border-radius:8px; padding:12px 16px;">
-              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-                <div>
-                  <strong id="v2BkCardServiceName" style="font-size:13.5px; color:#0f172a;">Select a service</strong>
-                  <div id="v2BkCardAssetDetails" style="font-size:12px; color:#475569; margin-top:2px;">Rate calculated based on vehicle tier / panel count</div>
+            <!-- New Paid Booking Details Group (hidden when redeeming an existing package wash) -->
+            <div id="v2BkNewBookingSection" style="display:flex; flex-direction:column; gap:14px;">
+              <!-- Section 3: Specific Service & Package Coverage -->
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
+                <div class="cwp-v2-field">
+                  <label for="v2BkCreateService" class="cwp-v2-field-label">5. Specific Service <span class="cwp-v2-req-star">*</span></label>
+                  <select id="v2BkCreateService" class="cwp-v2-select" required>
+                    <option value="">Select category first...</option>
+                  </select>
+                  <div id="v2BkCreateServiceSummary" class="cwp-v2-field-hint" aria-live="polite" style="font-size:11.5px; margin-top:4px; color:#64748b;"></div>
                 </div>
-                <div style="text-align:right;">
-                  <div style="font-size:11px; text-transform:uppercase; color:#64748b; font-weight:600;">Total Payable</div>
-                  <strong id="v2BkCardTotalAmount" style="font-size:18px; color:#1e40af;">₹0</strong>
+                <div class="cwp-v2-field">
+                  <label for="v2BkCreatePackage" class="cwp-v2-field-label">6. Package Coverage / Booking</label>
+                  <select id="v2BkCreatePackage" class="cwp-v2-select">
+                    <option value="">One-time Booking (Pay per service)</option>
+                  </select>
                 </div>
               </div>
-            </div>
 
-            <!-- Financial Controls: Agreed Price & Payment Status -->
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
+              <!-- Compatible Add-ons -->
               <div class="cwp-v2-field">
-                <label for="v2BkCreatePrice" class="cwp-v2-field-label">Billed / Agreed Amount (₹)</label>
-                <input type="number" id="v2BkCreatePrice" class="cwp-v2-input" min="0" step="1" placeholder="Auto-calculated from service" />
+                <label class="cwp-v2-field-label">Add-ons Available</label>
+                <div id="v2BkCreateAddons" style="display:flex; flex-wrap:wrap; gap:8px; padding:10px 12px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; min-height:42px; font-size:12px; color:#64748b;">
+                  Select a service to view compatible add-ons.
+                </div>
               </div>
-              <div class="cwp-v2-field">
-                <label for="v2BkCreatePaymentStatus" class="cwp-v2-field-label">Payment Status</label>
-                <select id="v2BkCreatePaymentStatus" class="cwp-v2-select">
-                  <option value="unpaid" selected>Pending / Unpaid</option>
-                  <option value="paid">Paid (Cash / UPI / Covered)</option>
-                  <option value="partial">Partially Paid</option>
-                </select>
+
+              <!-- Live Booking Summary & Pricing Card -->
+              <div id="v2BkCreatePriceCard" style="background:#f1f5f9; border:1px solid #cbd5e1; border-radius:8px; padding:12px 16px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                  <div>
+                    <strong id="v2BkCardServiceName" style="font-size:13.5px; color:#0f172a;">Select a service</strong>
+                    <div id="v2BkCardAssetDetails" style="font-size:12px; color:#475569; margin-top:2px;">Rate calculated based on vehicle tier / panel count</div>
+                  </div>
+                  <div style="text-align:right;">
+                    <div style="font-size:11px; text-transform:uppercase; color:#64748b; font-weight:600;">Total Payable</div>
+                    <strong id="v2BkCardTotalAmount" style="font-size:18px; color:#1e40af;">₹0</strong>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Financial Controls: Agreed Price & Payment Status -->
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
+                <div class="cwp-v2-field">
+                  <label for="v2BkCreatePrice" class="cwp-v2-field-label">Billed / Agreed Amount (₹)</label>
+                  <input type="number" id="v2BkCreatePrice" class="cwp-v2-input" min="0" step="1" placeholder="Auto-calculated from service" />
+                </div>
+                <div class="cwp-v2-field">
+                  <label for="v2BkCreatePaymentStatus" class="cwp-v2-field-label">Payment Status</label>
+                  <select id="v2BkCreatePaymentStatus" class="cwp-v2-select">
+                    <option value="unpaid" selected>Pending / Unpaid</option>
+                    <option value="paid">Paid (Cash / UPI / Covered)</option>
+                    <option value="partial">Partially Paid</option>
+                  </select>
+                </div>
               </div>
             </div>
 
@@ -9857,7 +9860,7 @@
   <script src="/admin-v2/js/v2-shell.js?v=2.1.5"></script>
   <script src="/admin-v2/js/v2-customers.js?v=2.5.8"></script>
   <script src="/admin-v2/js/v2-staff.js?v=2.3.5"></script>
-  <script src="/admin-v2/js/v2-bookings.js?v=2.3.1"></script>
+  <script src="/admin-v2/js/v2-bookings.js?v=2.3.2"></script>
   <script src="/admin-v2/js/v2-leads.js?v=2.2.1"></script>
   <script src="/admin-v2/js/v2-track-staff.js?v=2.1.2"></script>
   <script src="/admin-v2/js/v2-clean-reports.js?v=2.1.2"></script>

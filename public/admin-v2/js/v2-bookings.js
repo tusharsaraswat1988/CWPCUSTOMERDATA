@@ -1559,6 +1559,9 @@
       if (locationSel) { locationSel.innerHTML = '<option value="">Select customer first</option>'; locationSel.disabled = true; }
       if (entitlementSel) entitlementSel.innerHTML = '<option value="">One-time Booking (Pay per service)</option>';
       state.customerBookings = [];
+      syncBookingModalMode(false);
+      if (entitlementSel) entitlementSel.value = '';
+      syncBookingModalMode(false);
       renderActivePackagesAlert();
       onBookingCategoryChanged();
       return;
@@ -1602,6 +1605,8 @@
         }
       }
 
+      if (entitlementSel) entitlementSel.value = '';
+      syncBookingModalMode(false);
       renderActivePackagesAlert();
       onBookingCategoryChanged();
       const selectedServiceId = document.getElementById('v2BkCreateService')?.value;
@@ -1632,12 +1637,25 @@
     }
   }
 
+  function syncBookingModalMode(isRedemptionMode) {
+    const catCol = document.getElementById('v2BkNewBookingCategoryCol');
+    const newSec = document.getElementById('v2BkNewBookingSection');
+    const locRow = document.getElementById('v2BkLocationRow');
+    const submitBtn = document.getElementById('v2BkCreateSubmitBtn');
+
+    if (catCol) catCol.style.display = isRedemptionMode ? 'none' : '';
+    if (newSec) newSec.style.display = isRedemptionMode ? 'none' : 'flex';
+    if (locRow) locRow.style.gridTemplateColumns = isRedemptionMode ? '1fr' : '1fr 1fr';
+    if (submitBtn) submitBtn.textContent = isRedemptionMode ? 'Schedule Package Wash' : 'Create Booking';
+  }
+
   function onBookingPackageChanged() {
     const pkgSel = document.getElementById('v2BkCreatePackage');
     const paymentStatusSel = document.getElementById('v2BkCreatePaymentStatus');
     const priceInput = document.getElementById('v2BkCreatePrice');
+    const isRedemption = Boolean(pkgSel && pkgSel.value);
 
-    if (pkgSel && pkgSel.value) {
+    if (isRedemption) {
       if (paymentStatusSel) paymentStatusSel.value = 'paid';
       if (priceInput) priceInput.value = '0';
     } else {
@@ -1645,6 +1663,7 @@
         paymentStatusSel.value = 'unpaid';
       }
     }
+    syncBookingModalMode(isRedemption);
     updateBookingCalculatedPrice();
     renderActivePackagesAlert();
   }

@@ -172,7 +172,7 @@ async function createBooking({
   endDate = null,
   totalAmount = 0,
   paymentStatus = 'unpaid',
-  totalCount = 1,
+  totalCount = null,
   remainingCount = null,
   status = 'active',
   notes = null
@@ -185,7 +185,36 @@ async function createBooking({
       throw new Error('Either packageId or serviceId is required for createBooking.');
     }
 
-    const effTotalCount = Math.max(0, parseInt(totalCount ?? 1, 10));
+    let effTotalCount = totalCount !== null && totalCount !== undefined
+      ? Math.max(0, parseInt(totalCount, 10))
+      : null;
+
+    if (effTotalCount === null && packageId) {
+      const itemRes = await runner.query(
+        `SELECT COALESCE(SUM(pi.quantity), 0) AS wash_qty
+         FROM public.package_items pi
+         JOIN public.services s ON pi.service_id = s.id
+         WHERE pi.package_id = $1
+           AND s.category IN ('car_wash', 'detailing', 'solar')`,
+        [packageId]
+      );
+      const hasDccRes = await runner.query(
+        `SELECT 1 FROM public.package_items pi
+         JOIN public.services s ON pi.service_id = s.id
+         WHERE pi.package_id = $1 AND s.category = 'dcc' LIMIT 1`,
+        [packageId]
+      );
+      const washQty = Number(itemRes.rows[0]?.wash_qty || 0);
+      if (washQty > 0) {
+        effTotalCount = washQty;
+      } else if (hasDccRes.rows.length > 0) {
+        effTotalCount = 0;
+      } else {
+        effTotalCount = 1;
+      }
+    }
+    if (effTotalCount === null) effTotalCount = 1;
+
     const effRemaining = remainingCount !== null && remainingCount !== undefined
       ? Math.max(0, parseInt(remainingCount, 10))
       : effTotalCount;
