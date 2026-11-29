@@ -573,13 +573,9 @@
 
 /* Outlined Form Contrast Enforcement for Booking Modals */
 #v2ModalAssignBooking .cwp-v2-input,
-#v2ModalAssignBooking .cwp-v2-select,
 #v2ModalCreateBooking .cwp-v2-input,
-#v2ModalCreateBooking .cwp-v2-select,
 #v2ModalCancelBooking .cwp-v2-input,
-#v2ModalCancelBooking .cwp-v2-select,
-#v2ModalFailBooking .cwp-v2-input,
-#v2ModalFailBooking .cwp-v2-select {
+#v2ModalFailBooking .cwp-v2-input {
   width: 100%;
   box-sizing: border-box;
   height: 42px;
@@ -591,6 +587,72 @@
   color: #0f172a;
   outline: none !important;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+#v2ModalAssignBooking .cwp-v2-select,
+#v2ModalCreateBooking .cwp-v2-select,
+#v2ModalCancelBooking .cwp-v2-select,
+#v2ModalFailBooking .cwp-v2-select {
+  width: 100%;
+  box-sizing: border-box;
+  height: 42px;
+  padding: 0 28px 0 12px !important;
+  background-color: var(--cwp-v2-sys-surface, #ffffff) !important;
+  background-image: none !important;
+  border: 1px solid var(--cwp-v2-sys-border, #cbd5e1) !important;
+  border-radius: var(--cwp-v2-radius-md, 8px);
+  font-size: 14px;
+  color: #0f172a;
+  outline: none !important;
+  cursor: pointer;
+  white-space: nowrap !important;
+  text-overflow: ellipsis !important;
+  overflow: hidden !important;
+  line-height: 40px !important;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+#v2ModalAssignBooking select,
+#v2ModalCreateBooking select,
+#v2ModalCancelBooking select,
+#v2ModalFailBooking select {
+  -webkit-appearance: none !important;
+  -moz-appearance: none !important;
+  appearance: none !important;
+}
+
+#v2ModalAssignBooking select::-ms-expand,
+#v2ModalCreateBooking select::-ms-expand,
+#v2ModalCancelBooking select::-ms-expand,
+#v2ModalFailBooking select::-ms-expand {
+  display: none !important;
+}
+
+.cwp-v2-addon-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  font-size: 12px;
+  color: #1e293b;
+  cursor: pointer;
+  user-select: none;
+  transition: all 0.15s ease;
+}
+
+.cwp-v2-addon-chip:hover {
+  border-color: #94a3b8;
+  background: #f8fafc;
+}
+
+.cwp-v2-addon-chip.is-selected {
+  border-color: #2563eb;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-weight: 500;
 }
 
 #v2ModalAssignBooking textarea.cwp-v2-input,
