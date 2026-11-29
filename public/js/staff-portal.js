@@ -668,86 +668,108 @@
       return;
     }
 
-    feed.innerHTML = items.map((job, idx) => {
-      const isDcc = job.jobType === 'dcc';
-      const name = job.customerName || job.customer_name || job.name || 'Customer';
-      const phone = job.customerPhone || job.customer_phone || job.phone || '';
-      const reg = job.registration_no || job.regNo || job.vehicle || 'Vehicle';
-      const make = job.brand_or_model || job.make || '';
-      const color = job.carColor || job.car_color || (Array.isArray(job.vehicles) && job.vehicles[0] && (job.vehicles[0].carColor || job.vehicles[0].car_color)) || '';
-      const vehPhoto = job.vehiclePhotoUrl || job.vehicle_photo_url || (Array.isArray(job.vehicles) && job.vehicles[0] && (job.vehicles[0].photoUrl || job.vehicles[0].photo)) || '';
-      const address = job.address || job.address_text || job.location_name || '';
-      const status = String(job.status || 'assigned').toLowerCase();
-      const serviceName = job.service_name_snapshot || job.serviceType || (isDcc ? 'Daily Car Cleaning' : 'Service Job');
+    feed.innerHTML = items.map((job, idx) => job.jobType === 'dcc'
+      ? renderDccTaskCard(job, idx)
+      : renderSpecialTaskCard(job, idx)).join('');
 
-      let statusBadge = '<span class="status-chip is-pending">Pending</span>';
-      if (status === 'completed') statusBadge = '<span class="status-chip is-completed">✓ Done</span>';
-      else if (status === 'in_progress') statusBadge = '<span class="status-chip is-active">⏳ In Progress</span>';
-      else if (status === 'enrolled') statusBadge = '<span class="status-chip is-enrolled">📋 Enrolled</span>';
-      else if (status === 'cancelled' || status === 'failed') statusBadge = '<span class="status-chip is-cancelled">✕ Cancelled</span>';
+    feed.querySelectorAll('.btn-card-audio').forEach(button => {
+      button.addEventListener('click', event => speakStaffCustomerDetails(button.dataset.name, button.dataset.address, event));
+    });
+    feed.querySelectorAll('.btn-clean-done[data-camera-target]').forEach(button => {
+      button.addEventListener('click', () => openCleaningCamera(button.dataset.cameraTarget));
+    });
+  }
 
-      let actionButtons = '';
-      if (isDcc) {
-        if (status !== 'completed') {
-          actionButtons = `
-            <button type="button" class="btn-clean-camera" onclick="openCleaningCamera('${job.dccJobId || job.id || job.job_id || job.vehicleId || idx}')" style="background:#2563eb; color:#fff; border:none; padding:8px 14px; border-radius:6px; font-weight:600; cursor:pointer;">
-              📷 Clean Photo
-            </button>
-          `;
-        }
-      } else {
-        // Non-DCC lifecycle: assigned -> enrolled -> in_progress -> completed
-        if (status === 'assigned') {
-          actionButtons = `
-            <button type="button" class="btn-job-action" onclick="enrollJob('${job.id || job.job_id}')" style="background:#0284c7; color:#fff; border:none; padding:8px 14px; border-radius:6px; font-weight:600; cursor:pointer;">
-              📋 Enroll Job
-            </button>
-          `;
-        } else if (status === 'enrolled') {
-          actionButtons = `
-            <button type="button" class="btn-job-action" onclick="openStartJobModal('${job.id || job.job_id}')" style="background:#16a34a; color:#fff; border:none; padding:8px 14px; border-radius:6px; font-weight:600; cursor:pointer;">
-              ▶️ Start Job (Before Photo)
-            </button>
-          `;
-        } else if (status === 'in_progress') {
-          actionButtons = `
-            <button type="button" class="btn-job-action" onclick="openCompleteJobModal('${job.id || job.job_id}')" style="background:#16a34a; color:#fff; border:none; padding:8px 14px; border-radius:6px; font-weight:600; cursor:pointer;">
-              ✓ Complete (After Photo)
-            </button>
-            <button type="button" class="btn-job-action-cancel" onclick="openCancelJobModal('${job.id || job.job_id}')" style="background:#ef4444; color:#fff; border:none; padding:8px 12px; border-radius:6px; font-weight:600; cursor:pointer; margin-left:6px;">
-              ✕ Exception
-            </button>
-          `;
-        }
-      }
+  function renderDccTaskCard(job, idx) {
+    const isEnglish = String(state.lang || '').toLowerCase().startsWith('en');
+    const vehicle = (job.vehicles && job.vehicles[0]) || {};
+    const rawName = job.customerName || job.customer_name || job.name || 'Customer';
+    const name = !isEnglish && (job.nameHi || job.name_hi) ? (job.nameHi || job.name_hi) : rawName;
+    const phone = String(job.customerNumber || job.customerPhone || job.customer_phone || job.phone || '').replace(/\D/g, '');
+    const address = !isEnglish && (job.addressHi || job.address_hi) ? (job.addressHi || job.address_hi) : (job.address || job.address_text || job.location_name || '');
+    const registration = vehicle.registrationNo || vehicle.registration_no || job.registration_no || job.regNo || job.vehicle || '';
+    const vehicleText = String(registration || '').trim();
+    const parts = vehicleText.match(/^(.*?)\s*\((.*?)\)\s*$/);
+    const plate = parts ? parts[1].trim() : vehicleText;
+    const make = job.carMake || job.car_make || vehicle.brandOrModel || vehicle.carMake || (parts && parts[2]) || '';
+    const color = job.carColor || job.car_color || vehicle.carColor || '';
+    const packageName = job.packageType || job.packageName || job.package_name || (isEnglish ? 'Daily cleaning' : 'डेली कार क्लीनिंग');
+    const photo = job.vehiclePhotoUrl || job.vehicle_photo_url || vehicle.vehiclePhotoUrl || vehicle.photoUrl || vehicle.photo || '';
+    const stopped = Boolean(job.isStopped);
+    const isDone = Boolean(job.completedToday) || ['completed', 'car_not_available'].includes(String(job.status || '').toLowerCase());
+    const sequence = job.sequenceOrder || job.sequence_order || idx + 1;
+    const customerId = job.customerId || job.customer_id || '';
+    const cameraTarget = job.dccJobId || job.id || job.job_id || job.vehicleId || vehicle.id || idx;
+    const mapsUrl = job.googleMapsUrl || job.google_maps_url || vehicle.googleMapsUrl || vehicle.google_maps_url || (address ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}` : '');
+    const statusText = stopped
+      ? (isEnglish ? 'Service stopped' : 'सेवा रोकी गई')
+      : isDone
+        ? (String(job.status || '').toLowerCase() === 'car_not_available' ? (isEnglish ? 'Car unavailable' : 'गाड़ी उपलब्ध नहीं थी') : (isEnglish ? '✓ Done' : '✓ पूरा'))
+        : (isEnglish ? 'Pending' : 'बाकी');
+    const statusClass = stopped ? 'is-cancelled' : isDone ? 'is-completed' : 'is-pending';
+    const photoActionText = isDone
+      ? (isEnglish ? '✓ Done · View / retake photo' : '✓ पूरा · फोटो देखें / दोबारा लें')
+      : (isEnglish ? 'Submit cleaning photo' : 'सफाई का फोटो सबमिट करें');
 
-      return `
-        <div class="smart-card staff-task-card${isDcc ? ' staff-dcc-task-card' : ''}" data-job-id="${job.id || job.job_id || job.dccJobId || idx}" style="background:#fff; border:1px solid #e2e8f0; border-radius:12px; padding:16px; margin-bottom:12px; box-shadow:0 1px 3px rgba(0,0,0,0.05);">
-          <div class="staff-task-card-heading" style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; margin-bottom:8px;">
-            <div class="staff-task-card-title" style="min-width:0;">
-              <div class="staff-task-customer-name" style="font-weight:700; font-size:15px; color:#0f172a; overflow-wrap:anywhere;">${escapeHtml(name)}</div>
-              <div style="font-size:13px; color:#475569; margin-top:2px;">${escapeHtml(serviceName)}</div>
-            </div>
-            <div class="staff-task-card-status">${statusBadge}</div>
+    return `<article class="smart-card staff-task-card staff-dcc-task-card${stopped ? ' card-service-stopped' : isDone ? ' card-cleaned-done' : ''}" data-job-id="${escapeHtml(cameraTarget)}" data-customer-id="${escapeHtml(customerId)}">
+      ${stopped ? `<div class="staff-stopped-card-banner" role="status"><strong>🛑 ${isEnglish ? 'Do not clean' : 'काम रोका गया है — सफाई न करें'}</strong><span>${escapeHtml(job.stoppedReason || '')}</span></div>` : ''}
+      <div class="card-header-row">
+        <div class="card-title-group">
+          <span class="cust-route-seq-badge" aria-label="${isEnglish ? 'Route stop' : 'रूट स्टॉप'} ${escapeHtml(sequence)}">${escapeHtml(sequence)}</span>
+          <div class="cust-name-with-audio">
+            <h3 class="cust-full-name">${escapeHtml(name)}</h3>
+            ${!isEnglish && rawName !== name ? `<span class="cust-bilingual-sub">${escapeHtml(rawName)}</span>` : ''}
           </div>
-          <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:10px;">
-            <div style="font-size:13px; color:#334155; flex:1;">
-              <div>🚗 <strong>${escapeHtml(reg)}</strong> ${escapeHtml(make)}${color ? ` <span style="font-size:11.5px; color:#64748b;">(${escapeHtml(color)})</span>` : ''}</div>
-              ${address ? `<div style="margin-top:3px; color:#64748b;">📍 ${escapeHtml(address)}</div>` : ''}
-              ${phone ? `<div style="margin-top:3px;"><a href="tel:${phone}" style="color:#2563eb; text-decoration:none;">📞 ${phone}</a></div>` : ''}
-            </div>
-            ${vehPhoto ? `
-              <div style="margin-left:8px; flex-shrink:0;">
-                <img src="${escapeHtml(vehPhoto)}" alt="Vehicle" style="width:52px; height:52px; object-fit:cover; border-radius:6px; border:1px solid #cbd5e1; cursor:pointer;" onclick="openVehiclePhotoModal('${escapeHtml(vehPhoto)}', '${escapeHtml(reg)}')" title="गाड़ी की फोटो देखें" />
-              </div>
-            ` : ''}
-          </div>
-          <div class="staff-task-card-actions" style="display:flex; gap:8px; align-items:center; margin-top:12px;">
-            ${actionButtons}
-          </div>
+          <button type="button" class="btn-card-audio" data-name="${escapeHtml(name)}" data-address="${escapeHtml(address)}" title="${isEnglish ? 'Listen to customer name and address' : 'ग्राहक का नाम और पता सुनें'}" aria-label="${isEnglish ? 'Listen to customer name and address' : 'नाम और पता सुनें'}"><span class="material-symbols-outlined" aria-hidden="true">volume_up</span></button>
         </div>
-      `;
-    }).join('');
+        <div class="card-action-buttons">
+          ${phone ? `<a class="btn-card-action btn-call" href="tel:${escapeHtml(phone)}" aria-label="${isEnglish ? 'Call customer' : 'ग्राहक को कॉल करें'}"><span class="material-symbols-outlined" aria-hidden="true">call</span><span>${isEnglish ? 'Call' : 'कॉल'}</span></a>` : ''}
+          ${mapsUrl ? `<a class="btn-card-action btn-location" href="${escapeHtml(mapsUrl)}" target="_blank" rel="noopener noreferrer" aria-label="${isEnglish ? 'Open route stop in Maps' : 'मैप में पता खोलें'}"><span class="material-symbols-outlined" aria-hidden="true">location_on</span><span>${isEnglish ? 'Map' : 'मैप'}</span></a>` : ''}
+        </div>
+      </div>
+      <div class="card-vehicle-row">
+        <div class="vehicle-details-wrap">
+          <span class="vehicle-plate-badge"><span class="vehicle-plate-icon" aria-hidden="true">🚘</span><span class="vehicle-plate-reg"><strong>${escapeHtml(plate || (isEnglish ? 'Vehicle details unavailable' : 'गाड़ी का विवरण उपलब्ध नहीं'))}</strong></span>${make && !parts ? `<span class="vehicle-plate-model">${escapeHtml(make)}</span>` : ''}</span>
+          <span class="package-pill-badge">${escapeHtml(packageName)}</span>
+          ${(color || job.seaterType || job.seater_type) ? `<span class="vehicle-make-color-pill">${escapeHtml([color, job.seaterType || job.seater_type].filter(Boolean).join(' · '))}</span>` : ''}
+        </div>
+        ${photo ? `<button type="button" class="btn-photo-thumb" onclick="openVehiclePhotoModal('${escapeHtml(photo)}', '${escapeHtml(plate)}')" aria-label="${isEnglish ? 'View vehicle photo' : 'गाड़ी की फोटो देखें'}"><img src="${escapeHtml(photo)}" alt="${escapeHtml(plate || 'Vehicle')}" class="card-mini-thumb" loading="lazy"><span class="photo-thumb-label">${isEnglish ? 'Vehicle photo' : 'गाड़ी का फोटो'}</span></button>` : ''}
+      </div>
+      ${address ? `<div class="card-address-row"><div class="card-address-content"><span class="addr-icon" aria-hidden="true">📍</span><div class="addr-text-wrap"><span class="addr-primary">${escapeHtml(address)}</span>${job.parkingDetails || job.parking_details ? `<span class="addr-secondary">${escapeHtml(job.parkingDetails || job.parking_details)}</span>` : ''}</div></div>${mapsUrl ? `<a class="btn-card-map-direct" href="${escapeHtml(mapsUrl)}" target="_blank" rel="noopener noreferrer">${isEnglish ? 'Directions ↗' : 'दिशा ↗'}</a>` : ''}</div>` : ''}
+      ${job.staffNotes || job.notes ? `<div class="card-notes-row"><span aria-hidden="true">📝</span><div><strong>${isEnglish ? 'Instructions' : 'निर्देश'}:</strong> ${escapeHtml(job.staffNotes || job.notes)}</div></div>` : ''}
+      <div class="card-status-actions-bar-split">
+        ${stopped
+          ? `<div class="btn-clean-blocked" role="status">🚫 ${isEnglish ? 'Service stopped — do not clean' : 'सेवा रोकी गई है — सफाई न करें'}</div>`
+          : `<button type="button" class="btn-clean-done${isDone ? ' done-active' : ''}" data-camera-target="${escapeHtml(cameraTarget)}" aria-label="${escapeHtml(photoActionText)}"><span class="material-symbols-outlined" aria-hidden="true">${isDone ? 'task_alt' : 'photo_camera'}</span><span>${escapeHtml(photoActionText)}</span></button>`}
+        <span class="status-chip ${statusClass}">${escapeHtml(statusText)}</span>
+      </div>
+    </article>`;
+  }
+
+  function renderSpecialTaskCard(job, idx) {
+    const name = job.customerName || job.customer_name || job.name || 'Customer';
+    const reg = job.registration_no || job.regNo || job.vehicle || 'Vehicle';
+    const address = job.address || job.address_text || job.location_name || '';
+    const status = String(job.status || 'assigned').toLowerCase();
+    let action = '';
+    if (status === 'assigned') action = `<button type="button" class="btn-job-action" onclick="enrollJob('${escapeHtml(job.id || job.job_id)}')">📋 Enroll Job</button>`;
+    else if (status === 'enrolled') action = `<button type="button" class="btn-job-action" onclick="openStartJobModal('${escapeHtml(job.id || job.job_id)}')">▶️ Start job</button>`;
+    else if (status === 'in_progress') action = `<button type="button" class="btn-job-action" onclick="openCompleteJobModal('${escapeHtml(job.id || job.job_id)}')">✓ Complete</button>`;
+    return `<article class="smart-card staff-task-card" data-job-id="${escapeHtml(job.id || job.job_id || idx)}"><div class="staff-task-card-heading"><div class="staff-task-card-title"><strong>${escapeHtml(name)}</strong><div>${escapeHtml(job.service_name_snapshot || job.serviceType || 'Service Job')}</div></div><span class="status-chip ${status === 'completed' ? 'is-completed' : 'is-pending'}">${escapeHtml(status)}</span></div><div class="card-vehicle-row"><strong>${escapeHtml(reg)}</strong></div>${address ? `<div class="card-address-row">📍 ${escapeHtml(address)}</div>` : ''}<div class="staff-task-card-actions">${action}</div></article>`;
+  }
+
+  function speakStaffCustomerDetails(name, address, event) {
+    if (event) event.stopPropagation();
+    if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') {
+      showToast('इस डिवाइस पर नाम सुनाने की सुविधा उपलब्ध नहीं है।', 'warning');
+      return;
+    }
+    const utterance = new SpeechSynthesisUtterance([name, address && `पता: ${address}`].filter(Boolean).join(', '));
+    utterance.lang = String(state.lang || '').toLowerCase().startsWith('en') ? 'en-IN' : 'hi-IN';
+    utterance.rate = 0.88;
+    utterance.pitch = 1;
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(utterance);
   }
 
   function escapeHtml(str) {

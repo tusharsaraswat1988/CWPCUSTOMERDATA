@@ -41,6 +41,10 @@ assert.ok(staffPortalCode.includes('navigator.mediaDevices.getUserMedia') && sta
 assert.ok(staffPortalCode.includes('function handleCarNotPresentToggle(input)'), '1.15 Car-not-present toggle has an active staff handler');
 assert.ok(indexHtml.includes('सभी (All)'), '1.16 Jobs filter label uses valid Hindi text');
 assert.ok(staffCss.includes('.staff-task-card-heading') && staffCss.includes('@media (max-width: 400px)'), '1.17 Staff cards adapt their header hierarchy for narrow phones');
+assert.ok(staffPortalCode.includes('function renderDccTaskCard(job, idx)'), '1.18 DCC route stops use the full staff card renderer');
+assert.ok(staffPortalCode.includes('function speakStaffCustomerDetails(name, address, event)'), '1.19 Customer audio playback is implemented in the active Staff bundle');
+assert.ok(staffPortalCode.includes('Submit cleaning photo') && staffPortalCode.includes('Done · View / retake photo'), '1.20 Photo submit and completed-stop retake actions remain visible');
+assert.ok(staffPortalCode.includes("feed.querySelectorAll('.btn-clean-done[data-camera-target]')"), '1.21 The DCC photo action opens the active camera flow');
 console.log('✅ PASS 1: All required DOM elements present in Index.html.');
 
 // 2. Behavioral Simulation in JS DOM mock

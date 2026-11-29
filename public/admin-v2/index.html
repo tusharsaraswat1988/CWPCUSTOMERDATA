@@ -8147,9 +8147,10 @@
                 </button>
               </div>
               <div id="v2EditAddressesContainer" style="display:flex; flex-direction:column; gap:10px;"></div>
-              <!-- Add Address Form (hidden by default) -->
+              <!-- Add / Edit Address Form (hidden by default) -->
               <div id="v2EditAddrForm" style="display:none; border:1px solid var(--cwp-v2-sys-outline-variant); border-radius:8px; padding:12px; margin-top:10px; background:var(--cwp-v2-sys-surface-container-low);">
-                <div style="font-weight:600; font-size:13px; margin-bottom:8px;">New Address</div>
+                <input type="hidden" id="v2EditAddrId" value="" />
+                <div id="v2EditAddrFormTitle" style="font-weight:600; font-size:13px; margin-bottom:8px;">New Address</div>
                 <div class="cwp-v2-form-grid">
                   <div class="cwp-v2-field">
                     <label for="v2EditAddrLabel">Label (e.g. Home, Office)</label>
@@ -9858,7 +9859,7 @@
   <script src="/admin-v2/js/v2-search.js?v=2.1.3"></script>
   <script src="/admin-v2/js/v2-notifications.js?v=2.1.4"></script>
   <script src="/admin-v2/js/v2-shell.js?v=2.1.5"></script>
-  <script src="/admin-v2/js/v2-customers.js?v=2.5.9"></script>
+  <script src="/admin-v2/js/v2-customers.js?v=2.5.10"></script>
   <script src="/admin-v2/js/v2-staff.js?v=2.3.5"></script>
   <script src="/admin-v2/js/v2-bookings.js?v=2.3.2"></script>
   <script src="/admin-v2/js/v2-leads.js?v=2.2.1"></script>

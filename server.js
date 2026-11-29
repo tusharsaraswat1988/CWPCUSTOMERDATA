@@ -7113,9 +7113,9 @@ const server = http.createServer(async (req, res) => {
               location = await repos.serviceLocations.updateLocation(locId, {
                 label: d.label,
                 addressText: addressText || undefined,
-                addressTextHi: d.addressTextHi || d.address_text_hi,
-                parkingDetails: d.parkingDetails || d.parking_details,
-                googleMapsUrl: d.googleMapsUrl || d.google_maps_url,
+                addressTextHi: d.addressTextHi !== undefined ? d.addressTextHi : d.address_text_hi,
+                parkingDetails: d.parkingDetails !== undefined ? d.parkingDetails : d.parking_details,
+                googleMapsUrl: d.googleMapsUrl !== undefined ? d.googleMapsUrl : d.google_maps_url,
                 latitude: d.latitude,
                 longitude: d.longitude,
                 isPrimary: d.isPrimary ?? d.is_primary
@@ -9178,7 +9178,7 @@ const server = http.createServer(async (req, res) => {
     content = content.replace(/<\?=\s*typeof\s+webAppUrl\s*!==\s*'undefined'\s*\?\s*webAppUrl\s*:[^?]*\?>/g, '');
 
     // Force latest asset version cache-buster across ALL routes
-    const ACTIVE_ASSET_REV = '3.6.1';
+    const ACTIVE_ASSET_REV = '3.6.2';
     content = content.replace(/\/js\/staff-portal\.js(?:\?v=[^"'\s>]+)?/g, `/js/staff-portal.js?v=${ACTIVE_ASSET_REV}`);
     content = content.replace(/\/css\/style\.css(?:\?v=[^"'\s>]+)?/g, `/css/style.css?v=${ACTIVE_ASSET_REV}`);
 
