@@ -7144,6 +7144,28 @@ const server = http.createServer(async (req, res) => {
                 isPrimary: Boolean(d.isPrimary ?? d.is_primary)
               });
             }
+            // Sync vehicles, bookings, and upcoming daily jobs that still point to
+            // a deleted or placeholder ('Location via Google Maps Link') location
+            if (location && location.id) {
+              const syncSqlParams = [location.id, cust.id];
+              const staleLocCond = `(location_id IS NULL OR location_id IN (
+                SELECT id FROM public.service_locations
+                WHERE customer_id = $2
+                  AND (deleted_at IS NOT NULL OR LOWER(TRIM(COALESCE(address_text, ''))) = 'location via google maps link')
+              ))`;
+              await db.query(
+                `UPDATE public.vehicles SET location_id = $1 WHERE customer_id = $2 AND deleted_at IS NULL AND ${staleLocCond}`,
+                syncSqlParams
+              );
+              await db.query(
+                `UPDATE public.bookings SET location_id = $1 WHERE customer_id = $2 AND ${staleLocCond}`,
+                syncSqlParams
+              );
+              await db.query(
+                `UPDATE public.dcc_daily_jobs SET location_id = $1 WHERE customer_id = $2 AND job_date >= CURRENT_DATE AND ${staleLocCond}`,
+                syncSqlParams
+              );
+            }
             invalidateLiveCustomersCache();
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: true, location }));

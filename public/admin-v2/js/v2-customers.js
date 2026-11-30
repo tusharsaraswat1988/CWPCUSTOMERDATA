@@ -1563,7 +1563,6 @@
     document.getElementById('v2EditCustPhone').value = target.phone || target.customerNumber || '';
     document.getElementById('v2EditCustAltPhone').value = target.altPhone || '';
     document.getElementById('v2EditCustEmail').value = target.email || '';
-    document.getElementById('v2EditCustAddress').value = target.address || '';
     setCustomerEditIdentityDisplayOnly('v2EditCustCategory', target.serviceCategory || target.interestedService, 'None');
     setCustomerEditIdentityDisplayOnly('v2EditCustPackage', target.activePackageName || target.packageName || target.packageType, 'No Active Plan');
     document.getElementById('v2EditCustStatus').value = (target.active === 'No' || target.isStopped) ? 'inactive' : 'active';
@@ -1773,10 +1772,8 @@
     const phone = document.getElementById('v2EditCustPhone')?.value.trim();
     const altPhone = document.getElementById('v2EditCustAltPhone')?.value.trim();
     const email = document.getElementById('v2EditCustEmail')?.value.trim();
-    const address = document.getElementById('v2EditCustAddress')?.value.trim();
     const statusVal = document.getElementById('v2EditCustStatus')?.value;
     const notes = document.getElementById('v2EditCustNotes')?.value.trim();
-    const mapsUrl = document.getElementById('v2EditCustMapsUrl')?.value.trim();
 
     if (!name || !isValidIndianPhone(phone)) {
       if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.error('Please verify required fields: Name and Phone are required.');
@@ -1804,7 +1801,6 @@
       customerNumber: getCleanPhone10(phone),
       altPhone: altPhone || '',
       email: email || '',
-      address: address || '',
       profileOnly: true,
       active: statusVal === 'active' ? 'Yes' : 'No',
       notes: notes || '',
@@ -1812,7 +1808,6 @@
       carColor: firstVeh.carColor || 'White',
       seaterType: firstVeh.seaterType || '5_seater',
       vehicle: vehicleString,
-      googleMapsUrl: mapsUrl || undefined,
       vehicles: state.editForm.vehicles.map(v => ({
         id: v.id || null,
         registration_no: v.registrationNo,
@@ -2560,8 +2555,6 @@
             const refreshed = (state.allCustomers || []).find(c => String(c.id) === String(custId));
             if (refreshed) {
               state.editForm.customer = refreshed;
-              const custAddrEl = document.getElementById('v2EditCustAddress');
-              if (custAddrEl) custAddrEl.value = refreshed.address || '';
             }
             if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.success('Address removed.');
           } catch (e) {
@@ -2612,8 +2605,6 @@
       const refreshed = (state.allCustomers || []).find(c => String(c.id) === String(custId));
       if (refreshed) {
         state.editForm.customer = refreshed;
-        const custAddrEl = document.getElementById('v2EditCustAddress');
-        if (custAddrEl) custAddrEl.value = refreshed.address || '';
       }
       if (window.CWP_ADMIN_V2.toast) {
         window.CWP_ADMIN_V2.toast.success(locationId ? 'Address updated successfully.' : 'Address added successfully.');

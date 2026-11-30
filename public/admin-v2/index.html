@@ -6257,83 +6257,6 @@
               </div>
             </div>
 
-            <!-- ── ASSIGN MODAL ────────────────────────────────────────── -->
-            <div id="v2ModalAjAssign" class="cwp-v2-overlay" role="dialog" aria-modal="true" aria-labelledby="v2AjModalTitle" hidden>
-              <div class="cwp-v2-overlay-backdrop"></div>
-              <div class="cwp-v2-overlay-panel cwp-v2-overlay-panel-md">
-                <div class="cwp-v2-overlay-header">
-                  <div>
-                    <h3 id="v2AjModalTitle" class="cwp-v2-overlay-title">Assign Vehicle Cleaner</h3>
-                    <p id="v2AjModalSubtitle" class="cwp-v2-overlay-subtitle">Allocate vehicle to a cleaner daily route</p>
-                  </div>
-                  <button type="button" class="cwp-v2-overlay-close" data-overlay-close="v2ModalAjAssign" aria-label="Close">
-                    <span class="material-symbols-outlined" aria-hidden="true">close</span>
-                  </button>
-                </div>
-                <form id="v2AjAssignForm" novalidate>
-                  <input type="hidden" id="v2AjModalCustomerId">
-                  <input type="hidden" id="v2AjModalSubscriptionId">
-                  <input type="hidden" id="v2AjModalVehicleId">
-                  <div class="cwp-v2-overlay-body">
-                    <!-- Booking summary -->
-                    <div id="v2AjModalSummary" class="cwp-v2-aj-modal-summary"></div>
-                    <!-- Staff select -->
-                    <div class="cwp-v2-field-group" style="margin-top:14px;">
-                      <label for="v2AjModalStaffSelect" class="cwp-v2-field-label is-required">Select Eligible Cleaner</label>
-                      <select id="v2AjModalStaffSelect" class="cwp-v2-select" required aria-required="true">
-                        <option value="">-- Select Eligible Cleaner --</option>
-                      </select>
-                    </div>
-                    <div id="v2AjModalError" class="cwp-v2-field-error" hidden role="alert"></div>
-                  </div>
-                  <div class="cwp-v2-overlay-footer">
-                    <button type="button" id="v2AjModalBtnUnassign" class="cwp-v2-btn cwp-v2-btn-danger cwp-v2-btn-sm" hidden>
-                      <span class="material-symbols-outlined" style="font-size:15px;" aria-hidden="true">person_remove</span>
-                      <span>Unassign</span>
-                    </button>
-                    <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary" data-overlay-close="v2ModalAjAssign">Cancel</button>
-                    <button type="submit" id="v2AjModalBtnSubmit" class="cwp-v2-btn cwp-v2-btn-primary">
-                      <span class="material-symbols-outlined" style="font-size:15px;" aria-hidden="true">person_add</span>
-                      <span>Save Assignment</span>
-                    </button>
-                  </div>
-                </form>
-              </div>
-            </div>
-
-            <!-- ── UNASSIGN CONFIRM MODAL ──────────────────────────────── -->
-            <div id="v2ModalAjUnassign" class="cwp-v2-overlay" role="dialog" aria-modal="true" aria-labelledby="v2AjUnassignModalTitle" hidden>
-              <div class="cwp-v2-overlay-backdrop"></div>
-              <div class="cwp-v2-overlay-panel cwp-v2-overlay-panel-sm">
-                <div class="cwp-v2-overlay-header">
-                  <h3 id="v2AjUnassignModalTitle" class="cwp-v2-overlay-title">Unassign Vehicle</h3>
-                  <button type="button" class="cwp-v2-overlay-close" data-overlay-close="v2ModalAjUnassign" aria-label="Close">
-                    <span class="material-symbols-outlined" aria-hidden="true">close</span>
-                  </button>
-                </div>
-                <form id="v2AjUnassignForm" novalidate>
-                  <input type="hidden" id="v2AjUnassignCustId">
-                  <input type="hidden" id="v2AjUnassignSubscriptionId">
-                  <input type="hidden" id="v2AjUnassignVehicleId">
-                  <div class="cwp-v2-overlay-body">
-                    <p id="v2AjUnassignPrompt" class="cwp-v2-aj-unassign-prompt"></p>
-                    <div class="cwp-v2-field-group" style="margin-top:12px;">
-                      <label for="v2AjUnassignReason" class="cwp-v2-field-label">Reason (optional)</label>
-                      <textarea id="v2AjUnassignReason" class="cwp-v2-textarea" rows="2" maxlength="200" placeholder="e.g. Staff on leave, route restructure…"></textarea>
-                    </div>
-                    <div id="v2AjUnassignError" class="cwp-v2-field-error" hidden role="alert"></div>
-                  </div>
-                  <div class="cwp-v2-overlay-footer">
-                    <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary" data-overlay-close="v2ModalAjUnassign">Cancel</button>
-                    <button type="submit" id="v2AjUnassignBtnConfirm" class="cwp-v2-btn cwp-v2-btn-danger">
-                      <span class="material-symbols-outlined" style="font-size:15px;" aria-hidden="true">person_remove</span>
-                      <span>Confirm Unassign</span>
-                    </button>
-                  </div>
-                </form>
-              </div>
-            </div>
-
           </section>
 
           <section id="v2View_staffTracking" class="cwp-v2-view" aria-label="Track Staff">
@@ -8380,16 +8303,8 @@
                   <input type="email" id="v2EditCustEmail" class="cwp-v2-input" />
                 </div>
                 <div class="cwp-v2-field cwp-v2-form-col-full">
-                  <label for="v2EditCustAddress">Service Address</label>
-                  <input type="text" id="v2EditCustAddress" class="cwp-v2-input" placeholder="House/Flat No., Tower, Society, Street..." />
-                </div>
-                <div class="cwp-v2-field cwp-v2-form-col-full">
-                  <label for="v2EditCustNotes">Staff Instructions &amp; Parking</label>
+                  <label for="v2EditCustNotes">Customer Notes &amp; Staff Instructions</label>
                   <textarea id="v2EditCustNotes" class="cwp-v2-input" rows="2"></textarea>
-                </div>
-                <div class="cwp-v2-field cwp-v2-form-col-full">
-                  <label for="v2EditCustMapsUrl">Google Maps Location (optional)</label>
-                  <input type="url" id="v2EditCustMapsUrl" class="cwp-v2-input" placeholder="https://maps.google.com/..." />
                 </div>
               </div>
             </div>
@@ -8525,9 +8440,12 @@
 
               
     <div id="v2ModalAjAssign" class="cwp-v2-overlay-backdrop" aria-hidden="true" style="display:none;">
-      <div class="cwp-v2-modal cwp-v2-modal-md" role="dialog" aria-modal="true">
+      <div class="cwp-v2-modal cwp-v2-modal-md" role="dialog" aria-modal="true" aria-labelledby="v2AjModalTitle">
         <div class="cwp-v2-modal-header">
-          <div><h2 class="cwp-v2-modal-title">Assign Cleaner</h2></div>
+          <div>
+            <h2 id="v2AjModalTitle" class="cwp-v2-modal-title">Assign Vehicle Cleaner</h2>
+            <p id="v2AjModalSubtitle" style="margin:2px 0 0; font-size:12px; color:var(--cwp-v2-sys-on-surface-variant, #64748b);">Allocate vehicle to a cleaner daily route</p>
+          </div>
 <button type="button" class="cwp-v2-modal-close-btn" data-overlay-close aria-label="Close dialog">
             <span class="material-symbols-outlined" aria-hidden="true">close</span>
           </button>
@@ -8565,9 +8483,9 @@
 
               
     <div id="v2ModalAjUnassign" class="cwp-v2-overlay-backdrop" aria-hidden="true" style="display:none;">
-      <div class="cwp-v2-modal cwp-v2-modal-sm" role="dialog" aria-modal="true">
+      <div class="cwp-v2-modal cwp-v2-modal-sm" role="dialog" aria-modal="true" aria-labelledby="v2AjUnassignModalTitle">
         <div class="cwp-v2-modal-header">
-          <div><h2 class="cwp-v2-modal-title">Unassign Customer</h2></div>
+          <div><h2 id="v2AjUnassignModalTitle" class="cwp-v2-modal-title">Unassign Vehicle</h2></div>
 <button type="button" class="cwp-v2-modal-close-btn" data-overlay-close aria-label="Close dialog">
             <span class="material-symbols-outlined" aria-hidden="true">close</span>
           </button>
@@ -10176,7 +10094,7 @@
   <script src="/admin-v2/js/v2-search.js?v=2.1.3"></script>
   <script src="/admin-v2/js/v2-notifications.js?v=2.1.4"></script>
   <script src="/admin-v2/js/v2-shell.js?v=2.1.5"></script>
-  <script src="/admin-v2/js/v2-customers.js?v=2.5.17"></script>
+  <script src="/admin-v2/js/v2-customers.js?v=2.5.18"></script>
   <script src="/admin-v2/js/v2-staff.js?v=2.3.5"></script>
   <script src="/admin-v2/js/v2-bookings.js?v=2.3.3"></script>
   <script src="/admin-v2/js/v2-leads.js?v=2.2.1"></script>

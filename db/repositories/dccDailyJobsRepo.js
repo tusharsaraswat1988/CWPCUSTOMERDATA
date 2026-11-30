@@ -71,7 +71,19 @@ async function generateForDate(istDate = null, { staffId = null, vehicleId = nul
             rs.vehicle_id,
             rs.booking_id,
             v.customer_id,
-            v.location_id,
+            COALESCE(
+              (SELECT sl.id FROM public.service_locations sl
+               WHERE sl.id = v.location_id
+                 AND sl.deleted_at IS NULL
+                 AND LOWER(TRIM(COALESCE(sl.address_text, ''))) <> 'location via google maps link'
+                 AND NULLIF(TRIM(sl.address_text), '') IS NOT NULL),
+              (SELECT sl.id FROM public.service_locations sl
+               WHERE sl.customer_id = v.customer_id
+                 AND sl.deleted_at IS NULL
+               ORDER BY sl.is_primary DESC, sl.updated_at DESC NULLS LAST, sl.created_at DESC
+               LIMIT 1),
+              v.location_id
+            ) AS location_id,
             COALESCE(rta.cover_staff_id, r.staff_id) AS effective_staff_id,
             COALESCE(b.frequency, 'daily') AS frequency,
             b.start_date::text AS booking_start_date
@@ -104,6 +116,7 @@ async function generateForDate(istDate = null, { staffId = null, vehicleId = nul
        ) VALUES ($1::date, $2, $3, $4, $5, $6, $7, $8, $9, 'auto_generated')
        ON CONFLICT (job_date, vehicle_id) DO UPDATE
          SET status = 'auto_generated',
+             location_id = EXCLUDED.location_id,
              assigned_staff_id = EXCLUDED.assigned_staff_id,
              route_id = EXCLUDED.route_id,
              route_stop_id = EXCLUDED.route_stop_id,
@@ -268,7 +281,34 @@ async function queryDailyJobs({
            COALESCE(dj.actual_staff_id, dj.assigned_staff_id) AS staff_id,
            c.customer_code, c.name AS customer_name, c.phone AS customer_phone,
            v.registration_no, v.seater_type, v.car_model, v.car_color,
-           loc.label AS location_label, loc.address_text, loc.parking_details, loc.google_maps_url,
+           CASE
+             WHEN loc.id IS NOT NULL AND loc.deleted_at IS NULL
+                  AND NULLIF(TRIM(loc.address_text), '') IS NOT NULL
+                  AND LOWER(TRIM(loc.address_text)) <> 'location via google maps link'
+               THEN loc.label
+             ELSE COALESCE(prim_loc.label, loc.label)
+           END AS location_label,
+           CASE
+             WHEN loc.id IS NOT NULL AND loc.deleted_at IS NULL
+                  AND NULLIF(TRIM(loc.address_text), '') IS NOT NULL
+                  AND LOWER(TRIM(loc.address_text)) <> 'location via google maps link'
+               THEN loc.address_text
+             ELSE COALESCE(prim_loc.address_text, loc.address_text)
+           END AS address_text,
+           CASE
+             WHEN loc.id IS NOT NULL AND loc.deleted_at IS NULL
+                  AND NULLIF(TRIM(loc.address_text), '') IS NOT NULL
+                  AND LOWER(TRIM(loc.address_text)) <> 'location via google maps link'
+               THEN loc.parking_details
+             ELSE COALESCE(prim_loc.parking_details, loc.parking_details)
+           END AS parking_details,
+           CASE
+             WHEN loc.id IS NOT NULL AND loc.deleted_at IS NULL
+                  AND NULLIF(TRIM(loc.address_text), '') IS NOT NULL
+                  AND LOWER(TRIM(loc.address_text)) <> 'location via google maps link'
+               THEN loc.google_maps_url
+             ELSE COALESCE(prim_loc.google_maps_url, loc.google_maps_url)
+           END AS google_maps_url,
            r.name AS route_name,
            rs.sequence_order,
            p.name AS package_name
@@ -277,7 +317,14 @@ async function queryDailyJobs({
     LEFT JOIN public.staff act ON dj.actual_staff_id = act.id
     JOIN public.customers c ON dj.customer_id = c.id
     JOIN public.vehicles v ON dj.vehicle_id = v.id
-    JOIN public.service_locations loc ON dj.location_id = loc.id
+    LEFT JOIN public.service_locations loc ON dj.location_id = loc.id
+    LEFT JOIN LATERAL (
+      SELECT sl.id, sl.label, sl.address_text, sl.parking_details, sl.google_maps_url
+      FROM public.service_locations sl
+      WHERE sl.customer_id = dj.customer_id AND sl.deleted_at IS NULL
+      ORDER BY sl.is_primary DESC, sl.updated_at DESC NULLS LAST, sl.created_at DESC
+      LIMIT 1
+    ) prim_loc ON TRUE
     LEFT JOIN public.routes r ON dj.route_id = r.id
     LEFT JOIN public.route_stops rs ON dj.route_stop_id = rs.id
     LEFT JOIN public.bookings b ON dj.booking_id = b.id
