@@ -37,11 +37,11 @@
   <link rel="stylesheet" href="/admin-v2/css/v2-components.css?v=2.2.6">
   <link rel="stylesheet" href="/admin-v2/css/v2-customers.css?v=2.2.6">
   <link rel="stylesheet" href="/admin-v2/css/v2-staff.css?v=2.2.1">
-  <link rel="stylesheet" href="/admin-v2/css/v2-bookings.css?v=2.2.7">
+  <link rel="stylesheet" href="/admin-v2/css/v2-bookings.css?v=2.2.8">
   <link rel="stylesheet" href="/admin-v2/css/v2-leads.css?v=2.2.1">
   <link rel="stylesheet" href="/admin-v2/css/v2-track-staff.css?v=2.2.0">
   <link rel="stylesheet" href="/admin-v2/css/v2-clean-reports.css?v=2.2.0">
-  <link rel="stylesheet" href="/admin-v2/css/v2-assign-jobs.css?v=1.0.0">
+  <link rel="stylesheet" href="/admin-v2/css/v2-assign-jobs.css?v=1.0.1">
   <link rel="stylesheet" href="/admin-v2/css/v2-special-jobs.css?v=2.2.1">
     <link rel="stylesheet" href="/admin-v2/css/v2-sequence.css?v=2.2.0">
   <link rel="stylesheet" href="/admin-v2/css/v2-dashboard.css?v=2.2.0">
@@ -6112,6 +6112,21 @@
                 <p class="cwp-v2-aj-subtitle">Recurring Daily Car Cleaning customer schedules and route coverage. Assign, reassign or unassign cleaners per vehicle.</p>
               </div>
               <div class="cwp-v2-aj-top-actions">
+                <div class="cwp-v2-aj-view-switch" role="tablist" aria-label="Assignment view tabs">
+                  <button type="button" id="v2AjTabRoster" class="cwp-v2-aj-view-btn is-active" role="tab" aria-selected="true" aria-controls="v2AjRosterCard">
+                    <span class="material-symbols-outlined cwp-v2-aj-icon-15" aria-hidden="true">table_rows</span>
+                    <span>Customer Roster</span>
+                  </button>
+                  <button type="button" id="v2AjTabStaff" class="cwp-v2-aj-view-btn" role="tab" aria-selected="false" aria-controls="v2AjStaffCard">
+                    <span class="material-symbols-outlined cwp-v2-aj-icon-15" aria-hidden="true">groups</span>
+                    <span>Staff Workload</span>
+                  </button>
+                </div>
+                <button type="button" id="v2AjBtnUnassignedQuick" class="cwp-v2-aj-unassigned-quick-btn" title="Toggle unassigned filter">
+                  <span class="material-symbols-outlined cwp-v2-aj-icon-15" aria-hidden="true">person_off</span>
+                  <span>Unassigned</span>
+                  <span id="v2AjUnassignedQuickCount" class="cwp-v2-aj-count-pill">0</span>
+                </button>
                 <button type="button" id="v2AjBtnRefresh" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" title="Refresh assignments">
                   <span class="material-symbols-outlined" style="font-size:16px;" aria-hidden="true">refresh</span>
                   <span>Refresh</span>
@@ -6147,54 +6162,37 @@
             <!-- ── Exceptions bar (rendered by JS) ────────────────────── -->
             <div id="v2AjExceptionsBar" class="cwp-v2-aj-exceptions-bar" hidden aria-live="polite"></div>
 
-            <!-- ── View tabs: Roster / Staff Workload ─────────────────── -->
-            <div class="cwp-v2-aj-view-tabs" role="tablist" aria-label="Assignment view tabs">
-              <button type="button" id="v2AjTabRoster" class="cwp-v2-aj-view-tab is-active" role="tab" aria-selected="true" aria-controls="v2AjRosterCard">
-                <span class="material-symbols-outlined" style="font-size:16px;" aria-hidden="true">table_rows</span>
-                <span>Customer Roster</span>
-              </button>
-              <button type="button" id="v2AjTabStaff" class="cwp-v2-aj-view-tab" role="tab" aria-selected="false" aria-controls="v2AjStaffCard">
-                <span class="material-symbols-outlined" style="font-size:16px;" aria-hidden="true">groups</span>
-                <span>Staff Workload</span>
-              </button>
-              <button type="button" id="v2AjBtnUnassignedQuick" class="cwp-v2-aj-unassigned-quick" title="Toggle unassigned filter">
-                <span class="material-symbols-outlined" style="font-size:15px;" aria-hidden="true">person_off</span>
-                <span>Unassigned</span>
-                <span id="v2AjUnassignedQuickCount" class="cwp-v2-aj-unassigned-badge">0</span>
+            <!-- ── Toolbar: search + filters ──────────────────────────── -->
+            <div id="v2AjToolbar" class="cwp-v2-aj-toolbar">
+              <div class="cwp-v2-aj-search-box">
+                <span class="material-symbols-outlined cwp-v2-aj-icon-16" aria-hidden="true">search</span>
+                <input type="search" id="v2AjSearchInput" class="cwp-v2-aj-search-input"
+                  placeholder="Search customer, vehicle, staff, address…"
+                  autocomplete="off" aria-label="Search daily assignments">
+                <button type="button" id="v2AjSearchClear" class="cwp-v2-aj-search-clear" aria-label="Clear search">
+                  <span class="material-symbols-outlined cwp-v2-aj-icon-16" aria-hidden="true">close</span>
+                </button>
+              </div>
+              <select id="v2AjFilterStatus" class="cwp-v2-select cwp-v2-aj-toolbar-select" aria-label="Filter by status">
+                <option value="all">Status: All</option>
+                <option value="assigned">Assigned</option>
+                <option value="unassigned">Unassigned</option>
+                <option value="exceptions">Exceptions Only</option>
+              </select>
+              <select id="v2AjFilterStaff" class="cwp-v2-select cwp-v2-aj-toolbar-select" aria-label="Filter by staff">
+                <option value="all">Staff: All</option>
+              </select>
+              <select id="v2AjFilterLocation" class="cwp-v2-select cwp-v2-aj-toolbar-select" aria-label="Filter by area">
+                <option value="all">Area / Location: All</option>
+              </select>
+              <button type="button" id="v2AjResetFilters" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-sm" style="height:32px; color:#dc2626;" title="Reset all filters">
+                <span class="material-symbols-outlined cwp-v2-aj-icon-16" aria-hidden="true">restart_alt</span>
+                <span>Reset</span>
               </button>
             </div>
 
             <!-- ── ROSTER VIEW ─────────────────────────────────────────── -->
-            <div id="v2AjRosterCard" class="cwp-v2-aj-card">
-              <!-- Toolbar: search + filters -->
-              <div id="v2AjToolbar" class="cwp-v2-aj-toolbar">
-                <div class="cwp-v2-aj-search-wrap">
-                  <span class="material-symbols-outlined cwp-v2-aj-icon-16" aria-hidden="true">search</span>
-                  <input type="search" id="v2AjSearchInput" class="cwp-v2-aj-search-input"
-                    placeholder="Search customer, vehicle, staff, address…"
-                    autocomplete="off" aria-label="Search daily assignments">
-                  <button type="button" id="v2AjSearchClear" class="cwp-v2-aj-search-clear" aria-label="Clear search" hidden>
-                    <span class="material-symbols-outlined" style="font-size:16px;" aria-hidden="true">close</span>
-                  </button>
-                </div>
-                <select id="v2AjFilterStatus" class="cwp-v2-aj-filter-select" aria-label="Filter by status">
-                  <option value="all">Status: All</option>
-                  <option value="assigned">Assigned</option>
-                  <option value="unassigned">Unassigned</option>
-                  <option value="exceptions">Exceptions Only</option>
-                </select>
-                <select id="v2AjFilterStaff" class="cwp-v2-aj-filter-select" aria-label="Filter by staff">
-                  <option value="all">Staff: All</option>
-                </select>
-                <select id="v2AjFilterLocation" class="cwp-v2-aj-filter-select" aria-label="Filter by area">
-                  <option value="all">Area / Location: All</option>
-                </select>
-                <button type="button" id="v2AjResetFilters" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-sm" style="height:32px; color:#dc2626;" title="Reset all filters">
-                  <span class="material-symbols-outlined" style="font-size:16px;" aria-hidden="true">restart_alt</span>
-                  <span>Reset</span>
-                </button>
-              </div>
-
+            <div id="v2AjRosterCard" class="cwp-v2-aj-main-card">
               <!-- Roster table -->
               <div class="cwp-v2-aj-table-wrap">
                 <table class="cwp-v2-aj-table" aria-label="Daily cleaning assignment roster">
@@ -6206,7 +6204,7 @@
                       <th class="cwp-v2-aj-col-loc">Location</th>
                       <th class="cwp-v2-aj-col-staff">Assigned Cleaner</th>
                       <th class="cwp-v2-aj-col-status">Status</th>
-                      <th class="cwp-v2-aj-col-actions">Actions</th>
+                      <th class="cwp-v2-aj-col-actions cwp-v2-aj-cell-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody id="v2AjTableBody">
@@ -6220,16 +6218,16 @@
                 <span id="v2AjPageInfo" class="cwp-v2-aj-page-info">Showing 0 of 0 assignments</span>
                 <div class="cwp-v2-aj-page-controls">
                   <button type="button" id="v2AjPagePrev" class="cwp-v2-aj-page-btn" aria-label="Previous page" disabled>
-                    <span class="material-symbols-outlined" style="font-size:16px;" aria-hidden="true">chevron_left</span>
+                    <span class="material-symbols-outlined cwp-v2-aj-icon-16" aria-hidden="true">chevron_left</span>
                   </button>
-                  <span id="v2AjPageNumbers" class="cwp-v2-aj-page-numbers" role="group" aria-label="Pages"></span>
+                  <span id="v2AjPageNumbers" class="cwp-v2-aj-page-controls" role="group" aria-label="Pages"></span>
                   <button type="button" id="v2AjPageNext" class="cwp-v2-aj-page-btn" aria-label="Next page" disabled>
-                    <span class="material-symbols-outlined" style="font-size:16px;" aria-hidden="true">chevron_right</span>
+                    <span class="material-symbols-outlined cwp-v2-aj-icon-16" aria-hidden="true">chevron_right</span>
                   </button>
                 </div>
-                <div class="cwp-v2-aj-page-size-wrap">
-                  <label for="v2AjPageSize" class="cwp-v2-aj-page-size-label">Per page:</label>
-                  <select id="v2AjPageSize" class="cwp-v2-aj-filter-select" aria-label="Rows per page" style="width:72px;">
+                <div class="cwp-v2-aj-page-controls">
+                  <label for="v2AjPageSize" class="cwp-v2-aj-page-label">Per page:</label>
+                  <select id="v2AjPageSize" class="cwp-v2-select cwp-v2-aj-toolbar-select" aria-label="Rows per page" style="width:72px;">
                     <option value="25" selected>25</option>
                     <option value="50">50</option>
                     <option value="100">100</option>
@@ -6239,7 +6237,7 @@
             </div>
 
             <!-- ── STAFF WORKLOAD VIEW ─────────────────────────────────── -->
-            <div id="v2AjStaffCard" class="cwp-v2-aj-card" hidden>
+            <div id="v2AjStaffCard" class="cwp-v2-aj-main-card" hidden>
               <div class="cwp-v2-aj-table-wrap">
                 <table class="cwp-v2-aj-table" aria-label="Staff daily cleaning workload">
                   <thead>
@@ -6249,7 +6247,7 @@
                       <th>Status</th>
                       <th>DCC Cars</th>
                       <th>Special Jobs Today</th>
-                      <th class="cwp-v2-aj-col-actions">Actions</th>
+                      <th class="cwp-v2-aj-col-actions cwp-v2-aj-cell-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody id="v2AjStaffTableBody">
@@ -9687,29 +9685,77 @@
       </div>
     </div>
 
-    <!-- Cancel Booking Modal -->
+    <!-- Cancel & Settle Booking Modal -->
     <div id="v2ModalCancelBooking" class="cwp-v2-overlay-backdrop" aria-hidden="true" style="display:none;">
-      <div class="cwp-v2-modal cwp-v2-modal-sm" role="dialog" aria-modal="true" aria-labelledby="v2BkCancelModalTitle">
+      <div class="cwp-v2-modal cwp-v2-modal-md" role="dialog" aria-modal="true" aria-labelledby="v2BkCancelModalTitle">
         <div class="cwp-v2-modal-header">
-          <h2 id="v2BkCancelModalTitle" class="cwp-v2-modal-title">Cancel Booking</h2>
+          <h2 id="v2BkCancelModalTitle" class="cwp-v2-modal-title">Cancel &amp; Settle Booking</h2>
           <button type="button" class="cwp-v2-modal-close-btn" data-overlay-close aria-label="Close cancel modal">
             <span class="material-symbols-outlined" aria-hidden="true">close</span>
           </button>
         </div>
         <form id="v2BkCancelForm">
-          <div class="cwp-v2-modal-body" style="display:flex; flex-direction:column; gap:10px;">
+          <div class="cwp-v2-modal-body" style="display:flex; flex-direction:column; gap:12px;">
+            <div id="v2BkCancelContext" class="cwp-v2-bk-cancel-context" hidden></div>
+
             <div class="cwp-v2-field">
               <label for="v2BkCancelReason" class="cwp-v2-field-label">Cancellation Reason <span class="cwp-v2-req-star">*</span></label>
-              <input type="text" id="v2BkCancelReason" class="cwp-v2-input" placeholder="e.g. Customer rescheduled" required>
+              <div id="v2BkCancelReasonChips" class="cwp-v2-bk-reason-chips" style="margin-bottom:6px;">
+                <button type="button" class="cwp-v2-bk-reason-chip" data-cancel-reason="Customer asked to stop">Customer asked to stop</button>
+                <button type="button" class="cwp-v2-bk-reason-chip" data-cancel-reason="Customer denied paying">Customer denied paying</button>
+                <button type="button" class="cwp-v2-bk-reason-chip" data-cancel-reason="Customer rescheduled">Customer rescheduled</button>
+                <button type="button" class="cwp-v2-bk-reason-chip" data-cancel-reason="Service issue">Service issue</button>
+              </div>
+              <input type="text" id="v2BkCancelReason" class="cwp-v2-input" placeholder="Select a reason above or type custom reason" required>
             </div>
+
+            <div class="cwp-v2-field" id="v2BkCancelSettlementField">
+              <span class="cwp-v2-field-label" style="display:block; margin-bottom:6px;">Payment &amp; Billing Settlement</span>
+              <div class="cwp-v2-bk-settle-options" id="v2BkCancelSettleOptions">
+                <label class="cwp-v2-bk-settle-card is-selected" data-settle-card="waive">
+                  <input type="radio" name="v2BkCancelSettleMode" value="waive" checked>
+                  <div>
+                    <div class="cwp-v2-bk-settle-title">No Charge / Waive (&#8377;0)</div>
+                    <div class="cwp-v2-bk-settle-sub">Cancel before service started or waive charges.</div>
+                  </div>
+                </label>
+                <label class="cwp-v2-bk-settle-card" data-settle-card="prorata_paid">
+                  <input type="radio" name="v2BkCancelSettleMode" value="prorata_paid">
+                  <div>
+                    <div class="cwp-v2-bk-settle-title">Settle Pro-Rata &amp; Mark Paid</div>
+                    <div class="cwp-v2-bk-settle-sub">Charge for days/services already served and mark settled.</div>
+                  </div>
+                </label>
+                <label class="cwp-v2-bk-settle-card" data-settle-card="prorata_pending">
+                  <input type="radio" name="v2BkCancelSettleMode" value="prorata_pending">
+                  <div>
+                    <div class="cwp-v2-bk-settle-title">Settle Pro-Rata (Payment Pending)</div>
+                    <div class="cwp-v2-bk-settle-sub">Adjust bill to days served; collect payment later.</div>
+                  </div>
+                </label>
+                <label class="cwp-v2-bk-settle-card is-danger" data-settle-card="payment_denied">
+                  <input type="radio" name="v2BkCancelSettleMode" value="payment_denied">
+                  <div>
+                    <div class="cwp-v2-bk-settle-title">Payment Denied (Flag Customer Unpaid)</div>
+                    <div class="cwp-v2-bk-settle-sub">Stop future work, record unpaid amount &amp; flag customer history.</div>
+                  </div>
+                </label>
+              </div>
+            </div>
+
+            <div class="cwp-v2-field" id="v2BkCancelAmountWrap" hidden>
+              <label for="v2BkCancelSettledAmount" class="cwp-v2-field-label">Settled / Owed Amount (&#8377;)</label>
+              <input type="number" id="v2BkCancelSettledAmount" class="cwp-v2-input" min="0" step="1" placeholder="0">
+            </div>
+
             <div class="cwp-v2-field">
               <label for="v2BkCancelRemarks" class="cwp-v2-field-label">Remarks (Optional)</label>
-              <input type="text" id="v2BkCancelRemarks" class="cwp-v2-input" placeholder="Additional context">
+              <input type="text" id="v2BkCancelRemarks" class="cwp-v2-input" placeholder="e.g. Served 3 days, customer refused balance">
             </div>
           </div>
           <div class="cwp-v2-modal-footer">
             <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary" data-overlay-close>Keep Booking</button>
-            <button type="submit" id="v2BkCancelSubmitBtn" class="cwp-v2-btn cwp-v2-btn-danger-solid">Confirm Cancel</button>
+            <button type="submit" id="v2BkCancelSubmitBtn" class="cwp-v2-btn cwp-v2-btn-danger-solid">Confirm Cancel &amp; Stop</button>
           </div>
         </form>
       </div>
@@ -10132,7 +10178,7 @@
   <script src="/admin-v2/js/v2-shell.js?v=2.1.5"></script>
   <script src="/admin-v2/js/v2-customers.js?v=2.5.16"></script>
   <script src="/admin-v2/js/v2-staff.js?v=2.3.5"></script>
-  <script src="/admin-v2/js/v2-bookings.js?v=2.3.2"></script>
+  <script src="/admin-v2/js/v2-bookings.js?v=2.3.3"></script>
   <script src="/admin-v2/js/v2-leads.js?v=2.2.1"></script>
   <script src="/admin-v2/js/v2-track-staff.js?v=2.1.3"></script>
   <script src="/admin-v2/js/v2-clean-reports.js?v=2.2.0"></script>
