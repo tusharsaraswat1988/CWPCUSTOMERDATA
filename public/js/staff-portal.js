@@ -505,10 +505,33 @@
     try {
       const res = await apiCall('getStaffData', { staffId: state.activeStaffId, date: getTodayIST() });
 
-      if (res && res.inactive) {
+      if (res && (res.inactive || res.unauthorized || res.forbidden)) {
+        // Deactivation revokes the server session. Don't interpret the resulting
+        // 401/403 payload as an empty roster; clear the stale client session and
+        // return the staff member to the PIN login gate.
+        sessionStorage.removeItem('cwp_last_staff_id');
+        sessionStorage.removeItem('cwp_staff_token');
+        localStorage.removeItem('cwp_last_staff_id');
+        localStorage.removeItem('cwp_staff_token');
+        state.activeStaffId = null;
+        state.token = null;
+        state.staffData = null;
+        state.jobs = [];
+        state.dccJobs = [];
+        state.otherJobs = [];
+        state.filteredList = [];
         hideStaffPortal();
-        showToast('🚫 आपका स्टाफ अकाउंट निष्क्रिय कर दिया गया है।', 'warning');
+        showToast(
+          res.inactive
+            ? '🚫 आपका स्टाफ अकाउंट निष्क्रिय कर दिया गया है।'
+            : 'आपका सत्र समाप्त हो गया है। कृपया PIN से फिर लॉगिन करें।',
+          'warning'
+        );
         return;
+      }
+
+      if (!res || res.success === false) {
+        throw new Error(res.error || 'स्टाफ डेटा लोड नहीं हो सका।');
       }
 
       const dcc = Array.isArray(res.dailyCarCleaning)
