@@ -233,6 +233,7 @@
     if (!pill || !text) return;
 
     pill.classList.remove('is-live', 'is-stale', 'is-syncing', 'is-disconnected');
+    pill.title = '';
 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       pill.classList.add('is-disconnected');
@@ -267,7 +268,8 @@
       const hasAnyFresh = state.staffList.some(s => isValidCoord(s.latitude, s.longitude) && !isLocationStale(s));
       if (!hasAnyFresh) {
         pill.classList.add('is-stale');
-        text.textContent = 'Stale Telemetry';
+        text.textContent = 'No Live GPS';
+        pill.title = 'Dashboard is synced, but no field staff reported a GPS update in the last 30 minutes';
         return;
       }
     }

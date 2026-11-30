@@ -808,9 +808,13 @@
     const phoneDisplay = formatPhoneDisplay(cust.phone || cust.customerNumber);
     const cleanPhone = getCleanPhone10(cust.phone || cust.customerNumber);
     const isActive = cust.active !== 'No' && cust.active !== false && !cust.isStopped;
-    const statusBadge = isActive
+    const hasPaymentDenied = /\[PAYMENT DENIED/i.test(String(cust.notes || ''));
+    const statusBadge = (isActive
       ? `<span class="cwp-v2-badge is-success">Active</span>`
-      : `<span class="cwp-v2-badge is-danger">Suspended</span>`;
+      : `<span class="cwp-v2-badge is-danger">Suspended</span>`)
+      + (hasPaymentDenied
+        ? ` <span class="cwp-v2-badge is-danger" title="Prior payment denial recorded in notes">Payment Denied</span>`
+        : '');
 
     // Sourced Date
     let customerSince = 'Recent';

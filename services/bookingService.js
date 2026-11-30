@@ -832,6 +832,278 @@ async function getCustomerBookingsAndHistory(param) {
   };
 }
 
+function getIstDateStr() {
+  return new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+/**
+ * Pure helper to compute pro-rata settlement for recurring/DCC bookings.
+ */
+function computeProRataSettlement({ totalAmount = 0, startDate = null, endDate = null, totalCount = null, daysServed = 0, totalDays = null } = {}) {
+  const amt = Math.max(0, Number(totalAmount) || 0);
+  const served = Math.max(0, Math.floor(Number(daysServed) || 0));
+
+  let planDays = Number(totalDays);
+  if (!Number.isFinite(planDays) || planDays <= 0) {
+    if (startDate && endDate) {
+      const s = new Date(`${String(startDate).slice(0, 10)}T00:00:00Z`);
+      const e = new Date(`${String(endDate).slice(0, 10)}T00:00:00Z`);
+      if (!Number.isNaN(s.getTime()) && !Number.isNaN(e.getTime()) && e >= s) {
+        planDays = Math.round((e - s) / 86400000) + 1;
+      }
+    }
+    if ((!Number.isFinite(planDays) || planDays <= 0) && Number(totalCount) > 1) {
+      planDays = Number(totalCount);
+    }
+    if (!Number.isFinite(planDays) || planDays <= 0) {
+      planDays = 30;
+    }
+  }
+
+  const perDayRate = Math.round((amt / planDays) * 100) / 100;
+  const rawSuggested = served <= 0 ? 0 : Math.round((amt / planDays) * served);
+  const suggestedAmount = Math.min(amt, Math.max(0, rawSuggested));
+
+  return {
+    totalAmount: amt,
+    totalDays: planDays,
+    daysServed: served,
+    perDayRate,
+    suggestedAmount
+  };
+}
+
+/**
+ * Preview cancellation & pro-rata details for a central booking row.
+ */
+async function getBookingCancellationPreview({ bookingId } = {}) {
+  if (!bookingId) throw new Error('Booking ID is required.');
+  if (!isNeonActive()) {
+    return { success: true, bookingId, daysServed: 0, totalDays: 30, totalAmount: 0, suggestedAmount: 0, perDayRate: 0 };
+  }
+
+  const booking = await repos.bookings.findById(bookingId);
+  if (!booking) throw new Error(`Booking '${bookingId}' not found.`);
+
+  let daysServed = 0;
+  try {
+    const startStr = booking.start_date ? String(booking.start_date).slice(0, 10) : getIstDateStr();
+    if (booking.vehicle_id) {
+      const res = await db.query(
+        `SELECT COUNT(DISTINCT job_date)::int AS cnt
+         FROM public.dcc_daily_jobs
+         WHERE vehicle_id = $1
+           AND job_date >= $2::date
+           AND status IN ('completed', 'done', 'cleaned')`,
+        [booking.vehicle_id, startStr]
+      );
+      daysServed = Number(res.rows[0]?.cnt || 0);
+    } else if (booking.customer_id) {
+      const res = await db.query(
+        `SELECT COUNT(DISTINCT job_date)::int AS cnt
+         FROM public.dcc_daily_jobs
+         WHERE customer_id = $1
+           AND job_date >= $2::date
+           AND status IN ('completed', 'done', 'cleaned')`,
+        [booking.customer_id, startStr]
+      );
+      daysServed = Number(res.rows[0]?.cnt || 0);
+    }
+  } catch (err) {
+    console.warn('getBookingCancellationPreview daysServed lookup failed:', err.message);
+  }
+
+  const calc = computeProRataSettlement({
+    totalAmount: booking.total_amount,
+    startDate: booking.start_date,
+    endDate: booking.end_date,
+    totalCount: booking.total_count,
+    daysServed
+  });
+
+  return {
+    success: true,
+    bookingId: booking.id,
+    status: booking.status,
+    paymentStatus: booking.payment_status,
+    isDcc: Boolean(!booking.service_id && booking.package_id),
+    ...calc
+  };
+}
+
+/**
+ * Cancel & Settle a central booking (DCC plan or package booking) atomically:
+ * - Cancels booking, clears assigned_dcc_staff_id, sets end_date, updates amount & payment_status
+ * - Cancels linked open service_jobs & unassigns staff
+ * - Stops matching active DCC subscriptions & deactivates staff_assignments
+ * - Flags customer notes if settlementMode === 'payment_denied'
+ */
+async function cancelAndSettleCentralBooking(opts = {}, actor = 'admin') {
+  const bookingId = opts.bookingId || opts.id;
+  if (!bookingId) throw new Error('Booking ID is required.');
+
+  const reason = String(opts.reason || opts.cancellationReason || 'Cancelled by admin').trim();
+  const remarks = String(opts.remarks || opts.cancellationRemarks || '').trim();
+  const settlementMode = String(opts.settlementMode || 'keep').trim().toLowerCase();
+  const validModes = ['keep', 'waive', 'prorata_paid', 'prorata_pending', 'payment_denied'];
+  if (!validModes.includes(settlementMode)) {
+    throw new Error(`Invalid settlementMode '${settlementMode}'.`);
+  }
+
+  const istToday = getIstDateStr();
+  const effectiveEndDate = (opts.effectiveEndDate && /^\d{4}-\d{2}-\d{2}$/.test(String(opts.effectiveEndDate).trim()))
+    ? String(opts.effectiveEndDate).trim()
+    : istToday;
+
+  if (!isNeonActive()) {
+    throw new Error('Central booking cancellation requires active database.');
+  }
+
+  return db.withTransaction(async (client) => {
+    const existing = await repos.bookings.findByIdForUpdate(bookingId, client);
+    if (!existing) {
+      throw new Error(`Booking '${bookingId}' not found.`);
+    }
+    const curStatus = String(existing.status || '').toLowerCase();
+    if (['cancelled', 'expired', 'completed'].includes(curStatus)) {
+      throw new Error(`Cannot cancel booking in '${curStatus}' status.`);
+    }
+
+    const origAmount = Math.max(0, Number(existing.total_amount) || 0);
+    const hasSettledAmount = opts.settledAmount !== undefined && opts.settledAmount !== null && opts.settledAmount !== '';
+    const parsedSettled = hasSettledAmount ? Math.max(0, Number(opts.settledAmount)) : origAmount;
+    if (hasSettledAmount && !Number.isFinite(parsedSettled)) {
+      throw new Error('settledAmount must be a valid non-negative number.');
+    }
+
+    let nextTotalAmount = origAmount;
+    let nextPaymentStatus = existing.payment_status || 'unpaid';
+    let settlementTag = '';
+
+    if (settlementMode === 'waive') {
+      nextTotalAmount = 0;
+      nextPaymentStatus = 'unpaid';
+      settlementTag = '[Waived / No Charge]';
+    } else if (settlementMode === 'prorata_paid') {
+      nextTotalAmount = parsedSettled;
+      nextPaymentStatus = 'paid';
+      settlementTag = `[Settled Pro-Rata: ₹${parsedSettled} Paid]`;
+    } else if (settlementMode === 'prorata_pending') {
+      nextTotalAmount = parsedSettled;
+      nextPaymentStatus = 'unpaid';
+      settlementTag = `[Pro-Rata Pending: ₹${parsedSettled}]`;
+    } else if (settlementMode === 'payment_denied') {
+      nextTotalAmount = parsedSettled;
+      nextPaymentStatus = 'unpaid';
+      settlementTag = `[PAYMENT DENIED: ₹${parsedSettled} unpaid]`;
+    }
+
+    const noteParts = [`[CANCELLED | ${reason}]`];
+    if (remarks) noteParts.push(remarks);
+    if (settlementTag) noteParts.push(settlementTag);
+    const cancelNoteLine = noteParts.join(' ');
+    const combinedNotes = existing.notes
+      ? `${String(existing.notes).trim()}\n${cancelNoteLine}`
+      : cancelNoteLine;
+
+    const updatedBooking = await repos.bookings.updateBooking(bookingId, {
+      status: 'cancelled',
+      assignedDccStaffId: null,
+      endDate: effectiveEndDate >= String(existing.start_date).slice(0, 10) ? effectiveEndDate : String(existing.start_date).slice(0, 10),
+      totalAmount: nextTotalAmount,
+      paymentStatus: nextPaymentStatus,
+      notes: combinedNotes
+    }, client);
+
+    // Cancel any open linked service_jobs for this booking
+    const openJobsRes = await client.query(
+      `SELECT id FROM public.service_jobs
+       WHERE booking_id = $1 AND deleted_at IS NULL
+         AND status IN ('scheduled', 'assigned', 'enrolled', 'pending', 'requested', 'booked')
+       FOR UPDATE`,
+      [bookingId]
+    );
+    if (openJobsRes.rows.length > 0) {
+      await client.query(
+        `UPDATE public.service_jobs
+         SET status = 'cancelled',
+             assigned_staff_id = NULL,
+             notes = COALESCE(notes || E'\n', '') || $2,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE booking_id = $1 AND deleted_at IS NULL
+           AND status IN ('scheduled', 'assigned', 'enrolled', 'pending', 'requested', 'booked')`,
+        [bookingId, cancelNoteLine]
+      );
+    }
+
+    // Stop matching active DCC subscriptions for this customer/vehicle
+    let stoppedSubscriptions = 0;
+    if (existing.customer_id) {
+      const subRes = existing.vehicle_id
+        ? await client.query(
+            `UPDATE public.subscriptions
+             SET status = 'stopped', stopped_at = CURRENT_TIMESTAMP, stopped_reason = $1, stopped_by = $2, updated_at = CURRENT_TIMESTAMP
+             WHERE customer_id = $3 AND vehicle_id = $4 AND status = 'active'
+             RETURNING id`,
+            [reason, actor, existing.customer_id, existing.vehicle_id]
+          )
+        : await client.query(
+            `UPDATE public.subscriptions
+             SET status = 'stopped', stopped_at = CURRENT_TIMESTAMP, stopped_reason = $1, stopped_by = $2, updated_at = CURRENT_TIMESTAMP
+             WHERE customer_id = $3 AND status = 'active'
+             RETURNING id`,
+            [reason, actor, existing.customer_id]
+          );
+      stoppedSubscriptions = subRes.rowCount || 0;
+    }
+
+    // Tag customer notes if payment denied so future bookings surface a warning
+    if (settlementMode === 'payment_denied' && existing.customer_id) {
+      const denyTag = `[PAYMENT DENIED: ₹${parsedSettled} on ${istToday} - ${reason}]`;
+      await client.query(
+        `UPDATE public.customers
+         SET notes = CASE
+           WHEN notes IS NULL OR BTRIM(notes) = '' THEN $2
+           WHEN POSITION($2 IN notes) > 0 THEN notes
+           ELSE notes || E'\n' || $2
+         END,
+         updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1`,
+        [existing.customer_id, denyTag]
+      );
+    }
+
+    if (repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
+      await repos.auditLogs.logChange({
+        entityType: 'booking',
+        entityId: bookingId,
+        action: 'CANCEL_AND_SETTLE',
+        changedBy: actor,
+        afterState: {
+          status: 'cancelled',
+          reason,
+          settlementMode,
+          settledAmount: nextTotalAmount,
+          paymentStatus: nextPaymentStatus,
+          stoppedSubscriptions,
+          cancelledJobs: openJobsRes.rows.length
+        }
+      }, client).catch(() => null);
+    }
+
+    return {
+      success: true,
+      booking: updatedBooking,
+      cancelledJobs: openJobsRes.rows.length,
+      stoppedSubscriptions,
+      settlementMode,
+      settledAmount: nextTotalAmount,
+      paymentStatus: nextPaymentStatus,
+      message: 'Booking cancelled and settled cleanly.'
+    };
+  });
+}
+
 function __resetLocalStore() {
   localJobsStore = [];
 }
@@ -847,6 +1119,9 @@ module.exports = {
   startJob,
   completeJob,
   cancelBooking,
+  computeProRataSettlement,
+  getBookingCancellationPreview,
+  cancelAndSettleCentralBooking,
   failJob,
   getCustomerBookingsAndHistory,
   __resetLocalStore

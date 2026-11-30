@@ -838,10 +838,15 @@
     const normSt = normalizeStatus(b.status, b.staffId, b.staffName);
     const terminal = isTerminalBooking(b);
     const unassigned = isUnassignedBooking(b);
+    const linkedCust = state.customerMap[b.customerId] || state.customerMap[b.customerCode] || null;
+    const hasPaymentDeniedHistory = /\[PAYMENT DENIED/i.test(String((linkedCust && linkedCust.notes) || '') + '\n' + String(b.notes || b.completionNotes || ''));
 
     headerEl.innerHTML = `
       <div style="min-width:0;">
-        <div style="font-size:14.5px; font-weight:700; color:#0f172a;">${escapeHtml(b.customerName || 'Customer')}</div>
+        <div style="font-size:14.5px; font-weight:700; color:#0f172a; display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+          <span>${escapeHtml(b.customerName || 'Customer')}</span>
+          ${hasPaymentDeniedHistory ? '<span class="cwp-v2-bk-payment-denied-badge" title="Customer has a prior payment denial record"><span class="material-symbols-outlined" style="font-size:13px;" aria-hidden="true">warning</span>Payment Denied History</span>' : ''}
+        </div>
         <div style="font-size:11.5px; color:#64748b; margin-top:2px;">
           ${b.customerPhone || b.phone ? `${escapeHtml(b.customerPhone || b.phone)} &bull; ` : ''}
           <span class="cwp-v2-bk-status ${stMeta.cls}">${escapeHtml(stMeta.label)}</span>
@@ -1889,12 +1894,106 @@
   // -------------------------------------------------------------------------
   // CANCEL & UNABLE TO COMPLETE MODALS
   // -------------------------------------------------------------------------
-  function openCancelModal(jobId) {
+  function syncCancelSettlementUi(mode, suggestedAmount) {
+    document.querySelectorAll('#v2BkCancelSettleOptions .cwp-v2-bk-settle-card').forEach(card => {
+      const cardMode = card.getAttribute('data-settle-card');
+      const radio = card.querySelector('input[type="radio"]');
+      const active = cardMode === mode;
+      card.classList.toggle('is-selected', active);
+      if (radio) radio.checked = active;
+    });
+    const amtWrap = document.getElementById('v2BkCancelAmountWrap');
+    const amtInput = document.getElementById('v2BkCancelSettledAmount');
+    const showAmount = mode === 'prorata_paid' || mode === 'prorata_pending' || mode === 'payment_denied';
+    if (amtWrap) amtWrap.hidden = !showAmount;
+    if (amtInput && suggestedAmount !== undefined && suggestedAmount !== null) {
+      amtInput.value = String(suggestedAmount);
+    }
+  }
+
+  function renderCancelContextBanner(b, preview = null) {
+    const ctxEl = document.getElementById('v2BkCancelContext');
+    if (!ctxEl || !b) return;
+    const staffTxt = (!isUnassignedBooking(b) && (b.staffName || b.staffId))
+      ? `${escapeHtml(b.staffName || b.staffId)} (will be unassigned)`
+      : 'Unassigned';
+    const svcTxt = escapeHtml(b.serviceType || b.serviceCategory || 'Service');
+    const assetTxt = escapeHtml(b.panelCount ? `${b.panelCount} Solar Panels` : (b.vehicle || '—'));
+    let usageHtml = '';
+    if (b.isDccBooking) {
+      const totalAmt = preview ? preview.totalAmount : (Number(b.totalAmount) || 0);
+      const daysTxt = preview ? `${preview.daysServed} / ${preview.totalDays} days` : 'Calculating...';
+      const proRataTxt = preview ? `₹${preview.suggestedAmount}` : '—';
+      usageHtml = `
+        <div class="cwp-v2-bk-cancel-usage">
+          <div class="cwp-v2-bk-cancel-usage-item">
+            <span class="cwp-v2-bk-cancel-usage-k">Days Served</span>
+            <span class="cwp-v2-bk-cancel-usage-v">${escapeHtml(daysTxt)}</span>
+          </div>
+          <div class="cwp-v2-bk-cancel-usage-item">
+            <span class="cwp-v2-bk-cancel-usage-k">Plan Amount</span>
+            <span class="cwp-v2-bk-cancel-usage-v">&#8377;${escapeHtml(String(totalAmt))}</span>
+          </div>
+          <div class="cwp-v2-bk-cancel-usage-item">
+            <span class="cwp-v2-bk-cancel-usage-k">Pro-Rata Est.</span>
+            <span class="cwp-v2-bk-cancel-usage-v">${escapeHtml(proRataTxt)}</span>
+          </div>
+        </div>
+      `;
+    }
+    ctxEl.innerHTML = `
+      <div class="cwp-v2-bk-cancel-context-head">
+        <span>${escapeHtml(b.customerName || 'Customer')}</span>
+        <span style="font-size:11.5px; font-weight:600; color:#475569;">${svcTxt}</span>
+      </div>
+      <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; font-size:12px; color:#475569;">
+        <span>Asset: <strong>${assetTxt}</strong></span>
+        <span>Staff: <strong>${staffTxt}</strong></span>
+      </div>
+      ${usageHtml}
+    `;
+    ctxEl.hidden = false;
+  }
+
+  async function openCancelModal(jobId) {
     state.cancelModal.jobId = jobId;
+    const b = state.allBookings.find(item => (item.id || item.jobId) === jobId) || null;
+    state.cancelModal.booking = b;
+
     const form = document.getElementById('v2BkCancelForm');
     if (form) form.reset();
+
+    document.querySelectorAll('#v2BkCancelReasonChips .cwp-v2-bk-reason-chip').forEach(chip => {
+      chip.classList.remove('is-active');
+    });
+
+    const defaultMode = 'waive';
+    const baseAmt = b ? Math.max(0, Number(b.totalAmount || b.price || 0)) : 0;
+    syncCancelSettlementUi(defaultMode, baseAmt);
+    renderCancelContextBanner(b, null);
+
     if (window.CWP_ADMIN_V2.overlay) {
       window.CWP_ADMIN_V2.overlay.open('v2ModalCancelBooking');
+    }
+
+    if (b && b.isDccBooking) {
+      try {
+        const preview = await window.CWP_ADMIN_V2.api.request('getBookingCancellationPreview', {
+          bookingId: b.bookingId || b.id
+        });
+        if (state.cancelModal.jobId === jobId && preview && preview.success) {
+          renderCancelContextBanner(b, preview);
+          const suggested = preview.suggestedAmount !== undefined ? preview.suggestedAmount : baseAmt;
+          if (preview.daysServed > 0) {
+            syncCancelSettlementUi('prorata_pending', suggested);
+          } else {
+            const amtInput = document.getElementById('v2BkCancelSettledAmount');
+            if (amtInput) amtInput.value = String(suggested);
+          }
+        }
+      } catch (_err) {
+        // Non-blocking preview fallback
+      }
     }
   }
 
@@ -1909,16 +2008,39 @@
       return;
     }
 
+    const selectedRadio = document.querySelector('input[name="v2BkCancelSettleMode"]:checked');
+    const settlementMode = selectedRadio ? selectedRadio.value : 'waive';
+    const rawAmt = document.getElementById('v2BkCancelSettledAmount')?.value;
+    const settledAmount = settlementMode === 'waive'
+      ? 0
+      : (rawAmt !== undefined && rawAmt !== '' ? Math.max(0, Number(rawAmt) || 0) : undefined);
+
+    const b = state.cancelModal.booking || state.allBookings.find(item => (item.id || item.jobId) === state.cancelModal.jobId);
+    const isDcc = Boolean(b && b.isDccBooking);
+
     const submitBtn = document.getElementById('v2BkCancelSubmitBtn');
     state.isSubmitting = true;
     try {
       await window.CWP_ADMIN_V2.api.withLoadingButton(submitBtn, async () => {
-        await window.CWP_ADMIN_V2.api.request('cancelBooking', {
-          jobId: state.cancelModal.jobId,
-          reason,
-          remarks
-        });
-        showToast('Booking cancelled.', 'success');
+        if (isDcc) {
+          await window.CWP_ADMIN_V2.api.request('cancelAndSettleBooking', {
+            bookingId: b.bookingId || b.id,
+            isDccBooking: true,
+            reason,
+            remarks,
+            settlementMode,
+            settledAmount
+          });
+        } else {
+          await window.CWP_ADMIN_V2.api.request('cancelBooking', {
+            jobId: state.cancelModal.jobId,
+            reason,
+            remarks,
+            settlementMode,
+            settledAmount
+          });
+        }
+        showToast(settlementMode === 'payment_denied' ? 'Booking cancelled & payment denial flagged.' : 'Booking cancelled and settled.', 'success');
         if (window.CWP_ADMIN_V2.overlay) {
           window.CWP_ADMIN_V2.overlay.close('v2ModalCancelBooking');
         }
@@ -2240,6 +2362,26 @@
   function bindCancelFailModalEvents() {
     document.getElementById('v2BkCancelForm')?.addEventListener('submit', submitCancelModal);
     document.getElementById('v2BkFailForm')?.addEventListener('submit', submitFailModal);
+
+    document.getElementById('v2BkCancelReasonChips')?.addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-cancel-reason]');
+      if (!chip) return;
+      const reason = chip.getAttribute('data-cancel-reason') || '';
+      const input = document.getElementById('v2BkCancelReason');
+      if (input) input.value = reason;
+      document.querySelectorAll('#v2BkCancelReasonChips .cwp-v2-bk-reason-chip').forEach(c => {
+        c.classList.toggle('is-active', c === chip);
+      });
+      if (/denied/i.test(reason)) {
+        syncCancelSettlementUi('payment_denied');
+      }
+    });
+
+    document.getElementById('v2BkCancelSettleOptions')?.addEventListener('change', (e) => {
+      const radio = e.target.closest('input[name="v2BkCancelSettleMode"]');
+      if (!radio) return;
+      syncCancelSettlementUi(radio.value);
+    });
   }
 
   window.CWP_ADMIN_V2.bookings = {

@@ -3683,6 +3683,8 @@ const server = http.createServer(async (req, res) => {
           'createBooking',
           'updateBooking',
           'cancelBooking',
+          'getBookingCancellationPreview',
+          'cancelAndSettleBooking',
           'createServiceJob',
           'verifySpecialJob',
           'createTempRouteAssignment',
@@ -7909,21 +7911,61 @@ const server = http.createServer(async (req, res) => {
           }
         }
 
-        // Central Bookings: cancelBooking
-        if (payload.action === 'cancelBooking') {
+        // Central Bookings: getBookingCancellationPreview
+        if (payload.action === 'getBookingCancellationPreview') {
           try {
-            const bId = payload.bookingId || payload.id;
-            const updated = await repos.bookings.cancelBooking(bId, { notes: payload.reason || payload.notes });
-            if (!updated) {
-              res.writeHead(404, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ success: false, error: 'Booking not found' }));
+            const adminSess = await resolveAdminSession(token);
+            if (!adminSess) {
+              res.writeHead(401, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
             }
+            const bId = payload.bookingId || payload.id;
+            const preview = await bookingService.getBookingCancellationPreview({ bookingId: bId });
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: true, booking: updated }));
+            return res.end(JSON.stringify(preview));
           } catch (err) {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: err.message }));
           }
+        }
+
+        // Central Bookings: cancelAndSettleBooking / cancelBooking
+        if (payload.action === 'cancelAndSettleBooking' || payload.action === 'cancelBooking') {
+          const explicitBookingId = payload.bookingId || (payload.isDccBooking ? payload.id : null);
+          const candidateId = explicitBookingId || (!payload.jobId ? payload.id : null);
+          let isCentralBooking = Boolean(explicitBookingId);
+          if (!isCentralBooking && candidateId && isNeonConfigured()) {
+            const foundCentral = await repos.bookings.findById(candidateId).catch(() => null);
+            if (foundCentral) isCentralBooking = true;
+          }
+
+          if (payload.action === 'cancelAndSettleBooking' || isCentralBooking) {
+            try {
+              const adminSess = await resolveAdminSession(token);
+              if (!adminSess && payload.action === 'cancelAndSettleBooking') {
+                res.writeHead(401, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
+              }
+              const actor = adminSess?.username || adminSess?.id || 'admin';
+              const bId = candidateId || payload.jobId;
+              const result = await bookingService.cancelAndSettleCentralBooking({
+                bookingId: bId,
+                reason: payload.reason || payload.cancellationReason || payload.notes,
+                remarks: payload.remarks || payload.cancellationRemarks,
+                settlementMode: payload.settlementMode || 'keep',
+                settledAmount: payload.settledAmount,
+                effectiveEndDate: payload.effectiveEndDate
+              }, actor);
+              invalidateLiveCustomersCache();
+              broadcastAdminRealtimeEvent('CUSTOMER_ASSIGNMENT_CHANGED', { action: 'cancelled', bookingId: bId });
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify(result));
+            } catch (err) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: err.message }));
+            }
+          }
+          // Otherwise fall through to cancelSpecialJob handler for service_jobs
         }
 
         // Service Jobs: createServiceJob
@@ -9000,25 +9042,48 @@ const server = http.createServer(async (req, res) => {
             return res.end(JSON.stringify({ success: false, error: `Cannot cancel job in status '${existingJob.status}'` }));
           }
 
-          const remarks = (payload.remarks || payload.cancellationRemarks || '').trim();
-          const cancelledAt = payload.cancelledAt || new Date().toISOString();
-          const cancelledBy = (staffSess && (staffSess.staffCode || staffSess.name || staffSess.staffId)) || (adminSess && (adminSess.username || adminSess.id || 'admin')) || 'staff';
+            const remarks = (payload.remarks || payload.cancellationRemarks || '').trim();
+            const settlementMode = String(payload.settlementMode || '').trim().toLowerCase();
+            const settledAmount = payload.settledAmount !== undefined && payload.settledAmount !== null && payload.settledAmount !== ''
+              ? Number(payload.settledAmount)
+              : null;
+            const cancelledAt = payload.cancelledAt || new Date().toISOString();
+            const cancelledBy = (staffSess && (staffSess.staffCode || staffSess.name || staffSess.staffId)) || (adminSess && (adminSess.username || adminSess.id || 'admin')) || 'staff';
 
-          try {
-            const combinedNote = remarks ? `${reason} (${remarks})` : reason;
-            let cancelledJob = existingJob;
-            if (isNeonConfigured()) {
-              cancelledJob = await db.withTransaction(async (client) => {
-                const jobRow = await repos.serviceJobs.cancelJob(jobId, { notes: combinedNote }, client);
-                if (!jobRow) {
-                  throw Object.assign(new Error(`Cannot cancel job in status '${existingJob.status}'`), { statusCode: 409 });
-                }
-                if (existingJob.booking_id) {
-                  await repos.bookings.restoreRemainingCount(existingJob.booking_id, 1, client);
-                }
-                return jobRow;
-              });
-            }
+            try {
+              const settlementSuffix = settlementMode === 'payment_denied'
+                ? ` [PAYMENT DENIED${Number.isFinite(settledAmount) ? `: ₹${settledAmount}` : ''}]`
+                : '';
+              const combinedNote = (remarks ? `${reason} (${remarks})` : reason) + settlementSuffix;
+              let cancelledJob = existingJob;
+              if (isNeonConfigured()) {
+                cancelledJob = await db.withTransaction(async (client) => {
+                  const jobRow = await repos.serviceJobs.cancelJob(jobId, { notes: combinedNote }, client);
+                  if (!jobRow) {
+                    throw Object.assign(new Error(`Cannot cancel job in status '${existingJob.status}'`), { statusCode: 409 });
+                  }
+                  if (existingJob.booking_id) {
+                    await repos.bookings.restoreRemainingCount(existingJob.booking_id, 1, client);
+                  }
+                  if (settlementMode === 'payment_denied' && existingJob.customer_id) {
+                    const istToday = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+                    const amtTxt = Number.isFinite(settledAmount) ? `₹${settledAmount}` : 'unpaid';
+                    const denyTag = `[PAYMENT DENIED: ${amtTxt} on ${istToday} - ${reason}]`;
+                    await client.query(
+                      `UPDATE public.customers
+                       SET notes = CASE
+                         WHEN notes IS NULL OR BTRIM(notes) = '' THEN $2
+                         WHEN POSITION($2 IN notes) > 0 THEN notes
+                         ELSE notes || E'\n' || $2
+                       END,
+                       updated_at = CURRENT_TIMESTAMP
+                       WHERE id = $1`,
+                      [existingJob.customer_id, denyTag]
+                    );
+                  }
+                  return jobRow;
+                });
+              }
 
             // Audit logging
             if (repos.auditLogs && repos.auditLogs.logChange) {
