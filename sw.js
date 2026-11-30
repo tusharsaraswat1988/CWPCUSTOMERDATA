@@ -9,7 +9,7 @@
  *  - Immediate update activation with skipWaiting & clientsClaim
  */
 
-const CACHE_NAME = 'cwp-staff-pwa-v1.0.35';
+const CACHE_NAME = 'cwp-staff-pwa-v1.0.36';
 
 const PRECACHE_ASSETS = [
   '/staff',
@@ -192,6 +192,9 @@ self.addEventListener('fetch', (event) => {
             caches.open(CACHE_NAME).then((cache) => cache.put(req, resClone));
           }
           return networkRes;
+        }).catch(() => {
+          // CSP may block external CDN fetches in SW context — fail silently
+          return new Response('', { status: 0, statusText: 'CSP blocked or offline' });
         });
       })
     );
