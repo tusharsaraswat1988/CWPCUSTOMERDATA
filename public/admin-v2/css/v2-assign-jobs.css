@@ -584,9 +584,9 @@
 }
 
 .cwp-v2-aj-status-badge.is-assigned {
-  background: #f1f5f9;
-  color: #334155;
-  border: 1px solid #e2e8f0;
+  background: #ecfdf5;
+  color: #15803d;
+  border: 1px solid #bbf7d0;
 }
 
 .cwp-v2-aj-status-badge.is-unassigned {
