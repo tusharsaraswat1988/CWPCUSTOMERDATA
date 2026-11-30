@@ -260,6 +260,7 @@
     if (bottomNav) {
       bottomNav.style.display = 'none';
     }
+    stopTelemetryLoop();
   }
 
   // 9. Staff Logout
@@ -1631,43 +1632,226 @@
   }
   window.selectAppLanguage = selectAppLanguage;
 
-  // 17. Telemetry & Ping Response Loop (GPS Heartbeat)
-  async function sendHeartbeat() {
+  // 17. Telemetry & Ping Response Loop (GPS Heartbeat + Real-Time SSE)
+  let telemetryTimer = null;
+  let pingEventSource = null;
+  let visibilityListenerAttached = false;
+  const inFlightPingIds = new Set();
+
+  function getCurrentGpsPosition() {
+    return new Promise((resolve, reject) => {
+      if (!navigator.geolocation) {
+        const err = new Error('Geolocation not supported');
+        err.code = 'UNSUPPORTED';
+        return reject(err);
+      }
+      navigator.geolocation.getCurrentPosition(resolve, reject, {
+        enableHighAccuracy: true,
+        timeout: 10000,
+        maximumAge: 0
+      });
+    });
+  }
+
+  function hideGpsPromptBanner() {
+    const existing = document.getElementById('cwpStaffGpsBanner');
+    if (existing) existing.remove();
+  }
+
+  function showGpsPromptBanner(err, fromPing = false) {
+    if (!state.activeStaffId || !state.token) return;
+    const isEn = state.lang === 'en';
+    const isDenied = err && err.code === 1;
+
+    let banner = document.getElementById('cwpStaffGpsBanner');
+    if (!banner) {
+      banner = document.createElement('div');
+      banner.id = 'cwpStaffGpsBanner';
+      banner.setAttribute('role', 'alert');
+      banner.style.cssText = 'position:fixed; top:12px; left:50%; transform:translateX(-50%); width:calc(100% - 24px); max-width:460px; background:#fffbeb; color:#92400e; border:1.5px solid #f59e0b; border-radius:14px; padding:12px 14px; z-index:99998; box-shadow:0 8px 24px rgba(15,23,42,0.18); display:flex; align-items:flex-start; gap:10px; font-family:inherit;';
+      document.body.appendChild(banner);
+    }
+
+    const titleText = fromPing
+      ? (isEn ? 'Admin requested your live location' : 'एडमिन ने आपकी लाइव लोकेशन मांगी है')
+      : (isEn ? 'GPS / Location is turned off' : 'GPS / लोकेशन बंद है');
+
+    const descText = isDenied
+      ? (isEn
+          ? 'Location permission is blocked. Allow Location in browser settings, then tap Retry.'
+          : 'लोकेशन अनुमति ब्लॉक है। ब्राउज़र सेटिंग में Location अनुमति दें, फिर Retry दबाएं।')
+      : (isEn
+          ? 'Please turn ON device GPS/Location so live tracking and pings work.'
+          : 'कृपया अपने फोन का GPS / Location ऑन करें ताकि लाइव ट्रैकिंग और पिंग काम कर सके।');
+
+    const btnLabel = isEn ? 'Turn On GPS / Retry' : 'GPS ऑन करें / पुनः प्रयास';
+
+    banner.innerHTML = `
+      <span class="material-symbols-outlined" style="font-size:22px; color:#d97706; flex-shrink:0; margin-top:2px;" aria-hidden="true">location_off</span>
+      <div style="flex:1; min-width:0;">
+        <div style="font-size:13px; font-weight:700; color:#78350f; margin-bottom:2px;">${escapeHtml(titleText)}</div>
+        <div style="font-size:12px; line-height:1.35; color:#92400e; margin-bottom:8px;">${escapeHtml(descText)}</div>
+        <div style="display:flex; align-items:center; gap:8px;">
+          <button type="button" id="btnStaffRetryGps" style="background:#d97706; color:#fff; border:none; border-radius:8px; padding:6px 12px; font-size:12px; font-weight:600; cursor:pointer; display:inline-flex; align-items:center; gap:4px;">
+            <span class="material-symbols-outlined" style="font-size:15px;" aria-hidden="true">my_location</span>
+            <span>${escapeHtml(btnLabel)}</span>
+          </button>
+        </div>
+      </div>
+      <button type="button" id="btnStaffDismissGps" aria-label="Close" style="background:transparent; border:none; color:#92400e; font-size:18px; line-height:1; cursor:pointer; padding:2px 4px;">&times;</button>
+    `;
+
+    const retryBtn = document.getElementById('btnStaffRetryGps');
+    if (retryBtn) {
+      retryBtn.onclick = async () => {
+        retryBtn.disabled = true;
+        await requestGpsAndSync(true);
+        if (document.body.contains(retryBtn)) retryBtn.disabled = false;
+      };
+    }
+    const dismissBtn = document.getElementById('btnStaffDismissGps');
+    if (dismissBtn) {
+      dismissBtn.onclick = hideGpsPromptBanner;
+    }
+  }
+
+  async function fulfillPingsWithGps(pings, notifyOnSuccess = false) {
+    if (!state.activeStaffId || !state.token || !Array.isArray(pings) || pings.length === 0) return;
+
+    const freshPings = pings.filter((p) => p && p.id && !inFlightPingIds.has(p.id));
+    if (freshPings.length === 0) return;
+
+    freshPings.forEach((p) => inFlightPingIds.add(p.id));
+    try {
+      const pos = await getCurrentGpsPosition();
+      hideGpsPromptBanner();
+      const { latitude, longitude, accuracy, speed, heading } = pos.coords;
+
+      let responded = false;
+      for (const ping of freshPings) {
+        const res = await apiCall('respondToLocationPing', {
+          pingId: ping.id,
+          latitude,
+          longitude,
+          accuracy,
+          speed,
+          heading
+        });
+        if (res && res.success) responded = true;
+      }
+
+      if (responded && notifyOnSuccess) {
+        const msg = state.lang === 'en'
+          ? 'Location ping received — GPS coordinates sent.'
+          : 'लोकेशन पिंग प्राप्त — आपकी GPS लोकेशन भेजी गई।';
+        showToast(msg, 'success');
+      }
+    } catch (err) {
+      showGpsPromptBanner(err, true);
+    } finally {
+      freshPings.forEach((p) => inFlightPingIds.delete(p.id));
+    }
+  }
+
+  async function checkPendingPings(notifyOnSuccess = false) {
     if (!state.activeStaffId || !state.token) return;
     try {
-      if (navigator.geolocation) {
-        navigator.geolocation.getCurrentPosition(async (pos) => {
-          const { latitude, longitude } = pos.coords;
-          await apiCall('recordStaffHeartbeat', { latitude, longitude });
-          await checkPendingPings(latitude, longitude);
-        }, async () => {
-          // Default or cached coordinates if GPS unavailable
-          await checkPendingPings(25.3176, 82.9739);
-        }, { timeout: 10000 });
-      } else {
-        await checkPendingPings(25.3176, 82.9739);
-      }
-    } catch (_) {}
-  }
-
-  async function checkPendingPings(lat = 25.3176, lng = 82.9739) {
-    try {
       const res = await apiCall('getPendingStaffPings');
-      if (res && res.success && Array.isArray(res.pings)) {
-        for (const ping of res.pings) {
-          if (ping.id) {
-            await apiCall('respondToLocationPing', { pingId: ping.id, latitude: lat, longitude: lng });
-          }
-        }
+      if (res && res.success && Array.isArray(res.pings) && res.pings.length > 0) {
+        await fulfillPingsWithGps(res.pings, notifyOnSuccess);
       }
     } catch (_) {}
   }
 
-  let telemetryTimer = null;
+  async function requestGpsAndSync(userTriggered = false) {
+    if (!state.activeStaffId || !state.token) return;
+    try {
+      const pos = await getCurrentGpsPosition();
+      hideGpsPromptBanner();
+      const { latitude, longitude, accuracy, speed, heading } = pos.coords;
+      state.lastHeartbeat = Date.now();
+      await apiCall('recordStaffHeartbeat', {
+        latitude,
+        longitude,
+        accuracy,
+        speed,
+        heading,
+        triggerType: userTriggered ? 'manual_gps_retry' : 'heartbeat'
+      });
+      await checkPendingPings(userTriggered);
+      if (userTriggered) {
+        const msg = state.lang === 'en'
+          ? 'GPS enabled and location updated.'
+          : 'GPS चालू हो गया और लोकेशन अपडेट हो गई।';
+        showToast(msg, 'success');
+      }
+    } catch (err) {
+      showGpsPromptBanner(err, userTriggered);
+    }
+  }
+
+  async function sendHeartbeat() {
+    await requestGpsAndSync(false);
+  }
+
+  function handleVisibilityChange() {
+    if (document.visibilityState === 'visible' && state.activeStaffId && state.token) {
+      checkPendingPings(true);
+      if (!state.lastHeartbeat || (Date.now() - state.lastHeartbeat) >= 30000) {
+        sendHeartbeat();
+      }
+    }
+  }
+
+  function startPingSseStream() {
+    if (typeof EventSource === 'undefined') return;
+    if (typeof navigator !== 'undefined' && navigator.userAgent && navigator.userAgent.indexOf('Headless') !== -1) return;
+    if (!state.activeStaffId || !state.token) return;
+
+    if (pingEventSource) {
+      try { pingEventSource.close(); } catch (_) {}
+      pingEventSource = null;
+    }
+
+    try {
+      const sseUrl = `/api/staff-ping-stream?staffId=${encodeURIComponent(state.activeStaffId)}&token=${encodeURIComponent(state.token)}`;
+      pingEventSource = new EventSource(sseUrl);
+      pingEventSource.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          if (data && data.type === 'LOCATION_PING' && Array.isArray(data.pings) && data.pings.length > 0) {
+            fulfillPingsWithGps(data.pings, true);
+          }
+        } catch (_) {}
+      };
+    } catch (_) {}
+  }
+
+  function stopTelemetryLoop() {
+    if (telemetryTimer) {
+      clearInterval(telemetryTimer);
+      telemetryTimer = null;
+    }
+    if (pingEventSource) {
+      try { pingEventSource.close(); } catch (_) {}
+      pingEventSource = null;
+    }
+    if (visibilityListenerAttached) {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      visibilityListenerAttached = false;
+    }
+    hideGpsPromptBanner();
+  }
+
   function startTelemetryLoop() {
-    if (telemetryTimer) clearInterval(telemetryTimer);
+    stopTelemetryLoop();
     sendHeartbeat();
     telemetryTimer = setInterval(sendHeartbeat, 60000);
+    startPingSseStream();
+    if (!visibilityListenerAttached) {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+      visibilityListenerAttached = true;
+    }
   }
 
   // 18. Auto-initialization on load

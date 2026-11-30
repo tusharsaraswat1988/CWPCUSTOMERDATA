@@ -6365,7 +6365,7 @@ const server = http.createServer(async (req, res) => {
                 payload.staffId,
                 adminSess.username || 'admin'
               );
-              const sKey = String(pingResult?.staff_id || payload.staffId);
+              const sKey = String(pingResult?.staffId || pingResult?.staff_id || payload.staffId);
               const clients = global.__staffPingSseClients && global.__staffPingSseClients.get(sKey);
               if (clients && clients.size > 0) {
                 const msg = `data: ${JSON.stringify({ type: 'LOCATION_PING', pings: [pingResult] })}\n\n`;
@@ -9188,7 +9188,7 @@ const server = http.createServer(async (req, res) => {
     content = content.replace(/<\?=\s*typeof\s+webAppUrl\s*!==\s*'undefined'\s*\?\s*webAppUrl\s*:[^?]*\?>/g, '');
 
     // Force latest asset version cache-buster across ALL routes
-    const ACTIVE_ASSET_REV = '3.6.9';
+    const ACTIVE_ASSET_REV = '3.7.0';
     content = content.replace(/\/js\/staff-portal\.js(?:\?v=[^"'\s>]+)?/g, `/js/staff-portal.js?v=${ACTIVE_ASSET_REV}`);
     content = content.replace(/\/css\/style\.css(?:\?v=[^"'\s>]+)?/g, `/css/style.css?v=${ACTIVE_ASSET_REV}`);
 
