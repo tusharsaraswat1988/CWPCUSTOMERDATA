@@ -4712,6 +4712,17 @@ const server = http.createServer(async (req, res) => {
               if (rawCanDetailing !== undefined) explicitCaps.can_detailing = Boolean(rawCanDetailing);
               if (rawCapsInput !== undefined) explicitCaps.serviceCapabilities = rawCapsInput;
 
+              const explicitHierarchy = {};
+              if (sData.designationId !== undefined || payload.designationId !== undefined || sData.designation_id !== undefined || payload.designation_id !== undefined) {
+                explicitHierarchy.designationId = rawDesigId;
+              }
+              if (sData.reportsToId !== undefined || payload.reportsToId !== undefined || sData.reports_to_id !== undefined || payload.reports_to_id !== undefined) {
+                explicitHierarchy.reportsToId = rawReportsTo;
+              }
+              if (sData.teamName !== undefined || payload.teamName !== undefined || sData.team_name !== undefined || payload.team_name !== undefined) {
+                explicitHierarchy.teamName = rawTeamName;
+              }
+
               const neonStaffRes = await adminService.saveStaffMember({
                 id: sData.id || payload.id || null,
                 staffId: hadExplicitStaffId ? id : null,
@@ -4725,7 +4736,8 @@ const server = http.createServer(async (req, res) => {
                 dateOfJoining: sData.joining_date || dateOfJoining || null,
                 salary: sData.salary_amount !== undefined ? sData.salary_amount : salary,
                 weeklyOff: sData.weekly_off || weeklyOff,
-                ...explicitCaps
+                ...explicitCaps,
+                ...explicitHierarchy
               }, adminUser);
 
               if (!neonStaffRes || !neonStaffRes.success) {

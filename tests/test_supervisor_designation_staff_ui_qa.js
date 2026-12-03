@@ -14,12 +14,16 @@ console.log('Running Supervisor Creation & Staff UI QA Suite...');
 const root = path.resolve(__dirname, '..');
 const indexHtml = fs.readFileSync(path.join(root, 'public', 'admin-v2', 'index.html'), 'utf8');
 const staffJs = fs.readFileSync(path.join(root, 'public', 'admin-v2', 'js', 'v2-staff.js'), 'utf8');
+const serverJs = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
 const migrationSql = fs.readFileSync(path.join(root, 'migrations', '036_add_staff_designation_and_hierarchy.sql'), 'utf8');
 
-// 1. Static HTML & migration checks
+// 1. Static HTML, server forwarding & migration checks
 assert(indexHtml.includes('v2-staff.js?v=2.3.8'), 'index.html must bump v2-staff.js?v=2.3.8');
 assert(!indexHtml.includes('id="v2AddStaffScope"'), 'Dead v2AddStaffScope input must be removed');
 assert(!indexHtml.includes('id="v2EditStaffScope"'), 'Dead v2EditStaffScope input must be removed');
+assert(serverJs.includes('explicitHierarchy.designationId = rawDesigId'), 'server.js saveStaffMember must forward designationId to adminService.saveStaffMember');
+assert(serverJs.includes('explicitHierarchy.reportsToId = rawReportsTo'), 'server.js saveStaffMember must forward reportsToId to adminService.saveStaffMember');
+assert(serverJs.includes('explicitHierarchy.teamName = rawTeamName'), 'server.js saveStaffMember must forward teamName to adminService.saveStaffMember');
 assert(migrationSql.includes('designation_id') && migrationSql.includes('reports_to_id') && migrationSql.includes('team_name'), 'Migration 036 must add designation_id, reports_to_id, and team_name');
 
 async function runBackendTests() {
