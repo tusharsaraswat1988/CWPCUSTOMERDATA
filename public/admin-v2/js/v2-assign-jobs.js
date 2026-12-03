@@ -218,8 +218,14 @@
         unassigned: payload.summary && typeof payload.summary.unassigned === 'number' ? payload.summary.unassigned : unassignedCount
       };
 
-      if (staffRes.status === 'fulfilled' && Array.isArray(staffRes.value)) {
-        state.staffList = staffRes.value;
+      const staffVal = staffRes.status === 'fulfilled' ? staffRes.value : null;
+      const staffArr = Array.isArray(staffVal)
+        ? staffVal
+        : (Array.isArray(staffVal && staffVal.staff)
+          ? staffVal.staff
+          : (Array.isArray(staffVal && staffVal.staffList) ? staffVal.staffList : null));
+      if (staffArr) {
+        state.staffList = staffArr;
         buildStaffMap(state.staffList);
       }
 
@@ -248,8 +254,8 @@
   }
 
   function getStaffAssignedCount(staff) {
-    const dbId = String(staff.dbId || '').toLowerCase();
-    const code = String(staff.id || staff.staffCode || '').toLowerCase();
+    const dbId = String(staff.dbId || staff.id || '').toLowerCase();
+    const code = String(staff.staffCode || staff.staff_code || staff.id || '').toLowerCase();
     return state.assignments.filter((r) => {
       if (!r.isAssigned) return false;
       const rId = String(r.staffId || '').toLowerCase();
@@ -629,8 +635,9 @@
       const avail = isDccEligible(s);
       const active = isStaffActive(s);
       const routeCars = getStaffAssignedCount(s);
-      const dbId = String(s.dbId || '').toLowerCase();
-      const code = String(s.id || s.staffCode || '').toLowerCase();
+      const dbId = String(s.dbId || s.id || '').toLowerCase();
+      const displayCode = s.staffCode || s.staff_code || s.id || '';
+      const code = String(displayCode).toLowerCase();
       const specToday = state.todaySpecialCounts[code] || state.todaySpecialCounts[dbId] || 0;
 
       let availBadge = '<span class="cwp-v2-aj-status-badge is-assigned">Active</span>';
@@ -651,8 +658,8 @@
             <div class="cwp-v2-aj-staff-pill">
               <span class="cwp-v2-aj-staff-avatar ${avail ? '' : 'is-warn'}">${escapeHtml(initial)}</span>
               <div>
-                <div class="cwp-v2-aj-staff-name">${escapeHtml(s.name || s.id)}</div>
-                <div class="cwp-v2-aj-staff-code">${escapeHtml(s.id || '')}${s.phone ? ` • ${escapeHtml(s.phone)}` : ''}</div>
+                <div class="cwp-v2-aj-staff-name">${escapeHtml(s.name || displayCode)}</div>
+                <div class="cwp-v2-aj-staff-code">${escapeHtml(displayCode)}${s.phone ? ` • ${escapeHtml(s.phone)}` : ''}</div>
               </div>
             </div>
           </td>
@@ -786,12 +793,14 @@
       let optsHtml = '<option value="">-- Select Eligible Cleaner --</option>';
       eligible.forEach((s) => {
         const count = getStaffAssignedCount(s);
+        const sCode = s.staffCode || s.staff_code || s.id || '';
+        const sDbId = s.dbId || s.id || '';
         const isCurrent = row.isAssigned && (
-          (row.staffId && s.dbId && String(row.staffId).toLowerCase() === String(s.dbId).toLowerCase()) ||
-          (row.staffCode && s.id && String(row.staffCode).toLowerCase() === String(s.id).toLowerCase())
+          (row.staffId && sDbId && String(row.staffId).toLowerCase() === String(sDbId).toLowerCase()) ||
+          (row.staffCode && sCode && String(row.staffCode).toLowerCase() === String(sCode).toLowerCase())
         );
-        const val = s.id || s.dbId;
-        optsHtml += `<option value="${escapeHtml(val)}" ${isCurrent ? 'disabled' : ''}>${escapeHtml(s.name)} (${escapeHtml(s.id || '')}) — ${count} cars${isCurrent ? ' (Current)' : ''}</option>`;
+        const val = sDbId || sCode;
+        optsHtml += `<option value="${escapeHtml(val)}" ${isCurrent ? 'disabled' : ''}>${escapeHtml(s.name)} (${escapeHtml(sCode)}) — ${count} cars${isCurrent ? ' (Current)' : ''}</option>`;
       });
       staffSelect.innerHTML = optsHtml;
       staffSelect.value = '';

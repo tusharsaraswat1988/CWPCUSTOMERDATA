@@ -28,6 +28,7 @@
     designations: [],
     routes: [],
     customers: [],
+    dailyAssignments: [],
     cleanReports: [],
     specialJobs: [],
     seeJobs: [],
@@ -97,6 +98,41 @@
     return name.slice(0, 2).toUpperCase();
   }
 
+  function getStaffDisplayCode(s) {
+    if (!s) return '';
+    return String(s.staffCode || s.staff_code || s.id || '').trim();
+  }
+
+  function getIstTodayIso() {
+    try {
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      }).formatToParts(new Date());
+      const y = parts.find(p => p.type === 'year')?.value;
+      const m = parts.find(p => p.type === 'month')?.value;
+      const d = parts.find(p => p.type === 'day')?.value;
+      if (y && m && d) return `${y}-${m}-${d}`;
+    } catch (_) {}
+    return new Date().toISOString().split('T')[0];
+  }
+
+  function matchesStaffRecord(s, candId, candCode) {
+    if (!s) return false;
+    const dbIdLower = String(s.dbId || s.id || '').trim().toLowerCase();
+    const codeUpper = getStaffDisplayCode(s).toUpperCase();
+    const idLower = candId ? String(candId).trim().toLowerCase() : '';
+    const idUpper = candId ? String(candId).trim().toUpperCase() : '';
+    const cUpper = candCode ? String(candCode).trim().toUpperCase() : '';
+    return Boolean(
+      (dbIdLower && idLower && dbIdLower === idLower) ||
+      (codeUpper && cUpper && codeUpper === cUpper) ||
+      (codeUpper && idUpper && codeUpper === idUpper)
+    );
+  }
+
   function hasAuthToken() {
     const gate = document.getElementById('v2LoginGate');
     if (gate && !gate.hidden && gate.style.display !== 'none') return false;
@@ -122,7 +158,7 @@
     window.addEventListener('cwp-v2:tab-changed', (e) => {
       if (e && e.detail) {
         if (e.detail.tab === 'staff') {
-          if (state.allStaff.length === 0 && hasAuthToken()) {
+          if (hasAuthToken()) {
             loadData();
           }
         } else {
@@ -155,16 +191,16 @@
 
     try {
       const api = window.CWP_ADMIN_V2.api;
-      const todayIso = new Date().toISOString().split('T')[0];
+      const todayIso = getIstTodayIso();
 
-      const [staffRes, desigRes, routesRes, custRes, reportsRes, jobsRes, seeJobsRes] = await Promise.allSettled([
+      const [staffRes, desigRes, routesRes, custRes, reportsRes, jobsRes, assignRes] = await Promise.allSettled([
         api.request('getStaffList'),
         api.request('getDesignationsList'),
         api.request('getAllRoutes'),
         api.request('getAllCustomers', { forceRefresh }),
         api.request('getDailyCleanReports', { date: todayIso }),
         api.request('getSpecialJobs'),
-        Promise.resolve({ jobs: [] })
+        api.request('getDailyCleanAssignments', {})
       ]);
 
       const staffVal = staffRes.status === 'fulfilled' ? staffRes.value : null;
@@ -190,7 +226,9 @@
 
       if (reportsRes.status === 'fulfilled' && reportsRes.value) {
         const rep = reportsRes.value;
-        state.cleanReports = Array.isArray(rep) ? rep : (Array.isArray(rep.reports) ? rep.reports : []);
+        state.cleanReports = Array.isArray(rep)
+          ? rep
+          : (Array.isArray(rep.records) ? rep.records : (Array.isArray(rep.reports) ? rep.reports : []));
       }
 
       if (jobsRes.status === 'fulfilled' && jobsRes.value) {
@@ -198,13 +236,15 @@
         state.specialJobs = Array.isArray(jb) ? jb : (Array.isArray(jb.jobs) ? jb.jobs : []);
       }
 
-      if (seeJobsRes.status === 'fulfilled' && seeJobsRes.value) {
-        state.seeJobs = Array.isArray(seeJobsRes.value.jobs) ? seeJobsRes.value.jobs : [];
-        state.seeJobsLoadError = null;
+      if (assignRes.status === 'fulfilled' && assignRes.value && assignRes.value.success !== false) {
+        const av = assignRes.value;
+        state.dailyAssignments = Array.isArray(av.assignments) ? av.assignments : (Array.isArray(av.data) ? av.data : []);
       } else {
-        state.seeJobs = [];
-        state.seeJobsLoadError = seeJobsRes.reason?.message || 'Canonical SEE assignments could not be loaded.';
+        state.dailyAssignments = [];
       }
+
+      state.seeJobs = [];
+      state.seeJobsLoadError = null;
 
       enrichStaffMetrics();
       populateFilterDropdowns();
@@ -247,51 +287,61 @@
   }
 
   function enrichStaffMetrics() {
-    state.allStaff.forEach(s => {
-      const codeUpper = String(s.id || '').toUpperCase();
-      const dbId = s.dbId || s.id;
+    const NON_COMPLETED_REPORT_STATUSES = new Set([
+      'auto_generated', 'pending', 'missed', 'car_not_available',
+      'car_not_present', 'customer_absent', 'vehicle_not_available',
+      'skipped', 'unable_to_complete', 'rejected'
+    ]);
 
-      // Assigned routes
+    state.allStaff.forEach(s => {
+      // Assigned routes (from public.routes SSOT)
       const myRoutes = state.routes.filter(r =>
-        String(r.assigned_staff_id || r.staff_id || '') === String(dbId) ||
-        String(r.assigned_staff_code || r.staff_code || '').toUpperCase() === codeUpper
+        matchesStaffRecord(s, r.assigned_staff_id || r.staff_id, r.assigned_staff_code || r.staff_code)
       );
       s._assignedRoutes = myRoutes;
       s._routeDisplay = myRoutes.length > 0
         ? myRoutes.map(r => r.route_name || r.name).join(', ')
         : (s.operationalScope || s.teamName || 'Unassigned');
 
-      // Assigned active DCC customers (Daily Target)
-      const myCustomers = state.customers.filter(c =>
-        String(c.staffId || '').toUpperCase() === codeUpper &&
+      // Assigned active DCC stops/customers (Daily Target — route_stops SSOT via getDailyCleanAssignments)
+      const myAssignments = (state.dailyAssignments || []).filter(a =>
+        a.isAssigned && matchesStaffRecord(s, a.staffId, a.staffCode)
+      );
+      const myLegacyCustomers = state.customers.filter(c =>
+        matchesStaffRecord(s, c.staffDbId, c.staffId) &&
         c.active !== 'No' && c.active !== false && !c.isStopped
       );
-      s._assignedCustomers = myCustomers;
-      s._dailyTarget = myCustomers.length;
+      const routeStopSum = myRoutes.reduce((sum, r) => sum + (Number(r.stop_count) || 0), 0);
 
-      // Today's Clean Reports (Today's Progress)
+      s._assignedCustomers = myAssignments.length > 0 ? myAssignments : myLegacyCustomers;
+      s._dailyTarget = myAssignments.length > 0
+        ? myAssignments.length
+        : (routeStopSum > 0 ? routeStopSum : myLegacyCustomers.length);
+
+      // Today's Clean Reports (Today's Progress — exclude auto_generated pending & non-completed rows)
       const myReports = state.cleanReports.filter(r =>
-        String(r.staffId || r.staff_code || '').toUpperCase() === codeUpper ||
-        String(r.staffDbId || r.staff_id || '') === String(dbId)
+        matchesStaffRecord(
+          s,
+          r.staffDbId || r.actual_staff_id || r.assigned_staff_id || r.staff_id || r.staffId,
+          r.actual_staff_code || r.staff_code || r.staffCode
+        )
       );
       s._todayReports = myReports;
       s._completedToday = myReports.filter(r => {
-        const st = String(r.status || '').toLowerCase();
-        return st !== 'car_not_present' && st !== 'car not present' && st !== 'rejected';
+        const st = String(r.status || '').trim().toLowerCase();
+        return st ? !NON_COMPLETED_REPORT_STATUSES.has(st) : false;
       }).length;
 
       // Special jobs
       const myJobs = state.specialJobs.filter(j =>
-        String(j.staffId || j.staff_code || '').toUpperCase() === codeUpper ||
-        String(j.staff_id || '') === String(dbId)
+        matchesStaffRecord(s, j.staff_id || j.assigned_staff_id, j.staffId || j.staff_code || j.staffCode)
       );
       s._specialJobs = myJobs;
 
       // Canonical SEE assignments/executions are a separate source from legacy
       // special jobs and DCC reports. Keep them separate to avoid double count.
       s._seeJobs = state.seeJobs.filter(j =>
-        String(j.staff_id || '') === String(dbId) ||
-        String(j.assigned_staff_code || j.staff_code || '').toUpperCase() === codeUpper
+        matchesStaffRecord(s, j.staff_id, j.assigned_staff_code || j.staff_code)
       );
     });
   }
@@ -344,11 +394,12 @@
     if (q) {
       result = result.filter(s => {
         const name = (s.name || '').toLowerCase();
+        const code = getStaffDisplayCode(s).toLowerCase();
         const id = (s.id || '').toLowerCase();
         const phone = (s.phone || '').toLowerCase();
         const desig = (s.designationName || s.designationId || '').toLowerCase();
         const route = (s._routeDisplay || '').toLowerCase();
-        return name.includes(q) || id.includes(q) || phone.includes(q) || desig.includes(q) || route.includes(q);
+        return name.includes(q) || code.includes(q) || id.includes(q) || phone.includes(q) || desig.includes(q) || route.includes(q);
       });
     }
 
@@ -378,8 +429,8 @@
           valB = (b.name || '').toLowerCase();
           break;
         case 'id':
-          valA = (a.id || '').toLowerCase();
-          valB = (b.id || '').toLowerCase();
+          valA = getStaffDisplayCode(a).toLowerCase();
+          valB = getStaffDisplayCode(b).toLowerCase();
           break;
         case 'phone':
           valA = (a.phone || '').toLowerCase();
@@ -398,8 +449,8 @@
           valB = b.isActive === false || b.active === 'No' ? 'inactive' : 'active';
           break;
         default:
-          valA = (a.id || '').toLowerCase();
-          valB = (b.id || '').toLowerCase();
+          valA = getStaffDisplayCode(a).toLowerCase();
+          valB = getStaffDisplayCode(b).toLowerCase();
       }
       if (valA < valB) return direction === 'asc' ? -1 : 1;
       if (valA > valB) return direction === 'asc' ? 1 : -1;
@@ -474,6 +525,7 @@
       const name = escapeHtml(s.name || 'Unnamed');
       const desig = escapeHtml(s.designationName || 'Cleaner');
       const staffCode = escapeHtml(s.id || '—');
+      const displayCode = escapeHtml(getStaffDisplayCode(s) || '—');
       const phoneDisplay = formatPhoneDisplay(s.phone);
       const cleanPhone = getCleanPhone10(s.phone);
       const routeDisplay = escapeHtml(s._routeDisplay || 'Unassigned');
@@ -499,7 +551,7 @@
               <span class="cwp-v2-staff-name-sub">• ${desig}</span>
             </div>
           </td>
-          <td><span class="cwp-v2-staff-code-pill">${staffCode}</span></td>
+          <td><span class="cwp-v2-staff-code-pill">${displayCode}</span></td>
           <td><span style="font-family:monospace; font-weight:500;">${phoneDisplay}</span></td>
           <td><span style="font-size:11.5px; color:#475569;">${routeDisplay}</span></td>
           <td><span style="font-weight:600;">${target} stops</span></td>
@@ -616,7 +668,7 @@
 
     const name = escapeHtml(s.name || 'Unnamed');
     const desig = escapeHtml(s.designationName || 'Cleaner');
-    const code = escapeHtml(s.id || '—');
+    const code = escapeHtml(getStaffDisplayCode(s) || '—');
     const cleanPhone = getCleanPhone10(s.phone);
     const isActive = s.isActive !== false && s.active !== 'No';
     const statusBadge = s.isLocked
@@ -806,7 +858,7 @@
         ${routeList.length > 0 ? routeList.map(r => `
           <div style="padding:8px 10px; border:1px solid #e2e8f0; border-radius:6px; font-size:12px; display:flex; justify-content:space-between;">
             <strong>${escapeHtml(r.route_name || r.name)}</strong>
-            <span style="color:#64748b;">${escapeHtml(r.zone_name || r.area || '')}</span>
+            <span style="color:#64748b;">${escapeHtml(r.zone_name || r.area || (r.stop_count != null ? `${r.stop_count} stops` : ''))}</span>
           </div>
         `).join('') : '<div style="font-size:12px; color:#64748b;">No dedicated route assigned.</div>'}
 
@@ -815,8 +867,8 @@
         </div>
         ${custList.length > 0 ? custList.slice(0, 20).map(c => `
           <div style="padding:7px 10px; border:1px solid #e2e8f0; border-radius:6px; font-size:12px;">
-            <div style="font-weight:600;">${escapeHtml(c.customerName || c.name)}</div>
-            <div style="font-size:11px; color:#64748b;">${escapeHtml(c.vehicle || 'No vehicle')} • ${escapeHtml(c.address || '')}</div>
+            <div style="font-weight:600;">${c.sequenceOrder != null ? `#${escapeHtml(c.sequenceOrder)} · ` : ''}${escapeHtml(c.customerName || c.name)}</div>
+            <div style="font-size:11px; color:#64748b;">${escapeHtml(c.vehicleNumber || c.vehicle || 'No vehicle')} • ${escapeHtml(c.address || c.locality || '')}</div>
           </div>
         `).join('') : '<div style="font-size:12px; color:#64748b;">No active DCC customers assigned.</div>'}
 
@@ -966,7 +1018,7 @@
 
   function openResetPinModal(s) {
     document.getElementById('v2StaffResetPinId').value = s.id;
-    document.getElementById('v2StaffResetPinName').textContent = `${s.name} (${s.id})`;
+    document.getElementById('v2StaffResetPinName').textContent = `${s.name} (${getStaffDisplayCode(s)})`;
     document.getElementById('v2StaffNewPinInput').value = '';
     if (window.CWP_ADMIN_V2.overlay) window.CWP_ADMIN_V2.overlay.open('v2ModalStaffResetPin');
   }
@@ -1039,7 +1091,7 @@
 
   function openChangeRouteModal(s) {
     document.getElementById('v2StaffChangeRouteStaffId').value = s.dbId || s.id;
-    document.getElementById('v2StaffChangeRouteStaffName').textContent = `${s.name} (${s.id})`;
+    document.getElementById('v2StaffChangeRouteStaffName').textContent = `${s.name} (${getStaffDisplayCode(s)})`;
     const rSel = document.getElementById('v2StaffChangeRouteSelect');
     if (rSel) {
       rSel.innerHTML = '<option value="">Select Route</option>' + state.routes.map(r =>
@@ -1523,7 +1575,7 @@
     });
 
     const mgrOpts = '<option value="">None (Direct)</option>' + state.allStaff.map(s =>
-      `<option value="${escapeHtml(s.dbId || s.id)}">${escapeHtml(s.name)} (${escapeHtml(s.id)})</option>`
+      `<option value="${escapeHtml(s.dbId || s.id)}">${escapeHtml(s.name)} (${escapeHtml(getStaffDisplayCode(s))})</option>`
     ).join('');
     ['v2AddStaffReportsTo', 'v2EditStaffReportsTo'].forEach(id => {
       const el = document.getElementById(id);
