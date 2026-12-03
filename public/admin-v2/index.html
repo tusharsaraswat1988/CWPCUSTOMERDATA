@@ -8775,16 +8775,17 @@
             <div class="cwp-v2-wizard-pane" data-step-pane="3">
               <div class="cwp-v2-form-grid">
                 <div class="cwp-v2-field">
-                  <label for="v2AddStaffScope">Zone / Operational Scope</label>
-                  <input type="text" id="v2AddStaffScope" class="cwp-v2-input" placeholder="e.g. Zone A" />
+                  <label for="v2AddStaffReportsTo">Supervisor / Reports To</label>
+                  <select id="v2AddStaffReportsTo" class="cwp-v2-select"></select>
                 </div>
                 <div class="cwp-v2-field">
                   <label for="v2AddStaffTeam">Team Name (Optional)</label>
                   <input type="text" id="v2AddStaffTeam" class="cwp-v2-input" placeholder="e.g. Alpha Squad" />
                 </div>
                 <div class="cwp-v2-field cwp-v2-form-col-full">
-                  <label for="v2AddStaffReportsTo">Supervisor / Reports To</label>
-                  <select id="v2AddStaffReportsTo" class="cwp-v2-select"></select>
+                  <div style="font-size:12px; color:#475569; background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:10px;">
+                    Only active staff with <strong>Supervisor</strong> designation appear here. Daily Car Cleaning routes and stops are assigned separately under <strong>DCC Route Plan</strong>.
+                  </div>
                 </div>
               </div>
             </div>
@@ -8912,16 +8913,17 @@
             <div class="cwp-v2-edit-tab-pane" data-edit-staff-pane="assignment">
               <div class="cwp-v2-form-grid">
                 <div class="cwp-v2-field">
-                  <label for="v2EditStaffScope">Zone / Operational Scope</label>
-                  <input type="text" id="v2EditStaffScope" class="cwp-v2-input" />
-                </div>
-                <div class="cwp-v2-field">
-                  <label for="v2EditStaffTeam">Team Name</label>
-                  <input type="text" id="v2EditStaffTeam" class="cwp-v2-input" />
-                </div>
-                <div class="cwp-v2-field cwp-v2-form-col-full">
                   <label for="v2EditStaffReportsTo">Supervisor / Reports To</label>
                   <select id="v2EditStaffReportsTo" class="cwp-v2-select"></select>
+                </div>
+                <div class="cwp-v2-field">
+                  <label for="v2EditStaffTeam">Team Name (Optional)</label>
+                  <input type="text" id="v2EditStaffTeam" class="cwp-v2-input" placeholder="e.g. Alpha Squad" />
+                </div>
+                <div class="cwp-v2-field cwp-v2-form-col-full">
+                  <div style="font-size:12px; color:#475569; background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:10px;">
+                    Only active staff with <strong>Supervisor</strong> designation appear here. Daily Car Cleaning routes and stops are assigned separately under <strong>DCC Route Plan</strong>.
+                  </div>
                 </div>
               </div>
             </div>
@@ -10095,7 +10097,7 @@
   <script src="/admin-v2/js/v2-notifications.js?v=2.1.4"></script>
   <script src="/admin-v2/js/v2-shell.js?v=2.1.5"></script>
   <script src="/admin-v2/js/v2-customers.js?v=2.5.18"></script>
-  <script src="/admin-v2/js/v2-staff.js?v=2.3.7"></script>
+  <script src="/admin-v2/js/v2-staff.js?v=2.3.8"></script>
   <script src="/admin-v2/js/v2-bookings.js?v=2.3.4"></script>
   <script src="/admin-v2/js/v2-leads.js?v=2.2.1"></script>
   <script src="/admin-v2/js/v2-track-staff.js?v=2.1.3"></script>

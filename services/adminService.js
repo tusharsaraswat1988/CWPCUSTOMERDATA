@@ -36,9 +36,22 @@ const serviceCatalog = {
 
 const staffCapabilityService = require('./staffCapabilityService');
 
+const CANONICAL_STAFF_DESIGNATIONS = [
+  { id: 'cleaner', name: 'Cleaner', hierarchyLevel: 1, isSupervisory: false },
+  { id: 'supervisor', name: 'Supervisor', hierarchyLevel: 4, isSupervisory: true }
+];
+
+function resolveStaffDesignation(designationId) {
+  const clean = String(designationId || 'cleaner').trim().toLowerCase();
+  return CANONICAL_STAFF_DESIGNATIONS.find(d => d.id === clean) || CANONICAL_STAFF_DESIGNATIONS[0];
+}
+
 const staffDesignationService = {
-  getAllDesignations: async () => [],
-  getDesignationById: async () => null,
+  getAllDesignations: async () => CANONICAL_STAFF_DESIGNATIONS.map(d => ({ ...d })),
+  getDesignationById: async (id) => {
+    const clean = String(id || '').trim().toLowerCase();
+    return CANONICAL_STAFF_DESIGNATIONS.find(d => d.id === clean) || null;
+  },
   validateReportingRelationship: async () => true,
   saveDesignation: async (d) => d,
   deleteDesignation: async () => true
@@ -1561,7 +1574,11 @@ async function getStaffList({ isAdmin = true } = {}) {
     for (const sess of sessRes.rows) activeSessByStaff.set(String(sess.staff_id), sess);
   }
 
+  const staffById = new Map(staffMembers.map((m) => [String(m.id), m]));
+
   for (const s of staffMembers) {
+    const desig = resolveStaffDesignation(s.designation_id);
+    const supervisor = s.reports_to_id ? (staffById.get(String(s.reports_to_id)) || null) : null;
     if (!isAdmin) {
       results.push({
         id: s.id,
@@ -1611,6 +1628,17 @@ async function getStaffList({ isAdmin = true } = {}) {
         can_car_wash: Boolean(s.can_car_wash),
         can_solar: Boolean(s.can_solar),
         can_detailing: Boolean(s.can_detailing),
+        designationId: desig.id,
+        designation_id: desig.id,
+        designationName: desig.name,
+        designationLevel: desig.hierarchyLevel,
+        isSupervisory: desig.isSupervisory,
+        reportsToId: s.reports_to_id || null,
+        reports_to_id: s.reports_to_id || null,
+        reportsToName: supervisor ? supervisor.name : '',
+        reportsToCode: supervisor ? supervisor.staff_code : '',
+        teamName: s.team_name || '',
+        team_name: s.team_name || '',
         dateOfJoining: s.date_of_joining ? (s.date_of_joining.toISOString ? s.date_of_joining.toISOString().split('T')[0] : String(s.date_of_joining).split('T')[0]) : '',
         salary: s.salary !== null && s.salary !== undefined ? Number(s.salary) : '',
         weeklyOff: s.weekly_off || '',
@@ -1655,7 +1683,13 @@ async function saveStaffMember({
   work_type,
   serviceCapabilities,
   service_capabilities,
-  documents
+  documents,
+  designationId,
+  designation_id,
+  reportsToId,
+  reports_to_id,
+  teamName,
+  team_name
 }, adminUser = 'admin') {
   if (!name || !name.trim()) {
     return { success: false, error: 'Staff name is required.' };
@@ -1726,6 +1760,48 @@ async function saveStaffMember({
     const effJoining = joining_date !== undefined ? joining_date : dateOfJoining;
     const effWeeklyOff = weekly_off !== undefined ? weekly_off : weeklyOff;
 
+    const rawDesignation = designation_id !== undefined ? designation_id : designationId;
+    let effDesignationId = staff ? (staff.designation_id || 'cleaner') : 'cleaner';
+    if (rawDesignation !== undefined && rawDesignation !== null && String(rawDesignation).trim() !== '') {
+      const cleanDesig = String(rawDesignation).trim().toLowerCase();
+      if (!CANONICAL_STAFF_DESIGNATIONS.some(d => d.id === cleanDesig)) {
+        return { success: false, error: `Invalid designation '${rawDesignation}'. Allowed: cleaner, supervisor.` };
+      }
+      effDesignationId = cleanDesig;
+    }
+
+    const hasReportsToInput = reports_to_id !== undefined || reportsToId !== undefined;
+    const rawReportsTo = reports_to_id !== undefined ? reports_to_id : reportsToId;
+    let effReportsToId = staff ? (staff.reports_to_id || null) : null;
+    if (hasReportsToInput) {
+      const cleanSup = rawReportsTo ? String(rawReportsTo).trim() : '';
+      if (!cleanSup) {
+        effReportsToId = null;
+      } else {
+        let supStaff = null;
+        if (/^[0-9a-f]{8}-[0-9a-f]{4}/i.test(cleanSup)) {
+          supStaff = await repos.staff.findById(cleanSup, client);
+        }
+        if (!supStaff) {
+          supStaff = await repos.staff.findByStaffCode(cleanSup, client);
+        }
+        if (!supStaff || !supStaff.is_active) {
+          return { success: false, error: 'Selected supervisor must be an active staff member.' };
+        }
+        if (staff && String(supStaff.id) === String(staff.id)) {
+          return { success: false, error: 'A staff member cannot report to themselves.' };
+        }
+        if (!resolveStaffDesignation(supStaff.designation_id).isSupervisory) {
+          return { success: false, error: `${supStaff.name} is not a Supervisor. Select a staff member with Supervisor designation.` };
+        }
+        effReportsToId = supStaff.id;
+      }
+    }
+
+    const hasTeamInput = team_name !== undefined || teamName !== undefined;
+    const rawTeam = team_name !== undefined ? team_name : teamName;
+    const effTeamName = hasTeamInput ? (rawTeam ? String(rawTeam).trim() : null) : (staff ? (staff.team_name || null) : null);
+
     if (!staff) {
       isNew = true;
       if (!pin || !/^\d{4,6}$/.test(String(pin).trim())) {
@@ -1760,7 +1836,10 @@ async function saveStaffMember({
         salaryAmount: effSalary !== undefined ? effSalary : null,
         joiningDate: effJoining !== undefined ? effJoining : null,
         address: address !== undefined ? address : null,
-        documents: documents || {}
+        documents: documents || {},
+        designationId: effDesignationId,
+        reportsToId: effReportsToId,
+        teamName: effTeamName
       }, client);
     } else {
       const updateData = {
@@ -1771,7 +1850,8 @@ async function saveStaffMember({
         can_solar: canSolar,
         can_detailing: canDetailing,
         status: effStatus,
-        isActive: isNowActive
+        isActive: isNowActive,
+        designationId: effDesignationId
       };
       if (photoUrl !== undefined) updateData.photoUrl = photoUrl;
       if (effJoining !== undefined) updateData.joiningDate = effJoining;
@@ -1779,6 +1859,8 @@ async function saveStaffMember({
       if (effWeeklyOff !== undefined) updateData.weeklyOff = effWeeklyOff;
       if (address !== undefined) updateData.address = address;
       if (documents !== undefined) updateData.documents = documents;
+      if (hasReportsToInput) updateData.reportsToId = effReportsToId;
+      if (hasTeamInput) updateData.teamName = effTeamName;
 
       staff = await repos.staff.updateStaff(staff.id, updateData, client);
     }

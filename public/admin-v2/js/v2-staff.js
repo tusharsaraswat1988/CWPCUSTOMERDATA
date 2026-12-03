@@ -104,6 +104,33 @@
     return String(s.staffCode || s.staff_code || s.id || '').trim();
   }
 
+  function isSupervisoryStaff(s) {
+    if (!s) return false;
+    if (s.isSupervisory === true) return true;
+    const dId = String(s.designationId || s.designation_id || '').trim().toLowerCase();
+    if (dId === 'supervisor' || dId === 'team_leader' || dId === 'zone_manager' || dId === 'operations_manager') {
+      return true;
+    }
+    const dObj = (state.designations || []).find(d => String(d.id || '').toLowerCase() === dId);
+    return Boolean(dObj && dObj.isSupervisory);
+  }
+
+  function getSupervisorOptionsHtml(excludeStaffId = null) {
+    const excl = excludeStaffId ? String(excludeStaffId).trim().toLowerCase() : '';
+    const supervisors = state.allStaff.filter(s => {
+      const isAct = s.isActive !== false && s.active !== 'No';
+      if (!isAct || !isSupervisoryStaff(s)) return false;
+      const sId = String(s.dbId || s.id || '').trim().toLowerCase();
+      return !excl || sId !== excl;
+    });
+    const defaultLabel = supervisors.length > 0
+      ? 'None (Direct)'
+      : 'None (Direct — Create a Supervisor first)';
+    return `<option value="">${defaultLabel}</option>` + supervisors.map(s =>
+      `<option value="${escapeHtml(s.dbId || s.id)}">${escapeHtml(s.name)} (${escapeHtml(getStaffDisplayCode(s))})</option>`
+    ).join('');
+  }
+
   function getIstTodayIso() {
     try {
       const parts = new Intl.DateTimeFormat('en-CA', {
@@ -297,14 +324,27 @@
     ]);
 
     state.allStaff.forEach(s => {
+      const myDbIdLower = String(s.dbId || s.id || '').trim().toLowerCase();
+      s._subordinates = state.allStaff.filter(other => {
+        const repId = String(other.reportsToId || other.reports_to_id || '').trim().toLowerCase();
+        return Boolean(myDbIdLower && repId && repId === myDbIdLower);
+      });
+
       // Assigned routes (from public.routes SSOT; canonical staff_id/staff_code takes precedence over legacy assigned_staff_id)
       const myRoutes = state.routes.filter(r =>
         matchesStaffRecord(s, r.staff_id || r.assigned_staff_id, r.staff_code || r.assigned_staff_code)
       );
       s._assignedRoutes = myRoutes;
-      s._routeDisplay = myRoutes.length > 0
-        ? myRoutes.map(r => r.route_name || r.name).join(', ')
-        : (s.operationalScope || s.teamName || 'Unassigned');
+      if (myRoutes.length > 0) {
+        s._routeDisplay = myRoutes.map(r => r.route_name || r.name).join(', ');
+      } else if (isSupervisoryStaff(s)) {
+        const subCount = s._subordinates.length;
+        s._routeDisplay = subCount > 0
+          ? `Supervisor (${subCount} ${subCount === 1 ? 'cleaner' : 'cleaners'})`
+          : 'Supervisor (0 cleaners)';
+      } else {
+        s._routeDisplay = s.teamName || 'Unassigned';
+      }
 
       // Assigned active DCC stops/customers (Daily Target — route_stops SSOT via getDailyCleanAssignments)
       const myAssignments = (state.dailyAssignments || []).filter(a =>
@@ -549,11 +589,14 @@
         statusBadge = `<span class="cwp-v2-badge is-danger" style="font-size:10px;">Inactive</span>`;
       }
 
+      const isSup = isSupervisoryStaff(s);
+      const supTag = isSup ? '<span class="cwp-v2-badge" style="font-size:10px; background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; margin-left:4px;">Supervisor</span>' : '';
+
       html += `
         <tr class="${selectedClass}" data-staff-id="${staffCode}" tabindex="0">
           <td>
             <div class="cwp-v2-staff-cell-name">
-              <span class="cwp-v2-staff-name-main">${name}</span>
+              <span class="cwp-v2-staff-name-main">${name}${supTag}</span>
               <span class="cwp-v2-staff-name-sub">• ${desig}</span>
             </div>
           </td>
@@ -638,7 +681,11 @@
   }
 
   function selectStaff(staffId) {
-    const found = state.allStaff.find(s => String(s.id).toUpperCase() === String(staffId).toUpperCase());
+    const targetUpper = String(staffId || '').toUpperCase();
+    const found = state.allStaff.find(s =>
+      String(s.id || '').toUpperCase() === targetUpper ||
+      getStaffDisplayCode(s).toUpperCase() === targetUpper
+    );
     if (!found) return;
 
     state.selectedStaff = found;
@@ -782,12 +829,18 @@
     const pct = target > 0 ? Math.min(100, Math.round((completed / target) * 100)) : 0;
 
     if (tab === 'overview') {
-      const caps = Array.isArray(s.serviceCapabilities) ? s.serviceCapabilities.map(c => c.replace(/_/g, ' ')).join(', ') : 'Daily Car Cleaning';
+      const caps = Array.isArray(s.serviceCapabilities) && s.serviceCapabilities.length > 0
+        ? s.serviceCapabilities.map(c => c.replace(/_/g, ' ')).join(', ')
+        : 'None';
+      const supDisplay = s.reportsToName
+        ? `${s.reportsToName}${s.reportsToCode ? ` (${s.reportsToCode})` : ''}`
+        : 'Direct / Operations';
+      const subsList = Array.isArray(s._subordinates) ? s._subordinates : [];
       body.innerHTML = `
         <div class="cwp-v2-staff-summary-grid">
           <div class="cwp-v2-staff-summary-item">
             <span class="cwp-v2-staff-summary-label">Staff ID</span>
-            <span class="cwp-v2-staff-summary-val" style="font-family:monospace;">${escapeHtml(s.id)}</span>
+            <span class="cwp-v2-staff-summary-val" style="font-family:monospace;">${escapeHtml(getStaffDisplayCode(s))}</span>
           </div>
           <div class="cwp-v2-staff-summary-item">
             <span class="cwp-v2-staff-summary-label">Joining Date</span>
@@ -799,7 +852,7 @@
           </div>
           <div class="cwp-v2-staff-summary-item">
             <span class="cwp-v2-staff-summary-label">Supervisor</span>
-            <span class="cwp-v2-staff-summary-val">${escapeHtml(s.reportsToName || 'Direct / Operations')}</span>
+            <span class="cwp-v2-staff-summary-val">${escapeHtml(supDisplay)}</span>
           </div>
           <div class="cwp-v2-staff-summary-item">
             <span class="cwp-v2-staff-summary-label">Zone / Route</span>
@@ -809,11 +862,31 @@
             <span class="cwp-v2-staff-summary-label">Weekly Off</span>
             <span class="cwp-v2-staff-summary-val">${escapeHtml(s.weeklyOff || 'Not set')}</span>
           </div>
+          ${s.teamName ? `
+            <div class="cwp-v2-staff-summary-item" style="grid-column:1 / -1;">
+              <span class="cwp-v2-staff-summary-label">Team Name</span>
+              <span class="cwp-v2-staff-summary-val">${escapeHtml(s.teamName)}</span>
+            </div>
+          ` : ''}
           <div class="cwp-v2-staff-summary-item" style="grid-column:1 / -1;">
-            <span class="cwp-v2-staff-summary-label">Service Capabilities (${escapeHtml(s.workType || 'dcc_only')})</span>
+            <span class="cwp-v2-staff-summary-label">Service Capabilities (${escapeHtml(s.workType || 'none')})</span>
             <span class="cwp-v2-staff-summary-val" style="text-transform:capitalize; font-weight:500;">${escapeHtml(caps)}</span>
           </div>
         </div>
+
+        ${isSupervisoryStaff(s) ? `
+          <div>
+            <div class="cwp-v2-staff-section-title">
+              <span>Assigned Cleaners (${subsList.length})</span>
+            </div>
+            ${subsList.length > 0 ? subsList.map(sub => `
+              <div style="padding:7px 10px; border:1px solid #e2e8f0; border-radius:6px; font-size:12px; margin-bottom:5px; display:flex; justify-content:space-between; align-items:center;">
+                <span><strong>${escapeHtml(sub.name)}</strong> (${escapeHtml(getStaffDisplayCode(sub))})</span>
+                <span style="color:#64748b; font-size:11px;">${escapeHtml(sub._routeDisplay || 'Unassigned')}</span>
+              </div>
+            `).join('') : '<div style="font-size:12px; color:#64748b;">No cleaners assigned to this supervisor yet.</div>'}
+          </div>
+        ` : ''}
 
         <div>
           <div class="cwp-v2-staff-section-title">
@@ -1160,8 +1233,17 @@
     state.addWizard.currentStep = 1;
     const form = document.getElementById('v2AddStaffForm');
     if (form) form.reset();
+    const desigSel = document.getElementById('v2AddStaffDesig');
+    if (desigSel && Array.from(desigSel.options).some(o => o.value === 'cleaner')) {
+      desigSel.value = 'cleaner';
+    }
+    const repSel = document.getElementById('v2AddStaffReportsTo');
+    if (repSel) {
+      repSel.innerHTML = getSupervisorOptionsHtml(null);
+      repSel.value = '';
+    }
     // Reset 4-bool capability checkboxes to defaults (DCC checked, rest unchecked)
-    renderStaffCapabilities('add', null, { can_dcc: true, can_car_wash: false, can_solar: false, can_detailing: false });
+    renderStaffCapabilities('add', 'dcc_only', { can_dcc: true, can_car_wash: false, can_solar: false, can_detailing: false });
     goToAddStaffStep(1);
     if (window.CWP_ADMIN_V2.overlay) window.CWP_ADMIN_V2.overlay.open('v2ModalAddStaff');
   }
@@ -1396,9 +1478,11 @@
     if (!rev) return;
     const name = document.getElementById('v2AddStaffName')?.value.trim() || '—';
     const phone = document.getElementById('v2AddStaffPhone')?.value.trim() || '—';
-    const desig = document.getElementById('v2AddStaffDesig')?.selectedOptions[0]?.text || 'Cleaner';
-    const code = document.getElementById('v2AddStaffCode')?.value.trim() || 'Auto-Generated';
-    const scope = document.getElementById('v2AddStaffScope')?.value.trim() || 'Standard';
+    const desigSel = document.getElementById('v2AddStaffDesig');
+    const desig = desigSel?.selectedOptions?.[0]?.text || 'Cleaner';
+    const team = document.getElementById('v2AddStaffTeam')?.value.trim() || '—';
+    const supSel = document.getElementById('v2AddStaffReportsTo');
+    const supLabel = supSel?.value ? (supSel.selectedOptions?.[0]?.text || 'Assigned') : 'None (Direct)';
     const capBools = getStaffModalCapBooleans('add');
     const capLabels = CAPABILITY_DEFS.filter(d => capBools[d.key]).map(d => d.label).join(', ') || 'None';
 
@@ -1407,7 +1491,8 @@
         <div class="cwp-v2-staff-summary-item"><span class="cwp-v2-staff-summary-label">Full Name</span><span class="cwp-v2-staff-summary-val">${escapeHtml(name)}</span></div>
         <div class="cwp-v2-staff-summary-item"><span class="cwp-v2-staff-summary-label">Primary Phone</span><span class="cwp-v2-staff-summary-val">${formatPhoneDisplay(phone)}</span></div>
         <div class="cwp-v2-staff-summary-item"><span class="cwp-v2-staff-summary-label">Designation</span><span class="cwp-v2-staff-summary-val">${escapeHtml(desig)}</span></div>
-        <div class="cwp-v2-staff-summary-item"><span class="cwp-v2-staff-summary-label">Zone / Scope</span><span class="cwp-v2-staff-summary-val">${escapeHtml(scope)}</span></div>
+        <div class="cwp-v2-staff-summary-item"><span class="cwp-v2-staff-summary-label">Supervisor</span><span class="cwp-v2-staff-summary-val">${escapeHtml(supLabel)}</span></div>
+        <div class="cwp-v2-staff-summary-item"><span class="cwp-v2-staff-summary-label">Team Name</span><span class="cwp-v2-staff-summary-val">${escapeHtml(team)}</span></div>
         <div class="cwp-v2-staff-summary-item" style="grid-column: 1 / -1;"><span class="cwp-v2-staff-summary-label">Service Capabilities</span><span class="cwp-v2-staff-summary-val">${escapeHtml(capLabels)}</span></div>
       </div>
     `;
@@ -1432,7 +1517,6 @@
       staffCode: document.getElementById('v2AddStaffCode')?.value.trim().toUpperCase() || undefined,
       active: document.getElementById('v2AddStaffStatus')?.value !== 'inactive',
       pin: document.getElementById('v2AddStaffPin')?.value.trim(),
-      operationalScope: document.getElementById('v2AddStaffScope')?.value.trim() || '',
       teamName: document.getElementById('v2AddStaffTeam')?.value.trim() || '',
       reportsToId: document.getElementById('v2AddStaffReportsTo')?.value || null,
       can_dcc: capBools.can_dcc,
@@ -1448,7 +1532,7 @@
         if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.success('Staff member created successfully.');
         if (window.CWP_ADMIN_V2.overlay) window.CWP_ADMIN_V2.overlay.close('v2ModalAddStaff');
         await loadData(true);
-        if (res && (res.staffCode || res.id)) selectStaff(res.staffCode || res.id);
+        if (res && (res.staffId || res.staffCode || res.id)) selectStaff(res.staffId || res.staffCode || res.id);
       });
     } catch (err) {
       if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.error(err.message || 'Failed to save staff member');
@@ -1470,9 +1554,13 @@
     document.getElementById('v2EditStaffWeeklyOff').value = s.weeklyOff || '';
     document.getElementById('v2EditStaffDesig').value = s.designationId || 'cleaner';
     document.getElementById('v2EditStaffStatus').value = (s.isActive !== false && s.active !== 'No') ? 'active' : 'inactive';
-    document.getElementById('v2EditStaffScope').value = s.operationalScope || '';
-    document.getElementById('v2EditStaffTeam').value = s.teamName || '';
-    document.getElementById('v2EditStaffReportsTo').value = s.reportsToId || '';
+    const editTeamEl = document.getElementById('v2EditStaffTeam');
+    if (editTeamEl) editTeamEl.value = s.teamName || '';
+    const editRepSel = document.getElementById('v2EditStaffReportsTo');
+    if (editRepSel) {
+      editRepSel.innerHTML = getSupervisorOptionsHtml(s.dbId || s.id);
+      editRepSel.value = s.reportsToId || '';
+    }
 
     // Load 4-boolean capabilities from BRD model (no permissive fallback)
     const capArr = Array.isArray(s.serviceCapabilities) ? s.serviceCapabilities : (Array.isArray(s.service_capabilities) ? s.service_capabilities : []);
@@ -1530,9 +1618,8 @@
       weeklyOff: document.getElementById('v2EditStaffWeeklyOff').value,
       designationId: document.getElementById('v2EditStaffDesig').value,
       active: document.getElementById('v2EditStaffStatus').value === 'active',
-      operationalScope: document.getElementById('v2EditStaffScope').value.trim(),
-      teamName: document.getElementById('v2EditStaffTeam').value.trim(),
-      reportsToId: document.getElementById('v2EditStaffReportsTo').value || null,
+      teamName: document.getElementById('v2EditStaffTeam')?.value.trim() || '',
+      reportsToId: document.getElementById('v2EditStaffReportsTo')?.value || null,
       can_dcc: capBools.can_dcc,
       can_car_wash: capBools.can_car_wash,
       can_solar: capBools.can_solar,
@@ -1574,19 +1661,29 @@
   }
 
   function populateFormDropdowns() {
-    const desigOpts = state.designations.map(d => `<option value="${escapeHtml(d.id)}">${escapeHtml(d.name)}</option>`).join('');
+    const desigList = (Array.isArray(state.designations) && state.designations.length > 0)
+      ? state.designations
+      : [
+          { id: 'cleaner', name: 'Cleaner', hierarchyLevel: 1, isSupervisory: false },
+          { id: 'supervisor', name: 'Supervisor', hierarchyLevel: 4, isSupervisory: true }
+        ];
+    const desigOpts = desigList.map(d => `<option value="${escapeHtml(d.id)}">${escapeHtml(d.name)}</option>`).join('');
     ['v2AddStaffDesig', 'v2EditStaffDesig'].forEach(id => {
       const el = document.getElementById(id);
-      if (el && desigOpts) el.innerHTML = desigOpts;
+      if (el && desigOpts) {
+        const prev = el.value;
+        el.innerHTML = desigOpts;
+        el.value = prev && Array.from(el.options || []).some(o => o.value === prev) ? prev : 'cleaner';
+      }
     });
 
-    const mgrOpts = '<option value="">None (Direct)</option>' + state.allStaff.map(s =>
-      `<option value="${escapeHtml(s.dbId || s.id)}">${escapeHtml(s.name)} (${escapeHtml(getStaffDisplayCode(s))})</option>`
-    ).join('');
-    ['v2AddStaffReportsTo', 'v2EditStaffReportsTo'].forEach(id => {
-      const el = document.getElementById(id);
-      if (el) el.innerHTML = mgrOpts;
-    });
+    const addRepEl = document.getElementById('v2AddStaffReportsTo');
+    if (addRepEl) addRepEl.innerHTML = getSupervisorOptionsHtml(null);
+    const editRepEl = document.getElementById('v2EditStaffReportsTo');
+    if (editRepEl) {
+      const excl = state.editForm?.staff ? (state.editForm.staff.dbId || state.editForm.staff.id) : null;
+      editRepEl.innerHTML = getSupervisorOptionsHtml(excl);
+    }
   }
 
   function bindToolbarEvents() {
@@ -1712,6 +1809,20 @@
     document.getElementById('v2StaffWizPrev')?.addEventListener('click', () => goToAddStaffStep(state.addWizard.currentStep - 1));
     document.getElementById('v2StaffWizNext')?.addEventListener('click', () => goToAddStaffStep(state.addWizard.currentStep + 1));
     document.getElementById('v2StaffWizSubmit')?.addEventListener('click', submitAddStaff);
+    document.getElementById('v2AddStaffDesig')?.addEventListener('change', (e) => {
+      const val = String(e.target.value || 'cleaner').toLowerCase();
+      const wtEl = document.getElementById('v2AddStaffWorkType');
+      if (val === 'supervisor') {
+        if (wtEl) {
+          wtEl.value = 'none';
+          handleWorkTypeChange('add', 'none');
+        }
+        const repSel = document.getElementById('v2AddStaffReportsTo');
+        if (repSel) repSel.value = '';
+      } else if (wtEl && wtEl.value === 'none') {
+        renderStaffCapabilities('add', 'dcc_only', { can_dcc: true, can_car_wash: false, can_solar: false, can_detailing: false });
+      }
+    });
     document.getElementById('v2AddStaffWorkType')?.addEventListener('change', (e) => {
       handleWorkTypeChange('add', e.target.value);
     });

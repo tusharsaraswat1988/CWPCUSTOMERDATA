@@ -32,6 +32,9 @@ function normalizeStaffRow(row) {
     is_active: row.status === 'Active',
     salary: row.salary_amount !== undefined ? row.salary_amount : null,
     date_of_joining: row.joining_date || null,
+    designation_id: row.designation_id ? String(row.designation_id).trim().toLowerCase() : 'cleaner',
+    reports_to_id: row.reports_to_id || null,
+    team_name: row.team_name || null,
     capabilities: {
       dcc: Boolean(row.can_dcc),
       car_wash: Boolean(row.can_car_wash),
@@ -144,7 +147,13 @@ async function createStaff({
   joiningDate = null,
   dateOfJoining = null,
   address = null,
-  documents = {}
+  documents = {},
+  designationId = 'cleaner',
+  designation_id,
+  reportsToId = null,
+  reports_to_id,
+  teamName = null,
+  team_name
 }, client = null) {
   const runner = client || db;
   const code = String(staffCode || '').trim().toUpperCase();
@@ -165,12 +174,17 @@ async function createStaff({
   const effJoining = joiningDate || dateOfJoining || null;
   const effWeeklyOff = weeklyOff !== undefined ? weeklyOff : weekly_off;
   const effDocs = (documents && typeof documents === 'object') ? documents : {};
+  const effDesignationId = String((designation_id !== undefined ? designation_id : designationId) || 'cleaner').trim().toLowerCase() || 'cleaner';
+  const effReportsToId = (reports_to_id !== undefined ? reports_to_id : reportsToId) || null;
+  const rawTeam = team_name !== undefined ? team_name : teamName;
+  const effTeamName = rawTeam ? String(rawTeam).trim() : null;
 
   const res = await runner.query(
     `INSERT INTO public.staff (
        staff_code, name, phone, can_dcc, can_car_wash, can_solar, can_detailing,
-       status, photo_url, weekly_off, salary_amount, joining_date, address, documents
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb)
+       status, photo_url, weekly_off, salary_amount, joining_date, address, documents,
+       designation_id, reports_to_id, team_name
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15, $16, $17)
      RETURNING *`,
     [
       code,
@@ -186,7 +200,10 @@ async function createStaff({
       effSalary,
       effJoining,
       address ? String(address).trim() : null,
-      JSON.stringify(effDocs)
+      JSON.stringify(effDocs),
+      effDesignationId,
+      effReportsToId,
+      effTeamName
     ]
   );
   return normalizeStaffRow(res.rows[0]);
@@ -220,7 +237,13 @@ async function updateStaff(id, updateData = {}, client = null) {
     dateOfJoining,
     date_of_joining,
     address,
-    documents
+    documents,
+    designationId,
+    designation_id,
+    reportsToId,
+    reports_to_id,
+    teamName,
+    team_name
   } = updateData;
 
   if (name !== undefined) {
@@ -282,6 +305,21 @@ async function updateStaff(id, updateData = {}, client = null) {
     const docsObj = typeof documents === 'string' ? JSON.parse(documents) : (documents || {});
     params.push(JSON.stringify(docsObj));
     updates.push(`documents = $${params.length}::jsonb`);
+  }
+  const effDesignationId = designation_id !== undefined ? designation_id : designationId;
+  if (effDesignationId !== undefined) {
+    params.push(String(effDesignationId || 'cleaner').trim().toLowerCase() || 'cleaner');
+    updates.push(`designation_id = $${params.length}`);
+  }
+  const effReportsToId = reports_to_id !== undefined ? reports_to_id : reportsToId;
+  if (effReportsToId !== undefined) {
+    params.push(effReportsToId || null);
+    updates.push(`reports_to_id = $${params.length}`);
+  }
+  const effTeamName = team_name !== undefined ? team_name : teamName;
+  if (effTeamName !== undefined) {
+    params.push(effTeamName ? String(effTeamName).trim() : null);
+    updates.push(`team_name = $${params.length}`);
   }
 
   updates.push('updated_at = CURRENT_TIMESTAMP');
