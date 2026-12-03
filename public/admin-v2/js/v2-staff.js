@@ -641,14 +641,15 @@
       }
 
       const isSup = isSupervisoryStaff(s);
-      const supTag = isSup ? '<span class="cwp-v2-badge" style="font-size:10px; background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; margin-left:4px;">Supervisor</span>' : '';
+      const supTag = isSup ? '<span class="cwp-v2-badge" style="font-size:10px; background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; margin-left:6px;">Supervisor</span>' : '';
+      const subDesig = !isSup ? `<span class="cwp-v2-staff-name-sub">• ${desig}</span>` : '';
 
       html += `
         <tr class="${selectedClass}" data-staff-id="${staffCode}" tabindex="0">
           <td>
             <div class="cwp-v2-staff-cell-name">
               <span class="cwp-v2-staff-name-main">${name}${supTag}</span>
-              <span class="cwp-v2-staff-name-sub">• ${desig}</span>
+              ${subDesig}
             </div>
           </td>
           <td><span class="cwp-v2-staff-code-pill">${displayCode}</span></td>
@@ -757,12 +758,13 @@
   }
 
   function switchDetailTab(tabName) {
-    state.activeDetailTab = tabName;
+    const normalizedTab = (tabName === 'performance' || tabName === 'leave') ? 'overview' : tabName;
+    state.activeDetailTab = normalizedTab;
     document.querySelectorAll('.cwp-v2-staff-detail-tab-btn').forEach(btn => {
-      btn.classList.toggle('is-active', btn.getAttribute('data-staff-detail-tab') === tabName);
+      btn.classList.toggle('is-active', btn.getAttribute('data-staff-detail-tab') === normalizedTab);
     });
     if (state.selectedStaff) {
-      renderDetailTabContent(state.selectedStaff, tabName);
+      renderDetailTabContent(state.selectedStaff, normalizedTab);
     }
   }
 
@@ -775,6 +777,7 @@
     const code = escapeHtml(getStaffDisplayCode(s) || '—');
     const cleanPhone = getCleanPhone10(s.phone);
     const isActive = s.isActive !== false && s.active !== 'No';
+    const isSup = isSupervisoryStaff(s);
     const statusBadge = s.isLocked
       ? `<span class="cwp-v2-badge is-warning" style="font-size:10px;">Locked</span>`
       : (isActive
@@ -793,7 +796,7 @@
           </div>
         </div>
       </div>
-      <div style="display:flex; align-items:center; gap:2px;">
+      <div style="display:flex; align-items:center; gap:2px; flex-shrink:0;">
         ${cleanPhone ? `
           <a href="tel:${cleanPhone}" class="cwp-v2-staff-action-btn" title="Call ${formatPhoneDisplay(s.phone)}">
             <span class="material-symbols-outlined">call</span>
@@ -809,7 +812,7 @@
           <button type="button" class="cwp-v2-staff-action-btn" id="v2StaffBtnOverflow" title="More Actions">
             <span class="material-symbols-outlined">more_vert</span>
           </button>
-          <div id="v2StaffOverflowMenu" style="display:none; position:absolute; right:0; top:100%; background:#fff; border:1px solid #e2e8f0; border-radius:6px; box-shadow:0 4px 10px rgba(0,0,0,0.12); z-index:20; min-width:170px; padding:4px 0;">
+          <div id="v2StaffOverflowMenu" style="display:none; position:absolute; right:0; top:100%; background:#fff; border:1px solid #e2e8f0; border-radius:6px; box-shadow:0 4px 12px rgba(15,23,42,0.14); z-index:20; min-width:170px; padding:4px 0;">
             <button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-sm" style="width:100%; justify-content:flex-start; border-radius:0;" id="v2StaffOfResetPin">
               <span class="material-symbols-outlined" style="font-size:16px;">pin</span>
               <span>Reset 6-Digit PIN</span>
@@ -847,7 +850,6 @@
         e.stopPropagation();
         ofMenu.style.display = ofMenu.style.display === 'none' ? 'block' : 'none';
       });
-      document.addEventListener('click', () => { ofMenu.style.display = 'none'; });
     }
 
     document.getElementById('v2StaffOfResetPin')?.addEventListener('click', () => openResetPinModal(s));
@@ -855,19 +857,35 @@
     document.getElementById('v2StaffOfToggleActive')?.addEventListener('click', () => toggleStaffStatus(s));
     document.getElementById('v2StaffOfDelete')?.addEventListener('click', () => deleteStaffConfirm(s));
 
-    // Bind staff and DCC-specific quick actions
+    // Role- and capability-aware footer quick actions
     const qaBookings = document.getElementById('v2StaffQaViewBookings');
     const qaRoute = document.getElementById('v2StaffQaChangeRoute');
+    const qaEditProfile = document.getElementById('v2StaffQaEditProfile');
     const qaLeave = document.getElementById('v2StaffQaMarkLeave');
-    const qaMore = document.getElementById('v2StaffQaMore');
 
-    if (qaBookings) qaBookings.onclick = () => window.CWP_ADMIN_V2.bookings?.navigateToStaffBookings(s.staffCode || s.id);
-    if (qaRoute) qaRoute.onclick = () => openChangeRouteModal(s);
-    if (qaLeave) qaLeave.onclick = () => toggleStaffStatus(s);
-    if (qaMore) qaMore.onclick = (e) => {
-      e.stopPropagation();
-      if (ofMenu) ofMenu.style.display = ofMenu.style.display === 'none' ? 'block' : 'none';
-    };
+    const hasOnDemandCap = Boolean(s.can_car_wash || s.can_solar || s.can_detailing || (s._specialJobs && s._specialJobs.length > 0) || (s._seeJobs && s._seeJobs.length > 0));
+    const hasDccWork = Boolean(s.can_dcc || (s._assignedRoutes && s._assignedRoutes.length > 0) || (s._assignedCustomers && s._assignedCustomers.length > 0));
+
+    if (qaBookings) {
+      qaBookings.style.display = (!isSup && hasOnDemandCap) ? 'inline-flex' : 'none';
+      qaBookings.onclick = () => window.CWP_ADMIN_V2.bookings?.navigateToStaffBookings(s.staffCode || s.id);
+    }
+    if (qaRoute) {
+      qaRoute.style.display = (!isSup && hasDccWork) ? 'inline-flex' : 'none';
+      qaRoute.onclick = () => openChangeRouteModal(s);
+    }
+    if (qaEditProfile) {
+      qaEditProfile.style.display = isSup ? 'inline-flex' : 'none';
+      qaEditProfile.onclick = () => openEditStaffModal(s);
+    }
+    if (qaLeave) {
+      qaLeave.style.display = 'inline-flex';
+      qaLeave.innerHTML = `
+        <span class="material-symbols-outlined">${isActive ? 'pause_circle' : 'play_circle'}</span>
+        <span>${isActive ? 'Mark Inactive' : 'Activate Staff'}</span>
+      `;
+      qaLeave.onclick = () => toggleStaffStatus(s);
+    }
   }
 
   function renderDetailTabContent(s, tab) {
@@ -878,99 +896,123 @@
     const completed = s._completedToday || 0;
     const remaining = Math.max(0, target - completed);
     const pct = target > 0 ? Math.min(100, Math.round((completed / target) * 100)) : 0;
+    const isSup = isSupervisoryStaff(s);
+    const subsList = Array.isArray(s._subordinates) ? s._subordinates : [];
+    const activeTab = (tab === 'performance' || tab === 'leave') ? 'overview' : tab;
 
-    if (tab === 'overview') {
-      const caps = Array.isArray(s.serviceCapabilities) && s.serviceCapabilities.length > 0
-        ? s.serviceCapabilities.map(c => c.replace(/_/g, ' ')).join(', ')
-        : 'None';
+    if (activeTab === 'overview') {
+      const capLabels = CAPABILITY_DEFS
+        .filter(def => {
+          if (s[def.key] !== undefined) return Boolean(s[def.key]);
+          const arr = Array.isArray(s.serviceCapabilities) ? s.serviceCapabilities : [];
+          return (def.key === 'can_dcc' && arr.includes('daily_car_cleaning')) ||
+                 (def.key === 'can_car_wash' && arr.includes('car_washing')) ||
+                 (def.key === 'can_solar' && arr.includes('solar_cleaning')) ||
+                 (def.key === 'can_detailing' && arr.includes('detailing'));
+        })
+        .map(def => `<span class="cwp-v2-staff-cap-pill"><span class="material-symbols-outlined" style="font-size:13px;" aria-hidden="true">${escapeHtml(def.icon)}</span>${escapeHtml(def.label)}</span>`);
       const supDisplay = s.reportsToName
         ? `${s.reportsToName}${s.reportsToCode ? ` (${s.reportsToCode})` : ''}`
         : 'Direct / Operations';
-      const subsList = Array.isArray(s._subordinates) ? s._subordinates : [];
+      const showSecNotice = Boolean(s.isLocked || s.hasActiveSession || Number(s.failedAttempts || 0) > 0);
+
       body.innerHTML = `
         <div class="cwp-v2-staff-summary-grid">
           <div class="cwp-v2-staff-summary-item">
-            <span class="cwp-v2-staff-summary-label">Staff ID</span>
-            <span class="cwp-v2-staff-summary-val" style="font-family:monospace;">${escapeHtml(getStaffDisplayCode(s))}</span>
-          </div>
-          <div class="cwp-v2-staff-summary-item">
-            <span class="cwp-v2-staff-summary-label">Joining Date</span>
-            <span class="cwp-v2-staff-summary-val">${escapeHtml(s.dateOfJoining || 'Not recorded')}</span>
-          </div>
-          <div class="cwp-v2-staff-summary-item">
-            <span class="cwp-v2-staff-summary-label">Designation (Level ${s.designationLevel || 1})</span>
-            <span class="cwp-v2-staff-summary-val">${escapeHtml(s.designationName || 'Cleaner')}</span>
-          </div>
-          <div class="cwp-v2-staff-summary-item">
-            <span class="cwp-v2-staff-summary-label">Supervisor</span>
-            <span class="cwp-v2-staff-summary-val">${escapeHtml(supDisplay)}</span>
-          </div>
-          <div class="cwp-v2-staff-summary-item">
-            <span class="cwp-v2-staff-summary-label">Zone / Route</span>
-            <span class="cwp-v2-staff-summary-val">${escapeHtml(s._routeDisplay || 'Unassigned')}</span>
+            <span class="cwp-v2-staff-summary-label">Phone</span>
+            <span class="cwp-v2-staff-summary-val" style="font-family:monospace;">${escapeHtml(formatPhoneDisplay(s.phone) || 'Not set')}</span>
           </div>
           <div class="cwp-v2-staff-summary-item">
             <span class="cwp-v2-staff-summary-label">Weekly Off</span>
             <span class="cwp-v2-staff-summary-val">${escapeHtml(s.weeklyOff || 'Not set')}</span>
           </div>
-          ${s.teamName ? `
-            <div class="cwp-v2-staff-summary-item" style="grid-column:1 / -1;">
+          ${!isSup ? `
+            <div class="cwp-v2-staff-summary-item">
+              <span class="cwp-v2-staff-summary-label">Supervisor</span>
+              <span class="cwp-v2-staff-summary-val">${escapeHtml(supDisplay)}</span>
+            </div>
+            <div class="cwp-v2-staff-summary-item">
+              <span class="cwp-v2-staff-summary-label">Zone / Route</span>
+              <span class="cwp-v2-staff-summary-val">${escapeHtml(s._routeDisplay || 'Unassigned')}</span>
+            </div>
+          ` : `
+            <div class="cwp-v2-staff-summary-item">
+              <span class="cwp-v2-staff-summary-label">Team</span>
+              <span class="cwp-v2-staff-summary-val">${escapeHtml(s.teamName || 'General')}</span>
+            </div>
+            <div class="cwp-v2-staff-summary-item">
+              <span class="cwp-v2-staff-summary-label">Team Size</span>
+              <span class="cwp-v2-staff-summary-val">${subsList.length} ${subsList.length === 1 ? 'cleaner' : 'cleaners'}</span>
+            </div>
+          `}
+          <div class="cwp-v2-staff-summary-item">
+            <span class="cwp-v2-staff-summary-label">Joining Date</span>
+            <span class="cwp-v2-staff-summary-val">${escapeHtml(s.dateOfJoining || 'Not recorded')}</span>
+          </div>
+          ${!isSup && s.teamName ? `
+            <div class="cwp-v2-staff-summary-item">
               <span class="cwp-v2-staff-summary-label">Team Name</span>
               <span class="cwp-v2-staff-summary-val">${escapeHtml(s.teamName)}</span>
             </div>
           ` : ''}
-          <div class="cwp-v2-staff-summary-item" style="grid-column:1 / -1;">
-            <span class="cwp-v2-staff-summary-label">Service Capabilities (${escapeHtml(s.workType || 'none')})</span>
-            <span class="cwp-v2-staff-summary-val" style="text-transform:capitalize; font-weight:500;">${escapeHtml(caps)}</span>
-          </div>
+          ${!isSup ? `
+            <div class="cwp-v2-staff-summary-item" style="grid-column:1 / -1;">
+              <span class="cwp-v2-staff-summary-label">Work Capabilities</span>
+              <div class="cwp-v2-staff-cap-pills">
+                ${capLabels.length > 0 ? capLabels.join('') : '<span style="font-size:12px; color:#64748b;">No service capabilities enabled</span>'}
+              </div>
+            </div>
+          ` : ''}
         </div>
 
-        ${isSupervisoryStaff(s) ? `
+        ${isSup ? `
           <div>
             <div class="cwp-v2-staff-section-title">
               <span>Assigned Cleaners (${subsList.length})</span>
             </div>
             ${subsList.length > 0 ? subsList.map(sub => `
-              <div style="padding:7px 10px; border:1px solid #e2e8f0; border-radius:6px; font-size:12px; margin-bottom:5px; display:flex; justify-content:space-between; align-items:center;">
-                <span><strong>${escapeHtml(sub.name)}</strong> (${escapeHtml(getStaffDisplayCode(sub))})</span>
-                <span style="color:#64748b; font-size:11px;">${escapeHtml(sub._routeDisplay || 'Unassigned')}</span>
+              <div style="padding:9px 12px; border:1px solid #e2e8f0; border-radius:8px; font-size:12.5px; margin-bottom:6px; display:flex; justify-content:space-between; align-items:center; background:#fff;">
+                <span><strong>${escapeHtml(sub.name)}</strong> <span style="color:#64748b;">(${escapeHtml(getStaffDisplayCode(sub))})</span></span>
+                <span style="color:#475569; font-size:11.5px;">${escapeHtml(sub._routeDisplay || 'Unassigned')}</span>
               </div>
-            `).join('') : '<div style="font-size:12px; color:#64748b;">No cleaners assigned to this supervisor yet.</div>'}
+            `).join('') : '<div style="font-size:12.5px; color:#64748b; padding:10px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px;">No cleaners assigned to this supervisor yet.</div>'}
           </div>
-        ` : ''}
+        ` : `
+          <div>
+            <div class="cwp-v2-staff-section-title">
+              <span>Today's Work Progress</span>
+              <span>${pct}%</span>
+            </div>
+            <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:12px 14px;">
+              <div style="display:flex; justify-content:space-between; font-size:12.5px; margin-bottom:8px;">
+                <span>Completed: <strong>${completed}</strong> / ${target}</span>
+                <span style="color:#64748b;">Remaining: ${remaining}</span>
+              </div>
+              <div class="cwp-v2-staff-mini-bar" style="width:100%; height:8px;">
+                <div class="cwp-v2-staff-mini-fill" style="width:${pct}%;"></div>
+              </div>
+            </div>
+          </div>
+        `}
 
         <div>
           <div class="cwp-v2-staff-section-title">
-            <span>Today's Work Progress</span>
-            <span>${pct}%</span>
+            <span>Login &amp; Access</span>
           </div>
-          <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:10px;">
-            <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:6px;">
-              <span>Completed: <strong>${completed}</strong> / ${target}</span>
-              <span style="color:#64748b;">Remaining: ${remaining}</span>
-            </div>
-            <div class="cwp-v2-staff-mini-bar" style="width:100%; height:7px;">
-              <div class="cwp-v2-staff-mini-fill" style="width:${pct}%;"></div>
-            </div>
-          </div>
-        </div>
-
-        <div>
-          <div class="cwp-v2-staff-section-title">
-            <span>Credentials &amp; Access Security</span>
-          </div>
-          <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:10px; display:flex; flex-direction:column; gap:6px; font-size:12px;">
+          <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px 14px; display:flex; flex-direction:column; gap:6px; font-size:12.5px;">
             <div style="display:flex; justify-content:space-between; align-items:center;">
               <span>Login PIN: <strong id="v2StaffMaskedPin" style="font-family:monospace;">••••••</strong></span>
               <div style="display:flex; gap:6px;">
                 <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" id="v2StaffBtnRevealPin">Reveal PIN</button>
-                <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" id="v2StaffBtnQuickResetPin">Reset</button>
+                <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" id="v2StaffBtnQuickResetPin">Reset PIN</button>
               </div>
             </div>
-            <div style="display:flex; justify-content:space-between; color:#64748b; font-size:11px;">
-              <span>Session: ${s.hasActiveSession ? 'Active on ' + escapeHtml(s.activeDeviceId || 'device') : 'No active session'}</span>
-              <span>Failed attempts: ${s.failedAttempts || 0}</span>
-            </div>
+            ${showSecNotice ? `
+              <div style="display:flex; justify-content:space-between; color:#64748b; font-size:11.5px; border-top:1px solid #e2e8f0; padding-top:6px;">
+                <span>${s.hasActiveSession ? 'Active on ' + escapeHtml(s.activeDeviceId || 'mobile') : 'No active session'}</span>
+                <span style="${s.isLocked || Number(s.failedAttempts || 0) > 0 ? 'color:#b45309; font-weight:600;' : ''}">${s.isLocked ? 'Account Locked' : `Failed attempts: ${s.failedAttempts || 0}`}</span>
+              </div>
+            ` : ''}
           </div>
         </div>
       `;
@@ -978,40 +1020,88 @@
       document.getElementById('v2StaffBtnRevealPin')?.addEventListener('click', () => revealStaffPin(s));
       document.getElementById('v2StaffBtnQuickResetPin')?.addEventListener('click', () => openResetPinModal(s));
 
-    } else if (tab === 'assignments') {
+    } else if (activeTab === 'assignments') {
       const custList = s._assignedCustomers || [];
       const routeList = s._assignedRoutes || [];
+      const reports = s._todayReports || [];
+      const withPhoto = reports.filter(r => Boolean(r.photoUrl || r.photo_url)).length;
+      const seeJobs = s._seeJobs || [];
+      const legacyJobs = s._specialJobs || [];
+      const allJobs = seeJobs.length > 0 ? seeJobs : legacyJobs;
+      const doneJobsCount = allJobs.filter(j => String(j.status || '').toLowerCase() === 'completed').length;
+      const openJobsCount = Math.max(0, allJobs.length - doneJobsCount);
+      const proofJobsCount = seeJobs.filter(j => {
+        const proof = j.latest_proof_photos || {};
+        return (Array.isArray(proof.before) && proof.before.length) || (Array.isArray(proof.after) && proof.after.length);
+      }).length;
+
       body.innerHTML = `
-        <div class="cwp-v2-staff-section-title">
-          <span>Assigned Routes (${routeList.length})</span>
-        </div>
-        ${routeList.length > 0 ? routeList.map(r => `
-          <div style="padding:8px 10px; border:1px solid #e2e8f0; border-radius:6px; font-size:12px; display:flex; justify-content:space-between;">
-            <strong>${escapeHtml(r.route_name || r.name)}</strong>
-            <span style="color:#64748b;">${escapeHtml(r.zone_name || r.area || (r.stop_count != null ? `${r.stop_count} stops` : ''))}</span>
+        <div class="cwp-v2-staff-metric-strip">
+          <div class="cwp-v2-staff-metric-box">
+            <span class="cwp-v2-staff-summary-label">${isSup ? 'Team Size' : "Today's DCC"}</span>
+            <span class="cwp-v2-staff-summary-val">${isSup ? `${subsList.length} cleaners` : `${completed} / ${target}`}</span>
           </div>
-        `).join('') : '<div style="font-size:12px; color:#64748b;">No dedicated route assigned.</div>'}
+          <div class="cwp-v2-staff-metric-box">
+            <span class="cwp-v2-staff-summary-label">Photo Proofs</span>
+            <span class="cwp-v2-staff-summary-val">${withPhoto + proofJobsCount}</span>
+          </div>
+          <div class="cwp-v2-staff-metric-box">
+            <span class="cwp-v2-staff-summary-label">On-Demand Jobs</span>
+            <span class="cwp-v2-staff-summary-val">${openJobsCount} open · ${doneJobsCount} done</span>
+          </div>
+        </div>
 
-        <div class="cwp-v2-staff-section-title" style="margin-top:8px;">
-          <span>Assigned Daily Clean Customers (${custList.length})</span>
-        </div>
-        ${custList.length > 0 ? custList.slice(0, 20).map(c => `
-          <div style="padding:7px 10px; border:1px solid #e2e8f0; border-radius:6px; font-size:12px;">
-            <div style="font-weight:600;">${c.sequenceOrder != null ? `#${escapeHtml(c.sequenceOrder)} · ` : ''}${escapeHtml(c.customerName || c.name)}</div>
-            <div style="font-size:11px; color:#64748b;">${escapeHtml(c.vehicleNumber || c.vehicle || 'No vehicle')} • ${escapeHtml(c.address || c.locality || '')}</div>
+        <div>
+          <div class="cwp-v2-staff-section-title">
+            <span>Assigned Routes (${routeList.length})</span>
           </div>
-        `).join('') : '<div style="font-size:12px; color:#64748b;">No active DCC customers assigned.</div>'}
+          ${routeList.length > 0 ? routeList.map(r => {
+            const rName = r.route_name || r.name || 'Route';
+            const stopCount = r.stop_count != null ? `${r.stop_count} stops` : '';
+            const area = (r.zone_name || r.area || '').trim();
+            const rightLabel = (area && area.toLowerCase() !== String(rName).toLowerCase()) ? `${area}${stopCount ? ` · ${stopCount}` : ''}` : (stopCount || `${custList.length} stops`);
+            return `
+              <div style="padding:9px 12px; border:1px solid #e2e8f0; border-radius:8px; font-size:12.5px; display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; background:#fff;">
+                <strong>${escapeHtml(rName)}</strong>
+                <span style="color:#64748b; font-size:11.5px;">${escapeHtml(rightLabel)}</span>
+              </div>
+            `;
+          }).join('') : '<div style="font-size:12px; color:#64748b;">No dedicated route assigned.</div>'}
+        </div>
 
-        <div class="cwp-v2-staff-section-title" style="margin-top:8px;">
-          <span>Canonical SEE Jobs (${(s._seeJobs || []).length})</span>
-        </div>
-        ${(s._seeJobs || []).length ? s._seeJobs.slice(0, 20).map(job => `
-          <div style="padding:7px 10px; border:1px solid #e2e8f0; border-radius:6px; font-size:12px; margin-bottom:5px;">
-            <div style="font-weight:600;">${escapeHtml(job.service_name_snapshot || job.service_type || 'Service job')} · ${escapeHtml(job.status || 'unknown')}</div>
-            <div style="font-size:11px; color:#64748b;">${escapeHtml(job.customer_name || 'Customer')} · ${escapeHtml(job.scheduled_date || 'Unscheduled')} · Job ${escapeHtml(job.id || job.jobId || job.job_id)}</div>
-            <button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" data-staff-booking-id="${escapeHtml(job.id || job.jobId || job.job_id)}">View Booking</button>
+        <div>
+          <div class="cwp-v2-staff-section-title">
+            <span>Daily Car Clean Stops (${custList.length})</span>
           </div>
-        `).join('') : '<div style="font-size:12px; color:#64748b;">No canonical SEE jobs assigned.</div>'}
+          ${custList.length > 0 ? custList.slice(0, 25).map(c => `
+            <div style="padding:8px 12px; border:1px solid #e2e8f0; border-radius:8px; font-size:12.5px; margin-bottom:6px; background:#fff;">
+              <div style="font-weight:600; color:#0f172a;">${c.sequenceOrder != null ? `#${escapeHtml(c.sequenceOrder)} · ` : ''}${escapeHtml(c.customerName || c.name || 'Customer')}</div>
+              <div style="font-size:11.5px; color:#64748b; margin-top:2px;">${escapeHtml(c.vehicleNumber || c.vehicle || 'No vehicle')} • ${escapeHtml(c.address || c.locality || 'No address')}</div>
+            </div>
+          `).join('') + (custList.length > 25 ? `<div style="font-size:11.5px; color:#64748b; padding-top:4px;">Showing first 25 of ${custList.length} stops. View full sequence in DCC Route Plan.</div>` : '') : '<div style="font-size:12px; color:#64748b;">No active DCC customers assigned.</div>'}
+        </div>
+
+        <div>
+          <div class="cwp-v2-staff-section-title">
+            <span>On-Demand Service Jobs (${allJobs.length})</span>
+          </div>
+          ${allJobs.length > 0 ? allJobs.slice(0, 20).map(job => {
+            const jobId = job.id || job.jobId || job.job_id || '';
+            const svcTitle = job.service_name_snapshot || job.service_type || job.service || 'Service Job';
+            const custName = job.customer_name || job.customerName || 'Customer';
+            const sched = job.scheduled_date || job.scheduledDate || 'Unscheduled';
+            const statusText = String(job.status || 'scheduled').replace(/_/g, ' ');
+            return `
+              <div style="padding:9px 12px; border:1px solid #e2e8f0; border-radius:8px; font-size:12.5px; margin-bottom:6px; display:flex; justify-content:space-between; align-items:center; gap:8px; background:#fff;">
+                <div style="min-width:0;">
+                  <div style="font-weight:600; color:#0f172a;">${escapeHtml(svcTitle)} · <span style="text-transform:capitalize; color:#475569; font-weight:500;">${escapeHtml(statusText)}</span></div>
+                  <div style="font-size:11.5px; color:#64748b; margin-top:2px;">${escapeHtml(custName)} · ${escapeHtml(sched)}</div>
+                </div>
+                ${jobId ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" data-staff-booking-id="${escapeHtml(jobId)}">View</button>` : ''}
+              </div>
+            `;
+          }).join('') : '<div style="font-size:12px; color:#64748b;">No on-demand service jobs assigned.</div>'}
+        </div>
       `;
 
       body.onclick = (event) => {
@@ -1019,105 +1109,83 @@
         if (bookingButton) window.CWP_ADMIN_V2.bookings?.navigateToBooking(bookingButton.getAttribute('data-staff-booking-id'));
       };
 
-    } else if (tab === 'performance') {
-      const reports = s._todayReports || [];
-      const withPhoto = reports.filter(r => Boolean(r.photoUrl || r.photo_url)).length;
-      const jobs = s._specialJobs || [];
-      const jobsDone = jobs.filter(j => String(j.status || '').toLowerCase() === 'completed').length;
-      const seeJobs = s._seeJobs || [];
-      const seeDone = seeJobs.filter(j => String(j.status || '').toLowerCase() === 'completed').length;
-      const seeWithProof = seeJobs.filter(j => {
-        const proof = j.latest_proof_photos || {};
-        return (Array.isArray(proof.before) && proof.before.length) || (Array.isArray(proof.after) && proof.after.length);
-      }).length;
-
-      body.innerHTML = `
-        <div class="cwp-v2-staff-summary-grid">
-          <div class="cwp-v2-staff-summary-item">
-            <span class="cwp-v2-staff-summary-label">Today's Completion</span>
-            <span class="cwp-v2-staff-summary-val">${pct}% (${completed}/${target})</span>
-          </div>
-          <div class="cwp-v2-staff-summary-item">
-            <span class="cwp-v2-staff-summary-label">Photo Proof Submitted</span>
-            <span class="cwp-v2-staff-summary-val">${withPhoto} of ${reports.length}</span>
-          </div>
-          <div class="cwp-v2-staff-summary-item">
-            <span class="cwp-v2-staff-summary-label">Special Jobs Assigned</span>
-            <span class="cwp-v2-staff-summary-val">${jobs.length}</span>
-          </div>
-          <div class="cwp-v2-staff-summary-item">
-            <span class="cwp-v2-staff-summary-label">Special Jobs Completed</span>
-            <span class="cwp-v2-staff-summary-val">${jobsDone}</span>
-          </div>
-          <div class="cwp-v2-staff-summary-item">
-            <span class="cwp-v2-staff-summary-label">Canonical SEE Jobs</span>
-            <span class="cwp-v2-staff-summary-val">${seeDone} completed · ${seeJobs.length} assigned</span>
-          </div>
-          <div class="cwp-v2-staff-summary-item">
-            <span class="cwp-v2-staff-summary-label">SEE Jobs with Photo Proof</span>
-            <span class="cwp-v2-staff-summary-val">${seeWithProof} of ${seeJobs.length}</span>
-          </div>
-        </div>
-        <div style="font-size:11px; color:#64748b; padding:6px 2px;">
-          DCC, legacy special-job, and canonical SEE records are shown from separate sources to avoid double counting.${state.seeJobsLoadError ? ` SEE data unavailable: ${escapeHtml(state.seeJobsLoadError)}` : ''}
-        </div>
-      `;
-
-    } else if (tab === 'leave') {
-      const isActive = s.isActive !== false && s.active !== 'No';
-      body.innerHTML = `
-        <div class="cwp-v2-staff-summary-grid">
-          <div class="cwp-v2-staff-summary-item">
-            <span class="cwp-v2-staff-summary-label">Availability Status</span>
-            <span class="cwp-v2-staff-summary-val">${isActive ? 'Active / Available' : 'Inactive / On Leave'}</span>
-          </div>
-          <div class="cwp-v2-staff-summary-item">
-            <span class="cwp-v2-staff-summary-label">Weekly Off</span>
-            <span class="cwp-v2-staff-summary-val">${escapeHtml(s.weeklyOff || 'Not configured')}</span>
-          </div>
-        </div>
-        <div style="background:#fffbeb; border:1px solid #fde68a; border-radius:6px; padding:10px; font-size:12px; color:#92400e;">
-          <strong>Backend Capability Notice:</strong> A dedicated historical leave/attendance ledger is not yet present in the backend schema. Use <strong>Mark Leave / Status</strong> below to toggle active availability via <code>toggleStaffActive</code>.
-        </div>
-      `;
-
-    } else if (tab === 'activity') {
+    } else if (activeTab === 'activity') {
       const events = [];
-      if (s.createdAt) {
-        events.push({ icon: 'person_add', color: '#2563eb', title: 'Staff Profile Created', time: new Date(s.createdAt).toLocaleString('en-IN') });
-      }
+      const custByVehicleOrId = new Map();
+      (s._assignedCustomers || []).forEach(c => {
+        const label = c.customerName || c.name;
+        if (label) {
+          if (c.customerId || c.id) custByVehicleOrId.set(String(c.customerId || c.id), label);
+          if (c.vehicleNumber || c.vehicle) custByVehicleOrId.set(String(c.vehicleNumber || c.vehicle).toUpperCase(), label);
+        }
+      });
+
       if (s.hasActiveSession) {
         events.push({ icon: 'devices', color: '#16a34a', title: `Active Staff Portal Session (${escapeHtml(s.activeDeviceId || 'mobile')})`, time: 'Currently active' });
       }
-      (s._todayReports || []).slice(0, 8).forEach(r => {
-        events.push({
-          icon: 'check_circle',
-          color: '#16a34a',
-          title: `Daily Clean: ${escapeHtml(r.customerName || r.vehicle || 'Customer')} (${escapeHtml(r.status || 'completed')})`,
-          time: r.cleanedAt || r.createdAt || 'Today'
-        });
+
+      const reports = s._todayReports || [];
+      const pendingReports = [];
+      const actionedReports = [];
+      reports.forEach(r => {
+        const st = String(r.status || '').trim().toLowerCase();
+        if (!st || st === 'auto_generated') pendingReports.push(r);
+        else actionedReports.push(r);
       });
-      (s._seeJobs || []).slice(0, 12).forEach(job => {
-        const proof = job.latest_proof_photos || {};
-        const beforeCount = Array.isArray(proof.before) ? proof.before.length : 0;
-        const afterCount = Array.isArray(proof.after) ? proof.after.length : 0;
+
+      actionedReports.slice(0, 12).forEach(r => {
+        const st = String(r.status || 'completed').trim().toLowerCase();
+        const isDone = !NON_COMPLETED_REPORT_STATUSES.has(st);
+        const veh = r.vehicleNumber || r.vehicle_number || r.vehicle || '';
+        const resolvedCust = r.customerName || r.customer_name || (veh && custByVehicleOrId.get(String(veh).toUpperCase())) || (r.customer_id && custByVehicleOrId.get(String(r.customer_id))) || 'Vehicle Stop';
+        const statusLabel = st.replace(/_/g, ' ');
         events.push({
-          icon: job.status === 'completed' ? 'check_circle' : 'event_note',
-          color: job.status === 'completed' ? '#16a34a' : '#2563eb',
-          title: `SEE: ${escapeHtml(job.service_name_snapshot || job.service_type || 'Service job')} · ${escapeHtml(job.status || 'unknown')}`,
-          time: `${escapeHtml(job.scheduled_date || 'Unscheduled')} · ${beforeCount} before / ${afterCount} after proof${job.latest_execution_id ? ` · Execution ${escapeHtml(job.latest_execution_id)}` : ''}`
+          icon: isDone ? 'check_circle' : 'info',
+          color: isDone ? '#16a34a' : '#d97706',
+          title: `${escapeHtml(resolvedCust)}${veh ? ` (${escapeHtml(veh)})` : ''} — ${escapeHtml(statusLabel)}`,
+          time: r.cleanedAt || r.cleaned_at || r.createdAt || 'Today'
         });
       });
 
+      const actJobs = (s._seeJobs && s._seeJobs.length) ? s._seeJobs : (s._specialJobs || []);
+      actJobs.slice(0, 12).forEach(job => {
+        const svcTitle = job.service_name_snapshot || job.service_type || job.service || 'Service Job';
+        const custName = job.customer_name || job.customerName || 'Customer';
+        const statusText = String(job.status || 'scheduled').replace(/_/g, ' ');
+        const proof = job.latest_proof_photos || {};
+        const beforeCount = Array.isArray(proof.before) ? proof.before.length : 0;
+        const afterCount = Array.isArray(proof.after) ? proof.after.length : 0;
+        const proofMeta = (beforeCount > 0 || afterCount > 0) ? ` · ${beforeCount} before / ${afterCount} after photos` : '';
+        events.push({
+          icon: String(job.status || '').toLowerCase() === 'completed' ? 'check_circle' : 'event_note',
+          color: String(job.status || '').toLowerCase() === 'completed' ? '#16a34a' : '#2563eb',
+          title: `${escapeHtml(svcTitle)} — ${escapeHtml(statusText)} (${escapeHtml(custName)})`,
+          time: `${escapeHtml(job.scheduled_date || job.scheduledDate || 'Unscheduled')}${proofMeta}`
+        });
+      });
+
+      if (pendingReports.length > 0 && actionedReports.length === 0) {
+        events.push({
+          icon: 'schedule',
+          color: '#64748b',
+          title: `${pendingReports.length} scheduled DCC ${pendingReports.length === 1 ? 'stop' : 'stops'} pending for today`,
+          time: 'Awaiting cleaner punch'
+        });
+      }
+
+      if (s.createdAt) {
+        events.push({ icon: 'person_add', color: '#2563eb', title: 'Staff Profile Created', time: new Date(s.createdAt).toLocaleString('en-IN') });
+      }
+
       body.innerHTML = events.length > 0 ? events.map(ev => `
-        <div style="display:flex; align-items:flex-start; gap:8px; padding:6px 0; border-bottom:1px dotted #e2e8f0; font-size:12px;">
-          <span class="material-symbols-outlined" style="font-size:16px; color:${ev.color}; margin-top:1px;">${ev.icon}</span>
+        <div style="display:flex; align-items:flex-start; gap:10px; padding:8px 0; border-bottom:1px dotted #e2e8f0; font-size:12.5px;">
+          <span class="material-symbols-outlined" style="font-size:18px; color:${ev.color}; margin-top:1px;">${ev.icon}</span>
           <div>
             <div style="font-weight:500; color:#1e293b;">${ev.title}</div>
-            <div style="font-size:11px; color:#94a3b8;">${escapeHtml(ev.time)}</div>
+            <div style="font-size:11.5px; color:#64748b; margin-top:1px;">${escapeHtml(ev.time)}</div>
           </div>
         </div>
-      `).join('') : '<div style="font-size:12px; color:#64748b;">No recent activity recorded for this staff member.</div>';
+      `).join('') : '<div style="font-size:12.5px; color:#64748b;">No recent activity recorded for this staff member.</div>';
     }
   }
 
@@ -1927,6 +1995,12 @@
 
     document.querySelectorAll('.cwp-v2-staff-detail-tab-btn').forEach(btn => {
       btn.addEventListener('click', () => switchDetailTab(btn.getAttribute('data-staff-detail-tab')));
+    });
+
+    document.getElementById('v2StaffDetailBackdrop')?.addEventListener('click', closeDetailPanel);
+    document.addEventListener('click', () => {
+      const ofMenu = document.getElementById('v2StaffOverflowMenu');
+      if (ofMenu) ofMenu.style.display = 'none';
     });
 
     document.getElementById('v2StaffPagePrev')?.addEventListener('click', () => {

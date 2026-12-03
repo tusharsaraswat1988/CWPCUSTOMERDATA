@@ -18,7 +18,12 @@ const serverJs = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
 const migrationSql = fs.readFileSync(path.join(root, 'migrations', '036_add_staff_designation_and_hierarchy.sql'), 'utf8');
 
 // 1. Static HTML, server forwarding & migration checks
-assert(indexHtml.includes('v2-staff.js?v=2.3.9'), 'index.html must bump v2-staff.js?v=2.3.9');
+assert(indexHtml.includes('v2-staff.js?v=2.4.0'), 'index.html must bump v2-staff.js?v=2.4.0');
+assert(indexHtml.includes('v2-staff.css?v=2.2.2'), 'index.html must bump v2-staff.css?v=2.2.2');
+assert(indexHtml.includes('id="v2StaffDetailBackdrop"'), 'Staff detail must render slide-over backdrop');
+assert(!indexHtml.includes('id="v2StaffQaMore"'), 'Duplicate More Actions footer button must be removed');
+assert(!indexHtml.includes('data-staff-detail-tab="leave"'), 'Empty Leave tab must be removed');
+assert(!indexHtml.includes('data-staff-detail-tab="performance"'), 'Redundant Performance tab must be consolidated into Work & Routes');
 assert(!indexHtml.includes('id="v2AddStaffScope"'), 'Dead v2AddStaffScope input must be removed');
 assert(!indexHtml.includes('id="v2EditStaffScope"'), 'Dead v2EditStaffScope input must be removed');
 assert(serverJs.includes('explicitHierarchy.designationId = rawDesigId'), 'server.js saveStaffMember must forward designationId to adminService.saveStaffMember');
@@ -293,6 +298,7 @@ async function runFrontendUiTests() {
   const makeEl = (id, tagName = 'DIV') => {
     const classes = new Set();
     const listeners = new Map();
+    const attrs = new Map();
     const children = [];
     let _innerHtml = '';
     const el = {
@@ -333,8 +339,9 @@ async function runFrontendUiTests() {
         }
         return null;
       },
-      setAttribute: () => {},
-      removeAttribute: () => {},
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+      removeAttribute: (k) => attrs.delete(k),
       querySelector: (sel) => {
         if (sel === 'input') return el._inputChild || null;
         return null;
@@ -370,7 +377,9 @@ async function runFrontendUiTests() {
     'v2EditStaffReportsTo', 'v2EditStaffCode', 'v2EditStaffName', 'v2EditStaffPhone',
     'v2EditStaffEmail', 'v2EditStaffJoining', 'v2EditStaffWeeklyOff', 'v2EditStaffStatus',
     'v2EditStaffTeam', 'v2EditStaffWorkType', 'v2EditStaffWorkTypeDesc', 'v2EditStaffCapGrid',
-    'v2EditStaffCapHint', 'v2EditStaffCapError', 'v2EditStaffCapField', 'v2EditStaffDesigNotice'
+    'v2EditStaffCapHint', 'v2EditStaffCapError', 'v2EditStaffCapField', 'v2EditStaffDesigNotice',
+    'v2StaffDetailHeader', 'v2StaffDetailScroll', 'v2StaffQaViewBookings', 'v2StaffQaChangeRoute',
+    'v2StaffQaEditProfile', 'v2StaffQaMarkLeave'
   ]) {
     elements.set(id, makeEl(id));
   }
@@ -428,13 +437,19 @@ async function runFrontendUiTests() {
   };
   win.window = win;
 
+  const tabBtns = ['overview', 'assignments', 'activity'].map(t => {
+    const b = makeEl(`tab_${t}`, 'BUTTON');
+    b.setAttribute('data-staff-detail-tab', t);
+    return b;
+  });
+
   const ctx = vm.createContext({
     window: win,
     document: {
       createElement: (tag) => makeEl('', tag),
       getElementById: (id) => elements.get(id) || null,
       querySelector: () => null,
-      querySelectorAll: () => [],
+      querySelectorAll: (sel) => (sel === '.cwp-v2-staff-detail-tab-btn' ? tabBtns : []),
       addEventListener: () => {}
     },
     Intl, Date, Set, Map, Array, String, Number, Boolean, Object, Promise, Math, console, setTimeout, clearTimeout
@@ -516,7 +531,51 @@ async function runFrontendUiTests() {
   assert.strictEqual(elements.get('v2EditStaffReportsTo').disabled, true, 'Supervisor Reports To select must be disabled');
   assert.strictEqual(elements.get('v2EditStaffCap_can_dcc').checked, false, 'Supervisor promotion must clear DCC checkbox');
   assert(warnings.length >= 2, 'Toast warnings must fire on blocked UI actions');
+
+  // 3c. Decluttered Slide-Over Detail Drawer, Table Badges & Fixed Activity Tab
+  assert(!tableHtml.includes('>Supervisor</span>\n              <span class="cwp-v2-staff-name-sub">• Supervisor'), 'Supervisor row must not repeat Supervisor label');
+  assert(!tableHtml.includes('Supervisor</span> • Supervisor'), 'Supervisor row must not duplicate Supervisor text');
+
+  // Cleaner detail drawer
+  const st = win.CWP_ADMIN_V2.staff.getState();
+  const clnObj = st.allStaff.find(x => getCode(x) === 'STF04' || x.dbId === CLN_UUID);
+  clnObj._todayReports = [
+    { status: 'auto_generated', customerName: 'Test Customer', vehicle: 'UP65AB1234' },
+    { status: 'auto_generated', customerName: 'Test Customer 2', vehicle: 'UP65AB5678' }
+  ];
+  win.CWP_ADMIN_V2.staff.selectStaff(clnObj.id);
+  const clnOverviewHtml = elements.get('v2StaffDetailScroll').innerHTML;
+  assert(!clnOverviewHtml.includes('(Level '), 'Overview must not show raw designation level');
+  assert(!clnOverviewHtml.includes('dcc_and_services'), 'Overview must not show raw workType enum');
+  assert(clnOverviewHtml.includes("Today's Work Progress"), 'Cleaner Overview must show Today Work Progress');
+  assert.strictEqual(elements.get('v2StaffQaViewBookings').style.display, 'none', 'DCC-only cleaner hides On-Demand Jobs button');
+  assert.strictEqual(elements.get('v2StaffQaChangeRoute').style.display, 'inline-flex', 'DCC cleaner shows Change Route button');
+  assert.strictEqual(elements.get('v2StaffQaEditProfile').style.display, 'none', 'Cleaner hides Edit Profile footer button');
+
+  // Verify Work & Routes (assignments) and Activity tabs for Cleaner
+  tabBtns[1].dispatchEvent({ type: 'click', target: tabBtns[1] });
+  const clnWorkHtml = elements.get('v2StaffDetailScroll').innerHTML;
+  assert(!clnWorkHtml.includes('Canonical SEE'), 'Work & Routes tab must not show internal Canonical SEE wording');
+  assert(clnWorkHtml.includes('On-Demand Service Jobs'), 'Work & Routes tab must label service jobs cleanly');
+
+  tabBtns[2].dispatchEvent({ type: 'click', target: tabBtns[2] });
+  const clnActivityHtml = elements.get('v2StaffDetailScroll').innerHTML;
+  assert(!clnActivityHtml.includes('auto_generated'), 'Activity tab must not expose raw auto_generated status');
+  assert(!clnActivityHtml.includes('>check_circle<'), 'Pending auto_generated reports must NOT render green checkmarks');
+  assert(clnActivityHtml.includes('2 scheduled DCC stops pending for today'), 'Activity tab must show neutral pending summary');
+
+  // Switch back to overview and inspect Supervisor detail drawer
+  tabBtns[0].dispatchEvent({ type: 'click', target: tabBtns[0] });
+  const supObj = st.allStaff.find(x => x.dbId === SUP_UUID);
+  win.CWP_ADMIN_V2.staff.selectStaff(supObj.id);
+  const supOverviewHtml = elements.get('v2StaffDetailScroll').innerHTML;
+  assert(!supOverviewHtml.includes("Today's Work Progress"), 'Supervisor Overview must NOT show cleaner progress card');
+  assert(supOverviewHtml.includes('Assigned Cleaners (1)'), 'Supervisor Overview must show Assigned Cleaners list');
+  assert.strictEqual(elements.get('v2StaffQaChangeRoute').style.display, 'none', 'Supervisor hides Change Route footer button');
+  assert.strictEqual(elements.get('v2StaffQaEditProfile').style.display, 'inline-flex', 'Supervisor shows Edit Profile footer button');
 }
+
+function getCode(s) { return s && (s.staffCode || s.staff_code || s.id); }
 
 Promise.resolve()
   .then(runBackendTests)

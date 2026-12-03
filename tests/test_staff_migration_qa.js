@@ -279,7 +279,7 @@ async function run() {
       const splitOpen = !document.getElementById('v2StaffSplitView').classList.contains('is-detail-closed');
       const maskedPin = document.getElementById('v2StaffMaskedPin')?.textContent;
       const tabResults = {};
-      for (const t of ['overview', 'assignments', 'performance', 'leave', 'activity']) {
+      for (const t of ['overview', 'assignments', 'activity']) {
         document.querySelector('.cwp-v2-staff-detail-tab-btn[data-staff-detail-tab="' + t + '"]').click();
         tabResults[t] = (document.getElementById('v2StaffDetailScroll')?.innerText || '').length > 10;
       }
