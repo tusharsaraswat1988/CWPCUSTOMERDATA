@@ -7714,6 +7714,20 @@ const server = http.createServer(async (req, res) => {
                 }
                 updates.assignedDccStaffId = stf.id;
               }
+
+              if (existingBooking.status === 'active' && existingBooking.route_id) {
+                const routeStaffId = existingBooking.assigned_dcc_staff_id || null;
+                if ((updates.assignedDccStaffId || null) !== routeStaffId) {
+                  res.writeHead(409, { 'Content-Type': 'application/json' });
+                  return res.end(JSON.stringify({
+                    success: false,
+                    code: 'ROUTE_MANAGED_BOOKING',
+                    routeId: existingBooking.route_id,
+                    routeName: existingBooking.route_name || null,
+                    error: `Vehicle is assigned to active DCC Route '${existingBooking.route_name || existingBooking.route_id}'. Change route staff or transfer the stop in DCC Route Plan.`
+                  }));
+                }
+              }
             }
 
             const rawPayStatus = payload.paymentStatus !== undefined ? payload.paymentStatus : payload.payment_status;

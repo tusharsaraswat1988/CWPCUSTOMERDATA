@@ -53,7 +53,21 @@ const BOOKING_SELECT_BASE = `
          v.registration_no, v.seater_type, v.car_model, v.car_color,
          si.panel_count, si.kw_load,
          loc.label AS location_label, loc.address_text, loc.address_text_hi, loc.google_maps_url, loc.latitude, loc.longitude,
-         st.name AS assigned_dcc_staff_name, st.staff_code AS assigned_dcc_staff_code
+         r_info.route_id,
+         r_info.route_name,
+         r_info.route_sequence_order,
+         CASE
+           WHEN r_info.route_id IS NOT NULL THEN r_info.route_staff_id
+           ELSE b.assigned_dcc_staff_id
+         END AS assigned_dcc_staff_id,
+         CASE
+           WHEN r_info.route_id IS NOT NULL THEN r_info.route_staff_name
+           ELSE st.name
+         END AS assigned_dcc_staff_name,
+         CASE
+           WHEN r_info.route_id IS NOT NULL THEN r_info.route_staff_code
+           ELSE st.staff_code
+         END AS assigned_dcc_staff_code
   FROM public.bookings b
   JOIN public.customers c ON b.customer_id = c.id
   LEFT JOIN public.packages p ON b.package_id = p.id
@@ -62,6 +76,40 @@ const BOOKING_SELECT_BASE = `
   LEFT JOIN public.solar_installations si ON b.solar_id = si.id
   JOIN public.service_locations loc ON b.location_id = loc.id
   LEFT JOIN public.staff st ON b.assigned_dcc_staff_id = st.id
+  LEFT JOIN LATERAL (
+    SELECT r.id AS route_id,
+           r.name AS route_name,
+           rs.sequence_order AS route_sequence_order,
+           r.staff_id AS route_staff_id,
+           r_st.name AS route_staff_name,
+           r_st.staff_code AS route_staff_code
+    FROM public.route_stops rs
+    JOIN public.routes r ON rs.route_id = r.id AND r.is_active = TRUE
+    LEFT JOIN public.staff r_st ON r.staff_id = r_st.id
+    WHERE b.status = 'active'
+      AND b.asset_type = 'vehicle'
+      AND rs.is_active = TRUE
+      AND (
+        rs.booking_id = b.id
+        OR (b.vehicle_id IS NOT NULL AND rs.vehicle_id = b.vehicle_id)
+      )
+      AND (
+        svc.category = 'dcc'
+        OR svc.name ILIKE '%Daily Car Cleaning%'
+        OR b.frequency IN ('daily', 'alternate')
+        OR p.name ILIKE '%DCC%'
+        OR p.name ILIKE '%Daily Car Cleaning%'
+        OR EXISTS (
+          SELECT 1
+          FROM public.package_items pi
+          JOIN public.services s2 ON pi.service_id = s2.id
+          WHERE pi.package_id = b.package_id
+            AND (s2.category = 'dcc' OR s2.name ILIKE '%Daily Car Cleaning%')
+        )
+      )
+    ORDER BY (rs.booking_id = b.id) DESC, rs.updated_at DESC NULLS LAST, rs.created_at DESC
+    LIMIT 1
+  ) r_info ON TRUE
 `;
 
 async function findAll({

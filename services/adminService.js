@@ -200,19 +200,40 @@ async function getAllCustomers({ search = '', category = null, staffId = null, l
   // Bookings query (BRD v1.0)
   const bookingsRes = await db.query(
     `SELECT b.*,
-            COALESCE(r_st.id, st.id) AS staff_id,
-            COALESCE(r_st.name, st.name) AS staff_name,
-            COALESCE(r_st.staff_code, st.staff_code) AS staff_code
+            COALESCE(p.name, svc.name) AS package_name,
+            r_st.route_id,
+            r_st.route_name,
+            CASE WHEN r_st.route_id IS NOT NULL THEN r_st.id ELSE st.id END AS staff_id,
+            CASE WHEN r_st.route_id IS NOT NULL THEN r_st.name ELSE st.name END AS staff_name,
+            CASE WHEN r_st.route_id IS NOT NULL THEN r_st.staff_code ELSE st.staff_code END AS staff_code
      FROM public.bookings b
+     LEFT JOIN public.packages p ON b.package_id = p.id
+     LEFT JOIN public.services svc ON b.service_id = svc.id
      LEFT JOIN public.staff st ON b.assigned_dcc_staff_id = st.id
      LEFT JOIN LATERAL (
-       SELECT r_s.id, r_s.name, r_s.staff_code
+       SELECT r.id AS route_id, r.name AS route_name, r_s.id, r_s.name, r_s.staff_code
        FROM public.route_stops rs
        JOIN public.routes r ON rs.route_id = r.id AND r.is_active = TRUE
        LEFT JOIN public.staff r_s ON r.staff_id = r_s.id
-       WHERE rs.is_active = TRUE
-         AND (rs.booking_id = b.id OR (b.assigned_dcc_staff_id IS NOT NULL AND b.vehicle_id IS NOT NULL AND rs.vehicle_id = b.vehicle_id))
-       ORDER BY (rs.booking_id = b.id) DESC
+       WHERE b.status = 'active'
+         AND b.asset_type = 'vehicle'
+         AND rs.is_active = TRUE
+         AND (rs.booking_id = b.id OR (b.vehicle_id IS NOT NULL AND rs.vehicle_id = b.vehicle_id))
+         AND (
+           svc.category = 'dcc'
+           OR svc.name ILIKE '%Daily Car Cleaning%'
+           OR b.frequency IN ('daily', 'alternate')
+           OR p.name ILIKE '%DCC%'
+           OR p.name ILIKE '%Daily Car Cleaning%'
+           OR EXISTS (
+             SELECT 1
+             FROM public.package_items pi
+             JOIN public.services s2 ON pi.service_id = s2.id
+             WHERE pi.package_id = b.package_id
+               AND (s2.category = 'dcc' OR s2.name ILIKE '%Daily Car Cleaning%')
+           )
+         )
+       ORDER BY (rs.booking_id = b.id) DESC, rs.updated_at DESC NULLS LAST, rs.created_at DESC
        LIMIT 1
      ) r_st ON TRUE
      WHERE b.customer_id = ANY($1)
@@ -257,8 +278,10 @@ async function getAllCustomers({ search = '', category = null, staffId = null, l
     const primaryLoc = locs.find(l => l.is_primary) || locs[0] || null;
     const secondaryLoc = locs.find(l => !l.is_primary) || (locs.length > 1 ? locs[1] : null);
 
-    // Active / stopped subscription (daily clean)
-    const activeSub = subs.find(s => s.status === 'active') || null;
+    // Active / stopped subscription (daily clean) — prefer routed/DCC active booking over newer non-DCC bookings
+    const activeSub = subs.find(s => s.status === 'active' && (s.route_id || s.staff_id || s.frequency === 'daily' || s.frequency === 'alternate'))
+      || subs.find(s => s.status === 'active')
+      || null;
     const stoppedSub = subs.find(s => s.status === 'stopped') || null;
     const activeHybrid = hybrids[0] || null;
     const activeSee = seeEnts[0] || null;
@@ -431,6 +454,7 @@ async function getAllCustomers({ search = '', category = null, staffId = null, l
       rotationNotes: activeSub?.rotation_notes || '',
       staffName: staffName,
       staffId: assignedStaffId,
+      routeName: activeSub?.route_name || '',
       panelCount: c.panel_count || jobs[0]?.panel_count || null,
       panel_count: c.panel_count || jobs[0]?.panel_count || null,
       seaterType: vehs[0]?.seater_type || c.preferred_seater_type || jobs[0]?.seater_type || '5_seater',

@@ -335,6 +335,11 @@
   function adaptDccBooking(b) {
     const staffId = b.assigned_dcc_staff_id || b.assignedDccStaffId || null;
     const staffName = b.assigned_dcc_staff_name || b.assignedDccStaffName || '';
+    const routeId = b.route_id || b.routeId || null;
+    const routeName = b.route_name || b.routeName || '';
+    const rawBookingStatus = String(b.status || '').toLowerCase().trim();
+    let status = staffId ? 'assigned' : 'unassigned';
+    if (rawBookingStatus === 'cancelled') status = 'cancelled';
     const vehicle = [b.registration_no, b.car_model].filter(Boolean).join(' · ');
     const totalCount = b.total_count !== null && b.total_count !== undefined ? Number(b.total_count) : 0;
     const remainingCount = b.remaining_count !== null && b.remaining_count !== undefined ? Number(b.remaining_count) : 0;
@@ -343,6 +348,9 @@
       jobId: b.id,
       bookingId: b.id,
       isDccBooking: true,
+      routeId,
+      routeName,
+      routeSequenceOrder: b.route_sequence_order || null,
       customerId: b.customer_id,
       customerName: b.customer_name,
       customerPhone: b.customer_phone,
@@ -356,9 +364,9 @@
       scheduledDate: b.start_date,
       address: b.address_text,
       googleMapsUrl: b.google_maps_url,
-      staffId,
-      staffName: staffName || (staffId ? staffId : 'Unassigned'),
-      status: staffId ? 'assigned' : 'unassigned',
+      staffId: rawBookingStatus === 'cancelled' ? null : staffId,
+      staffName: rawBookingStatus === 'cancelled' ? 'Unassigned' : (staffName || (staffId ? staffId : 'Unassigned')),
+      status,
       seaterType: b.seater_type,
       panelCount: null,
       startDate: b.start_date,
@@ -370,6 +378,22 @@
       paymentStatus: b.payment_status,
       notes: b.notes
     };
+  }
+
+  async function openRoutePlanForBooking(routeId) {
+    if (window.CWP_ADMIN_V2.shell && typeof window.CWP_ADMIN_V2.shell.navigateTo === 'function') {
+      window.CWP_ADMIN_V2.shell.navigateTo('sequence');
+    }
+    if (routeId && window.CWP_ADMIN_V2.sequence) {
+      try {
+        if (typeof window.CWP_ADMIN_V2.sequence.loadData === 'function') {
+          await window.CWP_ADMIN_V2.sequence.loadData(false);
+        }
+        if (typeof window.CWP_ADMIN_V2.sequence.openRouteDetail === 'function') {
+          await window.CWP_ADMIN_V2.sequence.openRouteDetail(routeId);
+        }
+      } catch (_e) { /* non-blocking navigation fallback */ }
+    }
   }
 
   function enrichBooking(j) {
@@ -637,13 +661,16 @@
       const routeSub = b.routeName ? `Route: ${escapeHtml(b.routeName)}` : '';
 
       const actionLabel = unassigned ? 'Assign' : (terminal ? 'View' : 'Reassign');
+      const isRouteManaged = Boolean(b.isDccBooking && b.routeId);
       const hasWashCredits = Boolean(b.isDccBooking && b.remainingCount > 0 && /wash/i.test(b.serviceType || ''));
       const redeemBtn = hasWashCredits
         ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-sm" style="color:#0284c7; border:1px solid #bae6fd; background:#f0f9ff; margin-right:4px;" data-bk-action="redeem-wash" data-job-id="${escapeHtml(id)}" title="Schedule 1 included wash from this package">+ Wash (${b.remainingCount})</button>`
         : '';
       const actionBtn = terminal
         ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-sm" data-bk-action="view" data-job-id="${escapeHtml(id)}">View</button>`
-        : `${redeemBtn}<button type="button" class="cwp-v2-btn ${unassigned ? 'cwp-v2-btn-primary' : 'cwp-v2-btn-secondary'} cwp-v2-btn-sm" data-bk-action="assign" data-job-id="${escapeHtml(id)}">${actionLabel}</button>`;
+        : (isRouteManaged
+          ? `${redeemBtn}<button type="button" class="cwp-v2-btn ${unassigned ? 'cwp-v2-btn-primary' : 'cwp-v2-btn-secondary'} cwp-v2-btn-sm" data-bk-action="manage-route" data-route-id="${escapeHtml(b.routeId)}" title="Managed via DCC Route Plan (${escapeHtml(b.routeName || 'Route')})">${unassigned ? 'Assign Route' : 'Route Plan'}</button>`
+          : `${redeemBtn}<button type="button" class="cwp-v2-btn ${unassigned ? 'cwp-v2-btn-primary' : 'cwp-v2-btn-secondary'} cwp-v2-btn-sm" data-bk-action="assign" data-job-id="${escapeHtml(id)}">${actionLabel}</button>`);
 
       const typeBadge = b.isDccBooking
         ? '<span style="display:inline-block; font-size:10px; font-weight:600; padding:1px 6px; border-radius:4px; background:#eff6ff; color:#1d4ed8; margin-right:4px;">DCC Plan</span>'
@@ -901,20 +928,30 @@
     `;
 
     const id = b.id || b.jobId;
+    const isRouteManaged = Boolean(b.isDccBooking && b.routeId);
     let btns = '';
     if (!terminal) {
-      btns += `
-        <button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-sm" data-detail-act="assign" data-job-id="${escapeHtml(id)}">
-          <span class="material-symbols-outlined" style="font-size:15px;">assignment_ind</span>
-          <span>${unassigned ? 'Assign Staff' : 'Reassign'}</span>
-        </button>
-      `;
-      if (!b.seeManaged && !unassigned && normSt === 'assigned') {
+      if (isRouteManaged) {
         btns += `
-          <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-detail-act="unassign" data-job-id="${escapeHtml(id)}">
-            <span>Unassign</span>
+          <button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-sm" data-detail-act="manage-route" data-route-id="${escapeHtml(b.routeId)}">
+            <span class="material-symbols-outlined" style="font-size:15px;">route</span>
+            <span>Manage in Route Plan</span>
           </button>
         `;
+      } else {
+        btns += `
+          <button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-sm" data-detail-act="assign" data-job-id="${escapeHtml(id)}">
+            <span class="material-symbols-outlined" style="font-size:15px;">assignment_ind</span>
+            <span>${unassigned ? 'Assign Staff' : 'Reassign'}</span>
+          </button>
+        `;
+        if (!b.seeManaged && !unassigned && normSt === 'assigned') {
+          btns += `
+            <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-detail-act="unassign" data-job-id="${escapeHtml(id)}">
+              <span>Unassign</span>
+            </button>
+          `;
+        }
       }
       if (normSt === 'assigned' || normSt === 'in_progress') {
         btns += `
@@ -938,14 +975,29 @@
   // ASSIGN / REASSIGN MODAL (INDIVIDUAL & BULK)
   // -------------------------------------------------------------------------
   function openAssignModal(jobIds) {
-    const validIds = (Array.isArray(jobIds) ? jobIds : [jobIds]).filter(id => {
+    const rawIds = Array.isArray(jobIds) ? jobIds : [jobIds];
+    let skippedRouteManaged = 0;
+    const validIds = rawIds.filter(id => {
       const b = state.allBookings.find(item => (item.id || item.jobId) === id);
-      return b && !isTerminalBooking(b);
+      if (!b || isTerminalBooking(b)) return false;
+      if (b.isDccBooking && b.routeId) {
+        skippedRouteManaged += 1;
+        return false;
+      }
+      return true;
     });
 
     if (validIds.length === 0) {
-      showToast('No assignable (non-completed/non-cancelled) bookings selected.', 'warning');
+      showToast(
+        skippedRouteManaged > 0
+          ? 'Route-managed DCC plans must be assigned or reassigned in DCC Route Plan.'
+          : 'No assignable (non-completed/non-cancelled) bookings selected.',
+        'warning'
+      );
       return;
+    }
+    if (skippedRouteManaged > 0) {
+      showToast(`Skipped ${skippedRouteManaged} route-managed DCC plan(s); manage them in DCC Route Plan.`, 'info');
     }
 
     state.assignModal.jobIds = validIds;
@@ -2240,6 +2292,7 @@
           const act = actBtn.getAttribute('data-bk-action');
           const jobId = actBtn.getAttribute('data-job-id');
           if (act === 'assign') openAssignModal([jobId]);
+          else if (act === 'manage-route') openRoutePlanForBooking(actBtn.getAttribute('data-route-id'));
           else if (act === 'view') openDetail(jobId);
           else if (act === 'redeem-wash') {
             const targetBooking = state.allBookings.find(b => (b.id || b.jobId) === jobId);
@@ -2297,6 +2350,7 @@
       const act = btn.getAttribute('data-detail-act');
       const jobId = btn.getAttribute('data-job-id');
       if (act === 'assign') openAssignModal([jobId]);
+      else if (act === 'manage-route') openRoutePlanForBooking(btn.getAttribute('data-route-id'));
       else if (act === 'unassign') handleUnassignJob(jobId);
       else if (act === 'cancel') openCancelModal(jobId);
       else if (act === 'fail') openFailModal(jobId);
