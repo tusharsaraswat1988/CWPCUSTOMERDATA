@@ -1655,6 +1655,90 @@ async function getStaffList({ isAdmin = true } = {}) {
   return results;
 }
 
+function getIstTodayDateString() {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).formatToParts(new Date());
+    const y = parts.find(p => p.type === 'year')?.value;
+    const m = parts.find(p => p.type === 'month')?.value;
+    const d = parts.find(p => p.type === 'day')?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch (_) {}
+  return new Date().toISOString().split('T')[0];
+}
+
+async function getStaffActiveWorkloadSummary(staffId, client) {
+  const todayIst = getIstTodayDateString();
+  const q = async (sql, params) => {
+    try {
+      return await client.query(sql, params);
+    } catch (_) {
+      return { rows: [] };
+    }
+  };
+
+  const [routesRes, coverRes, dccDailyRes, jobsRes] = await Promise.all([
+    q(
+      `SELECT COUNT(*)::int AS cnt, COALESCE(string_agg(name, ', '), '') AS route_names
+       FROM public.routes
+       WHERE staff_id = $1 AND is_active = TRUE`,
+      [staffId]
+    ),
+    q(
+      `SELECT COUNT(*)::int AS cnt
+       FROM public.route_temp_assignments
+       WHERE cover_staff_id = $1 AND is_active = TRUE AND end_date >= $2::date`,
+      [staffId, todayIst]
+    ),
+    q(
+      `SELECT COUNT(*)::int AS cnt
+       FROM public.dcc_daily_jobs
+       WHERE assigned_staff_id = $1 AND job_date = $2::date AND status = 'auto_generated'`,
+      [staffId, todayIst]
+    ),
+    q(
+      `SELECT service_category, COUNT(*)::int AS cnt
+       FROM public.service_jobs
+       WHERE assigned_staff_id = $1
+         AND status IN ('scheduled', 'assigned', 'enrolled', 'in_progress')
+       GROUP BY service_category`,
+      [staffId]
+    )
+  ]);
+
+  const activeRouteCount = Number(routesRes.rows[0]?.cnt || 0);
+  const activeRouteNames = activeRouteCount > 0 ? String(routesRes.rows[0]?.route_names || '').trim() : '';
+  const activeCoverCount = Number(coverRes.rows[0]?.cnt || 0);
+  const pendingTodayDccCount = Number(dccDailyRes.rows[0]?.cnt || 0);
+
+  const openJobsByCat = { car_wash: 0, solar: 0, detailing: 0 };
+  for (const r of (jobsRes.rows || [])) {
+    const cnt = Number(r.cnt || 0);
+    if (cnt <= 0 || !r.service_category) continue;
+    const cat = String(r.service_category).toLowerCase();
+    if (cat === 'car_wash' || cat === 'car_washing') openJobsByCat.car_wash += cnt;
+    else if (cat === 'solar' || cat === 'solar_cleaning') openJobsByCat.solar += cnt;
+    else if (cat === 'detailing' || cat === 'interior_detailing' || cat === 'exterior_detailing') openJobsByCat.detailing += cnt;
+  }
+
+  const totalOpenJobs = openJobsByCat.car_wash + openJobsByCat.solar + openJobsByCat.detailing;
+  const hasAnyDccWork = activeRouteCount > 0 || activeCoverCount > 0 || pendingTodayDccCount > 0;
+
+  return {
+    activeRouteCount,
+    activeRouteNames,
+    activeCoverCount,
+    pendingTodayDccCount,
+    hasAnyDccWork,
+    openJobsByCat,
+    totalOpenJobs
+  };
+}
+
 /**
  * Save / Create Staff Member
  */
@@ -1751,10 +1835,10 @@ async function saveStaffMember({
       return false;
     };
 
-    const canDcc = resolveCapBool(can_dcc, ['daily_car_cleaning', 'dcc'], staff && staff.can_dcc);
-    const canCarWash = resolveCapBool(can_car_wash, ['car_washing', 'car_wash'], staff && staff.can_car_wash);
-    const canSolar = resolveCapBool(can_solar, ['solar_cleaning', 'solar'], staff && staff.can_solar);
-    const canDetailing = resolveCapBool(can_detailing, ['detailing', 'car_detailing'], staff && staff.can_detailing);
+    let canDcc = resolveCapBool(can_dcc, ['daily_car_cleaning', 'dcc'], staff && staff.can_dcc);
+    let canCarWash = resolveCapBool(can_car_wash, ['car_washing', 'car_wash'], staff && staff.can_car_wash);
+    let canSolar = resolveCapBool(can_solar, ['solar_cleaning', 'solar'], staff && staff.can_solar);
+    let canDetailing = resolveCapBool(can_detailing, ['detailing', 'car_detailing'], staff && staff.can_detailing);
 
     const effSalary = salary_amount !== undefined ? salary_amount : salary;
     const effJoining = joining_date !== undefined ? joining_date : dateOfJoining;
@@ -1801,6 +1885,76 @@ async function saveStaffMember({
     const hasTeamInput = team_name !== undefined || teamName !== undefined;
     const rawTeam = team_name !== undefined ? team_name : teamName;
     const effTeamName = hasTeamInput ? (rawTeam ? String(rawTeam).trim() : null) : (staff ? (staff.team_name || null) : null);
+
+    // Workload & role-separation guards on updates / promotions
+    const isPromotingToSupervisor = effDesignationId === 'supervisor';
+    const removingDcc = Boolean(staff && staff.can_dcc) && !canDcc;
+    const removingCarWash = Boolean(staff && staff.can_car_wash) && !canCarWash;
+    const removingSolar = Boolean(staff && staff.can_solar) && !canSolar;
+    const removingDetailing = Boolean(staff && staff.can_detailing) && !canDetailing;
+
+    if (staff && (isPromotingToSupervisor || removingDcc || removingCarWash || removingSolar || removingDetailing)) {
+      const workload = await getStaffActiveWorkloadSummary(staff.id, client);
+
+      if (isPromotingToSupervisor && (workload.hasAnyDccWork || workload.totalOpenJobs > 0)) {
+        const reasons = [];
+        if (workload.activeRouteCount > 0) reasons.push(`${workload.activeRouteCount} active DCC route(s)${workload.activeRouteNames ? ` (${workload.activeRouteNames})` : ''}`);
+        if (workload.activeCoverCount > 0) reasons.push(`${workload.activeCoverCount} active temporary cover assignment(s)`);
+        if (workload.pendingTodayDccCount > 0) reasons.push(`${workload.pendingTodayDccCount} pending today's DCC job(s)`);
+        if (workload.openJobsByCat.car_wash > 0) reasons.push(`${workload.openJobsByCat.car_wash} open Car Wash job(s)`);
+        if (workload.openJobsByCat.solar > 0) reasons.push(`${workload.openJobsByCat.solar} open Solar job(s)`);
+        if (workload.openJobsByCat.detailing > 0) reasons.push(`${workload.openJobsByCat.detailing} open Detailing job(s)`);
+        return {
+          success: false,
+          statusCode: 409,
+          error: `Cannot set ${staff.name} as Supervisor while active cleaning work is assigned: ${reasons.join(', ')}. Please transfer or complete that work first.`
+        };
+      }
+
+      if (!isPromotingToSupervisor) {
+        if (removingDcc && workload.hasAnyDccWork) {
+          const dccReasons = [];
+          if (workload.activeRouteCount > 0) dccReasons.push(`active route(s): ${workload.activeRouteNames || workload.activeRouteCount}`);
+          if (workload.activeCoverCount > 0) dccReasons.push(`${workload.activeCoverCount} active temp cover(s)`);
+          if (workload.pendingTodayDccCount > 0) dccReasons.push(`${workload.pendingTodayDccCount} pending today's DCC job(s)`);
+          return {
+            success: false,
+            statusCode: 409,
+            error: `Cannot remove Daily Car Cleaning (DCC) capability while ${staff.name} has ${dccReasons.join(', ')}. Please transfer or unassign DCC work first.`
+          };
+        }
+        if (removingCarWash && workload.openJobsByCat.car_wash > 0) {
+          return {
+            success: false,
+            statusCode: 409,
+            error: `Cannot remove Car Wash capability while ${staff.name} has ${workload.openJobsByCat.car_wash} active Car Wash job(s). Please reassign or complete them first.`
+          };
+        }
+        if (removingSolar && workload.openJobsByCat.solar > 0) {
+          return {
+            success: false,
+            statusCode: 409,
+            error: `Cannot remove Solar Panel Cleaning capability while ${staff.name} has ${workload.openJobsByCat.solar} active Solar job(s). Please reassign or complete them first.`
+          };
+        }
+        if (removingDetailing && workload.openJobsByCat.detailing > 0) {
+          return {
+            success: false,
+            statusCode: 409,
+            error: `Cannot remove Detailing capability while ${staff.name} has ${workload.openJobsByCat.detailing} active Detailing job(s). Please reassign or complete them first.`
+          };
+        }
+      }
+    }
+
+    // Supervisors strictly supervise: ensure zero service capabilities and top-level reporting
+    if (isPromotingToSupervisor) {
+      canDcc = false;
+      canCarWash = false;
+      canSolar = false;
+      canDetailing = false;
+      effReportsToId = null;
+    }
 
     if (!staff) {
       isNew = true;
@@ -1859,7 +2013,7 @@ async function saveStaffMember({
       if (effWeeklyOff !== undefined) updateData.weeklyOff = effWeeklyOff;
       if (address !== undefined) updateData.address = address;
       if (documents !== undefined) updateData.documents = documents;
-      if (hasReportsToInput) updateData.reportsToId = effReportsToId;
+      if (hasReportsToInput || isPromotingToSupervisor) updateData.reportsToId = effReportsToId;
       if (hasTeamInput) updateData.teamName = effTeamName;
 
       staff = await repos.staff.updateStaff(staff.id, updateData, client);

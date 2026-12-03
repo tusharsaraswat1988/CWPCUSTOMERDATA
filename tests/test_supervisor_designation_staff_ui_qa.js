@@ -18,7 +18,7 @@ const serverJs = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
 const migrationSql = fs.readFileSync(path.join(root, 'migrations', '036_add_staff_designation_and_hierarchy.sql'), 'utf8');
 
 // 1. Static HTML, server forwarding & migration checks
-assert(indexHtml.includes('v2-staff.js?v=2.3.8'), 'index.html must bump v2-staff.js?v=2.3.8');
+assert(indexHtml.includes('v2-staff.js?v=2.3.9'), 'index.html must bump v2-staff.js?v=2.3.9');
 assert(!indexHtml.includes('id="v2AddStaffScope"'), 'Dead v2AddStaffScope input must be removed');
 assert(!indexHtml.includes('id="v2EditStaffScope"'), 'Dead v2EditStaffScope input must be removed');
 assert(serverJs.includes('explicitHierarchy.designationId = rawDesigId'), 'server.js saveStaffMember must forward designationId to adminService.saveStaffMember');
@@ -30,6 +30,13 @@ async function runBackendTests() {
   const SUP_UUID = '11111111-1111-4111-8111-111111111111';
   const CLN_UUID = '22222222-2222-4222-8222-222222222222';
   const staffStore = new Map();
+  const workloadMock = {
+    routes: 0,
+    routeNames: '',
+    covers: 0,
+    pendingDcc: 0,
+    serviceJobs: []
+  };
 
   const orig = {
     withTransaction: db.withTransaction,
@@ -46,8 +53,21 @@ async function runBackendTests() {
 
   db.withTransaction = async (fn) => fn({
     query: async (sql) => {
-      if (String(sql).includes('SELECT staff_code FROM public.staff')) {
-        return { rows: Array.from(staffStore.values()).map(s => ({ staff_code: s.staff_code })) };
+      const s = String(sql);
+      if (s.includes('SELECT staff_code FROM public.staff')) {
+        return { rows: Array.from(staffStore.values()).map(st => ({ staff_code: st.staff_code })) };
+      }
+      if (s.includes('FROM public.routes')) {
+        return { rows: [{ cnt: workloadMock.routes, route_names: workloadMock.routeNames }] };
+      }
+      if (s.includes('FROM public.route_temp_assignments')) {
+        return { rows: [{ cnt: workloadMock.covers }] };
+      }
+      if (s.includes('FROM public.dcc_daily_jobs')) {
+        return { rows: [{ cnt: workloadMock.pendingDcc }] };
+      }
+      if (s.includes('FROM public.service_jobs')) {
+        return { rows: workloadMock.serviceJobs };
       }
       return { rows: [] };
     }
@@ -147,6 +167,113 @@ async function runBackendTests() {
     assert.strictEqual(clnRow.reportsToId, SUP_UUID);
     assert.strictEqual(clnRow.reportsToName, 'Amit Verma');
     assert.strictEqual(clnRow.teamName, 'Zone A Team');
+
+    // 2f. Block promoting Cleaner to Supervisor when active DCC route exists
+    workloadMock.routes = 1;
+    workloadMock.routeNames = 'Manduwadih to Maldhiya';
+    const blockRouteSup = await adminService.saveStaffMember({
+      id: CLN_UUID,
+      name: 'Danish Arshi',
+      phone: '9198004282',
+      designationId: 'supervisor',
+      can_dcc: true
+    }, 'admin');
+    assert.strictEqual(blockRouteSup.success, false);
+    assert.strictEqual(blockRouteSup.statusCode, 409);
+    assert(blockRouteSup.error.includes('Manduwadih to Maldhiya'), 'Error must mention active route');
+
+    // 2g. Block promoting Cleaner to Supervisor when open service job exists (even if routes cleared)
+    workloadMock.routes = 0;
+    workloadMock.routeNames = '';
+    workloadMock.serviceJobs = [{ service_category: 'car_wash', cnt: 2 }];
+    const blockJobSup = await adminService.saveStaffMember({
+      id: CLN_UUID,
+      name: 'Danish Arshi',
+      phone: '9198004282',
+      designationId: 'supervisor',
+      can_dcc: true
+    }, 'admin');
+    assert.strictEqual(blockJobSup.success, false);
+    assert.strictEqual(blockJobSup.statusCode, 409);
+    assert(blockJobSup.error.includes('2 open Car Wash job(s)'), 'Error must mention open Car Wash jobs');
+
+    // 2h. Block removing specific capabilities with active work; allow removing idle capability
+    // First enable can_dcc, can_car_wash, can_solar on Cleaner while active
+    const addCapsRes = await adminService.saveStaffMember({
+      id: CLN_UUID,
+      name: 'Danish Arshi',
+      phone: '9198004282',
+      designationId: 'cleaner',
+      reportsToId: SUP_UUID,
+      can_dcc: true,
+      can_car_wash: true,
+      can_solar: true
+    }, 'admin');
+    assert.strictEqual(addCapsRes.success, true);
+
+    workloadMock.routes = 1;
+    workloadMock.routeNames = 'Manduwadih to Maldhiya';
+    workloadMock.serviceJobs = [{ service_category: 'car_wash', cnt: 1 }];
+
+    const blockRemDcc = await adminService.saveStaffMember({
+      id: CLN_UUID,
+      name: 'Danish Arshi',
+      phone: '9198004282',
+      designationId: 'cleaner',
+      can_dcc: false,
+      can_car_wash: true,
+      can_solar: true
+    }, 'admin');
+    assert.strictEqual(blockRemDcc.success, false);
+    assert.strictEqual(blockRemDcc.statusCode, 409);
+
+    const blockRemWash = await adminService.saveStaffMember({
+      id: CLN_UUID,
+      name: 'Danish Arshi',
+      phone: '9198004282',
+      designationId: 'cleaner',
+      can_dcc: true,
+      can_car_wash: false,
+      can_solar: true
+    }, 'admin');
+    assert.strictEqual(blockRemWash.success, false);
+    assert.strictEqual(blockRemWash.statusCode, 409);
+
+    // Removing idle solar capability while keeping dcc & car_wash must succeed
+    const allowRemSolar = await adminService.saveStaffMember({
+      id: CLN_UUID,
+      name: 'Danish Arshi',
+      phone: '9198004282',
+      designationId: 'cleaner',
+      can_dcc: true,
+      can_car_wash: true,
+      can_solar: false
+    }, 'admin');
+    assert.strictEqual(allowRemSolar.success, true);
+    assert.strictEqual(allowRemSolar.staff.can_solar, false);
+
+    // 2i. Promoting Cleaner to Supervisor succeeds once ALL workload is cleared, and strips capabilities & supervisor
+    workloadMock.routes = 0;
+    workloadMock.routeNames = '';
+    workloadMock.covers = 0;
+    workloadMock.pendingDcc = 0;
+    workloadMock.serviceJobs = [];
+    const promoteRes = await adminService.saveStaffMember({
+      id: CLN_UUID,
+      name: 'Danish Arshi',
+      phone: '9198004282',
+      designationId: 'supervisor',
+      reportsToId: SUP_UUID,
+      can_dcc: true,
+      can_car_wash: true
+    }, 'admin');
+    assert.strictEqual(promoteRes.success, true);
+    assert.strictEqual(promoteRes.staff.designation_id, 'supervisor');
+    assert.strictEqual(promoteRes.staff.can_dcc, false);
+    assert.strictEqual(promoteRes.staff.can_car_wash, false);
+    assert.strictEqual(promoteRes.staff.can_solar, false);
+    assert.strictEqual(promoteRes.staff.can_detailing, false);
+    assert.strictEqual(promoteRes.staff.reports_to_id, null);
   } finally {
     db.withTransaction = orig.withTransaction;
     db.query = orig.query;
@@ -163,28 +290,76 @@ async function runBackendTests() {
 
 async function runFrontendUiTests() {
   const elements = new Map();
-  const makeEl = (id) => {
+  const makeEl = (id, tagName = 'DIV') => {
     const classes = new Set();
-    return {
+    const listeners = new Map();
+    const children = [];
+    let _innerHtml = '';
+    const el = {
       id,
-      innerHTML: '',
+      tagName: String(tagName).toUpperCase(),
       textContent: '',
       value: '',
+      checked: false,
       disabled: false,
       hidden: false,
       style: {},
+      children,
       classList: {
         add: (c) => classes.add(c),
         remove: (c) => classes.delete(c),
         toggle: (c, f) => (f === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (f ? classes.add(c) : classes.delete(c))),
         contains: (c) => classes.has(c)
       },
-      addEventListener: () => {},
+      addEventListener: (evt, fn) => {
+        if (!listeners.has(evt)) listeners.set(evt, []);
+        listeners.get(evt).push(fn);
+      },
+      dispatchEvent: (evt) => {
+        const list = listeners.get(evt.type) || [];
+        list.forEach(fn => fn(evt));
+      },
+      appendChild: (child) => {
+        children.push(child);
+        if (child) child._parent = el;
+        return child;
+      },
+      closest: (sel) => {
+        const target = String(sel || '').toUpperCase();
+        let cur = el;
+        while (cur) {
+          if (cur.tagName === target) return cur;
+          cur = cur._parent || null;
+        }
+        return null;
+      },
       setAttribute: () => {},
       removeAttribute: () => {},
-      querySelector: () => null,
+      querySelector: (sel) => {
+        if (sel === 'input') return el._inputChild || null;
+        return null;
+      },
       querySelectorAll: () => []
     };
+    Object.defineProperty(el, 'innerHTML', {
+      get: () => _innerHtml,
+      set: (val) => {
+        _innerHtml = String(val || '');
+        if (_innerHtml === '') children.length = 0;
+        const m = _innerHtml.match(/<input\b([^>]*)>/i);
+        if (m) {
+          const attrs = m[1];
+          const idM = attrs.match(/id="([^"]+)"/i);
+          const inp = makeEl(idM ? idM[1] : '', 'INPUT');
+          inp.checked = /\bchecked\b/i.test(attrs);
+          inp.disabled = /\bdisabled\b/i.test(attrs);
+          inp._parent = el;
+          el._inputChild = inp;
+          if (inp.id) elements.set(inp.id, inp);
+        }
+      }
+    });
+    return el;
   };
 
   for (const id of [
@@ -192,7 +367,10 @@ async function runFrontendUiTests() {
     'v2StaffKpiInactive', 'v2StaffKpiLocked', 'v2StaffPageInfo', 'v2StaffPagePrev',
     'v2StaffPageNext', 'v2StaffPageNumbers', 'v2StaffSplitView', 'v2StaffFilterDesignation',
     'v2StaffFilterRoute', 'v2AddStaffDesig', 'v2EditStaffDesig', 'v2AddStaffReportsTo',
-    'v2EditStaffReportsTo'
+    'v2EditStaffReportsTo', 'v2EditStaffCode', 'v2EditStaffName', 'v2EditStaffPhone',
+    'v2EditStaffEmail', 'v2EditStaffJoining', 'v2EditStaffWeeklyOff', 'v2EditStaffStatus',
+    'v2EditStaffTeam', 'v2EditStaffWorkType', 'v2EditStaffWorkTypeDesc', 'v2EditStaffCapGrid',
+    'v2EditStaffCapHint', 'v2EditStaffCapError', 'v2EditStaffCapField', 'v2EditStaffDesigNotice'
   ]) {
     elements.set(id, makeEl(id));
   }
@@ -200,12 +378,13 @@ async function runFrontendUiTests() {
 
   const SUP_UUID = '11111111-1111-4111-8111-111111111111';
   const CLN_UUID = '22222222-2222-4222-8222-222222222222';
+  const warnings = [];
 
   const win = {
     CWP_ADMIN_V2: {
       auth: { getToken: () => 'adm_test' },
       ui: { escapeHtml: (v) => String(v == null ? '' : v), renderSkeletonRows: () => {} },
-      toast: { show: () => {}, error: () => {}, warning: () => {}, success: () => {} },
+      toast: { show: () => {}, error: () => {}, warning: (m) => warnings.push(m), success: () => {} },
       overlay: { open: () => {}, close: () => {} },
       api: {
         request: async (action) => {
@@ -252,6 +431,7 @@ async function runFrontendUiTests() {
   const ctx = vm.createContext({
     window: win,
     document: {
+      createElement: (tag) => makeEl('', tag),
       getElementById: (id) => elements.get(id) || null,
       querySelector: () => null,
       querySelectorAll: () => [],
@@ -273,6 +453,69 @@ async function runFrontendUiTests() {
 
   const tableHtml = elements.get('v2StaffTableBody').innerHTML;
   assert(tableHtml.includes('Supervisor (1 cleaner)'), 'Supervisor row must show count of assigned cleaners');
+
+  // 3a. Edit Cleaner WITH active DCC route & Car Wash job: locked capabilities & blocked promotion/worktype switch
+  win.CWP_ADMIN_V2.staff.openEditStaffModal({
+    id: 'STF04',
+    dbId: CLN_UUID,
+    name: 'Danish Arshi',
+    phone: '9198004282',
+    designationId: 'cleaner',
+    reportsToId: SUP_UUID,
+    can_dcc: true,
+    can_car_wash: true,
+    can_solar: true,
+    can_detailing: false,
+    _assignedRoutes: [{ name: 'Manduwadih to Maldhiya' }],
+    _assignedCustomers: [],
+    _todayReports: [],
+    _specialJobs: [{ serviceCategory: 'car_wash', status: 'assigned' }]
+  });
+
+  assert.strictEqual(elements.get('v2EditStaffCap_can_dcc').disabled, true, 'DCC checkbox must be disabled when active route exists');
+  assert.strictEqual(elements.get('v2EditStaffCap_can_dcc').checked, true, 'DCC checkbox must remain checked when active route exists');
+  assert.strictEqual(elements.get('v2EditStaffCap_can_car_wash').disabled, true, 'Car Wash checkbox must be disabled when open job exists');
+  assert.strictEqual(elements.get('v2EditStaffCap_can_solar').disabled, false, 'Idle Solar checkbox must stay enabled');
+
+  // Attempt promoting to Supervisor while busy -> blocked & reverted to cleaner
+  const editDesigEl = elements.get('v2EditStaffDesig');
+  editDesigEl.value = 'supervisor';
+  editDesigEl.dispatchEvent({ type: 'change', target: editDesigEl });
+  assert.strictEqual(editDesigEl.value, 'cleaner', 'Blocked Supervisor promotion must revert designation to cleaner');
+  assert(elements.get('v2EditStaffDesigNotice').textContent.includes('Cannot promote to Supervisor'), 'Edit modal must show Supervisor promotion block notice');
+
+  // Attempt switching Work Type from dcc_and_services to dcc_only while Car Wash job is open -> blocked & reverted
+  const editWtEl = elements.get('v2EditStaffWorkType');
+  editWtEl.value = 'dcc_only';
+  editWtEl.dispatchEvent({ type: 'change', target: editWtEl });
+  assert.strictEqual(editWtEl.value, 'dcc_and_services', 'Blocked Work Type change must revert to dcc_and_services');
+  assert(elements.get('v2EditStaffCapError').textContent.includes('Cannot change Work Type'), 'Edit modal must show Work Type lock error');
+
+  // 3b. Edit idle Cleaner WITH zero workload -> Supervisor promotion succeeds and clears capabilities/reportsTo
+  win.CWP_ADMIN_V2.staff.openEditStaffModal({
+    id: 'STF04',
+    dbId: CLN_UUID,
+    name: 'Danish Arshi',
+    phone: '9198004282',
+    designationId: 'cleaner',
+    reportsToId: SUP_UUID,
+    can_dcc: true,
+    can_car_wash: false,
+    can_solar: false,
+    can_detailing: false,
+    _assignedRoutes: [],
+    _assignedCustomers: [],
+    _todayReports: [],
+    _specialJobs: []
+  });
+  editDesigEl.value = 'supervisor';
+  editDesigEl.dispatchEvent({ type: 'change', target: editDesigEl });
+  assert.strictEqual(editDesigEl.value, 'supervisor', 'Idle Cleaner can be promoted to Supervisor');
+  assert.strictEqual(editWtEl.value, 'none', 'Supervisor Work Type must become none');
+  assert.strictEqual(editWtEl.disabled, true, 'Supervisor Work Type select must be disabled');
+  assert.strictEqual(elements.get('v2EditStaffReportsTo').disabled, true, 'Supervisor Reports To select must be disabled');
+  assert.strictEqual(elements.get('v2EditStaffCap_can_dcc').checked, false, 'Supervisor promotion must clear DCC checkbox');
+  assert(warnings.length >= 2, 'Toast warnings must fire on blocked UI actions');
 }
 
 Promise.resolve()

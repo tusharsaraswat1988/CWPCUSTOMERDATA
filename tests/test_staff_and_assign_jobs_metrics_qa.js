@@ -13,7 +13,7 @@ const staffJs = fs.readFileSync(path.join(root, 'public', 'admin-v2', 'js', 'v2-
 const assignJobsJs = fs.readFileSync(path.join(root, 'public', 'admin-v2', 'js', 'v2-assign-jobs.js'), 'utf8');
 
 // 1. Cache-buster assertions
-assert(indexHtml.includes('v2-staff.js?v=2.3.8'), 'index.html must load v2-staff.js?v=2.3.8');
+assert(indexHtml.includes('v2-staff.js?v=2.3.9'), 'index.html must load v2-staff.js?v=2.3.9');
 assert(indexHtml.includes('v2-assign-jobs.js?v=1.0.1'), 'index.html must load v2-assign-jobs.js?v=1.0.1');
 
 // 2. Execute v2-staff.js & v2-assign-jobs.js in a minimal DOM/VM harness

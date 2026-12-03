@@ -56,6 +56,7 @@
     editForm: {
       currentTab: 'basic',
       staff: null,
+      activeLocks: null,
       isDirty: false
     },
     isLoading: false,
@@ -159,6 +160,56 @@
       (codeUpper && cUpper && codeUpper === cUpper) ||
       (codeUpper && idUpper && codeUpper === idUpper)
     );
+  }
+
+  function getStaffActiveWorkloadLocks(s) {
+    const locks = { can_dcc: null, can_car_wash: null, can_solar: null, can_detailing: null };
+    const reasons = [];
+    if (!s) return { locks, hasAny: false, reasons };
+
+    const routes = Array.isArray(s._assignedRoutes) ? s._assignedRoutes : [];
+    const dccStops = Array.isArray(s._assignedCustomers) ? s._assignedCustomers : [];
+    const pendingDcc = Array.isArray(s._todayReports)
+      ? s._todayReports.filter(r => String(r.status || '').toLowerCase() === 'auto_generated')
+      : [];
+
+    if (routes.length > 0) {
+      const rNames = routes.map(r => r.route_name || r.name).filter(Boolean).join(', ');
+      locks.can_dcc = rNames ? `Route: ${rNames}` : `${routes.length} active route(s)`;
+      reasons.push(locks.can_dcc);
+    } else if (dccStops.length > 0) {
+      locks.can_dcc = `${dccStops.length} assigned DCC stop(s)`;
+      reasons.push(locks.can_dcc);
+    } else if (pendingDcc.length > 0) {
+      locks.can_dcc = `${pendingDcc.length} pending DCC job(s)`;
+      reasons.push(locks.can_dcc);
+    }
+
+    const openStatuses = new Set(['scheduled', 'assigned', 'enrolled', 'in_progress']);
+    const counts = { can_car_wash: 0, can_solar: 0, can_detailing: 0 };
+    (s._specialJobs || []).forEach(j => {
+      const st = String(j.status || '').toLowerCase();
+      if (!openStatuses.has(st)) return;
+      const cat = String(j.serviceCategory || j.service_category || j.service_category_id || '').toLowerCase();
+      if (cat === 'car_wash' || cat === 'car_washing') counts.can_car_wash += 1;
+      else if (cat === 'solar' || cat === 'solar_cleaning') counts.can_solar += 1;
+      else if (cat === 'detailing' || cat === 'interior_detailing' || cat === 'exterior_detailing') counts.can_detailing += 1;
+    });
+
+    if (counts.can_car_wash > 0) {
+      locks.can_car_wash = `${counts.can_car_wash} active Car Wash job(s)`;
+      reasons.push(locks.can_car_wash);
+    }
+    if (counts.can_solar > 0) {
+      locks.can_solar = `${counts.can_solar} active Solar job(s)`;
+      reasons.push(locks.can_solar);
+    }
+    if (counts.can_detailing > 0) {
+      locks.can_detailing = `${counts.can_detailing} active Detailing job(s)`;
+      reasons.push(locks.can_detailing);
+    }
+
+    return { locks, hasAny: reasons.length > 0, reasons };
   }
 
   function hasAuthToken() {
@@ -1244,6 +1295,7 @@
     }
     // Reset 4-bool capability checkboxes to defaults (DCC checked, rest unchecked)
     renderStaffCapabilities('add', 'dcc_only', { can_dcc: true, can_car_wash: false, can_solar: false, can_detailing: false });
+    applyDesignationRules('add');
     goToAddStaffStep(1);
     if (window.CWP_ADMIN_V2.overlay) window.CWP_ADMIN_V2.overlay.open('v2ModalAddStaff');
   }
@@ -1416,17 +1468,30 @@
     const gridEl = document.getElementById(gridId);
     if (!gridEl) return;
 
+    const locks = (context === 'edit' && state.editForm.activeLocks && state.editForm.activeLocks.locks)
+      ? state.editForm.activeLocks.locks
+      : {};
+
     gridEl.innerHTML = '';
     CAPABILITY_DEFS.forEach(def => {
-      const isChecked = Boolean(activeCaps[def.key]);
+      const lockReason = locks[def.key] || null;
+      const isChecked = Boolean(activeCaps[def.key]) || Boolean(lockReason);
       const label = document.createElement('label');
       label.className = 'cwp-v2-staff-cap-check';
+      const lockBadge = lockReason
+        ? `<span style="font-size:10px; color:#b45309; background:#fef3c7; border:1px solid #fde68a; border-radius:4px; padding:1px 6px; margin-left:auto;">Active: ${escapeHtml(lockReason)}</span>`
+        : '';
       label.innerHTML = `
-        <input type="checkbox" id="${prefix}_${def.key}" name="${prefix}_caps" value="${escapeHtml(def.key)}" ${isChecked ? 'checked' : ''} />
+        <input type="checkbox" id="${prefix}_${def.key}" name="${prefix}_caps" value="${escapeHtml(def.key)}" ${isChecked ? 'checked' : ''} ${lockReason ? 'disabled' : ''} />
         <span class="material-symbols-outlined" style="font-size:16px;" aria-hidden="true">${escapeHtml(def.icon)}</span>
         <span>${escapeHtml(def.label)}</span>
+        ${lockBadge}
       `;
-      label.querySelector('input').addEventListener('change', () => {
+      label.querySelector('input').addEventListener('change', (evt) => {
+        if (lockReason && !evt.target.checked) {
+          evt.target.checked = true;
+          return;
+        }
         if (context === 'edit') state.editForm.isDirty = true;
         const currentCaps = getStaffModalCapBooleans(context);
         const wtSelect = document.getElementById(wtId);
@@ -1444,8 +1509,96 @@
     applyWorkTypeFilterToGrid(context, resolvedWt);
   }
 
+  function applyDesignationRules(context) {
+    const isAdd = context === 'add';
+    const desigEl = document.getElementById(isAdd ? 'v2AddStaffDesig' : 'v2EditStaffDesig');
+    const wtEl = document.getElementById(isAdd ? 'v2AddStaffWorkType' : 'v2EditStaffWorkType');
+    const descEl = document.getElementById(isAdd ? 'v2AddStaffWorkTypeDesc' : 'v2EditStaffWorkTypeDesc');
+    const repSel = document.getElementById(isAdd ? 'v2AddStaffReportsTo' : 'v2EditStaffReportsTo');
+    const noticeEl = isAdd ? null : document.getElementById('v2EditStaffDesigNotice');
+
+    if (noticeEl) {
+      noticeEl.style.display = 'none';
+      noticeEl.textContent = '';
+    }
+
+    const desigVal = String(desigEl?.value || 'cleaner').toLowerCase();
+    if (desigVal === 'supervisor') {
+      if (!isAdd && state.editForm.activeLocks && state.editForm.activeLocks.hasAny) {
+        const msg = `Cannot promote to Supervisor while active work is assigned (${state.editForm.activeLocks.reasons.join(', ')}). Transfer or complete that work first.`;
+        if (desigEl) desigEl.value = state.editForm.staff?.designationId || 'cleaner';
+        if (noticeEl) {
+          noticeEl.textContent = msg;
+          noticeEl.style.display = 'block';
+        }
+        if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.warning(msg);
+        return false;
+      }
+
+      if (wtEl) {
+        wtEl.value = 'none';
+        wtEl.disabled = true;
+      }
+      applyWorkTypeFilterToGrid(context, 'none');
+      if (descEl) {
+        descEl.className = 'cwp-v2-staff-worktype-info';
+        descEl.innerHTML = `<span class="material-symbols-outlined" aria-hidden="true">supervisor_account</span><div><strong>Supervisor Role:</strong> Supervisors manage assigned cleaners and cannot be assigned cleaning routes or service jobs.</div>`;
+      }
+      if (repSel) {
+        repSel.value = '';
+        repSel.disabled = true;
+      }
+      return true;
+    }
+
+    if (wtEl) wtEl.disabled = false;
+    if (repSel) repSel.disabled = false;
+    if (isAdd && wtEl && wtEl.value === 'none') {
+      renderStaffCapabilities('add', 'dcc_only', { can_dcc: true, can_car_wash: false, can_solar: false, can_detailing: false });
+    } else if (!isAdd && wtEl && wtEl.value === 'none' && state.editForm.staff) {
+      const s = state.editForm.staff;
+      if (s.can_dcc || s.can_car_wash || s.can_solar || s.can_detailing) {
+        renderStaffCapabilities('edit', null, {
+          can_dcc: Boolean(s.can_dcc),
+          can_car_wash: Boolean(s.can_car_wash),
+          can_solar: Boolean(s.can_solar),
+          can_detailing: Boolean(s.can_detailing)
+        });
+      } else {
+        applyWorkTypeFilterToGrid('edit', wtEl.value);
+      }
+    }
+    return true;
+  }
+
   function handleWorkTypeChange(context, newWorkType) {
-    if (context === 'edit') state.editForm.isDirty = true;
+    if (context === 'edit') {
+      const locks = (state.editForm.activeLocks && state.editForm.activeLocks.locks) || {};
+      const blockedReasons = [];
+      if ((newWorkType === 'services_only' || newWorkType === 'none') && locks.can_dcc) {
+        blockedReasons.push(`DCC (${locks.can_dcc})`);
+      }
+      if ((newWorkType === 'dcc_only' || newWorkType === 'none')) {
+        if (locks.can_car_wash) blockedReasons.push(locks.can_car_wash);
+        if (locks.can_solar) blockedReasons.push(locks.can_solar);
+        if (locks.can_detailing) blockedReasons.push(locks.can_detailing);
+      }
+      if (blockedReasons.length > 0) {
+        const currentCaps = getStaffModalCapBooleans('edit');
+        const fallbackWt = deriveWorkTypeFromCaps(currentCaps);
+        const wtEl = document.getElementById('v2EditStaffWorkType');
+        if (wtEl && fallbackWt !== newWorkType) wtEl.value = fallbackWt;
+        const msg = `Cannot change Work Type: active work assigned for ${blockedReasons.join(', ')}. Reassign or complete that work first.`;
+        const errEl = document.getElementById('v2EditStaffCapError');
+        if (errEl) {
+          errEl.textContent = msg;
+          errEl.style.display = 'block';
+        }
+        if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.warning(msg);
+        return;
+      }
+      state.editForm.isDirty = true;
+    }
     const prefix = context === 'add' ? 'v2AddStaffCap' : 'v2EditStaffCap';
     if (newWorkType === 'dcc_and_services') {
       const dccEl = document.getElementById(prefix + '_can_dcc');
@@ -1544,6 +1697,7 @@
   // -------------------------------------------------------------------------
   function openEditStaffModal(s) {
     state.editForm.staff = s;
+    state.editForm.activeLocks = getStaffActiveWorkloadLocks(s);
     state.editForm.isDirty = false;
 
     document.getElementById('v2EditStaffCode').value = s.id;
@@ -1571,11 +1725,15 @@
       can_detailing: s.can_detailing !== undefined ? Boolean(s.can_detailing) : capArr.includes('detailing')
     };
     renderStaffCapabilities('edit', null, activeCaps);
+    applyDesignationRules('edit');
 
     switchEditStaffTab('basic');
     if (window.CWP_ADMIN_V2.overlay) {
       window.CWP_ADMIN_V2.overlay.open('v2ModalEditStaff', {
-        onClose: () => { state.editForm.isDirty = false; }
+        onClose: () => {
+          state.editForm.isDirty = false;
+          state.editForm.activeLocks = null;
+        }
       });
     }
   }
@@ -1809,19 +1967,8 @@
     document.getElementById('v2StaffWizPrev')?.addEventListener('click', () => goToAddStaffStep(state.addWizard.currentStep - 1));
     document.getElementById('v2StaffWizNext')?.addEventListener('click', () => goToAddStaffStep(state.addWizard.currentStep + 1));
     document.getElementById('v2StaffWizSubmit')?.addEventListener('click', submitAddStaff);
-    document.getElementById('v2AddStaffDesig')?.addEventListener('change', (e) => {
-      const val = String(e.target.value || 'cleaner').toLowerCase();
-      const wtEl = document.getElementById('v2AddStaffWorkType');
-      if (val === 'supervisor') {
-        if (wtEl) {
-          wtEl.value = 'none';
-          handleWorkTypeChange('add', 'none');
-        }
-        const repSel = document.getElementById('v2AddStaffReportsTo');
-        if (repSel) repSel.value = '';
-      } else if (wtEl && wtEl.value === 'none') {
-        renderStaffCapabilities('add', 'dcc_only', { can_dcc: true, can_car_wash: false, can_solar: false, can_detailing: false });
-      }
+    document.getElementById('v2AddStaffDesig')?.addEventListener('change', () => {
+      applyDesignationRules('add');
     });
     document.getElementById('v2AddStaffWorkType')?.addEventListener('change', (e) => {
       handleWorkTypeChange('add', e.target.value);
@@ -1837,9 +1984,12 @@
       editForm.addEventListener('input', () => { state.editForm.isDirty = true; });
       editForm.addEventListener('change', () => { state.editForm.isDirty = true; });
     }
+    document.getElementById('v2EditStaffDesig')?.addEventListener('change', () => {
+      applyDesignationRules('edit');
+      state.editForm.isDirty = true;
+    });
     document.getElementById('v2EditStaffWorkType')?.addEventListener('change', (e) => {
       handleWorkTypeChange('edit', e.target.value);
-      state.editForm.isDirty = true;
     });
     document.getElementById('v2EditStaffCancel')?.addEventListener('click', () => {
       if (state.editForm.isDirty && !confirm('You have unsaved changes. Discard changes and close?')) return;
