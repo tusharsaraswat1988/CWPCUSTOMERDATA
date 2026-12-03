@@ -13,7 +13,7 @@ const staffJs = fs.readFileSync(path.join(root, 'public', 'admin-v2', 'js', 'v2-
 const assignJobsJs = fs.readFileSync(path.join(root, 'public', 'admin-v2', 'js', 'v2-assign-jobs.js'), 'utf8');
 
 // 1. Cache-buster assertions
-assert(indexHtml.includes('v2-staff.js?v=2.3.6'), 'index.html must load v2-staff.js?v=2.3.6');
+assert(indexHtml.includes('v2-staff.js?v=2.3.7'), 'index.html must load v2-staff.js?v=2.3.7');
 assert(indexHtml.includes('v2-assign-jobs.js?v=1.0.1'), 'index.html must load v2-assign-jobs.js?v=1.0.1');
 
 // 2. Execute v2-staff.js & v2-assign-jobs.js in a minimal DOM/VM harness
@@ -124,12 +124,22 @@ async function runHarness() {
               success: true,
               routes: [{
                 id: 'route-2', route_code: 'ROUTE 2', route_name: 'Manduwadih to Maldahiya',
-                name: 'Manduwadih to Maldahiya', staff_id: routeOwner, assigned_staff_id: routeOwner,
+                name: 'Manduwadih to Maldahiya',
+                staff_id: routeOwner,
+                assigned_staff_id: RAHUL_UUID, // simulate stale legacy column from migration 033
                 staff_code: routeOwnerCode, stop_count: 26
               }]
             };
           }
-          if (action === 'getAllCustomers') return [];
+          if (action === 'getAllCustomers') {
+            return Array.from({ length: 26 }, (_, idx) => ({
+              id: `cust-${idx + 1}`,
+              name: `Customer ${idx + 1}`,
+              staffId: 'STF03', // simulate stale bookings.assigned_dcc_staff_id on Rahul
+              active: 'Yes',
+              isStopped: false
+            }));
+          }
           if (action === 'getDailyCleanReports') {
             return {
               records: [
@@ -196,6 +206,13 @@ async function runHarness() {
   assert(staffHtml.includes('Manduwadih to Maldahiya'), 'Danish row must display transferred route');
   assert(staffHtml.includes('26 stops'), 'Danish Daily Target must display 26 stops');
   assert(staffHtml.includes('<span>1/26</span>'), 'Danish Today Progress must count only completed job (1/26)');
+
+  // Verify inactive Rahul (STF03) does NOT retain stale route or 26 stops
+  const rahulRowMatch = staffHtml.match(new RegExp(`<tr[^>]*data-staff-id="${RAHUL_UUID}"[\\s\\S]*?<\\/tr>`));
+  assert(rahulRowMatch, 'Rahul row must be rendered');
+  assert(rahulRowMatch[0].includes('Unassigned'), 'Rahul row must show Unassigned after route transfer');
+  assert(rahulRowMatch[0].includes('0 stops'), 'Rahul row must show 0 stops after route transfer');
+  assert(rahulRowMatch[0].includes('<span>0/0</span>'), 'Rahul row must show 0/0 progress after route transfer');
 
   // Tab switch back to staff must trigger refresh
   const callsBeforeTabSwitch = loadCount;

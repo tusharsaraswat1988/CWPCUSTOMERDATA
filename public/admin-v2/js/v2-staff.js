@@ -29,6 +29,7 @@
     routes: [],
     customers: [],
     dailyAssignments: [],
+    dailyAssignmentsLoaded: false,
     cleanReports: [],
     specialJobs: [],
     seeJobs: [],
@@ -239,8 +240,10 @@
       if (assignRes.status === 'fulfilled' && assignRes.value && assignRes.value.success !== false) {
         const av = assignRes.value;
         state.dailyAssignments = Array.isArray(av.assignments) ? av.assignments : (Array.isArray(av.data) ? av.data : []);
+        state.dailyAssignmentsLoaded = true;
       } else {
         state.dailyAssignments = [];
+        state.dailyAssignmentsLoaded = false;
       }
 
       state.seeJobs = [];
@@ -294,9 +297,9 @@
     ]);
 
     state.allStaff.forEach(s => {
-      // Assigned routes (from public.routes SSOT)
+      // Assigned routes (from public.routes SSOT; canonical staff_id/staff_code takes precedence over legacy assigned_staff_id)
       const myRoutes = state.routes.filter(r =>
-        matchesStaffRecord(s, r.assigned_staff_id || r.staff_id, r.assigned_staff_code || r.staff_code)
+        matchesStaffRecord(s, r.staff_id || r.assigned_staff_id, r.staff_code || r.assigned_staff_code)
       );
       s._assignedRoutes = myRoutes;
       s._routeDisplay = myRoutes.length > 0
@@ -307,16 +310,19 @@
       const myAssignments = (state.dailyAssignments || []).filter(a =>
         a.isAssigned && matchesStaffRecord(s, a.staffId, a.staffCode)
       );
-      const myLegacyCustomers = state.customers.filter(c =>
-        matchesStaffRecord(s, c.staffDbId, c.staffId) &&
-        c.active !== 'No' && c.active !== false && !c.isStopped
-      );
       const routeStopSum = myRoutes.reduce((sum, r) => sum + (Number(r.stop_count) || 0), 0);
+      const useLegacyCustomerFallback = !state.dailyAssignmentsLoaded && state.routes.length === 0;
+      const myLegacyCustomers = useLegacyCustomerFallback
+        ? state.customers.filter(c =>
+            matchesStaffRecord(s, c.staffDbId, c.staffId) &&
+            c.active !== 'No' && c.active !== false && !c.isStopped
+          )
+        : [];
 
-      s._assignedCustomers = myAssignments.length > 0 ? myAssignments : myLegacyCustomers;
+      s._assignedCustomers = state.dailyAssignmentsLoaded ? myAssignments : (myAssignments.length > 0 ? myAssignments : myLegacyCustomers);
       s._dailyTarget = myAssignments.length > 0
         ? myAssignments.length
-        : (routeStopSum > 0 ? routeStopSum : myLegacyCustomers.length);
+        : (routeStopSum > 0 ? routeStopSum : (useLegacyCustomerFallback ? myLegacyCustomers.length : 0));
 
       // Today's Clean Reports (Today's Progress — exclude auto_generated pending & non-completed rows)
       const myReports = state.cleanReports.filter(r =>

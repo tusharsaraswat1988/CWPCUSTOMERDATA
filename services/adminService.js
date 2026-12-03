@@ -186,9 +186,22 @@ async function getAllCustomers({ search = '', category = null, staffId = null, l
 
   // Bookings query (BRD v1.0)
   const bookingsRes = await db.query(
-    `SELECT b.*, st.name AS staff_name, st.staff_code
+    `SELECT b.*,
+            COALESCE(r_st.id, st.id) AS staff_id,
+            COALESCE(r_st.name, st.name) AS staff_name,
+            COALESCE(r_st.staff_code, st.staff_code) AS staff_code
      FROM public.bookings b
      LEFT JOIN public.staff st ON b.assigned_dcc_staff_id = st.id
+     LEFT JOIN LATERAL (
+       SELECT r_s.id, r_s.name, r_s.staff_code
+       FROM public.route_stops rs
+       JOIN public.routes r ON rs.route_id = r.id AND r.is_active = TRUE
+       LEFT JOIN public.staff r_s ON r.staff_id = r_s.id
+       WHERE rs.is_active = TRUE
+         AND (rs.booking_id = b.id OR (b.assigned_dcc_staff_id IS NOT NULL AND b.vehicle_id IS NOT NULL AND rs.vehicle_id = b.vehicle_id))
+       ORDER BY (rs.booking_id = b.id) DESC
+       LIMIT 1
+     ) r_st ON TRUE
      WHERE b.customer_id = ANY($1)
      ORDER BY b.created_at DESC`,
     [custIds]

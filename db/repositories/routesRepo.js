@@ -134,6 +134,9 @@ async function findById(id, { includeStops = true, istDate = null, client = null
   const route = res.rows[0] || null;
   if (!route) return null;
 
+  route.assigned_staff_id = route.staff_id || null;
+  route.assigned_staff_code = route.staff_code || null;
+
   const covers = await findActiveTempAssignments({ routeId: route.id, istDate, client: runner });
   route.active_cover = covers[0] || null;
 
@@ -199,6 +202,8 @@ async function findAll({
   }
 
   for (const r of routes) {
+    r.assigned_staff_id = r.staff_id || null;
+    r.assigned_staff_code = r.staff_code || null;
     r.active_cover = coverByRouteId.get(r.id) || null;
     if (includeStops) {
       r.stops = await getStopsByRouteId(r.id, { activeOnly: true, client: runner });

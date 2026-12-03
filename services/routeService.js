@@ -171,6 +171,17 @@ async function assignStaffToRoute({ routeId, staffId, adminUser = 'admin' }) {
   }
 
   await repos.routes.assignStaff(routeId, staff.id);
+  if (isNeonActive()) {
+    await db.query(
+      `UPDATE public.bookings b
+       SET assigned_dcc_staff_id = $2, updated_at = CURRENT_TIMESTAMP
+       FROM public.route_stops rs
+       WHERE rs.route_id = $1
+         AND rs.is_active = TRUE
+         AND (rs.booking_id = b.id OR (b.vehicle_id = rs.vehicle_id AND b.status = 'active' AND b.assigned_dcc_staff_id IS NOT NULL))`,
+      [routeId, staff.id]
+    ).catch(() => {});
+  }
   await repos.dccDailyJobs.generateForDate(repos.routes.getTodayIstDate()).catch(() => {});
   const updated = await repos.routes.findById(routeId);
 
@@ -188,6 +199,17 @@ async function unassignStaffFromRoute({ routeId, adminUser = 'admin' }) {
   if (!route || !route.is_active) throw makeErr('Route not found', 404);
 
   await repos.routes.assignStaff(routeId, null);
+  if (isNeonActive()) {
+    await db.query(
+      `UPDATE public.bookings b
+       SET assigned_dcc_staff_id = NULL, updated_at = CURRENT_TIMESTAMP
+       FROM public.route_stops rs
+       WHERE rs.route_id = $1
+         AND rs.is_active = TRUE
+         AND (rs.booking_id = b.id OR (b.vehicle_id = rs.vehicle_id AND b.status = 'active' AND b.assigned_dcc_staff_id IS NOT NULL))`,
+      [routeId]
+    ).catch(() => {});
+  }
   const updated = await repos.routes.findById(routeId);
   return {
     success: true,
