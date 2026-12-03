@@ -1848,6 +1848,12 @@
     const vehicleSel = document.getElementById('v2BkCreateVehicle');
     const selectedVehicleOpt = vehicleSel?.selectedOptions?.[0];
     const seaterType = isSolar ? null : (selectedVehicleOpt?.getAttribute('data-seater') || '5_seater');
+    const selectedEntitlement = entitlementAccountId
+      ? (state.customerBookings || []).find(item => String(item.id) === String(entitlementAccountId)) || null
+      : null;
+    const resolvedPackageId = entitlementAccountId
+      ? (selectedEntitlement?.package_id || null)
+      : (state.selectedSeePackage ? state.selectedSeePackage.id : null);
 
     const submitBtn = document.getElementById('v2BkCreateSubmitBtn');
     state.isSubmitting = true;
@@ -1868,7 +1874,7 @@
             paymentStatus,
             bookingId: entitlementAccountId || null,
             entitlementAccountId: entitlementAccountId || (state.selectedSeePackage ? state.selectedSeePackage.id : null),
-            packageId: entitlementAccountId || (state.selectedSeePackage ? state.selectedSeePackage.id : null),
+            packageId: resolvedPackageId,
             addonIds,
             scheduledDate: scheduledDate || null,
             scheduledTime: scheduledTime || null,
