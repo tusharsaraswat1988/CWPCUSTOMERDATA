@@ -3056,6 +3056,68 @@ async function reassignSpecialJob(params = {}, maybeAdminUser = null) {
   };
 }
 
+function normalizeSpecialJobForApi(job) {
+  if (!job || typeof job !== 'object') return job;
+  const rawCat = job.service_category_id || job.service_category || job.serviceCategoryId || job.serviceCategory || '';
+  const normCat = String(rawCat).toLowerCase().trim().replace(/[\s-]+/g, '_');
+  const serviceCategoryId = (normCat === 'car_wash' || normCat === 'car_washing')
+    ? 'car_washing'
+    : ((normCat === 'solar' || normCat === 'solar_cleaning' || normCat === 'solar_panel_cleaning')
+      ? 'solar_cleaning'
+      : ((normCat === 'detailing' || normCat.includes('detail')) ? 'detailing' : (rawCat || 'car_washing')));
+  const serviceCategoryLabel = serviceCategoryId === 'car_washing'
+    ? 'Car Wash'
+    : (serviceCategoryId === 'solar_cleaning'
+      ? 'Solar Panel Cleaning'
+      : (serviceCategoryId === 'detailing' ? 'Detailing' : (job.serviceCategory || 'Service')));
+
+  const staffCode = job.assigned_staff_code || job.staff_code || null;
+  const staffDbId = job.assigned_staff_id || job.staff_db_id || job.staff_id || null;
+  const staffName = job.assigned_staff_name || (job.staffName && job.staffName !== 'Unassigned' ? job.staffName : null) || null;
+  const regNo = job.registration_no || job.registrationNo || null;
+  const model = job.car_model || job.brandOrModel || null;
+  const vehicle = job.vehicle || [regNo, model].filter(Boolean).join(' · ') || null;
+
+  return {
+    ...job,
+    id: job.id,
+    jobId: job.jobId || job.id,
+    customerId: job.customer_id || job.customerId || null,
+    customerName: job.customer_name || job.customerName || null,
+    customerPhone: job.customer_phone || job.customerPhone || null,
+    customerCode: job.customer_code || job.customerCode || null,
+    serviceCategoryId,
+    serviceCategory: serviceCategoryLabel,
+    serviceType: job.service_type || job.service_name || job.service_name_snapshot || job.serviceType || serviceCategoryLabel,
+    vehicleId: job.vehicle_id || job.vehicleId || null,
+    registrationNo: regNo,
+    brandOrModel: model,
+    vehicle,
+    seaterType: job.seater_type || job.seaterType || null,
+    panelCount: job.panel_count ?? job.panelCount ?? null,
+    address: job.address || job.address_text || job.location_label || null,
+    googleMapsUrl: job.google_maps_url || job.googleMapsUrl || null,
+    parkingDetails: job.parking_details || job.parkingDetails || null,
+    scheduledDate: job.scheduled_date || job.scheduledDate || null,
+    scheduledTime: job.scheduled_time || job.scheduledTime || '',
+    tentativeTime: job.scheduled_time || job.tentativeTime || '',
+    sequenceOrder: job.sequence_order ?? job.sequenceOrder ?? null,
+    staff_id: staffCode || staffDbId || null,
+    staff_db_id: staffDbId,
+    staffId: staffCode || staffDbId || '',
+    staffName: staffName || 'Unassigned',
+    assignedStaffId: staffCode || staffDbId || null,
+    assignedStaffName: staffName,
+    assignedAt: job.assigned_at || job.assignedAt || null,
+    startedAt: job.started_at || job.startedAt || null,
+    completedAt: job.completed_at || job.completedAt || null,
+    specialInstructions: job.special_instructions || job.notes || job.specialInstructions || null,
+    completionNotes: job.completion_notes || job.completionNotes || null,
+    beforePhotos: Array.isArray(job.beforePhotos) ? job.beforePhotos : (Array.isArray(job.before_photos) ? job.before_photos : []),
+    afterPhotos: Array.isArray(job.afterPhotos) ? job.afterPhotos : (Array.isArray(job.after_photos) ? job.after_photos : [])
+  };
+}
+
 /**
  * Query Special / On-Demand Service Jobs for Admin Dashboard
  */
@@ -3066,13 +3128,14 @@ async function getSpecialJobsAdmin({ status = null, serviceCategoryId = null, ca
     const stf = await repos.staff.findByStaffCode(staffId);
     if (stf) resolvedStaffId = stf.id;
   }
-  const jobs = await repos.serviceJobs.findAll({
+  const rows = await repos.serviceJobs.findAll({
     status: status || null,
     serviceCategory: (rawCat && rawCat !== 'all') ? rawCat : null,
     staffId: (resolvedStaffId && resolvedStaffId !== 'all') ? resolvedStaffId : null,
     limit,
     offset
   });
+  const jobs = (rows || []).map(normalizeSpecialJobForApi);
   return { success: true, jobs };
 }
 

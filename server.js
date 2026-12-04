@@ -1963,32 +1963,59 @@ function getCachedIndexTemplate(filePath) {
 
 function enrichJobForApi(job, staffRecord = null) {
   if (!job) return job;
+  const rawCat = job.service_category_id || job.service_category || job.serviceCategoryId || job.serviceCategory || '';
+  const normCat = String(rawCat).toLowerCase().trim().replace(/[\s-]+/g, '_');
+  const serviceCategoryId = (normCat === 'car_wash' || normCat === 'car_washing')
+    ? 'car_washing'
+    : ((normCat === 'solar' || normCat === 'solar_cleaning' || normCat === 'solar_panel_cleaning')
+      ? 'solar_cleaning'
+      : ((normCat === 'detailing' || normCat.includes('detail')) ? 'detailing' : (rawCat || 'car_washing')));
+  const serviceCategoryLabel = serviceCategoryId === 'car_washing'
+    ? 'Car Wash'
+    : (serviceCategoryId === 'solar_cleaning'
+      ? 'Solar Panel Cleaning'
+      : (serviceCategoryId === 'detailing' ? 'Detailing' : (job.serviceCategory || 'Service')));
+
   const staffCode = job.assigned_staff_code || (staffRecord && staffRecord.staff_code) || null;
-  const staffDbId = job.staff_id || (staffRecord && staffRecord.id) || null;
+  const staffDbId = job.assigned_staff_id || job.staff_id || (staffRecord && staffRecord.id) || null;
   const staffName = job.assigned_staff_name || (staffRecord && staffRecord.name) || null;
+  const regNo = job.registration_no || job.registrationNo || null;
+  const model = job.car_model || job.brandOrModel || null;
+  const vehicle = job.vehicle || [regNo, model].filter(Boolean).join(' · ') || null;
+
   return {
     ...job,
     id: job.id,
     jobId: job.id,
-    customerId: job.customer_id,
-    customerName: job.customer_name || null,
-    customerPhone: job.customer_phone || null,
-    serviceCategoryId: job.service_category_id,
-    serviceType: job.service_type,
+    customerId: job.customer_id || job.customerId || null,
+    customerName: job.customer_name || job.customerName || null,
+    customerPhone: job.customer_phone || job.customerPhone || null,
+    customerCode: job.customer_code || job.customerCode || null,
+    serviceCategoryId,
+    serviceCategory: serviceCategoryLabel,
+    serviceType: job.service_type || job.service_name || job.service_name_snapshot || job.serviceType || serviceCategoryLabel,
     packageCode: job.package_code || null,
     packageDetails: job.package_details || null,
+    registrationNo: regNo,
+    brandOrModel: model,
+    vehicle,
     seaterType: job.seater_type || null,
     panelCount: job.panel_count ?? null,
+    address: job.address || job.address_text || job.location_label || null,
+    googleMapsUrl: job.google_maps_url || job.googleMapsUrl || null,
+    parkingDetails: job.parking_details || job.parkingDetails || null,
     scheduledDate: job.scheduled_date || null,
     scheduledTime: job.scheduled_time || '',
     tentativeTime: job.scheduled_time || '',
     sequenceOrder: job.sequence_order ?? null,
-    staff_id: staffCode,
+    staff_id: staffCode || staffDbId,
     staff_db_id: staffDbId,
-    staffId: staffCode || '',
+    staffId: staffCode || staffDbId || '',
     staffName: staffName || 'Unassigned',
-    assignedStaffId: staffCode,
-    assignedStaffName: staffName
+    assignedStaffId: staffCode || staffDbId,
+    assignedStaffName: staffName,
+    beforePhotos: Array.isArray(job.beforePhotos) ? job.beforePhotos : (Array.isArray(job.before_photos) ? job.before_photos : []),
+    afterPhotos: Array.isArray(job.afterPhotos) ? job.afterPhotos : (Array.isArray(job.after_photos) ? job.after_photos : [])
   };
 }
 
@@ -6606,8 +6633,11 @@ const server = http.createServer(async (req, res) => {
           try {
             if (isNeonConfigured()) {
               const result = await adminService.getSpecialJobsAdmin(payload);
+              const normalizedJobs = Array.isArray(result && result.jobs)
+                ? result.jobs.map(j => enrichJobForApi(j))
+                : [];
               res.writeHead(200, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify(result));
+              return res.end(JSON.stringify({ ...(result || { success: true }), jobs: normalizedJobs }));
             }
             const localJobs = (appState.serviceJobs || []).map(j => {
               const assignedAt = j.assigned_at || j.assignedAt || j.createdAt || j.created_at || null;

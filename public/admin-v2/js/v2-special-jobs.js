@@ -194,7 +194,7 @@
 
   function getCategoryMeta(catId) {
     const norm = String(catId || '').toLowerCase().trim().replace(/[\s-]+/g, '_');
-    if (norm === 'solar_cleaning' || norm === 'solar_panel_cleaning') {
+    if (norm === 'solar' || norm === 'solar_cleaning' || norm === 'solar_panel_cleaning') {
       return { id: 'solar_cleaning', label: 'Solar Panel Cleaning', cls: 'cat-solar', icon: 'solar_power' };
     }
     if (norm === 'car_washing' || norm === 'car_wash') {
@@ -293,8 +293,11 @@
         });
       }
 
-      if (staffRes.status === 'fulfilled' && Array.isArray(staffRes.value)) {
-        state.staffList = staffRes.value;
+      if (staffRes.status === 'fulfilled' && staffRes.value) {
+        const sv = staffRes.value;
+        state.staffList = Array.isArray(sv)
+          ? sv
+          : (Array.isArray(sv.staff) ? sv.staff : (Array.isArray(sv.staffList) ? sv.staffList : []));
       }
 
       if (routesRes.status === 'fulfilled') {
@@ -323,12 +326,50 @@
   }
 
   function enrichJob(j) {
-    const cust = state.customerMap[j.customerId] || state.customerMap[j.customerCode] || null;
+    const customerId = j.customerId || j.customer_id || null;
+    const customerCode = j.customerCode || j.customer_code || null;
+    const cust = state.customerMap[customerId] || state.customerMap[customerCode] || null;
+    const rawCat = j.serviceCategoryId || j.service_category_id || j.service_category || j.serviceCategory || '';
+    const catMeta = getCategoryMeta(rawCat);
+    const serviceCategoryId = catMeta.id;
+    const regNo = j.registrationNo || j.registration_no || null;
+    const model = j.brandOrModel || j.car_model || null;
+    const vehicle = j.vehicle || [regNo, model].filter(Boolean).join(' · ') || null;
+    const staffId = j.staffId || j.assignedStaffId || j.assigned_staff_code || j.assigned_staff_id || j.staff_id || '';
+    const rawStaffName = j.staffName || j.assignedStaffName || j.assigned_staff_name || '';
+    const staffName = (rawStaffName && String(rawStaffName).toLowerCase() !== 'unassigned') ? rawStaffName : (staffId ? '' : 'Unassigned');
     const routeName = j.routeName || (cust && (cust.routeName || cust.route || cust.zone)) || '';
-    const areaText = j.area || (cust && (cust.area || cust.sector)) || '';
+    const areaText = j.area || j.areaText || (cust && (cust.area || cust.sector)) || '';
     return Object.assign({}, j, {
       id: j.id || j.jobId,
       jobId: j.jobId || j.id,
+      customerId,
+      customerCode,
+      customerName: j.customerName || j.customer_name || (cust && cust.name) || 'Customer',
+      customerPhone: j.customerPhone || j.customer_phone || (cust && cust.phone) || '',
+      serviceCategoryId,
+      serviceCategory: j.serviceCategory || catMeta.label,
+      serviceType: j.serviceType || j.service_type || j.service_name || j.service_name_snapshot || catMeta.label,
+      vehicleId: j.vehicleId || j.vehicle_id || null,
+      registrationNo: regNo,
+      brandOrModel: model,
+      vehicle,
+      seaterType: j.seaterType || j.seater_type || null,
+      panelCount: j.panelCount ?? j.panel_count ?? null,
+      address: j.address || j.address_text || j.location_label || (cust && cust.address) || '',
+      googleMapsUrl: j.googleMapsUrl || j.google_maps_url || '',
+      parkingDetails: j.parkingDetails || j.parking_details || '',
+      scheduledDate: j.scheduledDate || j.scheduled_date || null,
+      scheduledTime: j.scheduledTime || j.scheduled_time || '',
+      staffId,
+      staffName: staffName || 'Unassigned',
+      assignedAt: j.assignedAt || j.assigned_at || null,
+      startedAt: j.startedAt || j.started_at || null,
+      completedAt: j.completedAt || j.completed_at || null,
+      specialInstructions: j.specialInstructions || j.special_instructions || j.notes || '',
+      completionNotes: j.completionNotes || j.completion_notes || '',
+      beforePhotos: Array.isArray(j.beforePhotos) ? j.beforePhotos : (Array.isArray(j.before_photos) ? j.before_photos : []),
+      afterPhotos: Array.isArray(j.afterPhotos) ? j.afterPhotos : (Array.isArray(j.after_photos) ? j.after_photos : []),
       routeName,
       areaText
     });
@@ -621,7 +662,7 @@
         if (st === 'in_progress') {
           primaryActionHtml = `<button type="button" class="cwp-v2-sj-act-btn is-primary" data-sj-action="complete" data-sj-id="${escapeHtml(id)}">Complete</button>`;
         } else {
-          primaryActionHtml = `<button type="button" class="cwp-v2-sj-act-btn" data-sj-action="manageBooking" data-sj-id="${escapeHtml(id)}">View Booking</button>`;
+          primaryActionHtml = `<button type="button" class="cwp-v2-sj-act-btn" data-sj-action="manageBooking" data-sj-id="${escapeHtml(id)}" title="${assigned ? 'View booking details' : 'Open in Assign Booking to assign staff'}">View Booking</button>`;
         }
       } else {
         primaryActionHtml = `<button type="button" class="cwp-v2-sj-act-btn" data-sj-action="manageBooking" data-sj-id="${escapeHtml(id)}">View Booking</button>`;

@@ -282,8 +282,11 @@
         });
       }
 
-      if (staffRes.status === 'fulfilled' && Array.isArray(staffRes.value)) {
-        state.staffList = staffRes.value;
+      if (staffRes.status === 'fulfilled' && staffRes.value) {
+        const sv = staffRes.value;
+        state.staffList = Array.isArray(sv)
+          ? sv
+          : (Array.isArray(sv.staff) ? sv.staff : (Array.isArray(sv.staffList) ? sv.staffList : []));
       }
 
       if (routesRes.status === 'fulfilled') {
@@ -307,7 +310,7 @@
       // Adapt DCC bookings to the same shape as special jobs so the table renders them
       const adaptedDcc = rawDccBookings.map(b => adaptDccBooking(b));
 
-      state.allBookings = [...rawJobs.map(j => enrichBooking(j)), ...adaptedDcc.map(j => enrichBooking(j))];
+      state.allBookings = [...rawJobs.map(j => enrichBooking(adaptSeeJob(j))), ...adaptedDcc.map(j => enrichBooking(j))];
       state.hasLoadedOnce = true;
 
       if (jobsRes.status === 'rejected' && dccRes.status === 'rejected') {
@@ -407,40 +410,51 @@
   }
 
   function adaptSeeJob(j) {
+    const rawCat = String(j.serviceCategoryId || j.service_category_id || j.service_category || j.serviceCategory || '').toLowerCase().trim().replace(/[\s-]+/g, '_');
+    const canonicalCatId = (rawCat === 'car_wash' || rawCat === 'car_washing')
+      ? 'car_washing'
+      : ((rawCat === 'solar' || rawCat === 'solar_cleaning' || rawCat === 'solar_panel_cleaning')
+        ? 'solar_cleaning'
+        : ((rawCat === 'detailing' || rawCat.includes('detail')) ? 'detailing' : (rawCat || 'car_washing')));
     const categoryLabels = {
-      car_washing: 'Car Washing',
-      car_wash: 'Car Wash',
-      detailing: 'Detailing',
+      car_washing: 'Car Wash',
       solar_cleaning: 'Solar Panel Cleaning',
-      solar: 'Solar Panel Cleaning'
+      detailing: 'Detailing'
     };
+    const categoryLabel = categoryLabels[canonicalCatId] || j.serviceCategory || 'Service';
+    const regNo = j.registrationNo || j.registration_no || null;
+    const model = j.brandOrModel || j.car_model || null;
+    const staffId = j.staffId || j.assignedStaffId || j.assigned_staff_code || j.assigned_staff_id || j.staff_id || '';
+    const rawStaffName = j.staffName || j.assignedStaffName || j.assigned_staff_name || '';
+    const staffName = (rawStaffName && String(rawStaffName).toLowerCase() !== 'unassigned') ? rawStaffName : (staffId ? staffId : 'Unassigned');
     return Object.assign({}, j, {
-      id: j.id,
-      jobId: j.id,
-      seeManaged: true,
-      customerId: j.customer_id,
-      customerName: j.customer_name,
-      customerPhone: j.customer_phone,
-      vehicle: [j.registration_no, j.brand_or_model].filter(Boolean).join(' · '),
-      vehicleId: j.vehicle_id,
-      serviceType: j.service_name_snapshot || j.service_type,
-      serviceCategory: categoryLabels[j.service_category_id] || j.service_category_id || 'Service',
-      serviceCategoryId: j.service_category_id,
-      packageCode: j.package_code,
-      scheduledDate: j.scheduled_date,
-      scheduledTime: j.scheduled_time,
-      address: j.address_text,
-      googleMapsUrl: j.google_maps_url,
-      parkingDetails: j.parking_details,
-      staffId: j.staff_id,
-      staffName: j.assigned_staff_name || 'Unassigned',
-      assignedAt: j.assigned_at,
-      startedAt: j.started_at,
-      completedAt: j.completed_at,
-      specialInstructions: j.special_instructions,
-      completionNotes: j.completion_notes,
-      panelCount: j.panel_count,
-      seaterType: j.seater_type
+      id: j.id || j.jobId,
+      jobId: j.jobId || j.id,
+      seeManaged: Boolean(j.seeManaged),
+      customerId: j.customerId || j.customer_id || null,
+      customerCode: j.customerCode || j.customer_code || null,
+      customerName: j.customerName || j.customer_name || null,
+      customerPhone: j.customerPhone || j.customer_phone || null,
+      vehicle: j.vehicle || [regNo, model].filter(Boolean).join(' · '),
+      vehicleId: j.vehicleId || j.vehicle_id || null,
+      serviceType: j.serviceType || j.service_type || j.service_name || j.service_name_snapshot || categoryLabel,
+      serviceCategory: j.serviceCategory || categoryLabel,
+      serviceCategoryId: canonicalCatId,
+      packageCode: j.packageCode || j.package_code || null,
+      scheduledDate: j.scheduledDate || j.scheduled_date || null,
+      scheduledTime: j.scheduledTime || j.scheduled_time || '',
+      address: j.address || j.address_text || j.location_label || '',
+      googleMapsUrl: j.googleMapsUrl || j.google_maps_url || '',
+      parkingDetails: j.parkingDetails || j.parking_details || '',
+      staffId,
+      staffName,
+      assignedAt: j.assignedAt || j.assigned_at || null,
+      startedAt: j.startedAt || j.started_at || null,
+      completedAt: j.completedAt || j.completed_at || null,
+      specialInstructions: j.specialInstructions || j.special_instructions || j.notes || '',
+      completionNotes: j.completionNotes || j.completion_notes || '',
+      panelCount: j.panelCount ?? j.panel_count ?? null,
+      seaterType: j.seaterType || j.seater_type || null
     });
   }
 
