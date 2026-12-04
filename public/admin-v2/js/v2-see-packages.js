@@ -41,6 +41,46 @@
     return service.status === 'active' || service.is_active !== false;
   }
 
+  function isCarServiceCategory(cat) {
+    return ['dcc', 'car_wash', 'detailing', 'daily_car_cleaning', 'car_washing'].includes(String(cat || '').toLowerCase());
+  }
+
+  function getSelectedServiceIds() {
+    const ids = new Set();
+    const mainId = $('v2SeePackageMainService')?.value;
+    if (mainId) ids.add(String(mainId));
+    document.querySelectorAll('#v2SeePackageBenefitsList [data-field="serviceId"]').forEach(sel => {
+      if (sel.value) ids.add(String(sel.value));
+    });
+    return Array.from(ids);
+  }
+
+  function hasSelectedCarService() {
+    const selectedIds = getSelectedServiceIds();
+    if (!selectedIds.length) return true;
+    return selectedIds.some(id => {
+      const svc = state.services.find(s => String(s.id) === id)
+        || state.editing?.items?.find(it => String(it.service_id || it.serviceId) === id);
+      const cat = svc?.category || svc?.service_category_id || svc?.service_category || '';
+      return isCarServiceCategory(cat);
+    });
+  }
+
+  function syncPricingVisibility() {
+    const needsCarPricing = hasSelectedCarService();
+    const baseField = $('v2SeePackageBasePriceField');
+    const p5pField = $('v2SeePackagePrice5PlusField');
+    const solarNote = $('v2SeePackageSolarPricingNote');
+    const baseInput = $('v2SeePackageBasePrice');
+    const p5pInput = $('v2SeePackagePrice5Plus');
+
+    if (baseField) baseField.style.display = needsCarPricing ? '' : 'none';
+    if (p5pField) p5pField.style.display = needsCarPricing ? '' : 'none';
+    if (solarNote) solarNote.style.display = needsCarPricing ? 'none' : '';
+    if (baseInput) baseInput.required = needsCarPricing;
+    if (p5pInput) p5pInput.required = needsCarPricing;
+  }
+
   function render() {
     const body = $('v2SeePackagesBody');
     const stateEl = $('v2SeePackagesState');
@@ -77,9 +117,16 @@
         ? pkg.items.map(it => `${esc(it.service_name || 'Service')} (${esc(it.frequency || 'incl.')} ×${it.quantity || 1})`).join(', ')
         : esc(pkg.main_service_name || '—');
 
-      const p5 = Number(pkg.price_5_seater ?? pkg.base_price ?? 0).toFixed(2);
-      const p5p = pkg.price_5_plus_seater != null ? Number(pkg.price_5_plus_seater).toFixed(2) : null;
-      const priceDisplay = p5p ? `₹${p5} / ₹${p5p}` : `₹${p5}`;
+      const hasP5 = pkg.price_5_seater != null;
+      const hasP5p = pkg.price_5_plus_seater != null;
+      let priceDisplay = 'Panel-Tier';
+      if (hasP5 && hasP5p) {
+        priceDisplay = `₹${Number(pkg.price_5_seater).toFixed(2)} / ₹${Number(pkg.price_5_plus_seater).toFixed(2)}`;
+      } else if (hasP5) {
+        priceDisplay = `₹${Number(pkg.price_5_seater).toFixed(2)}`;
+      } else if (hasP5p) {
+        priceDisplay = `₹${Number(pkg.price_5_plus_seater).toFixed(2)}`;
+      }
 
       return `
         <tr>
@@ -122,8 +169,8 @@
         benefit_count: pkg.benefit_count ?? (Array.isArray(pkg.items) ? pkg.items.reduce((a, it) => a + Number(it.quantity || 1), 0) : 1),
         validity_value: pkg.validity_value ?? pkg.validity_days ?? 30,
         validity_unit: pkg.validity_unit || 'days',
-        base_price: pkg.base_price ?? pkg.price_5_seater ?? 0,
-        price_5_seater: pkg.price_5_seater ?? pkg.base_price ?? 0,
+        base_price: pkg.base_price ?? pkg.price_5_seater ?? null,
+        price_5_seater: pkg.price_5_seater ?? pkg.base_price ?? null,
         price_5_plus_seater: pkg.price_5_plus_seater != null ? pkg.price_5_plus_seater : null,
         status: pkg.is_active === false ? 'retired' : (pkg.status || 'active'),
         version: pkg.version || 1
@@ -182,15 +229,15 @@
         </div>
         <div class="cwp-v2-see-package-item-fields">
           <div class="cwp-v2-field">
-            <label class="cwp-v2-field-label">Service <span class="cwp-v2-req-star">*</span></label>
+            <label class="cwp-v2-field-label"><span class="cwp-v2-field-label-text">Service <span class="cwp-v2-req-star">*</span></span></label>
             <select class="cwp-v2-select" data-field="serviceId" required>${selectOptions(state.services, serviceId, service => `${service.name} (${service.service_code || service.category})`, 'Select a service…')}</select>
           </div>
           <div class="cwp-v2-field">
-            <label class="cwp-v2-field-label">Quantity per cycle <span class="cwp-v2-req-star">*</span></label>
+            <label class="cwp-v2-field-label"><span class="cwp-v2-field-label-text">Quantity per cycle <span class="cwp-v2-req-star">*</span></span></label>
             <div class="cwp-v2-input-box"><input class="cwp-v2-input" type="number" min="1" step="1" data-field="quantity" value="${esc(item.quantity ?? 1)}" required></div>
           </div>
           <div class="cwp-v2-field">
-            <label class="cwp-v2-field-label">Frequency</label>
+            <label class="cwp-v2-field-label"><span class="cwp-v2-field-label-text">Frequency</span></label>
             <select class="cwp-v2-select" data-field="frequencyId">
               <option value="">None / One-Time</option>
               ${state.frequencies.map(f => `<option value="${esc(f.id)}" ${String(frequencyId) === String(f.id) ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}
@@ -201,12 +248,16 @@
     }).join('');
   }
 
-  function readBenefits() {
+  function readAllBenefitRows() {
     return Array.from($('v2SeePackageBenefitsList')?.querySelectorAll('[data-benefit-row]') || []).map(row => ({
       serviceId: row.querySelector('[data-field="serviceId"]')?.value || '',
       quantity: Number(row.querySelector('[data-field="quantity"]')?.value || 1),
       frequencyId: row.querySelector('[data-field="frequencyId"]')?.value || null
-    })).filter(b => b.serviceId);
+    }));
+  }
+
+  function readBenefits() {
+    return readAllBenefitRows().filter(b => b.serviceId);
   }
 
   function clearFormError() { const el = $('v2SeePackageFormError'); if (el) { el.hidden = true; el.textContent = ''; } }
@@ -251,6 +302,7 @@
     }));
 
     renderBenefits(benefits.length ? benefits : [{ serviceId: firstItemSvcId, quantity: 1, frequencyId: 'daily' }]);
+    syncPricingVisibility();
     setReadOnly(readOnly);
     window.CWP_ADMIN_V2.overlay?.open('v2SeePackageModal');
   }
@@ -288,18 +340,23 @@
         throw new Error('Validity days must be a positive whole number (> 0).');
       }
 
-      const p5 = parseFloat($('v2SeePackageBasePrice').value);
-      if (isNaN(p5) || p5 < 0) {
-        throw new Error('5-Seater Price must be a valid number >= 0.');
-      }
+      const needsCarPricing = hasSelectedCarService();
+      let p5 = null;
+      let p5Plus = null;
+      if (needsCarPricing) {
+        p5 = parseFloat($('v2SeePackageBasePrice').value);
+        if (isNaN(p5) || p5 < 0) {
+          throw new Error('5-Seater Price must be a valid number >= 0.');
+        }
 
-      const p5PlusInput = $('v2SeePackagePrice5Plus')?.value;
-      const p5Plus = (p5PlusInput !== undefined && p5PlusInput !== null && p5PlusInput !== '')
-        ? parseFloat(p5PlusInput)
-        : p5;
+        const p5PlusInput = $('v2SeePackagePrice5Plus')?.value;
+        p5Plus = (p5PlusInput !== undefined && p5PlusInput !== null && p5PlusInput !== '')
+          ? parseFloat(p5PlusInput)
+          : p5;
 
-      if (isNaN(p5Plus) || p5Plus < 0) {
-        throw new Error('5+ Seater Price must be a valid number >= 0.');
+        if (isNaN(p5Plus) || p5Plus < 0) {
+          throw new Error('5+ Seater Price must be a valid number >= 0.');
+        }
       }
 
       const benefits = readBenefits();
@@ -345,7 +402,8 @@
     $('v2SeePackagesStatus')?.addEventListener('change', render);
     $('v2SeePackageForm')?.addEventListener('submit', save);
     $('v2SeePackageBenefitAdd')?.addEventListener('click', () => {
-      renderBenefits([...readBenefits(), { serviceId: '', quantity: 1, frequencyId: 'one_time' }]);
+      renderBenefits([...readAllBenefitRows(), { serviceId: '', quantity: 1, frequencyId: 'one_time' }]);
+      syncPricingVisibility();
     });
     $('v2SeePackageMainService')?.addEventListener('change', event => {
       const first = $('v2SeePackageBenefitsList')?.querySelector('[data-benefit-row]');
@@ -354,15 +412,24 @@
         firstService.value = event.target.value;
       }
       state.lastMainServiceId = event.target.value;
+      syncPricingVisibility();
+    });
+    $('v2SeePackageBenefitsList')?.addEventListener('change', event => {
+      if (event.target.matches('[data-field="serviceId"]')) {
+        syncPricingVisibility();
+      }
     });
     $('v2SeePackageBenefitsList')?.addEventListener('click', event => {
       if (event.target.closest('[data-remove-benefit]')) {
-        const rows = readBenefits();
+        const rows = readAllBenefitRows();
         if (rows.length > 1) {
           const rowEl = event.target.closest('[data-benefit-row]');
           const allRowEls = Array.from($('v2SeePackageBenefitsList').querySelectorAll('[data-benefit-row]'));
           const idx = allRowEls.indexOf(rowEl);
-          if (idx >= 0) renderBenefits(rows.filter((_, i) => i !== idx));
+          if (idx >= 0) {
+            renderBenefits(rows.filter((_, i) => i !== idx));
+            syncPricingVisibility();
+          }
         }
       }
     });

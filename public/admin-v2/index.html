@@ -9462,13 +9462,14 @@
           <div class="cwp-v2-modal-body" style="display:flex;flex-direction:column;gap:12px;">
             <input type="hidden" id="v2SeePackageId">
             <div class="cwp-v2-form-grid">
-              <div class="cwp-v2-field"><label for="v2SeePackageCode" class="cwp-v2-field-label"><span class="cwp-v2-field-label-text">Package code <span class="cwp-v2-req-star">*</span></span></label><div class="cwp-v2-input-box"><input id="v2SeePackageCode" class="cwp-v2-input" required maxlength="64"></div></div>
+              <div class="cwp-v2-field"><label for="v2SeePackageCode" class="cwp-v2-field-label"><span class="cwp-v2-field-label-text">Package code</span></label><div class="cwp-v2-input-box"><input id="v2SeePackageCode" class="cwp-v2-input" maxlength="64" readonly placeholder="Auto-generated on save"></div></div>
               <div class="cwp-v2-field"><label for="v2SeePackageName" class="cwp-v2-field-label"><span class="cwp-v2-field-label-text">Package name <span class="cwp-v2-req-star">*</span></span></label><div class="cwp-v2-input-box"><input id="v2SeePackageName" class="cwp-v2-input" required maxlength="160"></div></div>
               <div class="cwp-v2-field"><label for="v2SeePackageMainService" class="cwp-v2-field-label"><span class="cwp-v2-field-label-text">Primary service <span class="cwp-v2-req-star">*</span></span></label><select id="v2SeePackageMainService" class="cwp-v2-select" required></select></div>
-              <div class="cwp-v2-field"><label for="v2SeePackageStatus" class="cwp-v2-field-label">Status</label><select id="v2SeePackageStatus" class="cwp-v2-select"><option value="active" selected>Active</option><option value="draft">Draft</option><option value="retired">Retired</option></select></div>
-              <div class="cwp-v2-field"><label for="v2SeePackageValidity" class="cwp-v2-field-label">Validity (Days) <span class="cwp-v2-req-star">*</span></label><div class="cwp-v2-input-box"><input type="number" min="1" step="1" id="v2SeePackageValidity" class="cwp-v2-input" required placeholder="30"></div></div>
-              <div class="cwp-v2-field"><label for="v2SeePackageBasePrice" class="cwp-v2-field-label">5-Seater Price (INR) <span class="cwp-v2-req-star">*</span></label><div class="cwp-v2-input-box"><input type="number" min="0" step="0.01" id="v2SeePackageBasePrice" class="cwp-v2-input" required placeholder="1499"></div></div>
-              <div class="cwp-v2-field"><label for="v2SeePackagePrice5Plus" class="cwp-v2-field-label">5+ Seater Price (INR) <span class="cwp-v2-req-star">*</span></label><div class="cwp-v2-input-box"><input type="number" min="0" step="0.01" id="v2SeePackagePrice5Plus" class="cwp-v2-input" required placeholder="1999"></div></div>
+              <div class="cwp-v2-field"><label for="v2SeePackageStatus" class="cwp-v2-field-label"><span class="cwp-v2-field-label-text">Status</span></label><select id="v2SeePackageStatus" class="cwp-v2-select"><option value="active" selected>Active</option><option value="retired">Retired</option></select></div>
+              <div class="cwp-v2-field"><label for="v2SeePackageValidity" class="cwp-v2-field-label"><span class="cwp-v2-field-label-text">Validity (Days) <span class="cwp-v2-req-star">*</span></span></label><div class="cwp-v2-input-box"><input type="number" min="1" step="1" id="v2SeePackageValidity" class="cwp-v2-input" required placeholder="30"></div></div>
+              <div class="cwp-v2-field" id="v2SeePackageBasePriceField"><label for="v2SeePackageBasePrice" class="cwp-v2-field-label"><span class="cwp-v2-field-label-text">5-Seater Price (INR) <span class="cwp-v2-req-star">*</span></span></label><div class="cwp-v2-input-box"><input type="number" min="0" step="0.01" id="v2SeePackageBasePrice" class="cwp-v2-input" required placeholder="1499"></div></div>
+              <div class="cwp-v2-field" id="v2SeePackagePrice5PlusField"><label for="v2SeePackagePrice5Plus" class="cwp-v2-field-label"><span class="cwp-v2-field-label-text">5+ Seater Price (INR) <span class="cwp-v2-req-star">*</span></span></label><div class="cwp-v2-input-box"><input type="number" min="0" step="0.01" id="v2SeePackagePrice5Plus" class="cwp-v2-input" required placeholder="1999"></div></div>
+              <div class="cwp-v2-field" id="v2SeePackageSolarPricingNote" style="display:none;grid-column:1 / -1;"><div class="cwp-v2-form-alert" style="margin:0;">Solar / non-vehicle packages use Panel-Tier pricing configured under Services / Solar Pricing Tiers. Vehicle seater pricing is not required.</div></div>
               <input type="hidden" id="v2SeePackageValidityUnit" value="days">
               <input type="hidden" id="v2SeePackagePricingModel" value="fixed">
               <input type="hidden" id="v2SeePackageVehicleSegment" value="">
@@ -9482,7 +9483,7 @@
               <div id="v2SeePackageBenefitsList" class="cwp-v2-see-package-list" aria-live="polite"></div>
               <button type="button" id="v2SeePackageBenefitAdd" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm"><span class="material-symbols-outlined" aria-hidden="true">add</span><span>Add service</span></button>
             </section>
-            <section class="cwp-v2-form-section" aria-labelledby="v2SeePackageAddonsTitle">
+            <section class="cwp-v2-form-section" aria-labelledby="v2SeePackageAddonsTitle" style="display:none;">
               <div class="cwp-v2-form-section-header">
                 <h3 class="cwp-v2-form-section-title" id="v2SeePackageAddonsTitle">Add-ons</h3>
                 <div class="cwp-v2-form-section-desc">Attach active add-ons and choose whether they are included or optional.</div>
@@ -10184,7 +10185,7 @@
   <script src="/admin-v2/js/v2-dashboard.js?v=2.2.0"></script>
   <script src="/admin-v2/js/v2-security.js?v=2.1.2"></script>
   <script src="/admin-v2/js/v2-see-services.js?v=2.3.3"></script>
-  <script src="/admin-v2/js/v2-see-packages.js?v=2.3.1"></script>
+  <script src="/admin-v2/js/v2-see-packages.js?v=2.3.2"></script>
     <script src="/admin-v2/js/v2-see-addons.js?v=2.3.1"></script>
   <script src="/admin-v2/js/v2-app.js?v=2.1.2"></script>
 
