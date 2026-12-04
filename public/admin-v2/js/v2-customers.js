@@ -53,7 +53,9 @@
     },
     addWizard: {
       currentStep: 1,
-      vehicles: []
+      assetMode: 'vehicle',
+      vehicles: [],
+      solars: []
     },
     editForm: {
       currentTab: 'info',
@@ -614,9 +616,10 @@
       const phoneDisplay = formatPhoneDisplay(c.phone || c.customerNumber);
       const cleanPhone = getCleanPhone10(c.phone || c.customerNumber);
 
-      // 3. Vehicles
+      // 3. Vehicles / Solar Assets
       let vehSummary = '';
       let vehCount = 0;
+      const solarList = Array.isArray(c.solarInstallations) ? c.solarInstallations : [];
       if (Array.isArray(c.vehicles) && c.vehicles.length > 0) {
         vehCount = c.vehicles.length;
         const v1 = c.vehicles[0];
@@ -627,10 +630,23 @@
         vehSummary = c.vehicle;
         vehCount = c.vehicle.includes('/') ? c.vehicle.split('/').length : 1;
       }
-      const vehBadge = vehSummary ? `<span class="cwp-v2-cust-vehicle-badge" title="${escapeHtml(vehSummary)}">${escapeHtml(vehSummary)}</span>` : '<span style="color:#94a3b8;">None</span>';
+      let vehBadge = vehSummary ? `<span class="cwp-v2-cust-vehicle-badge" title="${escapeHtml(vehSummary)}">${escapeHtml(vehSummary)}</span>` : '';
+      if (!vehBadge && solarList.length > 0) {
+        const s1 = solarList[0];
+        const sLabel = `Solar: ${s1.panel_count} Panels${s1.kw_load ? ` (${s1.kw_load} kW)` : ''}`;
+        vehBadge = `<span class="cwp-v2-cust-vehicle-badge" style="background:#fef3c7; color:#92400e; border-color:#fde68a;" title="${escapeHtml(sLabel)}">${escapeHtml(sLabel)}</span>`;
+      } else if (!vehBadge && c.panelCount) {
+        const sLabel = `Solar: ${c.panelCount} Panels`;
+        vehBadge = `<span class="cwp-v2-cust-vehicle-badge" style="background:#fef3c7; color:#92400e; border-color:#fde68a;" title="${escapeHtml(sLabel)}">${escapeHtml(sLabel)}</span>`;
+      }
+      if (!vehBadge) {
+        vehBadge = '<span style="color:#94a3b8;">None</span>';
+      }
       const countPill = vehCount > 1
         ? `<button type="button" class="cwp-v2-cust-vehicle-count" data-action="vehicles" data-id="${escapeHtml(c.id)}" title="Click to view all ${vehCount} vehicles" style="cursor:pointer; border:none;">+${vehCount - 1}</button>`
-        : '';
+        : (vehCount === 0 && solarList.length > 1
+          ? `<span class="cwp-v2-cust-vehicle-count" title="${solarList.length} solar installations">+${solarList.length - 1}</span>`
+          : '');
 
       // 4. Plan / Package
       const planName = (c.activePackageName || c.packageName || c.packageType || '').trim();
@@ -961,6 +977,38 @@
         </div>
       </div>
 
+      ${(() => {
+        const solarList = Array.isArray(cust.solarInstallations) ? cust.solarInstallations : [];
+        const isSolarCat = /solar/i.test(cust.serviceCategory || cust.interestedService || '');
+        if (solarList.length === 0 && !isSolarCat && !cust.panelCount) return '';
+        const solarCardsHtml = solarList.length > 0
+          ? solarList.map((s, idx) => `
+              <div class="cwp-v2-cust-rich-vehicle-card" style="padding:10px; border-left:3px solid #f59e0b;">
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                  <strong style="font-size:12.5px; color:#92400e;">Solar Array #${idx + 1} · ${escapeHtml(s.panel_count)} Panels</strong>
+                  ${s.kw_load ? `<span class="cwp-v2-badge is-neutral" style="font-size:10.5px;">${escapeHtml(s.kw_load)} kW</span>` : ''}
+                </div>
+                ${s.address_text ? `<div style="font-size:11.5px; color:#64748b; margin-top:4px;">${escapeHtml(s.location_label || 'Location')}: ${escapeHtml(s.address_text)}</div>` : ''}
+                ${s.notes ? `<div style="font-size:11.5px; color:#475569; margin-top:2px;">Notes: ${escapeHtml(s.notes)}</div>` : ''}
+              </div>
+            `).join('')
+          : `<div style="font-size:12px; color:#64748b; padding:6px 0;">${cust.panelCount ? `Recorded Panel Count: ${escapeHtml(cust.panelCount)} panels (not yet linked as a Solar Installation record).` : 'No solar installations registered yet.'}</div>`;
+        return `
+          <div>
+            <div class="cwp-v2-cust-section-title">
+              <span>Solar Installations (${solarList.length})</span>
+              <button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" id="v2BtnManageSolarDirect">
+                <span class="material-symbols-outlined" style="font-size:14px;">solar_power</span>
+                <span>Manage Solar</span>
+              </button>
+            </div>
+            <div class="cwp-v2-cust-vehicles-list">
+              ${solarCardsHtml}
+            </div>
+          </div>
+        `;
+      })()}
+
       <div>
         <div class="cwp-v2-cust-section-title"><span>Active Bookings &amp; Packages</span></div>
         <div id="v2CustSeeBalance" aria-live="polite">Loading bookings…</div>
@@ -1065,15 +1113,43 @@
   // -------------------------------------------------------------------------
   // 11. ADD CUSTOMER GUIDED WIZARD (5 STEPS)
   // -------------------------------------------------------------------------
+  function syncAddressLabelField(typeSelectId, labelFieldId, labelInputId) {
+    const typeEl = document.getElementById(typeSelectId);
+    const labelField = document.getElementById(labelFieldId);
+    const labelInput = document.getElementById(labelInputId);
+    if (!typeEl || !labelField) return;
+    const isOther = typeEl.value === 'other';
+    labelField.style.display = isOther ? '' : 'none';
+    if (!isOther && labelInput) {
+      labelInput.value = '';
+    }
+  }
+
+  function resolveAddressLabel(typeSelectId, labelInputId) {
+    const addrType = document.getElementById(typeSelectId)?.value || 'primary';
+    if (addrType === 'primary') return 'Home';
+    if (addrType === 'office') return 'Office';
+    const custom = (document.getElementById(labelInputId)?.value || '').trim();
+    return custom || 'Other';
+  }
+
   function openAddCustomerModal() {
     state.addWizard.currentStep = 1;
+    state.addWizard.assetMode = 'vehicle';
     state.addWizard.vehicles = [
       { registrationNo: '', carMake: '', carColor: 'White', seaterType: '5_seater', isPrimary: true }
+    ];
+    state.addWizard.solars = [
+      { panelCount: '', kwLoad: '', notes: '' }
     ];
 
     // Reset wizard fields
     const form = document.getElementById('v2AddCustomerForm');
     if (form) form.reset();
+    syncAddressLabelField('v2AddCustAddrType', 'v2AddCustAddrLabelField', 'v2AddCustAddrLabel');
+
+    const modeEl = document.getElementById('v2AddCustAssetMode');
+    if (modeEl) modeEl.value = 'vehicle';
 
     const startDateInput = document.getElementById('v2AddCustStartDate');
     if (startDateInput) startDateInput.value = new Date().toISOString().split('T')[0];
@@ -1085,11 +1161,46 @@
 
     ensurePackagesLoaded();
     populatePackagesDropdowns();
+    syncWizardAssetMode();
     renderWizardVehicles();
+    renderWizardSolars();
     goToAddCustomerStep(1);
 
     if (window.CWP_ADMIN_V2.overlay) {
       window.CWP_ADMIN_V2.overlay.open('v2ModalAddCustomer');
+    }
+  }
+
+  function syncWizardAssetMode() {
+    const modeEl = document.getElementById('v2AddCustAssetMode');
+    const mode = modeEl ? modeEl.value : 'vehicle';
+    state.addWizard.assetMode = mode;
+
+    const step2Label = document.getElementById('v2WizardStep2Label');
+    if (step2Label) {
+      if (mode === 'solar') step2Label.textContent = 'Solar Setup';
+      else if (mode === 'both') step2Label.textContent = 'Assets';
+      else if (mode === 'none') step2Label.textContent = 'Assets (Skip)';
+      else step2Label.textContent = 'Vehicles';
+    }
+
+    const vehSec = document.getElementById('v2WizardVehiclesSection');
+    const solarSec = document.getElementById('v2WizardSolarSection');
+    const noAssetSec = document.getElementById('v2WizardNoAssetSection');
+    if (vehSec) vehSec.style.display = (mode === 'vehicle' || mode === 'both') ? '' : 'none';
+    if (solarSec) {
+      solarSec.style.display = (mode === 'solar' || mode === 'both') ? '' : 'none';
+      solarSec.style.marginTop = mode === 'both' ? '14px' : '0';
+    }
+    if (noAssetSec) noAssetSec.style.display = mode === 'none' ? 'flex' : 'none';
+
+    const catSelect = document.getElementById('v2AddCustCategory');
+    if (catSelect) {
+      if (mode === 'solar' && catSelect.value !== 'solar') {
+        catSelect.value = 'solar';
+      } else if (mode === 'vehicle' && catSelect.value === 'solar') {
+        catSelect.value = 'dcc';
+      }
     }
   }
 
@@ -1137,8 +1248,11 @@
     if (nextBtn) nextBtn.style.display = stepNum === 5 ? 'none' : 'inline-flex';
     if (submitBtn) submitBtn.style.display = stepNum === 5 ? 'inline-flex' : 'none';
 
-    if (stepNum === 3) {
+    if (stepNum === 2) {
+      syncWizardAssetMode();
+    } else if (stepNum === 3) {
       syncWizardVehiclesFromInputs();
+      syncWizardSolarsFromInputs();
       populatePackagesDropdowns();
       updatePackageSummary();
     } else if (stepNum === 5) {
@@ -1175,17 +1289,45 @@
         clearFieldError('v2AddCustAddressField');
       }
     } else if (step === 2) {
-      syncWizardVehiclesFromInputs();
-      if (state.addWizard.vehicles.length === 0) {
-        if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.warning('Please add at least one vehicle.');
-        isValid = false;
-      } else {
-        const check = validateVehicleListPlates(state.addWizard.vehicles);
-        if (!check.valid) {
-          if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.warning(check.error);
+      const mode = state.addWizard.assetMode || 'vehicle';
+      if (mode === 'vehicle' || mode === 'both') {
+        syncWizardVehiclesFromInputs();
+        if (state.addWizard.vehicles.length === 0) {
+          if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.warning('Please add at least one vehicle.');
           isValid = false;
         } else {
-          renderWizardVehicles();
+          const check = validateVehicleListPlates(state.addWizard.vehicles);
+          if (!check.valid) {
+            if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.warning(check.error);
+            isValid = false;
+          } else {
+            renderWizardVehicles();
+          }
+        }
+      }
+      if (isValid && (mode === 'solar' || mode === 'both')) {
+        syncWizardSolarsFromInputs();
+        if (state.addWizard.solars.length === 0) {
+          if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.warning('Please add at least one solar installation.');
+          isValid = false;
+        } else {
+          for (let i = 0; i < state.addWizard.solars.length; i++) {
+            const s = state.addWizard.solars[i];
+            const panels = parseInt(s.panelCount, 10);
+            if (!Number.isInteger(panels) || panels <= 0) {
+              if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.warning(`Solar Array #${i + 1}: Please enter a valid number of solar panels (> 0).`);
+              isValid = false;
+              break;
+            }
+            if (s.kwLoad !== '' && s.kwLoad !== null && s.kwLoad !== undefined) {
+              const kw = Number(s.kwLoad);
+              if (!Number.isFinite(kw) || kw <= 0) {
+                if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.warning(`Solar Array #${i + 1}: Capacity (kW) must be greater than 0.`);
+                isValid = false;
+                break;
+              }
+            }
+          }
         }
       }
     }
@@ -1342,8 +1484,74 @@
     });
   }
 
+  function renderWizardSolars() {
+    const container = document.getElementById('v2WizardSolarContainer');
+    if (!container) return;
+
+    let html = '';
+    state.addWizard.solars.forEach((s, idx) => {
+      html += `
+        <div class="cwp-v2-cust-rich-vehicle-card wiz-solar-card" data-wiz-solar-idx="${idx}" style="padding:10px; border-left:3px solid #f59e0b;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+            <strong style="font-size:12px;">Solar Array #${idx + 1}</strong>
+            ${state.addWizard.solars.length > 1 ? `
+              <button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" onclick="window.CWP_ADMIN_V2.customers.removeWizardSolar(${idx})" style="color:#dc2626;">
+                <span class="material-symbols-outlined" style="font-size:14px;">delete</span>
+                <span>Remove</span>
+              </button>
+            ` : ''}
+          </div>
+          <div class="cwp-v2-form-grid">
+            <div class="cwp-v2-field">
+              <label class="is-required">Number of Panels</label>
+              <input type="number" class="cwp-v2-input wiz-solar-panels" min="1" step="1" value="${escapeHtml(s.panelCount || '')}" placeholder="e.g. 20" required />
+            </div>
+            <div class="cwp-v2-field">
+              <label>Capacity (kW Load, Optional)</label>
+              <input type="number" class="cwp-v2-input wiz-solar-kw" min="0.1" step="0.1" value="${escapeHtml(s.kwLoad || '')}" placeholder="e.g. 10.0" />
+            </div>
+            <div class="cwp-v2-field cwp-v2-form-col-full">
+              <label>Roof / Installation Notes (Optional)</label>
+              <input type="text" class="cwp-v2-input wiz-solar-notes" value="${escapeHtml(s.notes || '')}" placeholder="e.g. RCC Roof, 3rd Floor, Water tap available" />
+            </div>
+          </div>
+        </div>
+      `;
+    });
+
+    container.innerHTML = html;
+  }
+
+  function addWizardSolar() {
+    syncWizardSolarsFromInputs();
+    state.addWizard.solars.push({ panelCount: '', kwLoad: '', notes: '' });
+    renderWizardSolars();
+  }
+
+  function removeWizardSolar(idx) {
+    syncWizardSolarsFromInputs();
+    if (state.addWizard.solars.length <= 1) return;
+    state.addWizard.solars.splice(idx, 1);
+    renderWizardSolars();
+  }
+
+  function syncWizardSolarsFromInputs() {
+    const cards = document.querySelectorAll('#v2WizardSolarContainer .wiz-solar-card');
+    cards.forEach((card, idx) => {
+      const panels = card.querySelector('.wiz-solar-panels')?.value || '';
+      const kw = card.querySelector('.wiz-solar-kw')?.value || '';
+      const notes = card.querySelector('.wiz-solar-notes')?.value || '';
+      if (state.addWizard.solars[idx]) {
+        state.addWizard.solars[idx].panelCount = panels.trim();
+        state.addWizard.solars[idx].kwLoad = kw.trim();
+        state.addWizard.solars[idx].notes = notes.trim();
+      }
+    });
+  }
+
   function populateReviewStep() {
     syncWizardVehiclesFromInputs();
+    syncWizardSolarsFromInputs();
 
     const name = document.getElementById('v2AddCustName')?.value.trim() || '—';
     const phone = document.getElementById('v2AddCustPhone')?.value.trim() || '—';
@@ -1369,10 +1577,20 @@
     const revContainer = document.getElementById('v2WizardReviewContainer');
     if (!revContainer) return;
 
-    let vehSummary = state.addWizard.vehicles.map((v, i) => {
+    const mode = state.addWizard.assetMode || 'vehicle';
+    const hasVeh = mode === 'vehicle' || mode === 'both';
+    const hasSolar = mode === 'solar' || mode === 'both';
+
+    let vehSummary = hasVeh ? state.addWizard.vehicles.map((v) => {
       const seaterLabel = v.seaterType === '5_plus_seater' ? '5+ Seater' : '5 Seater';
       return `• ${v.registrationNo || 'No Plate'} (${v.carMake || 'Car'}, ${v.carColor}, ${seaterLabel})`;
-    }).join('<br/>');
+    }).join('<br/>') : '';
+
+    let solarSummary = hasSolar ? state.addWizard.solars.map((s, i) => {
+      const kwTxt = s.kwLoad ? ` · ${s.kwLoad} kW` : '';
+      const notesTxt = s.notes ? ` (${s.notes})` : '';
+      return `• Array #${i + 1}: ${s.panelCount || '0'} Panels${kwTxt}${notesTxt}`;
+    }).join('<br/>') : '';
 
     revContainer.innerHTML = `
       <div class="cwp-v2-cust-summary-grid" style="padding:12px;">
@@ -1412,22 +1630,37 @@
           <span class="cwp-v2-cust-summary-label">Assigned Staff</span>
           <span class="cwp-v2-cust-summary-val">${escapeHtml(staff)}</span>
         </div>
-        <div class="cwp-v2-cust-summary-item" style="grid-column:1 / -1;">
-          <span class="cwp-v2-cust-summary-label">Vehicles (${state.addWizard.vehicles.length})</span>
-          <span class="cwp-v2-cust-summary-val" style="font-weight:400; line-height:1.5;">${vehSummary}</span>
-        </div>
+        ${hasVeh ? `
+          <div class="cwp-v2-cust-summary-item" style="grid-column:1 / -1;">
+            <span class="cwp-v2-cust-summary-label">Vehicles (${state.addWizard.vehicles.length})</span>
+            <span class="cwp-v2-cust-summary-val" style="font-weight:400; line-height:1.5;">${vehSummary}</span>
+          </div>
+        ` : ''}
+        ${hasSolar ? `
+          <div class="cwp-v2-cust-summary-item" style="grid-column:1 / -1;">
+            <span class="cwp-v2-cust-summary-label">Solar Installations (${state.addWizard.solars.length})</span>
+            <span class="cwp-v2-cust-summary-val" style="font-weight:400; line-height:1.5;">${solarSummary}</span>
+          </div>
+        ` : ''}
+        ${!hasVeh && !hasSolar ? `
+          <div class="cwp-v2-cust-summary-item" style="grid-column:1 / -1;">
+            <span class="cwp-v2-cust-summary-label">Assets</span>
+            <span class="cwp-v2-cust-summary-val" style="font-weight:400; color:#64748b;">None added during onboarding (can be added later)</span>
+          </div>
+        ` : ''}
       </div>
     `;
   }
 
   async function submitAddCustomer() {
     syncWizardVehiclesFromInputs();
+    syncWizardSolarsFromInputs();
 
     const name = document.getElementById('v2AddCustName')?.value.trim();
     const phone = document.getElementById('v2AddCustPhone')?.value.trim();
     const altPhone = document.getElementById('v2AddCustAltPhone')?.value.trim();
     const email = document.getElementById('v2AddCustEmail')?.value.trim();
-    const addrLabel = document.getElementById('v2AddCustAddrLabel')?.value.trim() || 'Home';
+    const addrLabel = resolveAddressLabel('v2AddCustAddrType', 'v2AddCustAddrLabel');
     const addrType = document.getElementById('v2AddCustAddrType')?.value || 'primary';
     const address = document.getElementById('v2AddCustAddress')?.value.trim();
     const mapsUrl = document.getElementById('v2AddCustMapsUrl')?.value.trim();
@@ -1453,8 +1686,25 @@
       return;
     }
 
-    const firstVeh = state.addWizard.vehicles[0] || {};
-    const vehSummaryParts = state.addWizard.vehicles.map(v => `${v.registrationNo} ${v.carMake}`.trim()).filter(Boolean);
+    const mode = state.addWizard.assetMode || 'vehicle';
+    const includeVeh = mode === 'vehicle' || mode === 'both';
+    const includeSolar = mode === 'solar' || mode === 'both';
+
+    const activeVehicles = includeVeh
+      ? state.addWizard.vehicles.filter(v => (v.registrationNo || '').trim())
+      : [];
+    const activeSolars = includeSolar
+      ? state.addWizard.solars
+          .map(s => ({
+            panelCount: parseInt(s.panelCount, 10),
+            kwLoad: (s.kwLoad !== '' && s.kwLoad !== null && s.kwLoad !== undefined) ? Number(s.kwLoad) : null,
+            notes: s.notes || ''
+          }))
+          .filter(s => Number.isInteger(s.panelCount) && s.panelCount > 0)
+      : [];
+
+    const firstVeh = activeVehicles[0] || {};
+    const vehSummaryParts = activeVehicles.map(v => `${v.registrationNo} ${v.carMake}`.trim()).filter(Boolean);
     const vehicleString = vehSummaryParts.join(' / ');
 
     const customerData = {
@@ -1482,9 +1732,9 @@
       notes: notes || '',
       carMake: firstVeh.carMake || '',
       carColor: firstVeh.carColor || 'White',
-      seaterType: firstVeh.seaterType || '5_seater',
+      seaterType: includeVeh ? (firstVeh.seaterType || '5_seater') : null,
       vehicle: vehicleString,
-      vehicles: state.addWizard.vehicles.map(v => ({
+      vehicles: activeVehicles.map(v => ({
         registration_no: v.registrationNo,
         brand_or_model: v.carMake,
         car_make: v.carMake,
@@ -1492,7 +1742,10 @@
         seater_type: v.seaterType,
         photo: v.photo || v.photoUrl || null,
         photoUrl: v.photoUrl || v.photo || null
-      }))
+      })),
+      panelCount: activeSolars[0]?.panelCount || null,
+      kwLoad: activeSolars[0]?.kwLoad || null,
+      solarInstallations: activeSolars
     };
 
     const submitBtn = document.getElementById('v2WizardBtnSubmit');
@@ -1589,13 +1842,19 @@
         }));
 
     if (state.editForm.vehicles.length === 0) {
-      state.editForm.vehicles = [{ registrationNo: '', carMake: '', carColor: 'White', seaterType: '5_seater', photoUrl: '', photo: '' }];
+      const hasSolarOrNonVeh = (Array.isArray(target.solarInstallations) && target.solarInstallations.length > 0) || /solar/i.test(target.serviceCategory || target.interestedService || '');
+      if (!hasSolarOrNonVeh) {
+        state.editForm.vehicles = [{ registrationNo: '', carMake: '', carColor: 'White', seaterType: '5_seater', photoUrl: '', photo: '' }];
+      }
     }
 
     renderEditVehicles();
     const addrForm = document.getElementById('v2EditAddrForm');
     if (addrForm) addrForm.style.display = 'none';
     resetAddrForm();
+    const solarForm = document.getElementById('v2EditSolarForm');
+    if (solarForm) solarForm.style.display = 'none';
+    resetSolarForm();
     switchEditCustomerTab('info');
 
     if (window.CWP_ADMIN_V2.overlay) {
@@ -1610,12 +1869,17 @@
     const submitBtn = document.getElementById('v2EditBtnSubmit');
     const closeBtn = footer ? footer.querySelector('[data-overlay-close]') : null;
     const addrForm = document.getElementById('v2EditAddrForm');
+    const solarForm = document.getElementById('v2EditSolarForm');
     const isAddressesTab = state.editForm.currentTab === 'addresses';
-    const isAddrFormOpen = Boolean(addrForm && addrForm.style.display !== 'none');
+    const isSolarTab = state.editForm.currentTab === 'solar';
+    const isSubFormOpen = Boolean(
+      (isAddressesTab && addrForm && addrForm.style.display !== 'none') ||
+      (isSolarTab && solarForm && solarForm.style.display !== 'none')
+    );
 
-    if (footer) footer.style.display = (isAddressesTab && isAddrFormOpen) ? 'none' : '';
-    if (submitBtn) submitBtn.style.display = isAddressesTab ? 'none' : '';
-    if (closeBtn) closeBtn.textContent = isAddressesTab ? 'Close' : 'Cancel';
+    if (footer) footer.style.display = isSubFormOpen ? 'none' : '';
+    if (submitBtn) submitBtn.style.display = (isAddressesTab || isSolarTab) ? 'none' : '';
+    if (closeBtn) closeBtn.textContent = (isAddressesTab || isSolarTab) ? 'Close' : 'Cancel';
   }
 
   function switchEditCustomerTab(tabName) {
@@ -1781,8 +2045,9 @@
       return;
     }
 
-    if (state.editForm.vehicles.length > 0) {
-      const check = validateVehicleListPlates(state.editForm.vehicles);
+    const nonEmptyVehicles = state.editForm.vehicles.filter(v => (v.registrationNo || '').trim() || (v.carMake || '').trim());
+    if (nonEmptyVehicles.length > 0) {
+      const check = validateVehicleListPlates(nonEmptyVehicles);
       if (!check.valid) {
         if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.warning(check.error);
         switchEditCustomerTab('vehicles');
@@ -1791,8 +2056,8 @@
       renderEditVehicles();
     }
 
-    const firstVeh = state.editForm.vehicles[0] || {};
-    const vehSummaryParts = state.editForm.vehicles.map(v => `${v.registrationNo} ${v.carMake}`.trim()).filter(Boolean);
+    const firstVeh = nonEmptyVehicles[0] || {};
+    const vehSummaryParts = nonEmptyVehicles.map(v => `${v.registrationNo} ${v.carMake}`.trim()).filter(Boolean);
     const vehicleString = vehSummaryParts.join(' / ');
 
     const updatedData = {
@@ -1808,7 +2073,7 @@
       carColor: firstVeh.carColor || 'White',
       seaterType: firstVeh.seaterType || '5_seater',
       vehicle: vehicleString,
-      vehicles: state.editForm.vehicles.map(v => ({
+      vehicles: nonEmptyVehicles.map(v => ({
         id: v.id || null,
         registration_no: v.registrationNo,
         brand_or_model: v.carMake,
@@ -2360,6 +2625,16 @@
     const addVehBtn = document.getElementById('v2BtnAddVehicleDirect');
     if (addVehBtn) addVehBtn.addEventListener('click', () => openAddVehicleModal(cust));
 
+    // Manage Solar direct button
+    const manageSolarBtn = document.getElementById('v2BtnManageSolarDirect');
+    if (manageSolarBtn) {
+      manageSolarBtn.addEventListener('click', () => {
+        openEditCustomerModal(cust);
+        renderEditSolars();
+        switchEditCustomerTab('solar');
+      });
+    }
+
     // Customer Profile is strictly VIEW-ONLY (BRD v1.0)
     const qaAddVeh = document.getElementById('v2CustQaAddVehicle');
     if (qaAddVeh) qaAddVeh.onclick = () => openAddVehicleModal(cust);
@@ -2378,6 +2653,16 @@
     const nextBtn = document.getElementById('v2WizardBtnNext');
     const submitBtn = document.getElementById('v2WizardBtnSubmit');
     const addVehBtn = document.getElementById('v2WizardBtnAddVeh');
+    const addSolarBtn = document.getElementById('v2WizardBtnAddSolar');
+    const assetModeEl = document.getElementById('v2AddCustAssetMode');
+
+    if (assetModeEl) {
+      assetModeEl.addEventListener('change', syncWizardAssetMode);
+    }
+
+    if (addSolarBtn) {
+      addSolarBtn.addEventListener('click', addWizardSolar);
+    }
 
     if (prevBtn) {
       prevBtn.addEventListener('click', () => {
@@ -2406,6 +2691,13 @@
       });
     }
 
+    const addCustAddrType = document.getElementById('v2AddCustAddrType');
+    if (addCustAddrType) {
+      addCustAddrType.addEventListener('change', () => {
+        syncAddressLabelField('v2AddCustAddrType', 'v2AddCustAddrLabelField', 'v2AddCustAddrLabel');
+      });
+    }
+
     const pkgSelect = document.getElementById('v2AddCustPackage');
     if (pkgSelect) {
       pkgSelect.addEventListener('change', () => {
@@ -2427,12 +2719,30 @@
       btn.addEventListener('click', () => {
         const tab = btn.getAttribute('data-edit-tab');
         if (tab === 'addresses') renderEditAddresses();
+        if (tab === 'solar') renderEditSolars();
         switchEditCustomerTab(tab);
       });
     });
 
     const addVehBtn = document.getElementById('v2EditBtnAddVeh');
     if (addVehBtn) addVehBtn.addEventListener('click', addEditVehicle);
+
+    // Solar tab events
+    const addSolarBtn = document.getElementById('v2EditBtnAddSolar');
+    if (addSolarBtn) addSolarBtn.addEventListener('click', () => {
+      resetSolarForm();
+      const form = document.getElementById('v2EditSolarForm');
+      if (form) form.style.display = '';
+      syncEditCustomerFooterVisibility();
+    });
+    const cancelSolarBtn = document.getElementById('v2EditSolarCancelBtn');
+    if (cancelSolarBtn) cancelSolarBtn.addEventListener('click', () => {
+      const form = document.getElementById('v2EditSolarForm');
+      if (form) { form.style.display = 'none'; resetSolarForm(); }
+      syncEditCustomerFooterVisibility();
+    });
+    const saveSolarBtn = document.getElementById('v2EditSolarSaveBtn');
+    if (saveSolarBtn) saveSolarBtn.addEventListener('click', submitSaveSolarInstallation);
 
     // Addresses tab events
     const addAddrBtn = document.getElementById('v2EditBtnAddAddr');
@@ -2450,9 +2760,168 @@
     });
     const saveAddrBtn = document.getElementById('v2EditAddrSaveBtn');
     if (saveAddrBtn) saveAddrBtn.addEventListener('click', submitAddServiceLocation);
+    const editAddrType = document.getElementById('v2EditAddrType');
+    if (editAddrType) {
+      editAddrType.addEventListener('change', () => {
+        syncAddressLabelField('v2EditAddrType', 'v2EditAddrLabelField', 'v2EditAddrLabel');
+      });
+    }
 
     const submitBtn = document.getElementById('v2EditBtnSubmit');
     if (submitBtn) submitBtn.addEventListener('click', submitEditCustomer);
+  }
+
+  // -------------------------------------------------------------------------
+  // SOLAR INSTALLATIONS TAB — Multiple Solar Arrays
+  // -------------------------------------------------------------------------
+  function resetSolarForm() {
+    ['v2EditSolarId', 'v2EditSolarPanelCount', 'v2EditSolarKwLoad', 'v2EditSolarNotes'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.value = '';
+    });
+    const titleEl = document.getElementById('v2EditSolarFormTitle');
+    if (titleEl) titleEl.textContent = 'New Solar Installation';
+  }
+
+  async function renderEditSolars() {
+    const custId = document.getElementById('v2EditCustId')?.value;
+    const container = document.getElementById('v2EditSolarContainer');
+    const locSelect = document.getElementById('v2EditSolarLocationId');
+    if (!container || !custId) return;
+
+    container.innerHTML = '<div style="color:#64748b; font-size:12px; padding:8px;">Loading solar installations…</div>';
+    try {
+      const res = await window.CWP_ADMIN_V2.api.request('getCustomerProfile', { customerId: custId });
+      const profile = (res && res.profile) ? res.profile : (res || {});
+      const locations = Array.isArray(profile.addresses)
+        ? profile.addresses
+        : (Array.isArray(res && res.serviceLocations) ? res.serviceLocations : []);
+      const solars = Array.isArray(profile.solarInstallations) ? profile.solarInstallations : [];
+
+      if (locSelect) {
+        if (locations.length === 0) {
+          locSelect.innerHTML = '<option value="">No service address found — add one in Addresses tab first</option>';
+        } else {
+          locSelect.innerHTML = locations.map(l => {
+            const lbl = l.label || l.location_name || (l.is_primary ? 'Home' : 'Address');
+            const addr = l.address_text || '';
+            return `<option value="${escapeHtml(l.id)}">${escapeHtml(lbl)} — ${escapeHtml(addr)}</option>`;
+          }).join('');
+        }
+      }
+
+      if (solars.length === 0) {
+        container.innerHTML = '<div style="color:#94a3b8; font-size:12px; padding:8px;">No solar installations added yet. Click "Add Solar Installation" to add one.</div>';
+        return;
+      }
+
+      container.innerHTML = solars.map((s, idx) => `
+        <div style="border:1px solid var(--cwp-v2-sys-outline-variant); border-left:3px solid #f59e0b; border-radius:8px; padding:12px; background:var(--cwp-v2-sys-surface-container-low);">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+            <div style="font-weight:600; font-size:13px;">Solar Array #${idx + 1} · ${escapeHtml(s.panel_count)} Panels${s.kw_load ? ` (${escapeHtml(s.kw_load)} kW)` : ''}</div>
+            <div style="display:flex; align-items:center; gap:4px;">
+              <button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" data-edit-solar="${escapeHtml(s.id)}" title="Edit solar installation">
+                <span class="material-symbols-outlined" style="font-size:14px;">edit</span>
+              </button>
+              <button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" data-del-solar="${escapeHtml(s.id)}" title="Remove solar installation" style="color:#ef4444;">
+                <span class="material-symbols-outlined" style="font-size:14px;">delete</span>
+              </button>
+            </div>
+          </div>
+          ${s.address_text ? `<div style="font-size:12px; color:var(--cwp-v2-sys-on-surface-variant);">${escapeHtml(s.location_label || 'Location')}: ${escapeHtml(s.address_text)}</div>` : ''}
+          ${s.notes ? `<div style="font-size:11.5px; color:#64748b; margin-top:2px;">Notes: ${escapeHtml(s.notes)}</div>` : ''}
+        </div>
+      `).join('');
+
+      container.querySelectorAll('[data-edit-solar]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const solarId = btn.getAttribute('data-edit-solar');
+          const s = solars.find(item => String(item.id) === String(solarId));
+          if (!s) return;
+          const idEl = document.getElementById('v2EditSolarId');
+          const locEl = document.getElementById('v2EditSolarLocationId');
+          const panelsEl = document.getElementById('v2EditSolarPanelCount');
+          const kwEl = document.getElementById('v2EditSolarKwLoad');
+          const notesEl = document.getElementById('v2EditSolarNotes');
+          const titleEl = document.getElementById('v2EditSolarFormTitle');
+          const form = document.getElementById('v2EditSolarForm');
+          if (idEl) idEl.value = s.id;
+          if (locEl && s.location_id) locEl.value = s.location_id;
+          if (panelsEl) panelsEl.value = s.panel_count || '';
+          if (kwEl) kwEl.value = s.kw_load != null ? s.kw_load : '';
+          if (notesEl) notesEl.value = s.notes || '';
+          if (titleEl) titleEl.textContent = 'Edit Solar Installation';
+          if (form) {
+            form.style.display = '';
+            syncEditCustomerFooterVisibility();
+          }
+        });
+      });
+
+      container.querySelectorAll('[data-del-solar]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const solarId = btn.getAttribute('data-del-solar');
+          if (!confirm('Remove this solar installation?')) return;
+          try {
+            await window.CWP_ADMIN_V2.api.request('deleteSolarInstallation', { solarId });
+            if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.success('Solar installation removed.');
+            await renderEditSolars();
+            await loadData(true);
+            selectCustomer(custId);
+          } catch (err) {
+            if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.error(err.message || 'Could not remove solar installation');
+          }
+        });
+      });
+    } catch (err) {
+      container.innerHTML = `<div style="color:#ef4444; font-size:12px; padding:8px;">Failed to load solar installations: ${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  async function submitSaveSolarInstallation() {
+    const custId = document.getElementById('v2EditCustId')?.value;
+    const solarId = document.getElementById('v2EditSolarId')?.value;
+    const locationId = document.getElementById('v2EditSolarLocationId')?.value;
+    const panelCount = parseInt(document.getElementById('v2EditSolarPanelCount')?.value, 10);
+    const kwRaw = document.getElementById('v2EditSolarKwLoad')?.value;
+    const kwLoad = (kwRaw !== '' && kwRaw !== null && kwRaw !== undefined) ? Number(kwRaw) : null;
+    const notes = document.getElementById('v2EditSolarNotes')?.value.trim() || null;
+
+    if (!locationId) {
+      if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.warning('Please select a service location.');
+      return;
+    }
+    if (!Number.isInteger(panelCount) || panelCount <= 0) {
+      if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.warning('Panel count must be a positive integer (> 0).');
+      return;
+    }
+    if (kwLoad !== null && (!Number.isFinite(kwLoad) || kwLoad <= 0)) {
+      if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.warning('Capacity (kW Load) must be greater than 0.');
+      return;
+    }
+
+    try {
+      await window.CWP_ADMIN_V2.api.request('saveSolarInstallation', {
+        solarInstallation: {
+          solarId: solarId || undefined,
+          customerId: custId,
+          locationId,
+          panelCount,
+          kwLoad,
+          notes
+        }
+      });
+      if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.success(solarId ? 'Solar installation updated!' : 'Solar installation added!');
+      const form = document.getElementById('v2EditSolarForm');
+      if (form) form.style.display = 'none';
+      resetSolarForm();
+      syncEditCustomerFooterVisibility();
+      await renderEditSolars();
+      await loadData(true);
+      selectCustomer(custId);
+    } catch (err) {
+      if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.error(err.message || 'Failed to save solar installation');
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -2463,6 +2932,7 @@
     ids.forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
     const typeEl = document.getElementById('v2EditAddrType');
     if (typeEl) typeEl.value = 'primary';
+    syncAddressLabelField('v2EditAddrType', 'v2EditAddrLabelField', 'v2EditAddrLabel');
     const titleEl = document.getElementById('v2EditAddrFormTitle');
     if (titleEl) titleEl.textContent = 'New Address';
   }
@@ -2529,6 +2999,8 @@
           if (typeEl) {
             typeEl.value = isPrimary ? 'primary' : (locLabel.toLowerCase() === 'office' ? 'office' : 'other');
           }
+          syncAddressLabelField('v2EditAddrType', 'v2EditAddrLabelField', 'v2EditAddrLabel');
+          if (labelEl && typeEl && typeEl.value === 'other') labelEl.value = locLabel;
           if (textEl) textEl.value = loc.address_text || loc.addressText || '';
           if (mapsEl) mapsEl.value = loc.google_maps_url || loc.googleMapsUrl || '';
           if (parkEl) parkEl.value = loc.parking_details || loc.parkingDetails || '';
@@ -2570,7 +3042,7 @@
   async function submitAddServiceLocation() {
     const custId = document.getElementById('v2EditCustId')?.value;
     const locationId = (document.getElementById('v2EditAddrId')?.value || '').trim();
-    const label = (document.getElementById('v2EditAddrLabel')?.value || '').trim() || 'Home';
+    const label = resolveAddressLabel('v2EditAddrType', 'v2EditAddrLabel');
     const addrType = document.getElementById('v2EditAddrType')?.value || 'primary';
     const addrText = (document.getElementById('v2EditAddrText')?.value || '').trim();
     const mapsUrl = (document.getElementById('v2EditAddrMapsUrl')?.value || '').trim();
@@ -2880,6 +3352,7 @@
     toggleVehicleExtra,
     addWizardVehicle,
     removeWizardVehicle,
+    removeWizardSolar,
     handleWizardVehiclePhoto,
     removeWizardVehiclePhoto,
     addEditVehicle,

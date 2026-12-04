@@ -197,6 +197,21 @@ async function getAllCustomers({ search = '', category = null, staffId = null, l
     vehsByCust.get(v.customer_id).push(v);
   });
 
+  // Solar installations query
+  const solarsRes = await db.query(
+    `SELECT si.*, loc.label AS location_label, loc.address_text
+     FROM public.solar_installations si
+     LEFT JOIN public.service_locations loc ON si.location_id = loc.id
+     WHERE si.customer_id = ANY($1) AND si.deleted_at IS NULL
+     ORDER BY si.created_at ASC`,
+    [custIds]
+  );
+  const solarsByCust = new Map();
+  solarsRes.rows.forEach(s => {
+    if (!solarsByCust.has(s.customer_id)) solarsByCust.set(s.customer_id, []);
+    solarsByCust.get(s.customer_id).push(s);
+  });
+
   // Bookings query (BRD v1.0)
   const bookingsRes = await db.query(
     `SELECT b.*,
@@ -270,6 +285,7 @@ async function getAllCustomers({ search = '', category = null, staffId = null, l
   for (const c of customers) {
     const locs = locsByCust.get(c.id) || [];
     const vehs = vehsByCust.get(c.id) || [];
+    const solars = solarsByCust.get(c.id) || [];
     const subs = subsByCust.get(c.id) || [];
     const jobs = jobsByCust.get(c.id) || [];
     const hybrids = hybridByCust.get(c.id) || [];
@@ -421,6 +437,7 @@ async function getAllCustomers({ search = '', category = null, staffId = null, l
       secondaryParkingDetails: secondaryLoc?.parking_details || '',
       vehicle: mainVehicle,
       vehicles: vehs,
+      solarInstallations: solars,
       carMake: resolvedCarMake,
       car_make: resolvedCarMake,
       carColor: resolvedCarColor,
@@ -455,8 +472,8 @@ async function getAllCustomers({ search = '', category = null, staffId = null, l
       staffName: staffName,
       staffId: assignedStaffId,
       routeName: activeSub?.route_name || '',
-      panelCount: c.panel_count || jobs[0]?.panel_count || null,
-      panel_count: c.panel_count || jobs[0]?.panel_count || null,
+      panelCount: solars[0]?.panel_count || c.panel_count || jobs[0]?.panel_count || null,
+      panel_count: solars[0]?.panel_count || c.panel_count || jobs[0]?.panel_count || null,
       seaterType: vehs[0]?.seater_type || c.preferred_seater_type || jobs[0]?.seater_type || '5_seater',
       seater_type: vehs[0]?.seater_type || c.preferred_seater_type || jobs[0]?.seater_type || '5_seater',
       active: c.is_active ? 'Yes' : 'No',
@@ -575,8 +592,10 @@ async function saveCustomer(custData, adminUser = 'admin') {
     const rawCat = (custData.serviceCategory || custData.serviceType || custData.interestedService || '').trim();
     const hasService = Boolean(rawCat && rawCat.toLowerCase() !== 'none' && !custData.noService && rawCat !== 'No Service');
     const interestedService = hasService ? rawCat : 'None';
-    const isSolarCustomer = hasService && (interestedService === 'Solar Panel Cleaning' || interestedService === 'solar_cleaning');
-    const customerPanelCount = isSolarCustomer ? (parseInt(custData.panelCount || custData.panel_count, 10) || null) : null;
+    const isSolarCustomer = hasService && /solar/i.test(interestedService);
+    const incomingSolarsRaw = Array.isArray(custData.solarInstallations) ? custData.solarInstallations.filter(s => s && Number(s.panelCount ?? s.panel_count) > 0) : [];
+    const firstSolarPanels = incomingSolarsRaw[0] ? parseInt(incomingSolarsRaw[0].panelCount ?? incomingSolarsRaw[0].panel_count, 10) : null;
+    const customerPanelCount = firstSolarPanels || (isSolarCustomer ? (parseInt(custData.panelCount || custData.panel_count, 10) || null) : null);
     const customerSeaterType = isSolarCustomer ? null : (custData.seaterType || custData.seater_type || '5_seater');
     const carMake = (custData.carMake || custData.car_make || '').trim() || null;
     const carColor = (custData.carColor || custData.car_color || '').trim() || null;
@@ -788,6 +807,31 @@ async function saveCustomer(custData, adminUser = 'admin') {
       }
     }
 
+    // 3b. Create Solar Installations (if provided and primaryLocation exists)
+    const createdSolars = [];
+    if (primaryLocation) {
+      const solarItemsToCreate = incomingSolarsRaw.length > 0
+        ? incomingSolarsRaw
+        : ((isSolarCustomer && customerPanelCount && customerPanelCount > 0)
+            ? [{ panelCount: customerPanelCount, kwLoad: custData.kwLoad ?? custData.kw_load ?? null, notes: custData.solarNotes || null }]
+            : []);
+
+      for (const sItem of solarItemsToCreate) {
+        const panels = parseInt(sItem.panelCount ?? sItem.panel_count, 10);
+        if (!Number.isInteger(panels) || panels <= 0) continue;
+        const kwRaw = sItem.kwLoad ?? sItem.kw_load ?? sItem.capacityKw ?? sItem.capacity_kw ?? null;
+        const kw = (kwRaw !== null && kwRaw !== undefined && kwRaw !== '' && Number(kwRaw) > 0) ? Number(kwRaw) : null;
+        const createdSolar = await repos.solarInstallations.createSolarInstallation({
+          customerId: customer.id,
+          locationId: primaryLocation.id,
+          panelCount: panels,
+          kwLoad: kw,
+          notes: (sItem.notes || '').trim() || null
+        }, client);
+        createdSolars.push(createdSolar);
+      }
+    }
+
     if (isLeadRecord) {
       await repos.auditLogs.logChange({
         entityType: 'customer',
@@ -826,7 +870,7 @@ async function saveCustomer(custData, adminUser = 'admin') {
     if (hasService) {
       const isDaily = rawCat === 'Daily Car Cleaning' || rawCat === 'Daily Clean' || rawCat === 'daily_car_cleaning' || rawCat === 'dcc';
       const isSolar = rawCat === 'Solar Panel Cleaning' || rawCat === 'solar_cleaning' || rawCat === 'solar';
-      const parsedPanelCount = isSolar ? (parseInt(custData.panelCount || custData.panel_count, 10) || 10) : null;
+      const parsedPanelCount = isSolar ? (createdSolars[0]?.panel_count || parseInt(custData.panelCount || custData.panel_count, 10) || 10) : null;
       const parsedSeaterType = isSolar ? null : (custData.seaterType || custData.seater_type || '5_seater');
 
       if (isDaily) {
@@ -921,6 +965,8 @@ async function saveCustomer(custData, adminUser = 'admin') {
         customerCode: customer.customer_code
       },
       location: primaryLocation || null,
+      vehicles: createdVehicles,
+      solarInstallations: createdSolars,
       hasService: Boolean(hasService),
       message: hasService ? 'Customer saved successfully' : 'Customer profile saved successfully (No Service Assigned)'
     };

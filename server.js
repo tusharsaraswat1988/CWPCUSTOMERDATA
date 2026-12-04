@@ -5274,17 +5274,21 @@ const server = http.createServer(async (req, res) => {
           await processVehiclePhotos(cust.vehicles);
 
           const cat = (cust.serviceCategory || cust.category || cust.sheetName || '').toString().trim();
-          if (cat === 'Daily Car Cleaning' || cat === 'Daily Clean' || cat === 'daily_car_cleaning') {
+          if (cat === 'Daily Car Cleaning' || cat === 'Daily Clean' || cat === 'daily_car_cleaning' || cat === 'dcc') {
             cust.sheetName = 'Daily Clean';
             cust.serviceCategory = 'Daily Car Cleaning';
-          } else if (cat === 'Car Washing' || cat === 'car_washing' || cat === 'Car Wash') {
+          } else if (cat === 'Car Washing' || cat === 'car_washing' || cat === 'Car Wash' || cat === 'car_wash') {
             cust.sheetName = 'All Other Work';
             cust.serviceCategory = 'Car Washing';
             cust.serviceType = cust.serviceType || cust.packageType || 'Car Washing';
-          } else if (cat === 'Solar Panel Cleaning' || cat === 'solar_cleaning' || cat === 'Solar Cleaning') {
+          } else if (cat === 'Solar Panel Cleaning' || cat === 'solar_cleaning' || cat === 'Solar Cleaning' || cat === 'solar') {
             cust.sheetName = 'All Other Work';
             cust.serviceCategory = 'Solar Panel Cleaning';
             cust.serviceType = cust.serviceType || cust.packageType || 'Solar Panel Cleaning';
+          } else if (cat === 'Detailing' || cat === 'detailing') {
+            cust.sheetName = 'All Other Work';
+            cust.serviceCategory = 'Detailing';
+            cust.serviceType = cust.serviceType || cust.packageType || 'Detailing';
           }
 
           if (!cust.packagesPurchased) cust.packagesPurchased = '1';
@@ -7380,8 +7384,7 @@ const server = http.createServer(async (req, res) => {
               solarInstallation = await repos.solarInstallations.updateSolarInstallation(solarId, {
                 locationId: loc.id,
                 panelCount,
-                capacityKw: d.capacityKw ?? d.capacity_kw,
-                roofType: d.roofType ?? d.roof_type,
+                kwLoad: d.kwLoad ?? d.kw_load ?? d.capacityKw ?? d.capacity_kw,
                 notes: d.notes
               });
               if (!solarInstallation) {
