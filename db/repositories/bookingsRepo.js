@@ -206,6 +206,73 @@ async function findActiveDccBookingsForDate(istDate, client = null) {
   return res.rows;
 }
 
+async function isDccBookingInput({ packageId = null, serviceId = null, frequency = null }, runner) {
+  if (frequency === 'daily' || frequency === 'alternate') return true;
+  if (serviceId) {
+    const svcRes = await runner.query(
+      `SELECT 1 FROM public.services
+       WHERE id = $1 AND (category = 'dcc' OR name ILIKE '%Daily Car Cleaning%')
+       LIMIT 1`,
+      [serviceId]
+    );
+    if (svcRes.rows.length > 0) return true;
+  }
+  if (packageId) {
+    const pkgRes = await runner.query(
+      `SELECT 1
+       FROM public.packages p
+       WHERE p.id = $1
+         AND (
+           p.name ILIKE '%DCC%'
+           OR p.name ILIKE '%Daily Car Cleaning%'
+           OR EXISTS (
+             SELECT 1 FROM public.package_items pi
+             JOIN public.services s ON pi.service_id = s.id
+             WHERE pi.package_id = p.id
+               AND (s.category = 'dcc' OR s.name ILIKE '%Daily Car Cleaning%')
+           )
+         )
+       LIMIT 1`,
+      [packageId]
+    );
+    if (pkgRes.rows.length > 0) return true;
+  }
+  return false;
+}
+
+async function findActiveDccByVehicleId(vehicleId, client = null) {
+  if (!vehicleId) return null;
+  const runner = client || db;
+  const res = await runner.query(
+    `SELECT b.id, b.vehicle_id, v.registration_no,
+            COALESCE(p.name, svc.name, 'Daily Car Cleaning') AS plan_name
+     FROM public.bookings b
+     JOIN public.vehicles v ON b.vehicle_id = v.id
+     LEFT JOIN public.packages p ON b.package_id = p.id
+     LEFT JOIN public.services svc ON b.service_id = svc.id
+     WHERE b.vehicle_id = $1
+       AND b.asset_type = 'vehicle'
+       AND b.status = 'active'
+       AND (
+         svc.category = 'dcc'
+         OR svc.name ILIKE '%Daily Car Cleaning%'
+         OR b.frequency IN ('daily', 'alternate')
+         OR p.name ILIKE '%DCC%'
+         OR p.name ILIKE '%Daily Car Cleaning%'
+         OR EXISTS (
+           SELECT 1 FROM public.package_items pi
+           JOIN public.services s2 ON pi.service_id = s2.id
+           WHERE pi.package_id = b.package_id
+             AND (s2.category = 'dcc' OR s2.name ILIKE '%Daily Car Cleaning%')
+         )
+       )
+     ORDER BY b.created_at ASC
+     LIMIT 1`,
+    [vehicleId]
+  );
+  return res.rows[0] || null;
+}
+
 async function createBooking({
   customerId,
   packageId = null,
@@ -231,6 +298,22 @@ async function createBooking({
     }
     if (!packageId && !serviceId) {
       throw new Error('Either packageId or serviceId is required for createBooking.');
+    }
+
+    if (assetType === 'vehicle' && vehicleId && (status || 'active') === 'active') {
+      const isDcc = await isDccBookingInput({ packageId, serviceId, frequency }, runner);
+      if (isDcc) {
+        const existingActive = await findActiveDccByVehicleId(vehicleId, runner);
+        if (existingActive) {
+          const dupErr = new Error(
+            `Vehicle ${existingActive.registration_no || vehicleId} already has an active DCC booking (${existingActive.plan_name}). Cancel or complete it before creating a new one.`
+          );
+          dupErr.statusCode = 409;
+          dupErr.code = 'DUPLICATE_ACTIVE_DCC_BOOKING';
+          dupErr.existingBookingId = existingActive.id;
+          throw dupErr;
+        }
+      }
     }
 
     let effTotalCount = totalCount !== null && totalCount !== undefined
@@ -431,6 +514,7 @@ module.exports = {
   findById,
   findByIdForUpdate,
   findByCustomerId,
+  findActiveDccByVehicleId,
   findActiveDccBookingsForDate,
   createBooking,
   updateBooking,

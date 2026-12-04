@@ -7995,12 +7995,33 @@ const server = http.createServer(async (req, res) => {
               notes: payload.notes || null
             }, resolvedAddons);
 
+            if (assetType === 'vehicle' && hasDcc && assignedDccStaffId && asset && asset.id) {
+              try {
+                const existingStop = await repos.routes.findActiveStopByVehicleId(asset.id);
+                if (!existingStop) {
+                  const staffRoutesRes = await db.query(
+                    'SELECT id FROM public.routes WHERE staff_id = $1 AND is_active = TRUE ORDER BY created_at ASC LIMIT 1',
+                    [assignedDccStaffId]
+                  );
+                  if (staffRoutesRes.rows[0]) {
+                    await routeService.addStopToRoute({
+                      routeId: staffRoutesRes.rows[0].id,
+                      vehicleId: asset.id,
+                      bookingId: booking.id
+                    });
+                  }
+                }
+              } catch (routeSyncErr) {
+                console.warn('createBooking route auto-sync warning:', routeSyncErr.message);
+              }
+            }
+
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: true, booking }));
           } catch (err) {
             console.error('createBooking error:', err.message);
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: err.message }));
+            res.writeHead(err.statusCode || 400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, code: err.code || undefined, error: err.message }));
           }
         }
 
