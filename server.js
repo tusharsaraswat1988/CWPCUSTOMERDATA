@@ -9370,7 +9370,7 @@ const server = http.createServer(async (req, res) => {
     content = content.replace(/<\?=\s*typeof\s+webAppUrl\s*!==\s*'undefined'\s*\?\s*webAppUrl\s*:[^?]*\?>/g, '');
 
     // Force latest asset version cache-buster across ALL routes
-    const ACTIVE_ASSET_REV = '3.7.1';
+    const ACTIVE_ASSET_REV = '3.7.2';
     content = content.replace(/\/js\/staff-portal\.js(?:\?v=[^"'\s>]+)?/g, `/js/staff-portal.js?v=${ACTIVE_ASSET_REV}`);
     content = content.replace(/\/css\/style\.css(?:\?v=[^"'\s>]+)?/g, `/css/style.css?v=${ACTIVE_ASSET_REV}`);
 

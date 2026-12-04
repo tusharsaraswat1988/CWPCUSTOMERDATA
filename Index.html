@@ -519,20 +519,24 @@
     </div></div>
     <div style="background: #ecfdf5; border: 1.5px solid #a7f3d0; border-radius: 10px; padding: 12px 14px; margin-bottom: 14px; text-align: left;">
     <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 3px;">
-    <span style="font-size: 18px;">📋</span>
-    <strong style="color: #065f46; font-size: 13.5px;">सफाई फोटो कॉपी हो चुकी है!</strong>
+    <span style="font-size: 18px;">📸</span>
+    <strong id="waShareModalCopyTitle" style="color: #065f46; font-size: 13.5px;">सफाई फोटो शेयर करने के लिए तैयार है!</strong>
     </div>
     <p class="wa-share-copy-notice" style="font-size: 12.5px; color: #047857; margin: 0; line-height: 1.4;">
-    फोटो कॉपी हो चुकी है। WhatsApp खुलने पर चैट में <strong>Paste (Ctrl+V)</strong> दबाएं और Send करें।
+    WhatsApp पर फोटो भेजने के लिए नीचे दिए गए बटन का उपयोग करें।
     </p>
     </div>
     <div style="display: flex; flex-direction: column; gap: 8px;">
+    <button type="button" id="btnWaModalNativeShare" class="btn-clean-wa wa-ready" style="height: 44px; font-size: 14px; justify-content: center; width: 100%; display: none;" onclick="shareWaModalImageNative()">
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M18 16.08C17.24 16.08 16.56 16.38 16.04 16.85L8.91 12.7C8.96 12.47 9 12.24 9 12S8.96 11.53 8.91 11.3L15.96 7.19C16.5 7.69 17.21 8 18 8C19.66 8 21 6.66 21 5S19.66 2 18 2 15 3.34 15 5C15 5.24 15.04 5.47 15.09 5.7L8.04 9.81C7.5 9.31 6.79 9 6 9C4.34 9 3 10.34 3 12S4.34 15 6 15C6.79 15 7.5 14.69 8.04 14.19L15.16 18.35C15.11 18.56 15.08 18.78 15.08 19C15.08 20.61 16.39 21.92 18 21.92S20.92 20.61 20.92 19C20.92 17.39 19.61 16.08 18 16.08Z"/></svg>
+    <span>WhatsApp पर फोटो शेयर करें</span>
+    </button>
     <button type="button" id="btnWaModalOpenChat" class="btn-clean-wa wa-ready" style="height: 42px; font-size: 13.5px; justify-content: center; width: 100%;" onclick="proceedToWhatsAppChat()">
     <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91C2.13 13.66 2.59 15.36 3.45 16.86L2.05 22L7.3 20.62C8.75 21.41 10.38 21.83 12.04 21.83C17.5 21.83 21.95 17.38 21.95 11.92C21.95 6.46 17.5 2 12.04 2M12.05 20.15C10.56 20.15 9.11 19.76 7.85 19L7.55 18.83L4.43 19.65L5.26 16.61L5.06 16.29C4.24 14.99 3.81 13.47 3.81 11.91C3.81 7.37 7.5 3.68 12.04 3.68C14.25 3.68 16.31 4.54 17.87 6.1C19.42 7.66 20.28 9.72 20.28 11.92C20.28 16.46 16.59 20.15 12.05 20.15Z"/></svg>
-    <span>WhatsApp खोलें (Open WhatsApp)</span>
+    <span id="btnWaModalOpenChatText">WhatsApp खोलें (Open WhatsApp)</span>
     </button>
     <div style="display: flex; gap: 8px;">
-    <button type="button" class="btn-report-action" style="flex: 1; justify-content: center; height: 38px; font-size: 12px;" onclick="copyWaModalImageAgain()">
+    <button type="button" id="btnWaModalCopyAgain" class="btn-report-action" style="flex: 1; justify-content: center; height: 38px; font-size: 12px;" onclick="copyWaModalImageAgain()">
     <span>📋</span> फिर से कॉपी करें
     </button>
     <button type="button" class="btn-report-action" style="flex: 1; justify-content: center; height: 38px; font-size: 12px;" onclick="downloadWaModalImage()">

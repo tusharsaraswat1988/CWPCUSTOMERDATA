@@ -860,8 +860,36 @@
     return localStorage.getItem('cwp_staff_wa_group_' + staffId) || localStorage.getItem('cwp_staff_wa_group') || '';
   }
 
+  function isMobileShareEnvironment() {
+    const ua = typeof navigator !== 'undefined' ? (navigator.userAgent || '') : '';
+    return /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua) ||
+      (typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches && window.innerWidth <= 900);
+  }
+
+  function buildCleaningPhotoFileFromBase64(base64Data, mimeType, vehicle) {
+    if (!base64Data) return null;
+    try {
+      const cleanBase64 = String(base64Data).includes(',') ? String(base64Data).split(',')[1] : String(base64Data);
+      const binary = atob(cleanBase64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+      const mime = mimeType && String(mimeType).startsWith('image/') ? mimeType : 'image/jpeg';
+      const blob = new Blob([bytes], { type: mime });
+      const safeVehicle = String(vehicle || 'Car').replace(/[^a-z0-9_-]/gi, '_');
+      const filename = `CWP_Clean_${safeVehicle}_${Date.now()}.jpg`;
+      const file = typeof File === 'function' ? new File([blob], filename, { type: mime }) : blob;
+      return { blob, file };
+    } catch (_) {
+      return null;
+    }
+  }
+
   async function fetchCleaningPhotoFile(photoUrl, vehicle) {
     if (!photoUrl) throw new Error('Cleaning proof photo is not available.');
+    if (String(photoUrl).startsWith('data:')) {
+      const parsed = buildCleaningPhotoFileFromBase64(photoUrl, 'image/jpeg', vehicle);
+      if (parsed) return parsed;
+    }
     const response = await fetch(photoUrl, { credentials: 'same-origin' });
     if (!response.ok) throw new Error('Could not load the saved photo for WhatsApp.');
     const blob = await response.blob();
@@ -901,7 +929,7 @@
     }
   }
 
-  async function shareCleaningPhotoToWhatsApp(job, photoUrl, { automatic = false } = {}) {
+  async function shareCleaningPhotoToWhatsApp(job, photoUrl, { automatic = false, preloadedPhoto = null } = {}) {
     if (!job || !photoUrl) {
       showToast('सफाई फोटो उपलब्ध नहीं है।', 'warning');
       return;
@@ -909,15 +937,17 @@
     state.waShareJob = job;
     state.waSharePhotoUrl = photoUrl;
     state.waShareCaption = buildCleaningPhotoCaption(job);
-    state.waShareBlob = null;
-    state.waShareFile = null;
+    state.waShareBlob = preloadedPhoto ? preloadedPhoto.blob : null;
+    state.waShareFile = preloadedPhoto ? preloadedPhoto.file : null;
     try {
-      const photo = await fetchCleaningPhotoFile(photoUrl, job.vehicle || job.registration_no);
-      state.waShareBlob = photo.blob;
-      state.waShareFile = photo.file;
-      if (typeof navigator.share === 'function' && typeof navigator.canShare === 'function' && navigator.canShare({ files: [photo.file] })) {
+      if (!state.waShareFile) {
+        const photo = await fetchCleaningPhotoFile(photoUrl, job.vehicle || job.registration_no);
+        state.waShareBlob = photo.blob;
+        state.waShareFile = photo.file;
+      }
+      if (state.waShareFile && typeof navigator.share === 'function' && typeof navigator.canShare === 'function' && navigator.canShare({ files: [state.waShareFile] })) {
         try {
-          await navigator.share({ files: [photo.file], title: 'CWP Cleaning Photo Proof', text: state.waShareCaption });
+          await navigator.share({ files: [state.waShareFile], title: 'CWP Cleaning Photo Proof', text: state.waShareCaption });
           return;
         } catch (err) {
           if (err && err.name === 'AbortError') return;
@@ -934,19 +964,77 @@
     const image = document.getElementById('waShareModalPreviewImg');
     const vehicleTag = document.getElementById('waShareModalVehTag');
     const staffTag = document.getElementById('waShareModalStaffTag');
+    const copyTitle = document.getElementById('waShareModalCopyTitle');
     const copyNotice = document.querySelector('#whatsAppImageShareModal .wa-share-copy-notice');
+    const nativeShareBtn = document.getElementById('btnWaModalNativeShare');
+    const openChatBtnText = document.getElementById('btnWaModalOpenChatText');
+    const copyAgainBtn = document.getElementById('btnWaModalCopyAgain');
     const vehicle = job && (job.vehicle || job.registration_no || job.vehicles?.[0]?.registrationNo) || 'गाड़ी';
+    const isMobile = isMobileShareEnvironment();
+    const canNativeShareFile = Boolean(
+      state.waShareFile &&
+      typeof navigator.share === 'function' &&
+      typeof navigator.canShare === 'function' &&
+      navigator.canShare({ files: [state.waShareFile] })
+    );
     if (image) image.src = photoUrl;
     if (vehicleTag) vehicleTag.textContent = '🚗 ' + vehicle;
     if (staffTag) staffTag.textContent = '👨‍🔧 ' + (state.staffData?.staffName || state.activeStaffName || 'Staff');
+    if (nativeShareBtn) nativeShareBtn.style.display = canNativeShareFile ? 'inline-flex' : 'none';
+    if (copyAgainBtn) copyAgainBtn.style.display = isMobile ? 'none' : 'inline-flex';
+    if (openChatBtnText) {
+      openChatBtnText.textContent = isMobile
+        ? (canNativeShareFile ? 'सिर्फ WhatsApp ऐप खोलें' : 'WhatsApp ऐप खोलें')
+        : 'WhatsApp खोलें (Open WhatsApp)';
+    }
     if (modal) modal.style.display = 'flex';
+    if (isMobile) {
+      if (copyTitle) {
+        copyTitle.textContent = canNativeShareFile
+          ? 'WhatsApp ग्रुप में फोटो भेजने के लिए तैयार!'
+          : 'फोटो सेव हो चुकी है!';
+      }
+      if (copyNotice) {
+        copyNotice.textContent = canNativeShareFile
+          ? 'नीचे "WhatsApp पर फोटो शेयर करें" बटन दबाएं और अपना WhatsApp ग्रुप चुनकर सीधे फोटो भेजें।'
+          : 'यह ब्राउज़र डायरेक्ट फोटो शेयर सपोर्ट नहीं करता। नीचे "फोटो डाउनलोड" दबाएं और WhatsApp ऐप से भेजें।';
+      }
+      return;
+    }
     const copied = await copyWhatsAppImageToClipboard(state.waShareBlob);
+    if (copyTitle) {
+      copyTitle.textContent = copied ? 'सफाई फोटो कॉपी हो चुकी है!' : 'फोटो WhatsApp में भेजें';
+    }
     if (copyNotice) {
       copyNotice.textContent = copied
-        ? 'फोटो कॉपी हो चुकी है। WhatsApp चैट में Paste करें और भेजें।'
+        ? 'फोटो कॉपी हो चुकी है। WhatsApp चैट में Paste (Ctrl+V) करें और भेजें।'
         : 'WhatsApp खोलकर फोटो पेस्ट करें। अगर पेस्ट उपलब्ध न हो, तो फोटो डाउनलोड करके अटैच करें।';
     }
   }
+
+  async function shareWaModalImageNative() {
+    try {
+      if (!state.waShareFile && state.waSharePhotoUrl) {
+        const photo = await fetchCleaningPhotoFile(state.waSharePhotoUrl, state.waShareJob?.vehicle || state.waShareJob?.registration_no);
+        state.waShareBlob = photo.blob;
+        state.waShareFile = photo.file;
+      }
+      if (state.waShareFile && typeof navigator.share === 'function' && typeof navigator.canShare === 'function' && navigator.canShare({ files: [state.waShareFile] })) {
+        await navigator.share({
+          files: [state.waShareFile],
+          title: 'CWP Cleaning Photo Proof',
+          text: state.waShareCaption || ''
+        });
+        closeWhatsAppImageModal();
+        return;
+      }
+      showToast('इस ब्राउज़र में डायरेक्ट फोटो शेयर उपलब्ध नहीं है। फोटो डाउनलोड करके भेजें।', 'warning');
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      showToast('फोटो शेयर नहीं हो सकी। कृपया फोटो डाउनलोड करके WhatsApp से भेजें।', 'warning');
+    }
+  }
+  window.shareWaModalImageNative = shareWaModalImageNative;
 
   async function shareDccPhotoToWhatsApp(vehicleId) {
     const job = (state.dccJobs || []).find(item => String(item.vehicleId || item.vehicle_id) === String(vehicleId));
@@ -967,15 +1055,25 @@
 
   function proceedToWhatsAppChat() {
     const target = getStaffWhatsAppGroup().trim();
-    let url = 'https://web.whatsapp.com/';
-    if (/^https?:\/\//i.test(target)) url = target;
-    else {
+    const isMobile = isMobileShareEnvironment();
+    let url = isMobile ? 'https://wa.me/' : 'https://web.whatsapp.com/';
+    if (/^https?:\/\//i.test(target)) {
+      url = target;
+    } else {
       const digits = target.replace(/\D/g, '');
-      if (digits.length === 10) url = `https://web.whatsapp.com/send?phone=91${digits}`;
-      else if (digits.length === 12 && digits.startsWith('91')) url = `https://web.whatsapp.com/send?phone=${digits}`;
+      if (digits.length === 10) {
+        url = isMobile ? `https://wa.me/91${digits}` : `https://web.whatsapp.com/send?phone=91${digits}`;
+      } else if (digits.length === 12 && digits.startsWith('91')) {
+        url = isMobile ? `https://wa.me/${digits}` : `https://web.whatsapp.com/send?phone=${digits}`;
+      }
     }
     window.open(url, '_blank', 'noopener');
-    showToast('WhatsApp चैट में फोटो Paste करें और Send दबाएं।', 'info');
+    showToast(
+      isMobile
+        ? 'WhatsApp खुल रहा है। ग्रुप/चैट चुनकर डाउनलोड की गई फोटो भेजें।'
+        : 'WhatsApp चैट में फोटो Paste करें और Send दबाएं।',
+      'info'
+    );
     closeWhatsAppImageModal();
   }
   window.proceedToWhatsAppChat = proceedToWhatsAppChat;
@@ -1434,7 +1532,12 @@
           ? 'खाली पार्किंग का फोटो और कारण दर्ज हुआ।'
           : res.photoReplaced ? 'नई फोटो सर्वर पर सेव हुई और पुरानी फोटो बदल दी गई।' : 'सफाई पूरी हुई और फोटो प्रमाण सुरक्षित हुआ।', 'success');
         const uploadedPhoto = res.photoUrl || `data:${state.cleaningPhotoMimeType};base64,${state.cleaningPhotoBase64}`;
-        window.setTimeout(() => shareCleaningPhotoToWhatsApp(jobForShare, uploadedPhoto, { automatic: true }), 400);
+        const preloadedPhoto = buildCleaningPhotoFileFromBase64(
+          state.cleaningPhotoBase64,
+          state.cleaningPhotoMimeType,
+          jobForShare && (jobForShare.vehicle || jobForShare.registration_no)
+        );
+        window.setTimeout(() => shareCleaningPhotoToWhatsApp(jobForShare, uploadedPhoto, { automatic: true, preloadedPhoto }), 400);
         state.cleaningPhotoBase64 = '';
         const nativeInp = document.getElementById('cameraNativeFileInput');
         if (nativeInp) nativeInp.value = '';
