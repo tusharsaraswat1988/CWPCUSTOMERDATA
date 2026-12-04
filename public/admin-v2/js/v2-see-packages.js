@@ -172,7 +172,7 @@
         base_price: pkg.base_price ?? pkg.price_5_seater ?? null,
         price_5_seater: pkg.price_5_seater ?? pkg.base_price ?? null,
         price_5_plus_seater: pkg.price_5_plus_seater != null ? pkg.price_5_plus_seater : null,
-        status: pkg.is_active === false ? 'retired' : (pkg.status || 'active'),
+        status: pkg.is_active === false ? 'retired' : 'active',
         version: pkg.version || 1
       }));
 
@@ -437,7 +437,7 @@
       const activate = event.target.closest('[data-package-activate]');
       if (activate) {
         const id = activate.getAttribute('data-package-activate');
-        const targetPkg = state.packages.find(p => p.id === id);
+        const targetPkg = state.packages.find(p => String(p.id) === String(id));
         if (targetPkg) {
           try {
             activate.disabled = true;

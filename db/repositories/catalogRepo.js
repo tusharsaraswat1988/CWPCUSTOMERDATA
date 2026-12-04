@@ -158,6 +158,7 @@ async function hydratePackages(pkgRows, runner) {
     const categories = new Set(items.map(i => i.service_category));
     return {
       ...p,
+      status: p.is_active === false ? 'retired' : 'active',
       price_5_seater: toNum(p.price_5_seater),
       price_5_plus_seater: toNum(p.price_5_plus_seater),
       items,
