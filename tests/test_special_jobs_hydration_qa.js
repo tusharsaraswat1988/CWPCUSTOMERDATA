@@ -17,7 +17,7 @@ const bkJs = fs.readFileSync(path.join(ROOT, 'public', 'admin-v2', 'js', 'v2-boo
 
 // 1. Cache-buster assertions
 assert(indexHtml.includes('v2-bookings.js?v=2.3.6'), 'index.html must bump v2-bookings.js?v=2.3.6');
-assert(indexHtml.includes('v2-special-jobs.js?v=2.2.1'), 'index.html must bump v2-special-jobs.js?v=2.2.1');
+assert(indexHtml.includes('v2-special-jobs.js?v=2.2.2'), 'index.html must bump v2-special-jobs.js?v=2.2.2');
 
 const RAW_PG_UNASSIGNED_JOB = {
   id: '99999999-9999-4999-8999-999999999991',

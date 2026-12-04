@@ -325,6 +325,14 @@
     }
   }
 
+  function normalizePhotoUrl(rawUrl) {
+    const u = String(rawUrl || '').trim();
+    if (!u) return '';
+    if (u.startsWith('http://res.cloudinary.com/')) return u.replace(/^http:\/\//i, 'https://');
+    if (u.startsWith('uploads/')) return '/' + u;
+    return u;
+  }
+
   function enrichJob(j) {
     const customerId = j.customerId || j.customer_id || null;
     const customerCode = j.customerCode || j.customer_code || null;
@@ -368,8 +376,8 @@
       completedAt: j.completedAt || j.completed_at || null,
       specialInstructions: j.specialInstructions || j.special_instructions || j.notes || '',
       completionNotes: j.completionNotes || j.completion_notes || '',
-      beforePhotos: Array.isArray(j.beforePhotos) ? j.beforePhotos : (Array.isArray(j.before_photos) ? j.before_photos : []),
-      afterPhotos: Array.isArray(j.afterPhotos) ? j.afterPhotos : (Array.isArray(j.after_photos) ? j.after_photos : []),
+      beforePhotos: (Array.isArray(j.beforePhotos) ? j.beforePhotos : (Array.isArray(j.before_photos) ? j.before_photos : [])).map(normalizePhotoUrl).filter(Boolean),
+      afterPhotos: (Array.isArray(j.afterPhotos) ? j.afterPhotos : (Array.isArray(j.after_photos) ? j.after_photos : [])).map(normalizePhotoUrl).filter(Boolean),
       routeName,
       areaText
     });
@@ -935,7 +943,13 @@
     const img = document.getElementById('v2SjPhotoImg');
     const sub = document.getElementById('v2SjPhotoSub');
     if (!modal || !img) return;
-    img.src = url;
+    const cleanUrl = normalizePhotoUrl(url);
+    img.style.display = 'block';
+    img.onerror = () => {
+      img.style.display = 'none';
+      if (sub) sub.textContent = `${label ? label + ' — ' : ''}Photo unavailable (${cleanUrl})`;
+    };
+    img.src = cleanUrl;
     if (sub) sub.textContent = label || '';
     if (window.CWP_ADMIN_V2.overlay && typeof window.CWP_ADMIN_V2.overlay.open === 'function') {
       window.CWP_ADMIN_V2.overlay.open('v2ModalSjPhotoLightbox');

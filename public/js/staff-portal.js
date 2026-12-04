@@ -1252,10 +1252,18 @@
       return;
     }
     try {
-      state.cameraStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: state.cameraFacingMode }, width: { ideal: 1600 }, height: { ideal: 1200 } },
-        audio: false
-      });
+      try {
+        state.cameraStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: state.cameraFacingMode } },
+          audio: false
+        });
+      } catch (constraintErr) {
+        if (constraintErr && (constraintErr.name === 'OverconstrainedError' || constraintErr.name === 'ConstraintNotSatisfiedError')) {
+          state.cameraStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        } else {
+          throw constraintErr;
+        }
+      }
       video.srcObject = state.cameraStream;
       video.style.display = 'block';
       await video.play();
@@ -1427,6 +1435,10 @@
           : res.photoReplaced ? 'नई फोटो सर्वर पर सेव हुई और पुरानी फोटो बदल दी गई।' : 'सफाई पूरी हुई और फोटो प्रमाण सुरक्षित हुआ।', 'success');
         const uploadedPhoto = res.photoUrl || `data:${state.cleaningPhotoMimeType};base64,${state.cleaningPhotoBase64}`;
         window.setTimeout(() => shareCleaningPhotoToWhatsApp(jobForShare, uploadedPhoto, { automatic: true }), 400);
+        state.cleaningPhotoBase64 = '';
+        const nativeInp = document.getElementById('cameraNativeFileInput');
+        if (nativeInp) nativeInp.value = '';
+        closeCleaningCameraModal();
         await loadStaffJobs();
       } else {
         if (uploadingView) uploadingView.style.display = 'none';
@@ -1446,32 +1458,61 @@
   }
   window.confirmAndSaveCleaningPhoto = confirmAndSaveCleaningPhoto;
 
-  function handleNativeCameraFile(input) {
-    const file = input && input.target ? input.target.files && input.target.files[0] : input && input.files && input.files[0];
+  function processSelectedImageFile(file, onSuccess) {
     if (!file) return;
-    if (!/^image\/(jpeg|jpg|png|webp)$/i.test(file.type || '')) {
-      showToast('कृपया JPEG, PNG या WebP फोटो चुनें।', 'error');
+    const fType = String(file.type || '').toLowerCase();
+    const fName = String(file.name || '').toLowerCase();
+    const isImageLike = !fType || fType.startsWith('image/') || /\.(jpe?g|png|webp|heic|heif)$/i.test(fName);
+    if (!isImageLike) {
+      showToast('कृपया एक मान्य फोटो फ़ाइल (JPEG/PNG/WebP) चुनें।', 'error');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = function () {
+
+    const renderToJpeg = (srcUrl, revokeFn) => {
       const image = new Image();
       image.onload = function () {
-        const scale = Math.min(1, 1600 / image.width);
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.round(image.width * scale);
-        canvas.height = Math.round(image.height * scale);
-        canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
-        state.cleaningPhotoBase64 = dataUrl.split(',')[1];
-        state.cleaningPhotoMimeType = 'image/jpeg';
-        showCleaningPhotoReview(dataUrl);
+        try {
+          const maxDim = Math.max(image.width || 1, image.height || 1);
+          const scale = Math.min(1, 1280 / maxDim);
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(image.width * scale));
+          canvas.height = Math.max(1, Math.round(image.height * scale));
+          canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+          onSuccess(dataUrl);
+        } finally {
+          if (revokeFn) revokeFn();
+        }
       };
-      image.onerror = () => showToast('फोटो खोला नहीं जा सका। दूसरा फोटो चुनें।', 'error');
-      image.src = reader.result;
+      image.onerror = () => {
+        if (revokeFn) revokeFn();
+        showToast('फोटो खोला नहीं जा सका। दूसरा फोटो चुनें।', 'error');
+      };
+      image.src = srcUrl;
     };
+
+    if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      const objUrl = URL.createObjectURL(file);
+      renderToJpeg(objUrl, () => URL.revokeObjectURL(objUrl));
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => renderToJpeg(reader.result, null);
     reader.onerror = () => showToast('फोटो पढ़ा नहीं जा सका। फिर प्रयास करें।', 'error');
     reader.readAsDataURL(file);
+  }
+
+  function handleNativeCameraFile(input) {
+    const targetEl = input && input.target ? input.target : input;
+    const file = targetEl && targetEl.files && targetEl.files[0];
+    if (!file) return;
+    processSelectedImageFile(file, (dataUrl) => {
+      state.cleaningPhotoBase64 = dataUrl.split(',')[1];
+      state.cleaningPhotoMimeType = 'image/jpeg';
+      showCleaningPhotoReview(dataUrl);
+    });
+    if (targetEl && 'value' in targetEl) targetEl.value = '';
   }
   window.handleNativeCameraFile = handleNativeCameraFile;
   document.addEventListener('visibilitychange', function () {
@@ -1489,34 +1530,25 @@
     draft.length = 0;
   }
   function handleStaffJobPhotoSelect(input, type) {
-    const file = input && input.target && input.target.files && input.target.files[0];
+    const targetEl = input && input.target ? input.target : input;
+    const file = targetEl && targetEl.files && targetEl.files[0];
     if (!file) return;
     const draft = type === 'start' ? state.photoDraft.before : state.photoDraft.after;
-    if (draft.length >= 2) { showToast('अधिकतम 2 फोटो चुनी जा सकती हैं।', 'error'); input.target.value = ''; return; }
-    if (!/^image\/(jpeg|jpg|png|webp)$/i.test(file.type || '')) { showToast('कृपया JPEG, PNG या WebP फोटो चुनें।', 'error'); input.target.value = ''; return; }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const image = new Image();
-      image.onload = () => {
-        const scale = Math.min(1, 1600 / image.width);
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(image.width * scale));
-        canvas.height = Math.max(1, Math.round(image.height * scale));
-        canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
-        draft.push({ base64: dataUrl.split(',')[1], mimeType: 'image/jpeg', dataUrl });
-        const prefix = type === 'start' ? 'startJob' : 'completeJob';
-        const preview = document.getElementById(`${prefix}PhotosPreview`);
-        const count = document.getElementById(`${prefix}PhotoCountHint`);
-        if (preview) preview.innerHTML = draft.map((photo, i) => `<div style="position:relative"><img src="${photo.dataUrl}" alt="${type} photo ${i + 1}" style="width:76px;height:64px;object-fit:cover;border-radius:8px"><button type="button" aria-label="Remove photo ${i + 1}" onclick="removeStaffJobPhoto('${type}',${i})" style="position:absolute;right:2px;top:2px;border:0;border-radius:50%;background:#111827;color:white;width:22px;height:22px">×</button></div>`).join('');
-        if (count) count.textContent = `${draft.length} / 2 फोटो चुनी गई`;
-        input.target.value = '';
-      };
-      image.onerror = () => showToast('फोटो खोला नहीं जा सका। दूसरा फोटो चुनें।', 'error');
-      image.src = reader.result;
-    };
-    reader.onerror = () => showToast('फोटो पढ़ा नहीं जा सका। फिर प्रयास करें।', 'error');
-    reader.readAsDataURL(file);
+    if (draft.length >= 2) {
+      showToast('अधिकतम 2 फोटो चुनी जा सकती हैं।', 'error');
+      if (targetEl) targetEl.value = '';
+      return;
+    }
+    processSelectedImageFile(file, (dataUrl) => {
+      if (draft.length >= 2) return;
+      draft.push({ base64: dataUrl.split(',')[1], mimeType: 'image/jpeg', dataUrl });
+      const prefix = type === 'start' ? 'startJob' : 'completeJob';
+      const preview = document.getElementById(`${prefix}PhotosPreview`);
+      const count = document.getElementById(`${prefix}PhotoCountHint`);
+      if (preview) preview.innerHTML = draft.map((photo, i) => `<div style="position:relative"><img src="${photo.dataUrl}" alt="${type} photo ${i + 1}" style="width:76px;height:64px;object-fit:cover;border-radius:8px"><button type="button" aria-label="Remove photo ${i + 1}" onclick="removeStaffJobPhoto('${type}',${i})" style="position:absolute;right:2px;top:2px;border:0;border-radius:50%;background:#111827;color:white;width:22px;height:22px">×</button></div>`).join('');
+      if (count) count.textContent = `${draft.length} / 2 फोटो चुनी गई`;
+    });
+    if (targetEl && 'value' in targetEl) targetEl.value = '';
   }
   window.removeStaffJobPhoto = function (type, index) {
     const draft = type === 'start' ? state.photoDraft.before : state.photoDraft.after;

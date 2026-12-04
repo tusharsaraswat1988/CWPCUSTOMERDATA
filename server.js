@@ -237,9 +237,9 @@ if (process.env.CLOUDINARY_URL) {
   cloudinary.config();
 } else if (isCloudinaryConfigured()) {
   cloudinary.config({
-    cloud_name: process.env.CLOUDINARY_CLOUD_NAME || process.env.CLOUD_NAME,
-    api_key: process.env.CLOUDINARY_API_KEY || process.env.API_KEY,
-    api_secret: process.env.CLOUDINARY_API_SECRET || process.env.API_SECRET,
+    cloud_name: String(process.env.CLOUDINARY_CLOUD_NAME || process.env.CLOUD_NAME || '').trim(),
+    api_key: String(process.env.CLOUDINARY_API_KEY || process.env.API_KEY || '').trim(),
+    api_secret: String(process.env.CLOUDINARY_API_SECRET || process.env.API_SECRET || '').trim(),
     secure: true
   });
 }
@@ -278,6 +278,7 @@ async function uploadToCloudinary(photoObj) {
       const uploadResult = await cloudinary.uploader.upload(dataUri, {
         folder: 'cwp_customer_photos',
         resource_type: 'image',
+        timeout: 30000,
         transformation: [
           { quality: 'auto', fetch_format: 'auto' }
         ]
@@ -285,8 +286,19 @@ async function uploadToCloudinary(photoObj) {
       console.log('Cloudinary upload successful:', uploadResult.secure_url);
       return uploadResult.secure_url;
     } catch (err) {
-      console.error('Cloudinary upload error:', err.message);
-      return saveLocalUpload(photoObj);
+      console.error('Cloudinary primary upload error:', err.message);
+      try {
+        const retryResult = await cloudinary.uploader.upload(dataUri, {
+          folder: 'cwp_customer_photos',
+          resource_type: 'image',
+          timeout: 30000
+        });
+        console.log('Cloudinary retry upload successful:', retryResult.secure_url);
+        return retryResult.secure_url;
+      } catch (retryErr) {
+        console.error('Cloudinary retry upload error:', retryErr.message);
+        return saveLocalUpload(photoObj);
+      }
     }
   }
 
@@ -294,6 +306,9 @@ async function uploadToCloudinary(photoObj) {
 }
 
 function saveLocalUpload(photoObj) {
+  if (!fs.existsSync(UPLOADS_DIR)) {
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+  }
   const mimeType = photoObj.mimeType || 'image/jpeg';
   const ext = mimeType === 'image/png' ? '.png' : '.jpg';
   const filename = 'cwp_' + Date.now() + '_' + Math.random().toString(36).substring(2, 8) + ext;
@@ -9331,7 +9346,7 @@ const server = http.createServer(async (req, res) => {
     content = content.replace(/<\?=\s*typeof\s+webAppUrl\s*!==\s*'undefined'\s*\?\s*webAppUrl\s*:[^?]*\?>/g, '');
 
     // Force latest asset version cache-buster across ALL routes
-    const ACTIVE_ASSET_REV = '3.7.0';
+    const ACTIVE_ASSET_REV = '3.7.1';
     content = content.replace(/\/js\/staff-portal\.js(?:\?v=[^"'\s>]+)?/g, `/js/staff-portal.js?v=${ACTIVE_ASSET_REV}`);
     content = content.replace(/\/css\/style\.css(?:\?v=[^"'\s>]+)?/g, `/css/style.css?v=${ACTIVE_ASSET_REV}`);
 
