@@ -218,9 +218,131 @@
 }
 
 .cwp-v2-bk-filter-select:focus,
-.cwp-v2-bk-filter-date:focus {
+.cwp-v2-bk-filter-date:focus,
+.cwp-v2-bk-ms-trigger:focus {
   border-color: var(--cwp-v2-sys-primary, #1e40af);
   box-shadow: 0 0 0 2px rgba(30, 64, 175, 0.12);
+}
+
+.cwp-v2-bk-date-filter-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cwp-v2-bk-multiselect {
+  position: relative;
+  display: inline-block;
+}
+
+.cwp-v2-bk-ms-trigger {
+  display: inline-flex;
+  align-items: center;
+  max-width: 220px;
+  text-align: left;
+}
+
+.cwp-v2-bk-ms-label {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cwp-v2-bk-ms-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  min-width: 240px;
+  max-width: 290px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14);
+  z-index: 60;
+  overflow: hidden;
+}
+
+.cwp-v2-bk-ms-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.cwp-v2-bk-ms-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #334155;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.cwp-v2-bk-ms-clear {
+  border: none;
+  background: transparent;
+  color: var(--cwp-v2-sys-primary, #1e40af);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.cwp-v2-bk-ms-clear:hover {
+  background: #eff6ff;
+}
+
+.cwp-v2-bk-ms-list {
+  max-height: 250px;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cwp-v2-bk-ms-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  color: #0f172a;
+  cursor: pointer;
+  user-select: none;
+}
+
+.cwp-v2-bk-ms-option:hover {
+  background: #f1f5f9;
+}
+
+.cwp-v2-bk-ms-option input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--cwp-v2-sys-primary, #1e40af);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.cwp-v2-bk-ms-option.is-dcc {
+  color: #1d4ed8;
+  font-weight: 500;
+}
+
+.cwp-v2-bk-ms-divider {
+  margin: 4px 8px 2px;
+  padding-top: 6px;
+  border-top: 1px dashed #cbd5e1;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #64748b;
 }
 
 /* 4. BULK ACTION BAR */

@@ -30,9 +30,10 @@
     searchQuery: '',
     filters: {
       status: 'all',
-      service: 'all',
+      services: [], // empty = All Services except Daily Car Cleaning (default)
+      datePreset: 'today', // 'today' | 'yesterday' | 'day_before_yesterday' | 'last_6_days' | 'all' | 'custom'
       date: '',
-      staff: 'all',
+      staffs: [], // empty = All Staff
       route: 'all'
     },
     sort: {
@@ -89,6 +90,80 @@
     const m = String(d.getMonth() + 1).padStart(2, '0');
     const day = String(d.getDate()).padStart(2, '0');
     return `${y}-${m}-${day}`;
+  }
+
+  function shiftDateIso(baseIso, offsetDays) {
+    const [y, m, d] = String(baseIso || getTodayIso()).split('-').map(Number);
+    const dt = new Date(y, (m || 1) - 1, (d || 1) + offsetDays);
+    const yy = dt.getFullYear();
+    const mm = String(dt.getMonth() + 1).padStart(2, '0');
+    const dd = String(dt.getDate()).padStart(2, '0');
+    return `${yy}-${mm}-${dd}`;
+  }
+
+  function extractBookingDateIso(val) {
+    if (!val) return '';
+    const raw = String(val).trim();
+    if (/^\d{4}-\d{2}-\d{2}T/.test(raw)) {
+      const parsed = new Date(raw);
+      if (!Number.isNaN(parsed.getTime())) {
+        return parsed.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+      }
+    }
+    const str = raw.slice(0, 10);
+    return /^\d{4}-\d{2}-\d{2}$/.test(str) ? str : '';
+  }
+
+  function isDccBookingRecord(b) {
+    if (!b) return false;
+    if (b.isDccBooking) return true;
+    const catId = String(b.serviceCategoryId || '').toLowerCase().trim();
+    const catName = String(b.serviceCategory || '').toLowerCase().trim();
+    return catId === 'dcc' || catId === 'daily_car_cleaning' || catName === 'daily car cleaning';
+  }
+
+  function matchesServiceFilter(b, selectedServices) {
+    if (!Array.isArray(selectedServices) || selectedServices.length === 0) {
+      return !isDccBookingRecord(b);
+    }
+    const isDcc = isDccBookingRecord(b);
+    const catId = String(b.serviceCategoryId || '').toLowerCase().trim();
+    const catName = String(b.serviceCategory || '').toLowerCase().trim();
+    return selectedServices.some(svc => {
+      if (svc === 'daily_car_cleaning') return isDcc;
+      if (isDcc) return false;
+      return catId === svc || catName.includes(svc.replace(/_/g, ' '));
+    });
+  }
+
+  function matchesDateFilter(scheduledDate) {
+    const preset = state.filters.datePreset || 'today';
+    if (preset === 'all') return true;
+    const bDate = extractBookingDateIso(scheduledDate);
+    if (!bDate) return false;
+    const today = getTodayIso();
+    if (preset === 'today') return bDate === today;
+    if (preset === 'yesterday') return bDate === shiftDateIso(today, -1);
+    if (preset === 'day_before_yesterday') return bDate === shiftDateIso(today, -2);
+    if (preset === 'last_6_days') {
+      const startIso = shiftDateIso(today, -5);
+      return bDate >= startIso && bDate <= today;
+    }
+    if (preset === 'custom') {
+      return !state.filters.date || bDate === state.filters.date;
+    }
+    return true;
+  }
+
+  function matchesStaffFilter(b, selectedStaffs) {
+    if (!Array.isArray(selectedStaffs) || selectedStaffs.length === 0) return true;
+    const bStaff = String(b.staffId || '').toLowerCase();
+    const bStaffName = String(b.staffName || '').toLowerCase();
+    return selectedStaffs.some(stVal => {
+      if (stVal === 'unassigned') return isUnassignedBooking(b);
+      const target = String(stVal || '').toLowerCase();
+      return bStaff === target || bStaffName === target;
+    });
   }
 
   function hasAssignedStaff(staffId, staffName) {
@@ -227,8 +302,11 @@
   function init() {
     if (state.initialized) return;
     state.initialized = true;
+    state.filters.datePreset = 'today';
+    state.filters.date = getTodayIso();
 
     bindToolbarEvents();
+    syncDateFilterUi();
     bindTableEvents();
     bindDetailEvents();
     bindAssignModalEvents();
@@ -458,19 +536,84 @@
     });
   }
 
-  function populateFilterDropdowns() {
-    const staffSel = document.getElementById('v2BkFilterStaff');
-    if (staffSel) {
-      const prev = staffSel.value || 'all';
-      let opts = '<option value="all">Staff: All</option><option value="unassigned">Unassigned Only</option>';
-      state.staffList.forEach(s => {
-        const id = s.staffCode || s.id || s.name;
-        const suffix = isStaffActive(s) ? '' : ' (Inactive)';
-        opts += `<option value="${escapeHtml(id)}">${escapeHtml(s.name || id)}${suffix}</option>`;
-      });
-      staffSel.innerHTML = opts;
-      staffSel.value = prev;
+  function syncDateFilterUi() {
+    const presetEl = document.getElementById('v2BkFilterDatePreset');
+    const dateEl = document.getElementById('v2BkFilterDate');
+    const preset = state.filters.datePreset || 'today';
+    if (presetEl) presetEl.value = preset;
+    if (dateEl) {
+      dateEl.hidden = preset !== 'custom';
+      if (preset === 'custom') {
+        if (!state.filters.date) state.filters.date = getTodayIso();
+        dateEl.value = state.filters.date;
+      }
     }
+  }
+
+  function syncMultiSelectUi(type) {
+    const isService = type === 'services';
+    const listId = isService ? 'v2BkFilterServiceList' : 'v2BkFilterStaffList';
+    const btnId = isService ? 'v2BkFilterService' : 'v2BkFilterStaff';
+    const selected = isService ? (state.filters.services || []) : (state.filters.staffs || []);
+    const selectedSet = new Set(selected.map(v => String(v)));
+
+    const listEl = document.getElementById(listId);
+    const selectedLabels = [];
+    if (listEl) {
+      listEl.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+        const checked = selectedSet.has(String(cb.value));
+        cb.checked = checked;
+        if (checked) {
+          const labelSpan = cb.parentElement ? cb.parentElement.querySelector('span') : null;
+          selectedLabels.push(labelSpan ? labelSpan.textContent.trim() : cb.value);
+        }
+      });
+    }
+
+    const btnEl = document.getElementById(btnId);
+    if (btnEl) {
+      const labelEl = btnEl.querySelector('.cwp-v2-bk-ms-label');
+      let text = '';
+      if (isService) {
+        if (selected.length === 0) text = 'Service: All (Excl. DCC)';
+        else if (selected.length === 1) text = `Service: ${selectedLabels[0] || selected[0]}`;
+        else text = `Service: ${selected.length} selected`;
+      } else {
+        if (selected.length === 0) text = 'Staff: All';
+        else if (selected.length === 1) text = `Staff: ${selectedLabels[0] || selected[0]}`;
+        else text = `Staff: ${selected.length} selected`;
+      }
+      if (labelEl) labelEl.textContent = text;
+      btnEl.title = selectedLabels.length > 0 ? selectedLabels.join(', ') : text;
+    }
+  }
+
+  function populateFilterDropdowns() {
+    const staffListEl = document.getElementById('v2BkFilterStaffList');
+    if (staffListEl) {
+      const selectedSet = new Set((state.filters.staffs || []).map(v => String(v)));
+      let html = `
+        <label class="cwp-v2-bk-ms-option">
+          <input type="checkbox" value="unassigned" ${selectedSet.has('unassigned') ? 'checked' : ''}>
+          <span>Unassigned Only</span>
+        </label>
+      `;
+      state.staffList.forEach(s => {
+        const id = String(s.staffCode || s.id || s.name);
+        const suffix = isStaffActive(s) ? '' : ' (Inactive)';
+        const label = `${s.name || id}${suffix}`;
+        html += `
+          <label class="cwp-v2-bk-ms-option">
+            <input type="checkbox" value="${escapeHtml(id)}" ${selectedSet.has(id) ? 'checked' : ''}>
+            <span>${escapeHtml(label)}</span>
+          </label>
+        `;
+      });
+      staffListEl.innerHTML = html;
+    }
+    syncMultiSelectUi('services');
+    syncMultiSelectUi('staffs');
+    syncDateFilterUi();
 
     const routeSel = document.getElementById('v2BkFilterRoute');
     if (routeSel) {
@@ -499,7 +642,10 @@
   // KPI SUMMARY & FILTERING
   // -------------------------------------------------------------------------
   function updateKpis() {
-    const list = state.allBookings;
+    const list = state.allBookings.filter(b =>
+      matchesServiceFilter(b, state.filters.services) &&
+      matchesDateFilter(b.scheduledDate)
+    );
     const total = list.length;
     const unassigned = list.filter(isUnassignedBooking).length;
     const assigned = list.filter(b => normalizeStatus(b.status, b.staffId, b.staffName) === 'assigned').length;
@@ -527,7 +673,7 @@
 
   function applyFiltersAndRender() {
     const q = state.searchQuery.trim().toLowerCase();
-    const { status, service, date, staff, route } = state.filters;
+    const { status, services, staffs, route } = state.filters;
 
     let filtered = state.allBookings.filter(b => {
       const normSt = normalizeStatus(b.status, b.staffId, b.staffName);
@@ -546,28 +692,9 @@
         }
       }
 
-      if (service !== 'all') {
-        const catId = String(b.serviceCategoryId || '').toLowerCase();
-        const catName = String(b.serviceCategory || '').toLowerCase();
-        if (catId !== service && !catName.includes(service.replace(/_/g, ' '))) {
-          return false;
-        }
-      }
-
-      if (date) {
-        const bDate = String(b.scheduledDate || '').slice(0, 10);
-        if (bDate !== date) return false;
-      }
-
-      if (staff !== 'all') {
-        if (staff === 'unassigned') {
-          if (!isUnassignedBooking(b)) return false;
-        } else {
-          const bStaff = String(b.staffId || '').toLowerCase();
-          const bStaffName = String(b.staffName || '').toLowerCase();
-          if (bStaff !== staff.toLowerCase() && bStaffName !== staff.toLowerCase()) return false;
-        }
-      }
+      if (!matchesServiceFilter(b, services)) return false;
+      if (!matchesDateFilter(b.scheduledDate)) return false;
+      if (!matchesStaffFilter(b, staffs)) return false;
 
       if (route !== 'all') {
         if (String(b.routeName || '').toLowerCase() !== route.toLowerCase()) return false;
@@ -808,23 +935,27 @@
     }
     state.kpiFilter = null;
     state.searchQuery = '';
-    state.filters = { status: 'all', service: 'all', date: '', staff: 'all', route: 'all' };
-    if (staffExists && requestedStaffId) state.filters.staff = requestedStaffId;
-    else if (requestedStaffId) showToast('That staff member is not available in the Assign Booking filter.', 'warning');
+    state.filters = {
+      status: 'all',
+      services: (booking && isDccBookingRecord(booking)) ? ['daily_car_cleaning'] : [],
+      datePreset: 'all',
+      date: '',
+      staffs: (staffExists && requestedStaffId) ? [requestedStaffId] : [],
+      route: 'all'
+    };
+    if (!staffExists && requestedStaffId) {
+      showToast('That staff member is not available in the Assign Booking filter.', 'warning');
+    }
     const searchInput = document.getElementById('v2BkSearchInput');
     if (searchInput) searchInput.value = '';
     document.getElementById('v2BkSearchClear')?.classList.remove('is-visible');
-    ['v2BkFilterStatus', 'v2BkFilterService', 'v2BkFilterStaff', 'v2BkFilterRoute'].forEach(id => {
+    ['v2BkFilterStatus', 'v2BkFilterRoute'].forEach(id => {
       const select = document.getElementById(id);
       if (select) select.value = 'all';
     });
-    const dateInput = document.getElementById('v2BkFilterDate');
-    if (dateInput) dateInput.value = '';
     state.checkedIds.clear();
     state.pagination.currentPage = 1;
     populateFilterDropdowns();
-    const staffFilter = document.getElementById('v2BkFilterStaff');
-    if (staffFilter) staffFilter.value = state.filters.staff;
     updateKpis();
     applyFiltersAndRender();
     if (booking) openDetail(String(booking.id || booking.jobId));
@@ -2239,23 +2370,113 @@
       });
     };
     bindFilter('v2BkFilterStatus', 'status');
-    bindFilter('v2BkFilterService', 'service');
-    bindFilter('v2BkFilterDate', 'date');
-    bindFilter('v2BkFilterStaff', 'staff');
     bindFilter('v2BkFilterRoute', 'route');
+
+    const datePresetEl = document.getElementById('v2BkFilterDatePreset');
+    const dateEl = document.getElementById('v2BkFilterDate');
+    if (datePresetEl) {
+      datePresetEl.addEventListener('change', () => {
+        state.filters.datePreset = datePresetEl.value || 'today';
+        if (state.filters.datePreset === 'custom' && !state.filters.date) {
+          state.filters.date = getTodayIso();
+        }
+        syncDateFilterUi();
+        state.pagination.currentPage = 1;
+        updateKpis();
+        applyFiltersAndRender();
+      });
+    }
+    if (dateEl) {
+      dateEl.addEventListener('change', () => {
+        state.filters.date = dateEl.value;
+        state.pagination.currentPage = 1;
+        updateKpis();
+        applyFiltersAndRender();
+      });
+    }
+
+    const closeAllMultiSelects = (exceptWrapId = null) => {
+      ['v2BkFilterServiceWrap', 'v2BkFilterStaffWrap'].forEach(wrapId => {
+        if (exceptWrapId && wrapId === exceptWrapId) return;
+        const wrap = document.getElementById(wrapId);
+        if (!wrap) return;
+        const btn = wrap.querySelector('.cwp-v2-bk-ms-trigger');
+        const panel = wrap.querySelector('.cwp-v2-bk-ms-panel');
+        if (panel) panel.hidden = true;
+        if (btn) btn.setAttribute('aria-expanded', 'false');
+      });
+    };
+
+    const bindMultiSelect = (wrapId, panelId, listId, filterKey) => {
+      const wrap = document.getElementById(wrapId);
+      const btn = wrap?.querySelector('.cwp-v2-bk-ms-trigger');
+      const panel = document.getElementById(panelId);
+      const listEl = document.getElementById(listId);
+      const clearBtn = wrap?.querySelector(`[data-ms-clear="${filterKey}"]`);
+      if (!wrap || !btn || !panel || !listEl) return;
+
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const willOpen = panel.hidden;
+        closeAllMultiSelects(willOpen ? wrapId : null);
+        panel.hidden = !willOpen;
+        btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+      });
+
+      panel.addEventListener('click', (e) => e.stopPropagation());
+
+      listEl.addEventListener('change', () => {
+        const checkedVals = Array.from(listEl.querySelectorAll('input[type="checkbox"]:checked'))
+          .map(cb => String(cb.value));
+        state.filters[filterKey] = checkedVals;
+        syncMultiSelectUi(filterKey);
+        state.pagination.currentPage = 1;
+        if (filterKey === 'services') updateKpis();
+        applyFiltersAndRender();
+      });
+
+      clearBtn?.addEventListener('click', () => {
+        state.filters[filterKey] = [];
+        syncMultiSelectUi(filterKey);
+        state.pagination.currentPage = 1;
+        if (filterKey === 'services') updateKpis();
+        applyFiltersAndRender();
+      });
+    };
+
+    bindMultiSelect('v2BkFilterServiceWrap', 'v2BkFilterServicePanel', 'v2BkFilterServiceList', 'services');
+    bindMultiSelect('v2BkFilterStaffWrap', 'v2BkFilterStaffPanel', 'v2BkFilterStaffList', 'staffs');
+
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('.cwp-v2-bk-multiselect')) {
+        closeAllMultiSelects();
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeAllMultiSelects();
+    });
 
     document.getElementById('v2BkResetFilters')?.addEventListener('click', () => {
       state.kpiFilter = null;
       state.searchQuery = '';
-      state.filters = { status: 'all', service: 'all', date: '', staff: 'all', route: 'all' };
+      state.filters = {
+        status: 'all',
+        services: [],
+        datePreset: 'today',
+        date: getTodayIso(),
+        staffs: [],
+        route: 'all'
+      };
       if (searchInput) searchInput.value = '';
       if (searchClear) searchClear.classList.remove('is-visible');
-      ['v2BkFilterStatus', 'v2BkFilterService', 'v2BkFilterStaff', 'v2BkFilterRoute'].forEach(id => {
+      ['v2BkFilterStatus', 'v2BkFilterRoute'].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.value = 'all';
       });
-      const dateEl = document.getElementById('v2BkFilterDate');
-      if (dateEl) dateEl.value = '';
+      syncMultiSelectUi('services');
+      syncMultiSelectUi('staffs');
+      syncDateFilterUi();
+      closeAllMultiSelects();
       state.pagination.currentPage = 1;
       updateKpis();
       applyFiltersAndRender();
