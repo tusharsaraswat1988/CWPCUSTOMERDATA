@@ -312,8 +312,9 @@
         throw new Error((custRes.reason && custRes.reason.message) || 'Failed to load customers');
       }
 
-      if (staffRes.status === 'fulfilled' && Array.isArray(staffRes.value)) {
-        state.staffList = staffRes.value;
+      if (staffRes.status === 'fulfilled' && staffRes.value) {
+        const sv = staffRes.value;
+        state.staffList = Array.isArray(sv) ? sv : (Array.isArray(sv.staffList) ? sv.staffList : (Array.isArray(sv.staff) ? sv.staff : []));
         populateStaffDropdowns();
       }
 
@@ -1161,7 +1162,9 @@
 
     ensurePackagesLoaded();
     populatePackagesDropdowns();
+    populateRoutesDropdowns();
     syncWizardAssetMode();
+    syncWizardOperationsStep();
     renderWizardVehicles();
     renderWizardSolars();
     goToAddCustomerStep(1);
@@ -1255,6 +1258,8 @@
       syncWizardSolarsFromInputs();
       populatePackagesDropdowns();
       updatePackageSummary();
+    } else if (stepNum === 4) {
+      syncWizardOperationsStep();
     } else if (stepNum === 5) {
       populateReviewStep();
     }
@@ -1573,6 +1578,8 @@
     const paymentStatus = document.getElementById('v2AddCustPaymentStatus')?.selectedOptions[0]?.text || 'Pending / Unpaid';
     const staff = document.getElementById('v2AddCustStaff')?.selectedOptions[0]?.text || 'Unassigned';
     const route = document.getElementById('v2AddCustRoute')?.value || 'Auto-Route';
+    const scheduledDate = document.getElementById('v2AddCustScheduledDate')?.value || 'On-Demand / Unscheduled';
+    const isDccCat = category === 'dcc';
 
     const revContainer = document.getElementById('v2WizardReviewContainer');
     if (!revContainer) return;
@@ -1623,8 +1630,8 @@
           <span class="cwp-v2-cust-summary-val">${escapeHtml(address)}</span>
         </div>
         <div class="cwp-v2-cust-summary-item">
-          <span class="cwp-v2-cust-summary-label">Route / Zone</span>
-          <span class="cwp-v2-cust-summary-val">${escapeHtml(route)}</span>
+          <span class="cwp-v2-cust-summary-label">${isDccCat ? 'Route / Zone' : 'Preferred Visit Date'}</span>
+          <span class="cwp-v2-cust-summary-val">${escapeHtml(isDccCat ? route : scheduledDate)}</span>
         </div>
         <div class="cwp-v2-cust-summary-item">
           <span class="cwp-v2-cust-summary-label">Assigned Staff</span>
@@ -1678,6 +1685,7 @@
     const paymentStatus = ['paid', 'partial', 'unpaid'].includes(rawPaymentStatus) ? rawPaymentStatus : (['cash', 'upi', 'package_covered'].includes(rawPaymentStatus) ? 'paid' : 'unpaid');
     const staffId = document.getElementById('v2AddCustStaff')?.value || '';
     const route = document.getElementById('v2AddCustRoute')?.value || '';
+    const scheduledDate = document.getElementById('v2AddCustScheduledDate')?.value || '';
     const notes = document.getElementById('v2AddCustNotes')?.value.trim();
 
     if (!name || !isValidIndianPhone(phone) || !address) {
@@ -1728,7 +1736,8 @@
       billingCycle: billingCycle,
       paymentStatus: paymentStatus,
       staffId: staffId || null,
-      route: route || '',
+      route: category === 'dcc' ? (route || '') : '',
+      scheduledDate: category !== 'dcc' ? (scheduledDate || null) : null,
       notes: notes || '',
       carMake: firstVeh.carMake || '',
       carColor: firstVeh.carColor || 'White',
@@ -2688,6 +2697,7 @@
     if (catSelect) {
       catSelect.addEventListener('change', () => {
         populatePackagesDropdowns();
+        syncWizardOperationsStep();
       });
     }
 
@@ -3148,9 +3158,69 @@
     }
   }
 
+  function syncWizardOperationsStep() {
+    const category = document.getElementById('v2AddCustCategory')?.value || 'dcc';
+    const isDcc = category === 'dcc';
+    const isSolar = category === 'solar';
+
+    const routeField = document.getElementById('v2AddCustRouteField');
+    if (routeField) routeField.style.display = isDcc ? '' : 'none';
+
+    const schedField = document.getElementById('v2AddCustScheduledDateField');
+    if (schedField) schedField.style.display = isDcc ? 'none' : '';
+
+    const staffLabel = document.getElementById('v2AddCustStaffLabel');
+    if (staffLabel) {
+      staffLabel.textContent = isSolar ? 'Assigned Solar Technician' : 'Assigned Cleaner / Staff';
+    }
+
+    const notesLabel = document.getElementById('v2AddCustNotesLabel');
+    const notesInput = document.getElementById('v2AddCustNotes');
+    if (notesLabel) {
+      notesLabel.textContent = isSolar ? 'Roof Access / Site Instructions' : 'Operational Instructions / Parking Details';
+    }
+    if (notesInput) {
+      notesInput.placeholder = isSolar
+        ? 'e.g. Terrace key with guard, water tap on 3rd floor, ladder needed...'
+        : 'e.g. Basement -2, Pillar B4, key with security...';
+    }
+
+    populateAddWizardStaffDropdown(category);
+  }
+
+  function populateAddWizardStaffDropdown(category) {
+    const sel = document.getElementById('v2AddCustStaff');
+    if (!sel) return;
+    const prevVal = sel.value;
+    const capField = category === 'solar'
+      ? 'can_solar'
+      : (category === 'car_wash' ? 'can_car_wash' : (category === 'detailing' ? 'can_detailing' : 'can_dcc'));
+
+    const eligible = (state.staffList || []).filter(s => {
+      if (s.is_active === false || s.active === 'No') return false;
+      if (typeof s[capField] === 'boolean') return s[capField] === true;
+      return true;
+    });
+
+    let html = '<option value="">Unassigned (Assign Later)</option>';
+    if (eligible.length === 0) {
+      html += '<option value="" disabled>No eligible staff for this service</option>';
+    } else {
+      eligible.forEach(s => {
+        const name = escapeHtml(s.name || s.staffName);
+        const code = escapeHtml(s.staff_code || s.staffCode || s.id);
+        html += `<option value="${code}">${name} (${code})</option>`;
+      });
+    }
+    sel.innerHTML = html;
+    if (prevVal && Array.from(sel.options).some(o => o.value === prevVal)) {
+      sel.value = prevVal;
+    }
+  }
+
   function populateStaffDropdowns() {
+    populateAddWizardStaffDropdown(document.getElementById('v2AddCustCategory')?.value || 'dcc');
     const selects = [
-      document.getElementById('v2AddCustStaff'),
       document.getElementById('v2EditCustStaff'),
       document.getElementById('v2CustFilterStaff')
     ];

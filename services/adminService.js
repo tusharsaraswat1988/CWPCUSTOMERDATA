@@ -919,6 +919,8 @@ async function saveCustomer(custData, adminUser = 'admin') {
         };
         const rawResolved = resolveCanonicalCategory(rawCat);
         const normJobCat = catMap[rawResolved] || (isSolar ? 'solar' : (rawCat.includes('detail') ? 'detailing' : 'car_wash'));
+        const capField = normJobCat === 'solar' ? 'can_solar' : (normJobCat === 'detailing' ? 'can_detailing' : 'can_car_wash');
+        const eligibleStaff = (assignedStaff && assignedStaff[capField] === true) ? assignedStaff : null;
 
         const job = await repos.serviceJobs.createJob({
           customerId: customer.id,
@@ -927,20 +929,20 @@ async function saveCustomer(custData, adminUser = 'admin') {
           serviceCategory: normJobCat,
           serviceId: custData.serviceId || null,
           assetType: isSolar ? 'solar' : 'vehicle',
-          assignedStaffId: assignedStaff?.id || null,
+          assignedStaffId: eligibleStaff?.id || null,
           seaterType: parsedSeaterType,
           panelCount: parsedPanelCount,
           siteDetails: isSolar ? { panelCount: parsedPanelCount, roofType: 'RCC' } : null,
           scheduledDate: custData.scheduledDate || null,
-          status: assignedStaff ? 'assigned' : 'scheduled',
+          status: eligibleStaff ? 'assigned' : 'scheduled',
           notes: custData.notes || null
         }, client).catch(err => {
           console.warn('[AdminService] Non-DCC job creation error:', err.message);
           return null;
         });
 
-        if (assignedStaff && job && repos.serviceJobs.assignStaff) {
-          await repos.serviceJobs.assignStaff(job.id, assignedStaff.id, adminUser, client).catch(() => null);
+        if (eligibleStaff && job && repos.serviceJobs.assignStaff) {
+          await repos.serviceJobs.assignStaff(job.id, eligibleStaff.id, adminUser, client).catch(() => null);
         }
       }
     }

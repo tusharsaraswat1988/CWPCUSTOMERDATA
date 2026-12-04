@@ -8230,20 +8230,24 @@
             <!-- Step 4: Service & Operations -->
             <div class="cwp-v2-wizard-pane" data-step-pane="4">
               <div class="cwp-v2-form-grid">
-                <div class="cwp-v2-field">
+                <div class="cwp-v2-field" id="v2AddCustRouteField">
                   <label for="v2AddCustRoute">Route / Zone</label>
                   <select id="v2AddCustRoute" class="cwp-v2-select">
-                    <!-- Populated dynamically -->
+                    <option value="">Auto Route</option>
                   </select>
                 </div>
+                <div class="cwp-v2-field" id="v2AddCustScheduledDateField" style="display:none;">
+                  <label for="v2AddCustScheduledDate">Preferred Visit Date (Optional)</label>
+                  <input type="date" id="v2AddCustScheduledDate" class="cwp-v2-input" />
+                </div>
                 <div class="cwp-v2-field">
-                  <label for="v2AddCustStaff">Assigned Cleaner / Staff</label>
+                  <label id="v2AddCustStaffLabel" for="v2AddCustStaff">Assigned Cleaner / Staff</label>
                   <select id="v2AddCustStaff" class="cwp-v2-select">
-                    <!-- Populated dynamically -->
+                    <option value="">Unassigned (Assign Later)</option>
                   </select>
                 </div>
                 <div class="cwp-v2-field cwp-v2-form-col-full">
-                  <label for="v2AddCustNotes">Operational Instructions / Parking Details</label>
+                  <label id="v2AddCustNotesLabel" for="v2AddCustNotes">Operational Instructions / Parking Details</label>
                   <textarea id="v2AddCustNotes" class="cwp-v2-input" rows="2" placeholder="e.g. Basement -2, Pillar B4, key with security..."></textarea>
                 </div>
               </div>
@@ -10168,7 +10172,7 @@
   <script src="/admin-v2/js/v2-search.js?v=2.1.3"></script>
   <script src="/admin-v2/js/v2-notifications.js?v=2.1.4"></script>
   <script src="/admin-v2/js/v2-shell.js?v=2.1.5"></script>
-  <script src="/admin-v2/js/v2-customers.js?v=2.5.20"></script>
+  <script src="/admin-v2/js/v2-customers.js?v=2.5.22"></script>
   <script src="/admin-v2/js/v2-staff.js?v=2.4.0"></script>
   <script src="/admin-v2/js/v2-bookings.js?v=2.3.7"></script>
   <script src="/admin-v2/js/v2-leads.js?v=2.2.1"></script>
