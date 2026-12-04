@@ -1475,7 +1475,8 @@
     // 3. Load compatible add-ons
     loadBookingAddons(category);
 
-    // 5. Update service summary and recalculate price
+    // 5. Update service summary, active package banner, and recalculate price
+    renderActivePackagesAlert();
     onBookingServiceChanged();
   }
 
@@ -1534,11 +1535,27 @@
     updateBookingCalculatedPrice();
   }
 
+  function matchesSelectedAssetEntitlement(b) {
+    if (!b || (b.status || '').toLowerCase() !== 'active' || Number(b.remaining_count || 0) <= 0) {
+      return false;
+    }
+    const category = document.getElementById('v2BkCreateCategory')?.value || '';
+    const isSolar = category === 'solar';
+    if (isSolar) {
+      return !b.vehicle_id || b.asset_type === 'solar';
+    }
+    const selectedVehicleId = document.getElementById('v2BkCreateVehicle')?.value || '';
+    if (!selectedVehicleId) {
+      return !b.vehicle_id;
+    }
+    return !b.vehicle_id || String(b.vehicle_id) === String(selectedVehicleId);
+  }
+
   function renderActivePackagesAlert() {
     const alertEl = document.getElementById('v2BkActivePackagesAlert');
     if (!alertEl) return;
 
-    const activeEnts = (state.customerBookings || []).filter(b => (b.status || '').toLowerCase() === 'active' && Number(b.remaining_count || 0) > 0);
+    const activeEnts = (state.customerBookings || []).filter(matchesSelectedAssetEntitlement);
     if (activeEnts.length === 0) {
       alertEl.style.display = 'none';
       alertEl.innerHTML = '';
@@ -1695,7 +1712,7 @@
     if (!select) return;
     const prevVal = select.value;
     select.innerHTML = '<option value="">One-time Booking (Pay per service)</option>';
-    (bookings || []).filter(b => b.status === 'active' && Number(b.remaining_count || 0) > 0 && (!serviceId || !b.service_id || b.service_id === serviceId))
+    (bookings || []).filter(b => matchesSelectedAssetEntitlement(b) && (!serviceId || !b.service_id || b.service_id === serviceId))
       .forEach(b => {
         const total = Number(b.total_count || b.remaining_count || 0);
         const rem = Number(b.remaining_count || 0);
@@ -2410,6 +2427,16 @@
     document.getElementById('v2BkCreateCustomer')?.addEventListener('change', loadBookingCustomerContext);
     document.getElementById('v2BkCreateService')?.addEventListener('change', onBookingServiceChanged);
     document.getElementById('v2BkCreateVehicle')?.addEventListener('change', () => {
+      const pkgSel = document.getElementById('v2BkCreatePackage');
+      if (pkgSel && pkgSel.value) {
+        const selectedEnt = (state.customerBookings || []).find(b => b.id === pkgSel.value);
+        const nextVehId = document.getElementById('v2BkCreateVehicle')?.value || '';
+        if (selectedEnt && selectedEnt.vehicle_id && String(selectedEnt.vehicle_id) !== String(nextVehId)) {
+          pkgSel.value = '';
+          syncBookingModalMode(false);
+        }
+      }
+      renderActivePackagesAlert();
       onBookingCategoryChanged();
     });
     document.getElementById('v2BkCreatePanelCount')?.addEventListener('input', updateBookingCalculatedPrice);
