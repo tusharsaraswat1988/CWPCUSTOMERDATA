@@ -105,6 +105,19 @@ async function touchAdminSession(tokenHash, client = null) {
   );
 }
 
+async function extendStaffSession(tokenHash, expiresAt, client = null) {
+  const runner = client || db;
+  await runner.query(
+    `UPDATE public.auth_sessions
+     SET last_activity_at = CURRENT_TIMESTAMP,
+         expires_at = $2
+     WHERE token_hash = $1
+       AND user_type = 'staff'
+       AND revoked_at IS NULL`,
+    [tokenHash, expiresAt]
+  );
+}
+
 async function listActiveAdminSessions(adminId = null, client = null) {
   const runner = client || db;
   const res = await runner.query(
@@ -163,6 +176,7 @@ module.exports = {
   revokeAllForStaff,
   revokeAllForAdmin,
   touchAdminSession,
+  extendStaffSession,
   listActiveAdminSessions,
   revokeOtherAdminSessions,
   revokeAllAdminSessionsAny,

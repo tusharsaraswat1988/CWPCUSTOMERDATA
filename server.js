@@ -630,7 +630,8 @@ function clearAllRateLimitsForIdentifier(identifier) {
  */
 const adminSessions = new Map(); // token -> { createdAt, expiresAt, username, role }
 const staffSessions = new Map(); // token -> { staffId, staffCode, staffName, staffPhone, createdAt, expiresAt }
-const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours (Documented Consistent TTL)
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours (Admin Consistent TTL)
+const STAFF_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days (Sliding Staff Session TTL)
 
 function recordAdminSession(token, sessObj) {
   if (!token) return;
@@ -662,7 +663,7 @@ function recordStaffSession(token, sessObj) {
     staffName: (sessObj && sessObj.staffName) || '',
     staffPhone: (sessObj && sessObj.staffPhone) || '',
     createdAt: (sessObj && sessObj.createdAt) || Date.now(),
-    expiresAt: (sessObj && sessObj.expiresAt) || (Date.now() + SESSION_TTL_MS)
+    expiresAt: (sessObj && sessObj.expiresAt) || (Date.now() + STAFF_SESSION_TTL_MS)
   };
   staffSessions.set(token, fullObj);
   if (!appState.staffSessions) appState.staffSessions = {};
@@ -733,7 +734,7 @@ function createStaffSession(staffId, staffName, phone, deviceId = null) {
     staffPhone: staffPhone,
     deviceId: deviceId || null,
     createdAt: Date.now(),
-    expiresAt: Date.now() + SESSION_TTL_MS
+    expiresAt: Date.now() + STAFF_SESSION_TTL_MS
   };
   recordStaffSession(token, sessObj);
   return token;
@@ -817,7 +818,7 @@ function revokeAllStaffSessionsForId(staffId) {
   }
 }
 
-async function getSessionInfo(token) {
+async function getSessionInfo(token, { rethrowOnDbError = false } = {}) {
   if (!token) return null;
   // 1. Check in-memory session (enforces both absolute TTL & 30-min idle timeout)
   if (isValidAdminSession(token)) {
@@ -850,19 +851,25 @@ async function getSessionInfo(token) {
             role: sess.adminRole || 'superadmin'
           });
         } else if (sess.userType === 'staff') {
+          const parsedExp = sess.expiresAt ? new Date(sess.expiresAt).getTime() : NaN;
           recordStaffSession(token, {
             staffId: sess.staffId,
             staffCode: sess.staffCode || sess.staffId,
             staffName: sess.staffName,
             staffPhone: sess.staffPhone,
             createdAt: Date.now(),
-            expiresAt: Date.now() + SESSION_TTL_MS
+            expiresAt: Number.isFinite(parsedExp) ? parsedExp : (Date.now() + STAFF_SESSION_TTL_MS)
           });
         }
         return sess;
       }
     } catch (e) {
       console.warn('[Session] Neon session validation warning:', e.message);
+      if (rethrowOnDbError) {
+        const transientErr = new Error('Session store temporarily unavailable');
+        transientErr.isTransientSessionError = true;
+        throw transientErr;
+      }
     }
   }
 
@@ -3390,7 +3397,7 @@ const server = http.createServer(async (req, res) => {
                   staffPhone: sPhone,
                   deviceId: deviceId || null,
                   createdAt: Date.now(),
-                  expiresAt: Date.now() + SESSION_TTL_MS
+                  expiresAt: Date.now() + STAFF_SESSION_TTL_MS
                 });
                 res.writeHead(200, { 'Content-Type': 'application/json' });
                 return res.end(JSON.stringify({
@@ -3513,8 +3520,26 @@ const server = http.createServer(async (req, res) => {
 
         // 5. Staff Customer Data Retrieval (Requires valid Staff Session or Admin Session)
         if (payload.action === 'getStaffData') {
-          const staffSess = await resolveStaffSession(token);
-          const adminSess = await resolveAdminSession(token);
+          let sessFromStore = null;
+          try {
+            sessFromStore = await getSessionInfo(token, { rethrowOnDbError: true });
+          } catch (sessErr) {
+            if (sessErr && sessErr.isTransientSessionError) {
+              res.writeHead(503, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({
+                success: false,
+                transientError: true,
+                error: 'Server is reconnecting to database, please retry shortly.'
+              }));
+            }
+            throw sessErr;
+          }
+          const staffSess = (sessFromStore && sessFromStore.userType === 'staff')
+            ? sessFromStore
+            : await resolveStaffSession(token);
+          const adminSess = (sessFromStore && sessFromStore.userType === 'admin')
+            ? sessFromStore
+            : await resolveAdminSession(token);
 
           if (!staffSess && !adminSess) {
             res.writeHead(401, { 'Content-Type': 'application/json' });
@@ -9370,7 +9395,7 @@ const server = http.createServer(async (req, res) => {
     content = content.replace(/<\?=\s*typeof\s+webAppUrl\s*!==\s*'undefined'\s*\?\s*webAppUrl\s*:[^?]*\?>/g, '');
 
     // Force latest asset version cache-buster across ALL routes
-    const ACTIVE_ASSET_REV = '3.7.2';
+    const ACTIVE_ASSET_REV = '3.7.3';
     content = content.replace(/\/js\/staff-portal\.js(?:\?v=[^"'\s>]+)?/g, `/js/staff-portal.js?v=${ACTIVE_ASSET_REV}`);
     content = content.replace(/\/css\/style\.css(?:\?v=[^"'\s>]+)?/g, `/css/style.css?v=${ACTIVE_ASSET_REV}`);
 

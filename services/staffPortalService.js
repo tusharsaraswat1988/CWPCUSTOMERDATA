@@ -198,6 +198,7 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
       staffName: staff.name, staffId: staff.staff_code,
       sequenceOrder: dj.sequence_order != null ? dj.sequence_order : index + 1,
       completedToday: isCompleted || isCarNotAvailable,
+      completedAt: dj.completed_at || null,
       isStopped, stoppedReason: isStopped ? (serviceRecord.stopped_reason || 'Service stopped by admin') : '',
       status: dj.status, serviceStatus: isStopped ? 'stopped' : dj.status,
       carNotAvailable: isCarNotAvailable, isMissed: isMissed, active: 'Yes'

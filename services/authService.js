@@ -8,7 +8,8 @@
 const crypto = require('crypto');
 const repos = require('../db/repositories/index');
 
-const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 Hours (Absolute Max Lifetime)
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 Hours (Admin Absolute Max Lifetime)
+const STAFF_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 Days (Sliding Staff Session Lifetime)
 const ADMIN_IDLE_TIMEOUT_MS = Math.min(Math.max(parseInt(process.env.ADMIN_SESSION_IDLE_MINUTES, 10) || 30, 5), 240) * 60 * 1000;
 const MAX_FAILED_ATTEMPTS = 5;
 const COOLDOWN_PERIOD_MS = 5 * 60 * 1000; // 5 Minutes
@@ -327,10 +328,10 @@ async function loginStaff({ identifier, pin, ipAddress = null, userAgent = null,
     await repos.authSessions.revokeSession(existingActive.token_hash, 'device_refresh');
   }
 
-  // Issue 12-hour session with deviceId binding
+  // Issue 30-day sliding session with deviceId binding
   const token = 'stf_' + crypto.randomBytes(32).toString('hex');
   const tokenHash = hashToken(token);
-  const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
+  const expiresAt = new Date(Date.now() + STAFF_SESSION_TTL_MS);
 
   await repos.authSessions.createSession({
     tokenHash,
@@ -355,7 +356,8 @@ async function loginStaff({ identifier, pin, ipAddress = null, userAgent = null,
     staffCode: staff.staff_code,
     staffName: staff.name,
     phone: staff.phone,
-    expiresIn: SESSION_TTL_MS / 1000
+    expiresAt: expiresAt.toISOString(),
+    expiresIn: STAFF_SESSION_TTL_MS / 1000
   };
 }
 
@@ -378,6 +380,11 @@ async function validateSession(token) {
       await repos.authSessions.revokeSession(tokenHash, 'system_staff_deactivated');
       return { valid: false, error: 'Staff account has been deactivated', inactive: true };
     }
+    const lastAct = sess.last_activity_at ? new Date(sess.last_activity_at).getTime() : new Date(sess.created_at).getTime();
+    const nextExpiresAt = new Date(Date.now() + STAFF_SESSION_TTL_MS);
+    if (Date.now() - lastAct > 60 * 60 * 1000) {
+      repos.authSessions.extendStaffSession(tokenHash, nextExpiresAt).catch(() => {});
+    }
     return {
       valid: true,
       userType: 'staff',
@@ -385,6 +392,7 @@ async function validateSession(token) {
       staffCode: sess.staff_code,
       staffName: sess.staff_name,
       staffPhone: sess.staff_phone,
+      expiresAt: sess.expires_at,
       tokenHash
     };
   }
@@ -525,6 +533,7 @@ async function unlockStaff({ staffCodeOrId, adminUser = 'admin', clearSessions =
 
 module.exports = {
   SESSION_TTL_MS,
+  STAFF_SESSION_TTL_MS,
   MAX_FAILED_ATTEMPTS,
   COOLDOWN_PERIOD_MS,
   hashToken,

@@ -506,6 +506,12 @@
     try {
       const res = await apiCall('getStaffData', { staffId: state.activeStaffId, date: getTodayIST() });
 
+      if (res && res.transientError) {
+        showToast('सर्वर से पुनः कनेक्ट हो रहा है...', 'info');
+        window.setTimeout(() => loadStaffJobs(), 2500);
+        return;
+      }
+
       if (res && (res.inactive || res.unauthorized || res.forbidden)) {
         // Deactivation revokes the server session. Don't interpret the resulting
         // 401/403 payload as an empty roster; clear the stale client session and
@@ -901,11 +907,24 @@
   }
 
   function buildCleaningPhotoCaption(job) {
-    const vehicle = job.vehicle || job.registration_no || job.vehicles?.[0]?.registrationNo || 'Vehicle';
-    const customer = job.customerName || job.customer_name || job.name || 'Customer';
-    const staff = state.staffData?.staffName || state.activeStaffName || 'CWP Staff';
-    const time = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date());
-    return `🚗 CWP Daily Cleaning Update\nNamaste ${customer} ji, ${vehicle} cleaning photo proof.\nTechnician: ${staff}\nTime: ${time} IST`;
+    const isNotPresent = Boolean(
+      job && (
+        job.carNotAvailable ||
+        job.carNotPresent ||
+        ['car_not_available', 'car_not_present'].includes(String(job.status || '').toLowerCase())
+      )
+    );
+    const statusLabel = isNotPresent ? 'Not Present' : 'Cleaned';
+    const rawTime = job && (job.completedAt || job.completed_at || job.completedAtDevice);
+    const parsedDate = rawTime ? new Date(rawTime) : new Date();
+    const effectiveDate = Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
+    const time = new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true
+    }).format(effectiveDate);
+    return `Status : ${statusLabel} (${time})`;
   }
 
   async function copyWhatsAppImageToClipboard(blob) {
@@ -947,7 +966,7 @@
       }
       if (state.waShareFile && typeof navigator.share === 'function' && typeof navigator.canShare === 'function' && navigator.canShare({ files: [state.waShareFile] })) {
         try {
-          await navigator.share({ files: [state.waShareFile], title: 'CWP Cleaning Photo Proof', text: state.waShareCaption });
+          await navigator.share({ files: [state.waShareFile], text: state.waShareCaption });
           return;
         } catch (err) {
           if (err && err.name === 'AbortError') return;
@@ -1022,7 +1041,6 @@
       if (state.waShareFile && typeof navigator.share === 'function' && typeof navigator.canShare === 'function' && navigator.canShare({ files: [state.waShareFile] })) {
         await navigator.share({
           files: [state.waShareFile],
-          title: 'CWP Cleaning Photo Proof',
           text: state.waShareCaption || ''
         });
         closeWhatsAppImageModal();
@@ -1515,13 +1533,14 @@
     if (uploadingView) uploadingView.style.display = 'block';
     try {
       const jobForShare = state.currentJobAction.job;
+      const completedAtDevice = new Date().toISOString();
       const res = await apiCall('recordDailyCleanWithPhoto', {
         vehicleId,
         customerId,
         staffId: state.activeStaffId,
         photoBase64: state.cleaningPhotoBase64,
         mimeType: state.cleaningPhotoMimeType,
-        completedAtDevice: new Date().toISOString(),
+        completedAtDevice,
         carNotPresent,
         tag: carNotPresent ? 'car_not_present' : null,
         status: carNotPresent ? 'car_not_present' : 'completed',
@@ -1537,7 +1556,13 @@
           state.cleaningPhotoMimeType,
           jobForShare && (jobForShare.vehicle || jobForShare.registration_no)
         );
-        window.setTimeout(() => shareCleaningPhotoToWhatsApp(jobForShare, uploadedPhoto, { automatic: true, preloadedPhoto }), 400);
+        const sharedJob = Object.assign({}, jobForShare, {
+          status: carNotPresent ? 'car_not_available' : 'completed',
+          carNotAvailable: carNotPresent,
+          carNotPresent,
+          completedAt: (res && res.completedAt) || completedAtDevice
+        });
+        window.setTimeout(() => shareCleaningPhotoToWhatsApp(sharedJob, uploadedPhoto, { automatic: true, preloadedPhoto }), 400);
         state.cleaningPhotoBase64 = '';
         const nativeInp = document.getElementById('cameraNativeFileInput');
         if (nativeInp) nativeInp.value = '';
