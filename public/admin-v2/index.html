@@ -44,7 +44,7 @@
   <link rel="stylesheet" href="/admin-v2/css/v2-assign-jobs.css?v=1.0.2">
   <link rel="stylesheet" href="/admin-v2/css/v2-special-jobs.css?v=2.2.1">
     <link rel="stylesheet" href="/admin-v2/css/v2-sequence.css?v=2.2.0">
-  <link rel="stylesheet" href="/admin-v2/css/v2-dashboard.css?v=2.2.0">
+  <link rel="stylesheet" href="/admin-v2/css/v2-dashboard.css?v=2.3.1">
     <script>
     (function () {
       var root = document.documentElement;
@@ -5498,17 +5498,54 @@
           <!-- PRODUCTION VIEWS: OPERATIONS (6 TABS)                         -->
           <!-- ============================================================= -->
           <section id="v2View_dashboard" class="cwp-v2-view" aria-label="Dashboard">
-            <!-- Section A: Compact Operational Header -->
+            <!-- 1. Compact Operational Command Header -->
             <div class="cwp-v2-dash-header">
               <div class="cwp-v2-dash-header-left">
                 <span id="v2DashOpDate" class="cwp-v2-dash-date-pill">
                   <span class="material-symbols-outlined" aria-hidden="true" style="font-size:15px;">calendar_today</span>
                   <span>Today (IST)</span>
                 </span>
+                <span id="v2DashLivePill" class="cwp-v2-dash-live-pill is-syncing" title="Real-time sync status">
+                  <span class="cwp-v2-dash-live-dot" aria-hidden="true"></span>
+                  <span id="v2DashLiveText">Syncing</span>
+                </span>
                 <span id="v2DashLastUpdated" class="cwp-v2-dash-meta-text">Not synced yet</span>
               </div>
-              <div class="cwp-v2-dash-header-actions">
-                <button type="button" id="v2DashRefreshBtn" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-sm" title="Refresh dashboard operational data">
+              <div class="cwp-v2-dash-header-actions" role="region" aria-label="Quick actions">
+                <button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-sm" data-dash-quick-action="openBookingQueue">
+                  <span class="material-symbols-outlined" aria-hidden="true">event_note</span>
+                  <span>Booking Queue</span>
+                </button>
+                <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-dash-quick-action="addCustomer">
+                  <span class="material-symbols-outlined" aria-hidden="true">person_add</span>
+                  <span>Add Customer</span>
+                </button>
+                <div class="cwp-v2-dash-more-wrap">
+                  <button type="button" id="v2DashQuickMoreBtn" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" aria-haspopup="true" aria-expanded="false">
+                    <span class="material-symbols-outlined" aria-hidden="true">bolt</span>
+                    <span>Quick Actions</span>
+                    <span class="material-symbols-outlined" aria-hidden="true" style="font-size:16px;">expand_more</span>
+                  </button>
+                  <div id="v2DashQuickMoreMenu" class="cwp-v2-dash-more-menu" role="menu" hidden>
+                    <button type="button" class="cwp-v2-dash-more-item" role="menuitem" data-dash-quick-action="assignJobs">
+                      <span class="material-symbols-outlined" aria-hidden="true">assignment_add</span>
+                      <span>DCC Schedules</span>
+                    </button>
+                    <button type="button" class="cwp-v2-dash-more-item" role="menuitem" data-dash-quick-action="viewLeads">
+                      <span class="material-symbols-outlined" aria-hidden="true">contact_mail</span>
+                      <span>View Leads</span>
+                    </button>
+                    <button type="button" class="cwp-v2-dash-more-item" role="menuitem" data-dash-quick-action="addStaff">
+                      <span class="material-symbols-outlined" aria-hidden="true">badge</span>
+                      <span>Add Staff</span>
+                    </button>
+                    <button type="button" class="cwp-v2-dash-more-item" role="menuitem" data-dash-quick-action="trackStaff">
+                      <span class="material-symbols-outlined" aria-hidden="true">near_me</span>
+                      <span>Track Staff</span>
+                    </button>
+                  </div>
+                </div>
+                <button type="button" id="v2DashRefreshBtn" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" title="Refresh dashboard operational data">
                   <span class="material-symbols-outlined" aria-hidden="true">refresh</span>
                   <span>Refresh</span>
                 </button>
@@ -5527,55 +5564,13 @@
               </button>
             </div>
 
-            <!-- Section B: Primary Business KPI Strip -->
+            <!-- 2. Primary Business KPI Strip -->
             <div id="v2DashKpiGrid" class="cwp-v2-dash-kpi-grid" role="region" aria-label="Primary business KPIs"></div>
 
-            <!-- Section H: Quick Actions -->
-            <div class="cwp-v2-dash-quick-bar" role="region" aria-label="Quick actions">
-              <span class="cwp-v2-dash-quick-label">
-                <span class="material-symbols-outlined" aria-hidden="true" style="font-size:16px; color:var(--cwp-v2-sys-primary);">bolt</span>
-                <span>Quick Actions</span>
-              </span>
-              <div class="cwp-v2-dash-quick-actions">
-                <button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-sm" data-dash-quick-action="openBookingQueue">
-                  <span class="material-symbols-outlined" aria-hidden="true">event_note</span>
-                  <span>Booking Queue</span>
-                </button>
-                <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-dash-quick-action="addCustomer">
-                  <span class="material-symbols-outlined" aria-hidden="true">person_add</span>
-                  <span>Add Customer</span>
-                </button>
-                <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-dash-quick-action="assignJobs">
-                  <span class="material-symbols-outlined" aria-hidden="true">assignment_add</span>
-                  <span>DCC Schedules</span>
-                </button>
-                <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-dash-quick-action="viewLeads">
-                  <span class="material-symbols-outlined" aria-hidden="true">contact_mail</span>
-                  <span>View Leads</span>
-                </button>
-                <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-dash-quick-action="addStaff">
-                  <span class="material-symbols-outlined" aria-hidden="true">badge</span>
-                  <span>Add Staff</span>
-                </button>
-                <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-dash-quick-action="trackStaff">
-                  <span class="material-symbols-outlined" aria-hidden="true">near_me</span>
-                  <span>Track Staff</span>
-                </button>
-              </div>
-            </div>
+            <!-- 3. Executive Business & SLA Strip -->
+            <div id="v2DashExecStrip" class="cwp-v2-dash-exec-grid" role="region" aria-label="Executive commercial and SLA summary"></div>
 
-            <!-- Section C: Today's Operational Overview -->
-            <div>
-              <div class="cwp-v2-dash-section-head">
-                <h2 class="cwp-v2-dash-section-title">
-                  <span class="material-symbols-outlined" aria-hidden="true">monitoring</span>
-                  <span>Today's Operational Overview</span>
-                </h2>
-              </div>
-              <div id="v2DashOpsOverview" class="cwp-v2-dash-grid-3col"></div>
-            </div>
-
-            <!-- Section D & E: Attention Required / Exceptions + Staff & Workload Overview -->
+            <!-- 4. Priority Operations (Above the Fold): Attention Required + Staff & Workload Overview -->
             <div class="cwp-v2-dash-grid-2col">
               <div class="cwp-v2-card">
                 <div class="cwp-v2-card-header">
@@ -5589,12 +5584,17 @@
               </div>
 
               <div class="cwp-v2-card">
-                <div class="cwp-v2-card-header">
-                  <span class="cwp-v2-card-title" style="display:inline-flex; align-items:center; gap:6px;">
+                <div class="cwp-v2-card-header" style="flex-wrap:wrap; gap:8px;">
+                  <span class="cwp-v2-card-title" style="display:inline-flex; align-items:center; gap:6px; white-space:nowrap;">
                     <span class="material-symbols-outlined" aria-hidden="true" style="font-size:18px; color:var(--cwp-v2-sys-primary);">groups</span>
-                    <span>Staff &amp; Workload Overview</span>
+                    <span>Staff &amp; Workload</span>
                   </span>
-                  <div style="display:inline-flex; gap:6px;">
+                  <div style="display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                    <div id="v2DashStaffFilterGroup" class="cwp-v2-dash-seg" role="group" aria-label="Filter staff list">
+                      <button type="button" class="cwp-v2-dash-seg-btn is-active" data-staff-filter="all">All</button>
+                      <button type="button" class="cwp-v2-dash-seg-btn" data-staff-filter="active">Active</button>
+                      <button type="button" class="cwp-v2-dash-seg-btn" data-staff-filter="risk">Needs Focus</button>
+                    </div>
                     <button type="button" id="v2DashTrackStaffBtn" class="cwp-v2-btn cwp-v2-btn-tertiary cwp-v2-btn-sm">Track</button>
                     <button type="button" id="v2DashViewStaffBtn" class="cwp-v2-btn cwp-v2-btn-tertiary cwp-v2-btn-sm">Staff</button>
                   </div>
@@ -5605,9 +5605,9 @@
                     <thead>
                       <tr>
                         <th>Staff Name</th>
-                        <th>Account</th>
-                        <th>DCC Route</th>
-                        <th>Cleaned Today</th>
+                        <th>Account / GPS</th>
+                        <th>DCC Progress</th>
+                        <th>Cleaned</th>
                         <th>Open Jobs</th>
                       </tr>
                     </thead>
@@ -5617,7 +5617,19 @@
               </div>
             </div>
 
-            <!-- Section G & F: Live Service Breakdowns + Recent Operations -->
+            <!-- 5. Today's Operational & Pipeline Overview -->
+            <div>
+              <div class="cwp-v2-dash-section-head">
+                <h2 class="cwp-v2-dash-section-title">
+                  <span class="material-symbols-outlined" aria-hidden="true">monitoring</span>
+                  <span>Service Operations &amp; Pipeline Overview</span>
+                </h2>
+                <span class="cwp-v2-dash-meta-text">Today (IST) execution + live unassigned backlog</span>
+              </div>
+              <div id="v2DashOpsOverview" class="cwp-v2-dash-grid-3col"></div>
+            </div>
+
+            <!-- 6. Live Service Breakdowns + Recent Operations -->
             <div class="cwp-v2-dash-grid-equal">
               <div class="cwp-v2-card">
                 <div class="cwp-v2-card-header">
@@ -5629,11 +5641,11 @@
                 </div>
                 <div style="display:flex; flex-direction:column; gap:14px;">
                   <div>
-                    <div style="font-size:12px; font-weight:600; color:var(--cwp-v2-sys-on-surface-variant); margin-bottom:6px;">Daily Cleaning Today (IST)</div>
+                    <div style="font-size:12px; font-weight:600; color:var(--cwp-v2-sys-on-surface-variant); margin-bottom:6px;">Daily Cleaning Progress — Today (IST)</div>
                     <div id="v2DashCleanBreakdown"></div>
                   </div>
                   <div>
-                    <div style="font-size:12px; font-weight:600; color:var(--cwp-v2-sys-on-surface-variant); margin-bottom:6px;">Service Jobs by Category</div>
+                    <div style="font-size:12px; font-weight:600; color:var(--cwp-v2-sys-on-surface-variant); margin-bottom:6px;">Service Jobs Pipeline — Open vs Completed (All Active &amp; Recorded)</div>
                     <div id="v2DashJobsBreakdown"></div>
                   </div>
                 </div>
@@ -5645,7 +5657,11 @@
                     <span class="material-symbols-outlined" aria-hidden="true" style="font-size:18px; color:var(--cwp-v2-sys-primary);">history</span>
                     <span>Recent Operations</span>
                   </span>
-                  <span class="cwp-v2-dash-meta-text">Latest recorded events</span>
+                  <div id="v2DashActivityFilter" class="cwp-v2-dash-seg" role="group" aria-label="Filter recent activity">
+                    <button type="button" class="cwp-v2-dash-seg-btn is-active" data-activity-filter="all">All</button>
+                    <button type="button" class="cwp-v2-dash-seg-btn" data-activity-filter="dcc">Daily</button>
+                    <button type="button" class="cwp-v2-dash-seg-btn" data-activity-filter="special">Special</button>
+                  </div>
                 </div>
                 <div id="v2DashActivityList" class="cwp-v2-dash-activity-list"></div>
               </div>
@@ -10229,7 +10245,7 @@
   <script src="/admin-v2/js/v2-assign-jobs.js?v=1.0.1"></script>
   <script src="/admin-v2/js/v2-special-jobs.js?v=2.2.2"></script>
     <script src="/admin-v2/js/v2-sequence.js?v=2.1.6"></script>
-  <script src="/admin-v2/js/v2-dashboard.js?v=2.2.0"></script>
+  <script src="/admin-v2/js/v2-dashboard.js?v=2.3.1"></script>
   <script src="/admin-v2/js/v2-security.js?v=2.1.2"></script>
   <script src="/admin-v2/js/v2-see-services.js?v=2.3.3"></script>
   <script src="/admin-v2/js/v2-see-packages.js?v=2.3.3"></script>

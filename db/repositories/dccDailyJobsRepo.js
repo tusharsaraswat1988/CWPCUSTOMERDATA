@@ -344,6 +344,7 @@ async function queryDailyJobs({
       COUNT(CASE WHEN dj.status = 'auto_generated' THEN 1 END)::int AS pending_count,
       COUNT(CASE WHEN dj.status = 'missed' THEN 1 END)::int AS missed_count,
       COUNT(CASE WHEN dj.photo_url IS NOT NULL AND TRIM(dj.photo_url) <> '' THEN 1 END)::int AS with_photo_count,
+      COUNT(CASE WHEN dj.status = 'completed' AND dj.photo_url IS NOT NULL AND TRIM(dj.photo_url) <> '' THEN 1 END)::int AS completed_with_photo_count,
       COUNT(DISTINCT COALESCE(dj.actual_staff_id, dj.assigned_staff_id))::int AS active_staff_count,
       MAX(dj.completed_at) AS latest_punch_time
     FROM public.dcc_daily_jobs dj
@@ -356,6 +357,10 @@ async function queryDailyJobs({
 
   const countRes = await runner.query(countSql, params);
   const summary = countRes.rows[0] || {};
+  const completedCount = summary.completed_count || 0;
+  const completedWithPhotoCount = summary.completed_with_photo_count || 0;
+  const withoutPhotoCount = Math.max(0, completedCount - completedWithPhotoCount);
+  const photoRate = completedCount > 0 ? Math.round((completedWithPhotoCount / completedCount) * 100) : 0;
 
   return {
     records: recordsRes.rows,
@@ -364,13 +369,18 @@ async function queryDailyJobs({
     pendingRecords: recordsRes.rows.filter(r => r.status === 'auto_generated'),
     summary: {
       totalJobs: summary.total_jobs || 0,
-      completedCount: summary.completed_count || 0,
-      totalCleaned: summary.completed_count || 0,
+      totalScheduled: summary.total_jobs || 0,
+      completedCount,
+      totalCleaned: completedCount,
       carNotAvailableCount: summary.car_not_available_count || 0,
       carNotPresentCount: summary.car_not_available_count || 0,
       pendingCount: summary.pending_count || 0,
+      totalPending: summary.pending_count || 0,
       missedCount: summary.missed_count || 0,
       withPhotoCount: summary.with_photo_count || 0,
+      completedWithPhotoCount,
+      withoutPhotoCount,
+      photoRate,
       activeStaffCount: summary.active_staff_count || 0,
       latestPunchTime: summary.latest_punch_time || null
     },

@@ -4000,6 +4000,99 @@ async function getStaffHierarchy() {
   };
 }
 
+async function getDashboardSummary({ date = null } = {}) {
+  const todayIst = date || repos.dccDailyJobs.getTodayIstDate();
+  const business = {
+    activeSubscriptionsCount: 0,
+    activePortfolioValue: 0,
+    unpaidBookingsCount: 0,
+    unpaidBookingsAmount: 0,
+    expiringRenewals7d: 0,
+    expiredStillActive: 0,
+    todayBookingsRevenue: 0,
+    completedSpecialRevenueToday: 0,
+    repeatCarNotAvailableCount: 0
+  };
+
+  const [bookingsRes, cnaStreakRes, specialRevRes] = await Promise.allSettled([
+    db.query(
+      `SELECT
+         COUNT(*) FILTER (WHERE status = 'active')::int AS active_subscriptions_count,
+         COALESCE(SUM(total_amount) FILTER (WHERE status = 'active'), 0)::numeric AS active_portfolio_value,
+         COUNT(*) FILTER (
+           WHERE status = 'active'
+             AND LOWER(COALESCE(payment_status, 'unpaid')) IN ('unpaid', 'partial')
+         )::int AS unpaid_bookings_count,
+         COALESCE(SUM(total_amount) FILTER (
+           WHERE status = 'active'
+             AND LOWER(COALESCE(payment_status, 'unpaid')) IN ('unpaid', 'partial')
+         ), 0)::numeric AS unpaid_bookings_amount,
+         COUNT(*) FILTER (
+           WHERE status = 'active'
+             AND end_date IS NOT NULL
+             AND end_date >= $1::date
+             AND end_date <= ($1::date + INTERVAL '7 days')
+         )::int AS expiring_renewals_7d,
+         COUNT(*) FILTER (
+           WHERE status = 'active'
+             AND end_date IS NOT NULL
+             AND end_date < $1::date
+         )::int AS expired_still_active,
+         COALESCE(SUM(total_amount) FILTER (
+           WHERE status <> 'cancelled'
+             AND (created_at AT TIME ZONE 'Asia/Kolkata')::date = $1::date
+         ), 0)::numeric AS today_bookings_revenue
+       FROM public.bookings`,
+      [todayIst]
+    ),
+    db.query(
+      `SELECT COUNT(*)::int AS repeat_cna_vehicles
+       FROM (
+         SELECT vehicle_id
+         FROM public.dcc_daily_jobs
+         WHERE job_date >= ($1::date - INTERVAL '2 days')
+           AND job_date <= $1::date
+           AND status = 'car_not_available'
+         GROUP BY vehicle_id
+         HAVING COUNT(*) >= 2
+       ) sub`,
+      [todayIst]
+    ),
+    db.query(
+      `SELECT COALESCE(SUM(COALESCE(b.total_amount, 0)), 0)::numeric AS completed_today_value
+       FROM public.service_jobs j
+       LEFT JOIN public.bookings b ON j.booking_id = b.id
+       WHERE j.status IN ('completed', 'verified')
+         AND (COALESCE(j.completed_at, j.updated_at, j.created_at) AT TIME ZONE 'Asia/Kolkata')::date = $1::date`,
+      [todayIst]
+    )
+  ]);
+
+  if (bookingsRes.status === 'fulfilled' && bookingsRes.value && bookingsRes.value.rows[0]) {
+    const r = bookingsRes.value.rows[0];
+    business.activeSubscriptionsCount = Number(r.active_subscriptions_count || 0);
+    business.activePortfolioValue = Number(r.active_portfolio_value || 0);
+    business.unpaidBookingsCount = Number(r.unpaid_bookings_count || 0);
+    business.unpaidBookingsAmount = Number(r.unpaid_bookings_amount || 0);
+    business.expiringRenewals7d = Number(r.expiring_renewals_7d || 0);
+    business.expiredStillActive = Number(r.expired_still_active || 0);
+    business.todayBookingsRevenue = Number(r.today_bookings_revenue || 0);
+  }
+  if (cnaStreakRes.status === 'fulfilled' && cnaStreakRes.value && cnaStreakRes.value.rows[0]) {
+    business.repeatCarNotAvailableCount = Number(cnaStreakRes.value.rows[0].repeat_cna_vehicles || 0);
+  }
+  if (specialRevRes.status === 'fulfilled' && specialRevRes.value && specialRevRes.value.rows[0]) {
+    business.completedSpecialRevenueToday = Number(specialRevRes.value.rows[0].completed_today_value || 0);
+  }
+
+  return {
+    success: true,
+    operationalDate: todayIst,
+    fetchedAt: new Date().toISOString(),
+    business
+  };
+}
+
 module.exports = {
   createCustomer: saveCustomer,
   assignCustomerService,
@@ -4025,6 +4118,7 @@ module.exports = {
   calculateConsecutiveTimes,
   computeWashSolarElapsed,
   getDailyOperationsSummary,
+  getDashboardSummary,
   backfillHindiCustomerData,
   getLeads,
   updateLead,

@@ -20,6 +20,9 @@
     isLoading: false,
     hasLoadedOnce: false,
     lastUpdatedAt: null,
+    staffFilter: 'all',
+    activityFilter: 'all',
+    sseRefreshTimer: null,
     sources: {
       customers: { ok: false, data: null, error: null },
       leads: { ok: false, data: null, error: null },
@@ -28,7 +31,8 @@
       specialJobs: { ok: false, data: null, error: null },
       assignments: { ok: false, data: null, error: null },
       tracking: { ok: false, data: null, error: null },
-      unassignedDcc: { ok: false, data: null, error: null }
+      unassignedDcc: { ok: false, data: null, error: null },
+      dashboardSummary: { ok: false, data: null, error: null }
     }
   };
 
@@ -54,6 +58,20 @@
       }).format(new Date());
     } catch (e) {
       return new Date().toISOString().slice(0, 10);
+    }
+  }
+
+  function getIstHour() {
+    try {
+      const hr = new Intl.DateTimeFormat('en-US', {
+        timeZone: IST_TZ,
+        hour: 'numeric',
+        hour12: false
+      }).format(new Date());
+      const parsed = parseInt(hr, 10);
+      return Number.isFinite(parsed) ? parsed : 12;
+    } catch (e) {
+      return 12;
     }
   }
 
@@ -105,6 +123,20 @@
     }
   }
 
+  function formatInr(amount) {
+    const num = Number(amount);
+    if (!Number.isFinite(num)) return '—';
+    try {
+      return new Intl.NumberFormat('en-IN', {
+        style: 'currency',
+        currency: 'INR',
+        maximumFractionDigits: 0
+      }).format(num);
+    } catch (e) {
+      return `Rs ${Math.round(num)}`;
+    }
+  }
+
   function isActiveFlag(val) {
     return val !== false && val !== 'No' && val !== 'no' && val !== 'Inactive' && val !== 'inactive' && val !== 0;
   }
@@ -123,6 +155,36 @@
     return String((j && (j.status || j.jobStatus)) || 'pending').toLowerCase().trim();
   }
 
+  function hasStaffAssignedToJob(j) {
+    return Boolean(
+      (j && j.staffId) ||
+      (j && j.staff_id) ||
+      (j && j.staff_db_id) ||
+      (j && j.assigned_staff_id) ||
+      (j && j.staffName && String(j.staffName).trim() && String(j.staffName).toLowerCase() !== 'unassigned') ||
+      (j && j.staff_name && String(j.staff_name).trim() && String(j.staff_name).toLowerCase() !== 'unassigned')
+    );
+  }
+
+  /**
+   * Unified status classifier aligned with serviceJobsRepo JOB_STATUSES:
+   * scheduled -> assigned -> enrolled -> in_progress -> completed -> verified | cancelled | failed
+   */
+  function classifyJobBucket(j) {
+    const st = normalizeJobStatus(j);
+    if (st === 'completed' || st === 'verified') return 'completed';
+    if (st === 'cancelled' || st === 'failed') return 'failed';
+    if (!hasStaffAssignedToJob(j) || st === 'scheduled' || st === 'pending' || st === 'unassigned') {
+      return 'unassigned';
+    }
+    return 'active';
+  }
+
+  function isJobInProgressOrEnrolled(j) {
+    const st = normalizeJobStatus(j);
+    return st === 'in_progress' || st === 'enrolled';
+  }
+
   function normalizeCategory(j) {
     const raw = String((j && (j.service_category || j.serviceCategory || j.category || j.serviceType)) || '').toLowerCase();
     if (raw.includes('solar')) return 'solar_cleaning';
@@ -136,13 +198,93 @@
     return 'Car Washing';
   }
 
-  function hasStaffAssignedToJob(j) {
+  function isDccExceptionRecord(r) {
+    if (!r) return false;
+    const st = String(r.status || '').toLowerCase().trim();
     return Boolean(
-      (j && j.staffId) ||
-      (j && j.staff_id) ||
-      (j && j.staffName && String(j.staffName).trim() && String(j.staffName).toLowerCase() !== 'unassigned') ||
-      (j && j.staff_name && String(j.staff_name).trim() && String(j.staff_name).toLowerCase() !== 'unassigned')
+      r.car_not_present === true ||
+      st === 'car_not_available' ||
+      st === 'car_not_present' ||
+      st === 'customer_absent' ||
+      st === 'vehicle_not_available' ||
+      st === 'skipped' ||
+      st === 'unable_to_complete' ||
+      st === 'missed'
     );
+  }
+
+  function hasPhotoProof(r) {
+    return Boolean(r && r.photo_url && String(r.photo_url).trim());
+  }
+
+  /**
+   * Single source of truth for Daily Car Cleaning metrics across Neon repo
+   * (dccDailyJobsRepo) and legacy/local fallback payloads.
+   */
+  function extractDccMetrics() {
+    const cleanRes = state.sources.cleanReports.ok ? state.sources.cleanReports.data : null;
+    if (!cleanRes) return null;
+
+    const rawRecords = Array.isArray(cleanRes.records) ? cleanRes.records : [];
+    const explicitPending = Array.isArray(cleanRes.pendingRecords) ? cleanRes.pendingRecords : [];
+    const loggedRecords = rawRecords.filter(r => String(r.status || '').toLowerCase() !== 'auto_generated');
+    const splitPending = rawRecords.filter(r => String(r.status || '').toLowerCase() === 'auto_generated');
+
+    const pendingSeen = new Set();
+    const pendingRecords = [];
+    [...splitPending, ...explicitPending].forEach((r, idx) => {
+      const key = String(r.id || r.vehicle_id || idx);
+      if (!pendingSeen.has(key)) {
+        pendingSeen.add(key);
+        pendingRecords.push(r);
+      }
+    });
+
+    const sum = cleanRes.summary || {};
+    const exceptionsList = loggedRecords.filter(isDccExceptionRecord);
+    const completedRecords = loggedRecords.filter(r => String(r.status || 'completed').toLowerCase() === 'completed');
+
+    const cleanedCount = typeof sum.totalCleaned === 'number'
+      ? sum.totalCleaned
+      : (typeof sum.completedCount === 'number' ? sum.completedCount : completedRecords.length);
+
+    const pendingCount = typeof sum.totalPending === 'number'
+      ? sum.totalPending
+      : (typeof sum.pendingCount === 'number' ? sum.pendingCount : pendingRecords.length);
+
+    const exceptionsCount = typeof sum.carNotAvailableCount === 'number' || typeof sum.carNotPresentCount === 'number'
+      ? Number(sum.carNotAvailableCount ?? sum.carNotPresentCount ?? 0) + Number(sum.missedCount || 0)
+      : exceptionsList.length;
+
+    const scheduledCount = typeof sum.totalScheduled === 'number'
+      ? sum.totalScheduled
+      : (typeof sum.totalJobs === 'number' ? sum.totalJobs : (cleanedCount + pendingCount + exceptionsCount));
+
+    const completedWithPhotoFromRecords = completedRecords.filter(hasPhotoProof).length;
+    const withPhotoCount = typeof sum.completedWithPhotoCount === 'number'
+      ? sum.completedWithPhotoCount
+      : (typeof sum.withPhotoCount === 'number' ? sum.withPhotoCount : completedWithPhotoFromRecords);
+
+    const withoutPhotoCount = typeof sum.withoutPhotoCount === 'number'
+      ? sum.withoutPhotoCount
+      : Math.max(0, cleanedCount - withPhotoCount);
+
+    const photoRate = typeof sum.photoRate === 'number'
+      ? sum.photoRate
+      : (cleanedCount > 0 ? Math.min(100, Math.round((withPhotoCount / cleanedCount) * 100)) : 0);
+
+    return {
+      loggedRecords,
+      pendingRecords,
+      exceptionsList,
+      cleanedCount,
+      pendingCount,
+      scheduledCount,
+      exceptionsCount,
+      withPhotoCount,
+      withoutPhotoCount,
+      photoRate
+    };
   }
 
   function navigateToModule(tabName, options = {}) {
@@ -168,6 +310,7 @@
       if (!state.hasLoadedOnce) {
         renderLoadingState();
       }
+      updateLivePill('syncing');
 
       const specs = [
         { key: 'customers', action: 'getAllCustomers', payload: {} },
@@ -177,7 +320,8 @@
         { key: 'specialJobs', action: 'getSpecialJobs', payload: {} },
         { key: 'assignments', action: 'getDailyCleanAssignments', payload: {} },
         { key: 'tracking', action: 'getStaffTrackingSummary', payload: {} },
-        { key: 'unassignedDcc', action: 'getUnassignedDccVehicles', payload: {} }
+        { key: 'unassignedDcc', action: 'getUnassignedDccVehicles', payload: {} },
+        { key: 'dashboardSummary', action: 'getDashboardSummary', payload: { date: todayIst } }
       ];
 
       const settled = await Promise.allSettled(
@@ -202,7 +346,8 @@
       renderAll();
 
       if (opts.manual && window.CWP_ADMIN_V2.toast) {
-        const failedCount = Object.values(state.sources).filter(s => !s.ok).length;
+        const coreKeys = ['customers', 'leads', 'staff', 'cleanReports', 'specialJobs', 'assignments', 'tracking', 'unassignedDcc'];
+        const failedCount = coreKeys.filter(k => !state.sources[k].ok).length;
         if (failedCount === 0) {
           window.CWP_ADMIN_V2.toast.show('Dashboard refreshed with live operational data.', 'success', 2200);
         } else {
@@ -219,7 +364,95 @@
       }
     } finally {
       state.isLoading = false;
+      syncLivePillFromNotifications();
     }
+  }
+
+  function applyLiveSnapshots(snapshots) {
+    if (!snapshots || typeof snapshots !== 'object') return;
+    let updated = false;
+    if (Array.isArray(snapshots.customers)) {
+      state.sources.customers = { ok: true, data: snapshots.customers, error: null };
+      updated = true;
+    }
+    if (Array.isArray(snapshots.leads)) {
+      state.sources.leads = { ok: true, data: snapshots.leads, error: null };
+      updated = true;
+    }
+    if (Array.isArray(snapshots.staff)) {
+      state.sources.staff = { ok: true, data: snapshots.staff, error: null };
+      updated = true;
+    }
+    if (snapshots.cleanReports) {
+      state.sources.cleanReports = { ok: true, data: snapshots.cleanReports, error: null };
+      updated = true;
+    }
+    if (Array.isArray(snapshots.specialJobs)) {
+      state.sources.specialJobs = { ok: true, data: snapshots.specialJobs, error: null };
+      updated = true;
+    }
+    if (snapshots.assignments) {
+      state.sources.assignments = { ok: true, data: snapshots.assignments, error: null };
+      updated = true;
+    }
+    if (snapshots.tracking) {
+      state.sources.tracking = { ok: true, data: snapshots.tracking, error: null };
+      updated = true;
+    }
+    if (Array.isArray(snapshots.unassignedVehicles)) {
+      state.sources.unassignedDcc = { ok: true, data: { unassigned: snapshots.unassignedVehicles }, error: null };
+      updated = true;
+    }
+
+    if (updated && state.hasLoadedOnce) {
+      state.lastUpdatedAt = new Date();
+      renderAll();
+      // Refresh lightweight executive commercial summary in background
+      if (state.sseRefreshTimer) clearTimeout(state.sseRefreshTimer);
+      state.sseRefreshTimer = setTimeout(async () => {
+        const api = window.CWP_ADMIN_V2.api;
+        const auth = window.CWP_ADMIN_V2.auth;
+        if (!api || !auth || !auth.getToken() || !state.isActiveTab) return;
+        try {
+          const sum = await api.request('getDashboardSummary', { date: getTodayIst() });
+          state.sources.dashboardSummary = { ok: true, data: sum, error: null };
+          renderExecutiveStrip();
+          renderExceptions();
+        } catch (e) {}
+      }, 400);
+    }
+  }
+
+  function updateLivePill(mode) {
+    const pill = document.getElementById('v2DashLivePill');
+    const text = document.getElementById('v2DashLiveText');
+    if (!pill || !text) return;
+    pill.classList.remove('is-syncing', 'is-offline');
+    if (mode === 'syncing') {
+      pill.classList.add('is-syncing');
+      text.textContent = 'Syncing';
+    } else if (mode === 'offline') {
+      pill.classList.add('is-offline');
+      text.textContent = 'Manual';
+    } else {
+      text.textContent = 'Live';
+    }
+  }
+
+  function syncLivePillFromNotifications() {
+    const notif = window.CWP_ADMIN_V2.notifications;
+    if (notif && typeof notif.getState === 'function') {
+      const st = notif.getState();
+      if (st && st.sseStatus === 'live') {
+        updateLivePill('live');
+        return;
+      }
+      if (st && st.sseStatus === 'reconnecting') {
+        updateLivePill('syncing');
+        return;
+      }
+    }
+    updateLivePill(state.hasLoadedOnce ? 'live' : 'offline');
   }
 
   function renderLoadingState() {
@@ -284,22 +517,29 @@
     return [];
   }
 
+  function getBusinessSummary() {
+    const s = state.sources.dashboardSummary;
+    if (!s.ok || !s.data || !s.data.business) return null;
+    return s.data.business;
+  }
+
   function renderHeader() {
     const dateEl = document.getElementById('v2DashOpDate');
     const updatedEl = document.getElementById('v2DashLastUpdated');
     const bannerEl = document.getElementById('v2DashPartialBanner');
     const bannerTextEl = document.getElementById('v2DashPartialText');
 
-    if (dateEl) dateEl.textContent = `${formatHeaderDateIst()} (IST)`;
+    if (dateEl) {
+      dateEl.innerHTML = `<span class="material-symbols-outlined" aria-hidden="true" style="font-size:15px;">calendar_today</span><span>${escapeHtml(formatHeaderDateIst())} (IST)</span>`;
+    }
     if (updatedEl) {
       updatedEl.textContent = state.lastUpdatedAt
         ? `Last updated: ${formatTimeIst(state.lastUpdatedAt)} IST`
         : 'Not synced yet';
     }
 
-    const failedSources = Object.entries(state.sources)
-      .filter(([, v]) => state.hasLoadedOnce && !v.ok)
-      .map(([k]) => k);
+    const coreKeys = ['customers', 'leads', 'staff', 'cleanReports', 'specialJobs', 'assignments', 'tracking', 'unassignedDcc'];
+    const failedSources = coreKeys.filter(k => state.hasLoadedOnce && !state.sources[k].ok);
 
     if (bannerEl && bannerTextEl) {
       if (failedSources.length > 0) {
@@ -309,6 +549,7 @@
         bannerEl.hidden = true;
       }
     }
+    syncLivePillFromNotifications();
   }
 
   function renderKpis() {
@@ -319,7 +560,7 @@
     const customers = getCustomersArray();
     const leads = getLeadsArray();
     const staff = getStaffArray();
-    const cleanRes = state.sources.cleanReports.ok ? state.sources.cleanReports.data : null;
+    const dcc = extractDccMetrics();
     const jobs = getJobsArray();
     const trackingRes = state.sources.tracking.ok ? state.sources.tracking.data : null;
 
@@ -327,43 +568,40 @@
     const activeCusts = customers ? customers.filter(c => isActiveFlag(c.active) && isActiveFlag(c.is_active)).length : null;
     const custSub = customers ? `Total directory: ${customers.length}` : 'Failed to load';
 
-    // 2. Daily Cleaning Today
-    const cleanSum = (cleanRes && cleanRes.summary) || null;
-    const cleanDone = cleanSum ? (cleanSum.totalCleaned ?? (Array.isArray(cleanRes.records) ? cleanRes.records.length : 0)) : null;
-    const cleanSched = cleanSum && typeof cleanSum.totalScheduled === 'number' ? cleanSum.totalScheduled : null;
-    const cleanPending = cleanSum && typeof cleanSum.totalPending === 'number' ? cleanSum.totalPending : null;
-    const photoRate = cleanSum && typeof cleanSum.photoRate === 'number' ? cleanSum.photoRate : null;
+    // 2. Daily Cleaning Today (uses unified DCC metrics — always consistent with breakdown)
     let cleanVal = '—';
     let cleanSub = 'Failed to load';
-    if (cleanDone !== null) {
-      cleanVal = cleanSched !== null && cleanSched > 0 ? `${cleanDone}/${cleanSched}` : String(cleanDone);
-      cleanSub = cleanPending !== null && cleanPending > 0
-        ? `${cleanPending} pending • ${photoRate ?? 0}% photo`
-        : `Photo verified: ${photoRate ?? 0}%`;
+    if (dcc !== null) {
+      cleanVal = dcc.scheduledCount > 0 ? `${dcc.cleanedCount}/${dcc.scheduledCount}` : String(dcc.cleanedCount);
+      cleanSub = dcc.pendingCount > 0
+        ? `${dcc.pendingCount} pending • ${dcc.photoRate}% photo`
+        : `Photo verified: ${dcc.photoRate}%`;
     }
 
-    // 3. Pending / Open Service Jobs
-    let pendingJobsCount = null;
+    // 3. Open Service Jobs (includes scheduled, pending, unassigned, assigned, enrolled, in_progress)
+    let openJobsCount = null;
     let unassignedJobsCount = 0;
-    let inProgJobsCount = 0;
+    let assignedOnlyJobsCount = 0;
+    let activeProgressJobsCount = 0;
     if (jobs !== null) {
       const openJobs = jobs.filter(j => {
-        const st = normalizeJobStatus(j);
-        return st === 'pending' || st === 'unassigned' || st === 'assigned' || st === 'in_progress';
+        const bucket = classifyJobBucket(j);
+        return bucket === 'unassigned' || bucket === 'active';
       });
-      pendingJobsCount = openJobs.length;
-      unassignedJobsCount = openJobs.filter(j => !hasStaffAssignedToJob(j) || normalizeJobStatus(j) === 'unassigned').length;
-      inProgJobsCount = openJobs.filter(j => normalizeJobStatus(j) === 'in_progress').length;
+      openJobsCount = openJobs.length;
+      unassignedJobsCount = openJobs.filter(j => classifyJobBucket(j) === 'unassigned').length;
+      activeProgressJobsCount = openJobs.filter(j => classifyJobBucket(j) === 'active' && isJobInProgressOrEnrolled(j)).length;
+      assignedOnlyJobsCount = Math.max(0, openJobsCount - unassignedJobsCount - activeProgressJobsCount);
     }
-    const pendingJobsSub = jobs !== null
-      ? `Unassigned: ${unassignedJobsCount} • In progress: ${inProgJobsCount}`
+    const openJobsSub = jobs !== null
+      ? `Unassigned: ${unassignedJobsCount} • Assigned: ${assignedOnlyJobsCount} • Active: ${activeProgressJobsCount}`
       : 'Failed to load';
 
-    // 4. Completed Jobs Today
+    // 4. Special Jobs Completed Today (completed + verified)
     let completedTodayCount = null;
     let completedTotalCount = 0;
     if (jobs !== null) {
-      const completedAll = jobs.filter(j => normalizeJobStatus(j) === 'completed');
+      const completedAll = jobs.filter(j => classifyJobBucket(j) === 'completed');
       completedTotalCount = completedAll.length;
       completedTodayCount = completedAll.filter(j => {
         const dKey = toIstDateKey(j.completed_at || j.completedAt || j.scheduled_date || j.scheduledDate);
@@ -371,7 +609,7 @@
       }).length;
     }
     const completedSub = jobs !== null
-      ? `All recorded completed: ${completedTotalCount}`
+      ? `All recorded done: ${completedTotalCount}`
       : 'Failed to load';
 
     // 5. Active Staff Accounts
@@ -410,21 +648,21 @@
         sub: cleanSub,
         icon: 'directions_car',
         tab: 'cleanReports',
-        error: cleanDone === null
+        error: dcc === null
       },
       {
         id: 'v2DashKpiPendingJobs',
         label: 'Open Service Jobs',
-        value: pendingJobsCount !== null ? String(pendingJobsCount) : '—',
-        sub: pendingJobsSub,
+        value: openJobsCount !== null ? String(openJobsCount) : '—',
+        sub: openJobsSub,
         icon: 'pending_actions',
         tab: 'specialJobs',
         warning: unassignedJobsCount > 0,
-        error: pendingJobsCount === null
+        error: openJobsCount === null
       },
       {
         id: 'v2DashKpiCompletedJobs',
-        label: 'Completed Today',
+        label: 'Special Jobs Today',
         value: completedTodayCount !== null ? String(completedTodayCount) : '—',
         sub: completedSub,
         icon: 'task_alt',
@@ -438,6 +676,7 @@
         sub: staffSub,
         icon: 'badge',
         tab: 'staff',
+        warning: activeStaffCount !== null && trackedCount !== null && trackedCount < activeStaffCount,
         error: activeStaffCount === null
       },
       {
@@ -475,43 +714,117 @@
     });
   }
 
+  function renderExecutiveStrip() {
+    const container = document.getElementById('v2DashExecStrip');
+    if (!container) return;
+
+    const biz = getBusinessSummary();
+    const dcc = extractDccMetrics();
+
+    const portfolioVal = biz ? formatInr(biz.activePortfolioValue) : '—';
+    const portfolioSub = biz
+      ? `${biz.activeSubscriptionsCount} active booking(s) • Today: ${formatInr(biz.todayBookingsRevenue)}`
+      : 'Commercial summary unavailable';
+
+    const unpaidVal = biz ? formatInr(biz.unpaidBookingsAmount) : '—';
+    const unpaidCount = biz ? biz.unpaidBookingsCount : 0;
+    const unpaidSub = biz
+      ? `${unpaidCount} unpaid / partial active booking(s)`
+      : 'Collection status unavailable';
+
+    const exp7d = biz ? biz.expiringRenewals7d : 0;
+    const overdue = biz ? biz.expiredStillActive : 0;
+    const repeatCna = biz ? biz.repeatCarNotAvailableCount : 0;
+    const retentionVal = biz ? `${exp7d} due (7d)` : '—';
+    const retentionSub = biz
+      ? `${overdue} overdue • ${repeatCna} repeat car-unavailable`
+      : 'Retention metrics unavailable';
+
+    const shiftPct = dcc && dcc.scheduledCount > 0
+      ? Math.round((dcc.cleanedCount / dcc.scheduledCount) * 100)
+      : (dcc && dcc.cleanedCount > 0 ? 100 : 0);
+    const slaVal = dcc ? `${shiftPct}% shift` : '—';
+    const slaSub = dcc
+      ? `${dcc.cleanedCount}/${dcc.scheduledCount} cleaned • ${dcc.photoRate}% photo proof`
+      : 'Shift SLA unavailable';
+
+    const items = [
+      {
+        label: 'Active Booking Value',
+        value: portfolioVal,
+        sub: portfolioSub,
+        icon: 'payments',
+        tone: ''
+      },
+      {
+        label: 'Pending Collections',
+        value: unpaidVal,
+        sub: unpaidSub,
+        icon: 'account_balance_wallet',
+        tone: unpaidCount > 0 ? 'is-warning' : ''
+      },
+      {
+        label: 'Renewals & Churn Risk',
+        value: retentionVal,
+        sub: retentionSub,
+        icon: 'autorenew',
+        tone: (overdue > 0 || repeatCna > 0) ? 'is-danger' : (exp7d > 0 ? 'is-warning' : '')
+      },
+      {
+        label: 'DCC Shift & Photo SLA',
+        value: slaVal,
+        sub: slaSub,
+        icon: 'verified',
+        tone: (dcc && dcc.scheduledCount > 0 && shiftPct < 40 && getIstHour() >= 9) ? 'is-warning' : ''
+      }
+    ];
+
+    container.innerHTML = items.map(item => `
+      <div class="cwp-v2-dash-exec-card${item.tone ? ` ${item.tone}` : ''}">
+        <div class="cwp-v2-dash-exec-body">
+          <div class="cwp-v2-dash-exec-label">${escapeHtml(item.label)}</div>
+          <div class="cwp-v2-dash-exec-val">${escapeHtml(item.value)}</div>
+          <div class="cwp-v2-dash-exec-sub">${escapeHtml(item.sub)}</div>
+        </div>
+        <span class="cwp-v2-dash-exec-icon" aria-hidden="true">
+          <span class="material-symbols-outlined">${item.icon}</span>
+        </span>
+      </div>
+    `).join('');
+  }
+
   function renderOperationalOverview() {
     const container = document.getElementById('v2DashOpsOverview');
     if (!container) return;
 
     const todayIst = getTodayIst();
-    const cleanRes = state.sources.cleanReports.ok ? state.sources.cleanReports.data : null;
+    const dcc = extractDccMetrics();
     const assignRes = state.sources.assignments.ok ? state.sources.assignments.data : null;
+    const dccAssignList = getAssignmentsArray();
     const jobs = getJobsArray();
 
     // 1. Daily Car Cleaning
-    const cleanRecords = cleanRes && Array.isArray(cleanRes.records) ? cleanRes.records : null;
-    const cleanSum = (cleanRes && cleanRes.summary) || {};
-    const dccAssignList = getAssignmentsArray();
     const dccAssigned = dccAssignList ? dccAssignList.filter(a => a.isAssigned).length : null;
     const dccUnassigned = dccAssignList ? dccAssignList.filter(a => !a.isAssigned).length : null;
-    const dccCleanedToday = cleanRecords ? cleanRecords.filter(r => String(r.status || 'completed').toLowerCase() === 'completed').length : null;
-    const dccPendingToday = typeof cleanSum.totalPending === 'number' ? cleanSum.totalPending : null;
-    const dccExcToday = cleanRecords ? cleanRecords.filter(r => {
-      const st = String(r.status || '').toLowerCase();
-      return r.car_not_present === true || st === 'car_not_present' || st === 'customer_absent' || st === 'vehicle_not_available' || st === 'skipped' || st === 'unable_to_complete';
-    }).length : null;
+    const dccCleanedToday = dcc ? dcc.cleanedCount : null;
+    const dccPendingToday = dcc ? dcc.pendingCount : null;
+    const dccExcToday = dcc ? dcc.exceptionsCount : null;
 
-    // 2. Car Washing & Detailing (Today IST)
+    // 2. Car Washing & Detailing (Today IST + All Open Backlog)
     const washJobs = jobs ? jobs.filter(j => normalizeCategory(j) !== 'solar_cleaning') : null;
     const washToday = washJobs ? washJobs.filter(j => toIstDateKey(j.scheduled_date || j.scheduledDate) === todayIst) : null;
-    const washPending = washToday ? washToday.filter(j => ['pending', 'unassigned'].includes(normalizeJobStatus(j))).length : null;
-    const washAssigned = washToday ? washToday.filter(j => ['assigned', 'in_progress'].includes(normalizeJobStatus(j))).length : null;
-    const washCompleted = washToday ? washToday.filter(j => normalizeJobStatus(j) === 'completed').length : null;
-    const washFailed = washToday ? washToday.filter(j => ['failed', 'cancelled'].includes(normalizeJobStatus(j))).length : null;
+    const washBacklogUnassigned = washJobs ? washJobs.filter(j => classifyJobBucket(j) === 'unassigned').length : null;
+    const washBacklogActive = washJobs ? washJobs.filter(j => classifyJobBucket(j) === 'active').length : null;
+    const washCompletedToday = washToday ? washToday.filter(j => classifyJobBucket(j) === 'completed').length : null;
+    const washFailedTotal = washJobs ? washJobs.filter(j => normalizeJobStatus(j) === 'failed').length : null;
 
-    // 3. Solar Panel Cleaning (Today IST)
+    // 3. Solar Panel Cleaning (Today IST + All Open Backlog)
     const solarJobs = jobs ? jobs.filter(j => normalizeCategory(j) === 'solar_cleaning') : null;
     const solarToday = solarJobs ? solarJobs.filter(j => toIstDateKey(j.scheduled_date || j.scheduledDate) === todayIst) : null;
-    const solarPending = solarToday ? solarToday.filter(j => ['pending', 'unassigned'].includes(normalizeJobStatus(j))).length : null;
-    const solarAssigned = solarToday ? solarToday.filter(j => ['assigned', 'in_progress'].includes(normalizeJobStatus(j))).length : null;
-    const solarCompleted = solarToday ? solarToday.filter(j => normalizeJobStatus(j) === 'completed').length : null;
-    const solarFailed = solarToday ? solarToday.filter(j => ['failed', 'cancelled'].includes(normalizeJobStatus(j))).length : null;
+    const solarBacklogUnassigned = solarJobs ? solarJobs.filter(j => classifyJobBucket(j) === 'unassigned').length : null;
+    const solarBacklogActive = solarJobs ? solarJobs.filter(j => classifyJobBucket(j) === 'active').length : null;
+    const solarCompletedToday = solarToday ? solarToday.filter(j => classifyJobBucket(j) === 'completed').length : null;
+    const solarFailedTotal = solarJobs ? solarJobs.filter(j => normalizeJobStatus(j) === 'failed').length : null;
 
     const fmt = v => (v === null || v === undefined ? '—' : String(v));
 
@@ -535,7 +848,7 @@
           </div>
           <div class="cwp-v2-dash-stat-item">
             <div class="cwp-v2-dash-stat-num">${fmt(dccAssigned)} / ${fmt(dccUnassigned)}</div>
-            <div class="cwp-v2-dash-stat-lbl">Assigned / Unassigned</div>
+            <div class="cwp-v2-dash-stat-lbl">Roster Assigned / Unassigned</div>
           </div>
           <div class="cwp-v2-dash-stat-item">
             <div class="cwp-v2-dash-stat-num">${fmt(dccExcToday)}</div>
@@ -557,24 +870,24 @@
             <span class="material-symbols-outlined" aria-hidden="true">local_car_wash</span>
             <span>Car Washing &amp; Detailing</span>
           </div>
-          <span class="cwp-v2-dash-pill">${washToday ? `${washToday.length} Today` : '—'}</span>
+          <span class="cwp-v2-dash-pill">${washToday ? `${washToday.length} Today • ${(washBacklogUnassigned || 0) + (washBacklogActive || 0)} Open` : '—'}</span>
         </div>
         <div class="cwp-v2-dash-stat-list">
           <div class="cwp-v2-dash-stat-item">
-            <div class="cwp-v2-dash-stat-num">${fmt(washPending)}</div>
-            <div class="cwp-v2-dash-stat-lbl">Pending / Unassigned</div>
+            <div class="cwp-v2-dash-stat-num">${fmt(washBacklogUnassigned)}</div>
+            <div class="cwp-v2-dash-stat-lbl">Unassigned Backlog</div>
           </div>
           <div class="cwp-v2-dash-stat-item">
-            <div class="cwp-v2-dash-stat-num">${fmt(washAssigned)}</div>
+            <div class="cwp-v2-dash-stat-num">${fmt(washBacklogActive)}</div>
             <div class="cwp-v2-dash-stat-lbl">Assigned / Active</div>
           </div>
           <div class="cwp-v2-dash-stat-item">
-            <div class="cwp-v2-dash-stat-num">${fmt(washCompleted)}</div>
+            <div class="cwp-v2-dash-stat-num">${fmt(washCompletedToday)}</div>
             <div class="cwp-v2-dash-stat-lbl">Completed Today</div>
           </div>
           <div class="cwp-v2-dash-stat-item">
-            <div class="cwp-v2-dash-stat-num">${fmt(washFailed)}</div>
-            <div class="cwp-v2-dash-stat-lbl">Failed / Cancelled</div>
+            <div class="cwp-v2-dash-stat-num">${fmt(washFailedTotal)}</div>
+            <div class="cwp-v2-dash-stat-lbl">Failed Requiring Action</div>
           </div>
         </div>
         <div class="cwp-v2-dash-ops-foot">
@@ -592,24 +905,24 @@
             <span class="material-symbols-outlined" aria-hidden="true">solar_power</span>
             <span>Solar Panel Cleaning</span>
           </div>
-          <span class="cwp-v2-dash-pill">${solarToday ? `${solarToday.length} Today` : '—'}</span>
+          <span class="cwp-v2-dash-pill">${solarToday ? `${solarToday.length} Today • ${(solarBacklogUnassigned || 0) + (solarBacklogActive || 0)} Open` : '—'}</span>
         </div>
         <div class="cwp-v2-dash-stat-list">
           <div class="cwp-v2-dash-stat-item">
-            <div class="cwp-v2-dash-stat-num">${fmt(solarPending)}</div>
-            <div class="cwp-v2-dash-stat-lbl">Pending / Unassigned</div>
+            <div class="cwp-v2-dash-stat-num">${fmt(solarBacklogUnassigned)}</div>
+            <div class="cwp-v2-dash-stat-lbl">Unassigned Backlog</div>
           </div>
           <div class="cwp-v2-dash-stat-item">
-            <div class="cwp-v2-dash-stat-num">${fmt(solarAssigned)}</div>
+            <div class="cwp-v2-dash-stat-num">${fmt(solarBacklogActive)}</div>
             <div class="cwp-v2-dash-stat-lbl">Assigned / Active</div>
           </div>
           <div class="cwp-v2-dash-stat-item">
-            <div class="cwp-v2-dash-stat-num">${fmt(solarCompleted)}</div>
+            <div class="cwp-v2-dash-stat-num">${fmt(solarCompletedToday)}</div>
             <div class="cwp-v2-dash-stat-lbl">Completed Today</div>
           </div>
           <div class="cwp-v2-dash-stat-item">
-            <div class="cwp-v2-dash-stat-num">${fmt(solarFailed)}</div>
-            <div class="cwp-v2-dash-stat-lbl">Failed / Cancelled</div>
+            <div class="cwp-v2-dash-stat-num">${fmt(solarFailedTotal)}</div>
+            <div class="cwp-v2-dash-stat-lbl">Failed Requiring Action</div>
           </div>
         </div>
         <div class="cwp-v2-dash-ops-foot">
@@ -627,6 +940,127 @@
     });
   }
 
+  function buildStaffMetrics() {
+    const staffList = getStaffArray();
+    if (staffList === null) return null;
+
+    const trackingRes = state.sources.tracking.ok ? state.sources.tracking.data : null;
+    const cleanRes = state.sources.cleanReports.ok ? state.sources.cleanReports.data : null;
+    const dcc = extractDccMetrics();
+    const assignList = getAssignmentsArray();
+    const jobs = getJobsArray();
+
+    const staffMetrics = new Map();
+    staffList.forEach(s => {
+      const key = String(s.id || s.staffCode || s.name || '');
+      if (!key) return;
+      const locked = isStaffLocked(s);
+      const active = isActiveFlag(s.active) && isActiveFlag(s.isActive);
+      staffMetrics.set(key, {
+        name: s.name || 'Unnamed Staff',
+        active,
+        locked,
+        statusLabel: locked ? 'Locked' : (active ? 'Active' : 'Inactive'),
+        statusClass: locked ? 'is-danger' : (active ? 'is-completed' : 'is-pending'),
+        dccAssigned: 0,
+        cleanedToday: 0,
+        activeJobs: 0,
+        gpsStatus: 'none',
+        gpsLabel: 'No GPS',
+        aliases: [s.id, s.staffCode, s.name].filter(Boolean).map(v => String(v).toLowerCase())
+      });
+    });
+
+    function findMetricEntry(idVal, codeVal, nameVal) {
+      const candidates = [idVal, codeVal, nameVal].filter(Boolean).map(v => String(v).toLowerCase());
+      for (const entry of staffMetrics.values()) {
+        if (candidates.some(c => entry.aliases.includes(c))) return entry;
+      }
+      return null;
+    }
+
+    if (assignList) {
+      assignList.forEach(a => {
+        if (!a.isAssigned) return;
+        const entry = findMetricEntry(a.staffId, a.staffCode, a.staffName);
+        if (entry) entry.dccAssigned++;
+      });
+    }
+
+    if (cleanRes && cleanRes.summary && Array.isArray(cleanRes.summary.staffMatrix)) {
+      cleanRes.summary.staffMatrix.forEach(m => {
+        const entry = findMetricEntry(m.staffId || m.staff_id, m.staffCode || m.staff_code, m.staffName || m.staff_name);
+        if (entry) {
+          entry.cleanedToday += Number(m.cleanedCount || 0);
+          if (!assignList && typeof m.totalAssigned === 'number') {
+            entry.dccAssigned = Math.max(entry.dccAssigned, m.totalAssigned);
+          }
+        }
+      });
+    } else if (dcc && Array.isArray(dcc.loggedRecords)) {
+      dcc.loggedRecords.forEach(r => {
+        if (String(r.status || 'completed').toLowerCase() !== 'completed') return;
+        const entry = findMetricEntry(r.staff_id, r.staff_code, r.staff_name);
+        if (entry) entry.cleanedToday++;
+      });
+    }
+
+    // Fallback route count from pendingRecords if assignments lacked route count
+    if (dcc && Array.isArray(dcc.pendingRecords) && !assignList) {
+      dcc.pendingRecords.forEach(r => {
+        const entry = findMetricEntry(r.staff_id, r.staff_code, r.staff_name);
+        if (entry) entry.dccAssigned++;
+      });
+    }
+
+    if (jobs) {
+      jobs.forEach(j => {
+        const bucket = classifyJobBucket(j);
+        if (bucket !== 'active') return;
+        const entry = findMetricEntry(j.staff_id || j.staffId, j.staff_code || j.staffCode, j.staff_name || j.staffName);
+        if (entry) entry.activeJobs++;
+      });
+    }
+
+    if (trackingRes && Array.isArray(trackingRes.staff)) {
+      trackingRes.staff.forEach(t => {
+        const entry = findMetricEntry(t.staffId || t.id, t.staffCode, t.staffName || t.name);
+        if (!entry) return;
+        const fresh = String(t.freshness || '').toLowerCase();
+        if (fresh === 'live' || fresh === 'recent') {
+          entry.gpsStatus = 'live';
+          entry.gpsLabel = 'GPS Live';
+        } else if (t.lastSeenAt || fresh === 'stale' || fresh === 'very_stale') {
+          entry.gpsStatus = 'stale';
+          entry.gpsLabel = 'GPS Stale';
+        }
+      });
+    }
+
+    const istHr = getIstHour();
+    const rows = Array.from(staffMetrics.values()).map(r => {
+      const hasDcc = r.dccAssigned > 0;
+      const pct = hasDcc ? Math.min(100, Math.round((r.cleanedToday / r.dccAssigned) * 100)) : 0;
+      const behindShift = r.active && hasDcc && r.cleanedToday === 0 && istHr >= 8;
+      const missingGps = r.active && (hasDcc || r.activeJobs > 0) && r.gpsStatus === 'none' && istHr >= 6 && istHr <= 21;
+      return {
+        ...r,
+        dccPct: pct,
+        behindShift,
+        missingGps,
+        needsAttention: behindShift || missingGps || (!r.active && r.activeJobs > 0) || r.locked
+      };
+    });
+
+    return {
+      rows,
+      activeAccounts: staffList.filter(s => isActiveFlag(s.active) && isActiveFlag(s.isActive)).length,
+      trackedCount: trackingRes && trackingRes.kpis && typeof trackingRes.kpis.activeStaffCount === 'number'
+        ? trackingRes.kpis.activeStaffCount
+        : null
+    };
+  }
+
   function renderExceptions() {
     const container = document.getElementById('v2DashExceptionsList');
     const badgeEl = document.getElementById('v2DashExceptionsBadge');
@@ -634,18 +1068,17 @@
 
     const exceptions = [];
     const jobs = getJobsArray();
-    const cleanRes = state.sources.cleanReports.ok ? state.sources.cleanReports.data : null;
+    const dcc = extractDccMetrics();
     const assignList = getAssignmentsArray();
     const staffList = getStaffArray();
+    const staffSummary = buildStaffMetrics();
     const customers = getCustomersArray();
     const unassignedVehicles = getUnassignedVehiclesArray();
+    const biz = getBusinessSummary();
 
-    // 1. Unassigned Service Bookings
+    // 1. Unassigned Service Bookings & Failed Service Jobs
     if (jobs !== null) {
-      const unassignedBookings = jobs.filter(j => {
-        const st = normalizeJobStatus(j);
-        return st !== 'completed' && st !== 'cancelled' && st !== 'failed' && (!hasStaffAssignedToJob(j) || st === 'unassigned');
-      });
+      const unassignedBookings = jobs.filter(j => classifyJobBucket(j) === 'unassigned');
       if (unassignedBookings.length > 0) {
         exceptions.push({
           priority: 'high',
@@ -672,7 +1105,38 @@
       }
     }
 
-    // 2. Unassigned Daily Cleaning Customers
+    // 2. Shift SLA Risk: Active DCC Staff with 0 completions after 8:00 AM IST
+    if (staffSummary) {
+      const behindStaff = staffSummary.rows.filter(r => r.behindShift);
+      if (behindStaff.length > 0) {
+        const namesPreview = behindStaff.slice(0, 2).map(r => `${r.name} (0/${r.dccAssigned})`).join(', ');
+        exceptions.push({
+          priority: 'high',
+          icon: 'schedule',
+          title: 'DCC Shift Progress Risk',
+          desc: `${namesPreview}${behindStaff.length > 2 ? ` +${behindStaff.length - 2} more` : ''} at 0% completion today.`,
+          count: behindStaff.length,
+          tab: 'cleanReports',
+          actionLabel: 'Inspect'
+        });
+      }
+
+      // Active staff without GPS tracking during shift hours
+      if (staffSummary.trackedCount !== null && staffSummary.activeAccounts > staffSummary.trackedCount && getIstHour() >= 6 && getIstHour() <= 21) {
+        const untrackedCount = staffSummary.activeAccounts - staffSummary.trackedCount;
+        exceptions.push({
+          priority: 'medium',
+          icon: 'gps_off',
+          title: 'Active Staff Missing GPS Ping',
+          desc: 'Active field staff accounts with no live GPS tracking reported today.',
+          count: untrackedCount,
+          tab: 'staffTracking',
+          actionLabel: 'Track'
+        });
+      }
+    }
+
+    // 3. Unassigned Daily Cleaning Customers
     if (assignList !== null) {
       const unassignedDcc = assignList.filter(a => !a.isAssigned);
       if (unassignedDcc.length > 0) {
@@ -688,26 +1152,34 @@
       }
     }
 
-    // 3. Daily Cleaning Exceptions Today
-    if (cleanRes && Array.isArray(cleanRes.records)) {
-      const cleanExceptions = cleanRes.records.filter(r => {
-        const st = String(r.status || '').toLowerCase();
-        return r.car_not_present === true || st === 'car_not_present' || st === 'customer_absent' || st === 'vehicle_not_available' || st === 'unable_to_complete' || st === 'skipped';
+    // 4. Daily Cleaning Exceptions Today (car_not_available, car_not_present, missed, etc.)
+    if (dcc && dcc.exceptionsList.length > 0) {
+      exceptions.push({
+        priority: 'medium',
+        icon: 'event_busy',
+        title: 'Daily Cleaning Exceptions Today',
+        desc: 'Vehicles reported car-not-available, skipped, missed, or unable to complete.',
+        count: dcc.exceptionsList.length,
+        tab: 'cleanReports',
+        actionLabel: 'Inspect'
       });
-      if (cleanExceptions.length > 0) {
-        exceptions.push({
-          priority: 'medium',
-          icon: 'event_busy',
-          title: 'Daily Cleaning Exceptions Today',
-          desc: 'Vehicles reported car-not-present, skipped, or unable to complete.',
-          count: cleanExceptions.length,
-          tab: 'cleanReports',
-          actionLabel: 'Inspect'
-        });
-      }
     }
 
-    // 4. Inactive or Locked Staff with Active Assignments
+    // 5. Repeat Car-Not-Available Streak / Overdue Renewals (from server summary)
+    if (biz && (biz.expiredStillActive > 0 || biz.repeatCarNotAvailableCount > 0)) {
+      const totalRisk = Number(biz.expiredStillActive || 0) + Number(biz.repeatCarNotAvailableCount || 0);
+      exceptions.push({
+        priority: 'medium',
+        icon: 'autorenew',
+        title: 'Subscription Renewals & Repeat Skips',
+        desc: `${biz.expiredStillActive} overdue renewal(s) • ${biz.repeatCarNotAvailableCount} repeat car-unavailable vehicle(s).`,
+        count: totalRisk,
+        tab: 'records',
+        actionLabel: 'Review'
+      });
+    }
+
+    // 6. Inactive or Locked Staff with Active Assignments
     if (staffList !== null) {
       const inactiveOrLockedStaffIds = new Set();
       staffList.forEach(s => {
@@ -724,9 +1196,8 @@
         }
         if (jobs) {
           impactedCount += jobs.filter(j => {
-            const st = normalizeJobStatus(j);
-            if (st === 'completed' || st === 'cancelled' || st === 'failed') return false;
-            return inactiveOrLockedStaffIds.has(String(j.staff_id || j.staffId || ''));
+            if (classifyJobBucket(j) !== 'active') return false;
+            return inactiveOrLockedStaffIds.has(String(j.staff_id || j.staffId || j.staff_db_id || ''));
           }).length;
         }
         if (impactedCount > 0) {
@@ -743,7 +1214,7 @@
       }
     }
 
-    // 5. DCC Vehicles Missing Route Stop Order
+    // 7. DCC Vehicles Missing Route Stop Order
     if (unassignedVehicles !== null && unassignedVehicles.length > 0) {
       exceptions.push({
         priority: 'medium',
@@ -756,7 +1227,7 @@
       });
     }
 
-    // 6. Active Customers Missing Address
+    // 8. Active Customers Missing Address
     if (customers !== null) {
       const missingAddr = customers.filter(c => {
         if (!isActiveFlag(c.active) || !isActiveFlag(c.is_active)) return false;
@@ -781,7 +1252,8 @@
     }
 
     if (exceptions.length === 0) {
-      const anyFailed = Object.values(state.sources).some(s => !s.ok);
+      const coreKeys = ['customers', 'leads', 'staff', 'cleanReports', 'specialJobs', 'assignments', 'tracking', 'unassignedDcc'];
+      const anyFailed = coreKeys.some(k => !state.sources[k].ok);
       if (anyFailed) {
         container.innerHTML = `
           <div class="cwp-v2-dash-empty-box">
@@ -827,109 +1299,81 @@
     const tbodyEl = document.getElementById('v2DashStaffTableBody');
     if (!pillsEl || !tbodyEl) return;
 
-    const staffList = getStaffArray();
-    const trackingRes = state.sources.tracking.ok ? state.sources.tracking.data : null;
-    const cleanRes = state.sources.cleanReports.ok ? state.sources.cleanReports.data : null;
-    const assignList = getAssignmentsArray();
-    const jobs = getJobsArray();
-
-    if (staffList === null) {
+    const summary = buildStaffMetrics();
+    if (summary === null) {
       pillsEl.innerHTML = '<span class="cwp-v2-dash-pill">Staff roster unavailable</span>';
       tbodyEl.innerHTML = '<tr><td colspan="5" class="cwp-v2-dash-table-msg is-error">Failed to load staff roster.</td></tr>';
       return;
     }
 
-    const activeAccounts = staffList.filter(s => isActiveFlag(s.active) && isActiveFlag(s.isActive)).length;
-    const trackedCount = trackingRes && trackingRes.kpis && typeof trackingRes.kpis.activeStaffCount === 'number'
-      ? trackingRes.kpis.activeStaffCount
-      : null;
-
-    // Build per-staff metrics keyed by internal id/code, displayed ONLY by staffName
-    const staffMetrics = new Map();
-    staffList.forEach(s => {
-      const key = String(s.id || s.staffCode || s.name || '');
-      if (!key) return;
-      const locked = isStaffLocked(s);
-      const active = isActiveFlag(s.active) && isActiveFlag(s.isActive);
-      staffMetrics.set(key, {
-        name: s.name || 'Unnamed Staff',
-        statusLabel: locked ? 'Locked' : (active ? 'Active' : 'Inactive'),
-        statusClass: locked ? 'is-danger' : (active ? 'is-completed' : 'is-pending'),
-        dccAssigned: 0,
-        cleanedToday: 0,
-        activeJobs: 0,
-        aliases: [s.id, s.staffCode, s.name].filter(Boolean).map(v => String(v).toLowerCase())
-      });
-    });
-
-    function findMetricEntry(idVal, codeVal, nameVal) {
-      const candidates = [idVal, codeVal, nameVal].filter(Boolean).map(v => String(v).toLowerCase());
-      for (const entry of staffMetrics.values()) {
-        if (candidates.some(c => entry.aliases.includes(c))) return entry;
-      }
-      return null;
-    }
-
-    if (assignList) {
-      assignList.forEach(a => {
-        if (!a.isAssigned) return;
-        const entry = findMetricEntry(a.staffId, a.staffCode, a.staffName);
-        if (entry) entry.dccAssigned++;
-      });
-    }
-
-    if (cleanRes && cleanRes.summary && Array.isArray(cleanRes.summary.staffMatrix)) {
-      cleanRes.summary.staffMatrix.forEach(m => {
-        const entry = findMetricEntry(m.staffId || m.staff_id, m.staffCode || m.staff_code, m.staffName || m.staff_name);
-        if (entry) {
-          entry.cleanedToday += Number(m.cleanedCount || 0);
-          if (!assignList && typeof m.totalAssigned === 'number') {
-            entry.dccAssigned = Math.max(entry.dccAssigned, m.totalAssigned);
-          }
-        }
-      });
-    } else if (cleanRes && Array.isArray(cleanRes.records)) {
-      cleanRes.records.forEach(r => {
-        if (String(r.status || 'completed').toLowerCase() !== 'completed') return;
-        const entry = findMetricEntry(r.staff_id, r.staff_code, r.staff_name);
-        if (entry) entry.cleanedToday++;
-      });
-    }
-
-    if (jobs) {
-      jobs.forEach(j => {
-        const st = normalizeJobStatus(j);
-        if (st === 'completed' || st === 'cancelled' || st === 'failed') return;
-        const entry = findMetricEntry(j.staff_id || j.staffId, j.staff_code || j.staffCode, j.staff_name || j.staffName);
-        if (entry) entry.activeJobs++;
-      });
-    }
-
-    const rows = Array.from(staffMetrics.values());
+    const { rows, activeAccounts, trackedCount } = summary;
     const staffWithDcc = rows.filter(r => r.dccAssigned > 0).length;
+    const inactiveCount = rows.filter(r => !r.active).length;
 
     pillsEl.innerHTML = `
       <span class="cwp-v2-dash-pill">Active Accounts: ${activeAccounts}</span>
       <span class="cwp-v2-dash-pill">GPS Tracked Today: ${trackedCount !== null ? trackedCount : '—'}</span>
       <span class="cwp-v2-dash-pill">With DCC Route: ${staffWithDcc}</span>
+      ${inactiveCount > 0 ? `<span class="cwp-v2-dash-pill">Inactive: ${inactiveCount}</span>` : ''}
     `;
 
-    if (rows.length === 0) {
-      tbodyEl.innerHTML = '<tr><td colspan="5" class="cwp-v2-dash-table-msg">No staff records found.</td></tr>';
+    let filteredRows = rows;
+    if (state.staffFilter === 'active') {
+      filteredRows = rows.filter(r => r.active);
+    } else if (state.staffFilter === 'risk') {
+      filteredRows = rows.filter(r => r.needsAttention);
+    }
+
+    if (filteredRows.length === 0) {
+      const msg = state.staffFilter === 'risk'
+        ? 'No staff members flagged for shift or GPS attention.'
+        : 'No staff records match this filter.';
+      tbodyEl.innerHTML = `<tr><td colspan="5" class="cwp-v2-dash-table-msg">${escapeHtml(msg)}</td></tr>`;
       return;
     }
 
-    rows.sort((a, b) => (b.dccAssigned + b.activeJobs + b.cleanedToday) - (a.dccAssigned + a.activeJobs + a.cleanedToday));
+    filteredRows.sort((a, b) => {
+      if (a.active !== b.active) return a.active ? -1 : 1;
+      return (b.dccAssigned + b.activeJobs + b.cleanedToday) - (a.dccAssigned + a.activeJobs + a.cleanedToday);
+    });
 
-    tbodyEl.innerHTML = rows.slice(0, 10).map(r => `
-      <tr>
-        <td class="cwp-v2-dash-staff-cell">${escapeHtml(r.name)}</td>
-        <td><span class="cwp-v2-badge ${r.statusClass === 'is-completed' ? 'cwp-v2-badge-success' : (r.statusClass === 'is-danger' ? 'cwp-v2-badge-danger' : 'cwp-v2-badge-neutral')}">${escapeHtml(r.statusLabel)}</span></td>
-        <td>${r.dccAssigned}</td>
-        <td>${r.cleanedToday}</td>
-        <td>${r.activeJobs}</td>
-      </tr>
-    `).join('');
+    tbodyEl.innerHTML = filteredRows.slice(0, 10).map(r => {
+      const fillCls = r.dccAssigned === 0
+        ? ''
+        : (r.dccPct >= 100 ? 'is-done' : (r.behindShift ? 'is-risk' : (r.dccPct < 50 ? 'is-warn' : '')));
+      const progressHtml = r.dccAssigned > 0
+        ? `
+          <div class="cwp-v2-dash-prog-wrap">
+            <div class="cwp-v2-dash-prog-top">
+              <span>${r.cleanedToday}/${r.dccAssigned}</span>
+              <span>${r.dccPct}%</span>
+            </div>
+            <div class="cwp-v2-dash-prog-track">
+              <div class="cwp-v2-dash-prog-fill ${fillCls}" style="width:${r.dccPct}%"></div>
+            </div>
+          </div>
+        `
+        : '<span class="cwp-v2-dash-meta-text">No route</span>';
+
+      const targetTab = r.dccAssigned > 0 ? 'cleanReports' : 'staffTracking';
+
+      return `
+        <tr class="cwp-v2-dash-staff-row${r.active ? '' : ' is-inactive'}" data-staff-nav="${targetTab}" title="Inspect ${escapeHtml(r.name)} activity">
+          <td class="cwp-v2-dash-staff-cell">${escapeHtml(r.name)}</td>
+          <td>
+            <span class="cwp-v2-badge ${r.statusClass === 'is-completed' ? 'cwp-v2-badge-success' : (r.statusClass === 'is-danger' ? 'cwp-v2-badge-danger' : 'cwp-v2-badge-neutral')}">${escapeHtml(r.statusLabel)}</span>
+            <div class="cwp-v2-dash-staff-sub">${escapeHtml(r.gpsLabel)}</div>
+          </td>
+          <td>${progressHtml}</td>
+          <td>${r.cleanedToday}</td>
+          <td>${r.activeJobs}</td>
+        </tr>
+      `;
+    }).join('');
+
+    tbodyEl.querySelectorAll('.cwp-v2-dash-staff-row[data-staff-nav]').forEach(row => {
+      row.addEventListener('click', () => navigateToModule(row.getAttribute('data-staff-nav')));
+    });
   }
 
   function renderBreakdowns() {
@@ -937,25 +1381,20 @@
     const jobsChartEl = document.getElementById('v2DashJobsBreakdown');
 
     if (cleanChartEl) {
-      const cleanRes = state.sources.cleanReports.ok ? state.sources.cleanReports.data : null;
-      if (!cleanRes) {
+      const dcc = extractDccMetrics();
+      if (!dcc) {
         cleanChartEl.innerHTML = '<div class="cwp-v2-dash-empty-box">Daily cleaning data failed to load.</div>';
       } else {
-        const sum = cleanRes.summary || {};
-        const withPhoto = Number(sum.withPhotoCount || 0);
-        const withoutPhoto = Number(sum.withoutPhotoCount || 0);
-        const pending = Number(sum.totalPending || 0);
-        const cnp = Number(sum.carNotPresentCount || 0);
-        const total = withPhoto + withoutPhoto + pending + cnp;
+        const total = dcc.withPhotoCount + dcc.withoutPhotoCount + dcc.pendingCount + dcc.exceptionsCount;
 
         if (total === 0) {
           cleanChartEl.innerHTML = '<div class="cwp-v2-dash-empty-box">No daily cleaning records or scheduled stops for today yet.</div>';
         } else {
           const bars = [
-            { label: 'Cleaned with Photo', count: withPhoto, cls: 'is-emerald' },
-            { label: 'Cleaned without Photo', count: withoutPhoto, cls: 'is-sky' },
-            { label: 'Pending Today', count: pending, cls: 'is-amber' },
-            { label: 'Car Not Present', count: cnp, cls: 'is-rose' }
+            { label: 'Cleaned with Photo', count: dcc.withPhotoCount, cls: 'is-emerald' },
+            { label: 'Cleaned without Photo', count: dcc.withoutPhotoCount, cls: 'is-sky' },
+            { label: 'Pending Today', count: dcc.pendingCount, cls: 'is-amber' },
+            { label: 'Exceptions / Car Unavailable', count: dcc.exceptionsCount, cls: 'is-rose' }
           ];
           cleanChartEl.innerHTML = `<div class="cwp-v2-dash-bar-list">${bars.map(b => {
             const pct = Math.round((b.count / total) * 100);
@@ -983,19 +1422,21 @@
         jobsChartEl.innerHTML = '<div class="cwp-v2-dash-empty-box">No service jobs recorded.</div>';
       } else {
         const counts = {
-          car_washing: 0,
-          solar_cleaning: 0,
-          detailing: 0
+          unassigned: 0,
+          active: 0,
+          completed: 0,
+          failed: 0
         };
         jobs.forEach(j => {
-          const cat = normalizeCategory(j);
-          counts[cat] = (counts[cat] || 0) + 1;
+          const bucket = classifyJobBucket(j);
+          counts[bucket] = (counts[bucket] || 0) + 1;
         });
         const total = jobs.length;
         const bars = [
-          { label: 'Car Washing', count: counts.car_washing, cls: 'is-sky' },
-          { label: 'Solar Panel Cleaning', count: counts.solar_cleaning, cls: 'is-amber' },
-          { label: 'Detailing', count: counts.detailing, cls: 'is-emerald' }
+          { label: 'Unassigned / Scheduled', count: counts.unassigned, cls: 'is-amber' },
+          { label: 'Assigned / In Progress', count: counts.active, cls: 'is-sky' },
+          { label: 'Completed / Verified', count: counts.completed, cls: 'is-emerald' },
+          { label: 'Failed / Cancelled', count: counts.failed, cls: 'is-rose' }
         ];
         jobsChartEl.innerHTML = `<div class="cwp-v2-dash-bar-list">${bars.map(b => {
           const pct = total > 0 ? Math.round((b.count / total) * 100) : 0;
@@ -1020,29 +1461,35 @@
     if (!container) return;
 
     const events = [];
-    const cleanRes = state.sources.cleanReports.ok ? state.sources.cleanReports.data : null;
+    const dcc = extractDccMetrics();
     const jobs = getJobsArray();
 
-    if (cleanRes && Array.isArray(cleanRes.records)) {
-      cleanRes.records.forEach(r => {
-        const ts = r.completed_at_device || r.created_at;
+    if (dcc && Array.isArray(dcc.loggedRecords) && state.activityFilter !== 'special') {
+      dcc.loggedRecords.forEach(r => {
+        const st = String(r.status || 'completed').toLowerCase().trim();
+        if (st === 'auto_generated') return;
+        const ts = r.completed_at || r.completed_at_device || r.updated_at || r.created_at;
         if (!ts) return;
         const cust = r.customer_name || 'Customer';
         const veh = r.registration_no ? ` (${r.registration_no})` : '';
-        const staff = r.staff_name || 'Staff';
-        const st = String(r.status || 'completed').toLowerCase();
-        const verb = st === 'car_not_present' ? 'Car not present reported' : (st === 'completed' ? 'Daily clean completed' : `Daily clean ${st.replace(/_/g, ' ')}`);
+        const staff = r.actual_staff_name || r.staff_name || 'Staff';
+        const isExc = isDccExceptionRecord(r);
+        let verb = 'Daily clean completed';
+        if (st === 'car_not_available' || st === 'car_not_present') verb = 'Car not available reported';
+        else if (st === 'missed') verb = 'Daily clean missed';
+        else if (st !== 'completed') verb = `Daily clean ${st.replace(/_/g, ' ')}`;
+
         events.push({
           ts: new Date(ts).getTime() || 0,
           iso: ts,
-          icon: st === 'completed' ? 'directions_car' : 'event_busy',
+          icon: isExc ? 'event_busy' : 'directions_car',
           title: `${verb} — ${cust}${veh}`,
-          sub: `Handled by ${staff}`
+          sub: `${isExc ? 'Reported' : 'Completed'} by ${staff}${hasPhotoProof(r) ? ' • Photo verified' : ''}`
         });
       });
     }
 
-    if (jobs) {
+    if (jobs && state.activityFilter !== 'dcc') {
       jobs.forEach(j => {
         const ts = j.completed_at || j.completedAt || j.started_at || j.startedAt || j.assigned_at || j.assignedAt || j.created_at || j.createdAt;
         if (!ts) return;
@@ -1065,7 +1512,7 @@
 
     if (topEvents.length === 0) {
       const anyOk = state.sources.cleanReports.ok || state.sources.specialJobs.ok;
-      container.innerHTML = `<div class="cwp-v2-dash-empty-box">${anyOk ? 'No recent service activity recorded yet.' : 'Activity sources unavailable.'}</div>`;
+      container.innerHTML = `<div class="cwp-v2-dash-empty-box">${anyOk ? 'No recent service activity recorded for this filter yet.' : 'Activity sources unavailable.'}</div>`;
       return;
     }
 
@@ -1086,9 +1533,10 @@
   function renderAll() {
     renderHeader();
     renderKpis();
-    renderOperationalOverview();
+    renderExecutiveStrip();
     renderExceptions();
     renderStaffOverview();
+    renderOperationalOverview();
     renderBreakdowns();
     renderRecentActivity();
   }
@@ -1117,10 +1565,56 @@
       trackLinkBtn.addEventListener('click', () => navigateToModule('staffTracking'));
     }
 
+    // Quick Actions dropdown toggle
+    const moreBtn = document.getElementById('v2DashQuickMoreBtn');
+    const moreMenu = document.getElementById('v2DashQuickMoreMenu');
+    if (moreBtn && moreMenu) {
+      moreBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const willOpen = moreMenu.hidden;
+        moreMenu.hidden = !willOpen;
+        moreBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+      });
+      document.addEventListener('click', (e) => {
+        if (!moreMenu.hidden && !moreMenu.contains(e.target) && e.target !== moreBtn) {
+          moreMenu.hidden = true;
+          moreBtn.setAttribute('aria-expanded', 'false');
+        }
+      });
+    }
+
+    // Staff filter segmented control
+    const staffFilterGroup = document.getElementById('v2DashStaffFilterGroup');
+    if (staffFilterGroup) {
+      staffFilterGroup.querySelectorAll('[data-staff-filter]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.staffFilter = btn.getAttribute('data-staff-filter') || 'all';
+          staffFilterGroup.querySelectorAll('[data-staff-filter]').forEach(b => b.classList.toggle('is-active', b === btn));
+          renderStaffOverview();
+        });
+      });
+    }
+
+    // Activity filter segmented control
+    const actFilterGroup = document.getElementById('v2DashActivityFilter');
+    if (actFilterGroup) {
+      actFilterGroup.querySelectorAll('[data-activity-filter]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.activityFilter = btn.getAttribute('data-activity-filter') || 'all';
+          actFilterGroup.querySelectorAll('[data-activity-filter]').forEach(b => b.classList.toggle('is-active', b === btn));
+          renderRecentActivity();
+        });
+      });
+    }
+
     viewEl.querySelectorAll('[data-dash-quick-action]').forEach(btn => {
       btn.addEventListener('click', () => {
+        if (moreMenu) {
+          moreMenu.hidden = true;
+          if (moreBtn) moreBtn.setAttribute('aria-expanded', 'false');
+        }
         const action = btn.getAttribute('data-dash-quick-action');
-        if (action === 'openBookingQueue') {
+        if (action === 'openBookingQueue' || action === 'createBooking') {
           navigateToModule('serviceAssign');
         } else if (action === 'addCustomer') {
           navigateToModule('records', {
@@ -1161,6 +1655,13 @@
       state.isActiveTab = tab === 'dashboard';
       if (state.isActiveTab) {
         loadData({ manual: false });
+      }
+    });
+
+    window.addEventListener('cwp-v2:live-data-updated', (e) => {
+      if (!state.isActiveTab || state.isLoading) return;
+      if (e && e.detail && e.detail.snapshots) {
+        applyLiveSnapshots(e.detail.snapshots);
       }
     });
 

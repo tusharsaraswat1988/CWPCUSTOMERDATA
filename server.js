@@ -985,6 +985,11 @@ function loadLocalData() {
       } else {
         appState.serviceLogs = appState.serviceLogs || [];
       }
+      if (loaded && Array.isArray(loaded.bookings)) {
+        appState.bookings = loaded.bookings;
+      } else {
+        appState.bookings = appState.bookings || [];
+      }
       if (loaded && loaded.staffSessions && typeof loaded.staffSessions === 'object') {
         appState.staffSessions = loaded.staffSessions;
         for (const [token, sess] of Object.entries(loaded.staffSessions)) {
@@ -3774,6 +3779,7 @@ const server = http.createServer(async (req, res) => {
           'resetStaffSequence',
           'revealStaffPin',
           'getDailyCleanReports',
+          'getDashboardSummary',
           'updateDailyCleanReportStatus',
           'deleteDailyCleanReport',
           'getSpecialJobs',
@@ -3847,6 +3853,7 @@ const server = http.createServer(async (req, res) => {
           'getDccDailyJobs',
           'getStaffSequence',
           'getDailyCleanReports',
+          'getDashboardSummary',
           'getSpecialJobs',
           'getDailyCleanAssignments',
           'getAuditLogs',
@@ -6657,6 +6664,60 @@ const server = http.createServer(async (req, res) => {
             return res.end(JSON.stringify({ success: true, job: localJob }));
           } catch (err) {
             console.error('assignSpecialJob error:', err.message);
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        // Admin: Executive Dashboard Business & SLA Summary
+        if (payload.action === 'getDashboardSummary') {
+          const adminSess = await resolveAdminSession(token);
+          if (!adminSess) {
+            res.writeHead(401, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({
+              success: false,
+              error: 'Unauthorized: Admin privileges required',
+              unauthorized: true
+            }));
+          }
+
+          try {
+            if (isNeonConfigured()) {
+              const summary = await adminService.getDashboardSummary({
+                date: payload.date || null
+              });
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify(summary));
+            }
+            const todayIst = payload.date || new Intl.DateTimeFormat('en-CA', {
+              timeZone: 'Asia/Kolkata',
+              year: 'numeric',
+              month: '2-digit',
+              day: '2-digit'
+            }).format(new Date());
+            const bookings = Array.isArray(appState.bookings) ? appState.bookings : [];
+            const activeBookings = bookings.filter(b => (b.status || 'active') === 'active');
+            const unpaidBookings = activeBookings.filter(b => ['unpaid', 'partial'].includes(String(b.payment_status || b.paymentStatus || 'unpaid').toLowerCase()));
+            const business = {
+              activeSubscriptionsCount: activeBookings.length,
+              activePortfolioValue: activeBookings.reduce((sum, b) => sum + Number(b.total_amount || b.totalAmount || 0), 0),
+              unpaidBookingsCount: unpaidBookings.length,
+              unpaidBookingsAmount: unpaidBookings.reduce((sum, b) => sum + Number(b.total_amount || b.totalAmount || 0), 0),
+              expiringRenewals7d: 0,
+              expiredStillActive: 0,
+              todayBookingsRevenue: 0,
+              completedSpecialRevenueToday: 0,
+              repeatCarNotAvailableCount: 0
+            };
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({
+              success: true,
+              operationalDate: todayIst,
+              fetchedAt: new Date().toISOString(),
+              business
+            }));
+          } catch (err) {
+            console.error('getDashboardSummary error:', err.message);
             res.writeHead(500, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: err.message }));
           }
