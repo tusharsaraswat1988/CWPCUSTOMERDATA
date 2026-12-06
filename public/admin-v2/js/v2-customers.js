@@ -3145,16 +3145,12 @@
 
   function viewVehiclePhoto(url, title = 'Vehicle Photo') {
     if (!url) return;
-    const titleEl = document.getElementById('v2CrPhotoModalTitle');
-    const metaEl = document.getElementById('v2CrPhotoMeta');
-    const imgEl = document.getElementById('v2CrPhotoImg');
-    const linkEl = document.getElementById('v2CrPhotoOpenLink');
-    if (titleEl) titleEl.textContent = title;
-    if (metaEl) metaEl.textContent = 'Registered Vehicle Photo';
-    if (imgEl) imgEl.src = url;
-    if (linkEl) linkEl.href = url;
-    if (window.CWP_ADMIN_V2.overlay) {
-      window.CWP_ADMIN_V2.overlay.open('v2ModalCleanReportPhoto');
+    if (window.CWP_ADMIN_V2.ui && typeof window.CWP_ADMIN_V2.ui.openPhotoLightbox === 'function') {
+      window.CWP_ADMIN_V2.ui.openPhotoLightbox({
+        title,
+        meta: 'Registered Vehicle Photo',
+        photoUrl: url
+      });
     }
   }
 

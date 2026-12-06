@@ -9,7 +9,7 @@
  *  - Immediate update activation with skipWaiting & clientsClaim
  */
 
-const CACHE_NAME = 'cwp-staff-pwa-v1.0.36';
+const CACHE_NAME = 'cwp-staff-pwa-v1.0.37';
 
 const PRECACHE_ASSETS = [
   '/staff',
@@ -84,6 +84,12 @@ self.addEventListener('fetch', (event) => {
 
   // Skip non-GET requests from caching
   if (req.method !== 'GET') {
+    return;
+  }
+
+  // Never intercept cross-origin requests (e.g. Cloudinary media, Maps, Fonts)
+  // so browser media/image requests honor normal page CSP (img-src) rather than SW connect-src.
+  if (url.origin !== self.location.origin) {
     return;
   }
 
@@ -242,8 +248,9 @@ self.addEventListener('fetch', (event) => {
       .then((networkRes) => {
         return networkRes;
       })
-      .catch(() => {
-        return caches.match(req);
+      .catch(async () => {
+        const cached = await caches.match(req);
+        return cached || Response.error();
       })
   );
 });

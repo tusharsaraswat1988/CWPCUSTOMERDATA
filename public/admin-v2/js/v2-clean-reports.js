@@ -154,6 +154,9 @@
   }
 
   function normalizePhotoUrl(rawUrl) {
+    if (window.CWP_ADMIN_V2.ui && typeof window.CWP_ADMIN_V2.ui.normalizePhotoUrl === 'function') {
+      return window.CWP_ADMIN_V2.ui.normalizePhotoUrl(rawUrl);
+    }
     const u = String(rawUrl || '').trim();
     if (!u) return '';
     if (u.startsWith('http://res.cloudinary.com/')) return u.replace(/^http:\/\//i, 'https://');
@@ -818,38 +821,13 @@
   function openPhotoModal(rowId) {
     const row = state.allRows.find(r => r.id === rowId);
     if (!row || !row.hasPhoto) return;
-    const img = document.getElementById('v2CrPhotoImg');
-    const meta = document.getElementById('v2CrPhotoMeta');
-    const link = document.getElementById('v2CrPhotoOpenLink');
-    const modalBody = img ? img.parentElement : null;
-    let errBox = document.getElementById('v2CrPhotoErrorBox');
-    if (!errBox && modalBody) {
-      errBox = document.createElement('div');
-      errBox.id = 'v2CrPhotoErrorBox';
-      errBox.style.cssText = 'display:none; width:100%; padding:14px; border:1px dashed #fca5a5; background:#fef2f2; color:#991b1b; border-radius:8px; font-size:12.5px; text-align:center;';
-      modalBody.appendChild(errBox);
-    }
-    if (errBox) {
-      errBox.style.display = 'none';
-      errBox.textContent = '';
-    }
-    if (img) {
-      img.style.display = 'block';
-      img.onerror = () => {
-        img.style.display = 'none';
-        if (errBox) {
-          errBox.textContent = `Photo could not be loaded (file missing or unavailable: ${row.photoUrl}).`;
-          errBox.style.display = 'block';
-        }
-      };
-      img.src = row.photoUrl;
-    }
-    if (link) link.href = row.photoUrl;
-    if (meta) {
-      meta.textContent = `${row.registrationNo || 'Vehicle'} • ${row.customerName} • Staff: ${row.staffName} • ${formatIstTime(row.completedAt)} IST`;
-    }
-    if (window.CWP_ADMIN_V2.overlay) {
-      window.CWP_ADMIN_V2.overlay.open('v2ModalCleanReportPhoto');
+    const metaText = `${row.registrationNo || 'Vehicle'} • ${row.customerName} • Staff: ${row.staffName} • ${formatIstTime(row.completedAt)} IST`;
+    if (window.CWP_ADMIN_V2.ui && typeof window.CWP_ADMIN_V2.ui.openPhotoLightbox === 'function') {
+      window.CWP_ADMIN_V2.ui.openPhotoLightbox({
+        title: 'Cleaning Photo Proof',
+        meta: metaText,
+        photoUrl: row.photoUrl
+      });
     }
   }
 

@@ -100,8 +100,65 @@
     }
   }
 
+  function normalizePhotoUrl(rawUrl) {
+    const u = String(rawUrl || '').trim();
+    if (!u) return '';
+    if (u.startsWith('http://res.cloudinary.com/')) return u.replace(/^http:\/\//i, 'https://');
+    if (u.startsWith('uploads/')) return '/' + u;
+    return u;
+  }
+
+  /**
+   * Opens the shared Admin V2 photo proof lightbox modal with clean state reset
+   * and wrapped error reporting when an image fails to load.
+   */
+  function openPhotoLightbox({ title = 'Cleaning Photo Proof', meta = '', photoUrl = '' } = {}) {
+    const cleanUrl = normalizePhotoUrl(photoUrl);
+    if (!cleanUrl) return;
+
+    const titleEl = document.getElementById('v2CrPhotoModalTitle');
+    const metaEl = document.getElementById('v2CrPhotoMeta');
+    const imgEl = document.getElementById('v2CrPhotoImg');
+    const linkEl = document.getElementById('v2CrPhotoOpenLink');
+    const modalBody = imgEl ? imgEl.parentElement : null;
+
+    if (titleEl) titleEl.textContent = title || 'Cleaning Photo Proof';
+    if (metaEl) metaEl.textContent = meta || '';
+
+    let errBox = document.getElementById('v2CrPhotoErrorBox');
+    if (!errBox && modalBody) {
+      errBox = document.createElement('div');
+      errBox.id = 'v2CrPhotoErrorBox';
+      errBox.style.cssText = 'display:none; width:100%; box-sizing:border-box; padding:14px; border:1px dashed #fca5a5; background:#fef2f2; color:#991b1b; border-radius:8px; font-size:12.5px; text-align:center; overflow-wrap:anywhere; word-break:break-word;';
+      modalBody.appendChild(errBox);
+    }
+    if (errBox) {
+      errBox.style.display = 'none';
+      errBox.textContent = '';
+    }
+
+    if (imgEl) {
+      imgEl.style.display = 'block';
+      imgEl.onerror = () => {
+        imgEl.style.display = 'none';
+        if (errBox) {
+          errBox.textContent = `Photo could not be loaded (file missing or unavailable: ${cleanUrl}).`;
+          errBox.style.display = 'block';
+        }
+      };
+      imgEl.src = cleanUrl;
+    }
+
+    if (linkEl) linkEl.href = cleanUrl;
+    if (window.CWP_ADMIN_V2.overlay) {
+      window.CWP_ADMIN_V2.overlay.open('v2ModalCleanReportPhoto');
+    }
+  }
+
   window.CWP_ADMIN_V2.ui = {
     escapeHtml,
+    normalizePhotoUrl,
+    openPhotoLightbox,
     renderSkeletonRows,
     renderSkeletonCards,
     renderEmptyState,
