@@ -2810,6 +2810,150 @@ async function updateLead(leadData, adminUser = 'admin') {
   });
 }
 
+async function createConversionBooking({
+  customer,
+  primaryLocation,
+  vehicle,
+  solarInstallation,
+  packageId,
+  serviceId,
+  isSolar,
+  convertData,
+  client
+}) {
+  const pkg = packageId ? await repos.catalog.findPackageById(packageId, client) : null;
+  const svc = (!pkg && serviceId) ? await repos.catalog.findServiceById(serviceId, client) : null;
+  if (!pkg && !svc) {
+    const err = new Error('Selected package or service was not found.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const items = pkg
+    ? (pkg.items || [])
+    : [{ service_id: svc.id, service_category: svc.category, quantity: 1, frequency: convertData.frequency || null }];
+  const itemCat = (it) => it && (it.service_category || it.category);
+  const hasDcc = items.some((it) => itemCat(it) === 'dcc');
+  const dccItem = items.find((it) => itemCat(it) === 'dcc');
+  const frequency = convertData.frequency || (dccItem && dccItem.frequency) || (items[0] && items[0].frequency) || null;
+  const assetType = (pkg ? (pkg.includes_solar && !pkg.includes_car) : (svc.category === 'solar' || isSolar))
+    ? 'solar'
+    : 'vehicle';
+
+  if (assetType === 'solar' && (!solarInstallation || Number(solarInstallation.panel_count) <= 0)) {
+    const err = new Error('Solar panel count (> 0) is required to book a solar package or service.');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (assetType === 'vehicle' && !vehicle) {
+    const err = new Error('Vehicle registration number is required to book a vehicle package or service.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  let assignedDccStaffId = null;
+  if (hasDcc) {
+    const rawStaffId = convertData.staffId || convertData.assignedDccStaffId || null;
+    let dccStaff = null;
+    if (rawStaffId) {
+      dccStaff = await repos.staff.findById(rawStaffId, client);
+      if (!dccStaff) dccStaff = await repos.staff.findByStaffCode(rawStaffId, client);
+    }
+    if (!dccStaff || !dccStaff.is_active || !dccStaff.can_dcc) {
+      const err = new Error('Daily Car Cleaning bookings require an active assigned staff member with DCC capability.');
+      err.statusCode = 400;
+      throw err;
+    }
+    assignedDccStaffId = dccStaff.id;
+  }
+
+  let baseAmount = 0;
+  if (pkg) {
+    if (assetType === 'vehicle' && pkg.price_5_seater !== null) {
+      baseAmount = vehicle.seater_type === '5_plus_seater'
+        ? Number(pkg.price_5_plus_seater ?? pkg.price_5_seater)
+        : Number(pkg.price_5_seater);
+    } else {
+      const solarItem = items.find((it) => itemCat(it) === 'solar');
+      const isAmc = Boolean(solarItem && solarItem.frequency && solarItem.frequency !== 'one_time');
+      const visitCount = Number(solarItem && solarItem.quantity) > 1
+        ? Number(solarItem.quantity)
+        : ((solarItem && solarItem.frequency === 'weekly') ? 4 : ((solarItem && solarItem.frequency === 'biweekly') ? 2 : 1));
+      const quote = await repos.catalog.calculateSolarQuote({
+        panelCount: solarInstallation.panel_count,
+        isAmc,
+        visitCount
+      }, client);
+      baseAmount = quote ? Number(quote.totalAmount || 0) : 0;
+    }
+  } else if (svc.category === 'solar') {
+    const isAmc = Boolean(frequency && frequency !== 'one_time');
+    const quote = await repos.catalog.calculateSolarQuote({
+      panelCount: solarInstallation.panel_count,
+      isAmc,
+      visitCount: Number(convertData.visitCount || convertData.quantity || 1)
+    }, client);
+    baseAmount = quote ? Number(quote.totalAmount || 0) : 0;
+  } else if (svc.price_5_seater !== null && svc.price_5_seater !== undefined) {
+    baseAmount = vehicle.seater_type === '5_plus_seater'
+      ? Number(svc.price_5_plus_seater ?? svc.price_5_seater)
+      : Number(svc.price_5_seater);
+  } else {
+    baseAmount = vehicle.seater_type === '5_plus_seater' ? 800 : 500;
+  }
+
+  const nonDccCount = items
+    .filter((it) => itemCat(it) !== 'dcc')
+    .reduce((acc, it) => acc + Number(it.quantity || 1), 0);
+  const validityDays = pkg ? (pkg.validity_days || 30) : Number(convertData.validityDays || 30);
+  const startDate = convertData.startDate || repos.routes.getTodayIstDate();
+  const startMs = Date.parse(`${startDate}T00:00:00Z`);
+  const endDate = new Date(startMs + validityDays * 86400000).toISOString().slice(0, 10);
+
+  const booking = await repos.bookings.createBooking({
+    customerId: customer.id,
+    packageId: pkg ? pkg.id : null,
+    serviceId: svc ? svc.id : null,
+    assetType,
+    vehicleId: assetType === 'vehicle' ? vehicle.id : null,
+    solarId: assetType === 'solar' ? solarInstallation.id : null,
+    locationId: primaryLocation.id,
+    assignedDccStaffId,
+    frequency,
+    startDate,
+    endDate,
+    totalAmount: baseAmount,
+    paymentStatus: 'unpaid',
+    totalCount: nonDccCount > 0 ? nonDccCount : 30,
+    remainingCount: nonDccCount > 0 ? nonDccCount : 30,
+    status: 'active',
+    notes: convertData.notes || null
+  }, [], client);
+
+  if (assetType === 'vehicle' && hasDcc && assignedDccStaffId && vehicle) {
+    try {
+      const existingStop = await repos.routes.findActiveStopByVehicleId(vehicle.id, client);
+      if (!existingStop) {
+        const staffRoutesRes = await client.query(
+          'SELECT id FROM public.routes WHERE staff_id = $1 AND is_active = TRUE ORDER BY created_at ASC LIMIT 1',
+          [assignedDccStaffId]
+        );
+        if (staffRoutesRes.rows[0]) {
+          await repos.routes.addStopToRoute({
+            routeId: staffRoutesRes.rows[0].id,
+            vehicleId: vehicle.id,
+            bookingId: booking.id
+          }, client);
+        }
+      }
+    } catch (routeSyncErr) {
+      console.warn('[AdminService] convertLead route auto-sync warning:', routeSyncErr.message);
+    }
+  }
+
+  return booking;
+}
+
 /**
  * Convert a Lead into an active customer (DCC or other service)
  */
@@ -2827,14 +2971,12 @@ async function convertLeadToCustomer(leadId, convertData = {}, adminUser = 'admi
     }
 
     // 1. Mark as converted & remove lead flag
-    await repos.customers.convertLeadToCustomer(customer.id, client);
+    await repos.customers.convertLeadToCustomer(customer.id, {}, client);
 
     const sCategory = convertData.serviceCategory || customer.interested_service || 'Daily Car Cleaning';
-    const isDaily = sCategory === 'Daily Car Cleaning' || sCategory === 'Daily Clean' || sCategory === 'daily_car_cleaning';
-    const pkgType = convertData.packageType || convertData.packageName || (isDaily ? 'DCC ONLY' : sCategory);
-    const isSolar = sCategory === 'Solar Panel Cleaning' || sCategory === 'solar_cleaning';
-    const serviceCatId = resolveCanonicalCategory(sCategory);
-    const parsedPanelCount = isSolar ? (parseInt(convertData.panelCount || convertData.panel_count, 10) || 10) : null;
+    const isDaily = sCategory === 'Daily Car Cleaning' || sCategory === 'Daily Clean' || sCategory === 'daily_car_cleaning' || sCategory === 'dcc';
+    const isSolar = sCategory === 'Solar Panel Cleaning' || sCategory === 'solar_cleaning' || sCategory === 'solar';
+    const parsedPanelCount = isSolar ? (parseInt(convertData.panelCount || convertData.panel_count, 10) || null) : null;
     const parsedSeaterType = isSolar ? null : (convertData.seaterType || convertData.seater_type || '5_seater');
 
     // Notes & attributes
@@ -2861,7 +3003,7 @@ async function convertLeadToCustomer(leadId, convertData = {}, adminUser = 'admi
     }
     await repos.customers.updateCustomer(customer.id, customerUpdatePayload, client);
 
-    // 2. Resolve or create locations & solar installations (BRD v1.0)
+    // 2. Resolve or create locations, vehicles & solar installations (BRD v1.0)
     const locations = await repos.serviceLocations.findByCustomerId(customer.id, { client });
     let primaryLocation = locations.find(l => l.is_primary) || locations[0] || null;
     if (!primaryLocation) {
@@ -2886,8 +3028,25 @@ async function convertLeadToCustomer(leadId, convertData = {}, adminUser = 'admi
       }, client);
     }
 
+    let vehicle = null;
+    const incomingRegNo = (convertData.vehicle || convertData.vehicleDetails || convertData.registrationNo || '').trim();
+    if (!isSolar && incomingRegNo && primaryLocation) {
+      vehicle = await repos.vehicles.findByCustomerAndReg(customer.id, incomingRegNo, client);
+      if (!vehicle) {
+        vehicle = await repos.vehicles.createVehicle({
+          customerId: customer.id,
+          locationId: primaryLocation.id,
+          registrationNo: incomingRegNo,
+          seaterType: parsedSeaterType || '5_seater',
+          carMake: incomingCarMake,
+          carModel: (convertData.carModel || convertData.car_model || '').trim() || null,
+          carColor: incomingCarColor
+        }, client);
+      }
+    }
+
     let solarInstallation = null;
-    if (convertData.panelCount) {
+    if (Number(convertData.panelCount) > 0) {
       solarInstallation = await repos.solarInstallations.createSolarInstallation({
         customerId: customer.id,
         locationId: primaryLocation.id,
@@ -2897,13 +3056,34 @@ async function convertLeadToCustomer(leadId, convertData = {}, adminUser = 'admi
       }, client);
     }
 
+    let booking = null;
+    const reqPkgId = convertData.packageId || convertData.package_id || null;
+    const reqSvcId = convertData.serviceId || convertData.service_id || null;
+    if (reqPkgId || reqSvcId) {
+      booking = await createConversionBooking({
+        customer,
+        primaryLocation,
+        vehicle,
+        solarInstallation,
+        packageId: reqPkgId,
+        serviceId: reqSvcId,
+        isSolar,
+        convertData,
+        client
+      });
+    }
+
     // 3. Audit Log
     await repos.auditLogs.logChange({
       entityType: 'customer',
       entityId: customer.id,
       action: 'convert_lead',
       changedBy: adminUser,
-      afterState: { customerCode: customer.customer_code, name: customer.name }
+      afterState: {
+        customerCode: customer.customer_code,
+        name: customer.name,
+        bookingId: booking ? booking.id : null
+      }
     }, client);
 
     return {
@@ -2912,7 +3092,9 @@ async function convertLeadToCustomer(leadId, convertData = {}, adminUser = 'admi
       customerCode: customer.customer_code,
       customer,
       location: primaryLocation,
+      vehicle,
       solarInstallation,
+      booking,
       message: 'Lead converted to active customer successfully'
     };
   });

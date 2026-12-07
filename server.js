@@ -4065,7 +4065,7 @@ const server = http.createServer(async (req, res) => {
               res.writeHead(200, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify(convertRes));
             } catch (err) {
-              res.writeHead(500, { 'Content-Type': 'application/json' });
+              res.writeHead(err.statusCode || 500, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: err.message }));
             }
           }

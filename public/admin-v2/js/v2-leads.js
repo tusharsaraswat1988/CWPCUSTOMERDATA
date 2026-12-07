@@ -22,42 +22,73 @@
     lost: { label: 'Closed / Lost', cls: 'is-lost', icon: 'cancel' }
   };
 
-  const PACKAGE_OPTIONS = {
-    'Daily Car Cleaning': [
-      { value: 'DCC ONLY', label: 'DCC ONLY (Exterior Daily)' },
-      { value: 'Exterior Chemical Cleaning (30 Days)', label: 'Exterior Chemical Cleaning (30 Days)' },
-      { value: 'Exterior Chemical Cleaning + 1 Carwash/mo', label: 'Exterior Chemical Cleaning + 1 Carwash/mo' },
-      { value: 'Exterior Chemical Cleaning + 2 Carwash/mo', label: 'Exterior Chemical Cleaning + 2 Carwash/mo' },
-      { value: 'OTHER', label: 'OTHER (Custom Subscription)' }
-    ],
-    'Car Washing': [
-      { value: 'Single Wash (5 Seater)', label: 'Single Wash (5 Seater)' },
-      { value: 'Single Wash (5+ Seater)', label: 'Single Wash (5+ Seater)' },
-      { value: 'Wash Subscription (4 Washes / 6 Months) - 5 Seater', label: 'Wash Subscription (4 Washes / 6 Months) - 5 Seater' },
-      { value: 'Wash Subscription (4 Washes / 6 Months) - 5+ Seater', label: 'Wash Subscription (4 Washes / 6 Months) - 5+ Seater' },
-      { value: 'OTHER', label: 'OTHER (Custom Wash Plan)' }
-    ],
-    'Solar Panel Cleaning': [
-      { value: 'One Time Solar Cleaning', label: 'One Time Solar Cleaning' },
-      { value: '6 Month Subscription (6 frequencies)', label: '6 Month Subscription (6 frequencies)' },
-      { value: '12 Month Subscription (12 frequencies)', label: '12 Month Subscription (12 frequencies)' },
-      { value: 'OTHER', label: 'OTHER (Custom Solar Plan)' }
-    ],
-    'Detailing': [
-      { value: 'Interior Deep Cleaning', label: 'Interior Deep Cleaning' },
-      { value: 'Roof Cleaning', label: 'Roof Cleaning' },
-      { value: 'Ceramic Coating', label: 'Ceramic Coating' },
-      { value: 'Graphene Coating', label: 'Graphene Coating' },
-      { value: 'Car Waxing', label: 'Car Waxing' },
-      { value: 'Glass Treatment', label: 'Glass Treatment' },
-      { value: 'OTHER', label: 'OTHER (Custom Detailing)' }
-    ]
+  const CANONICAL_CATEGORY_ALIASES = {
+    'daily car cleaning': 'dcc',
+    'daily clean': 'dcc',
+    'daily_car_cleaning': 'dcc',
+    dcc: 'dcc',
+    'car washing': 'car_wash',
+    'car wash': 'car_wash',
+    'car_washing': 'car_wash',
+    car_wash: 'car_wash',
+    'solar panel cleaning': 'solar',
+    'solar cleaning': 'solar',
+    'solar_cleaning': 'solar',
+    solar: 'solar',
+    detailing: 'detailing'
   };
+
+  function normalizeCategoryKey(category) {
+    const clean = String(category || '').trim().toLowerCase();
+    return CANONICAL_CATEGORY_ALIASES[clean] || 'dcc';
+  }
+
+  function isActiveCatalogEntry(entry) {
+    if (!entry) return false;
+    return entry.is_active !== false && entry.status !== 'retired';
+  }
+
+  function formatPackageOptionLabel(pkg) {
+    const days = Number(pkg.validity_days || 30);
+    let priceHint = 'Panel-Tier';
+    if (pkg.price_5_seater != null && pkg.price_5_plus_seater != null) {
+      priceHint = `₹${Number(pkg.price_5_seater).toFixed(0)} / ₹${Number(pkg.price_5_plus_seater).toFixed(0)}`;
+    } else if (pkg.price_5_seater != null) {
+      priceHint = `₹${Number(pkg.price_5_seater).toFixed(0)}`;
+    }
+    return `Package: ${pkg.name} (${days}d · ${priceHint})`;
+  }
+
+  function formatServiceOptionLabel(svc) {
+    let priceHint = '';
+    if (svc.category === 'solar') {
+      priceHint = ' (Panel-Tier)';
+    } else if (svc.price_5_seater != null && svc.price_5_plus_seater != null) {
+      priceHint = ` (₹${Number(svc.price_5_seater).toFixed(0)} / ₹${Number(svc.price_5_plus_seater).toFixed(0)})`;
+    } else if (svc.price_5_seater != null) {
+      priceHint = ` (₹${Number(svc.price_5_seater).toFixed(0)})`;
+    }
+    return `Service: ${svc.name}${priceHint}`;
+  }
+
+  function packageMatchesCategory(pkg, canonicalCat) {
+    const items = Array.isArray(pkg.items) ? pkg.items : [];
+    if (items.some(it => String(it.service_category || it.category || '').toLowerCase() === canonicalCat)) {
+      return true;
+    }
+    if (canonicalCat === 'dcc' && pkg.includes_dcc) return true;
+    if (canonicalCat === 'solar' && pkg.includes_solar) return true;
+    return false;
+  }
 
   const state = {
     allLeads: [],
     filteredLeads: [],
     staffList: [],
+    services: [],
+    packages: [],
+    catalogLoaded: false,
+    catalogPromise: null,
     selectedLeadId: null,
     kpiFilter: null,
     searchQuery: '',
@@ -221,6 +252,32 @@
   // -------------------------------------------------------------------------
   // DATA LOADING
   // -------------------------------------------------------------------------
+  async function loadCatalog(forceRefresh = false) {
+    if (!hasAuthToken()) return;
+    if (state.catalogLoaded && !forceRefresh) return;
+    if (state.catalogPromise && !forceRefresh) return state.catalogPromise;
+
+    const api = window.CWP_ADMIN_V2.api;
+    state.catalogPromise = Promise.allSettled([
+      api.request('getServices', {}),
+      api.request('getPackages', {})
+    ]).then(([svcRes, pkgRes]) => {
+      if (svcRes.status === 'fulfilled') {
+        const rawSvcs = (svcRes.value && Array.isArray(svcRes.value.services)) ? svcRes.value.services : [];
+        state.services = rawSvcs.filter(isActiveCatalogEntry);
+      }
+      if (pkgRes.status === 'fulfilled') {
+        const rawPkgs = (pkgRes.value && (pkgRes.value.packages || pkgRes.value.catalog)) || [];
+        state.packages = rawPkgs.filter(isActiveCatalogEntry);
+      }
+      state.catalogLoaded = (svcRes.status === 'fulfilled' || pkgRes.status === 'fulfilled');
+    }).finally(() => {
+      state.catalogPromise = null;
+    });
+
+    return state.catalogPromise;
+  }
+
   async function loadData(opts = {}) {
     if (!hasAuthToken() || state.isLoading) return;
     state.isLoading = true;
@@ -234,7 +291,8 @@
       const api = window.CWP_ADMIN_V2.api;
       const [leadsRes, staffRes] = await Promise.allSettled([
         api.request('getLeads', { forceRefresh: !!opts.forceRefresh }),
-        api.request('getStaffList', {})
+        api.request('getStaffList', {}),
+        loadCatalog(!!opts.forceRefresh)
       ]);
 
       if (leadsRes.status === 'fulfilled') {
@@ -1029,7 +1087,8 @@
   // CONVERT LEAD TO CUSTOMER MODAL
   // -------------------------------------------------------------------------
   function updateConvertCategoryFields(category) {
-    const isSolar = category === 'Solar Panel Cleaning';
+    const canonicalCat = normalizeCategoryKey(category);
+    const isSolar = canonicalCat === 'solar';
     const solarGroup = document.getElementById('v2ConvertSolarGroup');
     const seaterGroup = document.getElementById('v2ConvertSeaterGroup');
     const pkgSelect = document.getElementById('v2ConvertPackageInput');
@@ -1038,8 +1097,19 @@
     if (seaterGroup) seaterGroup.hidden = isSolar;
 
     if (pkgSelect) {
-      const opts = PACKAGE_OPTIONS[category] || PACKAGE_OPTIONS['Daily Car Cleaning'];
-      pkgSelect.innerHTML = opts.map(o => `<option value="${escapeHtml(o.value)}">${escapeHtml(o.label)}</option>`).join('');
+      const prevVal = pkgSelect.value || '';
+      const matchedPackages = (state.packages || []).filter(pkg => packageMatchesCategory(pkg, canonicalCat));
+      const matchedServices = (state.services || []).filter(svc => String(svc.category || '').toLowerCase() === canonicalCat);
+
+      const options = [
+        '<option value="">Customer Only (No booking yet — decide later)</option>',
+        ...matchedPackages.map(pkg => `<option value="pkg:${escapeHtml(pkg.id)}">${escapeHtml(formatPackageOptionLabel(pkg))}</option>`),
+        ...matchedServices.map(svc => `<option value="svc:${escapeHtml(svc.id)}">${escapeHtml(formatServiceOptionLabel(svc))}</option>`)
+      ];
+      pkgSelect.innerHTML = options.join('');
+      if (prevVal && Array.from(pkgSelect.options).some(o => o.value === prevVal)) {
+        pkgSelect.value = prevVal;
+      }
     }
   }
 
@@ -1087,6 +1157,14 @@
     const svc = lead.interestedService || lead.serviceCategory || 'Daily Car Cleaning';
     catSelect.value = Array.from(catSelect.options).some(o => o.value === svc) ? svc : 'Daily Car Cleaning';
     updateConvertCategoryFields(catSelect.value);
+    if (!state.catalogLoaded && hasAuthToken()) {
+      loadCatalog().then(() => {
+        const modal = document.getElementById('v2ModalConvertLead');
+        if (modal && modal.getAttribute('aria-hidden') !== 'true') {
+          updateConvertCategoryFields(catSelect.value);
+        }
+      });
+    }
 
     document.getElementById('v2ConvertSeaterInput').value = lead.seaterType || lead.seater_type || '5_seater';
     document.getElementById('v2ConvertPanelsInput').value = lead.panelCount || lead.panel_count || '';
@@ -1113,8 +1191,16 @@
 
     const leadId = document.getElementById('v2ConvertLeadId').value;
     const serviceCategory = document.getElementById('v2ConvertServiceInput').value;
-    const packageType = document.getElementById('v2ConvertPackageInput').value;
-    const isSolar = serviceCategory === 'Solar Panel Cleaning';
+    const canonicalCat = normalizeCategoryKey(serviceCategory);
+    const pkgSelect = document.getElementById('v2ConvertPackageInput');
+    const selectedPlanVal = (pkgSelect && pkgSelect.value) ? pkgSelect.value : '';
+    const selectedPlanLabel = (pkgSelect && pkgSelect.selectedIndex >= 0 && selectedPlanVal)
+      ? pkgSelect.options[pkgSelect.selectedIndex].textContent.trim()
+      : '';
+    const packageId = selectedPlanVal.startsWith('pkg:') ? selectedPlanVal.slice(4) : null;
+    const serviceId = selectedPlanVal.startsWith('svc:') ? selectedPlanVal.slice(4) : null;
+
+    const isSolar = canonicalCat === 'solar';
     const panelCount = isSolar ? (parseInt(document.getElementById('v2ConvertPanelsInput').value, 10) || null) : null;
     const seaterType = isSolar ? null : document.getElementById('v2ConvertSeaterInput').value;
     const staffSelect = document.getElementById('v2ConvertStaffInput');
@@ -1133,6 +1219,30 @@
     const addressText = (document.getElementById('v2ConvertHidAddress')?.value || '').trim();
     const mapsUrl = (document.getElementById('v2ConvertHidMapsUrl')?.value || '').trim();
 
+    if (packageId || serviceId) {
+      const selectedPkg = packageId ? (state.packages || []).find(p => String(p.id) === String(packageId)) : null;
+      const selectedSvc = serviceId ? (state.services || []).find(s => String(s.id) === String(serviceId)) : null;
+      const needsSolar = selectedPkg
+        ? (selectedPkg.includes_solar && !selectedPkg.includes_car)
+        : (selectedSvc ? selectedSvc.category === 'solar' : isSolar);
+      const needsDcc = selectedPkg
+        ? Boolean(selectedPkg.includes_dcc || (selectedPkg.items || []).some(it => (it.service_category || it.category) === 'dcc'))
+        : (selectedSvc ? selectedSvc.category === 'dcc' : false);
+
+      if (needsSolar && (!panelCount || panelCount <= 0)) {
+        setFormAlert('v2ConvertLeadAlert', 'Please enter Solar Panel Count (> 0) to book a solar package or service, or choose "Customer Only".');
+        return;
+      }
+      if (!needsSolar && !vehicleReg) {
+        setFormAlert('v2ConvertLeadAlert', 'This lead has no vehicle registration number. Edit the lead to add the vehicle first, or choose "Customer Only".');
+        return;
+      }
+      if (needsDcc && !staffId) {
+        setFormAlert('v2ConvertLeadAlert', 'Daily Car Cleaning bookings require selecting an assigned staff member, or choose "Customer Only".');
+        return;
+      }
+    }
+
     setFormAlert('v2ConvertLeadAlert', '');
     state.isSubmitting = true;
     const btn = document.getElementById('v2ConvertLeadSubmitBtn');
@@ -1143,7 +1253,9 @@
           leadId,
           convertData: {
             serviceCategory,
-            packageType,
+            packageId,
+            serviceId,
+            packageType: selectedPlanLabel,
             panelCount,
             panel_count: panelCount,
             seaterType,
