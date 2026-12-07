@@ -13,9 +13,11 @@ function testSourceHygiene() {
     'v2-leads.js must not contain hardcoded legacy package strings');
 
   const html = fs.readFileSync(path.join(root, 'public/admin-v2/index.html'), 'utf8');
-  assert.match(html, /v2-leads\.js\?v=2\.2\.2/, 'index.html must bump v2-leads.js cache-buster');
+  assert.match(html, /v2-leads\.js\?v=2\.2\.3/, 'index.html must bump v2-leads.js cache-buster');
   assert.match(html, /<select id="v2ConvertPackageInput" class="cwp-v2-select cwp-v2-input-md"><\/select>/,
     'v2ConvertPackageInput must allow optional Customer Only selection');
+  assert.match(html, /id="v2ConvertStaffGroup"/, 'Convert Lead modal must wrap staff input in #v2ConvertStaffGroup');
+  assert.match(html, /id="v2ConvertNonDccStaffNote"/, 'Convert Lead modal must include #v2ConvertNonDccStaffNote');
   console.log('PASS 1: v2-leads.js & index.html legacy package elimination verified');
 }
 
@@ -79,7 +81,8 @@ async function testLeadsConvertDynamicCatalogUi() {
     'v2ConvertHidCarColor', 'v2ConvertHidAddress', 'v2ConvertHidMapsUrl',
     'v2ConvertServiceInput', 'v2ConvertPackageInput', 'v2ConvertSeaterGroup',
     'v2ConvertSolarGroup', 'v2ConvertSeaterInput', 'v2ConvertPanelsInput',
-    'v2ConvertNotesInput', 'v2ConvertStaffInput', 'v2ConvertLeadAlert',
+    'v2ConvertNotesInput', 'v2ConvertStaffInput', 'v2ConvertStaffGroup',
+    'v2ConvertNonDccStaffNote', 'v2ConvertLeadAlert',
     'v2ConvertLeadSubmitBtn', 'v2ConvertLeadForm', 'v2ModalConvertLead', 'v2LoginGate'
   ]) makeEl(id);
   elements.get('v2LoginGate').hidden = true;
@@ -107,8 +110,10 @@ async function testLeadsConvertDynamicCatalogUi() {
 
   const solarSvcId = 'svc-solar-1';
   const washSvcId = 'svc-wash-1';
+  const dccSvcId = 'svc-dcc-1';
   const solarPkgId = 'pkg-solar-amc-1';
   const washPkgId = 'pkg-wash-1';
+  const dccPkgId = 'pkg-dcc-1';
   const apiCalls = [];
 
   const mockWindow = {
@@ -138,13 +143,19 @@ async function testLeadsConvertDynamicCatalogUi() {
             };
           }
           if (action === 'getStaffList') {
-            return { staff: [{ id: 'stf-1', name: 'Raju', staffCode: 'STF01', active: true }] };
+            return {
+              staff: [
+                { id: 'stf-dcc', name: 'Raju DCC', staffCode: 'STF01', active: true, can_dcc: true },
+                { id: 'stf-solar', name: 'Sohan Solar', staffCode: 'STF02', active: true, can_dcc: false, can_solar: true }
+              ]
+            };
           }
           if (action === 'getServices') {
             return {
               services: [
                 { id: solarSvcId, category: 'solar', name: 'Solar Panel Cleaning', is_active: true },
-                { id: washSvcId, category: 'car_wash', name: 'Car Foam Wash', is_active: true, price_5_seater: 400, price_5_plus_seater: 500 }
+                { id: washSvcId, category: 'car_wash', name: 'Car Foam Wash', is_active: true, price_5_seater: 400, price_5_plus_seater: 500 },
+                { id: dccSvcId, category: 'dcc', name: 'Daily Car Cleaning', is_active: true }
               ]
             };
           }
@@ -159,6 +170,7 @@ async function testLeadsConvertDynamicCatalogUi() {
                   price_5_plus_seater: null,
                   includes_solar: true,
                   includes_car: false,
+                  includes_dcc: false,
                   is_active: true,
                   items: [{ service_id: solarSvcId, service_category: 'solar', service_name: 'Solar Panel Cleaning', quantity: 12, frequency: 'monthly' }]
                 },
@@ -170,8 +182,21 @@ async function testLeadsConvertDynamicCatalogUi() {
                   price_5_plus_seater: 2000,
                   includes_solar: false,
                   includes_car: true,
+                  includes_dcc: false,
                   is_active: true,
                   items: [{ service_id: washSvcId, service_category: 'car_wash', service_name: 'Car Foam Wash', quantity: 4, frequency: 'monthly' }]
+                },
+                {
+                  id: dccPkgId,
+                  name: 'DCC Monthly',
+                  validity_days: 30,
+                  price_5_seater: 1200,
+                  price_5_plus_seater: 1500,
+                  includes_solar: false,
+                  includes_car: true,
+                  includes_dcc: true,
+                  is_active: true,
+                  items: [{ service_id: dccSvcId, service_category: 'dcc', service_name: 'Daily Car Cleaning', quantity: 1, frequency: 'daily' }]
                 }
               ]
             };
@@ -211,12 +236,25 @@ async function testLeadsConvertDynamicCatalogUi() {
   await mockWindow.CWP_ADMIN_V2.leads.loadData();
 
   mockWindow.CWP_ADMIN_V2.leads.openConvertLeadModal('lead-1');
+  assert.equal(elements.get('v2ConvertStaffGroup').hidden, true, 'DCC staff field must be hidden for Customer Only');
+  assert.equal(elements.get('v2ConvertNonDccStaffNote').hidden, true, 'Non-DCC note must be hidden for Customer Only');
+  const staffHtml = elements.get('v2ConvertStaffInput').innerHTML;
+  assert.match(staffHtml, /Raju DCC/, 'DCC-capable staff must be listed');
+  assert.doesNotMatch(staffHtml, /Sohan Solar/, 'Non-DCC staff must not be listed in DCC staff dropdown');
   const solarHtml = pkgSelEl.innerHTML;
   assert.match(solarHtml, /Customer Only/, 'Default Customer Only option must exist');
   assert.match(solarHtml, /Solar Cleaning AMC \(365d · Panel-Tier\)/, 'Live Solar Cleaning AMC package must populate');
   assert.match(solarHtml, /Service: Solar Panel Cleaning \(Panel-Tier\)/, 'Live Solar service must populate');
   assert.doesNotMatch(solarHtml, /6 Month Subscription|12 Month Subscription|One Time Solar Cleaning/,
     'Fake legacy options must not appear');
+
+  // Switch category to Daily Car Cleaning and pick DCC package -> staff field becomes visible
+  svcCatEl.value = 'Daily Car Cleaning';
+  svcCatEl.listeners.change();
+  pkgSelEl.value = `pkg:${dccPkgId}`;
+  pkgSelEl.listeners.change();
+  assert.equal(elements.get('v2ConvertStaffGroup').hidden, false, 'DCC staff field must show for DCC package');
+  assert.equal(elements.get('v2ConvertNonDccStaffNote').hidden, true, 'Non-DCC note must stay hidden for DCC package');
 
   // Switch category to Car Washing and verify dynamic swap
   svcCatEl.value = 'Car Washing';
@@ -225,10 +263,13 @@ async function testLeadsConvertDynamicCatalogUi() {
   assert.match(washHtml, /Wash Pack 4 \(180d · ₹1500 \/ ₹2000\)/, 'Live Car Wash package must populate on category change');
   assert.doesNotMatch(washHtml, /Solar Cleaning AMC/, 'Solar package must not leak into Car Washing');
 
-  // Switch back to Solar, select Solar Cleaning AMC, test validation when panelCount missing
+  // Switch back to Solar, select Solar Cleaning AMC -> staff hidden, Non-DCC note visible
   svcCatEl.value = 'Solar Panel Cleaning';
   svcCatEl.listeners.change();
   pkgSelEl.value = `pkg:${solarPkgId}`;
+  pkgSelEl.listeners.change();
+  assert.equal(elements.get('v2ConvertStaffGroup').hidden, true, 'DCC staff field must hide for Solar AMC');
+  assert.equal(elements.get('v2ConvertNonDccStaffNote').hidden, false, 'Non-DCC note must show for Solar AMC');
   elements.get('v2ConvertPanelsInput').value = '';
   await elements.get('v2ConvertLeadForm').listeners.submit({ preventDefault() {} });
   assert.match(elements.get('v2ConvertLeadAlert').textContent, /Solar Panel Count/,

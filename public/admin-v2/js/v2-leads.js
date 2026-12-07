@@ -1086,6 +1086,37 @@
   // -------------------------------------------------------------------------
   // CONVERT LEAD TO CUSTOMER MODAL
   // -------------------------------------------------------------------------
+  function isSelectedPlanDcc() {
+    const pkgSelect = document.getElementById('v2ConvertPackageInput');
+    const selectedPlanVal = (pkgSelect && pkgSelect.value) ? pkgSelect.value : '';
+    if (!selectedPlanVal) return false;
+    if (selectedPlanVal.startsWith('pkg:')) {
+      const pkgId = selectedPlanVal.slice(4);
+      const pkg = (state.packages || []).find(p => String(p.id) === String(pkgId));
+      return Boolean(pkg && (pkg.includes_dcc || (pkg.items || []).some(it => String(it.service_category || it.category || '').toLowerCase() === 'dcc')));
+    }
+    if (selectedPlanVal.startsWith('svc:')) {
+      const svcId = selectedPlanVal.slice(4);
+      const svc = (state.services || []).find(s => String(s.id) === String(svcId));
+      return Boolean(svc && String(svc.category || '').toLowerCase() === 'dcc');
+    }
+    return false;
+  }
+
+  function updateConvertStaffVisibility() {
+    const pkgSelect = document.getElementById('v2ConvertPackageInput');
+    const staffGroup = document.getElementById('v2ConvertStaffGroup');
+    const staffSelect = document.getElementById('v2ConvertStaffInput');
+    const nonDccNote = document.getElementById('v2ConvertNonDccStaffNote');
+
+    const selectedPlanVal = (pkgSelect && pkgSelect.value) ? pkgSelect.value : '';
+    const showDccStaff = Boolean(selectedPlanVal) && isSelectedPlanDcc();
+
+    if (staffGroup) staffGroup.hidden = !showDccStaff;
+    if (!showDccStaff && staffSelect) staffSelect.value = '';
+    if (nonDccNote) nonDccNote.hidden = showDccStaff || !selectedPlanVal;
+  }
+
   function updateConvertCategoryFields(category) {
     const canonicalCat = normalizeCategoryKey(category);
     const isSolar = canonicalCat === 'solar';
@@ -1111,6 +1142,8 @@
         pkgSelect.value = prevVal;
       }
     }
+
+    updateConvertStaffVisibility();
   }
 
   function toggleLeadVehicleFields() {
@@ -1172,10 +1205,13 @@
 
     const staffSelect = document.getElementById('v2ConvertStaffInput');
     if (staffSelect) {
-      const activeStaff = (state.staffList || []).filter(s => s.active !== false && s.isActive !== false);
-      staffSelect.innerHTML = '<option value="">Unassigned (Assign later)</option>' +
-        activeStaff.map(s => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)} (${escapeHtml(s.staffCode || s.id)})</option>`).join('');
+      const dccStaff = (state.staffList || []).filter(s => s.active !== false && s.isActive !== false && s.can_dcc === true);
+      staffSelect.innerHTML = (dccStaff.length
+        ? '<option value="">Select DCC staff…</option>'
+        : '<option value="">No active DCC staff available</option>') +
+        dccStaff.map(s => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)} (${escapeHtml(s.staffCode || s.id)})</option>`).join('');
     }
+    updateConvertStaffVisibility();
 
     if (window.CWP_ADMIN_V2.overlay) {
       window.CWP_ADMIN_V2.overlay.open('v2ModalConvertLead', {
@@ -1694,6 +1730,11 @@
     const convertSvc = document.getElementById('v2ConvertServiceInput');
     if (convertSvc) {
       convertSvc.addEventListener('change', () => updateConvertCategoryFields(convertSvc.value));
+    }
+
+    const convertPkg = document.getElementById('v2ConvertPackageInput');
+    if (convertPkg) {
+      convertPkg.addEventListener('change', updateConvertStaffVisibility);
     }
 
     const noteForm = document.getElementById('v2LeadNoteForm');

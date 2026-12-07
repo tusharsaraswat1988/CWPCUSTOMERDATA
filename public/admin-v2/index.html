@@ -9337,10 +9337,11 @@
               <label for="v2ConvertPanelsInput" class="cwp-v2-field-label">Solar Panel Count</label>
               <input type="number" id="v2ConvertPanelsInput" class="cwp-v2-input cwp-v2-input-md" min="1" placeholder="e.g. 12">
             </div>
-            <div class="cwp-v2-field">
-              <label for="v2ConvertStaffInput" class="cwp-v2-field-label">Assign Staff (Optional)</label>
+            <div class="cwp-v2-field" id="v2ConvertStaffGroup" hidden>
+              <label for="v2ConvertStaffInput" class="cwp-v2-field-label">Assign DCC Staff <span class="cwp-v2-req-star">*</span></label>
               <select id="v2ConvertStaffInput" class="cwp-v2-select cwp-v2-input-md"></select>
             </div>
+            <div id="v2ConvertNonDccStaffNote" class="cwp-v2-form-alert is-info" hidden>Non-DCC staff (Solar / Car Wash / Detailing) is assigned per visit from <strong>Assign Booking</strong> after conversion.</div>
             <div class="cwp-v2-field">
               <label for="v2ConvertNotesInput" class="cwp-v2-field-label">Conversion Notes (Optional)</label>
               <textarea id="v2ConvertNotesInput" class="cwp-v2-textarea" rows="2" placeholder="Start date, preferred slot, or special instructions..."></textarea>
@@ -10239,7 +10240,7 @@
   <script src="/admin-v2/js/v2-customers.js?v=2.5.23"></script>
   <script src="/admin-v2/js/v2-staff.js?v=2.4.0"></script>
   <script src="/admin-v2/js/v2-bookings.js?v=2.3.8"></script>
-  <script src="/admin-v2/js/v2-leads.js?v=2.2.2"></script>
+  <script src="/admin-v2/js/v2-leads.js?v=2.2.3"></script>
   <script src="/admin-v2/js/v2-track-staff.js?v=2.1.3"></script>
   <script src="/admin-v2/js/v2-clean-reports.js?v=2.2.2"></script>
   <script src="/admin-v2/js/v2-assign-jobs.js?v=1.0.1"></script>
