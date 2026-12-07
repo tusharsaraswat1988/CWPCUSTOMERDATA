@@ -134,7 +134,7 @@
           <td><strong>${esc(pkg.name)}</strong>${pkg.description ? `<div class="cwp-v2-cell-secondary">${esc(pkg.description)}</div>` : ''}</td>
           <td>${esc(pkg.main_service_name || '—')}</td>
           <td><span title="${esc(itemsSummary)}" style="font-size:11.5px;">${esc(itemsSummary.length > 40 ? itemsSummary.slice(0, 37) + '…' : itemsSummary)}</span></td>
-          <td>${esc(pkg.validity_value)} ${esc(pkg.validity_unit)}</td>
+          <td>${esc(pkg.validity_days ?? pkg.validity_value ?? 30)} ${esc(pkg.validity_unit || 'days')}</td>
           <td class="is-numeric"><strong>${priceDisplay}</strong></td>
           <td>v${esc(pkg.version || 1)}</td>
           <td><span class="cwp-v2-badge ${pkg.status === 'active' ? 'cwp-v2-badge-success' : pkg.status === 'draft' ? 'cwp-v2-badge-info' : 'cwp-v2-badge-neutral'}">${esc(pkg.status)}</span></td>
@@ -167,10 +167,11 @@
         package_code: pkg.package_code || pkg.code || String(pkg.id || '').slice(0, 8).toUpperCase(),
         main_service_name: pkg.main_service_name || (pkg.items && pkg.items[0] && (pkg.items[0].service_name || pkg.items[0].name)) || 'Multi-Service',
         benefit_count: pkg.benefit_count ?? (Array.isArray(pkg.items) ? pkg.items.reduce((a, it) => a + Number(it.quantity || 1), 0) : 1),
-        validity_value: pkg.validity_value ?? pkg.validity_days ?? 30,
-        validity_unit: pkg.validity_unit || 'days',
-        base_price: pkg.base_price ?? pkg.price_5_seater ?? null,
-        price_5_seater: pkg.price_5_seater ?? pkg.base_price ?? null,
+        validity_days: pkg.validity_days ?? pkg.validity_value ?? 30,
+        validity_value: pkg.validity_days ?? pkg.validity_value ?? 30,
+        validity_unit: 'days',
+        base_price: pkg.price_5_seater ?? null,
+        price_5_seater: pkg.price_5_seater ?? null,
         price_5_plus_seater: pkg.price_5_plus_seater != null ? pkg.price_5_plus_seater : null,
         status: pkg.is_active === false ? 'retired' : 'active',
         version: pkg.version || 1
@@ -283,9 +284,9 @@
     $('v2SeePackageCode').value = pkg?.package_code || (pkg?.id ? String(pkg.id).slice(0, 8).toUpperCase() : '');
     $('v2SeePackageName').value = pkg?.name || '';
     $('v2SeePackageStatus').value = pkg?.status === 'retired' ? 'retired' : (pkg?.status || 'active');
-    $('v2SeePackageValidity').value = pkg?.validity_value ?? pkg?.validity_days ?? 30;
+    $('v2SeePackageValidity').value = pkg?.validity_days ?? pkg?.validity_value ?? 30;
     $('v2SeePackageValidityUnit').value = 'days';
-    $('v2SeePackageBasePrice').value = pkg?.price_5_seater ?? pkg?.base_price ?? '';
+    $('v2SeePackageBasePrice').value = pkg?.price_5_seater ?? '';
     const p5pField = $('v2SeePackagePrice5Plus');
     if (p5pField) p5pField.value = pkg?.price_5_plus_seater != null ? pkg.price_5_plus_seater : (pkg?.price_5_seater ?? '');
     $('v2SeePackageDetails').value = pkg?.description || pkg?.details || '';
@@ -446,7 +447,7 @@
                 id: targetPkg.id,
                 name: targetPkg.name,
                 description: targetPkg.description || null,
-                validity_days: targetPkg.validity_value || targetPkg.validity_days || 30,
+                validity_days: targetPkg.validity_days || targetPkg.validity_value || 30,
                 price_5_seater: targetPkg.price_5_seater,
                 price_5_plus_seater: targetPkg.price_5_plus_seater,
                 is_active: true,

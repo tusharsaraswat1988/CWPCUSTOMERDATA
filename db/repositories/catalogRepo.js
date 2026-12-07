@@ -156,11 +156,21 @@ async function hydratePackages(pkgRows, runner) {
   return pkgRows.map(p => {
     const items = itemsByPkg.get(p.id) || [];
     const categories = new Set(items.map(i => i.service_category));
+    const validityDays = p.validity_days != null
+      ? Number(p.validity_days)
+      : (p.validity_value != null ? Number(p.validity_value) : 30);
     return {
-      ...p,
-      status: p.is_active === false ? 'retired' : 'active',
+      id: p.id,
+      package_code: p.package_code || null,
+      name: p.name,
+      description: p.description ?? null,
+      validity_days: validityDays,
       price_5_seater: toNum(p.price_5_seater),
       price_5_plus_seater: toNum(p.price_5_plus_seater),
+      is_active: p.is_active !== false,
+      status: p.is_active === false ? 'retired' : 'active',
+      created_at: p.created_at,
+      updated_at: p.updated_at,
       items,
       includes_dcc: categories.has('dcc'),
       includes_solar: categories.has('solar'),
