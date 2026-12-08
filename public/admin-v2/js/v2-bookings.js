@@ -718,6 +718,10 @@
       if (status !== 'all') {
         if (status === 'unassigned') {
           if (!isUnassignedBooking(b)) return false;
+        } else if (status === 'assigned') {
+          if (normSt !== 'assigned' && normSt !== 'enrolled') return false;
+        } else if (status === 'completed') {
+          if (normSt !== 'completed' && normSt !== 'verified') return false;
         } else if (normSt !== status) {
           return false;
         }
@@ -804,7 +808,7 @@
       tbody.innerHTML = `
         <tr>
           <td colspan="9" style="text-align:center; padding:32px; color:#64748b;">
-            <span class="material-symbols-outlined" style="font-size:28px; display:block; margin-bottom:6px; opacity:0.6;">event_busy</span>
+            <span class="material-symbols-outlined" style="font-size:28px; display:block; margin:0 auto 6px; opacity:0.6;">event_busy</span>
             <div style="font-weight:600; color:#334155;">No bookings match the current filters</div>
             <div style="font-size:11.5px; margin-top:2px;">Try clearing filters or create a new booking</div>
           </td>
@@ -840,8 +844,12 @@
       const redeemBtn = hasWashCredits
         ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-sm" style="color:#0284c7; border:1px solid #bae6fd; background:#f0f9ff; margin-right:4px;" data-bk-action="redeem-wash" data-job-id="${escapeHtml(id)}" title="Schedule 1 included visit from this package">+ Visit (${b.remainingCount})</button>`
         : '';
+      const normSt = normalizeStatus(b.status, b.staffId, b.staffName);
+      const verifyBtn = normSt === 'completed'
+        ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-sm" style="margin-right:4px;" data-bk-action="verify" data-job-id="${escapeHtml(id)}">Verify</button>`
+        : '';
       const actionBtn = terminal
-        ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-sm" data-bk-action="view" data-job-id="${escapeHtml(id)}">View</button>`
+        ? `${verifyBtn}<button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-sm" data-bk-action="view" data-job-id="${escapeHtml(id)}">View</button>`
         : (isRouteManaged
           ? `${redeemBtn}<button type="button" class="cwp-v2-btn ${unassigned ? 'cwp-v2-btn-primary' : 'cwp-v2-btn-secondary'} cwp-v2-btn-sm" data-bk-action="manage-route" data-route-id="${escapeHtml(b.routeId)}" title="Managed via DCC Route Plan (${escapeHtml(b.routeName || 'Route')})">${unassigned ? 'Assign Route' : 'Route Plan'}</button>`
           : `${redeemBtn}<button type="button" class="cwp-v2-btn ${unassigned ? 'cwp-v2-btn-primary' : 'cwp-v2-btn-secondary'} cwp-v2-btn-sm" data-bk-action="assign" data-job-id="${escapeHtml(id)}">${actionLabel}</button>`);
@@ -1495,10 +1503,18 @@
       return haystack.includes(q);
     });
     const prevVal = selectedId || custSel.value || '';
+    let displayList = list.slice(0, 250);
+    if (prevVal) {
+      const hasPrev = displayList.some(c => String(c.id || c.customerId) === String(prevVal));
+      if (!hasPrev) {
+        const match = (state.customers || []).find(c => String(c.id || c.customerId) === String(prevVal));
+        if (match) displayList = [match, ...displayList];
+      }
+    }
     let opts = list.length
       ? `<option value="">-- Select Customer (${list.length}) --</option>`
       : '<option value="">No matching customers</option>';
-    list.slice(0, 250).forEach(c => {
+    displayList.forEach(c => {
       const cid = c.id || c.customerId;
       const label = `${c.customerName || c.name || 'Customer'} (${c.customerNumber || c.phone || 'No Phone'})`;
       opts += `<option value="${escapeHtml(cid)}">${escapeHtml(label)}</option>`;
@@ -2060,6 +2076,7 @@
       const normCat = String(category || '').toLowerCase();
       const compatible = activeAddons.filter(a => {
         const addonCat = String(a.service_category_id || a.category || '').toLowerCase();
+        if (normCat !== 'solar' && /solar|panel/i.test(a.name || '')) return false;
         if (!addonCat || addonCat === 'all' || addonCat === 'general') return true;
         if (normCat === 'car_wash') return addonCat === 'car_wash' || addonCat === 'car_washing';
         if (normCat === 'detailing') return addonCat === 'detailing';
@@ -2721,6 +2738,17 @@
           if (act === 'assign') openAssignModal([jobId]);
           else if (act === 'manage-route') openRoutePlanForBooking(actBtn.getAttribute('data-route-id'));
           else if (act === 'view') openDetail(jobId);
+          else if (act === 'verify') {
+            (async () => {
+              try {
+                await window.CWP_ADMIN_V2.api.withLoadingButton(actBtn, () => window.CWP_ADMIN_V2.api.request('verifySpecialJob', { jobId }));
+                showToast('Booking verified & approved.', 'success');
+                await loadData();
+              } catch (err) {
+                showToast(err.message || 'Verification failed.', 'error');
+              }
+            })();
+          }
           else if (act === 'redeem-wash') {
             const targetBooking = state.allBookings.find(b => (b.id || b.jobId) === jobId);
             if (targetBooking && targetBooking.customerId) {
@@ -2951,7 +2979,12 @@
       container.innerHTML = items.map((c, idx) => {
         const dueStr = c.next_due_date ? String(c.next_due_date).slice(0, 10) : todayIso;
         const isOverdue = dueStr < todayIso;
-        const eligibleStaff = (state.staffList || []).filter(s => isStaffActive(s) && staffHasCapability(s, c.service_category));
+        const eligibleStaff = (state.staffList || []).filter(s => {
+          if (!isStaffActive(s) || !staffHasCapability(s, c.service_category)) return false;
+          const isSynthetic = /stf-mx0/i.test(`${s.id || ''} ${s.staffCode || ''} ${s.name || ''}`);
+          if (isSynthetic && String(s.id) !== String(c.preferred_staff_id)) return false;
+          return true;
+        });
         const staffOpts = '<option value="">Unassigned</option>' + eligibleStaff.map(s => {
           const sid = s.staffCode || s.id;
           const sel = (c.preferred_staff_id && (String(s.id) === String(c.preferred_staff_id) || String(s.staffCode) === String(c.preferred_staff_code))) ? 'selected' : '';

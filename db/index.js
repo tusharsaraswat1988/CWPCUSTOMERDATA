@@ -38,7 +38,9 @@ function getPool() {
       ssl: { rejectUnauthorized: process.env.ALLOW_INSECURE_DB_SSL === 'true' ? false : true },
       max: 10,
       connectionTimeoutMillis: 30000,
-      idleTimeoutMillis: 30000
+      idleTimeoutMillis: 30000,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10000
     });
 
     pool.on('error', (err) => {
@@ -48,12 +50,23 @@ function getPool() {
   return pool;
 }
 
+const TRANSIENT_PG_RE = /ECONNRESET|Connection terminated|timeout exceeded|ETIMEDOUT|EPIPE/i;
+
 /**
  * Execute a parameterized query against the connection pool
+ * with a single retry on transient socket/idle-connection drops.
  */
 async function query(text, params = []) {
   const p = getPool();
-  return p.query(text, params);
+  try {
+    return await p.query(text, params);
+  } catch (err) {
+    if (TRANSIENT_PG_RE.test(err && (err.message || err.code || ''))) {
+      console.warn('[Database Transient Retry]:', err.message || err.code);
+      return await p.query(text, params);
+    }
+    throw err;
+  }
 }
 
 /**

@@ -1070,6 +1070,10 @@
         return `<div class="cwp-v2-cust-activity-item"><span class="material-symbols-outlined cwp-v2-cust-activity-icon">assignment</span><div class="cwp-v2-cust-activity-info"><span class="cwp-v2-cust-activity-title">${escapeHtml(pkgOrSvc)} · ${escapeHtml(status)}${expiryBadge}</span><span class="cwp-v2-cust-activity-time">${escapeHtml(details)}</span><span class="cwp-v2-cust-activity-time">Payment: ${escapeHtml(b.payment_status || 'unpaid')}</span>${redeemBtnHtml}</div></div>`;
       }).join('')}</div>` : '<div class="cwp-v2-cust-activity-time">No active packages or bookings recorded for this customer.</div>';
       balanceEl.onclick = (e) => {
+        if (e.target.closest('[data-see-retry]')) {
+          loadCustomerSeeInspector(cust);
+          return;
+        }
         const btn = e.target.closest('[data-redeem-booking-id]');
         if (!btn) return;
         const bid = btn.getAttribute('data-redeem-booking-id');
@@ -1078,7 +1082,10 @@
         }
       };
     } catch (error) {
-      balanceEl.textContent = `Bookings unavailable: ${error.message}`;
+      balanceEl.innerHTML = `<div class="cwp-v2-cust-activity-time" style="color:#dc2626; display:flex; align-items:center; justify-content:space-between; gap:8px;"><span>Bookings unavailable: ${escapeHtml(error.message)}</span><button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" data-see-retry="1">Retry</button></div>`;
+      balanceEl.onclick = (e) => {
+        if (e.target.closest('[data-see-retry]')) loadCustomerSeeInspector(cust);
+      };
     }
 
     try {
@@ -1093,7 +1100,10 @@
               ${consumables.map(c => {
                 const avail = Math.max(0, Number(c.total_qty || 0) - Number(c.reserved_qty || 0) - Number(c.consumed_qty || 0));
                 const nextDue = c.next_due_date ? String(c.next_due_date).slice(0, 10) : 'On-demand';
-                return `<div class="cwp-v2-cust-activity-item"><span class="material-symbols-outlined cwp-v2-cust-activity-icon" style="color:${avail > 0 ? '#0284c7' : '#64748b'};">inventory_2</span><div class="cwp-v2-cust-activity-info"><span class="cwp-v2-cust-activity-title">${escapeHtml(c.service_name || c.service_category)} (${escapeHtml(c.package_name || 'Plan')})</span><span class="cwp-v2-cust-activity-time">Total: ${c.total_qty} · Scheduled: ${c.reserved_qty} · Done: ${c.consumed_qty} · Available: ${avail}</span><span class="cwp-v2-cust-activity-time">Cadence: ${escapeHtml(c.frequency || 'one_time')} · Next Due: ${escapeHtml(nextDue)}</span></div></div>`;
+                const schedBtn = avail > 0 && c.booking_id
+                  ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" style="margin-top:4px;" data-redeem-booking-id="${escapeHtml(c.booking_id)}">+ Schedule (${avail} left)</button>`
+                  : '';
+                return `<div class="cwp-v2-cust-activity-item"><span class="material-symbols-outlined cwp-v2-cust-activity-icon" style="color:${avail > 0 ? '#0284c7' : '#64748b'};">inventory_2</span><div class="cwp-v2-cust-activity-info"><span class="cwp-v2-cust-activity-title">${escapeHtml(c.service_name || c.service_category)} (${escapeHtml(c.package_name || 'Plan')})</span><span class="cwp-v2-cust-activity-time">Total: ${c.total_qty} · Scheduled: ${c.reserved_qty} · Done: ${c.consumed_qty} · Available: ${avail}</span><span class="cwp-v2-cust-activity-time">Cadence: ${escapeHtml(c.frequency || 'one_time')} · Next Due: ${escapeHtml(nextDue)}</span>${schedBtn}</div></div>`;
               }).join('')}
             </div>
           </div>`;
@@ -1111,7 +1121,10 @@
         return `<div class="cwp-v2-cust-activity-item"><span class="material-symbols-outlined cwp-v2-cust-activity-icon">${job.status === 'completed' ? 'check_circle' : 'event_note'}</span><div class="cwp-v2-cust-activity-info"><span class="cwp-v2-cust-activity-title">${escapeHtml(job.service_name_snapshot || job.service_type || 'Service booking')} · ${escapeHtml(job.status || 'unknown')}</span><span class="cwp-v2-cust-activity-time">${escapeHtml(scheduled)} · Staff ${escapeHtml(assignedStaff)} · Job ${escapeHtml(bookingId || '—')}</span><span class="cwp-v2-cust-activity-time">${executionText}${proofText}</span>${bookingId ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" data-customer-booking-id="${escapeHtml(bookingId)}">View Booking</button>` : ''}</div></div>`;
       }).join('')}</div>` : '<div class="cwp-v2-cust-activity-time">No recorded service jobs.</div>';
     } catch (error) {
-      historyEl.textContent = `Service history unavailable: ${error.message}`;
+      historyEl.innerHTML = `<div class="cwp-v2-cust-activity-time" style="color:#dc2626; display:flex; align-items:center; justify-content:space-between; gap:8px;"><span>Service history unavailable: ${escapeHtml(error.message)}</span><button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" data-see-retry="1">Retry</button></div>`;
+      historyEl.onclick = (e) => {
+        if (e.target.closest('[data-see-retry]')) loadCustomerSeeInspector(cust);
+      };
     }
 
     const tlEl = document.getElementById('v2CustTimelineBox');
@@ -1155,7 +1168,10 @@
           };
         }
       } catch (err) {
-        tlEl.textContent = `Timeline unavailable: ${err.message}`;
+        tlEl.innerHTML = `<div class="cwp-v2-cust-activity-time" style="color:#dc2626; display:flex; align-items:center; justify-content:space-between; gap:8px;"><span>Timeline unavailable: ${escapeHtml(err.message)}</span><button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" data-see-retry="1">Retry</button></div>`;
+        tlEl.onclick = (e) => {
+          if (e.target.closest('[data-see-retry]')) loadCustomerSeeInspector(cust);
+        };
       }
     }
   }

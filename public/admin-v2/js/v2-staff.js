@@ -1002,9 +1002,10 @@
           <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px 14px; display:flex; flex-direction:column; gap:6px; font-size:12.5px;">
             <div style="display:flex; justify-content:space-between; align-items:center;">
               <span>Login PIN: <strong id="v2StaffMaskedPin" style="font-family:monospace;">••••••</strong></span>
-              <div style="display:flex; gap:6px;">
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
                 <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" id="v2StaffBtnRevealPin">Reveal PIN</button>
                 <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" id="v2StaffBtnQuickResetPin">Reset PIN</button>
+                <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" id="v2StaffBtnResetSession" title="Revoke active device lock so staff can log in on a new device">Reset Session</button>
               </div>
             </div>
             ${showSecNotice ? `
@@ -1019,6 +1020,7 @@
 
       document.getElementById('v2StaffBtnRevealPin')?.addEventListener('click', () => revealStaffPin(s));
       document.getElementById('v2StaffBtnQuickResetPin')?.addEventListener('click', () => openResetPinModal(s));
+      document.getElementById('v2StaffBtnResetSession')?.addEventListener('click', () => unlockStaffAccount(s));
 
     } else if (activeTab === 'assignments') {
       const custList = s._assignedCustomers || [];

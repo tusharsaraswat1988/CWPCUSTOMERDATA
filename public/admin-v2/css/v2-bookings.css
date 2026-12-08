@@ -127,25 +127,25 @@
 .cwp-v2-bk-toolbar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
   background: var(--cwp-v2-sys-surface, #ffffff);
   border: 1px solid var(--cwp-v2-sys-outline-variant, #e2e8f0);
   border-radius: 8px;
-  padding: 8px 10px;
+  padding: 6px 8px;
 }
 
 .cwp-v2-bk-search-box {
   position: relative;
   display: flex;
   align-items: center;
-  flex: 1 1 220px;
-  min-width: 180px;
-  height: 38px;
+  flex: 1 1 160px;
+  min-width: 140px;
+  height: 36px;
   background: #ffffff;
   border: 1px solid #cbd5e1;
   border-radius: var(--cwp-v2-radius-md, 8px);
-  padding: 0 10px;
+  padding: 0 8px;
   gap: 6px;
 }
 
@@ -181,20 +181,20 @@
 }
 
 .cwp-v2-bk-filter-select {
-  height: 38px;
+  height: 36px;
   border: 1px solid #cbd5e1;
   border-radius: var(--cwp-v2-radius-md, 8px);
   background-color: #ffffff;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23334155' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E") !important;
   background-repeat: no-repeat !important;
-  background-position: calc(100% - 10px) center !important;
-  background-size: 14px 14px !important;
+  background-position: calc(100% - 8px) center !important;
+  background-size: 13px 13px !important;
   -webkit-appearance: none !important;
   -moz-appearance: none !important;
   appearance: none !important;
   color: #0f172a;
-  font-size: 13.5px;
-  padding: 0 32px 0 10px !important;
+  font-size: 12.5px;
+  padding: 0 26px 0 8px !important;
   outline: none;
   cursor: pointer;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
@@ -721,7 +721,9 @@
 #v2ModalAssignBooking .cwp-v2-input,
 #v2ModalCreateBooking .cwp-v2-input,
 #v2ModalCancelBooking .cwp-v2-input,
-#v2ModalFailBooking .cwp-v2-input {
+#v2ModalFailBooking .cwp-v2-input,
+#v2ModalRescheduleBooking .cwp-v2-input,
+#v2ModalDueConsumables .cwp-v2-input {
   width: 100%;
   box-sizing: border-box;
   height: 42px;
@@ -738,7 +740,9 @@
 #v2ModalAssignBooking .cwp-v2-select,
 #v2ModalCreateBooking .cwp-v2-select,
 #v2ModalCancelBooking .cwp-v2-select,
-#v2ModalFailBooking .cwp-v2-select {
+#v2ModalFailBooking .cwp-v2-select,
+#v2ModalRescheduleBooking .cwp-v2-select,
+#v2ModalDueConsumables .cwp-v2-select {
   width: 100%;
   box-sizing: border-box;
   height: 42px;
@@ -767,7 +771,9 @@
 #v2ModalAssignBooking .cwp-v2-select:hover:not(:disabled),
 #v2ModalCreateBooking .cwp-v2-select:hover:not(:disabled),
 #v2ModalCancelBooking .cwp-v2-select:hover:not(:disabled),
-#v2ModalFailBooking .cwp-v2-select:hover:not(:disabled) {
+#v2ModalFailBooking .cwp-v2-select:hover:not(:disabled),
+#v2ModalRescheduleBooking .cwp-v2-select:hover:not(:disabled),
+#v2ModalDueConsumables .cwp-v2-select:hover:not(:disabled) {
   border-color: #94a3b8 !important;
   background-color: #f8fafc !important;
 }
@@ -775,7 +781,9 @@
 #v2ModalAssignBooking .cwp-v2-select:focus,
 #v2ModalCreateBooking .cwp-v2-select:focus,
 #v2ModalCancelBooking .cwp-v2-select:focus,
-#v2ModalFailBooking .cwp-v2-select:focus {
+#v2ModalFailBooking .cwp-v2-select:focus,
+#v2ModalRescheduleBooking .cwp-v2-select:focus,
+#v2ModalDueConsumables .cwp-v2-select:focus {
   border-color: #2563eb !important;
   box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15) !important;
   background-color: #ffffff !important;
@@ -784,7 +792,9 @@
 #v2ModalAssignBooking select,
 #v2ModalCreateBooking select,
 #v2ModalCancelBooking select,
-#v2ModalFailBooking select {
+#v2ModalFailBooking select,
+#v2ModalRescheduleBooking select,
+#v2ModalDueConsumables select {
   -webkit-appearance: none !important;
   -moz-appearance: none !important;
   appearance: none !important;
@@ -793,7 +803,9 @@
 #v2ModalAssignBooking select::-ms-expand,
 #v2ModalCreateBooking select::-ms-expand,
 #v2ModalCancelBooking select::-ms-expand,
-#v2ModalFailBooking select::-ms-expand {
+#v2ModalFailBooking select::-ms-expand,
+#v2ModalRescheduleBooking select::-ms-expand,
+#v2ModalDueConsumables select::-ms-expand {
   display: none !important;
 }
 
@@ -842,7 +854,11 @@
 #v2ModalCancelBooking .cwp-v2-input:focus,
 #v2ModalCancelBooking .cwp-v2-select:focus,
 #v2ModalFailBooking .cwp-v2-input:focus,
-#v2ModalFailBooking .cwp-v2-select:focus {
+#v2ModalFailBooking .cwp-v2-select:focus,
+#v2ModalRescheduleBooking .cwp-v2-input:focus,
+#v2ModalRescheduleBooking .cwp-v2-select:focus,
+#v2ModalDueConsumables .cwp-v2-input:focus,
+#v2ModalDueConsumables .cwp-v2-select:focus {
   border-color: var(--cwp-v2-sys-primary, #1e40af);
   box-shadow: 0 0 0 2px rgba(30, 64, 175, 0.15);
   outline: none;
