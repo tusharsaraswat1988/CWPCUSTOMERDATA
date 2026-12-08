@@ -1546,6 +1546,103 @@
     }
   }
 
+  function renderCreateStep3Summary() {
+    const card = document.getElementById('v2BkStep3SummaryCard');
+    if (!card) return;
+    const custSel = document.getElementById('v2BkCreateCustomer');
+    const locSel = document.getElementById('v2BkCreateLocation');
+    const catSel = document.getElementById('v2BkCreateCategory');
+    const vehSel = document.getElementById('v2BkCreateVehicle');
+    const svcSel = document.getElementById('v2BkCreateService');
+    const pkgSel = document.getElementById('v2BkCreatePackage');
+    const priceInput = document.getElementById('v2BkCreatePrice');
+
+    const custLabel = custSel?.selectedOptions?.[0]?.textContent || '—';
+    const locLabel = locSel?.selectedOptions?.[0]?.textContent || '—';
+    const isRedeemed = Boolean(pkgSel && pkgSel.value);
+    const isSolar = catSel?.value === 'solar';
+    const assetLabel = isSolar
+      ? `${document.getElementById('v2BkCreatePanelCount')?.value || 10} Solar Panels`
+      : (vehSel?.selectedOptions?.[0]?.textContent || '—');
+    const svcLabel = isRedeemed
+      ? (pkgSel?.selectedOptions?.[0]?.textContent || 'Active Package Wash')
+      : (svcSel?.selectedOptions?.[0]?.textContent || '—');
+    const amountLabel = isRedeemed ? '₹0 (Package Covered)' : `₹${Number(priceInput?.value || 0).toLocaleString('en-IN')}`;
+
+    card.innerHTML = `
+      <div><div style="font-size:10.5px; color:#64748b; text-transform:uppercase; font-weight:600;">Customer</div><div style="font-weight:600; color:#0f172a;">${escapeHtml(custLabel)}</div></div>
+      <div><div style="font-size:10.5px; color:#64748b; text-transform:uppercase; font-weight:600;">Location</div><div style="font-weight:600; color:#0f172a;">${escapeHtml(locLabel)}</div></div>
+      <div><div style="font-size:10.5px; color:#64748b; text-transform:uppercase; font-weight:600;">Asset</div><div style="font-weight:600; color:#0f172a;">${escapeHtml(assetLabel)}</div></div>
+      <div><div style="font-size:10.5px; color:#64748b; text-transform:uppercase; font-weight:600;">Service / Plan</div><div style="font-weight:600; color:#0f172a;">${escapeHtml(svcLabel)}</div></div>
+      <div><div style="font-size:10.5px; color:#64748b; text-transform:uppercase; font-weight:600;">Payable</div><div style="font-weight:700; color:#1e40af;">${escapeHtml(amountLabel)}</div></div>
+    `;
+  }
+
+  function validateCreateStep(step) {
+    const customerId = document.getElementById('v2BkCreateCustomer')?.value || '';
+    const locationId = document.getElementById('v2BkCreateLocation')?.value || '';
+    if (step === 1) {
+      if (!customerId) {
+        showToast('Step 1: Please select a customer first.', 'warning');
+        return false;
+      }
+      if (!locationId) {
+        showToast('Step 1: Please select a service location / address.', 'warning');
+        return false;
+      }
+      return true;
+    }
+    if (step === 2) {
+      const pkgSel = document.getElementById('v2BkCreatePackage');
+      const isRedemption = Boolean(pkgSel && pkgSel.value);
+      if (isRedemption) return true;
+      const category = document.getElementById('v2BkCreateCategory')?.value || 'car_wash';
+      if (category === 'solar') {
+        const panels = parseInt(document.getElementById('v2BkCreatePanelCount')?.value, 10) || 0;
+        if (panels < 1) {
+          showToast('Step 2: Please enter the number of solar panels.', 'warning');
+          return false;
+        }
+      } else {
+        const vehicleId = document.getElementById('v2BkCreateVehicle')?.value || '';
+        if (!vehicleId) {
+          showToast('Step 2: Please select a customer vehicle.', 'warning');
+          return false;
+        }
+      }
+      const svcId = document.getElementById('v2BkCreateService')?.value || '';
+      if (!svcId) {
+        showToast('Step 2: Please select a specific service or plan.', 'warning');
+        return false;
+      }
+      return true;
+    }
+    return true;
+  }
+
+  function setCreateWizardStep(step) {
+    const target = Math.max(1, Math.min(3, Number(step) || 1));
+    state.createStep = target;
+    document.querySelectorAll('#v2ModalCreateBooking .cwp-v2-bk-step-pane').forEach(pane => {
+      const s = Number(pane.getAttribute('data-bk-step'));
+      pane.classList.toggle('is-active', s === target);
+    });
+    document.querySelectorAll('#v2BkCreateStepper .cwp-v2-bk-step-pill').forEach(pill => {
+      const s = Number(pill.getAttribute('data-bk-step-target'));
+      pill.classList.toggle('is-active', s === target);
+      pill.classList.toggle('is-done', s < target);
+    });
+    const backBtn = document.getElementById('v2BkCreateBackBtn');
+    const nextBtn = document.getElementById('v2BkCreateNextBtn');
+    const submitBtn = document.getElementById('v2BkCreateSubmitBtn');
+    if (backBtn) backBtn.style.display = target > 1 ? '' : 'none';
+    if (nextBtn) nextBtn.style.display = target < 3 ? '' : 'none';
+    if (submitBtn) submitBtn.style.display = target === 3 ? '' : 'none';
+    if (target === 3) renderCreateStep3Summary();
+    const modalBody = document.querySelector('#v2ModalCreateBooking .cwp-v2-modal-body');
+    if (modalBody) modalBody.scrollTop = 0;
+  }
+
   async function openCreateModal(preselectedCustomerId = '') {
     state.selectedSeeService = null;
     const form = document.getElementById('v2BkCreateForm');
@@ -1599,6 +1696,8 @@
       await loadBookingCustomerContext();
     }
 
+    setCreateWizardStep(1);
+
     if (window.CWP_ADMIN_V2.overlay) {
       window.CWP_ADMIN_V2.overlay.open('v2ModalCreateBooking');
     }
@@ -1612,6 +1711,7 @@
     await openCreateModal(customerId || '');
     if (bookingId) {
       applyPackageEntitlement(bookingId);
+      setCreateWizardStep(3);
     }
   }
 
@@ -2033,13 +2133,14 @@
   function syncBookingModalMode(isRedemptionMode) {
     const catCol = document.getElementById('v2BkNewBookingCategoryCol');
     const newSec = document.getElementById('v2BkNewBookingSection');
-    const locRow = document.getElementById('v2BkLocationRow');
+    const redeemedNotice = document.getElementById('v2BkStep2RedeemedNotice');
     const submitBtn = document.getElementById('v2BkCreateSubmitBtn');
 
     if (catCol) catCol.style.display = isRedemptionMode ? 'none' : '';
     if (newSec) newSec.style.display = isRedemptionMode ? 'none' : 'flex';
-    if (locRow) locRow.style.gridTemplateColumns = isRedemptionMode ? '1fr' : '1fr 1fr';
+    if (redeemedNotice) redeemedNotice.style.display = isRedemptionMode ? 'block' : 'none';
     if (submitBtn) submitBtn.textContent = isRedemptionMode ? 'Schedule Package Wash' : 'Create Booking';
+    if (state.createStep === 3) renderCreateStep3Summary();
   }
 
   function onBookingPackageChanged() {
@@ -2196,6 +2297,12 @@
   async function submitCreateModal(e) {
     e.preventDefault();
     if (state.isSubmitting) return;
+    if ((state.createStep || 1) < 3) {
+      if (validateCreateStep(state.createStep || 1)) {
+        setCreateWizardStep((state.createStep || 1) + 1);
+      }
+      return;
+    }
 
     const customerId = document.getElementById('v2BkCreateCustomer')?.value;
     const category = document.getElementById('v2BkCreateCategory')?.value || 'car_wash';
@@ -2952,6 +3059,29 @@
           pkgSel.value = '';
           onBookingPackageChanged();
         }
+      }
+    });
+    document.getElementById('v2BkCreateNextBtn')?.addEventListener('click', () => {
+      const cur = state.createStep || 1;
+      if (validateCreateStep(cur)) {
+        setCreateWizardStep(cur + 1);
+      }
+    });
+    document.getElementById('v2BkCreateBackBtn')?.addEventListener('click', () => {
+      setCreateWizardStep(Math.max(1, (state.createStep || 1) - 1));
+    });
+    document.getElementById('v2BkCreateStepper')?.addEventListener('click', (e) => {
+      const pill = e.target.closest('[data-bk-step-target]');
+      if (!pill) return;
+      const target = Number(pill.getAttribute('data-bk-step-target'));
+      const cur = state.createStep || 1;
+      if (target < cur) {
+        setCreateWizardStep(target);
+      } else if (target > cur) {
+        for (let s = cur; s < target; s++) {
+          if (!validateCreateStep(s)) return;
+        }
+        setCreateWizardStep(target);
       }
     });
     document.getElementById('v2BkCreateForm')?.addEventListener('submit', submitCreateModal);

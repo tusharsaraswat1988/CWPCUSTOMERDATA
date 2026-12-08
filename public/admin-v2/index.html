@@ -37,7 +37,7 @@
   <link rel="stylesheet" href="/admin-v2/css/v2-components.css?v=2.2.6">
   <link rel="stylesheet" href="/admin-v2/css/v2-customers.css?v=2.2.7">
   <link rel="stylesheet" href="/admin-v2/css/v2-staff.css?v=2.2.2">
-  <link rel="stylesheet" href="/admin-v2/css/v2-bookings.css?v=2.2.10">
+  <link rel="stylesheet" href="/admin-v2/css/v2-bookings.css?v=2.2.11">
   <link rel="stylesheet" href="/admin-v2/css/v2-leads.css?v=2.2.1">
   <link rel="stylesheet" href="/admin-v2/css/v2-track-staff.css?v=2.2.0">
   <link rel="stylesheet" href="/admin-v2/css/v2-clean-reports.css?v=2.2.0">
@@ -9624,149 +9624,201 @@
           </button>
         </div>
         <form id="v2BkCreateForm" style="display:flex; flex-direction:column; max-height:calc(88vh - 80px);">
-          <div class="cwp-v2-modal-body" style="overflow-y:auto; max-height:calc(88vh - 150px); padding:18px 24px; display:flex; flex-direction:column; gap:14px;">
+          <!-- Guided 3-Step Stepper -->
+          <div class="cwp-v2-bk-stepper" id="v2BkCreateStepper" role="tablist" aria-label="Booking creation steps">
+            <button type="button" class="cwp-v2-bk-step-pill is-active" data-bk-step-target="1">
+              <span class="cwp-v2-bk-step-num">1</span>
+              <span>Customer &amp; Location</span>
+            </button>
+            <span class="cwp-v2-bk-step-sep" aria-hidden="true">›</span>
+            <button type="button" class="cwp-v2-bk-step-pill" data-bk-step-target="2">
+              <span class="cwp-v2-bk-step-num">2</span>
+              <span>Service &amp; Plan</span>
+            </button>
+            <span class="cwp-v2-bk-step-sep" aria-hidden="true">›</span>
+            <button type="button" class="cwp-v2-bk-step-pill" data-bk-step-target="3">
+              <span class="cwp-v2-bk-step-num">3</span>
+              <span>Schedule &amp; Confirm</span>
+            </button>
+          </div>
 
-            <!-- Section 1: Customer & Vehicle / Asset -->
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
-              <div class="cwp-v2-field">
-                <label for="v2BkCreateCustomer" class="cwp-v2-field-label">1. Customer <span class="cwp-v2-req-star">*</span></label>
-                <input type="search" id="v2BkCreateCustomerSearch" class="cwp-v2-input" placeholder="Search customer name, phone or code..." style="margin-bottom:6px;" autocomplete="off" />
-                <select id="v2BkCreateCustomer" class="cwp-v2-select" required>
-                  <option value="">-- Select Customer --</option>
-                </select>
+          <div class="cwp-v2-modal-body" style="overflow-y:auto; max-height:calc(88vh - 200px); padding:18px 24px; display:flex; flex-direction:column; gap:14px;">
+
+            <!-- STEP 1: Customer & Service Location -->
+            <div class="cwp-v2-bk-step-pane is-active" data-bk-step="1">
+              <div class="cwp-v2-bk-step-intro">
+                <div class="cwp-v2-bk-step-intro-title">Step 1 of 3 — Who is this booking for &amp; where is the service?</div>
+                <div class="cwp-v2-bk-step-intro-sub">Search and select the customer first, then confirm their service address (or pick an active package wash if available).</div>
               </div>
 
-              <!-- Vehicle Field (Vehicle Services) -->
-              <div class="cwp-v2-field" id="v2BkCreateVehicleField">
-                <label for="v2BkCreateVehicle" class="cwp-v2-field-label">2. Customer Vehicle <span class="cwp-v2-req-star">*</span></label>
-                <select id="v2BkCreateVehicle" class="cwp-v2-select" required disabled>
-                  <option value="">Select customer first</option>
-                </select>
-              </div>
-
-              <!-- Solar Panels Field (Solar Cleaning) -->
-              <div class="cwp-v2-field" id="v2BkCreateSolarField" style="display:none;">
-                <label for="v2BkCreatePanelCount" class="cwp-v2-field-label">2. Number of Solar Panels <span class="cwp-v2-req-star">*</span></label>
-                <input type="number" id="v2BkCreatePanelCount" class="cwp-v2-input" min="1" step="1" value="10" placeholder="e.g. 10 panels" />
-              </div>
-            </div>
-
-            <!-- Active Package Entitlements Alert Banner -->
-            <div id="v2BkActivePackagesAlert" style="display:none; background:#eff6ff; border:1px solid #93c5fd; border-radius:8px; padding:10px 14px;"></div>
-
-            <!-- Section 2: Service Location & Service Category -->
-            <div id="v2BkLocationRow" style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
-              <div class="cwp-v2-field">
-                <label for="v2BkCreateLocation" class="cwp-v2-field-label">3. Service Location / Address <span class="cwp-v2-req-star">*</span></label>
-                <select id="v2BkCreateLocation" class="cwp-v2-select" required disabled>
-                  <option value="">Select customer first</option>
-                </select>
-              </div>
-              <div class="cwp-v2-field" id="v2BkNewBookingCategoryCol">
-                <label for="v2BkCreateCategory" class="cwp-v2-field-label">4. Service Category <span class="cwp-v2-req-star">*</span></label>
-                <select id="v2BkCreateCategory" class="cwp-v2-select" required>
-                  <option value="car_wash" selected>Car Washing</option>
-                  <option value="detailing">Detailing</option>
-                  <option value="solar">Solar Panel Cleaning</option>
-                  <option value="dcc">Daily Car Cleaning (DCC)</option>
-                </select>
-              </div>
-            </div>
-
-            <!-- New Paid Booking Details Group (hidden when redeeming an existing package wash) -->
-            <div id="v2BkNewBookingSection" style="display:flex; flex-direction:column; gap:14px;">
-              <!-- Section 3: Specific Service & Package Coverage -->
               <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
                 <div class="cwp-v2-field">
-                  <label for="v2BkCreateService" class="cwp-v2-field-label">5. Specific Service <span class="cwp-v2-req-star">*</span></label>
-                  <select id="v2BkCreateService" class="cwp-v2-select" required>
-                    <option value="">Select category first...</option>
-                  </select>
-                  <div id="v2BkCreateServiceSummary" class="cwp-v2-field-hint" aria-live="polite" style="font-size:11.5px; margin-top:4px; color:#64748b;"></div>
-                </div>
-                <div class="cwp-v2-field">
-                  <label for="v2BkCreatePackage" class="cwp-v2-field-label">6. Package Coverage / Booking</label>
-                  <select id="v2BkCreatePackage" class="cwp-v2-select">
-                    <option value="">One-time Booking (Pay per service)</option>
+                  <label for="v2BkCreateCustomer" class="cwp-v2-field-label">1. Customer <span class="cwp-v2-req-star">*</span></label>
+                  <input type="search" id="v2BkCreateCustomerSearch" class="cwp-v2-input" placeholder="Search customer name, phone or code..." style="margin-bottom:6px;" autocomplete="off" />
+                  <select id="v2BkCreateCustomer" class="cwp-v2-select" required>
+                    <option value="">-- Select Customer --</option>
                   </select>
                 </div>
-              </div>
 
-              <!-- Compatible Add-ons -->
-              <div class="cwp-v2-field">
-                <label class="cwp-v2-field-label">Add-ons Available</label>
-                <div id="v2BkCreateAddons" style="display:flex; flex-wrap:wrap; gap:8px; padding:10px 12px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; min-height:42px; font-size:12px; color:#64748b;">
-                  Select a service to view compatible add-ons.
+                <div class="cwp-v2-field" id="v2BkLocationRow">
+                  <label for="v2BkCreateLocation" class="cwp-v2-field-label">2. Service Location / Address <span class="cwp-v2-req-star">*</span></label>
+                  <select id="v2BkCreateLocation" class="cwp-v2-select" required disabled>
+                    <option value="">Select customer first</option>
+                  </select>
+                  <div class="cwp-v2-field-hint" style="font-size:11.5px; margin-top:4px; color:#64748b;">Customer addresses load automatically once a customer is chosen.</div>
                 </div>
               </div>
 
-              <!-- Live Booking Summary & Pricing Card -->
-              <div id="v2BkCreatePriceCard" style="background:#f1f5f9; border:1px solid #cbd5e1; border-radius:8px; padding:12px 16px;">
-                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-                  <div>
-                    <strong id="v2BkCardServiceName" style="font-size:13.5px; color:#0f172a;">Select a service</strong>
-                    <div id="v2BkCardAssetDetails" style="font-size:12px; color:#475569; margin-top:2px;">Rate calculated based on vehicle tier / panel count</div>
-                  </div>
-                  <div style="text-align:right;">
-                    <div style="font-size:11px; text-transform:uppercase; color:#64748b; font-weight:600;">Total Payable</div>
-                    <strong id="v2BkCardTotalAmount" style="font-size:18px; color:#1e40af;">₹0</strong>
-                  </div>
-                </div>
+              <!-- Active Package Entitlements Alert Banner -->
+              <div id="v2BkActivePackagesAlert" style="display:none; background:#eff6ff; border:1px solid #93c5fd; border-radius:8px; padding:10px 14px;"></div>
+            </div>
+
+            <!-- STEP 2: Service Category, Vehicle/Asset, Service/Package & Pricing -->
+            <div class="cwp-v2-bk-step-pane" data-bk-step="2">
+              <div class="cwp-v2-bk-step-intro">
+                <div class="cwp-v2-bk-step-intro-title">Step 2 of 3 — What service &amp; asset are we booking?</div>
+                <div class="cwp-v2-bk-step-intro-sub">Choose the service category, vehicle (or solar panel count), specific service/package, and any optional add-ons.</div>
               </div>
 
-              <!-- Financial Controls: Agreed Price & Payment Status -->
+              <div id="v2BkStep2RedeemedNotice" style="display:none; background:#f0fdf4; border:1px solid #86efac; border-radius:8px; padding:12px 14px; font-size:12.5px; color:#166534;">
+                <strong>Package Wash Redemption Selected (₹0)</strong> — This visit is covered by the customer's active package entitlement. Click <strong>Next</strong> to pick the date and staff, or switch back in Step 1.
+              </div>
+
               <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
+                <div class="cwp-v2-field" id="v2BkNewBookingCategoryCol">
+                  <label for="v2BkCreateCategory" class="cwp-v2-field-label">3. Service Category <span class="cwp-v2-req-star">*</span></label>
+                  <select id="v2BkCreateCategory" class="cwp-v2-select" required>
+                    <option value="car_wash" selected>Car Washing</option>
+                    <option value="detailing">Detailing</option>
+                    <option value="solar">Solar Panel Cleaning</option>
+                    <option value="dcc">Daily Car Cleaning (DCC)</option>
+                  </select>
+                </div>
+
+                <!-- Vehicle Field (Vehicle Services) -->
+                <div class="cwp-v2-field" id="v2BkCreateVehicleField">
+                  <label for="v2BkCreateVehicle" class="cwp-v2-field-label">4. Customer Vehicle <span class="cwp-v2-req-star">*</span></label>
+                  <select id="v2BkCreateVehicle" class="cwp-v2-select" required disabled>
+                    <option value="">Select customer first</option>
+                  </select>
+                </div>
+
+                <!-- Solar Panels Field (Solar Cleaning) -->
+                <div class="cwp-v2-field" id="v2BkCreateSolarField" style="display:none;">
+                  <label for="v2BkCreatePanelCount" class="cwp-v2-field-label">4. Number of Solar Panels <span class="cwp-v2-req-star">*</span></label>
+                  <input type="number" id="v2BkCreatePanelCount" class="cwp-v2-input" min="1" step="1" value="10" placeholder="e.g. 10 panels" />
+                </div>
+              </div>
+
+              <!-- New Paid Booking Details Group (hidden when redeeming an existing package wash) -->
+              <div id="v2BkNewBookingSection" style="display:flex; flex-direction:column; gap:14px;">
+                <!-- Section 3: Specific Service & Package Coverage -->
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
+                  <div class="cwp-v2-field">
+                    <label for="v2BkCreateService" class="cwp-v2-field-label">5. Specific Service <span class="cwp-v2-req-star">*</span></label>
+                    <select id="v2BkCreateService" class="cwp-v2-select" required>
+                      <option value="">Select category first...</option>
+                    </select>
+                    <div id="v2BkCreateServiceSummary" class="cwp-v2-field-hint" aria-live="polite" style="font-size:11.5px; margin-top:4px; color:#64748b;"></div>
+                  </div>
+                  <div class="cwp-v2-field">
+                    <label for="v2BkCreatePackage" class="cwp-v2-field-label">6. Package Coverage / Booking</label>
+                    <select id="v2BkCreatePackage" class="cwp-v2-select">
+                      <option value="">One-time Booking (Pay per service)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <!-- Compatible Add-ons -->
                 <div class="cwp-v2-field">
-                  <label for="v2BkCreatePrice" class="cwp-v2-field-label">Billed / Agreed Amount (₹)</label>
-                  <input type="number" id="v2BkCreatePrice" class="cwp-v2-input" min="0" step="1" placeholder="Auto-calculated from service" />
+                  <label class="cwp-v2-field-label">Add-ons Available</label>
+                  <div id="v2BkCreateAddons" style="display:flex; flex-wrap:wrap; gap:8px; padding:10px 12px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; min-height:42px; font-size:12px; color:#64748b;">
+                    Select a service to view compatible add-ons.
+                  </div>
+                </div>
+
+                <!-- Live Booking Summary & Pricing Card -->
+                <div id="v2BkCreatePriceCard" style="background:#f1f5f9; border:1px solid #cbd5e1; border-radius:8px; padding:12px 16px;">
+                  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                    <div>
+                      <strong id="v2BkCardServiceName" style="font-size:13.5px; color:#0f172a;">Select a service</strong>
+                      <div id="v2BkCardAssetDetails" style="font-size:12px; color:#475569; margin-top:2px;">Rate calculated based on vehicle tier / panel count</div>
+                    </div>
+                    <div style="text-align:right;">
+                      <div style="font-size:11px; text-transform:uppercase; color:#64748b; font-weight:600;">Total Payable</div>
+                      <strong id="v2BkCardTotalAmount" style="font-size:18px; color:#1e40af;">₹0</strong>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Financial Controls: Agreed Price & Payment Status -->
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
+                  <div class="cwp-v2-field">
+                    <label for="v2BkCreatePrice" class="cwp-v2-field-label">Billed / Agreed Amount (₹)</label>
+                    <input type="number" id="v2BkCreatePrice" class="cwp-v2-input" min="0" step="1" placeholder="Auto-calculated from service" />
+                  </div>
+                  <div class="cwp-v2-field">
+                    <label for="v2BkCreatePaymentStatus" class="cwp-v2-field-label">Payment Status</label>
+                    <select id="v2BkCreatePaymentStatus" class="cwp-v2-select">
+                      <option value="unpaid" selected>Pending / Unpaid</option>
+                      <option value="paid">Paid (Cash / UPI / Covered)</option>
+                      <option value="partial">Partially Paid</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- STEP 3: Schedule, Staff & Confirmation -->
+            <div class="cwp-v2-bk-step-pane" data-bk-step="3">
+              <div class="cwp-v2-bk-step-intro">
+                <div class="cwp-v2-bk-step-intro-title">Step 3 of 3 — When &amp; who should complete this job?</div>
+                <div class="cwp-v2-bk-step-intro-sub">Review the booking summary below, set the scheduled date and time slot, optionally assign a staff member, and confirm.</div>
+              </div>
+
+              <div id="v2BkStep3SummaryCard" class="cwp-v2-bk-step3-summary"></div>
+
+              <!-- Scheduling & Staff Assignment -->
+              <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:14px;">
+                <div class="cwp-v2-field">
+                  <label for="v2BkCreateDate" class="cwp-v2-field-label">Scheduled Date</label>
+                  <input type="date" id="v2BkCreateDate" class="cwp-v2-input">
                 </div>
                 <div class="cwp-v2-field">
-                  <label for="v2BkCreatePaymentStatus" class="cwp-v2-field-label">Payment Status</label>
-                  <select id="v2BkCreatePaymentStatus" class="cwp-v2-select">
-                    <option value="unpaid" selected>Pending / Unpaid</option>
-                    <option value="paid">Paid (Cash / UPI / Covered)</option>
-                    <option value="partial">Partially Paid</option>
+                  <label for="v2BkCreateTime" class="cwp-v2-field-label">Time Slot</label>
+                  <select id="v2BkCreateTime" class="cwp-v2-select">
+                    <option value="07:00 AM - 09:00 AM">07:00 AM - 09:00 AM (Early Morning)</option>
+                    <option value="09:00 AM - 11:00 AM" selected>09:00 AM - 11:00 AM (Morning)</option>
+                    <option value="11:00 AM - 01:00 PM">11:00 AM - 01:00 PM (Mid-Day)</option>
+                    <option value="02:00 PM - 04:00 PM">02:00 PM - 04:00 PM (Afternoon)</option>
+                    <option value="04:00 PM - 06:00 PM">04:00 PM - 06:00 PM (Late Afternoon)</option>
+                    <option value="06:00 PM - 08:00 PM">06:00 PM - 08:00 PM (Evening)</option>
+                    <option value="Flexible / Anytime">Flexible / Anytime</option>
+                  </select>
+                </div>
+                <div class="cwp-v2-field">
+                  <label for="v2BkCreateStaff" class="cwp-v2-field-label">Assign Staff (Optional)</label>
+                  <select id="v2BkCreateStaff" class="cwp-v2-select">
+                    <option value="">Assign Later (Leave Unassigned)</option>
                   </select>
                 </div>
               </div>
-            </div>
 
-            <!-- Scheduling & Staff Assignment -->
-            <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:14px;">
+              <!-- Special Instructions -->
               <div class="cwp-v2-field">
-                <label for="v2BkCreateDate" class="cwp-v2-field-label">Scheduled Date</label>
-                <input type="date" id="v2BkCreateDate" class="cwp-v2-input">
+                <label for="v2BkCreateNotes" class="cwp-v2-field-label">Special Instructions (Optional)</label>
+                <input type="text" id="v2BkCreateNotes" class="cwp-v2-input" placeholder="Parking pillar, gate code, or customer notes">
               </div>
-              <div class="cwp-v2-field">
-                <label for="v2BkCreateTime" class="cwp-v2-field-label">Time Slot</label>
-                <select id="v2BkCreateTime" class="cwp-v2-select">
-                  <option value="07:00 AM - 09:00 AM">07:00 AM - 09:00 AM (Early Morning)</option>
-                  <option value="09:00 AM - 11:00 AM" selected>09:00 AM - 11:00 AM (Morning)</option>
-                  <option value="11:00 AM - 01:00 PM">11:00 AM - 01:00 PM (Mid-Day)</option>
-                  <option value="02:00 PM - 04:00 PM">02:00 PM - 04:00 PM (Afternoon)</option>
-                  <option value="04:00 PM - 06:00 PM">04:00 PM - 06:00 PM (Late Afternoon)</option>
-                  <option value="06:00 PM - 08:00 PM">06:00 PM - 08:00 PM (Evening)</option>
-                  <option value="Flexible / Anytime">Flexible / Anytime</option>
-                </select>
-              </div>
-              <div class="cwp-v2-field">
-                <label for="v2BkCreateStaff" class="cwp-v2-field-label">Assign Staff (Optional)</label>
-                <select id="v2BkCreateStaff" class="cwp-v2-select">
-                  <option value="">Assign Later (Leave Unassigned)</option>
-                </select>
-              </div>
-            </div>
-
-            <!-- Special Instructions -->
-            <div class="cwp-v2-field">
-              <label for="v2BkCreateNotes" class="cwp-v2-field-label">Special Instructions (Optional)</label>
-              <input type="text" id="v2BkCreateNotes" class="cwp-v2-input" placeholder="Parking pillar, gate code, or customer notes">
             </div>
 
           </div>
-          <div class="cwp-v2-modal-footer">
+          <div class="cwp-v2-modal-footer" style="justify-content:space-between;">
             <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary" data-overlay-close>Cancel</button>
-            <button type="submit" id="v2BkCreateSubmitBtn" class="cwp-v2-btn cwp-v2-btn-primary">Create Booking</button>
+            <div style="display:flex; gap:8px; align-items:center;">
+              <button type="button" id="v2BkCreateBackBtn" class="cwp-v2-btn cwp-v2-btn-secondary" style="display:none;">← Back</button>
+              <button type="button" id="v2BkCreateNextBtn" class="cwp-v2-btn cwp-v2-btn-primary">Next Step →</button>
+              <button type="submit" id="v2BkCreateSubmitBtn" class="cwp-v2-btn cwp-v2-btn-primary" style="display:none;">Create Booking</button>
+            </div>
           </div>
         </form>
       </div>
@@ -10342,7 +10394,7 @@
   <script src="/admin-v2/js/v2-shell.js?v=2.1.5"></script>
   <script src="/admin-v2/js/v2-customers.js?v=2.5.28"></script>
   <script src="/admin-v2/js/v2-staff.js?v=2.4.1"></script>
-  <script src="/admin-v2/js/v2-bookings.js?v=2.3.14"></script>
+  <script src="/admin-v2/js/v2-bookings.js?v=2.3.15"></script>
   <script src="/admin-v2/js/v2-leads.js?v=2.2.3"></script>
   <script src="/admin-v2/js/v2-track-staff.js?v=2.1.3"></script>
   <script src="/admin-v2/js/v2-clean-reports.js?v=2.2.2"></script>
