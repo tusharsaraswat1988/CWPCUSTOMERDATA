@@ -340,13 +340,17 @@
 }
 
 .cwp-v2-staff-table tbody tr.is-selected td {
-  background: #eff6ff !important;
+  background: #dbeafe !important;
   color: #1e3a8a;
-  border-bottom-color: #dbeafe;
+  border-bottom-color: #93c5fd;
+}
+
+.cwp-v2-staff-table tbody tr.is-selected:hover td {
+  background: #cfe4fe !important;
 }
 
 .cwp-v2-staff-table tbody tr.is-selected td:first-child {
-  box-shadow: inset 3px 0 0 #1e40af;
+  box-shadow: inset 4px 0 0 #1d4ed8;
 }
 
 .cwp-v2-staff-cell-name {

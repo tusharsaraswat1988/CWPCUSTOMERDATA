@@ -467,8 +467,22 @@
   background: #f8fafc;
 }
 
-.cwp-v2-bk-table tbody tr.is-selected-row {
-  background: #eff6ff;
+.cwp-v2-bk-table tbody tr.is-selected-row,
+.cwp-v2-bk-table tbody tr.is-selected-row td {
+  background: #dbeafe !important;
+  border-bottom-color: #93c5fd;
+}
+
+.cwp-v2-bk-table tbody tr.is-selected-row:hover td {
+  background: #cfe4fe !important;
+}
+
+.cwp-v2-bk-table tbody tr.is-selected-row td:first-child {
+  box-shadow: inset 4px 0 0 #1d4ed8;
+}
+
+.cwp-v2-bk-table tbody tr.is-selected-row .cwp-v2-bk-cell-primary {
+  color: #1e3a8a;
 }
 
 .cwp-v2-bk-table tbody tr.is-checked-row {

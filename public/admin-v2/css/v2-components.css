@@ -1046,14 +1046,19 @@
   background-color: var(--cwp-v2-table-row-hover-bg);
 }
 
-/* Selected Row (Restrained blue-50 tint, avoids saturated full blue) */
+/* Selected Row (Crisp high-contrast selection across shared tables) */
 .cwp-v2-table tbody tr.is-selected td {
-  background-color: var(--cwp-v2-table-row-selected-bg);
-  border-bottom-color: var(--cwp-v2-table-row-selected-border);
+  background-color: #dbeafe !important;
+  border-bottom-color: #93c5fd;
+  color: #1e3a8a;
+}
+
+.cwp-v2-table tbody tr.is-selected td:first-child {
+  box-shadow: inset 4px 0 0 #1d4ed8;
 }
 
 .cwp-v2-table tbody tr.is-selected:hover td {
-  background-color: #e6f0fd;
+  background-color: #cfe4fe !important;
 }
 
 /* Disabled Row */
