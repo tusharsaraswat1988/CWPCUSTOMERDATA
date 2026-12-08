@@ -641,8 +641,7 @@
   function bindAccountModals() {
     const openSecBtn = document.getElementById('v2OpenSecurityCenterBtn');
     const openLogoutBtns = [
-      document.getElementById('v2OpenLogoutBtn'),
-      document.getElementById('v2SidebarLogoutBtn')
+      document.getElementById('v2OpenLogoutBtn')
     ].filter(Boolean);
     const profileMenu = document.getElementById('v2ProfileMenu');
 

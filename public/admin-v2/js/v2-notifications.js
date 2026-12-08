@@ -130,29 +130,29 @@
       api.request('getDailyCleanAssignments', {}),
       api.request('getStaffTrackingSummary', {}),
       api.request('getUnassignedDccVehicles', {}),
-      api.request('getAllRoutes', {})
+      api.request('getAllRoutes', {}),
+      api.request('getServices', {}),
+      api.request('getPackages', {}),
+      api.request('getAddons', {})
     ]);
 
-    if (results[0].status === 'fulfilled' && Array.isArray(results[0].value)) {
-      const custs = results[0].value;
+    if (results[0].status === 'fulfilled' && results[0].value) {
+      const custVal = results[0].value;
+      const custs = Array.isArray(custVal) ? custVal : (Array.isArray(custVal.records) ? custVal.records : []);
       state.snapshots.customers = custs;
       setNavBadge('v2BadgeRecords', formatCapCount(custs.length, 500));
-      const serviceCount = custs.filter(c => {
-        const activeFlag = c.active !== false && c.active !== 'No' && c.active !== 'Inactive';
-        const hasCategory = c.serviceCategory && String(c.serviceCategory).toLowerCase() !== 'none';
-        return activeFlag && (hasCategory || c.category || c.serviceType || c.vehicle || c.carNo);
-      }).length;
-      setNavBadge('v2BadgeServiceAssign', String(serviceCount));
     }
 
-    if (results[1].status === 'fulfilled' && Array.isArray(results[1].value)) {
-      const leads = results[1].value;
+    if (results[1].status === 'fulfilled' && results[1].value) {
+      const leadVal = results[1].value;
+      const leads = Array.isArray(leadVal) ? leadVal : (Array.isArray(leadVal.leads) ? leadVal.leads : (Array.isArray(leadVal.records) ? leadVal.records : []));
       state.snapshots.leads = leads;
       setNavBadge('v2BadgeLeads', formatCapCount(leads.length, 500));
     }
 
-    if (results[2].status === 'fulfilled' && Array.isArray(results[2].value)) {
-      const staff = results[2].value;
+    if (results[2].status === 'fulfilled' && results[2].value) {
+      const staffVal = results[2].value;
+      const staff = Array.isArray(staffVal) ? staffVal : (Array.isArray(staffVal.staff) ? staffVal.staff : (Array.isArray(staffVal.records) ? staffVal.records : []));
       state.snapshots.staff = staff;
       const activeStaff = staff.filter(s => s.active !== false && s.active !== 'No' && s.active !== 'Inactive').length;
       setNavBadge('v2BadgeStaff', String(activeStaff));
@@ -209,6 +209,11 @@
       setNavBadge('v2BadgeSpecialJobs', String(todayJobs));
       const sjBadgeEl = document.getElementById('v2BadgeSpecialJobs');
       if (sjBadgeEl) sjBadgeEl.title = `${todayJobs} service jobs for Today`;
+      const openBookingsCount = jobs.filter(j => {
+        const st = String(j.status || '').toLowerCase();
+        return !['completed', 'verified', 'cancelled', 'failed', 'skipped'].includes(st);
+      }).length;
+      setNavBadge('v2BadgeServiceAssign', String(openBookingsCount));
     }
 
     if (results[5].status === 'fulfilled' && results[5].value) {
@@ -237,6 +242,24 @@
         : (unassignedRes && Array.isArray(unassignedRes.vehicles) ? unassignedRes.vehicles : []);
       state.snapshots.unassignedVehicles = unassignedList;
       setNavBadge('v2BadgeSequence', String(routes.length));
+    }
+
+    if (results[9]?.status === 'fulfilled' && results[9].value) {
+      const svcVal = results[9].value;
+      const svcs = Array.isArray(svcVal) ? svcVal : (Array.isArray(svcVal.services) ? svcVal.services : []);
+      setNavBadge('v2BadgeSeeServices', String(svcs.filter(s => s.is_active !== false).length));
+    }
+
+    if (results[10]?.status === 'fulfilled' && results[10].value) {
+      const pkgVal = results[10].value;
+      const pkgs = Array.isArray(pkgVal) ? pkgVal : (Array.isArray(pkgVal.packages) ? pkgVal.packages : (Array.isArray(pkgVal.catalog) ? pkgVal.catalog : []));
+      setNavBadge('v2BadgeSeePackages', String(pkgs.filter(p => p.is_active !== false && !/pkg-mx0|p-mx0|TEST/i.test(p.name || '')).length));
+    }
+
+    if (results[11]?.status === 'fulfilled' && results[11].value) {
+      const addonVal = results[11].value;
+      const addons = Array.isArray(addonVal) ? addonVal : (Array.isArray(addonVal.addons) ? addonVal.addons : []);
+      setNavBadge('v2BadgeSeeAddons', String(addons.filter(a => a.is_active !== false).length));
     }
 
     state.lastSyncAt = new Date();

@@ -88,7 +88,7 @@
   --cwp-v2-sidebar-text-active: #ffffff;
   --cwp-v2-sidebar-item-hover: rgba(255, 255, 255, 0.05);
   --cwp-v2-sidebar-item-active: var(--cwp-v2-ref-blue-600);
-  --cwp-v2-sidebar-width: 250px;
+  --cwp-v2-sidebar-width: 268px;
   --cwp-v2-sidebar-width-collapsed: 68px;
 
   /* Locked Decision #2: Contextual Header */

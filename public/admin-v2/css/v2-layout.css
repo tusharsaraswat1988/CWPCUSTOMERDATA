@@ -123,12 +123,27 @@
 /* Sidebar Navigation & Collapsible Groups */
 .cwp-v2-sidebar-nav {
   flex: 1;
-  padding: var(--cwp-v2-space-3) var(--cwp-v2-space-2);
+  padding: 10px 8px;
   display: flex;
   flex-direction: column;
   gap: 6px;
   overflow-y: auto;
   overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+
+.cwp-v2-sidebar-nav::-webkit-scrollbar {
+  width: 4px;
+}
+
+.cwp-v2-sidebar-nav::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.cwp-v2-sidebar-nav::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
 }
 
 .cwp-v2-nav-group {
@@ -192,14 +207,15 @@
 .cwp-v2-nav-item {
   display: flex;
   align-items: center;
-  gap: var(--cwp-v2-space-3);
-  min-height: 36px;
-  padding: 6px var(--cwp-v2-space-3);
+  gap: 9px;
+  min-height: 34px;
+  padding: 5px 10px;
   border-radius: var(--cwp-v2-radius-md);
   color: var(--cwp-v2-sidebar-text);
   font-family: inherit;
-  font-size: var(--cwp-v2-text-sm);
-  font-weight: 500;
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: -0.005em;
   cursor: pointer;
   transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
   border: 1px solid transparent;
@@ -217,12 +233,12 @@
 .cwp-v2-nav-item.is-active {
   background-color: var(--cwp-v2-sidebar-item-active);
   color: #ffffff;
-  font-weight: 600;
+  font-weight: 500;
   box-shadow: 0 1px 3px rgba(37, 99, 235, 0.45);
 }
 
 .cwp-v2-nav-item .material-symbols-outlined {
-  font-size: 20px;
+  font-size: 18px;
   color: inherit;
   flex-shrink: 0;
 }
@@ -237,13 +253,13 @@
 
 .cwp-v2-nav-badge {
   margin-left: auto;
-  font-size: 11px;
+  font-size: 10.5px;
   line-height: 1.2;
-  padding: 2px 7px;
+  padding: 1px 6px;
   border-radius: var(--cwp-v2-radius-full);
   background: rgba(255, 255, 255, 0.12);
   color: #f8fafc;
-  font-weight: 600;
+  font-weight: 500;
   flex-shrink: 0;
 }
 
