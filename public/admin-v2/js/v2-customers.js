@@ -895,50 +895,59 @@
     const staffName = cust.staffName || (cust.staffId ? `Staff ID ${cust.staffId}` : 'Unassigned');
 
     panel.innerHTML = `
-      <!-- 8.1 Header -->
-      <div class="cwp-v2-cust-detail-header">
-        <div class="cwp-v2-cust-detail-title-box">
-          <div class="cwp-v2-cust-avatar">${initials}</div>
-          <div class="cwp-v2-cust-detail-name-wrap">
-            <h2 class="cwp-v2-cust-detail-name">${name}</h2>
-            <div class="cwp-v2-cust-detail-phone-row">
-              <span>${phoneDisplay}</span>
-              ${statusBadge}
+      <!-- 8.1 Pinned Header & Segmented Tabs -->
+      <div class="cwp-v2-cust-detail-pinned-top">
+        <div class="cwp-v2-cust-detail-header">
+          <div class="cwp-v2-cust-detail-title-box">
+            <div class="cwp-v2-cust-avatar">${initials}</div>
+            <div class="cwp-v2-cust-detail-name-wrap">
+              <h2 class="cwp-v2-cust-detail-name">${name}</h2>
+              <div class="cwp-v2-cust-detail-phone-row">
+                <span>${phoneDisplay}</span>
+                ${statusBadge}
+              </div>
             </div>
+          </div>
+          <div class="cwp-v2-cust-detail-actions">
+            ${cleanPhone ? `
+              <a href="https://wa.me/91${cleanPhone}" target="_blank" rel="noopener" class="cwp-v2-cust-action-btn" title="Send WhatsApp">
+                <span class="material-symbols-outlined" style="color:#16a34a;">chat</span>
+              </a>
+              <a href="tel:${cleanPhone}" class="cwp-v2-cust-action-btn" title="Call">
+                <span class="material-symbols-outlined">call</span>
+              </a>
+            ` : ''}
+            <button type="button" class="cwp-v2-cust-action-btn" id="v2BtnEditCustomer" title="Edit Customer">
+              <span class="material-symbols-outlined">edit</span>
+            </button>
+            <div style="position:relative; display:inline-block;">
+              <button type="button" class="cwp-v2-cust-action-btn" id="v2BtnCustOverflow" title="More Actions">
+                <span class="material-symbols-outlined">more_vert</span>
+              </button>
+              <div id="v2CustOverflowMenu" style="display:none; position:absolute; right:0; top:100%; background:#fff; border:1px solid #e2e8f0; border-radius:6px; box-shadow:0 4px 6px rgba(0,0,0,0.1); z-index:10; min-width:160px; padding:4px 0;">
+                <button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-sm" style="width:100%; text-align:left; justify-content:flex-start; border-radius:0;" id="v2OverflowToggleActive">
+                  <span class="material-symbols-outlined" style="font-size:16px;">${isActive ? 'pause_circle' : 'play_circle'}</span>
+                  <span>${isActive ? 'Suspend Account' : 'Activate Account'}</span>
+                </button>
+                <button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-sm" style="width:100%; text-align:left; justify-content:flex-start; border-radius:0; color:#dc2626;" id="v2OverflowDelete">
+                  <span class="material-symbols-outlined" style="font-size:16px;">delete</span>
+                  <span>Delete Customer</span>
+                </button>
+              </div>
+            </div>
+            <button type="button" class="cwp-v2-cust-action-btn" id="v2BtnCloseDetailPanel" title="Close details" aria-label="Close customer details">
+              <span class="material-symbols-outlined">close</span>
+            </button>
           </div>
         </div>
-        <div class="cwp-v2-cust-detail-actions">
-          ${cleanPhone ? `
-            <a href="https://wa.me/91${cleanPhone}" target="_blank" rel="noopener" class="cwp-v2-cust-action-btn" title="Send WhatsApp">
-              <span class="material-symbols-outlined" style="color:#16a34a;">chat</span>
-            </a>
-            <a href="tel:${cleanPhone}" class="cwp-v2-cust-action-btn" title="Call">
-              <span class="material-symbols-outlined">call</span>
-            </a>
-          ` : ''}
-          <button type="button" class="cwp-v2-cust-action-btn" id="v2BtnEditCustomer" title="Edit Customer">
-            <span class="material-symbols-outlined">edit</span>
-          </button>
-          <div style="position:relative; display:inline-block;">
-            <button type="button" class="cwp-v2-cust-action-btn" id="v2BtnCustOverflow" title="More Actions">
-              <span class="material-symbols-outlined">more_vert</span>
-            </button>
-            <div id="v2CustOverflowMenu" style="display:none; position:absolute; right:0; top:100%; background:#fff; border:1px solid #e2e8f0; border-radius:6px; box-shadow:0 4px 6px rgba(0,0,0,0.1); z-index:10; min-width:160px; padding:4px 0;">
-              <button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-sm" style="width:100%; text-align:left; justify-content:flex-start; border-radius:0;" id="v2OverflowToggleActive">
-                <span class="material-symbols-outlined" style="font-size:16px;">${isActive ? 'pause_circle' : 'play_circle'}</span>
-                <span>${isActive ? 'Suspend Account' : 'Activate Account'}</span>
-              </button>
-              <button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-sm" style="width:100%; text-align:left; justify-content:flex-start; border-radius:0; color:#dc2626;" id="v2OverflowDelete">
-                <span class="material-symbols-outlined" style="font-size:16px;">delete</span>
-                <span>Delete Customer</span>
-              </button>
-            </div>
-          </div>
-          <button type="button" class="cwp-v2-cust-action-btn" id="v2BtnCloseDetailPanel" title="Close details" aria-label="Close customer details">
-            <span class="material-symbols-outlined">close</span>
-          </button>
+        <div class="cwp-v2-cust-detail-tabs" id="v2CustDetailTabs" role="tablist">
+          <button type="button" class="cwp-v2-cust-detail-tab is-active" data-cust-tab="overview" role="tab" aria-selected="true">Overview &amp; Usage</button>
+          <button type="button" class="cwp-v2-cust-detail-tab" data-cust-tab="history" role="tab" aria-selected="false">Service History</button>
+          <button type="button" class="cwp-v2-cust-detail-tab" data-cust-tab="logs" role="tab" aria-selected="false">Activity &amp; Logs</button>
         </div>
       </div>
+
+      <div class="cwp-v2-cust-tab-pane is-active" data-cust-tab-pane="overview">
 
       <!-- 8.2 Customer Summary -->
       <div class="cwp-v2-cust-summary-grid">
@@ -1014,21 +1023,43 @@
         <div class="cwp-v2-cust-section-title"><span>Active Bookings &amp; Packages</span></div>
         <div id="v2CustSeeBalance" aria-live="polite">Loading bookings…</div>
       </div>
-      <div>
-        <div class="cwp-v2-cust-section-title"><span>Service &amp; Job History</span></div>
-        <div id="v2CustSeeHistory" aria-live="polite">Loading recorded service history…</div>
       </div>
-      <div>
-        <div class="cwp-v2-cust-section-title">
-          <span>Complete Timeline &amp; Incident Logs</span>
-          <div id="v2CustTimelineFilters" style="display:flex; gap:4px;">
-            <button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-xs" data-tl-filter="all">All</button>
-            <button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" data-tl-filter="reschedule_exception">Reschedules &amp; Exceptions</button>
-          </div>
+
+      <div class="cwp-v2-cust-tab-pane" data-cust-tab-pane="history">
+        <div>
+          <div class="cwp-v2-cust-section-title"><span>Service &amp; Job History</span></div>
+          <div id="v2CustSeeHistory" aria-live="polite">Loading recorded service history…</div>
         </div>
-        <div id="v2CustTimelineBox" aria-live="polite">Loading audit timeline…</div>
+      </div>
+
+      <div class="cwp-v2-cust-tab-pane" data-cust-tab-pane="logs">
+        <div>
+          <div class="cwp-v2-cust-section-title" style="flex-wrap:wrap; gap:8px;">
+            <span>Activity &amp; Incident Logs</span>
+            <div id="v2CustTimelineFilters" style="display:flex; gap:6px;">
+              <button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-xs" data-tl-filter="all">All</button>
+              <button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" data-tl-filter="reschedule_exception">Reschedules &amp; Exceptions</button>
+            </div>
+          </div>
+          <div id="v2CustTimelineBox" aria-live="polite">Loading activity logs…</div>
+        </div>
       </div>
     `;
+
+    document.getElementById('v2CustDetailTabs')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-cust-tab]');
+      if (!btn) return;
+      const target = btn.getAttribute('data-cust-tab');
+      document.querySelectorAll('#v2CustDetailTabs .cwp-v2-cust-detail-tab').forEach(b => {
+        const active = b === btn;
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+      document.querySelectorAll('#v2CustDetailScroll .cwp-v2-cust-tab-pane').forEach(p => {
+        p.classList.toggle('is-active', p.getAttribute('data-cust-tab-pane') === target);
+      });
+      panel.scrollTop = 0;
+    });
 
     bindDetailPanelEvents(cust);
     loadCustomerSeeInspector(cust);
