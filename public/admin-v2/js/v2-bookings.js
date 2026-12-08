@@ -3129,7 +3129,7 @@
                 ${isOverdue ? '<span class="cwp-v2-badge is-danger" style="font-size:10px; margin-left:4px;">Overdue</span>' : ''}
               </div>
               <div style="font-size:11.5px; color:#64748b; margin-top:2px;">
-                ${escapeHtml(c.package_name || 'Plan')} · ${escapeHtml(c.panel_count ? `${c.panel_count} Panels` : (c.registration_no || 'Vehicle'))} · Available: ${c.available_qty}/${c.total_qty} · Cadence: ${escapeHtml(c.frequency || 'one_time')}
+                ${escapeHtml(c.package_name || 'Plan')} · ${escapeHtml(c.panel_count ? `${c.panel_count} Panels` : (c.registration_no || 'Vehicle'))} · Left: ${c.available_qty}/${c.total_qty} · Schedule: ${escapeHtml(c.frequency || 'one-time')}
               </div>
             </div>
             <input type="date" class="cwp-v2-input v2-bk-due-date" value="${escapeHtml(dueStr < todayIso ? todayIso : dueStr)}" style="width:136px; height:34px; font-size:12px;" />

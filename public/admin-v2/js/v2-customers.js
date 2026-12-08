@@ -1039,6 +1039,24 @@
     const historyEl = document.getElementById('v2CustSeeHistory');
     if (!balanceEl || !historyEl) return;
     const customerId = cust.id;
+    const formatSchedule = (freq) => {
+      const f = String(freq || '').toLowerCase();
+      if (f === 'daily') return 'Daily';
+      if (f === 'alternate') return 'Alternate Days';
+      if (f === 'weekly') return 'Weekly';
+      if (f === 'biweekly') return 'Every 2 Weeks';
+      if (f === 'monthly') return 'Monthly';
+      if (f === 'one_time' || !f) return 'One-Time';
+      return freq;
+    };
+    const formatCategoryTag = (cat) => {
+      const c = String(cat || '').toLowerCase();
+      if (c === 'dcc') return { label: 'DCC (Daily Cleaning)', bg: '#eff6ff', color: '#1d4ed8' };
+      if (c === 'car_wash') return { label: 'Car Wash', bg: '#f0f9ff', color: '#0369a1' };
+      if (c === 'solar') return { label: 'Solar Cleaning', bg: '#fffbeb', color: '#b45309' };
+      if (c === 'detailing') return { label: 'Detailing', bg: '#f5f3ff', color: '#6d28d9' };
+      return { label: cat || 'Service', bg: '#f1f5f9', color: '#334155' };
+    };
     try {
       const res = await window.CWP_ADMIN_V2.api.request('getBookings', { customerId });
       if (document.getElementById('v2CustSeeBalance') !== balanceEl) return;
@@ -1056,18 +1074,31 @@
           : (daysLeft <= 5 ? `<span class="cwp-v2-badge is-warning" style="font-size:10px; margin-left:6px;">${daysLeft}d left</span>`
           : `<span class="cwp-v2-badge is-neutral" style="font-size:10px; margin-left:6px;">${daysLeft}d left</span>`)));
         const assetDesc = b.registration_no ? `Vehicle ${b.registration_no} (${b.seater_type === '5_plus_seater' ? '5+ Seater' : '5 Seater'})` : (b.panel_count ? `Solar (${b.panel_count} panels)` : 'Standard');
-        const freqText = b.frequency ? `Cadence: ${b.frequency}` : '';
+        const freqText = b.frequency ? `Schedule: ${formatSchedule(b.frequency)}` : '';
+        const totalNum = Number(b.total_count ?? 0);
         const remNum = Number(b.remaining_count ?? 0);
-        const remainingText = (b.remaining_count !== null && b.remaining_count !== undefined) ? `Remaining ${remNum}/${b.total_count || '—'}` : '';
+        const doneNum = totalNum > 0 ? Math.max(0, totalNum - remNum) : 0;
+        const pct = totalNum > 0 ? Math.min(100, Math.round((doneNum / totalNum) * 100)) : 0;
         const dateText = b.start_date ? `Valid: ${String(b.start_date).slice(0, 10)}${endStr ? ` → ${endStr}` : ''}` : '';
         const priceText = b.price_charged ? `₹${Number(b.price_charged).toLocaleString('en-IN')}` : '';
         const staffText = b.assigned_dcc_staff_name ? `Staff: ${b.assigned_dcc_staff_name}` : '';
-        const details = [assetDesc, freqText, remainingText, dateText, priceText, staffText].filter(Boolean).join(' · ');
+        const details = [assetDesc, freqText, dateText, priceText, staffText].filter(Boolean).join(' · ');
+        const progressHtml = totalNum > 0
+          ? `<div style="margin-top:4px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:5px 8px;">
+               <div style="display:flex; justify-content:space-between; font-size:11px; font-weight:600; color:#1e293b; margin-bottom:3px;">
+                 <span>Used: ${doneNum} / ${totalNum}</span>
+                 <span style="color:#0369a1;">${remNum} Left</span>
+               </div>
+               <div style="height:5px; background:#e2e8f0; border-radius:999px; overflow:hidden;">
+                 <div style="width:${pct}%; height:100%; background:#2563eb; border-radius:999px;"></div>
+               </div>
+             </div>`
+          : '';
         const canRedeem = status === 'active' && remNum > 0 && (daysLeft === null || daysLeft >= 0) && b.frequency !== 'daily' && b.frequency !== 'alternate';
         const redeemBtnHtml = canRedeem
-          ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" style="margin-top:4px;" data-redeem-booking-id="${escapeHtml(b.id)}">+ Schedule Visit (${remNum} left)</button>`
+          ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" style="margin-top:4px;" data-booking-card-redeem="${escapeHtml(b.id)}" data-redeem-booking-id="${escapeHtml(b.id)}">+ Schedule Visit (${remNum} left)</button>`
           : '';
-        return `<div class="cwp-v2-cust-activity-item"><span class="material-symbols-outlined cwp-v2-cust-activity-icon">assignment</span><div class="cwp-v2-cust-activity-info"><span class="cwp-v2-cust-activity-title">${escapeHtml(pkgOrSvc)} · ${escapeHtml(status)}${expiryBadge}</span><span class="cwp-v2-cust-activity-time">${escapeHtml(details)}</span><span class="cwp-v2-cust-activity-time">Payment: ${escapeHtml(b.payment_status || 'unpaid')}</span>${redeemBtnHtml}</div></div>`;
+        return `<div class="cwp-v2-cust-activity-item"><span class="material-symbols-outlined cwp-v2-cust-activity-icon">assignment</span><div class="cwp-v2-cust-activity-info"><span class="cwp-v2-cust-activity-title">${escapeHtml(pkgOrSvc)} · ${escapeHtml(status)}${expiryBadge}</span><span class="cwp-v2-cust-activity-time">${escapeHtml(details)}</span><span class="cwp-v2-cust-activity-time">Payment: ${escapeHtml(b.payment_status || 'unpaid')}</span>${progressHtml}${redeemBtnHtml}</div></div>`;
       }).join('')}</div>` : '<div class="cwp-v2-cust-activity-time">No active packages or bookings recorded for this customer.</div>';
       balanceEl.onclick = (e) => {
         if (e.target.closest('[data-see-retry]')) {
@@ -1091,19 +1122,32 @@
     try {
       const history = await window.CWP_ADMIN_V2.api.request('getCustomerServiceJobs', { customerId });
       if (document.getElementById('v2CustSeeHistory') !== historyEl) return;
-      const consumables = Array.isArray(history.consumables) ? history.consumables.filter(c => c.service_category !== 'dcc') : [];
+      const consumables = Array.isArray(history.consumables) ? history.consumables : [];
       if (consumables.length && balanceEl) {
+        // Hide duplicate '+ Schedule Visit' button on parent booking card when breakdown rows cover it
+        const coveredBookingIds = new Set(consumables.filter(c => c.service_category !== 'dcc' && c.booking_id).map(c => String(c.booking_id)));
+        coveredBookingIds.forEach(bid => {
+          const dupBtn = balanceEl.querySelector(`[data-booking-card-redeem="${CSS.escape(bid)}"]`);
+          if (dupBtn) dupBtn.style.display = 'none';
+        });
         const consHtml = `
-          <div style="margin-top:8px; padding-top:8px; border-top:1px dashed #cbd5e1;">
-            <div style="font-size:11px; font-weight:700; color:#334155; margin-bottom:6px; text-transform:uppercase; letter-spacing:0.04em;">Per-Service Consumable Ledger</div>
+          <div style="margin-top:10px; padding-top:10px; border-top:1px dashed #cbd5e1;">
+            <div style="font-size:11px; font-weight:700; color:#334155; margin-bottom:6px; text-transform:uppercase; letter-spacing:0.04em;">Service Usage &amp; Balance (DCC / Wash / Solar)</div>
             <div class="cwp-v2-cust-activity-list">
               ${consumables.map(c => {
-                const avail = Math.max(0, Number(c.total_qty || 0) - Number(c.reserved_qty || 0) - Number(c.consumed_qty || 0));
-                const nextDue = c.next_due_date ? String(c.next_due_date).slice(0, 10) : 'On-demand';
-                const schedBtn = avail > 0 && c.booking_id
-                  ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" style="margin-top:4px;" data-redeem-booking-id="${escapeHtml(c.booking_id)}">+ Schedule (${avail} left)</button>`
+                const total = Math.max(0, Number(c.total_qty || 0));
+                const done = Math.max(0, Number(c.consumed_qty || 0));
+                const sched = Math.max(0, Number(c.reserved_qty || 0));
+                const avail = Math.max(0, total - sched - done);
+                const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+                const tag = formatCategoryTag(c.service_category);
+                const nextDue = c.next_due_date ? String(c.next_due_date).slice(0, 10) : 'Anytime';
+                const isDcc = String(c.service_category || '').toLowerCase() === 'dcc';
+                const unitLabel = isDcc ? 'Days' : 'Visits';
+                const schedBtn = !isDcc && avail > 0 && c.booking_id
+                  ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" style="margin-top:6px;" data-redeem-booking-id="${escapeHtml(c.booking_id)}">+ Schedule ${escapeHtml(tag.label)} (${avail} left)</button>`
                   : '';
-                return `<div class="cwp-v2-cust-activity-item"><span class="material-symbols-outlined cwp-v2-cust-activity-icon" style="color:${avail > 0 ? '#0284c7' : '#64748b'};">inventory_2</span><div class="cwp-v2-cust-activity-info"><span class="cwp-v2-cust-activity-title">${escapeHtml(c.service_name || c.service_category)} (${escapeHtml(c.package_name || 'Plan')})</span><span class="cwp-v2-cust-activity-time">Total: ${c.total_qty} · Scheduled: ${c.reserved_qty} · Done: ${c.consumed_qty} · Available: ${avail}</span><span class="cwp-v2-cust-activity-time">Cadence: ${escapeHtml(c.frequency || 'one_time')} · Next Due: ${escapeHtml(nextDue)}</span>${schedBtn}</div></div>`;
+                return `<div class="cwp-v2-cust-activity-item" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:8px 10px;"><span class="material-symbols-outlined cwp-v2-cust-activity-icon" style="color:${avail > 0 ? '#0284c7' : '#16a34a'};">${isDcc ? 'directions_car' : (c.service_category === 'solar' ? 'solar_power' : 'local_car_wash')}</span><div class="cwp-v2-cust-activity-info" style="width:100%;"><div style="display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap;"><span class="cwp-v2-cust-activity-title">${escapeHtml(c.service_name || tag.label)}</span><span style="font-size:10px; font-weight:600; padding:1px 6px; border-radius:999px; background:${tag.bg}; color:${tag.color};">${escapeHtml(tag.label)}</span></div><div style="display:flex; justify-content:space-between; font-size:11.5px; font-weight:600; color:#0f172a; margin-top:4px;"><span>Done: ${done} / ${total} ${unitLabel}</span><span style="color:${avail > 0 ? '#0369a1' : '#16a34a'};">${avail} Left</span></div><div style="height:5px; background:#e2e8f0; border-radius:999px; overflow:hidden; margin:4px 0;"><div style="width:${pct}%; height:100%; background:${avail === 0 ? '#16a34a' : '#0284c7'}; border-radius:999px;"></div></div><span class="cwp-v2-cust-activity-time">Scheduled: ${sched} · Repeat: ${escapeHtml(formatSchedule(c.frequency))} · Next Due: ${escapeHtml(nextDue)}</span>${schedBtn}</div></div>`;
               }).join('')}
             </div>
           </div>`;
