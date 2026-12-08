@@ -280,6 +280,47 @@ async function savePackage({
       );
     }
 
+    if (id) {
+      await runner.query(
+        `UPDATE public.booking_consumables bc
+         SET total_qty = pi.quantity,
+             status = CASE
+               WHEN (pi.quantity - bc.consumed_qty - bc.reserved_qty) > 0 THEN 'active'
+               ELSE bc.status
+             END,
+             updated_at = CURRENT_TIMESTAMP
+         FROM public.bookings b
+         JOIN public.package_items pi ON pi.package_id = b.package_id
+         JOIN public.services s ON s.id = pi.service_id
+         WHERE bc.booking_id = b.id
+           AND bc.service_id = pi.service_id
+           AND b.package_id = $1
+           AND b.status = 'active'
+           AND s.category IN ('car_wash', 'detailing', 'solar')
+           AND pi.quantity > bc.total_qty`,
+        [pkgRow.id]
+      );
+      await runner.query(
+        `WITH pkg_totals AS (
+           SELECT COALESCE(SUM(pi.quantity), 0)::integer AS pkg_qty
+           FROM public.package_items pi
+           JOIN public.services s ON s.id = pi.service_id
+           WHERE pi.package_id = $1
+             AND s.category IN ('car_wash', 'detailing', 'solar')
+         )
+         UPDATE public.bookings b
+         SET total_count = pt.pkg_qty,
+             remaining_count = LEAST(pt.pkg_qty, b.remaining_count + (pt.pkg_qty - b.total_count)),
+             updated_at = CURRENT_TIMESTAMP
+         FROM pkg_totals pt
+         WHERE b.package_id = $1
+           AND b.status = 'active'
+           AND pt.pkg_qty > 0
+           AND b.total_count < pt.pkg_qty`,
+        [pkgRow.id]
+      );
+    }
+
     return findPackageById(pkgRow.id, runner);
   };
 

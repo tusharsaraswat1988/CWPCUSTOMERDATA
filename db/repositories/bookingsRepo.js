@@ -320,7 +320,7 @@ async function createBooking({
       ? Math.max(0, parseInt(totalCount, 10))
       : null;
 
-    if (effTotalCount === null && packageId) {
+    if (packageId && (effTotalCount === null || (remainingCount === null || remainingCount === undefined))) {
       const itemRes = await runner.query(
         `SELECT COALESCE(SUM(pi.quantity), 0) AS wash_qty
          FROM public.package_items pi
@@ -336,12 +336,10 @@ async function createBooking({
         [packageId]
       );
       const washQty = Number(itemRes.rows[0]?.wash_qty || 0);
-      if (washQty > 0) {
+      if (washQty > 0 && (effTotalCount === null || effTotalCount < washQty)) {
         effTotalCount = washQty;
-      } else if (hasDccRes.rows.length > 0) {
-        effTotalCount = 0;
-      } else {
-        effTotalCount = 1;
+      } else if (effTotalCount === null) {
+        effTotalCount = hasDccRes.rows.length > 0 ? 0 : 1;
       }
     }
     if (effTotalCount === null) effTotalCount = 1;
