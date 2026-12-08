@@ -184,7 +184,26 @@ async function findByCustomerId(customerId, client = null) {
   if (!customerId) return [];
   const runner = client || db;
   const res = await runner.query(
-    `SELECT bc.*, s.name AS service_name, p.name AS package_name
+    `SELECT bc.*, s.name AS service_name, p.name AS package_name,
+            b.start_date AS booking_start_date, b.end_date AS booking_end_date,
+            COALESCE((
+              SELECT COUNT(*)::int FROM public.dcc_daily_jobs d
+              WHERE d.customer_id = bc.customer_id
+                AND bc.service_category = 'dcc'
+                AND (b.start_date IS NULL OR d.job_date >= b.start_date)
+                AND d.status = 'completed'
+                AND COALESCE(d.notes, '') !~* '(car_not_present|car\\s*nhi\\s*hai|car\\s*nahi\\s*hai|not\\s*available)'
+            ), 0) AS dcc_cleaned_count,
+            COALESCE((
+              SELECT COUNT(*)::int FROM public.dcc_daily_jobs d
+              WHERE d.customer_id = bc.customer_id
+                AND bc.service_category = 'dcc'
+                AND (b.start_date IS NULL OR d.job_date >= b.start_date)
+                AND (
+                  d.status IN ('car_not_available', 'car_not_present', 'missed', 'skipped')
+                  OR (d.status = 'completed' AND COALESCE(d.notes, '') ~* '(car_not_present|car\\s*nhi\\s*hai|car\\s*nahi\\s*hai|not\\s*available)')
+                )
+            ), 0) AS dcc_exception_count
      FROM public.booking_consumables bc
      JOIN public.services s ON bc.service_id = s.id
      JOIN public.bookings b ON bc.booking_id = b.id

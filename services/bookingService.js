@@ -1409,13 +1409,18 @@ async function getCustomerTimeline(customerId, { limit = 80 } = {}) {
 
   for (const d of dccRes.rows) {
     if (d.status === 'auto_generated') continue;
-    const isException = d.status !== 'completed';
+    const noteText = `${d.notes || ''} ${d.admin_notes || ''}`;
+    const hasNotAvailNote = /car_not_present|car\s*nhi\s*hai|car\s*nahi\s*hai|car\s*not\s*(available|present)|not\s*available/i.test(noteText);
+    const isException = d.status !== 'completed' || hasNotAvailNote;
+    const excTitle = d.status !== 'completed'
+      ? `Daily Clean: ${String(d.status).replace(/_/g, ' ')}`
+      : 'Daily Clean: car not available';
     events.push({
       id: `dcc_${d.id}`,
       timestamp: d.completed_at || d.created_at,
       category: isException ? 'exception' : 'completed',
-      action: `DCC_${String(d.status || '').toUpperCase()}`,
-      title: isException ? `Daily Clean: ${String(d.status).replace(/_/g, ' ')}` : 'Daily Clean Completed',
+      action: isException && d.status === 'completed' ? 'DCC_CAR_NOT_AVAILABLE' : `DCC_${String(d.status || '').toUpperCase()}`,
+      title: isException ? excTitle : 'Daily Clean Completed',
       details: [d.registration_no, d.staff_name ? `${d.staff_name} (${d.staff_code || ''})` : '', d.notes || d.admin_notes].filter(Boolean).join(' • '),
       actor: d.staff_name || 'staff',
       entityId: d.id,
