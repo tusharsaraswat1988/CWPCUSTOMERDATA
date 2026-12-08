@@ -379,6 +379,8 @@ async function createBooking({
     );
 
     const booking = bRes.rows[0];
+    const bookingConsumablesRepo = require('./bookingConsumablesRepo');
+    await bookingConsumablesRepo.provisionForBooking(booking, runner).catch(() => null);
     if (Array.isArray(addons) && addons.length > 0) {
       for (const ad of addons) {
         const addonId = ad.addonId || ad.addon_id;
@@ -467,7 +469,10 @@ async function decrementRemainingCount(id, amount = 1, client = null) {
     `UPDATE public.bookings
      SET remaining_count = remaining_count - $2,
          updated_at = CURRENT_TIMESTAMP
-     WHERE id = $1 AND status = 'active' AND remaining_count >= $2
+     WHERE id = $1
+       AND status = 'active'
+       AND remaining_count >= $2
+       AND (end_date IS NULL OR end_date >= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date)
      RETURNING *`,
     [id, dec]
   );

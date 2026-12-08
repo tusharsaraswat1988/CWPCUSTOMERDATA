@@ -32,7 +32,8 @@
       assignments: { ok: false, data: null, error: null },
       tracking: { ok: false, data: null, error: null },
       unassignedDcc: { ok: false, data: null, error: null },
-      dashboardSummary: { ok: false, data: null, error: null }
+      dashboardSummary: { ok: false, data: null, error: null },
+      consumablesWatchlist: { ok: false, data: null, error: null }
     }
   };
 
@@ -321,7 +322,8 @@
         { key: 'assignments', action: 'getDailyCleanAssignments', payload: {} },
         { key: 'tracking', action: 'getStaffTrackingSummary', payload: {} },
         { key: 'unassignedDcc', action: 'getUnassignedDccVehicles', payload: {} },
-        { key: 'dashboardSummary', action: 'getDashboardSummary', payload: { date: todayIst } }
+        { key: 'dashboardSummary', action: 'getDashboardSummary', payload: { date: todayIst } },
+        { key: 'consumablesWatchlist', action: 'getConsumablesWatchlist', payload: { daysWindow: 7, limit: 30 } }
       ];
 
       const settled = await Promise.allSettled(
@@ -732,12 +734,16 @@
       ? `${unpaidCount} unpaid / partial active booking(s)`
       : 'Collection status unavailable';
 
+    const wl = state.sources.consumablesWatchlist && state.sources.consumablesWatchlist.ok ? state.sources.consumablesWatchlist.data : null;
+    const wlSum = wl && wl.summary ? wl.summary : null;
     const exp7d = biz ? biz.expiringRenewals7d : 0;
     const overdue = biz ? biz.expiredStillActive : 0;
     const repeatCna = biz ? biz.repeatCarNotAvailableCount : 0;
+    const expWithCredits = wlSum ? Number(wlSum.expiringWithCredits || 0) : 0;
+    const unschedPacks = wlSum ? Number(wlSum.unscheduledPacks || 0) : 0;
     const retentionVal = biz ? `${exp7d} due (7d)` : '—';
     const retentionSub = biz
-      ? `${overdue} overdue • ${repeatCna} repeat car-unavailable`
+      ? `${overdue} expired • ${expWithCredits} exp w/ credits • ${unschedPacks} packs ready • ${repeatCna} repeat CNA`
       : 'Retention metrics unavailable';
 
     const shiftPct = dcc && dcc.scheduledCount > 0

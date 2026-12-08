@@ -17,6 +17,7 @@ module.exports = {
   staffAuth: require('./staffAuthRepo'),
   catalog: require('./catalogRepo'),
   bookings: require('./bookingsRepo'),
+  bookingConsumables: require('./bookingConsumablesRepo'),
   routes: require('./routesRepo'),
   dccDailyJobs: require('./dccDailyJobsRepo'),
   serviceJobs: require('./serviceJobsRepo'),

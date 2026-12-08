@@ -379,6 +379,43 @@ async function autoVerifyExpiredJobs(client = null) {
   return res.rows;
 }
 
+async function rescheduleJob(id, { scheduledDate, assignedStaffId = undefined, status = null, notes = undefined, resetEnrolled = false } = {}, client = null) {
+  const runner = client || db;
+  const params = [id, scheduledDate];
+  const sets = [
+    'scheduled_date = $2::date',
+    'updated_at = CURRENT_TIMESTAMP'
+  ];
+
+  if (assignedStaffId !== undefined) {
+    params.push(assignedStaffId || null);
+    sets.push(`assigned_staff_id = $${params.length}`);
+  }
+  if (status) {
+    if (!JOB_STATUSES.includes(status)) {
+      throw new Error(`Invalid job status '${status}'.`);
+    }
+    params.push(status);
+    sets.push(`status = $${params.length}`);
+  }
+  if (resetEnrolled) {
+    sets.push('enrolled_at = NULL');
+  }
+  if (notes !== undefined) {
+    params.push(notes ? String(notes).trim() : null);
+    sets.push(`notes = $${params.length}`);
+  }
+
+  const res = await runner.query(
+    `UPDATE public.service_jobs
+     SET ${sets.join(', ')}
+     WHERE id = $1 AND status IN ('scheduled', 'assigned', 'enrolled', 'cancelled')
+     RETURNING *`,
+    params
+  );
+  return res.rows[0] || null;
+}
+
 async function cancelJob(id, { notes = null } = {}, client = null) {
   const runner = client || db;
   const res = await runner.query(
@@ -454,5 +491,6 @@ module.exports = {
   verifyJob,
   autoVerifyExpiredJobs,
   cancelJob,
+  rescheduleJob,
   updateJob
 };

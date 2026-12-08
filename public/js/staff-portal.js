@@ -499,16 +499,35 @@
   window.updateFilterCounts = updateFilterCounts;
 
   // 10. Load Staff Job Roster
-  async function loadStaffJobs() {
+  let jobSyncTimer = null;
+
+  function findSpecialJobById(jobId) {
+    return (state.otherJobs || []).find(j => String(j.id || j.jobId || j.job_id) === String(jobId)) || null;
+  }
+
+  function formatSpecialJobSummary(job) {
+    if (!job) return '';
+    const cust = job.customerName || job.customer_name || 'ग्राहक';
+    const svc = job.serviceType || job.service_name || job.service_type || 'सेवा';
+    const asset = job.panelCount || job.panel_count
+      ? `${job.panelCount || job.panel_count} पैनल`
+      : (job.vehicle || job.registration_no || '');
+    return [cust, svc, asset].filter(Boolean).join(' • ');
+  }
+
+  async function loadStaffJobs(options = {}) {
     if (!state.activeStaffId) return;
+    const silent = Boolean(options && options.silent);
     const feed = document.getElementById('customerFeed');
 
     try {
       const res = await apiCall('getStaffData', { staffId: state.activeStaffId, date: getTodayIST() });
 
       if (res && res.transientError) {
-        showToast('सर्वर से पुनः कनेक्ट हो रहा है...', 'info');
-        window.setTimeout(() => loadStaffJobs(), 2500);
+        if (!silent) {
+          showToast('सर्वर से पुनः कनेक्ट हो रहा है...', 'info');
+          window.setTimeout(() => loadStaffJobs(), 2500);
+        }
         return;
       }
 
@@ -527,6 +546,7 @@
         state.dccJobs = [];
         state.otherJobs = [];
         state.filteredList = [];
+        stopJobSyncLoop();
         hideStaffPortal();
         showToast(
           res.inactive
@@ -546,6 +566,16 @@
         : (Array.isArray(res.jobs) ? res.jobs : (Array.isArray(res.customers) ? res.customers : []));
       const other = Array.isArray(res.otherJobs) ? res.otherJobs : [];
 
+      const prevOtherIds = state.knownOtherJobIds instanceof Set ? state.knownOtherJobIds : null;
+      const nextOtherIds = new Set(other.map(j => String(j.id || j.jobId || j.job_id || '')).filter(Boolean));
+      const newlyAddedOther = prevOtherIds
+        ? other.filter(j => {
+            const id = String(j.id || j.jobId || j.job_id || '');
+            return id && !prevOtherIds.has(id);
+          })
+        : [];
+
+      state.knownOtherJobIds = nextOtherIds;
       state.staffData = res;
       state.dccJobs = dcc.map(j => Object.assign({}, j, { jobType: 'dcc', category: 'daily_car_cleaning' }));
       state.otherJobs = other.map(j => Object.assign({}, j, { jobType: 'special' }));
@@ -562,11 +592,54 @@
       updateFilterCounts();
       updateSettingsPrefButtons();
 
+      // Auto-select Other Jobs tab on initial load for non-DCC staff or when DCC is empty & Other Jobs exist
+      if (!state.hasLoadedJobsOnce) {
+        state.hasLoadedJobsOnce = true;
+        if ((!res.isDccEligible && hasOtherJobRoles(res)) || (state.dccJobs.length === 0 && state.otherJobs.length > 0 && hasOtherJobRoles(res))) {
+          setStaffFilter('other_jobs');
+          return;
+        }
+      }
+
+      if (newlyAddedOther.length > 0 && silent) {
+        try { playNewTaskChime(); } catch (_) {}
+        showToast(`🔔 ${newlyAddedOther.length} नई बुकिंग प्राप्त हुई!`, 'success');
+      }
+
       applyFiltersAndRender();
     } catch (err) {
-      if (feed) {
+      if (!silent && feed) {
         feed.innerHTML = `<div class="empty-state-card"><div class="empty-icon-wrap">⚠️</div><h4 class="empty-title">डेटा लोड नहीं हो सका</h4><p class="empty-desc">${err.message}</p></div>`;
       }
+    }
+  }
+
+  async function refreshStaffJobsNow() {
+    if (!state.activeStaffId) return;
+    const btn = document.getElementById('btnStaffRefreshJobs');
+    if (btn) btn.disabled = true;
+    try {
+      await loadStaffJobs({ silent: false });
+      showToast('डेटा अपडेट हो गया ✓', 'success');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+  window.refreshStaffJobsNow = refreshStaffJobsNow;
+
+  function startJobSyncLoop() {
+    stopJobSyncLoop();
+    jobSyncTimer = setInterval(() => {
+      if (state.activeStaffId && state.token && document.visibilityState !== 'hidden') {
+        loadStaffJobs({ silent: true });
+      }
+    }, 30000);
+  }
+
+  function stopJobSyncLoop() {
+    if (jobSyncTimer) {
+      clearInterval(jobSyncTimer);
+      jobSyncTimer = null;
     }
   }
 
@@ -1143,6 +1216,8 @@
     state.photoDraft.before = [];
     resetJobPhotoPicker('start');
     state.currentJobAction = { jobId, type: 'start' };
+    const summaryEl = document.getElementById('startJobCustomerSummary');
+    if (summaryEl) summaryEl.textContent = formatSpecialJobSummary(findSpecialJobById(jobId));
     const modal = document.getElementById('startSpecialJobModal');
     if (modal) {
       modal.classList.add('is-active');
@@ -1194,6 +1269,10 @@
   function openCompleteJobModal(jobId) {
     state.photoDraft.after = [];
     resetJobPhotoPicker('complete');
+    const summaryEl = document.getElementById('completeJobCustomerSummary');
+    if (summaryEl) summaryEl.textContent = formatSpecialJobSummary(findSpecialJobById(jobId));
+    const notesInp = document.getElementById('completeJobNotes');
+    if (notesInp) notesInp.value = '';
     const edit = document.getElementById('completeJobEditStage');
     const confirm = document.getElementById('completeJobConfirmStage');
     const success = document.getElementById('completeJobSuccessStage');
@@ -1275,6 +1354,14 @@
 
   function openCancelJobModal(jobId) {
     state.currentJobAction = { jobId, type: 'cancel' };
+    const summaryEl = document.getElementById('cancelJobCustomerSummary');
+    if (summaryEl) summaryEl.textContent = formatSpecialJobSummary(findSpecialJobById(jobId));
+    const reasonSel = document.getElementById('cancelJobReasonSelect');
+    if (reasonSel) reasonSel.value = '';
+    const remarksInp = document.getElementById('cancelJobRemarksInput');
+    if (remarksInp) remarksInp.value = '';
+    const errEl = document.getElementById('cancelJobErrorMsg');
+    if (errEl) { errEl.textContent = ''; errEl.style.display = 'none'; }
     const modal = document.getElementById('cancelSpecialJobModal');
     if (modal) {
       modal.classList.add('is-active');
@@ -1297,20 +1384,45 @@
     if (!state.currentJobAction) return;
     const { jobId } = state.currentJobAction;
     const reasonSel = document.getElementById('cancelJobReasonSelect');
-    const reason = reasonSel ? reasonSel.value : 'Customer refused';
+    const remarksInp = document.getElementById('cancelJobRemarksInput');
+    const errEl = document.getElementById('cancelJobErrorMsg');
+    const reason = (reasonSel ? reasonSel.value : '').trim();
+    const remarks = (remarksInp ? remarksInp.value : '').trim();
 
+    if (!reason) {
+      if (errEl) {
+        errEl.textContent = 'कृपया एक कारण चुनें।';
+        errEl.style.display = 'block';
+      }
+      return;
+    }
+    if (errEl) { errEl.textContent = ''; errEl.style.display = 'none'; }
+
+    const submitBtn = document.getElementById('btnSubmitCancelJob');
+    if (submitBtn) submitBtn.disabled = true;
     try {
-      const res = await apiCall('failSpecialJob', { jobId, staffId: state.activeStaffId, reason });
+      const res = await apiCall('failServiceJob', {
+        jobId,
+        staffId: state.activeStaffId,
+        reason,
+        failureReason: reason,
+        remarks,
+        failureRemarks: remarks
+      });
       if (res && res.success) {
-        showToast('अपवाद रिपोर्ट दर्ज हो गई', 'info');
+        showToast('अपवाद रिपोर्ट दर्ज हो गई ✓', 'info');
+        closeCancelSpecialJobModal();
         await loadStaffJobs();
       } else {
-        showToast((res && res.error) || 'अपवाद दर्ज करने में त्रुटि', 'error');
+        const msg = (res && res.error) || 'अपवाद दर्ज करने में त्रुटि';
+        if (errEl) { errEl.textContent = msg; errEl.style.display = 'block'; }
+        showToast(msg, 'error');
       }
     } catch (err) {
+      if (errEl) { errEl.textContent = err.message; errEl.style.display = 'block'; }
       showToast('त्रुटि: ' + err.message, 'error');
     } finally {
-      closeCancelSpecialJobModal();
+      if (submitBtn) submitBtn.disabled = false;
     }
   }
   window.submitCancelSpecialJob = submitCancelSpecialJob;
@@ -1716,10 +1828,22 @@
 
   // 15. Address & Other Modals
   function closeAddressModal() {
-    const modal = document.getElementById('addressModal');
-    if (modal) modal.style.display = 'none';
+    const modal = document.getElementById('addressViewModal') || document.getElementById('addressModal');
+    if (modal) {
+      modal.classList.remove('is-active');
+      modal.style.display = 'none';
+    }
   }
   window.closeAddressModal = closeAddressModal;
+
+  function handleStaticBackdropClick(event, modalId) {
+    if (!event || event.target !== event.currentTarget) return;
+    const modal = document.getElementById(modalId);
+    if (!modal) return;
+    modal.classList.remove('is-active');
+    modal.style.display = 'none';
+  }
+  window.handleStaticBackdropClick = handleStaticBackdropClick;
 
   function copyLocationAddress(text) {
     if (navigator.clipboard) {
@@ -1957,6 +2081,7 @@
   function handleVisibilityChange() {
     if (document.visibilityState === 'visible' && state.activeStaffId && state.token) {
       checkPendingPings(true);
+      loadStaffJobs({ silent: true });
       if (!state.lastHeartbeat || (Date.now() - state.lastHeartbeat) >= 30000) {
         sendHeartbeat();
       }
@@ -1988,6 +2113,7 @@
   }
 
   function stopTelemetryLoop() {
+    stopJobSyncLoop();
     if (telemetryTimer) {
       clearInterval(telemetryTimer);
       telemetryTimer = null;
@@ -2007,6 +2133,7 @@
     stopTelemetryLoop();
     sendHeartbeat();
     telemetryTimer = setInterval(sendHeartbeat, 60000);
+    startJobSyncLoop();
     startPingSseStream();
     if (!visibilityListenerAttached) {
       document.addEventListener('visibilitychange', handleVisibilityChange);

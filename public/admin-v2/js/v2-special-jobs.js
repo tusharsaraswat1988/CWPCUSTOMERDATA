@@ -144,7 +144,9 @@
 
   function normalizeStatus(j) {
     const s = String(j.status || '').toLowerCase().trim();
+    if (s === 'verified') return 'verified';
     if (s === 'in_progress') return 'in_progress';
+    if (s === 'enrolled') return 'enrolled';
     if (s === 'completed') return 'completed';
     if (s === 'cancelled') return 'cancelled';
     if (s === 'unable_to_complete') return 'unable_to_complete';
@@ -155,7 +157,7 @@
 
   function isUnassignedJob(j) {
     const st = normalizeStatus(j);
-    if (st === 'completed' || st === 'cancelled' || st === 'unable_to_complete' || st === 'in_progress') return false;
+    if (st === 'completed' || st === 'verified' || st === 'cancelled' || st === 'unable_to_complete' || st === 'in_progress' || st === 'enrolled') return false;
     return !hasAssignedStaff(j);
   }
 
@@ -166,7 +168,7 @@
 
   function isTerminalJob(j) {
     const st = normalizeStatus(j);
-    return st === 'completed' || st === 'cancelled' || st === 'unable_to_complete';
+    return st === 'completed' || st === 'verified' || st === 'cancelled' || st === 'unable_to_complete';
   }
 
   function getStatusMeta(j) {
@@ -179,10 +181,14 @@
         return { label: 'Booked', cls: 'is-neutral', icon: 'event_available' };
       case 'assigned':
         return { label: 'Assigned', cls: 'is-assigned', icon: 'person_check' };
+      case 'enrolled':
+        return { label: 'Accepted by Staff', cls: 'is-in-progress', icon: 'how_to_reg' };
       case 'in_progress':
         return { label: 'In Progress', cls: 'is-in-progress', icon: 'autorenew' };
       case 'completed':
-        return { label: 'Completed', cls: 'is-completed', icon: 'check_circle' };
+        return { label: 'Completed (Pending QA)', cls: 'is-completed', icon: 'check_circle' };
+      case 'verified':
+        return { label: 'Verified', cls: 'is-completed', icon: 'verified' };
       case 'unable_to_complete':
         return { label: 'Unable to Complete', cls: 'is-attention', icon: 'warning' };
       case 'cancelled':
@@ -439,9 +445,15 @@
     const jobs = state.periodJobs;
     const total = jobs.length;
     const unassigned = jobs.filter(isUnassignedJob).length;
-    const assigned = jobs.filter(j => normalizeStatus(j) === 'assigned' && hasAssignedStaff(j)).length;
+    const assigned = jobs.filter(j => {
+      const st = normalizeStatus(j);
+      return (st === 'assigned' || st === 'enrolled') && hasAssignedStaff(j);
+    }).length;
     const inProgress = jobs.filter(j => normalizeStatus(j) === 'in_progress').length;
-    const completed = jobs.filter(j => normalizeStatus(j) === 'completed').length;
+    const completed = jobs.filter(j => {
+      const st = normalizeStatus(j);
+      return st === 'completed' || st === 'verified';
+    }).length;
     const exceptions = jobs.filter(isExceptionJob).length;
 
     const setVal = (id, v) => {
@@ -876,8 +888,10 @@
         <div class="cwp-v2-sj-detail-kv"><span class="cwp-v2-sj-detail-k">Scheduled</span><span class="cwp-v2-sj-detail-v">${escapeHtml(formatDateDisplay(getJobEffectiveDateKey(j)))}${j.scheduledTime ? ` • ${escapeHtml(j.scheduledTime)}` : ''}</span></div>
         <div class="cwp-v2-sj-detail-kv"><span class="cwp-v2-sj-detail-k">Assigned Staff</span><span class="cwp-v2-sj-detail-v">${assigned ? `${escapeHtml(j.staffName)} (${escapeHtml(j.staffId || '')})` : 'Unassigned'}</span></div>
         <div class="cwp-v2-sj-detail-kv"><span class="cwp-v2-sj-detail-k">Assigned At</span><span class="cwp-v2-sj-detail-v">${escapeHtml(formatDateTimeDisplay(j.assignedAt || j.createdAt))}</span></div>
+        ${j.enrolledAt || j.enrolled_at ? `<div class="cwp-v2-sj-detail-kv"><span class="cwp-v2-sj-detail-k">Accepted At</span><span class="cwp-v2-sj-detail-v">${escapeHtml(formatDateTimeDisplay(j.enrolledAt || j.enrolled_at))}</span></div>` : ''}
         <div class="cwp-v2-sj-detail-kv"><span class="cwp-v2-sj-detail-k">Started At</span><span class="cwp-v2-sj-detail-v">${escapeHtml(formatDateTimeDisplay(j.startedAt))}</span></div>
         <div class="cwp-v2-sj-detail-kv"><span class="cwp-v2-sj-detail-k">Completed At</span><span class="cwp-v2-sj-detail-v">${escapeHtml(formatDateTimeDisplay(j.completedAt))}</span></div>
+        ${j.verifiedAt || j.verified_at ? `<div class="cwp-v2-sj-detail-kv"><span class="cwp-v2-sj-detail-k">Verified At</span><span class="cwp-v2-sj-detail-v">${escapeHtml(formatDateTimeDisplay(j.verifiedAt || j.verified_at))}</span></div>` : ''}
         ${j.durationMinutes ? `<div class="cwp-v2-sj-detail-kv"><span class="cwp-v2-sj-detail-k">Duration</span><span class="cwp-v2-sj-detail-v">${escapeHtml(String(j.durationMinutes))} mins</span></div>` : ''}
       </div>
 
@@ -919,14 +933,16 @@
     // Action buttons strictly adhering to backend PERMITTED_TRANSITIONS
     let actHtml = '';
     actHtml += `<button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-sj-detail-act="manageBooking">View Booking</button>`;
-    if (!terminal) {
-      if (st === 'requested' || st === 'booked' || st === 'pending' || st === 'assigned') {
+    if (st === 'completed') {
+      actHtml += `<button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-sm" data-sj-detail-act="verify"><span class="material-symbols-outlined" style="font-size:15px;">verified</span><span>Verify &amp; Approve</span></button>`;
+    } else if (!terminal) {
+      if (st === 'enrolled') {
         actHtml += `<button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-sj-detail-act="start">Start Job</button>`;
       }
-      if (st === 'in_progress') {
+      if (st === 'in_progress' && aPhotos.length > 0) {
         actHtml += `<button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-sm" data-sj-detail-act="complete">Complete Job</button>`;
       }
-      if (st === 'assigned' || st === 'in_progress') {
+      if (st === 'assigned' || st === 'enrolled' || st === 'in_progress') {
         actHtml += `<button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-sj-detail-act="fail" style="color:#92400e;">Unable to Complete</button>`;
       }
     } else {
@@ -993,6 +1009,11 @@
       if (reasonWrap) reasonWrap.hidden = true;
       if (notesLabel) notesLabel.textContent = 'Completion Notes (Optional)';
       if (submitBtn) { submitBtn.textContent = 'Mark Completed'; submitBtn.className = 'cwp-v2-btn cwp-v2-btn-primary'; }
+    } else if (mode === 'verify') {
+      if (title) title.textContent = 'Verify & Approve Completed Job';
+      if (reasonWrap) reasonWrap.hidden = true;
+      if (notesLabel) notesLabel.textContent = 'QA / Verification Notes (Optional)';
+      if (submitBtn) { submitBtn.textContent = 'Verify & Approve'; submitBtn.className = 'cwp-v2-btn cwp-v2-btn-primary'; }
     } else if (mode === 'fail') {
       if (title) title.textContent = 'Mark Unable to Complete';
       if (reasonWrap) reasonWrap.hidden = false;
@@ -1041,6 +1062,9 @@
         } else if (mode === 'complete') {
           await api.withLoadingButton(btn, () => api.request('completeSpecialJob', { jobId, completionNotes: notes, notes }));
           showToast('Job marked as Completed.', 'success');
+        } else if (mode === 'verify') {
+          await api.withLoadingButton(btn, () => api.request('verifySpecialJob', { jobId, notes }));
+          showToast('Job verified & approved.', 'success');
         } else if (mode === 'fail') {
           await api.withLoadingButton(btn, () => api.request('failServiceJob', { jobId, failureReason: reason, reason, failureRemarks: notes, remarks: notes }));
           showToast('Job marked as Unable to Complete.', 'success');

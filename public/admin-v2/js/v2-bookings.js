@@ -136,13 +136,28 @@
     });
   }
 
-  function matchesDateFilter(scheduledDate) {
+  function matchesDateFilter(scheduledDate, booking = null) {
     const preset = state.filters.datePreset || 'today';
     if (preset === 'all') return true;
     const bDate = extractBookingDateIso(scheduledDate);
-    if (!bDate) return false;
     const today = getTodayIso();
+    if (preset === 'action_needed') {
+      if (booking && isTerminalBooking(booking)) {
+        return isExceptionBooking(booking) && (!bDate || bDate >= shiftDateIso(today, -2));
+      }
+      if (!bDate) return true;
+      if (bDate < today) return true; // Overdue non-terminal!
+      const in48h = shiftDateIso(today, 2);
+      if (bDate <= in48h && booking && isUnassignedBooking(booking)) return true; // Unassigned within 48h!
+      return bDate === today;
+    }
+    if (!bDate) return false;
     if (preset === 'today') return bDate === today;
+    if (preset === 'tomorrow') return bDate === shiftDateIso(today, 1);
+    if (preset === 'upcoming') {
+      const endIso = shiftDateIso(today, 7);
+      return bDate >= today && bDate <= endIso;
+    }
     if (preset === 'yesterday') return bDate === shiftDateIso(today, -1);
     if (preset === 'day_before_yesterday') return bDate === shiftDateIso(today, -2);
     if (preset === 'last_6_days') {
@@ -172,7 +187,9 @@
 
   function normalizeStatus(rawStatus, staffId, staffName) {
     const s = String(rawStatus || '').toLowerCase().trim();
+    if (s === 'verified') return 'verified';
     if (s === 'in_progress') return 'in_progress';
+    if (s === 'enrolled') return 'enrolled';
     if (s === 'completed') return 'completed';
     if (s === 'cancelled') return 'cancelled';
     if (s === 'unable_to_complete') return 'unable_to_complete';
@@ -184,7 +201,7 @@
 
   function isUnassignedBooking(b) {
     const st = normalizeStatus(b.status, b.staffId, b.staffName);
-    if (st === 'completed' || st === 'cancelled' || st === 'unable_to_complete' || st === 'in_progress') return false;
+    if (st === 'completed' || st === 'verified' || st === 'cancelled' || st === 'unable_to_complete' || st === 'in_progress' || st === 'enrolled') return false;
     return !hasAssignedStaff(b.staffId, b.staffName);
   }
 
@@ -195,7 +212,7 @@
 
   function isTerminalBooking(b) {
     const st = normalizeStatus(b.status, b.staffId, b.staffName);
-    return st === 'completed' || st === 'cancelled' || st === 'unable_to_complete';
+    return st === 'completed' || st === 'verified' || st === 'cancelled' || st === 'unable_to_complete';
   }
 
   function getStatusMeta(b) {
@@ -203,10 +220,14 @@
     switch (st) {
       case 'assigned':
         return { label: 'Assigned', cls: 'is-assigned', icon: 'person_check' };
+      case 'enrolled':
+        return { label: 'Accepted by Staff', cls: 'is-in-progress', icon: 'how_to_reg' };
       case 'in_progress':
         return { label: 'In Progress', cls: 'is-in-progress', icon: 'autorenew' };
       case 'completed':
-        return { label: 'Completed', cls: 'is-completed', icon: 'check_circle' };
+        return { label: 'Completed (Pending QA)', cls: 'is-completed', icon: 'check_circle' };
+      case 'verified':
+        return { label: 'Verified', cls: 'is-completed', icon: 'verified' };
       case 'cancelled':
         return { label: 'Cancelled', cls: 'is-exception', icon: 'cancel' };
       case 'unable_to_complete':
@@ -527,8 +548,12 @@
       staffId,
       staffName,
       assignedAt: j.assignedAt || j.assigned_at || null,
+      enrolledAt: j.enrolledAt || j.enrolled_at || null,
       startedAt: j.startedAt || j.started_at || null,
       completedAt: j.completedAt || j.completed_at || null,
+      verifiedAt: j.verifiedAt || j.verified_at || null,
+      beforePhotos: Array.isArray(j.beforePhotos) ? j.beforePhotos : (Array.isArray(j.before_photos) ? j.before_photos : []),
+      afterPhotos: Array.isArray(j.afterPhotos) ? j.afterPhotos : (Array.isArray(j.after_photos) ? j.after_photos : []),
       specialInstructions: j.specialInstructions || j.special_instructions || j.notes || '',
       completionNotes: j.completionNotes || j.completion_notes || '',
       panelCount: j.panelCount ?? j.panel_count ?? null,
@@ -648,9 +673,15 @@
     );
     const total = list.length;
     const unassigned = list.filter(isUnassignedBooking).length;
-    const assigned = list.filter(b => normalizeStatus(b.status, b.staffId, b.staffName) === 'assigned').length;
+    const assigned = list.filter(b => {
+      const st = normalizeStatus(b.status, b.staffId, b.staffName);
+      return st === 'assigned' || st === 'enrolled';
+    }).length;
     const inProgress = list.filter(b => normalizeStatus(b.status, b.staffId, b.staffName) === 'in_progress').length;
-    const completed = list.filter(b => normalizeStatus(b.status, b.staffId, b.staffName) === 'completed').length;
+    const completed = list.filter(b => {
+      const st = normalizeStatus(b.status, b.staffId, b.staffName);
+      return st === 'completed' || st === 'verified';
+    }).length;
     const exceptions = list.filter(isExceptionBooking).length;
 
     const setVal = (id, val) => {
@@ -679,9 +710,9 @@
       const normSt = normalizeStatus(b.status, b.staffId, b.staffName);
 
       if (state.kpiFilter === 'unassigned' && !isUnassignedBooking(b)) return false;
-      if (state.kpiFilter === 'assigned' && normSt !== 'assigned') return false;
+      if (state.kpiFilter === 'assigned' && normSt !== 'assigned' && normSt !== 'enrolled') return false;
       if (state.kpiFilter === 'in_progress' && normSt !== 'in_progress') return false;
-      if (state.kpiFilter === 'completed' && normSt !== 'completed') return false;
+      if (state.kpiFilter === 'completed' && normSt !== 'completed' && normSt !== 'verified') return false;
       if (state.kpiFilter === 'exceptions' && !isExceptionBooking(b)) return false;
 
       if (status !== 'all') {
@@ -693,7 +724,7 @@
       }
 
       if (!matchesServiceFilter(b, services)) return false;
-      if (!matchesDateFilter(b.scheduledDate)) return false;
+      if (!matchesDateFilter(b.scheduledDate, b)) return false;
       if (!matchesStaffFilter(b, staffs)) return false;
 
       if (route !== 'all') {
@@ -803,9 +834,11 @@
 
       const actionLabel = unassigned ? 'Assign' : (terminal ? 'View' : 'Reassign');
       const isRouteManaged = Boolean(b.isDccBooking && b.routeId);
-      const hasWashCredits = Boolean(b.isDccBooking && b.remainingCount > 0 && /wash/i.test(b.serviceType || ''));
+      const endIso = b.endDate ? extractBookingDateIso(b.endDate) : '';
+      const isExpired = Boolean(endIso && endIso < getTodayIso());
+      const hasWashCredits = Boolean(!isExpired && b.remainingCount > 0 && (b.isDccBooking ? /wash/i.test(b.serviceType || '') : Boolean(b.bookingId || b.booking_id)));
       const redeemBtn = hasWashCredits
-        ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-sm" style="color:#0284c7; border:1px solid #bae6fd; background:#f0f9ff; margin-right:4px;" data-bk-action="redeem-wash" data-job-id="${escapeHtml(id)}" title="Schedule 1 included wash from this package">+ Wash (${b.remainingCount})</button>`
+        ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-sm" style="color:#0284c7; border:1px solid #bae6fd; background:#f0f9ff; margin-right:4px;" data-bk-action="redeem-wash" data-job-id="${escapeHtml(id)}" title="Schedule 1 included visit from this package">+ Visit (${b.remainingCount})</button>`
         : '';
       const actionBtn = terminal
         ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-sm" data-bk-action="view" data-job-id="${escapeHtml(id)}">View</button>`
@@ -825,7 +858,7 @@
       return `
         <tr data-job-id="${escapeHtml(id)}" class="${isSelected ? 'is-selected-row' : ''} ${isChecked ? 'is-checked-row' : ''}">
           <td style="width:34px; text-align:center;" onclick="event.stopPropagation()">
-            <input type="checkbox" class="v2-bk-row-check" data-job-id="${escapeHtml(id)}" ${isChecked ? 'checked' : ''} aria-label="Select booking for ${escapeHtml(b.customerName || 'customer')}">
+            <input type="checkbox" class="v2-bk-row-check" data-job-id="${escapeHtml(id)}" ${isChecked ? 'checked' : ''} ${terminal ? 'disabled title="Terminal booking cannot be bulk-assigned"' : ''} aria-label="Select booking for ${escapeHtml(b.customerName || 'customer')}">
           </td>
           <td>
             <div class="cwp-v2-bk-cell-primary">${escapeHtml(b.customerName || 'Customer')}</div>
@@ -839,7 +872,12 @@
             <div class="cwp-v2-bk-cell-sub">${typeBadge}${escapeHtml(b.serviceCategory || '')}${escapeHtml(washBalanceText)}</div>
           </td>
           <td style="white-space:nowrap;">
-            <div class="cwp-v2-bk-cell-primary">${escapeHtml(formatDateDisplay(b.scheduledDate))}</div>
+            <div class="cwp-v2-bk-cell-primary">${escapeHtml(formatDateDisplay(b.scheduledDate))}${(() => {
+              const iso = extractBookingDateIso(b.scheduledDate);
+              return (iso && iso < getTodayIso() && !terminal)
+                ? ' <span style="display:inline-block; font-size:9.5px; font-weight:700; padding:1px 5px; border-radius:4px; background:#fef2f2; color:#dc2626; margin-left:3px;">Overdue</span>'
+                : '';
+            })()}</div>
             <div class="cwp-v2-bk-cell-sub">${escapeHtml(b.scheduledTime || 'Any slot')}</div>
           </td>
           <td>
@@ -1065,17 +1103,49 @@
         <div class="cwp-v2-bk-detail-section-title">Assignment &amp; Timeline</div>
         <div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Staff</span><span class="cwp-v2-bk-detail-v">${escapeHtml(unassigned ? 'Unassigned' : (b.staffName || b.staffId))}</span></div>
         <div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Assigned At</span><span class="cwp-v2-bk-detail-v">${escapeHtml(formatDateTimeDisplay(b.assignedAt))}</span></div>
+        ${b.enrolledAt ? `<div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Accepted At</span><span class="cwp-v2-bk-detail-v">${escapeHtml(formatDateTimeDisplay(b.enrolledAt))}</span></div>` : ''}
         <div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Started At</span><span class="cwp-v2-bk-detail-v">${escapeHtml(formatDateTimeDisplay(b.startedAt))}</span></div>
         <div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Completed At</span><span class="cwp-v2-bk-detail-v">${escapeHtml(formatDateTimeDisplay(b.completedAt))}</span></div>
+        ${b.verifiedAt ? `<div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Verified At</span><span class="cwp-v2-bk-detail-v">${escapeHtml(formatDateTimeDisplay(b.verifiedAt))}</span></div>` : ''}
         ${b.specialInstructions ? `<div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Instructions</span><span class="cwp-v2-bk-detail-v">${escapeHtml(b.specialInstructions)}</span></div>` : ''}
         ${b.completionNotes ? `<div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Notes</span><span class="cwp-v2-bk-detail-v">${escapeHtml(b.completionNotes)}</span></div>` : ''}
       </div>
+      ${(() => {
+        const bPhotos = Array.isArray(b.beforePhotos) ? b.beforePhotos : [];
+        const aPhotos = Array.isArray(b.afterPhotos) ? b.afterPhotos : [];
+        if (bPhotos.length + aPhotos.length === 0) return '';
+        const renderThumb = (url, label) => {
+          const clean = (window.CWP_ADMIN_V2.ui && typeof window.CWP_ADMIN_V2.ui.normalizePhotoUrl === 'function')
+            ? window.CWP_ADMIN_V2.ui.normalizePhotoUrl(url)
+            : String(url || '').trim();
+          return `<a href="${escapeHtml(clean)}" target="_blank" rel="noopener" style="display:inline-flex; flex-direction:column; align-items:center; gap:3px; text-decoration:none; border:1px solid #cbd5e1; border-radius:6px; padding:4px; background:#f8fafc;">
+            <img src="${escapeHtml(clean)}" alt="${escapeHtml(label)}" style="width:64px; height:64px; object-fit:cover; border-radius:4px;" />
+            <span style="font-size:10px; font-weight:600; color:#334155;">${escapeHtml(label)}</span>
+          </a>`;
+        };
+        return `
+          <div class="cwp-v2-bk-detail-section">
+            <div class="cwp-v2-bk-detail-section-title">Photo Proof (${bPhotos.length} Before &bull; ${aPhotos.length} After)</div>
+            <div style="display:flex; flex-wrap:wrap; gap:8px;">
+              ${bPhotos.map((u, i) => renderThumb(u, `Before ${i + 1}`)).join('')}
+              ${aPhotos.map((u, i) => renderThumb(u, `After ${i + 1}`)).join('')}
+            </div>
+          </div>
+        `;
+      })()}
     `;
 
     const id = b.id || b.jobId;
     const isRouteManaged = Boolean(b.isDccBooking && b.routeId);
     let btns = '';
-    if (!terminal) {
+    if (normSt === 'completed' && !b.isDccBooking) {
+      btns += `
+        <button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-sm" data-detail-act="verify" data-job-id="${escapeHtml(id)}">
+          <span class="material-symbols-outlined" style="font-size:15px;">verified</span>
+          <span>Verify &amp; Approve</span>
+        </button>
+      `;
+    } else if (!terminal) {
       if (isRouteManaged) {
         btns += `
           <button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-sm" data-detail-act="manage-route" data-route-id="${escapeHtml(b.routeId)}">
@@ -1107,11 +1177,22 @@
       }
       if (normSt !== 'in_progress') {
         btns += `
+          <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-detail-act="reschedule" data-job-id="${escapeHtml(id)}">
+            <span class="material-symbols-outlined" style="font-size:15px;">event_repeat</span>
+            <span>Reschedule</span>
+          </button>
           <button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-sm" style="color:#dc2626;" data-detail-act="cancel" data-job-id="${escapeHtml(id)}">
             <span>Cancel Booking</span>
           </button>
         `;
       }
+    } else if (!b.isDccBooking && (normSt === 'cancelled' || normSt === 'unable_to_complete')) {
+      btns += `
+        <button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-sm" data-detail-act="reschedule" data-job-id="${escapeHtml(id)}">
+          <span class="material-symbols-outlined" style="font-size:15px;">event_repeat</span>
+          <span>Re-open &amp; Reschedule</span>
+        </button>
+      `;
     }
     actionsEl.innerHTML = btns || '<span style="font-size:12px; color:#64748b;">Terminal state — no further actions</span>';
   }
@@ -1192,14 +1273,22 @@
       .filter(Boolean);
 
     const searchQ = (document.getElementById('v2BkAssignStaffSearch')?.value || '').trim().toLowerCase();
+    const canonicalJobs = targetJobs.some(j => j.seeManaged);
+    const currentAssigneeIds = new Set(targetJobs.map(j => String(j.staffId || '').toUpperCase()).filter(Boolean));
 
     const filteredStaff = state.staffList.filter(s => {
+      if (!isStaffActive(s) && !currentAssigneeIds.has(String(s.staffCode || s.id || '').toUpperCase())) return false;
       if (!searchQ) return true;
-      return `${s.name || ''} ${s.designationName || ''} ${s.route || ''}`.toLowerCase().includes(searchQ);
+      return `${s.name || ''} ${s.staffCode || ''} ${s.designationName || ''} ${s.route || ''}`.toLowerCase().includes(searchQ);
+    }).sort((a, b) => {
+      const aCap = canonicalJobs || targetJobs.every(j => staffHasCapability(a, j.serviceCategoryId || j.serviceCategory));
+      const bCap = canonicalJobs || targetJobs.every(j => staffHasCapability(b, j.serviceCategoryId || j.serviceCategory));
+      if (aCap !== bCap) return aCap ? -1 : 1;
+      return String(a.name || '').localeCompare(String(b.name || ''));
     });
 
     if (filteredStaff.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:16px; color:#64748b;">No staff members match search.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:16px; color:#64748b;">No active staff members match search.</td></tr>';
       return;
     }
 
@@ -1209,16 +1298,16 @@
       const active = isStaffActive(s);
       const workload = workloadMap[code] || workloadMap[String(s.id || '').toUpperCase()] || 0;
       const isSelected = state.assignModal.selectedStaffId === sid || state.assignModal.selectedStaffId === s.staffCode;
-      const canonicalJobs = targetJobs.some(j => j.seeManaged);
+      const isCurrentAssignee = targetJobs.length === 1 && currentAssigneeIds.has(code);
       const capableAll = canonicalJobs || targetJobs.every(j => staffHasCapability(s, j.serviceCategoryId || j.serviceCategory));
 
       const statusBadge = !active
         ? '<span class="cwp-v2-bk-status is-exception">Inactive</span>'
-        : (canonicalJobs
-          ? '<span class="cwp-v2-bk-status is-unassigned">Checks on submit</span>'
-          : (!capableAll
+        : (!capableAll
           ? '<span class="cwp-v2-bk-status is-unassigned">No Capability</span>'
-          : '<span class="cwp-v2-bk-status is-completed">Available</span>'));
+          : (isCurrentAssignee
+            ? '<span class="cwp-v2-bk-status is-assigned">Current</span>'
+            : '<span class="cwp-v2-bk-status is-completed">Available</span>'));
 
       return `
         <tr data-staff-id="${escapeHtml(sid)}" class="${isSelected ? 'is-selected' : ''} ${(!active || !capableAll) ? 'is-unavailable' : ''}">
@@ -1396,10 +1485,58 @@
     return state.staffList || [];
   }
 
-  async function openCreateModal() {
+  function populateCreateCustomerSelect(filterText = '', selectedId = '') {
+    const custSel = document.getElementById('v2BkCreateCustomer');
+    if (!custSel) return;
+    const q = String(filterText || '').trim().toLowerCase();
+    const list = (state.customers || []).filter(c => {
+      if (!q) return true;
+      const haystack = `${c.customerName || c.name || ''} ${c.customerNumber || c.phone || ''} ${c.customerCode || ''}`.toLowerCase();
+      return haystack.includes(q);
+    });
+    const prevVal = selectedId || custSel.value || '';
+    let opts = list.length
+      ? `<option value="">-- Select Customer (${list.length}) --</option>`
+      : '<option value="">No matching customers</option>';
+    list.slice(0, 250).forEach(c => {
+      const cid = c.id || c.customerId;
+      const label = `${c.customerName || c.name || 'Customer'} (${c.customerNumber || c.phone || 'No Phone'})`;
+      opts += `<option value="${escapeHtml(cid)}">${escapeHtml(label)}</option>`;
+    });
+    custSel.innerHTML = opts;
+    if (prevVal && Array.from(custSel.options).some(o => o.value === String(prevVal))) {
+      custSel.value = String(prevVal);
+    } else if (q && list.length === 1) {
+      custSel.value = String(list[0].id || list[0].customerId);
+    }
+  }
+
+  function populateCreateStaffSelect(category) {
+    const staffSel = document.getElementById('v2BkCreateStaff');
+    if (!staffSel) return;
+    const prevVal = staffSel.value || '';
+    const workloadMap = getStaffActiveWorkloadMap();
+    const eligible = (state.staffList || []).filter(s => isStaffActive(s) && staffHasCapability(s, category));
+    let opts = '<option value="">Assign Later (Leave Unassigned)</option>';
+    eligible.forEach(s => {
+      const sid = s.staffCode || s.id;
+      const code = String(s.staffCode || s.id || '').toUpperCase();
+      const load = workloadMap[code] || workloadMap[String(s.id || '').toUpperCase()] || 0;
+      opts += `<option value="${escapeHtml(sid)}">${escapeHtml(s.name || sid)} (${escapeHtml(code)}) — ${load} active</option>`;
+    });
+    staffSel.innerHTML = opts;
+    if (prevVal && Array.from(staffSel.options).some(o => o.value === prevVal)) {
+      staffSel.value = prevVal;
+    }
+  }
+
+  async function openCreateModal(preselectedCustomerId = '') {
     state.selectedSeeService = null;
     const form = document.getElementById('v2BkCreateForm');
     if (form) form.reset();
+
+    const searchInp = document.getElementById('v2BkCreateCustomerSearch');
+    if (searchInp) searchInp.value = '';
 
     // Ensure customers are loaded
     if (!state.customers || !state.customers.length) {
@@ -1411,15 +1548,7 @@
       }
     }
 
-    const custSel = document.getElementById('v2BkCreateCustomer');
-    if (custSel) {
-      let opts = '<option value="">-- Select Customer --</option>';
-      (state.customers || []).forEach(c => {
-        const cid = c.id || c.customerId;
-        opts += `<option value="${escapeHtml(cid)}">${escapeHtml(c.customerName || c.name || 'Customer')} (${escapeHtml(c.customerNumber || c.phone || 'No Phone')})</option>`;
-      });
-      custSel.innerHTML = opts;
-    }
+    populateCreateCustomerSelect('', preselectedCustomerId);
 
     const catSel = document.getElementById('v2BkCreateCategory');
     if (catSel) catSel.value = 'car_wash';
@@ -1450,9 +1579,32 @@
     ]);
     onBookingCategoryChanged();
 
+    if (preselectedCustomerId) {
+      await loadBookingCustomerContext();
+    }
+
     if (window.CWP_ADMIN_V2.overlay) {
       window.CWP_ADMIN_V2.overlay.open('v2ModalCreateBooking');
     }
+  }
+
+  async function openCreateAndRedeem(customerId, bookingId) {
+    const shell = window.CWP_ADMIN_V2.shell;
+    if (shell && typeof shell.navigateTo === 'function') {
+      shell.navigateTo('serviceAssign');
+    }
+    await openCreateModal(customerId || '');
+    if (bookingId) {
+      applyPackageEntitlement(bookingId);
+    }
+  }
+
+  async function openCreateForCustomer(customerId) {
+    const shell = window.CWP_ADMIN_V2.shell;
+    if (shell && typeof shell.navigateTo === 'function') {
+      shell.navigateTo('serviceAssign');
+    }
+    await openCreateModal(customerId || '');
   }
 
   async function loadSeeServicesForBooking(force = false) {
@@ -1603,6 +1755,8 @@
       if (!panelInput.value || Number(panelInput.value) <= 0) panelInput.value = '10';
     }
 
+    populateCreateStaffSelect(category);
+
     // 3. Load compatible add-ons
     loadBookingAddons(category);
 
@@ -1669,6 +1823,10 @@
   function matchesSelectedAssetEntitlement(b) {
     if (!b || (b.status || '').toLowerCase() !== 'active' || Number(b.remaining_count || 0) <= 0) {
       return false;
+    }
+    if (b.end_date) {
+      const endIso = extractBookingDateIso(b.end_date);
+      if (endIso && endIso < getTodayIso()) return false;
     }
     const category = document.getElementById('v2BkCreateCategory')?.value || '';
     const isSolar = category === 'solar';
@@ -2069,11 +2227,12 @@
       ? (selectedEntitlement?.package_id || null)
       : (state.selectedSeePackage ? state.selectedSeePackage.id : null);
 
+    const staffId = document.getElementById('v2BkCreateStaff')?.value || null;
     const submitBtn = document.getElementById('v2BkCreateSubmitBtn');
     state.isSubmitting = true;
     try {
       await window.CWP_ADMIN_V2.api.withLoadingButton(submitBtn, async () => {
-        await window.CWP_ADMIN_V2.api.request('createServiceBooking', {
+        const res = await window.CWP_ADMIN_V2.api.request('createServiceBooking', {
           bookingData: {
             customerId,
             vehicleId: isSolar ? null : vehicleId,
@@ -2092,17 +2251,33 @@
             addonIds,
             scheduledDate: scheduledDate || null,
             scheduledTime: scheduledTime || null,
-            staffId: null,
+            staffId: staffId || null,
             specialInstructions: specialInstructions || null,
             bookingSource: 'admin'
           }
         });
-        showToast('Booking created successfully.', 'success');
+        showToast(staffId ? 'Booking created & staff assigned!' : 'Booking created successfully.', 'success');
         if (window.CWP_ADMIN_V2.overlay) {
           window.CWP_ADMIN_V2.overlay.close('v2ModalCreateBooking');
         }
         document.getElementById('v2BkCreateForm')?.reset();
+
+        const todayIso = getTodayIso();
+        if (!scheduledDate || scheduledDate !== todayIso) {
+          state.filters.datePreset = scheduledDate ? 'custom' : 'all';
+          state.filters.date = scheduledDate || '';
+        }
+        if (category === 'dcc' && !state.filters.services.includes('daily_car_cleaning')) {
+          state.filters.services = ['daily_car_cleaning'];
+          syncMultiSelectUi('services');
+        }
+        syncDateFilterUi();
+
+        const createdId = res?.booking?.id || res?.booking?.jobId || res?.job?.id || null;
         await loadData();
+        if (createdId) {
+          openDetail(createdId);
+        }
       });
     } catch (err) {
       showToast(err.message || 'Failed to create booking.', 'error');
@@ -2549,15 +2724,7 @@
           else if (act === 'redeem-wash') {
             const targetBooking = state.allBookings.find(b => (b.id || b.jobId) === jobId);
             if (targetBooking && targetBooking.customerId) {
-              openCreateModal().then(() => {
-                const custSel = document.getElementById('v2BkCreateCustomer');
-                if (custSel) {
-                  custSel.value = targetBooking.customerId;
-                  loadBookingCustomerContext().then(() => {
-                    applyPackageEntitlement(targetBooking.bookingId || targetBooking.id);
-                  });
-                }
-              });
+              openCreateAndRedeem(targetBooking.customerId, targetBooking.bookingId || targetBooking.id);
             }
           }
           return;
@@ -2595,8 +2762,71 @@
     });
   }
 
+  async function openRescheduleModal(jobId) {
+    const b = state.allBookings.find(item => (item.id || item.jobId) === jobId) || null;
+    if (!b) return;
+    state.rescheduleJobId = jobId;
+    const summaryEl = document.getElementById('v2BkReschedSummary');
+    if (summaryEl) {
+      summaryEl.textContent = `${b.customerName || 'Customer'} • ${b.serviceType || b.serviceCategory || 'Service'} (Current: ${formatDateDisplay(b.scheduledDate)})`;
+    }
+    const dateEl = document.getElementById('v2BkReschedDate');
+    if (dateEl) dateEl.value = extractBookingDateIso(b.scheduledDate) || getTodayIso();
+    const timeEl = document.getElementById('v2BkReschedTime');
+    if (timeEl && b.scheduledTime && Array.from(timeEl.options).some(o => o.value === b.scheduledTime)) {
+      timeEl.value = b.scheduledTime;
+    }
+    const reasonEl = document.getElementById('v2BkReschedReason');
+    if (reasonEl) reasonEl.value = '';
+
+    await ensureStaffLoaded();
+    const staffSel = document.getElementById('v2BkReschedStaff');
+    if (staffSel) {
+      let opts = '<option value="__KEEP__">Keep Current Assignment</option><option value="">Leave Unassigned (Assign Later)</option>';
+      (state.staffList || []).filter(s => isStaffActive(s) && staffHasCapability(s, b.serviceCategoryId || b.serviceCategory)).forEach(s => {
+        const sid = s.staffCode || s.id;
+        opts += `<option value="${escapeHtml(sid)}">${escapeHtml(s.name || sid)} (${escapeHtml(s.staffCode || '')})</option>`;
+      });
+      staffSel.innerHTML = opts;
+      staffSel.value = '__KEEP__';
+    }
+
+    if (window.CWP_ADMIN_V2.overlay) {
+      window.CWP_ADMIN_V2.overlay.open('v2ModalRescheduleBooking');
+    }
+  }
+
+  async function submitRescheduleModal(e) {
+    e.preventDefault();
+    if (state.isSubmitting || !state.rescheduleJobId) return;
+    const scheduledDate = document.getElementById('v2BkReschedDate')?.value || '';
+    const scheduledTime = document.getElementById('v2BkReschedTime')?.value || null;
+    const staffVal = document.getElementById('v2BkReschedStaff')?.value;
+    const reason = document.getElementById('v2BkReschedReason')?.value.trim() || '';
+    if (!scheduledDate || !reason) {
+      showToast('Please provide a new date and reschedule reason.', 'warning');
+      return;
+    }
+    const payload = { jobId: state.rescheduleJobId, scheduledDate, scheduledTime, reason };
+    if (staffVal !== '__KEEP__') payload.staffId = staffVal || null;
+
+    const btn = document.getElementById('v2BkReschedSubmitBtn');
+    state.isSubmitting = true;
+    try {
+      await window.CWP_ADMIN_V2.api.withLoadingButton(btn, () => window.CWP_ADMIN_V2.api.request('rescheduleServiceJob', payload));
+      showToast('Booking rescheduled & logged.', 'success');
+      if (window.CWP_ADMIN_V2.overlay) window.CWP_ADMIN_V2.overlay.close('v2ModalRescheduleBooking');
+      await loadData();
+      openDetail(state.rescheduleJobId);
+    } catch (err) {
+      showToast(err.message || 'Reschedule failed.', 'error');
+    } finally {
+      state.isSubmitting = false;
+    }
+  }
+
   function bindDetailEvents() {
-    document.getElementById('v2BkDetailActions')?.addEventListener('click', (e) => {
+    document.getElementById('v2BkDetailActions')?.addEventListener('click', async (e) => {
       const btn = e.target.closest('[data-detail-act]');
       if (!btn) return;
       const act = btn.getAttribute('data-detail-act');
@@ -2604,8 +2834,18 @@
       if (act === 'assign') openAssignModal([jobId]);
       else if (act === 'manage-route') openRoutePlanForBooking(btn.getAttribute('data-route-id'));
       else if (act === 'unassign') handleUnassignJob(jobId);
+      else if (act === 'reschedule') openRescheduleModal(jobId);
       else if (act === 'cancel') openCancelModal(jobId);
       else if (act === 'fail') openFailModal(jobId);
+      else if (act === 'verify') {
+        try {
+          await window.CWP_ADMIN_V2.api.withLoadingButton(btn, () => window.CWP_ADMIN_V2.api.request('verifySpecialJob', { jobId }));
+          showToast('Booking verified & approved.', 'success');
+          await loadData();
+        } catch (err) {
+          showToast(err.message || 'Verification failed.', 'error');
+        }
+      }
     });
   }
 
@@ -2644,6 +2884,14 @@
   }
 
   function bindCreateModalEvents() {
+    document.getElementById('v2BkCreateCustomerSearch')?.addEventListener('input', (e) => {
+      const prevVal = document.getElementById('v2BkCreateCustomer')?.value || '';
+      populateCreateCustomerSelect(e.target.value, '');
+      const nextVal = document.getElementById('v2BkCreateCustomer')?.value || '';
+      if (nextVal && nextVal !== prevVal) {
+        loadBookingCustomerContext();
+      }
+    });
     document.getElementById('v2BkCreateCategory')?.addEventListener('change', onBookingCategoryChanged);
     document.getElementById('v2BkCreateCustomer')?.addEventListener('change', loadBookingCustomerContext);
     document.getElementById('v2BkCreateService')?.addEventListener('change', onBookingServiceChanged);
@@ -2681,7 +2929,100 @@
     document.getElementById('v2BkCreateForm')?.addEventListener('submit', submitCreateModal);
   }
 
+  async function openDueConsumablesModal() {
+    const container = document.getElementById('v2BkDueListContainer');
+    const countEl = document.getElementById('v2BkDueSelectedCount');
+    if (container) container.innerHTML = 'Loading due consumables…';
+    if (countEl) countEl.textContent = '0 selected';
+    if (window.CWP_ADMIN_V2.overlay) {
+      window.CWP_ADMIN_V2.overlay.open('v2ModalDueConsumables');
+    }
+    try {
+      await ensureStaffLoaded();
+      const res = await window.CWP_ADMIN_V2.api.request('getDueConsumables', { daysAhead: 7, limit: 100 });
+      const items = Array.isArray(res?.items) ? res.items : [];
+      state.dueConsumables = items;
+      if (!container) return;
+      if (items.length === 0) {
+        container.innerHTML = '<div style="text-align:center; padding:24px; color:#64748b;">All active package consumables are either scheduled or up to date.</div>';
+        return;
+      }
+      const todayIso = getTodayIso();
+      container.innerHTML = items.map((c, idx) => {
+        const dueStr = c.next_due_date ? String(c.next_due_date).slice(0, 10) : todayIso;
+        const isOverdue = dueStr < todayIso;
+        const eligibleStaff = (state.staffList || []).filter(s => isStaffActive(s) && staffHasCapability(s, c.service_category));
+        const staffOpts = '<option value="">Unassigned</option>' + eligibleStaff.map(s => {
+          const sid = s.staffCode || s.id;
+          const sel = (c.preferred_staff_id && (String(s.id) === String(c.preferred_staff_id) || String(s.staffCode) === String(c.preferred_staff_code))) ? 'selected' : '';
+          return `<option value="${escapeHtml(sid)}" ${sel}>${escapeHtml(s.name || sid)}</option>`;
+        }).join('');
+        return `
+          <div style="display:flex; align-items:center; gap:12px; padding:10px 12px; border:1px solid #e2e8f0; border-radius:8px; background:#fff;" data-due-row="${escapeHtml(c.id)}">
+            <input type="checkbox" class="v2-bk-due-check" data-due-id="${escapeHtml(c.id)}" ${idx < 10 ? 'checked' : ''} />
+            <div style="flex:1; min-width:0;">
+              <div style="font-weight:600; font-size:13px; color:#0f172a;">
+                ${escapeHtml(c.customer_name || 'Customer')} · ${escapeHtml(c.service_name || c.service_category)}
+                ${isOverdue ? '<span class="cwp-v2-badge is-danger" style="font-size:10px; margin-left:4px;">Overdue</span>' : ''}
+              </div>
+              <div style="font-size:11.5px; color:#64748b; margin-top:2px;">
+                ${escapeHtml(c.package_name || 'Plan')} · ${escapeHtml(c.panel_count ? `${c.panel_count} Panels` : (c.registration_no || 'Vehicle'))} · Available: ${c.available_qty}/${c.total_qty} · Cadence: ${escapeHtml(c.frequency || 'one_time')}
+              </div>
+            </div>
+            <input type="date" class="cwp-v2-input v2-bk-due-date" value="${escapeHtml(dueStr < todayIso ? todayIso : dueStr)}" style="width:136px; height:34px; font-size:12px;" />
+            <select class="cwp-v2-select v2-bk-due-staff" style="width:165px; height:34px; font-size:12px;">${staffOpts}</select>
+          </div>
+        `;
+      }).join('');
+      const syncDueCount = () => {
+        const checked = container.querySelectorAll('.v2-bk-due-check:checked').length;
+        if (countEl) countEl.textContent = `${checked} selected`;
+      };
+      syncDueCount();
+      container.onchange = syncDueCount;
+    } catch (err) {
+      if (container) container.innerHTML = `<div style="color:#dc2626;">Failed to load due consumables: ${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  async function submitDueConsumablesBulk() {
+    const container = document.getElementById('v2BkDueListContainer');
+    const btn = document.getElementById('v2BkDueBulkSubmitBtn');
+    if (!container || state.isSubmitting) return;
+    const rows = Array.from(container.querySelectorAll('[data-due-row]'));
+    const items = [];
+    for (const row of rows) {
+      const cb = row.querySelector('.v2-bk-due-check');
+      if (!cb || !cb.checked) continue;
+      items.push({
+        consumableId: cb.getAttribute('data-due-id'),
+        scheduledDate: row.querySelector('.v2-bk-due-date')?.value || getTodayIso(),
+        staffId: row.querySelector('.v2-bk-due-staff')?.value || null
+      });
+    }
+    if (items.length === 0) {
+      showToast('Select at least one due consumable to schedule.', 'warning');
+      return;
+    }
+    state.isSubmitting = true;
+    try {
+      const res = await window.CWP_ADMIN_V2.api.withLoadingButton(btn, () =>
+        window.CWP_ADMIN_V2.api.request('bulkScheduleConsumables', { items })
+      );
+      showToast(`Scheduled ${res.createdCount || items.length} visit(s)!`, 'success');
+      if (window.CWP_ADMIN_V2.overlay) window.CWP_ADMIN_V2.overlay.close('v2ModalDueConsumables');
+      await loadData();
+    } catch (err) {
+      showToast(err.message || 'Bulk schedule failed.', 'error');
+    } finally {
+      state.isSubmitting = false;
+    }
+  }
+
   function bindCancelFailModalEvents() {
+    document.getElementById('v2BkBtnDueConsumables')?.addEventListener('click', openDueConsumablesModal);
+    document.getElementById('v2BkDueBulkSubmitBtn')?.addEventListener('click', submitDueConsumablesBulk);
+    document.getElementById('v2BkReschedForm')?.addEventListener('submit', submitRescheduleModal);
     document.getElementById('v2BkCancelForm')?.addEventListener('submit', submitCancelModal);
     document.getElementById('v2BkFailForm')?.addEventListener('submit', submitFailModal);
 
@@ -2713,6 +3054,8 @@
     closeDetail,
     openAssignModal,
     openCreateModal,
+    openCreateForCustomer,
+    openCreateAndRedeem,
     navigateToBooking,
     navigateToStaffBookings,
     getState: () => state

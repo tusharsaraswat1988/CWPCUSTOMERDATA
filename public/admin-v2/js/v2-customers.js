@@ -1018,6 +1018,16 @@
         <div class="cwp-v2-cust-section-title"><span>Service &amp; Job History</span></div>
         <div id="v2CustSeeHistory" aria-live="polite">Loading recorded service history…</div>
       </div>
+      <div>
+        <div class="cwp-v2-cust-section-title">
+          <span>Complete Timeline &amp; Incident Logs</span>
+          <div id="v2CustTimelineFilters" style="display:flex; gap:4px;">
+            <button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-xs" data-tl-filter="all">All</button>
+            <button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" data-tl-filter="reschedule_exception">Reschedules &amp; Exceptions</button>
+          </div>
+        </div>
+        <div id="v2CustTimelineBox" aria-live="polite">Loading audit timeline…</div>
+      </div>
     `;
 
     bindDetailPanelEvents(cust);
@@ -1033,17 +1043,40 @@
       const res = await window.CWP_ADMIN_V2.api.request('getBookings', { customerId });
       if (document.getElementById('v2CustSeeBalance') !== balanceEl) return;
       const bookings = (res && Array.isArray(res.bookings)) ? res.bookings : [];
+      const todayIst = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+      const todayMs = Date.parse(todayIst + 'T00:00:00Z');
       balanceEl.innerHTML = bookings.length ? `<div class="cwp-v2-cust-activity-list">${bookings.map(b => {
         const pkgOrSvc = b.package_name || b.service_name || 'Booking';
         const status = b.status || 'active';
-        const assetDesc = b.registration_no ? `Vehicle ${b.registration_no} (${b.seater_type || '5_seater'})` : (b.panel_count ? `Solar (${b.panel_count} panels)` : 'Standard');
-        const remainingText = (b.remaining_count !== null && b.remaining_count !== undefined) ? `Remaining ${b.remaining_count}/${b.total_count || '—'}` : '';
-        const dateText = b.start_date ? `Valid from ${String(b.start_date).slice(0, 10)}${b.end_date ? ` to ${String(b.end_date).slice(0, 10)}` : ''}` : '';
+        const endStr = b.end_date ? String(b.end_date).slice(0, 10) : '';
+        const daysLeft = endStr ? Math.round((Date.parse(endStr + 'T00:00:00Z') - todayMs) / 86400000) : null;
+        const expiryBadge = daysLeft === null ? ''
+          : (daysLeft < 0 ? '<span class="cwp-v2-badge is-danger" style="font-size:10px; margin-left:6px;">Expired</span>'
+          : (daysLeft === 0 ? '<span class="cwp-v2-badge is-danger" style="font-size:10px; margin-left:6px;">Expires Today</span>'
+          : (daysLeft <= 5 ? `<span class="cwp-v2-badge is-warning" style="font-size:10px; margin-left:6px;">${daysLeft}d left</span>`
+          : `<span class="cwp-v2-badge is-neutral" style="font-size:10px; margin-left:6px;">${daysLeft}d left</span>`)));
+        const assetDesc = b.registration_no ? `Vehicle ${b.registration_no} (${b.seater_type === '5_plus_seater' ? '5+ Seater' : '5 Seater'})` : (b.panel_count ? `Solar (${b.panel_count} panels)` : 'Standard');
+        const freqText = b.frequency ? `Cadence: ${b.frequency}` : '';
+        const remNum = Number(b.remaining_count ?? 0);
+        const remainingText = (b.remaining_count !== null && b.remaining_count !== undefined) ? `Remaining ${remNum}/${b.total_count || '—'}` : '';
+        const dateText = b.start_date ? `Valid: ${String(b.start_date).slice(0, 10)}${endStr ? ` → ${endStr}` : ''}` : '';
         const priceText = b.price_charged ? `₹${Number(b.price_charged).toLocaleString('en-IN')}` : '';
         const staffText = b.assigned_dcc_staff_name ? `Staff: ${b.assigned_dcc_staff_name}` : '';
-        const details = [assetDesc, remainingText, dateText, priceText, staffText].filter(Boolean).join(' · ');
-        return `<div class="cwp-v2-cust-activity-item"><span class="material-symbols-outlined cwp-v2-cust-activity-icon">assignment</span><div class="cwp-v2-cust-activity-info"><span class="cwp-v2-cust-activity-title">${escapeHtml(pkgOrSvc)} · ${escapeHtml(status)}</span><span class="cwp-v2-cust-activity-time">${escapeHtml(details)}</span><span class="cwp-v2-cust-activity-time">Booking ID: ${escapeHtml(b.id || '—')} · Payment: ${escapeHtml(b.payment_status || 'unpaid')}</span></div></div>`;
+        const details = [assetDesc, freqText, remainingText, dateText, priceText, staffText].filter(Boolean).join(' · ');
+        const canRedeem = status === 'active' && remNum > 0 && (daysLeft === null || daysLeft >= 0) && b.frequency !== 'daily' && b.frequency !== 'alternate';
+        const redeemBtnHtml = canRedeem
+          ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" style="margin-top:4px;" data-redeem-booking-id="${escapeHtml(b.id)}">+ Schedule Visit (${remNum} left)</button>`
+          : '';
+        return `<div class="cwp-v2-cust-activity-item"><span class="material-symbols-outlined cwp-v2-cust-activity-icon">assignment</span><div class="cwp-v2-cust-activity-info"><span class="cwp-v2-cust-activity-title">${escapeHtml(pkgOrSvc)} · ${escapeHtml(status)}${expiryBadge}</span><span class="cwp-v2-cust-activity-time">${escapeHtml(details)}</span><span class="cwp-v2-cust-activity-time">Payment: ${escapeHtml(b.payment_status || 'unpaid')}</span>${redeemBtnHtml}</div></div>`;
       }).join('')}</div>` : '<div class="cwp-v2-cust-activity-time">No active packages or bookings recorded for this customer.</div>';
+      balanceEl.onclick = (e) => {
+        const btn = e.target.closest('[data-redeem-booking-id]');
+        if (!btn) return;
+        const bid = btn.getAttribute('data-redeem-booking-id');
+        if (window.CWP_ADMIN_V2.bookings && typeof window.CWP_ADMIN_V2.bookings.openCreateAndRedeem === 'function') {
+          window.CWP_ADMIN_V2.bookings.openCreateAndRedeem(customerId, bid);
+        }
+      };
     } catch (error) {
       balanceEl.textContent = `Bookings unavailable: ${error.message}`;
     }
@@ -1051,6 +1084,21 @@
     try {
       const history = await window.CWP_ADMIN_V2.api.request('getCustomerServiceJobs', { customerId });
       if (document.getElementById('v2CustSeeHistory') !== historyEl) return;
+      const consumables = Array.isArray(history.consumables) ? history.consumables.filter(c => c.service_category !== 'dcc') : [];
+      if (consumables.length && balanceEl) {
+        const consHtml = `
+          <div style="margin-top:8px; padding-top:8px; border-top:1px dashed #cbd5e1;">
+            <div style="font-size:11px; font-weight:700; color:#334155; margin-bottom:6px; text-transform:uppercase; letter-spacing:0.04em;">Per-Service Consumable Ledger</div>
+            <div class="cwp-v2-cust-activity-list">
+              ${consumables.map(c => {
+                const avail = Math.max(0, Number(c.total_qty || 0) - Number(c.reserved_qty || 0) - Number(c.consumed_qty || 0));
+                const nextDue = c.next_due_date ? String(c.next_due_date).slice(0, 10) : 'On-demand';
+                return `<div class="cwp-v2-cust-activity-item"><span class="material-symbols-outlined cwp-v2-cust-activity-icon" style="color:${avail > 0 ? '#0284c7' : '#64748b'};">inventory_2</span><div class="cwp-v2-cust-activity-info"><span class="cwp-v2-cust-activity-title">${escapeHtml(c.service_name || c.service_category)} (${escapeHtml(c.package_name || 'Plan')})</span><span class="cwp-v2-cust-activity-time">Total: ${c.total_qty} · Scheduled: ${c.reserved_qty} · Done: ${c.consumed_qty} · Available: ${avail}</span><span class="cwp-v2-cust-activity-time">Cadence: ${escapeHtml(c.frequency || 'one_time')} · Next Due: ${escapeHtml(nextDue)}</span></div></div>`;
+              }).join('')}
+            </div>
+          </div>`;
+        balanceEl.insertAdjacentHTML('beforeend', consHtml);
+      }
       const jobs = Array.isArray(history.all) ? history.all : (Array.isArray(history.jobs) ? history.jobs : []);
       historyEl.innerHTML = jobs.length ? `<div class="cwp-v2-cust-activity-list">${jobs.map(job => {
         const canonical = Boolean(job.service_payload && job.service_payload._seeManaged);
@@ -1064,6 +1112,51 @@
       }).join('')}</div>` : '<div class="cwp-v2-cust-activity-time">No recorded service jobs.</div>';
     } catch (error) {
       historyEl.textContent = `Service history unavailable: ${error.message}`;
+    }
+
+    const tlEl = document.getElementById('v2CustTimelineBox');
+    const tlFilterBar = document.getElementById('v2CustTimelineFilters');
+    if (tlEl) {
+      try {
+        const tlRes = await window.CWP_ADMIN_V2.api.request('getCustomerTimeline', { customerId, limit: 60 });
+        if (document.getElementById('v2CustTimelineBox') !== tlEl) return;
+        const allEvents = Array.isArray(tlRes?.events) ? tlRes.events : [];
+        const renderTl = (filterMode = 'all') => {
+          const list = filterMode === 'reschedule_exception'
+            ? allEvents.filter(ev => ev.category === 'reschedule' || ev.category === 'exception')
+            : allEvents;
+          if (!list.length) {
+            tlEl.innerHTML = `<div class="cwp-v2-cust-activity-time">${filterMode === 'all' ? 'No logged events yet.' : 'No reschedules or exceptions recorded.'}</div>`;
+            return;
+          }
+          tlEl.innerHTML = `<div class="cwp-v2-cust-activity-list">${list.map(ev => {
+            const dt = ev.timestamp ? new Date(ev.timestamp).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: true }) : '—';
+            const icon = ev.category === 'reschedule' ? 'event_repeat'
+              : (ev.category === 'exception' ? 'warning'
+              : (ev.category === 'completed' ? 'verified'
+              : (ev.category === 'assignment' ? 'assignment_ind' : 'history')));
+            const color = ev.category === 'exception' ? '#dc2626'
+              : (ev.category === 'reschedule' ? '#d97706'
+              : (ev.category === 'completed' ? '#16a34a' : '#1e40af'));
+            return `<div class="cwp-v2-cust-activity-item"><span class="material-symbols-outlined cwp-v2-cust-activity-icon" style="color:${color};">${icon}</span><div class="cwp-v2-cust-activity-info"><span class="cwp-v2-cust-activity-title">${escapeHtml(ev.title || ev.action)}</span>${ev.details ? `<span class="cwp-v2-cust-activity-time">${escapeHtml(ev.details)}</span>` : ''}<span class="cwp-v2-cust-activity-time">${escapeHtml(dt)} · By ${escapeHtml(ev.actor || 'system')}</span></div></div>`;
+          }).join('')}</div>`;
+        };
+        renderTl('all');
+        if (tlFilterBar) {
+          tlFilterBar.onclick = (e) => {
+            const btn = e.target.closest('[data-tl-filter]');
+            if (!btn) return;
+            const mode = btn.getAttribute('data-tl-filter');
+            tlFilterBar.querySelectorAll('[data-tl-filter]').forEach(b => {
+              const active = b === btn;
+              b.className = `cwp-v2-btn ${active ? 'cwp-v2-btn-primary' : 'cwp-v2-btn-ghost'} cwp-v2-btn-xs`;
+            });
+            renderTl(mode);
+          };
+        }
+      } catch (err) {
+        tlEl.textContent = `Timeline unavailable: ${err.message}`;
+      }
     }
   }
 
@@ -1246,10 +1339,12 @@
     const prevBtn = document.getElementById('v2WizardBtnPrev');
     const nextBtn = document.getElementById('v2WizardBtnNext');
     const submitBtn = document.getElementById('v2WizardBtnSubmit');
+    const submitBookBtn = document.getElementById('v2WizardBtnSubmitAndBook');
 
     if (prevBtn) prevBtn.style.display = stepNum === 1 ? 'none' : 'inline-flex';
     if (nextBtn) nextBtn.style.display = stepNum === 5 ? 'none' : 'inline-flex';
     if (submitBtn) submitBtn.style.display = stepNum === 5 ? 'inline-flex' : 'none';
+    if (submitBookBtn) submitBookBtn.style.display = stepNum === 5 ? 'inline-flex' : 'none';
 
     if (stepNum === 2) {
       syncWizardAssetMode();
@@ -1563,19 +1658,24 @@
     const altPhone = document.getElementById('v2AddCustAltPhone')?.value.trim() || 'None';
     const address = document.getElementById('v2AddCustAddress')?.value.trim() || '—';
     const category = document.getElementById('v2AddCustCategory')?.value || 'dcc';
-    const pkg = document.getElementById('v2AddCustPackage')?.value || 'DCC ONLY';
+    const pkgSelect = document.getElementById('v2AddCustPackage');
+    const pkgVal = pkgSelect?.value || '';
+    const pkgText = pkgSelect?.selectedOptions?.[0]?.text || '';
+    const hasInitialPkg = Boolean(pkgVal && pkgVal !== 'none' && pkgVal !== 'None' && category !== 'none');
+    const pkg = hasInitialPkg ? (pkgText || pkgVal) : 'No Initial Package';
     const catMap = {
       'dcc': 'Daily Car Cleaning (DCC)',
       'car_wash': 'Car Washing',
       'solar': 'Solar Panel Cleaning',
-      'detailing': 'Detailing'
+      'detailing': 'Detailing',
+      'none': 'Profile Only'
     };
     const categoryLabel = catMap[category] || category;
-    const startDate = document.getElementById('v2AddCustStartDate')?.value || 'Today';
+    const startDate = hasInitialPkg ? (document.getElementById('v2AddCustStartDate')?.value || 'Today') : '—';
     const rawPrice = document.getElementById('v2AddCustPrice')?.value;
-    const agreedPrice = rawPrice ? `₹${Number(rawPrice).toLocaleString('en-IN')}` : 'As per plan';
-    const billingCycle = document.getElementById('v2AddCustBillingCycle')?.selectedOptions[0]?.text || 'Monthly Pre-paid';
-    const paymentStatus = document.getElementById('v2AddCustPaymentStatus')?.selectedOptions[0]?.text || 'Pending / Unpaid';
+    const agreedPrice = hasInitialPkg ? (rawPrice ? `₹${Number(rawPrice).toLocaleString('en-IN')}` : 'As per plan') : '—';
+    const billingCycle = hasInitialPkg ? (document.getElementById('v2AddCustBillingCycle')?.selectedOptions[0]?.text || 'Monthly Pre-paid') : '—';
+    const paymentStatus = hasInitialPkg ? (document.getElementById('v2AddCustPaymentStatus')?.selectedOptions[0]?.text || 'Pending / Unpaid') : '—';
     const staff = document.getElementById('v2AddCustStaff')?.selectedOptions[0]?.text || 'Unassigned';
     const route = document.getElementById('v2AddCustRoute')?.value || 'Auto-Route';
     const scheduledDate = document.getElementById('v2AddCustScheduledDate')?.value || 'On-Demand / Unscheduled';
@@ -1659,7 +1759,7 @@
     `;
   }
 
-  async function submitAddCustomer() {
+  async function submitAddCustomer(opts = {}) {
     syncWizardVehiclesFromInputs();
     syncWizardSolarsFromInputs();
 
@@ -1757,7 +1857,9 @@
       solarInstallations: activeSolars
     };
 
-    const submitBtn = document.getElementById('v2WizardBtnSubmit');
+    const submitBtn = opts && opts.openBookingAfter
+      ? document.getElementById('v2WizardBtnSubmitAndBook')
+      : document.getElementById('v2WizardBtnSubmit');
 
     try {
       await window.CWP_ADMIN_V2.api.withLoadingButton(submitBtn, async () => {
@@ -1771,9 +1873,12 @@
           }
           await loadData(true);
           // If server returned created customer, select it
-          const createdId = res.customer?.id || res.id;
+          const createdId = res.customer?.id || res.id || res.customerId;
           if (createdId) {
             selectCustomer(createdId);
+          }
+          if (opts && opts.openBookingAfter && createdId && window.CWP_ADMIN_V2.bookings && typeof window.CWP_ADMIN_V2.bookings.openCreateForCustomer === 'function') {
+            window.CWP_ADMIN_V2.bookings.openCreateForCustomer(createdId);
           }
         } else {
           throw new Error((res && res.error) || 'Failed to create customer');
@@ -2644,9 +2749,17 @@
       });
     }
 
-    // Customer Profile is strictly VIEW-ONLY (BRD v1.0)
-    const qaAddVeh = document.getElementById('v2CustQaAddVehicle');
-    if (qaAddVeh) qaAddVeh.onclick = () => openAddVehicleModal(cust);
+    // Customer Profile quick actions: jump directly to Create Booking or Edit Profile
+    const qaNewBooking = document.getElementById('v2CustQaNewBooking');
+    if (qaNewBooking) {
+      qaNewBooking.onclick = () => {
+        if (window.CWP_ADMIN_V2.bookings && typeof window.CWP_ADMIN_V2.bookings.openCreateForCustomer === 'function') {
+          window.CWP_ADMIN_V2.bookings.openCreateForCustomer(cust.id);
+        }
+      };
+    }
+    const qaEdit = document.getElementById('v2CustQaEdit');
+    if (qaEdit) qaEdit.onclick = () => openEditCustomerModal(cust);
   }
 
   function bindWizardEvents() {
@@ -2661,6 +2774,7 @@
     const prevBtn = document.getElementById('v2WizardBtnPrev');
     const nextBtn = document.getElementById('v2WizardBtnNext');
     const submitBtn = document.getElementById('v2WizardBtnSubmit');
+    const submitBookBtn = document.getElementById('v2WizardBtnSubmitAndBook');
     const addVehBtn = document.getElementById('v2WizardBtnAddVeh');
     const addSolarBtn = document.getElementById('v2WizardBtnAddSolar');
     const assetModeEl = document.getElementById('v2AddCustAssetMode');
@@ -2686,7 +2800,11 @@
     }
 
     if (submitBtn) {
-      submitBtn.addEventListener('click', submitAddCustomer);
+      submitBtn.addEventListener('click', () => submitAddCustomer({ openBookingAfter: false }));
+    }
+
+    if (submitBookBtn) {
+      submitBookBtn.addEventListener('click', () => submitAddCustomer({ openBookingAfter: true }));
     }
 
     if (addVehBtn) {

@@ -165,6 +165,9 @@
     <div class="inline-progress-track">
     <div class="inline-progress-bar" id="inlineRouteProgressBarFill" style="width: 0%;"></div></div>
     </button>
+    <button type="button" id="btnStaffRefreshJobs" class="staff-inline-progress-chip" onclick="refreshStaffJobsNow()" title="नई बुकिंग व रूट सिंक करें" style="flex:0 0 auto; padding:6px 10px; gap:4px;">
+    <span class="material-symbols-outlined" style="font-size: 18px; color: var(--md-sys-color-primary, #1d4ed8);" aria-hidden="true">refresh</span>
+    </button>
     </div>
     <div id="staffNewTaskAlertBanner" style="display: none;"></div>
     <div id="staffOfflineBannerContainer" style="display: none;"></div>
@@ -290,13 +293,13 @@
     <span class="pref-title">भाषा (Language)</span>
     </div>
     <div class="pref-toggle-segmented" role="group" aria-label="Language selection">
-    <button type="button" class="btn-pref-segment" id="btnPrefLangHi" onclick="selectAppLanguage('hi', event)">हिन्द६</button>
+    <button type="button" class="btn-pref-segment" id="btnPrefLangHi" onclick="selectAppLanguage('hi', event)">हिन्दी</button>
     <button type="button" class="btn-pref-segment" id="btnPrefLangEn" onclick="selectAppLanguage('en', event)">English</button>
     </div></div>
     <div class="pref-row">
     <div class="pref-label-group">
     <span class="material-symbols-outlined pref-icon" aria-hidden="true">dark_mode</span>
-    <span class="pref-title">थ६म (Theme)</span>
+    <span class="pref-title">थीम (Theme)</span>
     </div>
     <div class="pref-toggle-segmented" role="group" aria-label="Theme mode">
     <button type="button" class="btn-pref-segment" id="btnPrefThemeLight" onclick="setAppThemeMode('light')">â˜€ï¸ Light</button>
@@ -629,7 +632,7 @@
     <img src="/images/brand/cwp-main.png" alt="CWP Detailers" class="logout-card-logo auth-brand-logo" style="height: 64px; width: 180px; max-width: 100%; object-fit: cover; object-position: center;">
     </div></div>
     <div class="cwp-logout-brand-pill">
-    <span class="cwp-badge-star">â˜…</span> CWP DETAILERS & MOTORS
+    <span class="cwp-badge-star">★</span> CWP DETAILERS & MOTORS
     </div>
     <div id="logoutStaffUserBadge" class="logout-user-chip" style="display: none;">
     <span class="chip-avatar">🚗</span>
@@ -833,7 +836,7 @@
   var initialMode = "<?= typeof initialMode !== 'undefined' ? initialMode : 'staff' ?>";
   var webAppBaseUrl = "<?= typeof webAppUrl !== 'undefined' ? webAppUrl : '' ?>";
   </script>
-  <script src="/js/staff-portal.js?v=3.7.0"></script>
+  <script src="/js/staff-portal.js?v=3.7.1"></script>
   <script src="/js/staff-redesign.js?v=1.0.6" defer></script>
 </body>
 </html>

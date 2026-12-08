@@ -3798,9 +3798,16 @@ const server = http.createServer(async (req, res) => {
           'getCustomerPackages',
           'getPackageRedemptionHistory',
           'createServiceBooking',
+          'rescheduleServiceJob',
+          'getCustomerTimeline',
+          'getConsumablesWatchlist',
+          'getDueConsumables',
+          'bulkScheduleConsumables',
           'getEligiblePackagesForBooking',
           'getCustomerServiceJobs',
-          'failServiceJob',
+          'getCustomerTimeline',
+          'getConsumablesWatchlist',
+          'getDueConsumables',
           'getCustomerDccDetails',
           'getCustomerDccSubscriptions',
           'renewCustomerDccSubscription',
@@ -3861,6 +3868,9 @@ const server = http.createServer(async (req, res) => {
           'getPackageRedemptionHistory',
           'getEligiblePackagesForBooking',
           'getCustomerServiceJobs',
+          'getCustomerTimeline',
+          'getConsumablesWatchlist',
+          'getDueConsumables',
           'getCustomerDccDetails',
           'getCustomerDccSubscriptions',
           'getAllRoutes',
@@ -7716,6 +7726,16 @@ const server = http.createServer(async (req, res) => {
               res.writeHead(409, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Job could not be enrolled (ownership mismatch or status changed)' }));
             }
+            const enrollActor = (staffSess && (staffSess.staffCode || staffSess.name)) || (adminSess && adminSess.username) || 'staff';
+            if (repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
+              await repos.auditLogs.logChange({
+                entityType: 'service_job',
+                entityId: job.id,
+                action: 'JOB_ENROLLED',
+                changedBy: enrollActor,
+                afterState: { customerId: existing.customer_id, status: 'enrolled' }
+              }).catch(() => null);
+            }
             invalidateLiveCustomersCache();
             broadcastAdminRealtimeEvent('SPECIAL_JOB_CHANGED', { action: 'enrolled', jobId: job.id, status: job.status });
             res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -7744,6 +7764,15 @@ const server = http.createServer(async (req, res) => {
               return res.end(JSON.stringify({ success: false, error: `Cannot verify job in status '${existing.status}'` }));
             }
             const job = await repos.serviceJobs.verifyJob(jobId, { verifiedBy: adminSess.username || 'admin', notes: payload.notes });
+            if (repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
+              await repos.auditLogs.logChange({
+                entityType: 'service_job',
+                entityId: job.id,
+                action: 'JOB_VERIFIED',
+                changedBy: adminSess.username || 'admin',
+                afterState: { customerId: existing.customer_id, status: 'verified', notes: payload.notes || null }
+              }).catch(() => null);
+            }
             invalidateLiveCustomersCache();
             broadcastAdminRealtimeEvent('SPECIAL_JOB_CHANGED', { action: 'verified', jobId: job.id, status: job.status });
             res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -8348,8 +8377,105 @@ const server = http.createServer(async (req, res) => {
           }
         }
 
+        // Admin: Reschedule Service Job (Date, Time Slot, Staff & Reason)
+        if (payload.action === 'rescheduleServiceJob') {
+          try {
+            const adminSess = await resolveAdminSession(token);
+            if (!adminSess) {
+              res.writeHead(401, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin authentication required' }));
+            }
+            const actor = adminSess.username || adminSess.user || 'admin';
+            const result = await bookingService.rescheduleJob({
+              jobId: payload.jobId || payload.id,
+              scheduledDate: payload.scheduledDate || payload.date,
+              scheduledTime: payload.scheduledTime !== undefined ? payload.scheduledTime : null,
+              staffId: payload.staffId !== undefined ? payload.staffId : undefined,
+              reason: payload.reason || payload.notes || null,
+              actor
+            });
+            const enrichedJob = enrichJobForApi(result.job);
+            invalidateLiveCustomersCache();
+            broadcastAdminRealtimeEvent('SPECIAL_JOB_CHANGED', { action: 'rescheduled', jobId: enrichedJob?.id });
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, job: enrichedJob, message: result.message }));
+          } catch (err) {
+            console.error('rescheduleServiceJob error:', err.message);
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        // Admin: Get Due Consumables & Bulk Schedule
+        if (payload.action === 'getDueConsumables') {
+          try {
+            const result = await bookingService.getDueConsumables({
+              daysAhead: payload.daysAhead,
+              limit: payload.limit
+            });
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify(result));
+          } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'bulkScheduleConsumables') {
+          try {
+            const adminSess = await resolveAdminSession(token);
+            if (!adminSess) {
+              res.writeHead(401, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin authentication required' }));
+            }
+            const result = await bookingService.bulkScheduleConsumables({
+              items: payload.items || [],
+              actor: adminSess.username || 'admin'
+            });
+            invalidateLiveCustomersCache();
+            broadcastAdminRealtimeEvent('SPECIAL_JOB_CHANGED', { action: 'bulk_scheduled', count: result.createdCount });
+            res.writeHead(result.success ? 200 : 400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify(result));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        // Admin: Get Consumables & Expiry Watchlist
+        if (payload.action === 'getConsumablesWatchlist') {
+          try {
+            const result = await bookingService.getConsumablesWatchlist({
+              daysWindow: payload.daysWindow,
+              limit: payload.limit
+            });
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify(result));
+          } catch (err) {
+            console.error('getConsumablesWatchlist error:', err.message);
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+        if (payload.action === 'getCustomerTimeline') {
+          try {
+            const customerId = payload.customerId || payload.id;
+            if (!customerId) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Customer ID is required' }));
+            }
+            const result = await bookingService.getCustomerTimeline(customerId, { limit: payload.limit });
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify(result));
+          } catch (err) {
+            console.error('getCustomerTimeline error:', err.message);
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
         // Staff / Admin: Mark Service Job as Unable to Complete / Failed
-        if (payload.action === 'failServiceJob' || payload.action === 'failServiceBooking') {
+        if (payload.action === 'failServiceJob' || payload.action === 'failServiceBooking' || payload.action === 'failSpecialJob') {
           try {
             const staffSess = await resolveStaffSession(token);
             const adminSess = await resolveAdminSession(token);
@@ -8381,6 +8507,24 @@ const server = http.createServer(async (req, res) => {
               }
               if (existing.booking_id) {
                 await repos.bookings.restoreRemainingCount(existing.booking_id, 1);
+                if (repos.bookingConsumables && typeof repos.bookingConsumables.releaseReservedCredit === 'function') {
+                  await repos.bookingConsumables.releaseReservedCredit(existing.booking_id, existing.service_id).catch(() => null);
+                }
+              }
+              if (repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
+                await repos.auditLogs.logChange({
+                  entityType: 'service_job',
+                  entityId: jobId,
+                  action: 'JOB_EXCEPTION_FAILED',
+                  changedBy: actor,
+                  beforeState: { customerId: existing.customer_id, status: existing.status, assignedStaffId: existing.assigned_staff_id, scheduledDate: existing.scheduled_date },
+                  afterState: {
+                    customerId: existing.customer_id,
+                    status: 'unable_to_complete',
+                    reason: payload.failureReason || payload.reason || failNote,
+                    remarks: payload.failureRemarks || payload.remarks || null
+                  }
+                }).catch(() => null);
               }
               invalidateLiveCustomersCache();
               await broadcastAuthoritativeSpecialJobEvent('failed', {
@@ -8950,6 +9094,15 @@ const server = http.createServer(async (req, res) => {
               }
             }
 
+            if (isNeonConfigured() && repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
+              await repos.auditLogs.logChange({
+                entityType: 'service_job',
+                entityId: jobId,
+                action: 'JOB_STARTED',
+                changedBy: startActor,
+                afterState: { customerId: existingJob.customer_id, status: 'in_progress', beforePhotosCount: beforePhotoUrls.length }
+              }).catch(() => null);
+            }
             invalidateLiveCustomersCache();
             await broadcastAuthoritativeSpecialJobEvent('started', {
               jobId: jobId,
@@ -9131,6 +9284,19 @@ const server = http.createServer(async (req, res) => {
               return res.end(JSON.stringify({ success: false, error: 'Job could not be completed (invalid state)' }));
             }
 
+            if (isNeonConfigured() && existingJob.booking_id && repos.bookingConsumables && typeof repos.bookingConsumables.consumeReservedCredit === 'function') {
+              await repos.bookingConsumables.consumeReservedCredit(existingJob.booking_id, existingJob.service_id, completedAt).catch(() => null);
+            }
+
+            if (isNeonConfigured() && repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
+              await repos.auditLogs.logChange({
+                entityType: 'service_job',
+                entityId: jobId,
+                action: 'JOB_COMPLETED',
+                changedBy: actor,
+                afterState: { customerId: existingJob.customer_id, status: 'completed', afterPhotosCount: afterPhotoUrls.length, notes: notes || null }
+              }).catch(() => null);
+            }
             invalidateLiveCustomersCache();
             await broadcastAuthoritativeSpecialJobEvent('completed', {
               jobId: jobId,

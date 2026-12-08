@@ -853,6 +853,31 @@
     }).join('');
   }
 
+  let viewRefreshTimer = null;
+  function scheduleActiveViewRefresh(evtType) {
+    if (viewRefreshTimer) clearTimeout(viewRefreshTimer);
+    viewRefreshTimer = setTimeout(() => {
+      const isActive = (id) => document.getElementById(id)?.classList.contains('is-active');
+      try {
+        if ((evtType === 'SPECIAL_JOB_CHANGED' || evtType === 'CUSTOMERS_CHANGED') && isActive('v2View_serviceAssign')) {
+          window.CWP_ADMIN_V2.bookings?.loadData?.();
+        }
+        if (evtType === 'SPECIAL_JOB_CHANGED' && isActive('v2View_specialJobs')) {
+          window.CWP_ADMIN_V2.specialJobs?.loadData?.();
+        }
+        if ((evtType === 'DAILY_CLEAN_CHANGED' || evtType === 'CUSTOMER_ASSIGNMENT_CHANGED') && isActive('v2View_cleanReports')) {
+          window.CWP_ADMIN_V2.cleanReports?.loadData?.();
+        }
+        if ((evtType === 'CUSTOMERS_CHANGED' || evtType === 'CUSTOMER_ASSIGNMENT_CHANGED') && isActive('v2View_records')) {
+          window.CWP_ADMIN_V2.customers?.loadData?.(true);
+        }
+        if ((evtType === 'CUSTOMER_ASSIGNMENT_CHANGED' || evtType === 'CUSTOMERS_CHANGED') && isActive('v2View_jobAssignment')) {
+          window.CWP_ADMIN_V2.assignJobs?.loadData?.();
+        }
+      } catch (_e) {}
+    }, 450);
+  }
+
   function connectSse() {
     if (!active) return;
     const auth = window.CWP_ADMIN_V2.auth;
@@ -917,6 +942,7 @@
           }
           pushSseEventItem(msg.type, msg.data || {});
           scheduleBadgeRefresh();
+          scheduleActiveViewRefresh(msg.type);
           updateSsePillUI();
           handleRealtimeActivityAlert(msg.type, msg.data || {});
         }

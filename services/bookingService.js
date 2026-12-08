@@ -172,11 +172,21 @@ async function getEligiblePackagesForBooking(arg1, arg2, arg3 = null) {
 
   const normCat = resolveCanonicalCategory(serviceCategoryId);
   const bookings = await repos.bookings.findByCustomerId(customerId);
-  const now = new Date();
+  const todayIst = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(new Date());
   return (bookings || []).filter(b => {
     if ((b.status || '').toLowerCase() !== 'active') return false;
     if (Number(b.remaining_count || 0) <= 0) return false;
-    if (b.end_date && new Date(b.end_date) < now) return false;
+    if (b.end_date) {
+      const endStr = (b.end_date instanceof Date)
+        ? b.end_date.toISOString().slice(0, 10)
+        : String(b.end_date).slice(0, 10);
+      if (endStr < todayIst) return false;
+    }
     if (normCat && b.service_category) {
       const bCat = resolveCanonicalCategory(b.service_category);
       if (bCat && bCat !== normCat) return false;
@@ -355,6 +365,9 @@ async function createBooking(params = {}, actor = 'admin') {
           throw new Error('Selected package entitlement has no remaining washes or is no longer active.');
         }
         linkedBookingId = decremented.id;
+        if (repos.bookingConsumables && typeof repos.bookingConsumables.reserveCredit === 'function') {
+          await repos.bookingConsumables.reserveCredit(linkedBookingId, serviceIdParam || null, client).catch(() => null);
+        }
       }
 
       const jobRecord = await repos.serviceJobs.createJob({
@@ -371,6 +384,25 @@ async function createBooking(params = {}, actor = 'admin') {
         scheduledDate: scheduledDate || null,
         notes: specialInstructions ? String(specialInstructions).trim() : null
       }, client);
+
+      if (repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
+        await repos.auditLogs.logChange({
+          entityType: 'service_job',
+          entityId: jobRecord.id,
+          action: resolvedStaffObj ? 'BOOKING_CREATED_AND_ASSIGNED' : 'BOOKING_CREATED',
+          changedBy: actor || 'admin',
+          afterState: {
+            customerId: customer.id,
+            serviceCategory: jobCategory,
+            serviceType: serviceType || jobCategory,
+            scheduledDate: scheduledDate || null,
+            scheduledTime: scheduledTime || null,
+            staffId: resolvedStaffObj ? resolvedStaffObj.id : null,
+            staffName: resolvedStaffObj ? resolvedStaffObj.name : null,
+            status: initialStatus
+          }
+        }, client).catch(() => null);
+      }
 
       return {
         ...jobRecord,
@@ -572,6 +604,10 @@ async function completeJob(arg1, arg2 = {}) {
         throw new Error(`Cannot complete job '${job.id}' in status '${job.status}'.`);
       }
 
+      if (job.booking_id && repos.bookingConsumables && typeof repos.bookingConsumables.consumeReservedCredit === 'function') {
+        await repos.bookingConsumables.consumeReservedCredit(job.booking_id, job.service_id, compAt, client).catch(() => null);
+      }
+
       return {
         ...updatedJob,
         success: true,
@@ -667,6 +703,20 @@ async function cancelBooking(arg1, arg2 = {}) {
 
       if (existing.booking_id) {
         await repos.bookings.restoreRemainingCount(existing.booking_id, 1, client);
+        if (repos.bookingConsumables && typeof repos.bookingConsumables.releaseReservedCredit === 'function') {
+          await repos.bookingConsumables.releaseReservedCredit(existing.booking_id, existing.service_id, client).catch(() => null);
+        }
+      }
+
+      if (repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
+        await repos.auditLogs.logChange({
+          entityType: 'service_job',
+          entityId: jobId,
+          action: 'JOB_CANCELLED',
+          changedBy: cBy,
+          beforeState: { customerId: existing.customer_id, status: existing.status, scheduledDate: existing.scheduled_date },
+          afterState: { customerId: existing.customer_id, status: 'cancelled', reason: cancellationReason, remarks: cancellationRemarks }
+        }, client).catch(() => null);
       }
 
       return {
@@ -759,6 +809,20 @@ async function failJob(arg1, arg2 = {}) {
 
       if (existing.booking_id) {
         await repos.bookings.restoreRemainingCount(existing.booking_id, 1, client);
+        if (repos.bookingConsumables && typeof repos.bookingConsumables.releaseReservedCredit === 'function') {
+          await repos.bookingConsumables.releaseReservedCredit(existing.booking_id, existing.service_id, client).catch(() => null);
+        }
+      }
+
+      if (repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
+        await repos.auditLogs.logChange({
+          entityType: 'service_job',
+          entityId: jobId,
+          action: 'JOB_EXCEPTION_FAILED',
+          changedBy: fBy,
+          beforeState: { customerId: existing.customer_id, status: existing.status, assignedStaffId: existing.assigned_staff_id, scheduledDate: existing.scheduled_date },
+          afterState: { customerId: existing.customer_id, status: 'unable_to_complete', reason: failureReason, remarks: failureRemarks }
+        }, client).catch(() => null);
       }
 
       return {
@@ -824,11 +888,16 @@ async function getCustomerBookingsAndHistory(param) {
     }
   });
 
+  const consumables = isNeonActive() && repos.bookingConsumables
+    ? await repos.bookingConsumables.findByCustomerId(customerId).catch(() => [])
+    : [];
+
   return {
     jobs: rawJobs,
     all: rawJobs,
     upcoming,
-    history
+    history,
+    consumables
   };
 }
 
@@ -1104,6 +1173,437 @@ async function cancelAndSettleCentralBooking(opts = {}, actor = 'admin') {
   });
 }
 
+async function rescheduleJob({
+  jobId,
+  scheduledDate,
+  scheduledTime = null,
+  staffId = undefined,
+  reason = null,
+  actor = 'admin'
+} = {}) {
+  if (!jobId) throw new Error('Job ID is required to reschedule.');
+  const targetDate = String(scheduledDate || '').trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(targetDate)) {
+    throw new Error('Valid scheduledDate (YYYY-MM-DD) is required.');
+  }
+  const cleanReason = (reason || 'Rescheduled by admin').trim();
+
+  if (!isNeonActive()) {
+    const job = localJobsStore.find(j => j.id === jobId);
+    if (!job) throw new Error(`Job '${jobId}' not found.`);
+    if (job.status === 'completed' || job.status === 'verified' || job.status === 'in_progress') {
+      throw new Error(`Cannot reschedule job in '${job.status}' status.`);
+    }
+    job.scheduled_date = targetDate;
+    if (scheduledTime !== null) job.scheduled_time = scheduledTime;
+    if (staffId !== undefined) job.staff_id = staffId || null;
+    if (job.status === 'cancelled') job.status = job.staff_id ? 'assigned' : 'scheduled';
+    job.updated_at = new Date().toISOString();
+    return { success: true, job, message: 'Booking rescheduled successfully.' };
+  }
+
+  return db.withTransaction(async (client) => {
+    const existing = await repos.serviceJobs.findByIdForUpdate(jobId, client);
+    if (!existing) throw new Error(`Job '${jobId}' not found.`);
+    if (['completed', 'verified', 'in_progress'].includes(existing.status)) {
+      throw new Error(`Cannot reschedule job in '${existing.status}' status.`);
+    }
+
+    let nextStaffObj = null;
+    let nextStaffId = existing.assigned_staff_id;
+    if (staffId !== undefined) {
+      if (!staffId) {
+        nextStaffId = null;
+      } else {
+        nextStaffObj = await resolveAuthoritativeStaff(staffId, client);
+        const elig = staffCapabilityService.evaluateStaffEligibility({
+          staff: nextStaffObj,
+          serviceCategoryId: existing.service_category
+        });
+        if (!elig.eligible) {
+          throw new Error(elig.message || elig.reasons.join('; '));
+        }
+        nextStaffId = nextStaffObj.id;
+      }
+    }
+
+    if (existing.status === 'cancelled' && existing.booking_id) {
+      const dec = await repos.bookings.decrementRemainingCount(existing.booking_id, 1, client);
+      if (!dec) {
+        throw new Error('Cannot reopen cancelled job: linked package has no remaining washes.');
+      }
+      if (repos.bookingConsumables && typeof repos.bookingConsumables.reserveCredit === 'function') {
+        await repos.bookingConsumables.reserveCredit(existing.booking_id, existing.service_id, client).catch(() => null);
+      }
+    }
+
+    const nextStatus = nextStaffId ? 'assigned' : 'scheduled';
+    const resetEnrolled = existing.status === 'enrolled' || existing.status === 'cancelled';
+    const fromDate = existing.scheduled_date ? String(existing.scheduled_date).slice(0, 10) : 'Unscheduled';
+    const reschedLine = `[Rescheduled ${fromDate} → ${targetDate}${scheduledTime ? ` (${scheduledTime})` : ''}: ${cleanReason}]`;
+    const combinedNotes = [existing.notes, reschedLine].filter(Boolean).join('\n');
+
+    const updated = await repos.serviceJobs.rescheduleJob(jobId, {
+      scheduledDate: targetDate,
+      assignedStaffId: staffId !== undefined ? nextStaffId : undefined,
+      status: nextStatus,
+      notes: combinedNotes,
+      resetEnrolled
+    }, client);
+
+    if (!updated) {
+      throw new Error(`Could not reschedule job '${jobId}' in status '${existing.status}'.`);
+    }
+
+    if (repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
+      await repos.auditLogs.logChange({
+        entityType: 'service_job',
+        entityId: jobId,
+        action: 'BOOKING_RESCHEDULED',
+        changedBy: actor || 'admin',
+        beforeState: {
+          customerId: existing.customer_id,
+          status: existing.status,
+          scheduledDate: fromDate,
+          assignedStaffId: existing.assigned_staff_id
+        },
+        afterState: {
+          customerId: existing.customer_id,
+          status: nextStatus,
+          scheduledDate: targetDate,
+          scheduledTime: scheduledTime || null,
+          assignedStaffId: nextStaffId,
+          staffName: nextStaffObj ? nextStaffObj.name : null,
+          reason: cleanReason
+        }
+      }, client).catch(() => null);
+    }
+
+    const hydrated = await repos.serviceJobs.findById(jobId, client);
+    return {
+      success: true,
+      job: hydrated || updated,
+      message: 'Booking rescheduled successfully.'
+    };
+  });
+}
+
+async function getCustomerTimeline(customerId, { limit = 80 } = {}) {
+  if (!customerId) throw new Error('Customer ID is required.');
+  if (!isNeonActive()) return { success: true, events: [] };
+
+  const [jobsRes, dccRes, bookingsRes] = await Promise.all([
+    db.query(
+      `SELECT j.id, j.service_category, j.status, j.scheduled_date, j.enrolled_at, j.started_at, j.completed_at, j.verified_at, j.verified_by,
+              j.before_photos, j.after_photos, j.notes, j.created_at, j.updated_at,
+              s.name AS staff_name, s.staff_code, svc.name AS service_name, v.registration_no
+       FROM public.service_jobs j
+       LEFT JOIN public.staff s ON j.assigned_staff_id = s.id
+       LEFT JOIN public.services svc ON j.service_id = svc.id
+       LEFT JOIN public.vehicles v ON j.vehicle_id = v.id
+       WHERE j.customer_id = $1
+       ORDER BY j.created_at DESC
+       LIMIT 100`,
+      [customerId]
+    ),
+    db.query(
+      `SELECT d.id, d.job_date, d.status, d.notes, d.admin_notes, d.photo_url, d.completed_at, d.created_at,
+              s.name AS staff_name, s.staff_code, v.registration_no
+       FROM public.dcc_daily_jobs d
+       LEFT JOIN public.staff s ON COALESCE(d.actual_staff_id, d.assigned_staff_id) = s.id
+       LEFT JOIN public.vehicles v ON d.vehicle_id = v.id
+       WHERE d.customer_id = $1
+       ORDER BY d.job_date DESC, d.created_at DESC
+       LIMIT 60`,
+      [customerId]
+    ),
+    db.query(
+      `SELECT id FROM public.bookings WHERE customer_id = $1`,
+      [customerId]
+    )
+  ]);
+
+  const entityIds = [
+    String(customerId),
+    ...jobsRes.rows.map(r => String(r.id)),
+    ...bookingsRes.rows.map(r => String(r.id))
+  ];
+
+  const logsRes = await db.query(
+    `SELECT id, entity_type, entity_id, action, changed_by, before_state, after_state, created_at
+     FROM public.audit_logs
+     WHERE entity_id = ANY($1::text[])
+        OR after_state->>'customerId' = $2
+        OR before_state->>'customerId' = $2
+     ORDER BY created_at DESC
+     LIMIT $3`,
+    [entityIds, String(customerId), Math.max(20, Math.min(200, Number(limit) || 80))]
+  );
+
+  const events = [];
+
+  for (const log of logsRes.rows) {
+    const after = (log.after_state && typeof log.after_state === 'object') ? log.after_state : {};
+    const before = (log.before_state && typeof log.before_state === 'object') ? log.before_state : {};
+    const act = String(log.action || '').toUpperCase();
+    let category = 'system';
+    let title = act.replace(/_/g, ' ');
+    const parts = [];
+
+    if (act.includes('RESCHEDULE')) {
+      category = 'reschedule';
+      title = `Rescheduled (${before.scheduledDate || '—'} → ${after.scheduledDate || '—'})`;
+      if (after.scheduledTime) parts.push(`Slot: ${after.scheduledTime}`);
+      if (after.reason) parts.push(`Reason: ${after.reason}`);
+      if (after.staffName) parts.push(`Staff: ${after.staffName}`);
+    } else if (act.includes('EXCEPTION') || act.includes('FAIL') || act.includes('CANCEL')) {
+      category = 'exception';
+      title = act.includes('EXCEPTION') || act.includes('FAIL') ? 'On-Site Exception / Refusal' : 'Booking Cancelled';
+      if (after.reason) parts.push(`Reason: ${after.reason}`);
+      if (after.remarks) parts.push(`Remarks: ${after.remarks}`);
+    } else if (act.includes('ASSIGN')) {
+      category = 'assignment';
+      title = act.includes('REASSIGN') ? 'Staff Reassigned' : 'Booking & Staff Assigned';
+      if (after.staffName) parts.push(`Staff: ${after.staffName}`);
+      if (after.scheduledDate) parts.push(`Date: ${after.scheduledDate}`);
+    } else if (act.includes('VERIF')) {
+      category = 'completed';
+      title = 'Admin Verified & Approved';
+      if (after.notes) parts.push(after.notes);
+    } else if (act.includes('COMPLET')) {
+      category = 'completed';
+      title = 'Service Completed by Staff';
+      if (after.notes) parts.push(after.notes);
+    } else if (act.includes('START')) {
+      category = 'execution';
+      title = 'Service Started';
+    } else if (act.includes('ENROLL')) {
+      category = 'execution';
+      title = 'Accepted by Staff';
+    } else if (act.includes('BOOKING_CREATED') || act === 'CREATE') {
+      category = 'booking';
+      title = act === 'CREATE' ? 'Customer Profile Created' : `Booking Created (${after.serviceType || after.serviceCategory || 'Service'})`;
+      if (after.scheduledDate) parts.push(`Scheduled: ${after.scheduledDate}`);
+      if (after.staffName) parts.push(`Staff: ${after.staffName}`);
+    }
+
+    events.push({
+      id: `audit_${log.id}`,
+      timestamp: log.created_at,
+      category,
+      action: act,
+      title,
+      details: parts.join(' • '),
+      actor: log.changed_by || 'system',
+      entityId: log.entity_id,
+      photos: []
+    });
+  }
+
+  for (const d of dccRes.rows) {
+    if (d.status === 'auto_generated') continue;
+    const isException = d.status !== 'completed';
+    events.push({
+      id: `dcc_${d.id}`,
+      timestamp: d.completed_at || d.created_at,
+      category: isException ? 'exception' : 'completed',
+      action: `DCC_${String(d.status || '').toUpperCase()}`,
+      title: isException ? `Daily Clean: ${String(d.status).replace(/_/g, ' ')}` : 'Daily Clean Completed',
+      details: [d.registration_no, d.staff_name ? `${d.staff_name} (${d.staff_code || ''})` : '', d.notes || d.admin_notes].filter(Boolean).join(' • '),
+      actor: d.staff_name || 'staff',
+      entityId: d.id,
+      photos: d.photo_url ? [d.photo_url] : []
+    });
+  }
+
+  events.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+  return {
+    success: true,
+    events: events.slice(0, Math.max(20, Math.min(200, Number(limit) || 80)))
+  };
+}
+
+async function getConsumablesWatchlist({ daysWindow = 7, limit = 50 } = {}) {
+  const todayIst = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(new Date());
+
+  if (!isNeonActive()) {
+    return {
+      success: true,
+      operationalDate: todayIst,
+      summary: { expiredCount: 0, expiringWithCredits: 0, expiringRenewals: 0, unscheduledPacks: 0 },
+      items: []
+    };
+  }
+
+  const winDays = Math.max(1, Math.min(30, Number(daysWindow) || 7));
+  const res = await db.query(
+    `SELECT b.id, b.customer_id, b.package_id, b.service_id, b.asset_type, b.vehicle_id, b.solar_id,
+            b.frequency, b.start_date, b.end_date, b.total_count, b.remaining_count, b.payment_status,
+            c.name AS customer_name, c.phone AS customer_phone,
+            COALESCE(p.name, svc.name, 'Service Package') AS plan_name,
+            v.registration_no, si.panel_count,
+            st.name AS staff_name, st.staff_code,
+            (
+              SELECT COUNT(*)::int FROM public.service_jobs sj
+              WHERE sj.booking_id = b.id
+                AND sj.status IN ('scheduled', 'assigned', 'enrolled', 'in_progress')
+            ) AS open_jobs_count
+     FROM public.bookings b
+     JOIN public.customers c ON b.customer_id = c.id AND c.deleted_at IS NULL
+     LEFT JOIN public.packages p ON b.package_id = p.id
+     LEFT JOIN public.services svc ON b.service_id = svc.id
+     LEFT JOIN public.vehicles v ON b.vehicle_id = v.id
+     LEFT JOIN public.solar_installations si ON b.solar_id = si.id
+     LEFT JOIN public.staff st ON b.assigned_dcc_staff_id = st.id
+     WHERE b.status = 'active'
+       AND (
+         (b.end_date IS NOT NULL AND b.end_date <= ($1::date + ($2 * INTERVAL '1 day')))
+         OR b.remaining_count > 0
+       )
+     ORDER BY b.end_date ASC NULLS LAST, b.remaining_count DESC
+     LIMIT 300`,
+    [todayIst, winDays]
+  );
+
+  const todayMs = Date.parse(todayIst + 'T00:00:00Z');
+  let expiredCount = 0;
+  let expiringWithCredits = 0;
+  let expiringRenewals = 0;
+  let unscheduledPacks = 0;
+  const items = [];
+
+  for (const r of res.rows) {
+    const endStr = r.end_date
+      ? (r.end_date instanceof Date ? r.end_date.toISOString().slice(0, 10) : String(r.end_date).slice(0, 10))
+      : null;
+    const daysLeft = endStr ? Math.round((Date.parse(endStr + 'T00:00:00Z') - todayMs) / 86400000) : null;
+    const rem = Number(r.remaining_count || 0);
+    const total = Number(r.total_count || 0);
+    const openJobs = Number(r.open_jobs_count || 0);
+
+    let alertType = null;
+    let priority = 9;
+    if (daysLeft !== null && daysLeft < 0) {
+      expiredCount += 1;
+      alertType = 'EXPIRED_STILL_ACTIVE';
+      priority = 0;
+    } else if (daysLeft !== null && daysLeft <= 5 && rem > 0) {
+      expiringWithCredits += 1;
+      expiringRenewals += 1;
+      alertType = 'EXPIRING_WITH_CREDITS';
+      priority = 1;
+    } else if (daysLeft !== null && daysLeft <= winDays) {
+      expiringRenewals += 1;
+      alertType = 'EXPIRING_RENEWAL';
+      priority = 2;
+    } else if (rem > 0 && openJobs === 0 && r.frequency !== 'daily' && r.frequency !== 'alternate') {
+      unscheduledPacks += 1;
+      alertType = 'CREDITS_AVAILABLE';
+      priority = 3;
+    } else if (rem > 0 && openJobs === 0) {
+      unscheduledPacks += 1;
+    }
+
+    if (alertType) {
+      items.push({
+        bookingId: r.id,
+        customerId: r.customer_id,
+        customerName: r.customer_name,
+        customerPhone: r.customer_phone,
+        planName: r.plan_name,
+        assetLabel: r.panel_count ? `${r.panel_count} Solar Panels` : (r.registration_no || 'Vehicle'),
+        frequency: r.frequency || 'one_time',
+        endDate: endStr,
+        daysLeft,
+        totalCount: total,
+        remainingCount: rem,
+        openJobsCount: openJobs,
+        staffName: r.staff_name || null,
+        alertType,
+        priority
+      });
+    }
+  }
+
+  items.sort((a, b) => a.priority - b.priority || (a.daysLeft ?? 999) - (b.daysLeft ?? 999));
+  return {
+    success: true,
+    operationalDate: todayIst,
+    summary: { expiredCount, expiringWithCredits, expiringRenewals, unscheduledPacks },
+    items: items.slice(0, Math.max(10, Math.min(200, Number(limit) || 50)))
+  };
+}
+
+async function getDueConsumables({ daysAhead = 7, limit = 100 } = {}) {
+  if (!isNeonActive() || !repos.bookingConsumables) {
+    return { success: true, items: [] };
+  }
+  const items = await repos.bookingConsumables.findDueConsumables({ daysAhead, limit });
+  return { success: true, items };
+}
+
+async function bulkScheduleConsumables({ items = [], actor = 'admin' } = {}) {
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new Error('At least one consumable item is required.');
+  }
+  if (!isNeonActive()) {
+    throw new Error('Bulk consumable scheduling requires Neon PostgreSQL.');
+  }
+  const createdJobs = [];
+  const errors = [];
+
+  for (const item of items) {
+    try {
+      const cRes = await db.query(
+        `SELECT bc.*, b.asset_type, b.vehicle_id, b.solar_id, b.location_id, s.name AS service_name
+         FROM public.booking_consumables bc
+         JOIN public.bookings b ON bc.booking_id = b.id
+         JOIN public.services s ON bc.service_id = s.id
+         WHERE bc.id = $1 LIMIT 1`,
+        [item.consumableId]
+      );
+      const row = cRes.rows[0];
+      if (!row) {
+        errors.push({ consumableId: item.consumableId, error: 'Consumable not found' });
+        continue;
+      }
+      const res = await createBooking({
+        customerId: row.customer_id,
+        vehicleId: row.vehicle_id,
+        solarId: row.solar_id,
+        locationId: row.location_id,
+        serviceId: row.service_id,
+        serviceCategoryId: row.service_category,
+        serviceType: row.service_name,
+        bookingId: row.booking_id,
+        entitlementAccountId: row.booking_id,
+        scheduledDate: item.scheduledDate || getIstDateStr(),
+        scheduledTime: item.scheduledTime || '09:00 AM - 11:00 AM',
+        staffId: item.staffId || row.preferred_staff_id || null,
+        paymentStatus: 'paid',
+        servicePrice: 0,
+        bookingSource: 'admin'
+      }, actor);
+      createdJobs.push(res.job || res);
+    } catch (err) {
+      errors.push({ consumableId: item.consumableId, error: err.message });
+    }
+  }
+
+  return {
+    success: createdJobs.length > 0,
+    createdCount: createdJobs.length,
+    errorCount: errors.length,
+    jobs: createdJobs,
+    errors
+  };
+}
+
 function __resetLocalStore() {
   localJobsStore = [];
 }
@@ -1123,6 +1623,11 @@ module.exports = {
   getBookingCancellationPreview,
   cancelAndSettleCentralBooking,
   failJob,
+  rescheduleJob,
+  getCustomerTimeline,
+  getConsumablesWatchlist,
+  getDueConsumables,
+  bulkScheduleConsumables,
   getCustomerBookingsAndHistory,
   __resetLocalStore
 };

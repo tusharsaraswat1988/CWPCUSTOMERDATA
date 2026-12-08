@@ -247,7 +247,7 @@
   --cwp-v2-drawer-w-md: 420px; /* Standard record detail drawer */
   --cwp-v2-drawer-w-lg: 680px; /* Full-height operational drawer */
   --cwp-v2-backdrop-bg: rgba(15, 23, 42, 0.45); /* Slate-900 restrained veil */
-  --cwp-v2-z-backdrop: 1000;
+  --cwp-v2-z-backdrop: 1090;
   --cwp-v2-z-drawer: 1050;
   --cwp-v2-z-modal: 1100;
   --cwp-v2-z-nested-backdrop: 1200;
