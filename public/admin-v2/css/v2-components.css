@@ -1332,11 +1332,18 @@
   line-height: 1.2;
 }
 
-.cwp-v2-badge-success { background-color: var(--cwp-v2-status-success-bg); color: var(--cwp-v2-status-success); }
-.cwp-v2-badge-warning { background-color: var(--cwp-v2-status-warning-bg); color: var(--cwp-v2-status-warning); }
-.cwp-v2-badge-danger  { background-color: var(--cwp-v2-status-danger-bg);  color: var(--cwp-v2-status-danger);  }
-.cwp-v2-badge-info    { background-color: var(--cwp-v2-status-info-bg);    color: var(--cwp-v2-status-info);    }
-.cwp-v2-badge-neutral { background-color: var(--cwp-v2-ref-slate-100);     color: var(--cwp-v2-ref-slate-700);  }
+.cwp-v2-badge-success,
+.cwp-v2-badge.is-success { background-color: var(--cwp-v2-status-success-bg); color: var(--cwp-v2-status-success); }
+.cwp-v2-badge-warning,
+.cwp-v2-badge.is-warning { background-color: var(--cwp-v2-status-warning-bg); color: var(--cwp-v2-status-warning); }
+.cwp-v2-badge-danger,
+.cwp-v2-badge.is-danger  { background-color: var(--cwp-v2-status-danger-bg);  color: var(--cwp-v2-status-danger);  }
+.cwp-v2-badge-info,
+.cwp-v2-badge.is-info    { background-color: var(--cwp-v2-status-info-bg);    color: var(--cwp-v2-status-info);    }
+.cwp-v2-badge-primary,
+.cwp-v2-badge.is-primary { background-color: #eff6ff;                           color: #1d4ed8;                      }
+.cwp-v2-badge-neutral,
+.cwp-v2-badge.is-neutral { background-color: var(--cwp-v2-ref-slate-100);     color: var(--cwp-v2-ref-slate-700);  }
 
 /* Security Center Scoped Layout & Utility Classes */
 .cwp-v2-sec-kpi-grid {

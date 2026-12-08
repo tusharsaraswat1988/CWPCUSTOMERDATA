@@ -353,6 +353,27 @@
   box-shadow: inset 4px 0 0 #1d4ed8;
 }
 
+.cwp-v2-staff-table tbody tr.is-inactive td {
+  background: #fff8f8;
+  color: #64748b;
+}
+
+.cwp-v2-staff-table tbody tr.is-inactive:hover td {
+  background: #fff1f2;
+}
+
+.cwp-v2-staff-table tbody tr.is-inactive:not(.is-selected) td:first-child {
+  box-shadow: inset 3px 0 0 #e11d48;
+}
+
+.cwp-v2-staff-table tbody tr.is-inactive .cwp-v2-staff-name-main {
+  color: #64748b;
+}
+
+.cwp-v2-staff-table tbody tr.is-locked:not(.is-selected) td:first-child {
+  box-shadow: inset 3px 0 0 #d97706;
+}
+
 .cwp-v2-staff-cell-name {
   display: flex;
   align-items: baseline;

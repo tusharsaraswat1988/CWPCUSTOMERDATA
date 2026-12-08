@@ -670,12 +670,13 @@
 
       // 7. Status
       const isActive = c.active !== 'No' && c.active !== false && !c.isStopped;
+      const rowStatusClass = isActive ? '' : 'is-inactive';
       const statusBadge = isActive
-        ? `<span class="cwp-v2-badge is-success" style="font-size:10px;">Active</span>`
-        : `<span class="cwp-v2-badge is-danger" style="font-size:10px;">Suspended</span>`;
+        ? `<span class="cwp-v2-badge is-success" style="font-size:10px; font-weight:600;"><span class="cwp-v2-status-dot dot-success" aria-hidden="true"></span>Active</span>`
+        : `<span class="cwp-v2-badge is-danger" style="font-size:10px; font-weight:600;"><span class="cwp-v2-status-dot dot-danger" aria-hidden="true"></span>Suspended</span>`;
 
       rowsHtml += `
-        <tr class="${selectedClass}" data-customer-id="${escapeHtml(c.id)}" tabindex="0">
+        <tr class="${selectedClass} ${rowStatusClass}" data-customer-id="${escapeHtml(c.id)}" tabindex="0">
           <td>
             <div class="cwp-v2-cust-cell-name">
               <span class="cwp-v2-cust-name-main">${name}</span>

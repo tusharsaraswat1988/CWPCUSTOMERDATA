@@ -631,21 +631,22 @@
       const pct = target > 0 ? Math.min(100, Math.round((completed / target) * 100)) : 0;
 
       const isActive = s.isActive !== false && s.active !== 'No';
+      const rowStatusClass = s.isLocked ? 'is-locked' : (!isActive ? 'is-inactive' : '');
       let statusBadge = '';
       if (s.isLocked) {
-        statusBadge = `<span class="cwp-v2-badge is-warning" style="font-size:10px;">Locked</span>`;
+        statusBadge = `<span class="cwp-v2-badge is-warning" style="font-size:10px; font-weight:600;"><span class="cwp-v2-status-dot dot-warning" aria-hidden="true"></span>Locked</span>`;
       } else if (isActive) {
-        statusBadge = `<span class="cwp-v2-badge is-success" style="font-size:10px;">Active</span>`;
+        statusBadge = `<span class="cwp-v2-badge is-success" style="font-size:10px; font-weight:600;"><span class="cwp-v2-status-dot dot-success" aria-hidden="true"></span>Active</span>`;
       } else {
-        statusBadge = `<span class="cwp-v2-badge is-danger" style="font-size:10px;">Inactive</span>`;
+        statusBadge = `<span class="cwp-v2-badge is-danger" style="font-size:10px; font-weight:600;"><span class="cwp-v2-status-dot dot-danger" aria-hidden="true"></span>Inactive</span>`;
       }
 
       const isSup = isSupervisoryStaff(s);
-      const supTag = isSup ? '<span class="cwp-v2-badge" style="font-size:10px; background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; margin-left:6px;">Supervisor</span>' : '';
+      const supTag = isSup ? '<span class="cwp-v2-badge is-primary" style="font-size:10px; border:1px solid #bfdbfe; margin-left:6px;">Supervisor</span>' : '';
       const subDesig = !isSup ? `<span class="cwp-v2-staff-name-sub">• ${desig}</span>` : '';
 
       html += `
-        <tr class="${selectedClass}" data-staff-id="${staffCode}" tabindex="0">
+        <tr class="${selectedClass} ${rowStatusClass}" data-staff-id="${staffCode}" tabindex="0">
           <td>
             <div class="cwp-v2-staff-cell-name">
               <span class="cwp-v2-staff-name-main">${name}${supTag}</span>

@@ -27,7 +27,7 @@
     activeView: 'roster', // 'roster' | 'staff'
     searchQuery: '',
     filters: {
-      status: 'all', // 'all' | 'assigned' | 'unassigned' | 'exceptions' | 'inactive_staff' | 'missing_sequence' | 'missing_address'
+      status: 'unassigned', // 'all' | 'assigned' | 'unassigned' | 'exceptions' | 'inactive_staff' | 'missing_sequence' | 'missing_address'
       staff: 'all',
       location: 'all'
     },
@@ -1046,6 +1046,7 @@
 
     const statusSel = document.getElementById('v2AjFilterStatus');
     if (statusSel) {
+      statusSel.value = state.filters.status;
       statusSel.addEventListener('change', () => {
         state.filters.status = statusSel.value || 'all';
         state.pagination.currentPage = 1;
