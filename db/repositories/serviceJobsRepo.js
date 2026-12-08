@@ -323,6 +323,12 @@ async function completeJob(id, opts = {}, client = null) {
   const completedAt = Array.isArray(opts) ? new Date() : new Date(opts?.completedAt || Date.now());
   const autoVerifyHours = Math.max(1, Number(opts?.autoVerifyHours || 24));
   const autoVerifyAt = new Date(completedAt.getTime() + autoVerifyHours * 3600 * 1000);
+  const allowAdminOverride = !Array.isArray(opts) && Boolean(opts?.allowAdminOverride);
+  const assignedStaffId = (!Array.isArray(opts) && opts?.assignedStaffId) ? opts.assignedStaffId : null;
+
+  const statusGuard = allowAdminOverride
+    ? `status NOT IN ('completed', 'verified', 'cancelled')`
+    : `status = 'in_progress'`;
 
   const res = await runner.query(
     `UPDATE public.service_jobs
@@ -332,8 +338,9 @@ async function completeJob(id, opts = {}, client = null) {
          checklist_results = COALESCE($4::jsonb, checklist_results),
          notes = COALESCE($5, notes),
          auto_verify_at = $6,
+         assigned_staff_id = COALESCE($7, assigned_staff_id),
          updated_at = CURRENT_TIMESTAMP
-     WHERE id = $1 AND status = 'in_progress'
+     WHERE id = $1 AND ${statusGuard}
      RETURNING *`,
     [
       id,
@@ -341,7 +348,8 @@ async function completeJob(id, opts = {}, client = null) {
       JSON.stringify(afterPhotos || []),
       checklistResults ? JSON.stringify(checklistResults) : null,
       notes ? String(notes).trim() : null,
-      autoVerifyAt.toISOString()
+      autoVerifyAt.toISOString(),
+      assignedStaffId
     ]
   );
   return res.rows[0] || null;

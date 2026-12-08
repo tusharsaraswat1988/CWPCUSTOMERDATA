@@ -941,6 +941,8 @@
       }
       if (st === 'in_progress' && aPhotos.length > 0) {
         actHtml += `<button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-sm" data-sj-detail-act="complete">Complete Job</button>`;
+      } else {
+        actHtml += `<button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-sm" data-sj-detail-act="admin_complete">Mark Completed (Manual)</button>`;
       }
       if (st === 'assigned' || st === 'enrolled' || st === 'in_progress') {
         actHtml += `<button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-sj-detail-act="fail" style="color:#92400e;">Unable to Complete</button>`;
@@ -977,12 +979,24 @@
   // -------------------------------------------------------------------------
   // STATUS TRANSITION MODAL (START / COMPLETE / UNABLE TO COMPLETE)
   // -------------------------------------------------------------------------
-  function openStatusModal(jobId, mode) {
-    const j = state.allJobs.find(x => String(x.id) === String(jobId));
-    if (!j) return;
+  function readStatusFileAsBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Failed to read selected photo file.'));
+      reader.readAsDataURL(file);
+    });
+  }
 
-    state.statusModal.jobId = j.id;
+  async function openStatusModal(jobId, mode, onSuccess) {
+    const bkState = window.CWP_ADMIN_V2.bookings?.getState?.();
+    const j = state.allJobs.find(x => String(x.id) === String(jobId))
+      || (bkState?.allBookings || []).find(x => String(x.id || x.jobId) === String(jobId))
+      || { id: jobId, customerName: 'Customer', serviceCategoryId: 'car_wash' };
+
+    state.statusModal.jobId = j.id || jobId;
     state.statusModal.mode = mode;
+    state.statusModal.onSuccess = typeof onSuccess === 'function' ? onSuccess : null;
 
     const title = document.getElementById('v2SjStatusModalTitle');
     const summary = document.getElementById('v2SjStatusSummary');
@@ -990,6 +1004,12 @@
     const reasonWrap = document.getElementById('v2SjStatusReasonWrap');
     const reasonLabel = document.getElementById('v2SjStatusReasonLabel');
     const reasonInp = document.getElementById('v2SjStatusReason');
+    const staffWrap = document.getElementById('v2SjStatusStaffWrap');
+    const staffSel = document.getElementById('v2SjStatusStaff');
+    const dateWrap = document.getElementById('v2SjStatusDateWrap');
+    const dateInp = document.getElementById('v2SjStatusDate');
+    const photoWrap = document.getElementById('v2SjStatusPhotoWrap');
+    const photoInp = document.getElementById('v2SjStatusPhoto');
     const notesLabel = document.getElementById('v2SjStatusNotesLabel');
     const notesInp = document.getElementById('v2SjStatusNotes');
     const submitBtn = document.getElementById('v2SjStatusSubmitBtn');
@@ -997,7 +1017,11 @@
     if (err) { err.hidden = true; err.textContent = ''; }
     if (reasonInp) reasonInp.value = '';
     if (notesInp) notesInp.value = '';
-    if (summary) summary.textContent = `${j.customerName || 'Customer'} • ${getCategoryMeta(j.serviceCategoryId).label}`;
+    if (photoInp) photoInp.value = '';
+    if (staffWrap) staffWrap.hidden = true;
+    if (dateWrap) dateWrap.hidden = true;
+    if (photoWrap) photoWrap.hidden = true;
+    if (summary) summary.textContent = `${j.customerName || 'Customer'} • ${getCategoryMeta(j.serviceCategoryId || j.serviceCategory).label}`;
 
     if (mode === 'start') {
       if (title) title.textContent = 'Start Service Job';
@@ -1007,6 +1031,33 @@
     } else if (mode === 'complete') {
       if (title) title.textContent = 'Mark Job Completed';
       if (reasonWrap) reasonWrap.hidden = true;
+      if (notesLabel) notesLabel.textContent = 'Completion Notes (Optional)';
+      if (submitBtn) { submitBtn.textContent = 'Mark Completed'; submitBtn.className = 'cwp-v2-btn cwp-v2-btn-primary'; }
+    } else if (mode === 'admin_complete') {
+      if (title) title.textContent = 'Mark Completed (Admin Manual Entry)';
+      if (reasonWrap) reasonWrap.hidden = true;
+      if (staffWrap) staffWrap.hidden = false;
+      if (dateWrap) dateWrap.hidden = false;
+      if (photoWrap) photoWrap.hidden = false;
+      if (dateInp) {
+        const rawDt = String(j.scheduledDate || j.scheduled_date || '').slice(0, 10);
+        dateInp.value = /^\d{4}-\d{2}-\d{2}$/.test(rawDt) ? rawDt : new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+      }
+      if (staffSel) {
+        let staffArr = (state.staffList && state.staffList.length) ? state.staffList : (bkState?.staffList || []);
+        if (!staffArr.length && window.CWP_ADMIN_V2.api) {
+          try {
+            const sRes = await window.CWP_ADMIN_V2.api.request('getStaffList', {});
+            staffArr = Array.isArray(sRes) ? sRes : (sRes.staff || []);
+          } catch (_) { staffArr = []; }
+        }
+        const curStaff = String(j.assignedStaffId || j.assigned_staff_id || j.staffId || '');
+        staffSel.innerHTML = '<option value="">Keep Existing / Unassigned</option>' + staffArr.map(s => {
+          const sid = String(s.id || s.dbId || '');
+          const sel = sid && sid === curStaff ? 'selected' : '';
+          return `<option value="${escapeHtml(sid)}" ${sel}>${escapeHtml(s.name || s.staffName || 'Staff')}${s.staff_code ? ` (${escapeHtml(s.staff_code)})` : ''}</option>`;
+        }).join('');
+      }
       if (notesLabel) notesLabel.textContent = 'Completion Notes (Optional)';
       if (submitBtn) { submitBtn.textContent = 'Mark Completed'; submitBtn.className = 'cwp-v2-btn cwp-v2-btn-primary'; }
     } else if (mode === 'verify') {
@@ -1062,6 +1113,27 @@
         } else if (mode === 'complete') {
           await api.withLoadingButton(btn, () => api.request('completeSpecialJob', { jobId, completionNotes: notes, notes }));
           showToast('Job marked as Completed.', 'success');
+        } else if (mode === 'admin_complete') {
+          const staffVal = document.getElementById('v2SjStatusStaff')?.value || '';
+          const dateVal = document.getElementById('v2SjStatusDate')?.value || '';
+          const photoFile = document.getElementById('v2SjStatusPhoto')?.files?.[0] || null;
+          const uploadedPhotos = [];
+          if (photoFile) {
+            try {
+              const b64 = await readStatusFileAsBase64(photoFile);
+              if (b64) uploadedPhotos.push({ base64: b64, mimeType: photoFile.type || 'image/jpeg' });
+            } catch (_) { /* ignore optional photo read error */ }
+          }
+          await api.withLoadingButton(btn, () => api.request('completeSpecialJob', {
+            jobId,
+            adminManualOverride: true,
+            completionNotes: notes || 'Manual completion by Admin',
+            notes: notes || 'Manual completion by Admin',
+            staffId: staffVal || undefined,
+            completedAt: dateVal ? `${dateVal}T12:00:00+05:30` : undefined,
+            photos: uploadedPhotos.length ? uploadedPhotos : undefined
+          }));
+          showToast('Job marked as Completed (Manual Entry).', 'success');
         } else if (mode === 'verify') {
           await api.withLoadingButton(btn, () => api.request('verifySpecialJob', { jobId, notes }));
           showToast('Job verified & approved.', 'success');
@@ -1070,7 +1142,12 @@
           showToast('Job marked as Unable to Complete.', 'success');
         }
         if (window.CWP_ADMIN_V2.overlay) window.CWP_ADMIN_V2.overlay.close('v2ModalSjStatusAction');
-        await loadData();
+        if (typeof state.statusModal.onSuccess === 'function') {
+          await state.statusModal.onSuccess();
+          state.statusModal.onSuccess = null;
+        } else {
+          await loadData();
+        }
       } catch (err) {
         showErr(err.message || 'Status update failed.');
       } finally {
@@ -1358,6 +1435,7 @@
     loadData,
     openDetail,
     closeDetail,
+    openStatusModal,
     getState: () => state
   };
 })(window);

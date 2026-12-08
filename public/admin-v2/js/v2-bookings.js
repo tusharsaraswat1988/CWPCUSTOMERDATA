@@ -1176,6 +1176,14 @@
           `;
         }
       }
+      if (!b.isDccBooking) {
+        btns += `
+          <button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-sm" data-detail-act="manual-complete" data-job-id="${escapeHtml(id)}" title="Mark completed manually by Admin">
+            <span class="material-symbols-outlined" style="font-size:15px;">task_alt</span>
+            <span>Mark Completed</span>
+          </button>
+        `;
+      }
       if (normSt === 'assigned' || normSt === 'in_progress') {
         btns += `
           <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-detail-act="fail" data-job-id="${escapeHtml(id)}">
@@ -1620,6 +1628,43 @@
     return true;
   }
 
+  function syncManualCompleteUi() {
+    const cat = document.getElementById('v2BkCreateCategory')?.value || 'car_wash';
+    const isDcc = cat === 'dcc';
+    const wrap = document.getElementById('v2BkCreateManualCompleteWrap');
+    const chk = document.getElementById('v2BkCreateMarkCompleted');
+    const fields = document.getElementById('v2BkCreateManualCompleteFields');
+    const staffLabel = document.getElementById('v2BkCreateStaffLabel');
+    const notesLabel = document.getElementById('v2BkCreateNotesLabel');
+    const submitBtn = document.getElementById('v2BkCreateSubmitBtn');
+
+    if (wrap) wrap.style.display = isDcc ? 'none' : 'flex';
+    if (isDcc && chk) chk.checked = false;
+
+    const checked = Boolean(chk && chk.checked && !isDcc);
+    if (fields) fields.style.display = checked ? 'block' : 'none';
+    if (staffLabel) {
+      staffLabel.innerHTML = checked
+        ? 'Staff Who Completed <span class="cwp-v2-req-star">*</span>'
+        : 'Assign Staff (Optional)';
+    }
+    if (notesLabel) {
+      notesLabel.textContent = checked ? 'Completion Notes / Remarks (Optional)' : 'Special Instructions (Optional)';
+    }
+    if (submitBtn) {
+      submitBtn.textContent = checked ? 'Log Completed Entry' : 'Create Booking';
+    }
+  }
+
+  function readFileAsBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Failed to read selected photo file.'));
+      reader.readAsDataURL(file);
+    });
+  }
+
   function setCreateWizardStep(step) {
     const target = Math.max(1, Math.min(3, Number(step) || 1));
     state.createStep = target;
@@ -1638,7 +1683,10 @@
     if (backBtn) backBtn.style.display = target > 1 ? '' : 'none';
     if (nextBtn) nextBtn.style.display = target < 3 ? '' : 'none';
     if (submitBtn) submitBtn.style.display = target === 3 ? '' : 'none';
-    if (target === 3) renderCreateStep3Summary();
+    if (target === 3) {
+      renderCreateStep3Summary();
+      syncManualCompleteUi();
+    }
     const modalBody = document.querySelector('#v2ModalCreateBooking .cwp-v2-modal-body');
     if (modalBody) modalBody.scrollTop = 0;
   }
@@ -1685,6 +1733,12 @@
 
     const priceInput = document.getElementById('v2BkCreatePrice');
     if (priceInput) priceInput.value = '';
+
+    const manualChk = document.getElementById('v2BkCreateMarkCompleted');
+    if (manualChk) manualChk.checked = false;
+    const manualPhoto = document.getElementById('v2BkCreateAfterPhoto');
+    if (manualPhoto) manualPhoto.value = '';
+    syncManualCompleteUi();
 
     await Promise.all([
       loadSeeServicesForBooking(true),
@@ -2352,6 +2406,23 @@
       : (state.selectedSeePackage ? state.selectedSeePackage.id : null);
 
     const staffId = document.getElementById('v2BkCreateStaff')?.value || null;
+    const markCompleted = Boolean(document.getElementById('v2BkCreateMarkCompleted')?.checked && category !== 'dcc');
+    if (markCompleted && !staffId) {
+      showToast('Please select the staff member who completed this work.', 'warning');
+      return;
+    }
+
+    let uploadedPhotos = [];
+    const afterPhotoFile = document.getElementById('v2BkCreateAfterPhoto')?.files?.[0] || null;
+    if (markCompleted && afterPhotoFile) {
+      try {
+        const b64 = await readFileAsBase64(afterPhotoFile);
+        if (b64) uploadedPhotos.push({ base64: b64, mimeType: afterPhotoFile.type || 'image/jpeg' });
+      } catch (fileErr) {
+        showToast(fileErr.message || 'Could not read photo file.', 'warning');
+      }
+    }
+
     const submitBtn = document.getElementById('v2BkCreateSubmitBtn');
     state.isSubmitting = true;
     try {
@@ -2377,10 +2448,19 @@
             scheduledTime: scheduledTime || null,
             staffId: staffId || null,
             specialInstructions: specialInstructions || null,
-            bookingSource: 'admin'
+            bookingSource: 'admin',
+            markCompleted,
+            completedAt: markCompleted && scheduledDate ? `${scheduledDate}T12:00:00+05:30` : undefined,
+            completionNotes: markCompleted ? (specialInstructions || 'Manual entry by Admin') : undefined,
+            photos: uploadedPhotos.length ? uploadedPhotos : undefined
           }
         });
-        showToast(staffId ? 'Booking created & staff assigned!' : 'Booking created successfully.', 'success');
+        showToast(
+          markCompleted
+            ? 'Manual completed entry recorded!'
+            : (staffId ? 'Booking created & staff assigned!' : 'Booking created successfully.'),
+          'success'
+        );
         if (window.CWP_ADMIN_V2.overlay) {
           window.CWP_ADMIN_V2.overlay.close('v2ModalCreateBooking');
         }
@@ -2972,6 +3052,13 @@
       else if (act === 'reschedule') openRescheduleModal(jobId);
       else if (act === 'cancel') openCancelModal(jobId);
       else if (act === 'fail') openFailModal(jobId);
+      else if (act === 'manual-complete') {
+        if (window.CWP_ADMIN_V2.specialJobs && typeof window.CWP_ADMIN_V2.specialJobs.openStatusModal === 'function') {
+          window.CWP_ADMIN_V2.specialJobs.openStatusModal(jobId, 'admin_complete', () => loadData());
+        } else {
+          showToast('Use Other Cleaning Status to mark this job completed.', 'info');
+        }
+      }
       else if (act === 'verify') {
         try {
           await window.CWP_ADMIN_V2.api.withLoadingButton(btn, () => window.CWP_ADMIN_V2.api.request('verifySpecialJob', { jobId }));
@@ -3046,6 +3133,7 @@
     document.getElementById('v2BkCreatePanelCount')?.addEventListener('input', updateBookingCalculatedPrice);
     document.getElementById('v2BkCreatePanelCount')?.addEventListener('change', updateBookingCalculatedPrice);
     document.getElementById('v2BkCreatePackage')?.addEventListener('change', onBookingPackageChanged);
+    document.getElementById('v2BkCreateMarkCompleted')?.addEventListener('change', syncManualCompleteUi);
     document.getElementById('v2BkActivePackagesAlert')?.addEventListener('click', (e) => {
       const useBtn = e.target.closest('[data-use-entitlement]');
       if (useBtn) {

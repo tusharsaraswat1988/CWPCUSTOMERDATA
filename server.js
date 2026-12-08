@@ -8323,7 +8323,28 @@ const server = http.createServer(async (req, res) => {
               return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin authentication required' }));
             }
             const adminUser = adminSess.username || adminSess.user || 'admin';
-            const bookingData = payload.bookingData || payload.data || payload;
+            const rawBookingData = payload.bookingData || payload.data || payload;
+            const bookingData = { ...rawBookingData };
+            if (bookingData.markCompleted) {
+              let uploadedAfter = Array.isArray(bookingData.afterPhotoUrls) ? bookingData.afterPhotoUrls.slice(0, 2) : [];
+              const rawPhotos = Array.isArray(bookingData.photos)
+                ? bookingData.photos
+                : (bookingData.photoBase64 ? [{ base64: bookingData.photoBase64 }] : []);
+              for (let i = 0; i < Math.min(rawPhotos.length, 2); i++) {
+                const pObj = rawPhotos[i];
+                if (pObj && pObj.base64) {
+                  try {
+                    const uUrl = await uploadToCloudinary(pObj);
+                    if (uUrl) uploadedAfter.push(uUrl);
+                  } catch (uErr) {
+                    console.error('Manual booking after photo upload error:', uErr.message);
+                  }
+                } else if (typeof pObj === 'string' && pObj.startsWith('http')) {
+                  uploadedAfter.push(pObj);
+                }
+              }
+              bookingData.afterPhotos = uploadedAfter.slice(0, 2);
+            }
             const result = await bookingService.createBooking(bookingData, adminUser);
             const rawBooking = result.job || result;
             const fullBooking = (isNeonConfigured() && rawBooking && rawBooking.id) ? (await repos.serviceJobs.findById(rawBooking.id)) : null;
@@ -9213,7 +9234,13 @@ const server = http.createServer(async (req, res) => {
             res.writeHead(403, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: 'Forbidden: You are not assigned to this job' }));
           }
-          if (existingJob.status !== 'in_progress') {
+          const isAdminManual = Boolean(adminSess && (payload.adminManualOverride || payload.manualAdminEntry));
+          if (isAdminManual) {
+            if (['completed', 'verified', 'cancelled'].includes(existingJob.status)) {
+              res.writeHead(409, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: `Job is already in terminal status '${existingJob.status}'.` }));
+            }
+          } else if (existingJob.status !== 'in_progress') {
             res.writeHead(409, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: `Only an in-progress job can be completed (current status: '${existingJob.status}')` }));
           }
@@ -9248,16 +9275,24 @@ const server = http.createServer(async (req, res) => {
           if (afterPhotoUrls.length === 0 && Array.isArray(existingJob.after_photos) && existingJob.after_photos.length > 0) {
             afterPhotoUrls = existingJob.after_photos.slice(0, 2);
           }
-          if (afterPhotoUrls.length === 0) {
+          if (afterPhotoUrls.length === 0 && !isAdminManual) {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: 'At least one after-photo is required to complete the job.' }));
           }
 
-          const completedAt = payload.completedAtDevice || new Date().toISOString();
+          const completedAt = payload.completedAt || payload.completedAtDevice || new Date().toISOString();
           const notes = (payload.notes || payload.completionNotes || '').trim();
+          const manualStaffId = isAdminManual ? (payload.staffId || payload.assignedStaffId || null) : null;
 
           try {
             const actor = (staffSess && (staffSess.staffCode || staffSess.name)) || (adminSess && adminSess.username) || 'staff';
+            let resolvedManualStaffUuid = null;
+            if (isAdminManual && manualStaffId && isNeonConfigured()) {
+              const sRec = /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(String(manualStaffId))
+                ? await repos.staff.findById(manualStaffId)
+                : await repos.staff.findByCode(manualStaffId);
+              if (sRec) resolvedManualStaffUuid = sRec.id;
+            }
             const rawSetting = isNeonConfigured() ? await repos.settings.get('auto_verify_hours') : 24;
             const autoVerifyHours = Number((rawSetting && typeof rawSetting === 'object') ? (rawSetting.value ?? rawSetting.hours ?? 24) : (rawSetting ?? 24)) || 24;
             let updatedJob = isNeonConfigured()
@@ -9265,7 +9300,9 @@ const server = http.createServer(async (req, res) => {
                   afterPhotos: afterPhotoUrls,
                   completedAt,
                   notes: notes || null,
-                  autoVerifyHours
+                  autoVerifyHours,
+                  allowAdminOverride: isAdminManual,
+                  assignedStaffId: resolvedManualStaffUuid
                 })
               : (() => {
                   const localJob = (appState.serviceJobs || []).find((item) => String(item.id || item.job_id) === String(jobId));
@@ -9274,6 +9311,9 @@ const server = http.createServer(async (req, res) => {
                   localJob.completed_at = completedAt;
                   localJob.after_photos = afterPhotoUrls;
                   localJob.completion_notes = notes || null;
+                  if (resolvedManualStaffUuid || manualStaffId) {
+                    localJob.assigned_staff_id = resolvedManualStaffUuid || manualStaffId;
+                  }
                   localJob.auto_verify_at = new Date(new Date(completedAt).getTime() + autoVerifyHours * 60 * 60 * 1000).toISOString();
                   saveLocalData(appState);
                   return localJob;

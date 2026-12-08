@@ -370,7 +370,16 @@ async function createBooking(params = {}, actor = 'admin') {
         }
       }
 
-      const jobRecord = await repos.serviceJobs.createJob({
+      const markCompleted = Boolean(params.markCompleted);
+      const rawAfterPhotos = Array.isArray(params.afterPhotos) ? params.afterPhotos : [];
+      const compAt = params.completedAt
+        ? new Date(params.completedAt).toISOString()
+        : (scheduledDate ? new Date(`${scheduledDate}T12:00:00+05:30`).toISOString() : new Date().toISOString());
+      const completionNotes = params.completionNotes
+        ? String(params.completionNotes).trim()
+        : (specialInstructions ? String(specialInstructions).trim() : null);
+
+      let jobRecord = await repos.serviceJobs.createJob({
         bookingId: linkedBookingId || params.bookingId || null,
         customerId: customer.id,
         serviceCategory: jobCategory,
@@ -385,11 +394,28 @@ async function createBooking(params = {}, actor = 'admin') {
         notes: specialInstructions ? String(specialInstructions).trim() : null
       }, client);
 
+      if (markCompleted) {
+        const completedRecord = await repos.serviceJobs.completeJob(jobRecord.id, {
+          allowAdminOverride: true,
+          afterPhotos: rawAfterPhotos,
+          completedAt: compAt,
+          notes: completionNotes
+        }, client);
+        if (completedRecord) {
+          jobRecord = completedRecord;
+        }
+        if (linkedBookingId && repos.bookingConsumables && typeof repos.bookingConsumables.consumeReservedCredit === 'function') {
+          await repos.bookingConsumables.consumeReservedCredit(linkedBookingId, effectiveServiceId, compAt, client).catch(() => null);
+        }
+      }
+
       if (repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
         await repos.auditLogs.logChange({
           entityType: 'service_job',
           entityId: jobRecord.id,
-          action: resolvedStaffObj ? 'BOOKING_CREATED_AND_ASSIGNED' : 'BOOKING_CREATED',
+          action: markCompleted
+            ? 'BOOKING_CREATED_AND_COMPLETED_MANUAL'
+            : (resolvedStaffObj ? 'BOOKING_CREATED_AND_ASSIGNED' : 'BOOKING_CREATED'),
           changedBy: actor || 'admin',
           afterState: {
             customerId: customer.id,
@@ -399,7 +425,7 @@ async function createBooking(params = {}, actor = 'admin') {
             scheduledTime: scheduledTime || null,
             staffId: resolvedStaffObj ? resolvedStaffObj.id : null,
             staffName: resolvedStaffObj ? resolvedStaffObj.name : null,
-            status: initialStatus
+            status: jobRecord.status
           }
         }, client).catch(() => null);
       }
@@ -408,12 +434,18 @@ async function createBooking(params = {}, actor = 'admin') {
         ...jobRecord,
         success: true,
         job: jobRecord,
-        message: `Booking created successfully in '${initialStatus}' status.`
+        message: markCompleted
+          ? 'Manual completed entry recorded successfully.'
+          : `Booking created successfully in '${initialStatus}' status.`
       };
     });
   }
 
   // Local fallback
+  const markCompletedLocal = Boolean(params.markCompleted);
+  const localCompAt = params.completedAt
+    ? new Date(params.completedAt).toISOString()
+    : (scheduledDate ? new Date(`${scheduledDate}T12:00:00+05:30`).toISOString() : new Date().toISOString());
   const jId = 'job_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
   const localJob = {
     id: jId,
@@ -431,13 +463,16 @@ async function createBooking(params = {}, actor = 'admin') {
     scheduled_date: scheduledDate || null,
     scheduled_time: scheduledTime || null,
     sequence_order: sequenceOrder != null ? parseInt(sequenceOrder, 10) : null,
-    status: initialStatus,
+    status: markCompletedLocal ? 'completed' : initialStatus,
     staff_id: staffId || null,
     special_instructions: specialInstructions ? String(specialInstructions).trim() : null,
     service_price: parseFloat(servicePrice) || 0.00,
     payment_status: finalPaymentStatus,
     booking_source: bookingSource || 'admin',
-    entitlement_consumed: false,
+    entitlement_consumed: markCompletedLocal,
+    completed_at: markCompletedLocal ? localCompAt : null,
+    after_photos: markCompletedLocal && Array.isArray(params.afterPhotos) ? params.afterPhotos : [],
+    completion_notes: markCompletedLocal ? (params.completionNotes || specialInstructions || null) : null,
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString()
   };
