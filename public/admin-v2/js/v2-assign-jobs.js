@@ -41,6 +41,10 @@
     unassignCustomerId: null,
     unassignSubscriptionId: null,
     unassignVehicleId: null,
+    addressCustomerId: null,
+    addressLocationId: null,
+    addressSubscriptionId: null,
+    addressVehicleId: null,
     isLoading: false,
     isSubmitting: false,
     hasLoadedOnce: false,
@@ -387,6 +391,11 @@
         excBar.innerHTML = '';
       } else {
         excBar.hidden = false;
+        const hintHtml = state.filters.status === 'missing_address'
+          ? '<span class="cwp-v2-aj-exc-hint">Click "Fix Address" or "Missing address" on any row below to add its service address.</span>'
+          : (missingAddrCount > 0 && state.filters.status !== 'missing_address'
+            ? '<span class="cwp-v2-aj-exc-hint">Click any badge to filter, then fix rows directly inline.</span>'
+            : '');
         excBar.innerHTML = `
           <span class="cwp-v2-aj-exc-label">
             <span class="material-symbols-outlined cwp-v2-aj-icon-16" aria-hidden="true">error</span>
@@ -397,6 +406,7 @@
               ${escapeHtml(p.label)}
             </button>
           `).join('')}
+          ${hintHtml}
         `;
       }
     }
@@ -533,29 +543,47 @@
       const mapsLink = row.googleMapsUrl
         ? `<a href="${escapeHtml(row.googleMapsUrl)}" target="_blank" rel="noopener" class="cwp-v2-aj-maps-link" title="Open in Google Maps" aria-label="Open in Google Maps"><span class="material-symbols-outlined cwp-v2-aj-icon-15">location_on</span></a>`
         : '';
+      const rowDataAttrs = `data-customer-id="${escapeHtml(row.customerId)}" data-subscription-id="${escapeHtml(row.subscriptionId || '')}" data-vehicle-id="${escapeHtml(row.vehicleId || '')}"`;
+      const editLocIconBtn = !isMissingAddr
+        ? `<button type="button" class="cwp-v2-aj-loc-edit-btn" data-aj-action="edit-address" ${rowDataAttrs} title="Edit service address" aria-label="Edit service address"><span class="material-symbols-outlined cwp-v2-aj-icon-13" aria-hidden="true">edit</span></button>`
+        : '';
       const addrHtml = isMissingAddr
-        ? '<div class="cwp-v2-aj-loc-missing"><span class="material-symbols-outlined cwp-v2-aj-icon-13" aria-hidden="true">location_off</span><span>Missing address</span></div>'
+        ? `<button type="button" class="cwp-v2-aj-loc-fix-btn" data-aj-action="edit-address" ${rowDataAttrs} title="Add missing service address">
+            <span class="material-symbols-outlined cwp-v2-aj-icon-13" aria-hidden="true">add_location_alt</span>
+            <span>Missing address · Add</span>
+          </button>`
         : `<div class="cwp-v2-aj-loc-addr" title="${escapeHtml(addrText)}">${escapeHtml(addrText)}</div>`;
+
+      const fixAddrActionBtn = isMissingAddr
+        ? `
+          <button type="button" class="cwp-v2-aj-btn-sm is-warn" data-aj-action="edit-address" ${rowDataAttrs} title="Add missing service address">
+            <span class="material-symbols-outlined cwp-v2-aj-icon-14" aria-hidden="true">add_location_alt</span>
+            <span>Fix Address</span>
+          </button>
+        `
+        : '';
 
       const actionsHtml = row.isAssigned
         ? `
-          <button type="button" class="cwp-v2-aj-btn-sm" data-aj-action="assign" data-customer-id="${escapeHtml(row.customerId)}" data-subscription-id="${escapeHtml(row.subscriptionId || '')}" data-vehicle-id="${escapeHtml(row.vehicleId || '')}" title="Reassign Staff">
+          ${fixAddrActionBtn}
+          <button type="button" class="cwp-v2-aj-btn-sm" data-aj-action="assign" ${rowDataAttrs} title="Reassign Staff">
             <span class="material-symbols-outlined cwp-v2-aj-icon-14" aria-hidden="true">sync_alt</span>
             <span>Reassign</span>
           </button>
-          <button type="button" class="cwp-v2-aj-btn-sm is-danger" data-aj-action="unassign" data-customer-id="${escapeHtml(row.customerId)}" data-subscription-id="${escapeHtml(row.subscriptionId || '')}" data-vehicle-id="${escapeHtml(row.vehicleId || '')}" title="Unassign Cleaner">
+          <button type="button" class="cwp-v2-aj-btn-sm is-danger" data-aj-action="unassign" ${rowDataAttrs} title="Unassign Cleaner">
             <span class="material-symbols-outlined cwp-v2-aj-icon-14" aria-hidden="true">person_remove</span>
           </button>
         `
         : `
-          <button type="button" class="cwp-v2-aj-btn-sm is-primary" data-aj-action="assign" data-customer-id="${escapeHtml(row.customerId)}" data-subscription-id="${escapeHtml(row.subscriptionId || '')}" data-vehicle-id="${escapeHtml(row.vehicleId || '')}" title="Assign Cleaner">
+          ${fixAddrActionBtn}
+          <button type="button" class="cwp-v2-aj-btn-sm is-primary" data-aj-action="assign" ${rowDataAttrs} title="Assign Cleaner">
             <span class="material-symbols-outlined cwp-v2-aj-icon-14" aria-hidden="true">person_add</span>
             <span>Assign</span>
           </button>
         `;
 
       return `
-        <tr data-customer-id="${escapeHtml(row.customerId)}" data-subscription-id="${escapeHtml(row.subscriptionId || '')}" data-vehicle-id="${escapeHtml(row.vehicleId || '')}">
+        <tr ${rowDataAttrs}>
           <td>${seqHtml}</td>
           <td>
             <div class="cwp-v2-aj-cust-name">${escapeHtml(row.customerName || 'Subscriber')}</div>
@@ -569,6 +597,7 @@
             <div class="cwp-v2-aj-loc-row">
               ${row.locationName ? `<span class="cwp-v2-aj-loc-badge">${escapeHtml(row.locationName)}</span>` : ''}
               ${mapsLink}
+              ${editLocIconBtn}
             </div>
             ${addrHtml}
           </td>
@@ -729,12 +758,48 @@
     applyFiltersAndRender();
   }
 
-  function openAssignModal(customerId, triggerEl, subscriptionId = null, vehicleId = null) {
-    const row = state.assignments.find(r => 
+  function findAssignmentRow(customerId, subscriptionId = null, vehicleId = null) {
+    return state.assignments.find(r =>
       (subscriptionId && r.subscriptionId === subscriptionId && (!vehicleId || r.vehicleId === vehicleId)) ||
       (vehicleId && r.vehicleId === vehicleId) ||
       (r.customerId === customerId)
-    );
+    ) || null;
+  }
+
+  function renderAssignModalSummary(row) {
+    const summaryEl = document.getElementById('v2AjModalSummary');
+    if (!summaryEl || !row) return;
+    const currentStaffLabel = row.isAssigned
+      ? `${row.staffName || 'Staff'}${row.staffCode ? ` (${row.staffCode})` : ''}${row.sequenceOrder != null ? ` • Stop #${row.sequenceOrder}` : ''}`
+      : 'Unassigned';
+    const hasAddr = Boolean(String(row.locality || row.address || '').trim());
+    summaryEl.innerHTML = `
+      <div class="cwp-v2-aj-modal-summary-row">
+        <span class="cwp-v2-aj-modal-summary-label">Customer</span>
+        <span class="cwp-v2-aj-modal-summary-val">${escapeHtml(row.customerName || 'Subscriber')} (${escapeHtml(row.phone || '--')})</span>
+      </div>
+      <div class="cwp-v2-aj-modal-summary-row">
+        <span class="cwp-v2-aj-modal-summary-label">Vehicle &amp; Plan</span>
+        <span class="cwp-v2-aj-modal-summary-val" style="font-weight:700; color:var(--cwp-v2-sys-primary, #0284c7);">${escapeHtml(row.vehicleNumber || 'Unregistered')} • ${escapeHtml(row.packageType || 'Daily Clean')}</span>
+      </div>
+      <div class="cwp-v2-aj-modal-summary-row">
+        <span class="cwp-v2-aj-modal-summary-label">Location</span>
+        <span class="cwp-v2-aj-modal-summary-val">
+          <span>${escapeHtml(row.locationName || 'Home')} — ${escapeHtml(row.locality || row.address || 'Address not set')}</span>
+          <button type="button" class="cwp-v2-aj-modal-inline-btn ${hasAddr ? '' : 'is-warn'}" data-aj-modal-edit-addr="1">
+            <span>${hasAddr ? 'Edit' : 'Add Address'}</span>
+          </button>
+        </span>
+      </div>
+      <div class="cwp-v2-aj-modal-summary-row">
+        <span class="cwp-v2-aj-modal-summary-label">Current Assignment</span>
+        <span class="cwp-v2-aj-modal-summary-val">${escapeHtml(currentStaffLabel)}</span>
+      </div>
+    `;
+  }
+
+  function openAssignModal(customerId, triggerEl, subscriptionId = null, vehicleId = null) {
+    const row = findAssignmentRow(customerId, subscriptionId, vehicleId);
     if (!row) return;
 
     state.modalCustomerId = row.customerId || customerId;
@@ -746,7 +811,6 @@
     const custInput = document.getElementById('v2AjModalCustomerId');
     const subInput = document.getElementById('v2AjModalSubscriptionId');
     const vehInput = document.getElementById('v2AjModalVehicleId');
-    const summaryEl = document.getElementById('v2AjModalSummary');
     const staffSelect = document.getElementById('v2AjModalStaffSelect');
     const errEl = document.getElementById('v2AjModalError');
     const unassignBtn = document.getElementById('v2AjModalBtnUnassign');
@@ -764,29 +828,7 @@
     if (unassignBtn) unassignBtn.hidden = !row.isAssigned;
     if (submitBtn) submitBtn.disabled = false;
 
-    if (summaryEl) {
-      const currentStaffLabel = row.isAssigned
-        ? `${row.staffName || 'Staff'}${row.staffCode ? ` (${row.staffCode})` : ''}${row.sequenceOrder != null ? ` • Stop #${row.sequenceOrder}` : ''}`
-        : 'Unassigned';
-      summaryEl.innerHTML = `
-        <div class="cwp-v2-aj-modal-summary-row">
-          <span class="cwp-v2-aj-modal-summary-label">Customer</span>
-          <span class="cwp-v2-aj-modal-summary-val">${escapeHtml(row.customerName || 'Subscriber')} (${escapeHtml(row.phone || '--')})</span>
-        </div>
-        <div class="cwp-v2-aj-modal-summary-row">
-          <span class="cwp-v2-aj-modal-summary-label">Vehicle &amp; Plan</span>
-          <span class="cwp-v2-aj-modal-summary-val" style="font-weight:700; color:var(--cwp-v2-sys-primary, #0284c7);">${escapeHtml(row.vehicleNumber || 'Unregistered')} • ${escapeHtml(row.packageType || 'Daily Clean')}</span>
-        </div>
-        <div class="cwp-v2-aj-modal-summary-row">
-          <span class="cwp-v2-aj-modal-summary-label">Location</span>
-          <span class="cwp-v2-aj-modal-summary-val">${escapeHtml(row.locationName || 'Home')} — ${escapeHtml(row.locality || row.address || 'Address not set')}</span>
-        </div>
-        <div class="cwp-v2-aj-modal-summary-row">
-          <span class="cwp-v2-aj-modal-summary-label">Current Assignment</span>
-          <span class="cwp-v2-aj-modal-summary-val">${escapeHtml(currentStaffLabel)}</span>
-        </div>
-      `;
-    }
+    renderAssignModalSummary(row);
 
     if (staffSelect) {
       const eligible = state.staffList.filter(isDccEligible).sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
@@ -869,12 +911,155 @@
     }
   }
 
+  function openAddressModal(customerId, triggerEl, subscriptionId = null, vehicleId = null) {
+    const row = findAssignmentRow(customerId, subscriptionId, vehicleId);
+    if (!row) return;
+
+    state.addressCustomerId = row.customerId || customerId;
+    state.addressLocationId = row.locationId || null;
+    state.addressSubscriptionId = row.subscriptionId || subscriptionId;
+    state.addressVehicleId = row.vehicleId || vehicleId;
+
+    const titleEl = document.getElementById('v2AjAddrModalTitle');
+    const custInput = document.getElementById('v2AjAddrCustomerId');
+    const locInput = document.getElementById('v2AjAddrLocationId');
+    const subInput = document.getElementById('v2AjAddrSubscriptionId');
+    const vehInput = document.getElementById('v2AjAddrVehicleId');
+    const summaryEl = document.getElementById('v2AjAddrSummary');
+    const labelInput = document.getElementById('v2AjAddrLabel');
+    const textInput = document.getElementById('v2AjAddrText');
+    const mapsInput = document.getElementById('v2AjAddrMapsUrl');
+    const parkingInput = document.getElementById('v2AjAddrParking');
+    const errEl = document.getElementById('v2AjAddrError');
+    const submitBtn = document.getElementById('v2AjAddrBtnSubmit');
+
+    const hasExistingAddr = Boolean(String(row.address || row.locality || '').trim());
+    if (titleEl) titleEl.textContent = hasExistingAddr ? 'Edit Service Address' : 'Add Missing Service Address';
+    if (custInput) custInput.value = state.addressCustomerId || '';
+    if (locInput) locInput.value = state.addressLocationId || '';
+    if (subInput) subInput.value = state.addressSubscriptionId || '';
+    if (vehInput) vehInput.value = state.addressVehicleId || '';
+    if (labelInput) labelInput.value = row.locationName || 'Home';
+    if (textInput) textInput.value = row.address || row.locality || '';
+    if (mapsInput) mapsInput.value = row.googleMapsUrl || '';
+    if (parkingInput) parkingInput.value = row.parkingDetails || '';
+    if (errEl) {
+      errEl.hidden = true;
+      errEl.textContent = '';
+    }
+    if (submitBtn) submitBtn.disabled = false;
+
+    if (summaryEl) {
+      summaryEl.innerHTML = `
+        <div class="cwp-v2-aj-modal-summary-row">
+          <span class="cwp-v2-aj-modal-summary-label">Customer</span>
+          <span class="cwp-v2-aj-modal-summary-val">${escapeHtml(row.customerName || 'Subscriber')} (${escapeHtml(row.phone || '--')})</span>
+        </div>
+        <div class="cwp-v2-aj-modal-summary-row">
+          <span class="cwp-v2-aj-modal-summary-label">Vehicle &amp; Plan</span>
+          <span class="cwp-v2-aj-modal-summary-val">${escapeHtml(row.vehicleNumber || 'Unregistered')} • ${escapeHtml(row.packageType || 'Daily Clean')}</span>
+        </div>
+      `;
+    }
+
+    if (window.CWP_ADMIN_V2.overlay) {
+      window.CWP_ADMIN_V2.overlay.open('v2ModalAjAddress', {
+        triggerEl: triggerEl || document.activeElement,
+        initialFocus: '#v2AjAddrText'
+      });
+    }
+  }
+
+  async function handleAddressSubmit(e) {
+    if (e && e.preventDefault) e.preventDefault();
+    if (state.isSubmitting) return;
+
+    const customerId = (document.getElementById('v2AjAddrCustomerId') || {}).value || state.addressCustomerId;
+    const locationId = ((document.getElementById('v2AjAddrLocationId') || {}).value || state.addressLocationId || '').trim();
+    const label = ((document.getElementById('v2AjAddrLabel') || {}).value || '').trim() || 'Home';
+    const addressText = ((document.getElementById('v2AjAddrText') || {}).value || '').trim();
+    const googleMapsUrl = ((document.getElementById('v2AjAddrMapsUrl') || {}).value || '').trim();
+    const parkingDetails = ((document.getElementById('v2AjAddrParking') || {}).value || '').trim();
+    const errEl = document.getElementById('v2AjAddrError');
+    const submitBtn = document.getElementById('v2AjAddrBtnSubmit');
+
+    if (!customerId) return;
+    if (!addressText) {
+      if (errEl) {
+        errEl.textContent = 'Please enter the full service address.';
+        errEl.hidden = false;
+      }
+      return;
+    }
+
+    state.isSubmitting = true;
+    if (errEl) errEl.hidden = true;
+
+    try {
+      await window.CWP_ADMIN_V2.api.withLoadingButton(submitBtn, async () => {
+        const payload = {
+          customerId,
+          label,
+          addressText,
+          googleMapsUrl: googleMapsUrl || null,
+          parkingDetails: parkingDetails || null
+        };
+        if (locationId) {
+          payload.locationId = locationId;
+        } else {
+          payload.isPrimary = true;
+        }
+
+        const res = await window.CWP_ADMIN_V2.api.request('saveCustomerLocation', payload);
+        if (!res || res.success === false) {
+          throw new Error((res && res.error) || 'Failed to save service address.');
+        }
+
+        if (window.CWP_ADMIN_V2.overlay) {
+          window.CWP_ADMIN_V2.overlay.close('v2ModalAjAddress');
+        }
+
+        await loadData({ force: true });
+
+        if (state.filters.status === 'missing_address') {
+          const remainingMissing = state.assignments.filter(r => getRowExceptions(r).includes('missing_address')).length;
+          if (remainingMissing === 0) {
+            state.filters.status = 'all';
+            const statusSel = document.getElementById('v2AjFilterStatus');
+            if (statusSel) statusSel.value = 'all';
+            state.pagination.currentPage = 1;
+            applyFiltersAndRender();
+            showToast('Service address saved. All missing addresses resolved.', 'success');
+          } else {
+            showToast('Service address updated.', 'success');
+          }
+        } else {
+          showToast('Service address updated.', 'success');
+        }
+
+        const assignModal = document.getElementById('v2ModalAjAssign');
+        if (assignModal && assignModal.style.display === 'flex' && state.modalCustomerId) {
+          const refreshedRow = findAssignmentRow(state.modalCustomerId, state.modalSubscriptionId, state.modalVehicleId);
+          if (refreshedRow) renderAssignModalSummary(refreshedRow);
+        }
+
+        if (window.CWP_ADMIN_V2.notifications && typeof window.CWP_ADMIN_V2.notifications.refreshBadges === 'function') {
+          window.CWP_ADMIN_V2.notifications.refreshBadges();
+        }
+      }, 'Saving...');
+    } catch (err) {
+      if (errEl) {
+        errEl.textContent = err.message || 'Unable to save address. Please retry.';
+        errEl.hidden = false;
+      }
+      showToast(err.message || 'Failed to save address', 'error');
+    } finally {
+      state.isSubmitting = false;
+    }
+  }
+
   function openUnassignModal(customerId, triggerEl, subscriptionId = null, vehicleId = null) {
-    const row = state.assignments.find(r => 
-      (subscriptionId && r.subscriptionId === subscriptionId && (!vehicleId || r.vehicleId === vehicleId)) ||
-      (vehicleId && r.vehicleId === vehicleId) ||
-      (r.customerId === customerId)
-    );
+    const row = findAssignmentRow(customerId, subscriptionId, vehicleId);
     if (!row) return;
 
     state.unassignCustomerId = row.customerId || customerId;
@@ -956,6 +1141,153 @@
         errEl.hidden = false;
       }
       showToast(err.message || 'Unassign failed', 'error');
+    } finally {
+      state.isSubmitting = false;
+    }
+  }
+
+  function openAddressModal(customerId, triggerEl, subscriptionId = null, vehicleId = null) {
+    const row = findAssignmentRow(customerId, subscriptionId, vehicleId);
+    if (!row) return;
+
+    state.addressCustomerId = row.customerId || customerId;
+    state.addressLocationId = row.locationId || null;
+    state.addressSubscriptionId = row.subscriptionId || subscriptionId;
+    state.addressVehicleId = row.vehicleId || vehicleId;
+
+    const titleEl = document.getElementById('v2AjAddrModalTitle');
+    const custInput = document.getElementById('v2AjAddrCustomerId');
+    const locInput = document.getElementById('v2AjAddrLocationId');
+    const subInput = document.getElementById('v2AjAddrSubscriptionId');
+    const vehInput = document.getElementById('v2AjAddrVehicleId');
+    const summaryEl = document.getElementById('v2AjAddrSummary');
+    const labelInput = document.getElementById('v2AjAddrLabel');
+    const textInput = document.getElementById('v2AjAddrText');
+    const mapsInput = document.getElementById('v2AjAddrMapsUrl');
+    const parkingInput = document.getElementById('v2AjAddrParking');
+    const errEl = document.getElementById('v2AjAddrError');
+    const submitBtn = document.getElementById('v2AjAddrBtnSubmit');
+
+    const hasExistingAddr = Boolean(String(row.address || row.locality || '').trim());
+    if (titleEl) titleEl.textContent = hasExistingAddr ? 'Edit Service Address' : 'Add Missing Service Address';
+    if (custInput) custInput.value = state.addressCustomerId || '';
+    if (locInput) locInput.value = state.addressLocationId || '';
+    if (subInput) subInput.value = state.addressSubscriptionId || '';
+    if (vehInput) vehInput.value = state.addressVehicleId || '';
+    if (labelInput) labelInput.value = row.locationName || 'Home';
+    if (textInput) textInput.value = row.address || row.locality || '';
+    if (mapsInput) mapsInput.value = row.googleMapsUrl || '';
+    if (parkingInput) parkingInput.value = row.parkingDetails || '';
+    if (errEl) {
+      errEl.hidden = true;
+      errEl.textContent = '';
+    }
+    if (submitBtn) submitBtn.disabled = false;
+
+    if (summaryEl) {
+      summaryEl.innerHTML = `
+        <div class="cwp-v2-aj-modal-summary-row">
+          <span class="cwp-v2-aj-modal-summary-label">Customer</span>
+          <span class="cwp-v2-aj-modal-summary-val">${escapeHtml(row.customerName || 'Subscriber')} (${escapeHtml(row.phone || '--')})</span>
+        </div>
+        <div class="cwp-v2-aj-modal-summary-row">
+          <span class="cwp-v2-aj-modal-summary-label">Vehicle &amp; Plan</span>
+          <span class="cwp-v2-aj-modal-summary-val">${escapeHtml(row.vehicleNumber || 'Unregistered')} • ${escapeHtml(row.packageType || 'Daily Clean')}</span>
+        </div>
+      `;
+    }
+
+    if (window.CWP_ADMIN_V2.overlay) {
+      window.CWP_ADMIN_V2.overlay.open('v2ModalAjAddress', {
+        triggerEl: triggerEl || document.activeElement,
+        initialFocus: '#v2AjAddrText'
+      });
+    }
+  }
+
+  async function handleAddressSubmit(e) {
+    if (e && e.preventDefault) e.preventDefault();
+    if (state.isSubmitting) return;
+
+    const customerId = (document.getElementById('v2AjAddrCustomerId') || {}).value || state.addressCustomerId;
+    const locationId = ((document.getElementById('v2AjAddrLocationId') || {}).value || state.addressLocationId || '').trim();
+    const label = ((document.getElementById('v2AjAddrLabel') || {}).value || '').trim() || 'Home';
+    const addressText = ((document.getElementById('v2AjAddrText') || {}).value || '').trim();
+    const googleMapsUrl = ((document.getElementById('v2AjAddrMapsUrl') || {}).value || '').trim();
+    const parkingDetails = ((document.getElementById('v2AjAddrParking') || {}).value || '').trim();
+    const errEl = document.getElementById('v2AjAddrError');
+    const submitBtn = document.getElementById('v2AjAddrBtnSubmit');
+
+    if (!customerId) return;
+    if (!addressText) {
+      if (errEl) {
+        errEl.textContent = 'Please enter the full service address.';
+        errEl.hidden = false;
+      }
+      return;
+    }
+
+    state.isSubmitting = true;
+    if (errEl) errEl.hidden = true;
+
+    try {
+      await window.CWP_ADMIN_V2.api.withLoadingButton(submitBtn, async () => {
+        const payload = {
+          customerId,
+          label,
+          addressText,
+          googleMapsUrl: googleMapsUrl || null,
+          parkingDetails: parkingDetails || null
+        };
+        if (locationId) {
+          payload.locationId = locationId;
+        } else {
+          payload.isPrimary = true;
+        }
+
+        const res = await window.CWP_ADMIN_V2.api.request('saveCustomerLocation', payload);
+        if (!res || res.success === false) {
+          throw new Error((res && res.error) || 'Failed to save service address.');
+        }
+
+        if (window.CWP_ADMIN_V2.overlay) {
+          window.CWP_ADMIN_V2.overlay.close('v2ModalAjAddress');
+        }
+
+        await loadData({ force: true });
+
+        if (state.filters.status === 'missing_address') {
+          const remainingMissing = state.assignments.filter(r => getRowExceptions(r).includes('missing_address')).length;
+          if (remainingMissing === 0) {
+            state.filters.status = 'all';
+            const statusSel = document.getElementById('v2AjFilterStatus');
+            if (statusSel) statusSel.value = 'all';
+            state.pagination.currentPage = 1;
+            applyFiltersAndRender();
+            showToast('Service address saved. All missing addresses resolved.', 'success');
+          } else {
+            showToast('Service address updated.', 'success');
+          }
+        } else {
+          showToast('Service address updated.', 'success');
+        }
+
+        const assignModal = document.getElementById('v2ModalAjAssign');
+        if (assignModal && assignModal.style.display === 'flex' && state.modalCustomerId) {
+          const refreshedRow = findAssignmentRow(state.modalCustomerId, state.modalSubscriptionId, state.modalVehicleId);
+          if (refreshedRow) renderAssignModalSummary(refreshedRow);
+        }
+
+        if (window.CWP_ADMIN_V2.notifications && typeof window.CWP_ADMIN_V2.notifications.refreshBadges === 'function') {
+          window.CWP_ADMIN_V2.notifications.refreshBadges();
+        }
+      }, 'Saving...');
+    } catch (err) {
+      if (errEl) {
+        errEl.textContent = err.message || 'Unable to save address. Please retry.';
+        errEl.hidden = false;
+      }
+      showToast(err.message || 'Failed to save address', 'error');
     } finally {
       state.isSubmitting = false;
     }
@@ -1087,6 +1419,7 @@
         if (!customerId && !subscriptionId) return;
         if (action === 'assign') openAssignModal(customerId, btn, subscriptionId, vehicleId);
         else if (action === 'unassign') openUnassignModal(customerId, btn, subscriptionId, vehicleId);
+        else if (action === 'edit-address') openAddressModal(customerId, btn, subscriptionId, vehicleId);
       });
     }
 
@@ -1166,6 +1499,19 @@
     const unassignForm = document.getElementById('v2AjUnassignForm');
     if (unassignForm) unassignForm.addEventListener('submit', handleUnassignConfirm);
 
+    const addrForm = document.getElementById('v2AjAddressForm');
+    if (addrForm) addrForm.addEventListener('submit', handleAddressSubmit);
+
+    const assignSummary = document.getElementById('v2AjModalSummary');
+    if (assignSummary) {
+      assignSummary.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-aj-modal-edit-addr]');
+        if (!btn) return;
+        if (!state.modalCustomerId && !state.modalSubscriptionId) return;
+        openAddressModal(state.modalCustomerId, btn, state.modalSubscriptionId, state.modalVehicleId);
+      });
+    }
+
     window.addEventListener('cwp-v2:tab-changed', (e) => {
       if (e && e.detail && e.detail.tab === 'jobAssignment') {
         loadData({ force: !state.hasLoadedOnce });
@@ -1198,6 +1544,7 @@
     resetFilters,
     openAssignModal,
     openUnassignModal,
+    openAddressModal,
     getState: () => state
   };
 })(window);

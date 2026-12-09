@@ -41,7 +41,7 @@
   <link rel="stylesheet" href="/admin-v2/css/v2-leads.css?v=2.2.2">
   <link rel="stylesheet" href="/admin-v2/css/v2-track-staff.css?v=2.2.0">
   <link rel="stylesheet" href="/admin-v2/css/v2-clean-reports.css?v=2.2.1">
-  <link rel="stylesheet" href="/admin-v2/css/v2-assign-jobs.css?v=1.0.2">
+  <link rel="stylesheet" href="/admin-v2/css/v2-assign-jobs.css?v=1.0.3">
   <link rel="stylesheet" href="/admin-v2/css/v2-special-jobs.css?v=2.2.2">
     <link rel="stylesheet" href="/admin-v2/css/v2-sequence.css?v=2.2.0">
   <link rel="stylesheet" href="/admin-v2/css/v2-dashboard.css?v=2.3.1">
@@ -8658,6 +8658,53 @@
       </div>
     </div>
 
+    <div id="v2ModalAjAddress" class="cwp-v2-overlay-backdrop" aria-hidden="true" style="display:none;">
+      <div class="cwp-v2-modal cwp-v2-modal-md" role="dialog" aria-modal="true" aria-labelledby="v2AjAddrModalTitle">
+        <div class="cwp-v2-modal-header">
+          <div>
+            <h2 id="v2AjAddrModalTitle" class="cwp-v2-modal-title">Update Service Address</h2>
+            <p id="v2AjAddrModalSubtitle" style="margin:2px 0 0; font-size:12px; color:var(--cwp-v2-sys-on-surface-variant, #64748b);">Add or update the service location address for daily cleaning routes</p>
+          </div>
+          <button type="button" class="cwp-v2-modal-close-btn" data-overlay-close aria-label="Close dialog">
+            <span class="material-symbols-outlined" aria-hidden="true">close</span>
+          </button>
+        </div>
+        <form id="v2AjAddressForm" onsubmit="return false;">
+          <input type="hidden" id="v2AjAddrCustomerId" />
+          <input type="hidden" id="v2AjAddrLocationId" />
+          <input type="hidden" id="v2AjAddrSubscriptionId" />
+          <input type="hidden" id="v2AjAddrVehicleId" />
+          <div class="cwp-v2-modal-body" style="display:flex; flex-direction:column; gap:12px;">
+            <div class="cwp-v2-aj-modal-summary" id="v2AjAddrSummary"></div>
+            <div class="cwp-v2-field">
+              <label for="v2AjAddrLabel">Location Label</label>
+              <input type="text" id="v2AjAddrLabel" class="cwp-v2-input" placeholder="e.g. Home, Office" maxlength="60" />
+            </div>
+            <div class="cwp-v2-field">
+              <label class="is-required" for="v2AjAddrText">Full Service Address</label>
+              <textarea id="v2AjAddrText" class="cwp-v2-input" rows="2" placeholder="House / Flat No., Building, Locality, City" required></textarea>
+            </div>
+            <div class="cwp-v2-field">
+              <label for="v2AjAddrMapsUrl">Google Maps Link (Optional)</label>
+              <input type="url" id="v2AjAddrMapsUrl" class="cwp-v2-input" placeholder="https://maps.google.com/..." />
+            </div>
+            <div class="cwp-v2-field">
+              <label for="v2AjAddrParking">Parking / Entry Notes (Optional)</label>
+              <input type="text" id="v2AjAddrParking" class="cwp-v2-input" placeholder="e.g. Gate 2, Basement B1" />
+            </div>
+            <div id="v2AjAddrError" class="cwp-v2-aj-modal-error" role="alert" hidden></div>
+          </div>
+          <div class="cwp-v2-modal-footer">
+            <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary" data-overlay-close>Cancel</button>
+            <button type="submit" class="cwp-v2-btn cwp-v2-btn-primary" id="v2AjAddrBtnSubmit">
+              <span class="material-symbols-outlined" style="font-size:16px;" aria-hidden="true">check</span>
+              <span>Save Address</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+
     <!-- Quick View: Customer Vehicles Dialog -->
     <div id="v2ModalCustomerVehicles" class="cwp-v2-overlay-backdrop" aria-hidden="true" style="display:none;">
       <div class="cwp-v2-modal cwp-v2-modal-sm" role="dialog" aria-modal="true" aria-labelledby="v2CustVehModalTitle">
@@ -10421,7 +10468,7 @@
   <script src="/admin-v2/js/v2-leads.js?v=2.2.3"></script>
   <script src="/admin-v2/js/v2-track-staff.js?v=2.1.3"></script>
   <script src="/admin-v2/js/v2-clean-reports.js?v=2.2.2"></script>
-  <script src="/admin-v2/js/v2-assign-jobs.js?v=1.0.2"></script>
+  <script src="/admin-v2/js/v2-assign-jobs.js?v=1.0.3"></script>
   <script src="/admin-v2/js/v2-special-jobs.js?v=2.2.4"></script>
     <script src="/admin-v2/js/v2-sequence.js?v=2.1.6"></script>
   <script src="/admin-v2/js/v2-dashboard.js?v=2.3.2"></script>
