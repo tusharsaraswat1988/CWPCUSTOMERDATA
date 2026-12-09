@@ -434,19 +434,23 @@ async function createBooking(params = {}, actor = 'admin') {
         };
       }
 
+      const markCompleted = Boolean(params.markCompleted);
       let linkedBookingId = null;
       if (targetBookingId && /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(String(targetBookingId))) {
-        const decremented = await repos.bookings.decrementRemainingCount(String(targetBookingId), 1, client);
+        const decremented = await repos.bookings.decrementRemainingCount(String(targetBookingId), 1, client, {
+          allowAfterEndDate: markCompleted
+        });
         if (!decremented) {
           throw new Error('Selected package entitlement has no remaining visits or is no longer active.');
         }
         linkedBookingId = decremented.id;
         if (repos.bookingConsumables && typeof repos.bookingConsumables.reserveCredit === 'function') {
-          await repos.bookingConsumables.reserveCredit(linkedBookingId, effectiveServiceId || null, client).catch(() => null);
+          await repos.bookingConsumables.reserveCredit(linkedBookingId, effectiveServiceId || null, client, {
+            allowAfterValidity: markCompleted
+          }).catch(() => null);
         }
       }
 
-      const markCompleted = Boolean(params.markCompleted);
       const rawAfterPhotos = Array.isArray(params.afterPhotos) ? params.afterPhotos : [];
       const compAt = params.completedAt
         ? new Date(params.completedAt).toISOString()

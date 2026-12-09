@@ -208,6 +208,7 @@
     if (s === 'completed') return 'completed';
     if (s === 'cancelled') return 'cancelled';
     if (s === 'unable_to_complete') return 'unable_to_complete';
+    if (s === 'plan_active') return 'plan_active';
     if (s === 'assigned') return 'assigned';
     if (hasAssignedStaff(staffId, staffName)) return 'assigned';
     if (s === 'requested' || s === 'booked' || s === 'pending') return s;
@@ -216,7 +217,8 @@
 
   function isUnassignedBooking(b) {
     const st = normalizeStatus(b.status, b.staffId, b.staffName);
-    if (st === 'completed' || st === 'verified' || st === 'cancelled' || st === 'unable_to_complete' || st === 'in_progress' || st === 'enrolled') return false;
+    if (st === 'completed' || st === 'verified' || st === 'cancelled' || st === 'unable_to_complete' || st === 'in_progress' || st === 'enrolled' || st === 'plan_active') return false;
+    if (b.isCentralBooking && !b.isDccBooking) return false;
     return !hasAssignedStaff(b.staffId, b.staffName);
   }
 
@@ -247,8 +249,12 @@
         return { label: 'Cancelled', cls: 'is-exception', icon: 'cancel' };
       case 'unable_to_complete':
         return { label: 'Unable to Complete', cls: 'is-exception', icon: 'error' };
+      case 'plan_active':
+        return { label: 'Active Plan', cls: 'is-in-progress', icon: 'event_available' };
       case 'requested':
         return { label: 'Requested', cls: 'is-unassigned', icon: 'schedule' };
+      case 'booked':
+        return { label: 'Booked (Unassigned)', cls: 'is-unassigned', icon: 'pending_actions' };
       default:
         return { label: 'Unassigned', cls: 'is-unassigned', icon: 'pending_actions' };
     }
@@ -423,8 +429,18 @@
         : [];
       state.rawCentralBookings = rawDccBookings;
 
+      const childJobsByBookingId = new Map();
+      rawJobs.forEach(j => {
+        const bid = j.booking_id || j.bookingId || null;
+        if (!bid) return;
+        const key = String(bid);
+        if (!childJobsByBookingId.has(key)) childJobsByBookingId.set(key, []);
+        childJobsByBookingId.get(key).push(j);
+      });
+      state.childJobsByBookingId = childJobsByBookingId;
+
       // Adapt central bookings (DCC plans, Solar AMCs, Car Wash/Detailing packages) to the workstation shape
-      const adaptedCentral = rawDccBookings.map(b => adaptCentralBooking(b));
+      const adaptedCentral = rawDccBookings.map(b => adaptCentralBooking(b, childJobsByBookingId.get(String(b.id)) || []));
 
       state.allBookings = [...rawJobs.map(j => enrichBooking(adaptSeeJob(j))), ...adaptedCentral.map(j => enrichBooking(j))];
       state.hasLoadedOnce = true;
@@ -451,7 +467,7 @@
   }
 
   // Adapt a central booking record (from public.bookings) to the workstation shape
-  function adaptCentralBooking(b) {
+  function adaptCentralBooking(b, childJobs = []) {
     const resolvedCat = String(b.resolved_category || b.service_category || '').toLowerCase().trim();
     const isSolar = b.asset_type === 'solar' || resolvedCat === 'solar';
     const isDcc = !isSolar && (
@@ -462,18 +478,50 @@
       /dcc|daily/i.test(b.package_name || b.service_name || '')
     );
 
-    const staffId = isDcc ? (b.assigned_dcc_staff_id || b.assignedDccStaffId || null) : null;
-    const staffName = isDcc ? (b.assigned_dcc_staff_name || b.assignedDccStaffName || '') : '';
+    let staffId = isDcc ? (b.assigned_dcc_staff_id || b.assignedDccStaffId || null) : null;
+    let staffName = isDcc ? (b.assigned_dcc_staff_name || b.assignedDccStaffName || '') : '';
     const routeId = isDcc ? (b.route_id || b.routeId || null) : null;
     const routeName = isDcc ? (b.route_name || b.routeName || '') : '';
     const rawBookingStatus = String(b.status || '').toLowerCase().trim();
-    let status = isDcc ? (staffId ? 'assigned' : 'unassigned') : 'booked';
-    if (rawBookingStatus === 'cancelled') status = 'cancelled';
-    else if (rawBookingStatus === 'expired') status = 'completed';
-
-    const vehicle = isSolar ? '' : [b.registration_no, b.car_model].filter(Boolean).join(' · ');
     const totalCount = b.total_count !== null && b.total_count !== undefined ? Number(b.total_count) : 0;
     const remainingCount = b.remaining_count !== null && b.remaining_count !== undefined ? Number(b.remaining_count) : 0;
+    const consumedCount = Math.max(0, totalCount - remainingCount);
+
+    let status = isDcc ? (staffId ? 'assigned' : 'unassigned') : 'plan_active';
+    if (!isDcc) {
+      const openChildren = childJobs.filter(j => !['completed', 'verified', 'cancelled', 'unable_to_complete'].includes(String(j.status || '').toLowerCase()));
+      const completedChildren = childJobs.filter(j => ['completed', 'verified'].includes(String(j.status || '').toLowerCase()));
+      const latestChild = childJobs[0] || null;
+      const latestStaffChild = childJobs.find(j => j.assigned_staff_name || j.assignedStaffName || j.assigned_staff_code || j.staffCode || j.assigned_staff_id) || null;
+      const childStaffId = latestStaffChild ? (latestStaffChild.assigned_staff_code || latestStaffChild.staffCode || latestStaffChild.assigned_staff_id || latestStaffChild.staffId || '') : '';
+      const childStaffName = latestStaffChild ? (latestStaffChild.assigned_staff_name || latestStaffChild.assignedStaffName || latestStaffChild.staffName || '') : '';
+
+      if (rawBookingStatus === 'cancelled') {
+        status = 'cancelled';
+      } else if (rawBookingStatus === 'expired') {
+        status = 'verified';
+        staffId = childStaffId || null;
+        staffName = childStaffName || 'Plan Expired';
+      } else if (remainingCount <= 0 && openChildren.length > 0) {
+        const oc = openChildren[0];
+        status = oc.status || 'booked';
+        staffId = oc.assigned_staff_code || oc.staffCode || oc.assigned_staff_id || oc.staffId || null;
+        staffName = oc.assigned_staff_name || oc.assignedStaffName || oc.staffName || '';
+      } else if (remainingCount <= 0 && (completedChildren.length > 0 || consumedCount > 0)) {
+        status = (latestChild && String(latestChild.status).toLowerCase() === 'verified') ? 'verified' : 'completed';
+        staffId = childStaffId || 'completed';
+        staffName = childStaffName || 'All Visits Completed';
+      } else {
+        status = 'plan_active';
+        staffId = childStaffId || null;
+        staffName = childStaffName ? `${childStaffName} (Last Visit)` : 'Per-Visit Assignment';
+      }
+    } else {
+      if (rawBookingStatus === 'cancelled') status = 'cancelled';
+      else if (rawBookingStatus === 'expired') status = 'completed';
+    }
+
+    const vehicle = isSolar ? '' : [b.registration_no, b.car_model].filter(Boolean).join(' · ');
 
     let serviceCategory = 'Daily Car Cleaning';
     let serviceCategoryId = 'dcc';
@@ -498,6 +546,7 @@
       isDccBooking: isDcc,
       assetType: b.asset_type || (isSolar ? 'solar' : 'vehicle'),
       _rawCentralBooking: b,
+      childJobs,
       routeId,
       routeName,
       routeSequenceOrder: b.route_sequence_order || null,
@@ -518,7 +567,7 @@
       address: b.address_text,
       googleMapsUrl: b.google_maps_url,
       staffId: rawBookingStatus === 'cancelled' ? null : staffId,
-      staffName: rawBookingStatus === 'cancelled' ? 'Unassigned' : (staffName || (staffId ? staffId : 'Unassigned')),
+      staffName: rawBookingStatus === 'cancelled' ? 'Unassigned' : (staffName || (staffId ? staffId : (isDcc ? 'Unassigned' : 'Per-Visit Assignment'))),
       status,
       rawBookingStatus,
       seaterType: b.seater_type || null,
@@ -527,7 +576,7 @@
       endDate: b.end_date,
       totalCount,
       remainingCount,
-      consumedCount: Math.max(0, totalCount - remainingCount),
+      consumedCount,
       totalAmount: b.total_amount,
       paymentStatus: b.payment_status,
       notes: b.notes
@@ -918,7 +967,9 @@
       return { label: 'Car Wash', bg: '#f0f9ff', color: '#0369a1' };
     };
 
-    const centralAdapted = (state.rawCentralBookings || []).map(b => adaptCentralBooking(b));
+    const centralAdapted = (state.rawCentralBookings || []).map(b =>
+      adaptCentralBooking(b, (state.childJobsByBookingId && state.childJobsByBookingId.get(String(b.id))) || [])
+    );
     const standaloneJobs = (state.allBookings || []).filter(b => !b.isCentralBooking && !b.bookingId && !b.booking_id);
     const allEntries = [...centralAdapted, ...standaloneJobs];
 
@@ -1053,17 +1104,36 @@
             actionHtml += `<button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" data-bk-cw-open-job="${escapeHtml(entry.id)}">Manage Visit</button>`;
           }
 
+          const childHtml = (isCentral && Array.isArray(entry.childJobs) && entry.childJobs.length > 0)
+            ? `<div style="margin-top:6px; padding-top:6px; border-top:1px dashed #e2e8f0; display:flex; flex-direction:column; gap:4px; width:100%;">
+                ${entry.childJobs.slice(0, 3).map(cj => {
+                  const cjSt = normalizeStatus(cj.status, cj.assigned_staff_code || cj.assigned_staff_id, cj.assigned_staff_name);
+                  const cjMeta = getStatusMeta({ status: cjSt, staffId: cj.assigned_staff_code || cj.assigned_staff_id, staffName: cj.assigned_staff_name });
+                  const cjStaff = cj.assigned_staff_name || 'Unassigned';
+                  const cjDate = formatDateDisplay(cj.scheduled_date || cj.completed_at || cj.created_at);
+                  return `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; font-size:11.5px; background:#f8fafc; border-radius:6px; padding:4px 8px;">
+                    <span style="color:#334155;">Visit: <strong>${escapeHtml(cjDate)}</strong> &bull; Staff: <strong>${escapeHtml(cjStaff)}</strong></span>
+                    <div style="display:flex; align-items:center; gap:6px;">
+                      <span class="cwp-v2-bk-status ${cjMeta.cls}" style="font-size:10px; padding:1px 6px;">${escapeHtml(cjMeta.label)}</span>
+                      <button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" data-bk-cw-open-job="${escapeHtml(cj.id)}">View Visit</button>
+                    </div>
+                  </div>`;
+                }).join('')}
+              </div>`
+            : '';
+
           return `
-            <div class="cwp-v2-bk-cw-row">
+            <div class="cwp-v2-bk-cw-row" style="flex-wrap:wrap;">
               <div class="cwp-v2-bk-cw-row-main">
                 <div class="cwp-v2-bk-cw-row-title">
                   <span>${escapeHtml(entry.serviceType || catBadge.label)}</span>
                   <span style="font-size:10px; font-weight:600; padding:1px 7px; border-radius:999px; background:${catBadge.bg}; color:${catBadge.color};">${escapeHtml(catBadge.label)}</span>
-                  <span class="cwp-v2-bk-status ${statusCls}">${escapeHtml(rawSt)}</span>
+                  <span class="cwp-v2-bk-status ${statusCls}">${escapeHtml(isCentral && entry.status === 'completed' ? 'completed' : rawSt)}</span>
                 </div>
                 <div class="cwp-v2-bk-cw-row-sub">${escapeHtml(subText)}</div>
               </div>
               <div class="cwp-v2-bk-cw-row-actions">${actionHtml}</div>
+              ${childHtml}
             </div>
           `;
         }).join('');
@@ -1141,7 +1211,7 @@
 
       const staffHtml = unassigned
         ? '<span class="cwp-v2-bk-status is-unassigned">Unassigned</span>'
-        : `<span class="cwp-v2-bk-cell-primary">${escapeHtml(b.staffName || b.staffId)}</span>`;
+        : `<span class="cwp-v2-bk-cell-primary">${escapeHtml(b.staffName || b.staffId || (b.isCentralBooking && !b.isDccBooking ? 'Per-Visit Assignment' : 'Unassigned'))}</span>`;
 
       const assetHtml = b.panelCount
         ? `${escapeHtml(b.panelCount)} Solar Panels`
@@ -2980,9 +3050,13 @@
         document.getElementById('v2BkCreateForm')?.reset();
 
         const todayIso = getTodayIso();
-        if (!scheduledDate || scheduledDate !== todayIso) {
-          state.filters.datePreset = scheduledDate ? 'custom' : 'all';
-          state.filters.date = scheduledDate || '';
+        state.kpiFilter = null;
+        state.filters.datePreset = scheduledDate ? (scheduledDate === todayIso ? 'today' : 'custom') : 'all';
+        state.filters.date = scheduledDate || '';
+        if (state.filters.status !== 'all') {
+          state.filters.status = 'all';
+          const statusSel = document.getElementById('v2BkFilterStatus');
+          if (statusSel) statusSel.value = 'all';
         }
         if (category === 'dcc' && !state.filters.services.includes('daily_car_cleaning')) {
           state.filters.services = ['daily_car_cleaning'];
@@ -2992,7 +3066,7 @@
 
         const createdId = res?.booking?.id || res?.booking?.jobId || res?.job?.id || null;
         await loadData();
-        if (createdId) {
+        if (createdId && state.viewMode !== 'customerWise') {
           openDetail(createdId);
         }
       });

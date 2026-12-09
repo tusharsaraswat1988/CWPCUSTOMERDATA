@@ -113,41 +113,57 @@ async function provisionForBooking(booking, client = null) {
   return inserted;
 }
 
-async function reserveCredit(bookingId, serviceId = null, client = null) {
+async function reserveCredit(bookingId, serviceId = null, client = null, opts = {}) {
   if (!bookingId) return null;
   const runner = client || db;
-  const svcFilter = serviceId ? 'AND service_id = $2' : "AND service_category <> 'dcc'";
-  const params = serviceId ? [bookingId, serviceId] : [bookingId];
-  const res = await runner.query(
-    `UPDATE public.booking_consumables
-     SET reserved_qty = reserved_qty + 1,
-         updated_at = CURRENT_TIMESTAMP
-     WHERE booking_id = $1
-       ${svcFilter}
-       AND status = 'active'
-       AND (total_qty - reserved_qty - consumed_qty) >= 1
-       AND (valid_until IS NULL OR valid_until >= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date)
-     RETURNING *`,
-    params
-  );
-  return res.rows[0] || null;
+  const allowAfterValidity = Boolean(opts && opts.allowAfterValidity);
+  const validityClause = allowAfterValidity
+    ? ''
+    : "AND (valid_until IS NULL OR valid_until >= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date)";
+  const runUpdate = async (svcId) => {
+    const svcFilter = svcId ? 'AND service_id = $2' : "AND service_category <> 'dcc'";
+    const params = svcId ? [bookingId, svcId] : [bookingId];
+    return runner.query(
+      `UPDATE public.booking_consumables
+       SET reserved_qty = reserved_qty + 1,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE booking_id = $1
+         ${svcFilter}
+         AND status = 'active'
+         AND (total_qty - reserved_qty - consumed_qty) >= 1
+         ${validityClause}
+       RETURNING *`,
+      params
+    );
+  };
+  let res = await runUpdate(serviceId);
+  if ((!res || !res.rows || res.rows.length === 0) && serviceId) {
+    res = await runUpdate(null);
+  }
+  return res?.rows?.[0] || null;
 }
 
 async function releaseReservedCredit(bookingId, serviceId = null, client = null) {
   if (!bookingId) return null;
   const runner = client || db;
-  const svcFilter = serviceId ? 'AND service_id = $2' : "AND service_category <> 'dcc'";
-  const params = serviceId ? [bookingId, serviceId] : [bookingId];
-  const res = await runner.query(
-    `UPDATE public.booking_consumables
-     SET reserved_qty = GREATEST(0, reserved_qty - 1),
-         status = CASE WHEN status = 'exhausted' AND (total_qty - GREATEST(0, reserved_qty - 1) - consumed_qty) > 0 THEN 'active' ELSE status END,
-         updated_at = CURRENT_TIMESTAMP
-     WHERE booking_id = $1 ${svcFilter}
-     RETURNING *`,
-    params
-  );
-  return res.rows[0] || null;
+  const runUpdate = async (svcId) => {
+    const svcFilter = svcId ? 'AND service_id = $2' : "AND service_category <> 'dcc'";
+    const params = svcId ? [bookingId, svcId] : [bookingId];
+    return runner.query(
+      `UPDATE public.booking_consumables
+       SET reserved_qty = GREATEST(0, reserved_qty - 1),
+           status = CASE WHEN status = 'exhausted' AND (total_qty - GREATEST(0, reserved_qty - 1) - consumed_qty) > 0 THEN 'active' ELSE status END,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE booking_id = $1 ${svcFilter}
+       RETURNING *`,
+      params
+    );
+  };
+  let res = await runUpdate(serviceId);
+  if ((!res || !res.rows || res.rows.length === 0) && serviceId) {
+    res = await runUpdate(null);
+  }
+  return res?.rows?.[0] || null;
 }
 
 async function consumeReservedCredit(bookingId, serviceId = null, completedAt = null, client = null) {
@@ -156,28 +172,34 @@ async function consumeReservedCredit(bookingId, serviceId = null, completedAt = 
   const compDate = completedAt
     ? new Date(completedAt).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
     : getTodayIst();
-  const svcFilter = serviceId ? 'AND service_id = $3' : "AND service_category <> 'dcc'";
-  const params = serviceId ? [bookingId, compDate, serviceId] : [bookingId, compDate];
-  const res = await runner.query(
-    `UPDATE public.booking_consumables
-     SET reserved_qty = GREATEST(0, reserved_qty - 1),
-         consumed_qty = LEAST(total_qty, consumed_qty + 1),
-         last_completed_at = CURRENT_TIMESTAMP,
-         next_due_date = CASE
-           WHEN (total_qty - GREATEST(0, reserved_qty - 1) - LEAST(total_qty, consumed_qty + 1)) <= 0 THEN NULL
-           WHEN interval_days IS NOT NULL THEN LEAST(COALESCE(valid_until, ($2::date + interval_days)), ($2::date + interval_days))::date
-           ELSE next_due_date
-         END,
-         status = CASE
-           WHEN LEAST(total_qty, consumed_qty + 1) >= total_qty AND GREATEST(0, reserved_qty - 1) = 0 THEN 'exhausted'
-           ELSE status
-         END,
-         updated_at = CURRENT_TIMESTAMP
-     WHERE booking_id = $1 ${svcFilter}
-     RETURNING *`,
-    params
-  );
-  return res.rows[0] || null;
+  const runUpdate = async (svcId) => {
+    const svcFilter = svcId ? 'AND service_id = $3' : "AND service_category <> 'dcc'";
+    const params = svcId ? [bookingId, compDate, svcId] : [bookingId, compDate];
+    return runner.query(
+      `UPDATE public.booking_consumables
+       SET reserved_qty = GREATEST(0, reserved_qty - 1),
+           consumed_qty = LEAST(total_qty, consumed_qty + 1),
+           last_completed_at = CURRENT_TIMESTAMP,
+           next_due_date = CASE
+             WHEN (total_qty - GREATEST(0, reserved_qty - 1) - LEAST(total_qty, consumed_qty + 1)) <= 0 THEN NULL
+             WHEN interval_days IS NOT NULL THEN LEAST(COALESCE(valid_until, ($2::date + interval_days)), ($2::date + interval_days))::date
+             ELSE next_due_date
+           END,
+           status = CASE
+             WHEN LEAST(total_qty, consumed_qty + 1) >= total_qty AND GREATEST(0, reserved_qty - 1) = 0 THEN 'exhausted'
+             ELSE status
+           END,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE booking_id = $1 ${svcFilter}
+       RETURNING *`,
+      params
+    );
+  };
+  let res = await runUpdate(serviceId);
+  if ((!res || !res.rows || res.rows.length === 0) && serviceId) {
+    res = await runUpdate(null);
+  }
+  return res?.rows?.[0] || null;
 }
 
 async function findByCustomerId(customerId, client = null) {

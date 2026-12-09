@@ -1257,7 +1257,9 @@
         const proofText = job.latest_execution_id ? ` · Proof ${Array.isArray(proof.before) ? proof.before.length : 0} before / ${Array.isArray(proof.after) ? proof.after.length : 0} after` : '';
         const bookingId = job.id || job.jobId || job.job_id;
         const parentPlanId = job.booking_id || job.bookingId || null;
-        return `<div class="cwp-v2-cust-activity-item"><span class="material-symbols-outlined cwp-v2-cust-activity-icon">${job.status === 'completed' ? 'check_circle' : 'event_note'}</span><div class="cwp-v2-cust-activity-info"><span class="cwp-v2-cust-activity-title">${escapeHtml(job.service_name_snapshot || job.service_type || 'Service booking')} · ${escapeHtml(job.status || 'unknown')}</span><span class="cwp-v2-cust-activity-time">${escapeHtml(scheduled)} · Staff ${escapeHtml(assignedStaff)} · Job ${escapeHtml(bookingId || '—')}</span><span class="cwp-v2-cust-activity-time">${executionText}${proofText}</span><div style="display:flex; flex-wrap:wrap; gap:6px; margin-top:4px;">${bookingId ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" data-customer-booking-id="${escapeHtml(bookingId)}">View Booking</button>` : ''}${parentPlanId ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" data-customer-edit-plan-id="${escapeHtml(parentPlanId)}">Edit Plan / Booking</button>` : ''}</div></div></div>`;
+        const isTerminalJob = ['completed', 'verified', 'cancelled', 'unable_to_complete'].includes(String(job.status || '').toLowerCase());
+        const canManualComplete = Boolean(bookingId && !isTerminalJob && window.CWP_ADMIN_V2.specialJobs && typeof window.CWP_ADMIN_V2.specialJobs.openStatusModal === 'function');
+        return `<div class="cwp-v2-cust-activity-item"><span class="material-symbols-outlined cwp-v2-cust-activity-icon">${job.status === 'completed' ? 'check_circle' : 'event_note'}</span><div class="cwp-v2-cust-activity-info"><span class="cwp-v2-cust-activity-title">${escapeHtml(job.service_name_snapshot || job.service_type || 'Service booking')} · ${escapeHtml(job.status || 'unknown')}</span><span class="cwp-v2-cust-activity-time">${escapeHtml(scheduled)} · Staff ${escapeHtml(assignedStaff)} · Job ${escapeHtml(bookingId || '—')}</span><span class="cwp-v2-cust-activity-time">${executionText}${proofText}</span><div style="display:flex; flex-wrap:wrap; gap:6px; margin-top:4px;">${bookingId ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" data-customer-booking-id="${escapeHtml(bookingId)}">View Booking</button>` : ''}${canManualComplete ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-xs" data-customer-complete-job-id="${escapeHtml(bookingId)}">Mark Completed</button>` : ''}${parentPlanId ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" data-customer-edit-plan-id="${escapeHtml(parentPlanId)}">Edit Plan / Booking</button>` : ''}</div></div></div>`;
       }).join('')}</div>` : '<div class="cwp-v2-cust-activity-time">No recorded service jobs.</div>';
     } catch (error) {
       historyEl.innerHTML = `<div class="cwp-v2-cust-activity-time" style="color:#dc2626; display:flex; align-items:center; justify-content:space-between; gap:8px;"><span>Service history unavailable: ${escapeHtml(error.message)}</span><button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" data-see-retry="1">Retry</button></div>`;
@@ -2871,6 +2873,17 @@
       const bookingButton = event.target.closest('[data-customer-booking-id]');
       if (bookingButton) {
         window.CWP_ADMIN_V2.bookings?.navigateToBooking(bookingButton.getAttribute('data-customer-booking-id'));
+        return;
+      }
+      const completeJobBtn = event.target.closest('[data-customer-complete-job-id]');
+      if (completeJobBtn) {
+        const jid = completeJobBtn.getAttribute('data-customer-complete-job-id');
+        if (jid && window.CWP_ADMIN_V2.specialJobs && typeof window.CWP_ADMIN_V2.specialJobs.openStatusModal === 'function') {
+          window.CWP_ADMIN_V2.specialJobs.openStatusModal(jid, 'admin_complete', async () => {
+            await loadData(true);
+            selectCustomer(cust.id);
+          });
+        }
         return;
       }
     };

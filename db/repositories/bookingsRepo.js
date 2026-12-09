@@ -525,9 +525,13 @@ async function cancelBooking(id, { notes = null } = {}, client = null) {
   return res.rows[0] || null;
 }
 
-async function decrementRemainingCount(id, amount = 1, client = null) {
+async function decrementRemainingCount(id, amount = 1, client = null, opts = {}) {
   const runner = client || db;
   const dec = Math.max(1, parseInt(amount, 10));
+  const allowAfterEndDate = Boolean(opts && opts.allowAfterEndDate);
+  const dateClause = allowAfterEndDate
+    ? ''
+    : "AND (end_date IS NULL OR end_date >= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date)";
   const res = await runner.query(
     `UPDATE public.bookings
      SET remaining_count = remaining_count - $2,
@@ -535,7 +539,7 @@ async function decrementRemainingCount(id, amount = 1, client = null) {
      WHERE id = $1
        AND status = 'active'
        AND remaining_count >= $2
-       AND (end_date IS NULL OR end_date >= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date)
+       ${dateClause}
      RETURNING *`,
     [id, dec]
   );

@@ -359,11 +359,14 @@ async function getAllCustomers({ search = '', category = null, staffId = null, l
       staffName = activeCentralBooking.staff_name || '';
       assignedStaffId = activeCentralBooking.staff_code || '';
     } else if (activeJob) {
-      if (activeJob.service_category_id === 'solar_cleaning') {
+      const jobCatNorm = String(activeJob.service_category || activeJob.service_category_id || '').toLowerCase().trim();
+      if (jobCatNorm === 'solar' || jobCatNorm === 'solar_cleaning') {
         serviceCategory = 'Solar Panel Cleaning';
-      } else if (activeJob.service_category_id === 'interior_detailing') {
+      } else if (jobCatNorm === 'detailing') {
+        serviceCategory = 'Detailing';
+      } else if (jobCatNorm === 'interior_detailing') {
         serviceCategory = 'Interior Detailing';
-      } else if (activeJob.service_category_id === 'exterior_detailing') {
+      } else if (jobCatNorm === 'exterior_detailing') {
         serviceCategory = 'Exterior Detailing';
       } else {
         serviceCategory = 'Car Washing';

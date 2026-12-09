@@ -996,6 +996,7 @@
 
     state.statusModal.jobId = j.id || jobId;
     state.statusModal.mode = mode;
+    state.statusModal.hasExistingStaff = hasAssignedStaff(j);
     state.statusModal.onSuccess = typeof onSuccess === 'function' ? onSuccess : null;
 
     const title = document.getElementById('v2SjStatusModalTitle');
@@ -1051,11 +1052,25 @@
             staffArr = Array.isArray(sRes) ? sRes : (sRes.staff || []);
           } catch (_) { staffArr = []; }
         }
-        const curStaff = String(j.assignedStaffId || j.assigned_staff_id || j.staffId || '');
-        staffSel.innerHTML = '<option value="">Keep Existing / Unassigned</option>' + staffArr.map(s => {
+        const curStaff = String(j.assignedStaffId || j.assigned_staff_id || j.staff_db_id || j.staffId || '');
+        const jobCat = getCategoryMeta(j.serviceCategoryId || j.serviceCategory).id;
+        const capField = jobCat === 'solar_cleaning' ? 'can_solar' : (jobCat === 'detailing' ? 'can_detailing' : 'can_car_wash');
+        const activeStaff = staffArr.filter(s => {
           const sid = String(s.id || s.dbId || '');
-          const sel = sid && sid === curStaff ? 'selected' : '';
-          return `<option value="${escapeHtml(sid)}" ${sel}>${escapeHtml(s.name || s.staffName || 'Staff')}${s.staff_code ? ` (${escapeHtml(s.staff_code)})` : ''}</option>`;
+          const scode = String(s.staff_code || s.staffCode || '');
+          const isCur = (sid && sid === curStaff) || (scode && scode === curStaff);
+          if (isCur) return true;
+          if (!isStaffActive(s)) return false;
+          if (typeof s[capField] === 'boolean') return s[capField] === true;
+          return true;
+        });
+        staffSel.innerHTML = (hasAssignedStaff(j)
+          ? '<option value="">Keep Existing Staff</option>'
+          : '<option value="">-- Select Staff Who Completed * --</option>') + activeStaff.map(s => {
+          const sid = String(s.id || s.dbId || '');
+          const scode = String(s.staff_code || s.staffCode || '');
+          const sel = (curStaff && ((sid && sid === curStaff) || (scode && scode === curStaff))) ? 'selected' : '';
+          return `<option value="${escapeHtml(sid)}" ${sel}>${escapeHtml(s.name || s.staffName || 'Staff')}${scode ? ` (${escapeHtml(scode)})` : ''}</option>`;
         }).join('');
       }
       if (notesLabel) notesLabel.textContent = 'Completion Notes (Optional)';
@@ -1115,6 +1130,10 @@
           showToast('Job marked as Completed.', 'success');
         } else if (mode === 'admin_complete') {
           const staffVal = document.getElementById('v2SjStatusStaff')?.value || '';
+          if (!staffVal && !state.statusModal.hasExistingStaff) {
+            showErr('Please select the staff member who completed this work.');
+            return;
+          }
           const dateVal = document.getElementById('v2SjStatusDate')?.value || '';
           const photoFile = document.getElementById('v2SjStatusPhoto')?.files?.[0] || null;
           const uploadedPhotos = [];

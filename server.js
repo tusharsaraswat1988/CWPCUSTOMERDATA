@@ -9488,8 +9488,25 @@ const server = http.createServer(async (req, res) => {
             if (isAdminManual && manualStaffId && isNeonConfigured()) {
               const sRec = /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(String(manualStaffId))
                 ? await repos.staff.findById(manualStaffId)
-                : await repos.staff.findByCode(manualStaffId);
-              if (sRec) resolvedManualStaffUuid = sRec.id;
+                : await repos.staff.findByStaffCode(manualStaffId);
+              if (!sRec) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: 'Selected staff member was not found.' }));
+              }
+              const stfActive = sRec.is_active !== undefined ? Boolean(sRec.is_active) : String(sRec.status || '').toLowerCase() === 'active';
+              if (!stfActive) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: `Cannot assign inactive staff member '${sRec.name || manualStaffId}'.` }));
+              }
+              const elig = staffCapabilityService.evaluateStaffEligibility({
+                staff: sRec,
+                serviceCategoryId: existingJob.service_category || existingJob.service_category_id || 'car_wash'
+              });
+              if (!elig.eligible) {
+                res.writeHead(403, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: elig.message || elig.reasons?.join('; ') || 'Selected staff lacks capability for this service.' }));
+              }
+              resolvedManualStaffUuid = sRec.id;
             }
             const rawSetting = isNeonConfigured() ? await repos.settings.get('auto_verify_hours') : 24;
             const autoVerifyHours = Number((rawSetting && typeof rawSetting === 'object') ? (rawSetting.value ?? rawSetting.hours ?? 24) : (rawSetting ?? 24)) || 24;
@@ -9526,13 +9543,23 @@ const server = http.createServer(async (req, res) => {
               await repos.bookingConsumables.consumeReservedCredit(existingJob.booking_id, existingJob.service_id, completedAt).catch(() => null);
             }
 
+            const hydratedJob = isNeonConfigured() ? (await repos.serviceJobs.findById(jobId) || updatedJob) : updatedJob;
+            const enrichedUpdatedJob = enrichJobForApi(hydratedJob);
+
             if (isNeonConfigured() && repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
               await repos.auditLogs.logChange({
                 entityType: 'service_job',
                 entityId: jobId,
                 action: 'JOB_COMPLETED',
                 changedBy: actor,
-                afterState: { customerId: existingJob.customer_id, status: 'completed', afterPhotosCount: afterPhotoUrls.length, notes: notes || null }
+                afterState: {
+                  customerId: existingJob.customer_id,
+                  status: 'completed',
+                  staffId: enrichedUpdatedJob?.staff_db_id || resolvedManualStaffUuid || existingJob.assigned_staff_id || null,
+                  staffName: enrichedUpdatedJob?.staffName || null,
+                  afterPhotosCount: afterPhotoUrls.length,
+                  notes: notes || null
+                }
               }).catch(() => null);
             }
             invalidateLiveCustomersCache();
@@ -9546,7 +9573,7 @@ const server = http.createServer(async (req, res) => {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({
               success: true,
-              job: updatedJob,
+              job: enrichedUpdatedJob,
               afterPhotos: afterPhotoUrls,
               completedAt: completedAt,
               message: 'Job completed successfully'

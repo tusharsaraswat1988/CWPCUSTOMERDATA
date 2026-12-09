@@ -30,9 +30,10 @@ async function testOwnershipAndDomContracts() {
   assert.match(html, /id="v2BkEditModeToggle"/, 'Plan mode toggle must exist');
   assert.match(html, /data-bk-edit-mode="one_time"/, 'One-time conversion toggle must exist');
   assert.match(html, /v2-bookings\.css\?v=2\.2\.15/, 'v2-bookings.css cache buster must be bumped');
-  assert.match(html, /v2-bookings\.js\?v=2\.3\.20/, 'v2-bookings.js cache buster must be bumped');
+  assert.match(html, /v2-bookings\.js\?v=2\.3\.21/, 'v2-bookings.js cache buster must be bumped');
   assert.match(html, /v2-shell\.js\?v=2\.1\.7/, 'v2-shell.js cache buster must be bumped');
-  assert.match(html, /v2-customers\.js\?v=2\.5\.34/, 'v2-customers.js cache buster must be bumped');
+  assert.match(html, /v2-customers\.js\?v=2\.5\.35/, 'v2-customers.js cache buster must be bumped');
+  assert.match(html, /v2-special-jobs\.js\?v=2\.2\.5/, 'v2-special-jobs.js cache buster must be bumped');
   assert.match(bookingsCss, /\.cwp-v2-bk-edit-mode-toggle/, 'Edit booking styles must exist in v2-bookings.css');
   assert.match(bookingsCss, /\.cwp-v2-bk-cw-card/, 'Customer-wise card styles must exist in v2-bookings.css');
   assert.match(customersJs, /data-edit-booking-id=/, 'Customer detail cards must render Edit Booking action');
@@ -922,6 +923,126 @@ async function testFrontendSolarRedeemManualEntryVm() {
   console.log('PASS 6: Solar package redemption & manual completed entry succeeds cleanly without car/vehicle prompt');
 }
 
+async function testCompleteSpecialJobStaffAndPlanQueueTruthfulness() {
+  // 1. Verify completeSpecialJob resolves staffCode cleanly via findByStaffCode (not nonexistent findByCode)
+  //    and rejects unknown/incapable staff while returning hydrated staffName on success
+  const server = appModule.server || appModule;
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+
+  const postApi = (payload, headers = {}) => new Promise((resolve, reject) => {
+    const body = JSON.stringify(payload);
+    const req = http.request({
+      hostname: '127.0.0.1',
+      port,
+      path: '/api',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body), ...headers }
+    }, (res) => {
+      let raw = '';
+      res.on('data', (c) => { raw += c; });
+      res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(raw || '{}') }));
+    });
+    req.on('error', reject);
+    req.write(body);
+    req.end();
+  });
+
+  const orig = {
+    isConfigured: db.isConfigured,
+    sjFindById: repos.serviceJobs.findById,
+    sjComplete: repos.serviceJobs.completeJob,
+    stfFindById: repos.staff.findById,
+    stfFindByCode: repos.staff.findByStaffCode,
+    settingsGet: repos.settings.get,
+    consConsume: repos.bookingConsumables.consumeReservedCredit,
+    auditLog: repos.auditLogs.logChange
+  };
+
+  try {
+    const adminTok = appModule.createAdminSession('test_admin');
+    const jId = '77777777-7777-4777-8777-777777777777';
+    const bId = '66666666-6666-4666-8666-666666666666';
+    const stfUuid = '88888888-8888-4888-8888-888888888888';
+
+    let jobCompleted = false;
+    db.isConfigured = () => true;
+    repos.settings.get = async () => 24;
+    repos.bookingConsumables.consumeReservedCredit = async () => ({ id: 'bc-1', consumed_qty: 1, status: 'exhausted' });
+    repos.auditLogs.logChange = async () => ({});
+    repos.staff.findById = async () => null;
+    repos.staff.findByStaffCode = async (code) => {
+      if (String(code).toUpperCase() === 'STF01') {
+        return { id: stfUuid, staff_code: 'STF01', name: 'Gaurav Kr Gupta', status: 'Active', is_active: true, can_solar: true };
+      }
+      return null;
+    };
+    repos.serviceJobs.findById = async () => ({
+      id: jId,
+      booking_id: bId,
+      customer_id: 'cust-1',
+      service_category: 'solar',
+      status: jobCompleted ? 'completed' : 'scheduled',
+      assigned_staff_id: jobCompleted ? stfUuid : null,
+      assigned_staff_name: jobCompleted ? 'Gaurav Kr Gupta' : null,
+      assigned_staff_code: jobCompleted ? 'STF01' : null
+    });
+    repos.serviceJobs.completeJob = async (id, opts) => {
+      assert.equal(opts.assignedStaffId, stfUuid);
+      jobCompleted = true;
+      return { id, status: 'completed', assigned_staff_id: stfUuid };
+    };
+
+    const badStaff = await postApi({
+      action: 'completeSpecialJob',
+      jobId: jId,
+      adminManualOverride: true,
+      staffId: 'NONEXISTENT_CODE'
+    }, { Authorization: `Bearer ${adminTok}` });
+    assert.equal(badStaff.status, 400, 'Unknown staffId must fail with 400 instead of silently leaving job Unassigned');
+
+    const okRes = await postApi({
+      action: 'completeSpecialJob',
+      jobId: jId,
+      adminManualOverride: true,
+      staffId: 'STF01',
+      completedAt: '2026-12-09T12:00:00+05:30'
+    }, { Authorization: `Bearer ${adminTok}` });
+    assert.equal(okRes.status, 200);
+    assert.equal(okRes.body.success, true);
+    assert.equal(okRes.body.job.status, 'completed');
+    assert.equal(okRes.body.job.staffName, 'Gaurav Kr Gupta');
+
+    // 2. Verify consumeReservedCredit fallback works when serviceId doesn't match bc.service_id directly
+    let callCount = 0;
+    const fakeClient = {
+      query: async (_sql, params) => {
+        callCount += 1;
+        if (callCount === 1 && params.length === 3) return { rows: [] };
+        return { rows: [{ id: 'bc-1', consumed_qty: 1, status: 'exhausted' }] };
+      }
+    };
+    const consumedRow = await bookingConsumablesRepo.consumeReservedCredit(bId, 'wrong-or-alt-svc-id', '2026-12-09T12:00:00Z', fakeClient);
+    assert.ok(consumedRow && consumedRow.consumed_qty === 1, 'consumeReservedCredit must fall back cleanly when serviceId mismatches');
+
+    // 3. Verify v2-bookings UI never shows Unassigned on active or completed central Plan / AMC rows
+    assert.match(bookingsJs, /case 'plan_active':/, 'v2-bookings must distinguish plan_active from Unassigned dispatch');
+    assert.doesNotMatch(fs.readFileSync(path.join(root, 'server.js'), 'utf8'), /staff\.findByCode\(/, 'server.js must never call nonexistent staff.findByCode');
+
+    console.log('PASS 7: completeSpecialJob staff validation, consumables fallback, and Plan/AMC queue status truth verified');
+  } finally {
+    db.isConfigured = orig.isConfigured;
+    repos.serviceJobs.findById = orig.sjFindById;
+    repos.serviceJobs.completeJob = orig.sjComplete;
+    repos.staff.findById = orig.stfFindById;
+    repos.staff.findByStaffCode = orig.stfFindByCode;
+    repos.settings.get = orig.settingsGet;
+    repos.bookingConsumables.consumeReservedCredit = orig.consConsume;
+    repos.auditLogs.logChange = orig.auditLog;
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
 (async () => {
   await testOwnershipAndDomContracts();
   await testServerUpdateBookingAmcToOneTime();
@@ -929,6 +1050,7 @@ async function testFrontendSolarRedeemManualEntryVm() {
   await testFrontendCustomerAndEditBookingVm();
   await testSolarManualEntryAndAssetInference();
   await testFrontendSolarRedeemManualEntryVm();
+  await testCompleteSpecialJobStaffAndPlanQueueTruthfulness();
   console.log('ALL BOOKING EDIT & AMC-TO-ONETIME QA TESTS PASSED!');
 })().catch((err) => {
   console.error(err);
