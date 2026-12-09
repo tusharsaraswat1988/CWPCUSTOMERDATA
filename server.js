@@ -8171,7 +8171,9 @@ const server = http.createServer(async (req, res) => {
               return res.end(JSON.stringify({ success: false, error: 'Either packageId or serviceId is required' }));
             }
 
-            const assetType = payload.assetType || (payload.solarId ? 'solar' : 'vehicle');
+            const isSolarPkg = Boolean(pkg && pkg.includes_solar && !pkg.includes_car);
+            const isSolarSvc = Boolean(svc && svc.category === 'solar');
+            const assetType = payload.assetType || ((payload.solarId || payload.solar_id || isSolarPkg || isSolarSvc) ? 'solar' : 'vehicle');
             let asset = null;
             let locationId = payload.locationId || payload.location_id || null;
             if (assetType === 'vehicle') {
@@ -8187,8 +8189,12 @@ const server = http.createServer(async (req, res) => {
               }
               locationId = locationId || asset.location_id;
             } else {
-              const solarId = payload.solarId || payload.solar_id;
+              let solarId = payload.solarId || payload.solar_id || null;
               asset = solarId ? await repos.solarInstallations.findById(solarId) : null;
+              if (!asset && !solarId && typeof repos.solarInstallations.findByCustomerId === 'function') {
+                const custSolars = await repos.solarInstallations.findByCustomerId(cust.id).catch(() => []);
+                asset = (custSolars || []).find(s => s.is_active !== false && Number(s.panel_count) > 0) || null;
+              }
               if (!asset || String(asset.customer_id) !== String(cust.id) || asset.panel_count <= 0) {
                 res.writeHead(400, { 'Content-Type': 'application/json' });
                 return res.end(JSON.stringify({ success: false, error: 'Valid solarId with panel_count > 0 belonging to customer is required' }));
@@ -8400,12 +8406,6 @@ const server = http.createServer(async (req, res) => {
               res.writeHead(404, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Customer not found' }));
             }
-            const cat = payload.serviceCategory || payload.service_category;
-            if (!['car_wash', 'solar', 'detailing'].includes(cat)) {
-              res.writeHead(400, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ success: false, error: 'Non-DCC serviceCategory must be car_wash, solar, or detailing' }));
-            }
-
             let booking = null;
             if (payload.bookingId) {
               booking = await repos.bookings.findById(payload.bookingId);
@@ -8417,6 +8417,17 @@ const server = http.createServer(async (req, res) => {
                 res.writeHead(409, { 'Content-Type': 'application/json' });
                 return res.end(JSON.stringify({ success: false, error: 'No remaining services left on this booking' }));
               }
+            }
+
+            const bookingCat = booking && (booking.asset_type === 'solar' || booking.resolved_category === 'solar')
+              ? 'solar'
+              : (booking && ['car_wash', 'solar', 'detailing'].includes(booking.resolved_category) ? booking.resolved_category : null);
+            const cat = (bookingCat === 'solar')
+              ? 'solar'
+              : (payload.serviceCategory || payload.service_category || bookingCat);
+            if (!['car_wash', 'solar', 'detailing'].includes(cat)) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Non-DCC serviceCategory must be car_wash, solar, or detailing' }));
             }
 
             const locId = payload.locationId || (booking && booking.location_id);
@@ -8444,8 +8455,8 @@ const server = http.createServer(async (req, res) => {
               res.writeHead(400, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'locationId does not belong to customer' }));
             }
-            const effVehicleId = payload.vehicleId || (booking && booking.vehicle_id) || null;
-            const effSolarId = payload.solarId || (booking && booking.solar_id) || null;
+            const effVehicleId = cat === 'solar' ? null : (payload.vehicleId || (booking && booking.vehicle_id) || null);
+            const effSolarId = cat === 'solar' ? (payload.solarId || (booking && booking.solar_id) || null) : null;
             if (effVehicleId) {
               const vObj = await repos.vehicles.findById(effVehicleId);
               if (!vObj || String(vObj.customer_id) !== String(cust.id)) {

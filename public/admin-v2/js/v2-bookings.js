@@ -24,6 +24,9 @@
     serviceCatalog: null,
     seeServices: [],
     selectedSeeService: null,
+    selectedSolarId: null,
+    customerBookings: [],
+    customerSolarInstallations: [],
     selectedBookingId: null,
     pendingNavigationBookingId: null,
     pendingNavigationStaffId: null,
@@ -1142,7 +1145,9 @@
 
       const assetHtml = b.panelCount
         ? `${escapeHtml(b.panelCount)} Solar Panels`
-        : (b.vehicle ? escapeHtml(b.vehicle) : '—');
+        : (b.assetType === 'solar' || b.serviceCategoryId === 'solar_cleaning'
+          ? 'Solar Installation'
+          : (b.vehicle ? escapeHtml(b.vehicle) : '—'));
 
       const addrText = b.address || '—';
       const routeSub = b.routeName ? `Route: ${escapeHtml(b.routeName)}` : '';
@@ -1177,7 +1182,7 @@
           : (b.booking_id || b.bookingId
             ? '<span style="display:inline-block; font-size:10px; font-weight:600; padding:1px 6px; border-radius:4px; background:#f0fdf4; color:#15803d; margin-right:4px;">Package Visit</span>'
             : '<span style="display:inline-block; font-size:10px; font-weight:600; padding:1px 6px; border-radius:4px; background:#f8fafc; color:#475569; margin-right:4px;">On-Demand</span>'));
-      const washBalanceText = (b.isCentralBooking && (b.totalCount > 0 || /wash|solar/i.test(b.serviceType || '')))
+      const washBalanceText = (b.isCentralBooking && (b.totalCount > 0 || /wash|solar|detail/i.test(b.serviceType || '')))
         ? ` • Visits: ${b.consumedCount || 0}/${b.totalCount || 0} Used, ${b.remainingCount || 0} Left`
         : '';
 
@@ -1405,7 +1410,7 @@
       <div class="cwp-v2-bk-detail-section">
         <div class="cwp-v2-bk-detail-section-title">Customer &amp; Asset</div>
         <div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Phone</span><span class="cwp-v2-bk-detail-v">${escapeHtml(b.customerPhone || '—')}</span></div>
-        <div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Asset</span><span class="cwp-v2-bk-detail-v">${escapeHtml(b.panelCount ? `${b.panelCount} Solar Panels` : (b.vehicle || '—'))}</span></div>
+        <div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Asset</span><span class="cwp-v2-bk-detail-v">${escapeHtml(b.panelCount ? `${b.panelCount} Solar Panels` : (b.assetType === 'solar' || b.serviceCategoryId === 'solar_cleaning' ? 'Solar Installation' : (b.vehicle || '—')))}</span></div>
         ${b.seaterType ? `<div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Seater</span><span class="cwp-v2-bk-detail-v">${escapeHtml(b.seaterType === '5_plus_seater' ? '5+ Seater' : '5 Seater')}</span></div>` : ''}
       </div>
 
@@ -1909,6 +1914,38 @@
     }
   }
 
+  function inferCentralBookingCategory(b) {
+    if (!b || typeof b !== 'object') return 'car_wash';
+    const resolved = String(b.resolved_category || b.service_category || b.serviceCategory || '').toLowerCase().trim().replace(/[\s-]+/g, '_');
+    const nameHay = `${b.package_name || ''} ${b.service_name || ''} ${b.serviceType || ''}`.toLowerCase();
+    if (
+      b.asset_type === 'solar' ||
+      b.assetType === 'solar' ||
+      resolved === 'solar' ||
+      resolved === 'solar_cleaning' ||
+      resolved === 'solar_panel_cleaning' ||
+      Boolean(b.solar_id || b.solarId) ||
+      /solar|panel/.test(nameHay)
+    ) {
+      return 'solar';
+    }
+    if (resolved === 'dcc' || resolved === 'daily_car_cleaning' || b.frequency === 'daily' || b.frequency === 'alternate' || /dcc|daily car/.test(nameHay)) {
+      return 'dcc';
+    }
+    if (resolved === 'detailing' || /detail|ceramic/.test(nameHay)) {
+      return 'detailing';
+    }
+    return 'car_wash';
+  }
+
+  function findCustomerCentralBookingById(bookingId) {
+    if (!bookingId) return null;
+    const idStr = String(bookingId);
+    return (state.customerBookings || []).find(item => String(item.id) === idStr)
+      || (state.rawCentralBookings || []).find(item => String(item.id) === idStr)
+      || null;
+  }
+
   function renderCreateStep3Summary() {
     const card = document.getElementById('v2BkStep3SummaryCard');
     if (!card) return;
@@ -1922,13 +1959,17 @@
 
     const custLabel = custSel?.selectedOptions?.[0]?.textContent || '—';
     const locLabel = locSel?.selectedOptions?.[0]?.textContent || '—';
-    const isRedeemed = Boolean(pkgSel && pkgSel.value);
-    const isSolar = catSel?.value === 'solar';
+    const entitlementId = pkgSel?.value || '';
+    const isRedeemed = Boolean(entitlementId);
+    const selectedEnt = isRedeemed ? findCustomerCentralBookingById(entitlementId) : null;
+    const effCategory = selectedEnt ? inferCentralBookingCategory(selectedEnt) : (catSel?.value || 'car_wash');
+    const isSolar = effCategory === 'solar';
+    const panelVal = document.getElementById('v2BkCreatePanelCount')?.value || selectedEnt?.panel_count || state.customerSolarInstallations?.[0]?.panel_count || 10;
     const assetLabel = isSolar
-      ? `${document.getElementById('v2BkCreatePanelCount')?.value || 10} Solar Panels`
-      : (vehSel?.selectedOptions?.[0]?.textContent || '—');
+      ? `${panelVal} Solar Panels`
+      : (vehSel?.selectedOptions?.[0]?.textContent || (selectedEnt?.registration_no ? `Vehicle ${selectedEnt.registration_no}` : '—'));
     const svcLabel = isRedeemed
-      ? (pkgSel?.selectedOptions?.[0]?.textContent || 'Active Package Wash')
+      ? (pkgSel?.selectedOptions?.[0]?.textContent || selectedEnt?.package_name || selectedEnt?.service_name || 'Active Package Visit')
       : (svcSel?.selectedOptions?.[0]?.textContent || '—');
     const amountLabel = isRedeemed ? '₹0 (Package Covered)' : `₹${Number(priceInput?.value || 0).toLocaleString('en-IN')}`;
 
@@ -1957,21 +1998,24 @@
     }
     if (step === 2) {
       const pkgSel = document.getElementById('v2BkCreatePackage');
-      const isRedemption = Boolean(pkgSel && pkgSel.value);
-      if (isRedemption) return true;
-      const category = document.getElementById('v2BkCreateCategory')?.value || 'car_wash';
+      const entitlementId = pkgSel?.value || '';
+      const isRedemption = Boolean(entitlementId);
+      const selectedEnt = isRedemption ? findCustomerCentralBookingById(entitlementId) : null;
+      const category = selectedEnt ? inferCentralBookingCategory(selectedEnt) : (document.getElementById('v2BkCreateCategory')?.value || 'car_wash');
       if (category === 'solar') {
-        const panels = parseInt(document.getElementById('v2BkCreatePanelCount')?.value, 10) || 0;
+        const panels = parseInt(document.getElementById('v2BkCreatePanelCount')?.value, 10) || Number(selectedEnt?.panel_count || 0) || Number(state.customerSolarInstallations?.[0]?.panel_count || 0);
         if (panels < 1) {
           showToast('Step 2: Please enter the number of solar panels.', 'warning');
           return false;
         }
+        if (isRedemption) return true;
       } else {
-        const vehicleId = document.getElementById('v2BkCreateVehicle')?.value || '';
+        const vehicleId = document.getElementById('v2BkCreateVehicle')?.value || selectedEnt?.vehicle_id || '';
         if (!vehicleId) {
           showToast('Step 2: Please select a customer vehicle.', 'warning');
           return false;
         }
+        if (isRedemption) return true;
       }
       const svcId = document.getElementById('v2BkCreateService')?.value || '';
       if (!svcId) {
@@ -1984,8 +2028,13 @@
   }
 
   function syncManualCompleteUi() {
-    const cat = document.getElementById('v2BkCreateCategory')?.value || 'car_wash';
-    const isDcc = cat === 'dcc';
+    const pkgSel = document.getElementById('v2BkCreatePackage');
+    const entitlementId = pkgSel?.value || '';
+    const isRedemptionMode = Boolean(entitlementId);
+    const selectedEnt = isRedemptionMode ? findCustomerCentralBookingById(entitlementId) : null;
+    const cat = selectedEnt ? inferCentralBookingCategory(selectedEnt) : (document.getElementById('v2BkCreateCategory')?.value || 'car_wash');
+    const isDcc = !isRedemptionMode && cat === 'dcc';
+    const isSolar = cat === 'solar';
     const wrap = document.getElementById('v2BkCreateManualCompleteWrap');
     const chk = document.getElementById('v2BkCreateMarkCompleted');
     const fields = document.getElementById('v2BkCreateManualCompleteFields');
@@ -2001,13 +2050,19 @@
     if (staffLabel) {
       staffLabel.innerHTML = checked
         ? 'Staff Who Completed <span class="cwp-v2-req-star">*</span>'
-        : 'Assign Staff (Optional)';
+        : (isSolar ? 'Assign Solar Technician (Optional)' : 'Assign Staff (Optional)');
     }
     if (notesLabel) {
-      notesLabel.textContent = checked ? 'Completion Notes / Remarks (Optional)' : 'Special Instructions (Optional)';
+      notesLabel.textContent = checked ? 'Completion Notes / Remarks (Optional)' : (isSolar ? 'Roof Access / Site Notes (Optional)' : 'Special Instructions (Optional)');
     }
     if (submitBtn) {
-      submitBtn.textContent = checked ? 'Log Completed Entry' : 'Create Booking';
+      if (checked) {
+        submitBtn.textContent = 'Log Completed Entry';
+      } else if (isRedemptionMode) {
+        submitBtn.textContent = isSolar ? 'Schedule Solar Visit' : 'Schedule Package Visit';
+      } else {
+        submitBtn.textContent = 'Create Booking';
+      }
     }
   }
 
@@ -2048,6 +2103,9 @@
 
   async function openCreateModal(preselectedCustomerId = '') {
     state.selectedSeeService = null;
+    state.selectedSolarId = null;
+    state.customerBookings = [];
+    state.customerSolarInstallations = [];
     const form = document.getElementById('v2BkCreateForm');
     if (form) form.reset();
 
@@ -2277,7 +2335,20 @@
     if (solarField) solarField.style.display = isSolar ? '' : 'none';
     if (panelInput) {
       panelInput.required = isSolar;
-      if (!panelInput.value || Number(panelInput.value) <= 0) panelInput.value = '10';
+      if (isSolar && (!panelInput.value || Number(panelInput.value) <= 0 || panelInput.dataset.prefilledFromCustomer !== 'true')) {
+        const custPanels = Number(state.customerSolarInstallations?.[0]?.panel_count || 0);
+        if (custPanels > 0) {
+          panelInput.value = String(custPanels);
+          panelInput.dataset.prefilledFromCustomer = 'true';
+        } else if (!panelInput.value || Number(panelInput.value) <= 0) {
+          panelInput.value = '10';
+        }
+      } else if (!panelInput.value || Number(panelInput.value) <= 0) {
+        panelInput.value = '10';
+      }
+    }
+    if (isSolar && !state.selectedSolarId && state.customerSolarInstallations?.length) {
+      state.selectedSolarId = state.customerSolarInstallations[0].id || null;
     }
 
     populateCreateStaffSelect(category);
@@ -2292,6 +2363,7 @@
 
   function onBookingServiceChanged() {
     const serviceSel = document.getElementById('v2BkCreateService');
+    const category = document.getElementById('v2BkCreateCategory')?.value || 'car_wash';
     const serviceId = serviceSel?.value;
     const selectedOpt = serviceSel?.selectedOptions?.[0];
     const isPkg = selectedOpt?.getAttribute('data-is-pkg') === 'true';
@@ -2299,13 +2371,16 @@
     if (isPkg) {
       const pkg = (state.seePackages || []).find(p => String(p.id) === String(serviceId)) || null;
       state.selectedSeePackage = pkg;
+      const pkgCategory = pkg
+        ? (pkg.includes_solar && !pkg.includes_car ? 'solar' : (pkg.includes_dcc ? 'dcc' : category))
+        : category;
       state.selectedSeeService = (pkg && pkg.items && pkg.items[0]) ? {
         id: pkg.items[0].service_id || pkg.id,
         name: pkg.name,
-        category: 'dcc',
+        category: pkgCategory,
         price_5_seater: pkg.price_5_seater,
         price_5_plus_seater: pkg.price_5_plus_seater,
-        description: pkg.description || `${pkg.validity_days || 30} days daily car cleaning package subscription`
+        description: pkg.description || `${pkg.validity_days || 30} days package subscription`
       } : null;
     } else {
       state.selectedSeePackage = null;
@@ -2354,9 +2429,13 @@
       if (endIso && endIso < getTodayIso()) return false;
     }
     const category = document.getElementById('v2BkCreateCategory')?.value || '';
-    const isSolar = category === 'solar';
-    if (isSolar) {
-      return !b.vehicle_id || b.asset_type === 'solar';
+    const bookingCat = inferCentralBookingCategory(b);
+    const isSolarBooking = b.asset_type === 'solar' || bookingCat === 'solar';
+    if (category === 'solar') {
+      return isSolarBooking;
+    }
+    if (isSolarBooking) {
+      return false;
     }
     const selectedVehicleId = document.getElementById('v2BkCreateVehicle')?.value || '';
     if (!selectedVehicleId) {
@@ -2369,7 +2448,16 @@
     const alertEl = document.getElementById('v2BkActivePackagesAlert');
     if (!alertEl) return;
 
-    const activeEnts = (state.customerBookings || []).filter(matchesSelectedAssetEntitlement);
+    const category = document.getElementById('v2BkCreateCategory')?.value || '';
+    const activeEnts = (state.customerBookings || []).filter(b => {
+      if (!b || (b.status || '').toLowerCase() !== 'active' || Number(b.remaining_count || 0) <= 0) return false;
+      if (b.end_date) {
+        const endIso = extractBookingDateIso(b.end_date);
+        if (endIso && endIso < getTodayIso()) return false;
+      }
+      if (inferCentralBookingCategory(b) === 'dcc') return false;
+      return true;
+    });
     if (activeEnts.length === 0) {
       alertEl.style.display = 'none';
       alertEl.innerHTML = '';
@@ -2383,7 +2471,7 @@
         <span class="material-symbols-outlined" style="font-size:20px; color:#1d4ed8; margin-top:2px;">card_membership</span>
         <div style="flex:1;">
           <div style="font-size:12.5px; font-weight:700; color:#1e3a8a; margin-bottom:4px;">
-            Active Package Entitlement Available
+            Active Package / Plan Entitlement Available
           </div>
           <div style="display:flex; flex-direction:column; gap:6px;">
             ${activeEnts.map(b => {
@@ -2391,18 +2479,26 @@
               const rem = Number(b.remaining_count || 0);
               const used = Math.max(0, total - rem);
               const isSelected = selectedPkgId === b.id;
-              const vehLabel = b.registration_no ? ` • ${b.registration_no}` : '';
+              const isSolarEnt = inferCentralBookingCategory(b) === 'solar';
+              const assetTag = isSolarEnt
+                ? (b.panel_count ? ` • ${b.panel_count} Solar Panels` : ' • Solar Site')
+                : (b.registration_no ? ` • ${b.registration_no}` : '');
+              const useBtnLabel = isSolarEnt ? 'Use 1 Visit from Plan (₹0)' : 'Use 1 Wash from Package (₹0)';
+              const matchesCurrentAsset = matchesSelectedAssetEntitlement(b);
+              const switchNotice = !matchesCurrentAsset && category !== (isSolarEnt ? 'solar' : category)
+                ? ' (Switches asset to Solar)'
+                : '';
               return `
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; background:#fff; border:1px solid ${isSelected ? '#2563eb' : '#cbd5e1'}; border-radius:6px; padding:7px 10px;">
                   <div style="font-size:12px;">
-                    <strong style="color:#0f172a;">${escapeHtml(b.package_name || b.service_name || 'Active Package')}${escapeHtml(vehLabel)}</strong>
+                    <strong style="color:#0f172a;">${escapeHtml(b.package_name || b.service_name || 'Active Package')}${escapeHtml(assetTag)}</strong>
                     <div style="color:#475569; font-size:11.5px; margin-top:1px;">
                       <span style="color:#15803d; font-weight:600;">${rem} Remaining</span> &bull; ${used}/${total} Consumed
                     </div>
                   </div>
                   ${isSelected
                     ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" data-clear-entitlement="${escapeHtml(b.id)}" style="color:#dc2626; border:1px solid #fecaca; background:#fef2f2;">Selected (₹0) • Switch to New Paid Booking</button>`
-                    : `<button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-xs" data-use-entitlement="${escapeHtml(b.id)}">Use 1 Wash from Package (₹0)</button>`
+                    : `<button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-xs" data-use-entitlement="${escapeHtml(b.id)}">${escapeHtml(useBtnLabel + switchNotice)}</button>`
                   }
                 </div>
               `;
@@ -2414,28 +2510,55 @@
   }
 
   function applyPackageEntitlement(bookingId) {
-    const b = (state.customerBookings || []).find(item => item.id === bookingId);
+    const b = findCustomerCentralBookingById(bookingId);
     if (!b) return;
-
-    const vehicleSel = document.getElementById('v2BkCreateVehicle');
-    if (vehicleSel && b.vehicle_id && Array.from(vehicleSel.options).some(o => o.value === b.vehicle_id)) {
-      vehicleSel.value = b.vehicle_id;
+    if (!state.customerBookings.some(item => String(item.id) === String(b.id))) {
+      state.customerBookings = [b, ...(state.customerBookings || [])];
     }
+
     const locSel = document.getElementById('v2BkCreateLocation');
     if (locSel && b.location_id && Array.from(locSel.options).some(o => o.value === b.location_id)) {
       locSel.value = b.location_id;
     }
 
+    const inferredCat = inferCentralBookingCategory(b);
+    const targetCat = inferredCat === 'dcc' ? 'car_wash' : inferredCat;
     const catSel = document.getElementById('v2BkCreateCategory');
     if (catSel) {
-      catSel.value = 'car_wash';
+      catSel.value = targetCat;
     }
+
+    const vehicleSel = document.getElementById('v2BkCreateVehicle');
+    const panelInput = document.getElementById('v2BkCreatePanelCount');
+    if (targetCat === 'solar') {
+      const matchedSolar = (state.customerSolarInstallations || []).find(s => b.solar_id && String(s.id) === String(b.solar_id))
+        || state.customerSolarInstallations?.[0]
+        || null;
+      state.selectedSolarId = b.solar_id || (matchedSolar ? matchedSolar.id : null);
+      const panels = Number(b.panel_count || matchedSolar?.panel_count || 0);
+      if (panelInput && panels > 0) {
+        panelInput.value = String(panels);
+        panelInput.dataset.prefilledFromCustomer = 'true';
+      }
+      if (vehicleSel) vehicleSel.value = '';
+    } else {
+      state.selectedSolarId = null;
+      if (vehicleSel && b.vehicle_id && Array.from(vehicleSel.options).some(o => o.value === b.vehicle_id)) {
+        vehicleSel.value = b.vehicle_id;
+      }
+    }
+
     onBookingCategoryChanged();
 
     const serviceSel = document.getElementById('v2BkCreateService');
-    if (serviceSel && b.service_id && Array.from(serviceSel.options).some(o => o.value === b.service_id)) {
-      serviceSel.value = b.service_id;
-      onBookingServiceChanged();
+    if (serviceSel) {
+      if (b.service_id && Array.from(serviceSel.options).some(o => o.value === b.service_id)) {
+        serviceSel.value = b.service_id;
+        onBookingServiceChanged();
+      } else if (targetCat === 'solar' && serviceSel.options.length > 0 && serviceSel.options[0].value) {
+        serviceSel.selectedIndex = 0;
+        onBookingServiceChanged();
+      }
     }
 
     const pkgSel = document.getElementById('v2BkCreatePackage');
@@ -2448,6 +2571,7 @@
       onBookingPackageChanged();
     }
     renderActivePackagesAlert();
+    syncManualCompleteUi();
   }
 
   async function loadBookingCustomerContext() {
@@ -2461,6 +2585,8 @@
       if (locationSel) { locationSel.innerHTML = '<option value="">Select customer first</option>'; locationSel.disabled = true; }
       if (entitlementSel) entitlementSel.innerHTML = '<option value="">One-time Booking (Pay per service)</option>';
       state.customerBookings = [];
+      state.customerSolarInstallations = [];
+      state.selectedSolarId = null;
       syncBookingModalMode(false);
       if (entitlementSel) entitlementSel.value = '';
       syncBookingModalMode(false);
@@ -2476,7 +2602,10 @@
       const profile = (response && response.profile) ? response.profile : (response || {});
       const vehicles = (profile.vehicles || (profile.customer && profile.customer.vehicles) || []).filter(v => v.is_active !== false);
       const locations = (profile.addresses || profile.locations || []).filter(l => l.is_active !== false);
+      const solars = (profile.solarInstallations || []).filter(s => s.is_active !== false);
       state.customerBookings = profile.bookings || [];
+      state.customerSolarInstallations = solars;
+      state.selectedSolarId = solars[0]?.id || null;
 
       if (vehicleSel) {
         if (vehicles.length > 0) {
@@ -2505,6 +2634,24 @@
           locationSel.innerHTML = '<option value="">No locations registered</option>';
           locationSel.disabled = true;
         }
+      }
+
+      const panelInput = document.getElementById('v2BkCreatePanelCount');
+      if (panelInput) {
+        if (solars.length > 0 && Number(solars[0].panel_count) > 0) {
+          panelInput.value = String(solars[0].panel_count);
+          panelInput.dataset.prefilledFromCustomer = 'true';
+        } else {
+          delete panelInput.dataset.prefilledFromCustomer;
+        }
+      }
+
+      // Auto-select Solar category for solar-only customers (no vehicles, has solar site/booking/profile)
+      const catSel = document.getElementById('v2BkCreateCategory');
+      const hasSolarBooking = state.customerBookings.some(b => inferCentralBookingCategory(b) === 'solar');
+      const custCategorySolar = /solar/i.test(String(profile.customer?.service_category || profile.customer?.interested_service || ''));
+      if (catSel && vehicles.length === 0 && (solars.length > 0 || hasSolarBooking || custCategorySolar)) {
+        catSel.value = 'solar';
       }
 
       if (entitlementSel) entitlementSel.value = '';
@@ -2543,12 +2690,11 @@
     const catCol = document.getElementById('v2BkNewBookingCategoryCol');
     const newSec = document.getElementById('v2BkNewBookingSection');
     const redeemedNotice = document.getElementById('v2BkStep2RedeemedNotice');
-    const submitBtn = document.getElementById('v2BkCreateSubmitBtn');
 
     if (catCol) catCol.style.display = isRedemptionMode ? 'none' : '';
     if (newSec) newSec.style.display = isRedemptionMode ? 'none' : 'flex';
     if (redeemedNotice) redeemedNotice.style.display = isRedemptionMode ? 'block' : 'none';
-    if (submitBtn) submitBtn.textContent = isRedemptionMode ? 'Schedule Package Wash' : 'Create Booking';
+    syncManualCompleteUi();
     if (state.createStep === 3) renderCreateStep3Summary();
   }
 
@@ -2714,15 +2860,25 @@
     }
 
     const customerId = document.getElementById('v2BkCreateCustomer')?.value;
-    const category = document.getElementById('v2BkCreateCategory')?.value || 'car_wash';
+    const rawDropdownCategory = document.getElementById('v2BkCreateCategory')?.value || 'car_wash';
+    const entitlementAccountId = document.getElementById('v2BkCreatePackage')?.value || '';
+    const selectedEntitlement = entitlementAccountId ? findCustomerCentralBookingById(entitlementAccountId) : null;
+    const inferredEntitlementCategory = selectedEntitlement ? inferCentralBookingCategory(selectedEntitlement) : rawDropdownCategory;
+    const category = selectedEntitlement
+      ? (inferredEntitlementCategory === 'dcc' ? 'car_wash' : inferredEntitlementCategory)
+      : rawDropdownCategory;
     const isSolar = category === 'solar';
-    const vehicleId = document.getElementById('v2BkCreateVehicle')?.value;
-    const panelCount = isSolar ? parseInt(document.getElementById('v2BkCreatePanelCount')?.value, 10) : null;
-    const locationId = document.getElementById('v2BkCreateLocation')?.value;
-    const serviceIdOrCode = document.getElementById('v2BkCreateService')?.value;
+    const vehicleId = isSolar ? null : (document.getElementById('v2BkCreateVehicle')?.value || selectedEntitlement?.vehicle_id || null);
+    const panelCount = isSolar
+      ? (parseInt(document.getElementById('v2BkCreatePanelCount')?.value, 10) || Number(selectedEntitlement?.panel_count || 0) || Number(state.customerSolarInstallations?.[0]?.panel_count || 0) || null)
+      : null;
+    const solarId = isSolar
+      ? (selectedEntitlement?.solar_id || state.selectedSolarId || state.customerSolarInstallations?.[0]?.id || null)
+      : null;
+    const locationId = document.getElementById('v2BkCreateLocation')?.value || selectedEntitlement?.location_id || '';
+    const serviceIdOrCode = document.getElementById('v2BkCreateService')?.value || selectedEntitlement?.service_id || '';
     const scheduledDate = document.getElementById('v2BkCreateDate')?.value || '';
     const scheduledTime = (document.getElementById('v2BkCreateTime')?.value || '').trim();
-    const entitlementAccountId = document.getElementById('v2BkCreatePackage')?.value || '';
     const addonIds = Array.from(document.querySelectorAll('input[name="v2BkCreateAddon"]:checked')).map(input => input.value);
     const specialInstructions = (document.getElementById('v2BkCreateNotes')?.value || '').trim();
     const servicePrice = Number(document.getElementById('v2BkCreatePrice')?.value || 0);
@@ -2745,7 +2901,7 @@
       showToast('Service location is required.', 'warning');
       return;
     }
-    if (!serviceIdOrCode) {
+    if (!serviceIdOrCode && !entitlementAccountId) {
       showToast('Service selection is required.', 'warning');
       return;
     }
@@ -2753,12 +2909,12 @@
     const vehicleSel = document.getElementById('v2BkCreateVehicle');
     const selectedVehicleOpt = vehicleSel?.selectedOptions?.[0];
     const seaterType = isSolar ? null : (selectedVehicleOpt?.getAttribute('data-seater') || '5_seater');
-    const selectedEntitlement = entitlementAccountId
-      ? (state.customerBookings || []).find(item => String(item.id) === String(entitlementAccountId)) || null
-      : null;
     const resolvedPackageId = entitlementAccountId
       ? (selectedEntitlement?.package_id || null)
       : (state.selectedSeePackage ? state.selectedSeePackage.id : null);
+    const resolvedServiceType = (selectedEntitlement && (selectedEntitlement.service_name || selectedEntitlement.package_name))
+      || (state.selectedSeePackage || state.selectedSeeService)?.name
+      || (isSolar ? 'Solar Panel Cleaning' : null);
 
     const staffId = document.getElementById('v2BkCreateStaff')?.value || null;
     const markCompleted = Boolean(document.getElementById('v2BkCreateMarkCompleted')?.checked && category !== 'dcc');
@@ -2785,13 +2941,15 @@
         const res = await window.CWP_ADMIN_V2.api.request('createServiceBooking', {
           bookingData: {
             customerId,
+            assetType: isSolar ? 'solar' : 'vehicle',
             vehicleId: isSolar ? null : vehicleId,
+            solarId: isSolar ? solarId : null,
             seaterType,
             panelCount: isSolar ? panelCount : null,
             locationId,
-            serviceId: state.selectedSeePackage ? (state.selectedSeePackage.items?.[0]?.service_id || serviceIdOrCode) : serviceIdOrCode,
-            serviceIdOrCode,
-            serviceType: (state.selectedSeePackage || state.selectedSeeService)?.name || null,
+            serviceId: state.selectedSeePackage ? (state.selectedSeePackage.items?.[0]?.service_id || serviceIdOrCode) : (serviceIdOrCode || null),
+            serviceIdOrCode: serviceIdOrCode || null,
+            serviceType: resolvedServiceType,
             serviceCategoryId: category,
             servicePrice,
             paymentStatus,

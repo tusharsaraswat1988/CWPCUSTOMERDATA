@@ -157,15 +157,17 @@ function isValidTransition(fromStatus, toStatus) {
  * Find active bookings belonging to customer eligible to cover a specific service
  */
 async function getEligiblePackagesForBooking(arg1, arg2, arg3 = null) {
-  let customerId, serviceCategoryId, vehicleId;
+  let customerId, serviceCategoryId, vehicleId, solarId;
   if (typeof arg1 === 'object' && arg1 !== null) {
     customerId = arg1.customerId;
     serviceCategoryId = arg1.serviceCategoryId || arg1.serviceCategory;
     vehicleId = arg1.vehicleId || arg1.assetId || null;
+    solarId = arg1.solarId || null;
   } else {
     customerId = arg1;
     serviceCategoryId = arg2;
     vehicleId = arg3;
+    solarId = null;
   }
 
   if (!customerId || !isNeonActive()) return [];
@@ -187,13 +189,48 @@ async function getEligiblePackagesForBooking(arg1, arg2, arg3 = null) {
         : String(b.end_date).slice(0, 10);
       if (endStr < todayIst) return false;
     }
-    if (normCat && b.service_category) {
-      const bCat = resolveCanonicalCategory(b.service_category);
-      if (bCat && bCat !== normCat) return false;
+    const rawBookingCat = b.resolved_category || b.service_category || (b.asset_type === 'solar' ? 'solar' : '');
+    const bCat = resolveCanonicalCategory(rawBookingCat);
+    const isSolarBooking = b.asset_type === 'solar' || bCat === 'solar_cleaning';
+    if (normCat === 'solar_cleaning') {
+      if (!isSolarBooking) return false;
+      if (b.solar_id && solarId && String(b.solar_id) !== String(solarId)) return false;
+      return true;
     }
+    if (normCat && isSolarBooking) return false;
+    if (normCat && bCat && bCat !== normCat) return false;
     if (b.vehicle_id && vehicleId && b.vehicle_id !== vehicleId) return false;
     return true;
   });
+}
+
+function inferAuthoritativeBookingCategory({ initialNormCat, params = {}, linkedBooking = null, svc = null, pkg = null }) {
+  let normCat = initialNormCat || 'car_washing';
+  if (params.assetType === 'solar' || (params.solarId && !params.vehicleId)) {
+    return 'solar_cleaning';
+  }
+  if (linkedBooking) {
+    const linkedRawCat = linkedBooking.resolved_category || linkedBooking.service_category || '';
+    const linkedCat = resolveCanonicalCategory(linkedRawCat);
+    if (linkedBooking.asset_type === 'solar' || linkedCat === 'solar_cleaning' || linkedBooking.solar_id) {
+      return 'solar_cleaning';
+    }
+    if (linkedCat && linkedCat !== 'daily_car_cleaning') {
+      normCat = linkedCat;
+    }
+  }
+  if (svc && svc.category) {
+    const svcCat = resolveCanonicalCategory(svc.category);
+    if (svcCat === 'solar_cleaning') return 'solar_cleaning';
+    if (svcCat && svcCat !== 'daily_car_cleaning') {
+      normCat = svcCat;
+    }
+  }
+  if (pkg) {
+    if (pkg.includes_solar && !pkg.includes_car) return 'solar_cleaning';
+    if (pkg.includes_dcc && !params.bookingId && !params.entitlementAccountId) return 'daily_car_cleaning';
+  }
+  return normCat;
 }
 
 /**
@@ -278,8 +315,48 @@ async function createBooking(params = {}, actor = 'admin') {
         throw new Error(`Customer with ID '${customerId}' not found.`);
       }
 
-      // Validate location (fallback to first non-primary location if primary missing)
-      let targetLocId = locationId;
+      const targetBookingId = params.bookingId || entitlementAccountIdParam || null;
+      const preLinkedBooking = (targetBookingId && /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(String(targetBookingId)))
+        ? await repos.bookings.findById(String(targetBookingId), client)
+        : null;
+
+      let effectiveServiceId = serviceIdParam || (preLinkedBooking && preLinkedBooking.service_id) || null;
+      if (effectiveServiceId && (effectiveServiceId === packageId || effectiveServiceId === entitlementAccountIdParam)) {
+        effectiveServiceId = null;
+      }
+      let svc = null;
+      if (effectiveServiceId) {
+        svc = await repos.catalog.findServiceById(effectiveServiceId, client);
+        if (!svc) {
+          throw new Error(`Service '${effectiveServiceId}' not found.`);
+        }
+      }
+
+      const resolvedPkgObj = packageId
+        ? await repos.catalog.findPackageById(packageId, client)
+        : (preLinkedBooking && preLinkedBooking.package_id
+          ? await repos.catalog.findPackageById(preLinkedBooking.package_id, client)
+          : null);
+
+      const effectiveNormCat = inferAuthoritativeBookingCategory({
+        initialNormCat: normCat,
+        params,
+        linkedBooking: preLinkedBooking,
+        svc,
+        pkg: resolvedPkgObj
+      });
+      const effectiveIsSolar = effectiveNormCat === 'solar_cleaning';
+
+      if (!effectiveServiceId && resolvedPkgObj && Array.isArray(resolvedPkgObj.items)) {
+        const jobCatKey = toServiceJobCategory(effectiveNormCat);
+        const matchingItem = resolvedPkgObj.items.find(it => !jobCatKey || it.service_category === jobCatKey) || resolvedPkgObj.items[0];
+        if (matchingItem && matchingItem.service_id) {
+          effectiveServiceId = matchingItem.service_id;
+        }
+      }
+
+      // Validate location (fallback to linked booking location or first active location)
+      let targetLocId = locationId || (preLinkedBooking && preLinkedBooking.location_id) || null;
       if (!targetLocId) {
         const primaryLoc = await repos.serviceLocations.findPrimaryByCustomerId(customerId, client);
         targetLocId = primaryLoc ? primaryLoc.id : null;
@@ -296,27 +373,27 @@ async function createBooking(params = {}, actor = 'admin') {
         throw new Error('Selected location does not belong to this customer.');
       }
 
-      // Validate asset ownership
-      const solarId = params.solarId || null;
-      if (vehicleId) {
-        const veh = await repos.vehicles.findById(vehicleId, client);
+      // Resolve & validate asset ownership cleanly by authoritative service category
+      let effectiveVehicleId = effectiveIsSolar ? null : (vehicleId || (preLinkedBooking && preLinkedBooking.vehicle_id) || null);
+      let effectiveSolarId = effectiveIsSolar ? (params.solarId || (preLinkedBooking && preLinkedBooking.solar_id) || null) : null;
+
+      if (effectiveVehicleId) {
+        const veh = await repos.vehicles.findById(effectiveVehicleId, client);
         if (!veh || veh.customer_id !== customer.id) {
           throw new Error('Selected vehicle does not belong to this customer.');
         }
       }
-      if (solarId) {
-        const sol = await repos.solarInstallations.findById(solarId, client);
-        if (!sol || sol.customer_id !== customer.id) {
-          throw new Error('Selected solar installation does not belong to this customer.');
+      if (effectiveIsSolar) {
+        if (!effectiveSolarId && typeof repos.solarInstallations.findByCustomerId === 'function') {
+          const customerSolars = await repos.solarInstallations.findByCustomerId(customer.id, { client }).catch(() => []);
+          const activeSolar = (customerSolars || []).find(s => s.is_active !== false && Number(s.panel_count) > 0) || (customerSolars || [])[0] || null;
+          if (activeSolar) effectiveSolarId = activeSolar.id;
         }
-      }
-
-      const effectiveServiceId = serviceIdParam || null;
-      let svc = null;
-      if (effectiveServiceId) {
-        svc = await repos.catalog.findServiceById(effectiveServiceId, client);
-        if (!svc) {
-          throw new Error(`Service '${effectiveServiceId}' not found.`);
+        if (effectiveSolarId) {
+          const sol = await repos.solarInstallations.findById(effectiveSolarId, client);
+          if (!sol || sol.customer_id !== customer.id) {
+            throw new Error('Selected solar installation does not belong to this customer.');
+          }
         }
       }
 
@@ -326,14 +403,14 @@ async function createBooking(params = {}, actor = 'admin') {
         resolvedStaffObj = await resolveAuthoritativeStaff(staffId, client);
         const elig = staffCapabilityService.evaluateStaffEligibility({
           staff: resolvedStaffObj,
-          serviceCategoryId: normCat
+          serviceCategoryId: effectiveNormCat
         });
         if (!elig.eligible) {
           throw new Error(elig.message || elig.reasons.join('; '));
         }
       }
 
-      const jobCategory = toServiceJobCategory(normCat);
+      const jobCategory = toServiceJobCategory(effectiveNormCat);
       if (!jobCategory) {
         // DCC bookings live in public.bookings
         const bookingRecord = await repos.bookings.createBooking({
@@ -341,7 +418,7 @@ async function createBooking(params = {}, actor = 'admin') {
           packageId: packageId || null,
           serviceId: effectiveServiceId,
           assetType: 'vehicle',
-          vehicleId: vehicleId || null,
+          vehicleId: effectiveVehicleId || null,
           locationId: targetLocId,
           assignedDccStaffId: resolvedStaffObj ? resolvedStaffObj.id : null,
           totalAmount: parseFloat(servicePrice) || 0.00,
@@ -357,16 +434,15 @@ async function createBooking(params = {}, actor = 'admin') {
         };
       }
 
-      const targetBookingId = params.bookingId || entitlementAccountIdParam || null;
       let linkedBookingId = null;
       if (targetBookingId && /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(String(targetBookingId))) {
         const decremented = await repos.bookings.decrementRemainingCount(String(targetBookingId), 1, client);
         if (!decremented) {
-          throw new Error('Selected package entitlement has no remaining washes or is no longer active.');
+          throw new Error('Selected package entitlement has no remaining visits or is no longer active.');
         }
         linkedBookingId = decremented.id;
         if (repos.bookingConsumables && typeof repos.bookingConsumables.reserveCredit === 'function') {
-          await repos.bookingConsumables.reserveCredit(linkedBookingId, serviceIdParam || null, client).catch(() => null);
+          await repos.bookingConsumables.reserveCredit(linkedBookingId, effectiveServiceId || null, client).catch(() => null);
         }
       }
 
@@ -384,9 +460,9 @@ async function createBooking(params = {}, actor = 'admin') {
         customerId: customer.id,
         serviceCategory: jobCategory,
         serviceId: effectiveServiceId,
-        assetType: isSolar ? 'solar' : 'vehicle',
-        vehicleId: isSolar ? null : (vehicleId || null),
-        solarId: isSolar ? (solarId || null) : null,
+        assetType: effectiveIsSolar ? 'solar' : 'vehicle',
+        vehicleId: effectiveIsSolar ? null : (effectiveVehicleId || null),
+        solarId: effectiveIsSolar ? (effectiveSolarId || null) : null,
         locationId: targetLocId,
         assignedStaffId: resolvedStaffObj ? resolvedStaffObj.id : null,
         status: initialStatus,
@@ -451,13 +527,15 @@ async function createBooking(params = {}, actor = 'admin') {
     id: jId,
     customer_id: customerId,
     location_id: locationId || 'loc_primary',
-    vehicle_id: vehicleId || null,
+    asset_type: isSolar ? 'solar' : 'vehicle',
+    vehicle_id: isSolar ? null : (vehicleId || null),
+    solar_id: isSolar ? (params.solarId || null) : null,
     service_category_id: normCat,
     service_type: serviceType || normCat,
     package_details: packageDetails || null,
     package_code: packageCode || null,
     package_id: packageId || null,
-    seater_type: seaterType || null,
+    seater_type: isSolar ? null : (seaterType || null),
     panel_count: isSolar ? (parseInt(panelCount, 10) || 10) : null,
     site_details: isSolar ? (siteDetails || { panelCount: parseInt(panelCount, 10) || 10 }) : null,
     scheduled_date: scheduledDate || null,

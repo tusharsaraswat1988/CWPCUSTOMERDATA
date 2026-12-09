@@ -30,7 +30,7 @@ async function testOwnershipAndDomContracts() {
   assert.match(html, /id="v2BkEditModeToggle"/, 'Plan mode toggle must exist');
   assert.match(html, /data-bk-edit-mode="one_time"/, 'One-time conversion toggle must exist');
   assert.match(html, /v2-bookings\.css\?v=2\.2\.15/, 'v2-bookings.css cache buster must be bumped');
-  assert.match(html, /v2-bookings\.js\?v=2\.3\.19/, 'v2-bookings.js cache buster must be bumped');
+  assert.match(html, /v2-bookings\.js\?v=2\.3\.20/, 'v2-bookings.js cache buster must be bumped');
   assert.match(html, /v2-shell\.js\?v=2\.1\.7/, 'v2-shell.js cache buster must be bumped');
   assert.match(html, /v2-customers\.js\?v=2\.5\.34/, 'v2-customers.js cache buster must be bumped');
   assert.match(bookingsCss, /\.cwp-v2-bk-edit-mode-toggle/, 'Edit booking styles must exist in v2-bookings.css');
@@ -293,6 +293,7 @@ async function testFrontendCustomerAndEditBookingVm() {
       setAttribute: () => {},
       getAttribute: () => null,
       addEventListener: (ev, fn) => { listeners[ev] = listeners[ev] || []; listeners[ev].push(fn); },
+      reset: () => {},
       querySelector: () => null,
       querySelectorAll: () => [],
       closest: () => null,
@@ -463,11 +464,471 @@ async function testFrontendCustomerAndEditBookingVm() {
   console.log('PASS 4: Admin V2 Edit Booking modal converts Solar AMC -> One-Time in VM simulation');
 }
 
+async function testSolarManualEntryAndAssetInference() {
+  const bookingService = require('../services/bookingService');
+  bookingService.__resetLocalStore();
+
+  // 1. Local fallback mode: createBooking with Solar manual entry and no vehicleId must keep solar metadata & succeed
+  const localRes = await bookingService.createBooking({
+    customerId: 'cust-solar-local',
+    locationId: 'loc-1',
+    serviceCategoryId: 'solar',
+    serviceType: 'Solar Panel Cleaning',
+    panelCount: 12,
+    solarId: 'sol-local-1',
+    scheduledDate: '2026-12-08',
+    markCompleted: true,
+    completionNotes: 'Cleaned all 12 panels cleanly'
+  }, 'admin');
+  assert.equal(localRes.success, true);
+  assert.equal(localRes.job.status, 'completed');
+  assert.equal(localRes.job.asset_type, 'solar');
+  assert.equal(localRes.job.vehicle_id, null);
+  assert.equal(localRes.job.solar_id, 'sol-local-1');
+  assert.equal(localRes.job.panel_count, 12);
+
+  // 2. Backend HTTP /api checks with Neon mocks:
+  //    a) createBooking infers solar asset_type from solar package without requiring vehicleId
+  //    b) createServiceJob infers solar category from booking even if caller omitted or sent non-solar category
+  const server = appModule.server || appModule;
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+
+  const postApi = (payload, headers = {}) => new Promise((resolve, reject) => {
+    const body = JSON.stringify(payload);
+    const req = http.request({
+      hostname: '127.0.0.1',
+      port,
+      path: '/api',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body), ...headers }
+    }, (res) => {
+      let raw = '';
+      res.on('data', (c) => { raw += c; });
+      res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(raw || '{}') }));
+    });
+    req.on('error', reject);
+    req.write(body);
+    req.end();
+  });
+
+  const originals = {
+    isConfigured: db.isConfigured,
+    withTransaction: db.withTransaction,
+    custFindById: repos.customers.findById,
+    locFindById: repos.serviceLocations.findById,
+    pkgFindById: repos.catalog.findPackageById,
+    svcFindById: repos.catalog.findServiceById,
+    solarFindById: repos.solarInstallations.findById,
+    solarFindByCust: repos.solarInstallations.findByCustomerId,
+    calcSolarQuote: repos.catalog.calculateSolarQuote,
+    bkgCreate: repos.bookings.createBooking,
+    bkgFindById: repos.bookings.findById,
+    bkgFindByIdForUpdate: repos.bookings.findByIdForUpdate,
+    bkgDec: repos.bookings.decrementRemainingCount,
+    sjCreate: repos.serviceJobs.createJob
+  };
+
+  try {
+    const adminTok = appModule.createAdminSession('test_admin');
+
+    const custId = '11111111-1111-4111-8111-111111111111';
+    const locId = '22222222-2222-4222-8222-222222222222';
+    const solId = '33333333-3333-4333-8333-333333333333';
+    const solarPkgId = '44444444-4444-4444-8444-444444444444';
+    const solarSvcId = '55555555-5555-4555-8555-555555555555';
+    const solarBookingId = '66666666-6666-4666-8666-666666666666';
+
+    let createdCentral = null;
+    let createdJob = null;
+
+    db.isConfigured = () => true;
+    db.withTransaction = async (fn) => fn({ query: async () => ({ rows: [] }) });
+    repos.customers.findById = async () => ({ id: custId, name: 'Rinku Solar', phone: '8004227300' });
+    repos.serviceLocations.findById = async () => ({ id: locId, customer_id: custId, label: 'Home', address_text: 'Lanka' });
+    repos.catalog.findPackageById = async (id) => (id === solarPkgId ? {
+      id: solarPkgId,
+      name: 'Solar Monthly AMC',
+      includes_solar: true,
+      includes_car: false,
+      validity_days: 365,
+      items: [{ service_id: solarSvcId, service_category: 'solar', quantity: 12, frequency: 'monthly' }]
+    } : null);
+    repos.catalog.findServiceById = async (id) => (id === solarSvcId ? {
+      id: solarSvcId,
+      name: 'Solar Panel Cleaning',
+      category: 'solar'
+    } : null);
+    repos.solarInstallations.findById = async () => ({ id: solId, customer_id: custId, location_id: locId, panel_count: 15, is_active: true });
+    repos.solarInstallations.findByCustomerId = async () => ([{ id: solId, customer_id: custId, location_id: locId, panel_count: 15, is_active: true }]);
+    repos.catalog.calculateSolarQuote = async () => ({ totalAmount: 10800 });
+    repos.bookings.createBooking = async (data) => { createdCentral = { id: solarBookingId, ...data }; return createdCentral; };
+    repos.bookings.findById = async () => ({
+      id: solarBookingId,
+      customer_id: custId,
+      location_id: locId,
+      asset_type: 'solar',
+      resolved_category: 'solar',
+      vehicle_id: null,
+      solar_id: solId,
+      remaining_count: 1,
+      status: 'active'
+    });
+    repos.bookings.findByIdForUpdate = repos.bookings.findById;
+    repos.bookings.decrementRemainingCount = async () => ({ id: solarBookingId, remaining_count: 0 });
+    repos.serviceJobs.createJob = async (data) => { createdJob = { id: 'job-solar-1', ...data }; return createdJob; };
+
+    // Case A: createBooking for solar package WITHOUT passing assetType or solarId -> must infer solar & NOT require vehicleId!
+    const rCreateCentral = await postApi({
+      action: 'createBooking',
+      customerId: custId,
+      locationId: locId,
+      packageId: solarPkgId
+    }, { Authorization: `Bearer ${adminTok}` });
+    assert.equal(rCreateCentral.status, 200, `Expected 200, got ${JSON.stringify(rCreateCentral.body)}`);
+    assert.equal(createdCentral.assetType, 'solar');
+    assert.equal(createdCentral.vehicleId, null);
+    assert.equal(createdCentral.solarId, solId);
+
+    // Case B: createServiceJob linked to solar booking WITHOUT vehicleId (even if caller sent car_wash) -> must create solar job!
+    const rCreateJob = await postApi({
+      action: 'createServiceJob',
+      customerId: custId,
+      bookingId: solarBookingId,
+      serviceCategory: 'car_wash'
+    }, { Authorization: `Bearer ${adminTok}` });
+    assert.equal(rCreateJob.status, 200, `Expected 200, got ${JSON.stringify(rCreateJob.body)}`);
+    assert.equal(createdJob.serviceCategory, 'solar');
+    assert.equal(createdJob.assetType, 'solar');
+    assert.equal(createdJob.vehicleId, null);
+    assert.equal(createdJob.solarId, solId);
+
+    const svcJobFindById = repos.serviceJobs.findById;
+    const svcJobComplete = repos.serviceJobs.completeJob;
+    const origConsReserve = repos.bookingConsumables.reserveCredit;
+    const origConsConsume = repos.bookingConsumables.consumeReservedCredit;
+    const origAuditLog = repos.auditLogs.logChange;
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevLocalFlag = process.env.USE_LOCAL_JOBS_TEST;
+    try {
+      createdJob = null;
+      process.env.NODE_ENV = 'development';
+      delete process.env.USE_LOCAL_JOBS_TEST;
+      repos.serviceJobs.findById = async () => createdJob;
+      repos.serviceJobs.completeJob = async (id, opts = {}) => {
+        if (createdJob) {
+          createdJob.status = 'completed';
+          createdJob.completed_at = opts.completedAt;
+        }
+        return createdJob;
+      };
+      repos.auditLogs.logChange = async () => ({});
+      repos.bookingConsumables.reserveCredit = async () => ({});
+      repos.bookingConsumables.consumeReservedCredit = async () => ({});
+
+      // Case C: createServiceBooking manual entry linked to solar booking even if caller passed stale 'car_wash' category -> must resolve solar & succeed without vehicleId!
+      const rManualSolar = await postApi({
+        action: 'createServiceBooking',
+        bookingData: {
+          customerId: custId,
+          bookingId: solarBookingId,
+          entitlementAccountId: solarBookingId,
+          serviceCategoryId: 'car_wash',
+          serviceType: 'Solar Panel Cleaning',
+          panelCount: 15,
+          markCompleted: true,
+          scheduledDate: '2026-12-08'
+        }
+      }, { Authorization: `Bearer ${adminTok}` });
+      assert.equal(rManualSolar.status, 200, `Expected 200, got ${JSON.stringify(rManualSolar.body)}`);
+      assert.ok(createdJob, 'serviceJobs.createJob must be invoked in Neon path');
+      assert.equal(createdJob.serviceCategory, 'solar');
+      assert.equal(createdJob.assetType, 'solar');
+      assert.equal(createdJob.vehicleId, null);
+      assert.equal(createdJob.solarId, solId);
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+      if (prevLocalFlag !== undefined) process.env.USE_LOCAL_JOBS_TEST = prevLocalFlag;
+      repos.serviceJobs.findById = svcJobFindById;
+      repos.serviceJobs.completeJob = svcJobComplete;
+      repos.auditLogs.logChange = origAuditLog;
+      repos.bookingConsumables.reserveCredit = origConsReserve;
+      repos.bookingConsumables.consumeReservedCredit = origConsConsume;
+    }
+
+    console.log('PASS 5: Backend infers solar asset & category across createBooking / createServiceJob / createServiceBooking without false car/vehicle errors');
+  } finally {
+    db.isConfigured = originals.isConfigured;
+    db.withTransaction = originals.withTransaction;
+    repos.customers.findById = originals.custFindById;
+    repos.serviceLocations.findById = originals.locFindById;
+    repos.catalog.findPackageById = originals.pkgFindById;
+    repos.catalog.findServiceById = originals.svcFindById;
+    repos.solarInstallations.findById = originals.solarFindById;
+    repos.solarInstallations.findByCustomerId = originals.solarFindByCust;
+    repos.catalog.calculateSolarQuote = originals.calcSolarQuote;
+    repos.bookings.createBooking = originals.bkgCreate;
+    repos.bookings.findById = originals.bkgFindById;
+    repos.bookings.findByIdForUpdate = originals.bkgFindByIdForUpdate;
+    repos.bookings.decrementRemainingCount = originals.bkgDec;
+    repos.serviceJobs.createJob = originals.sjCreate;
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+async function testFrontendSolarRedeemManualEntryVm() {
+  const mkOption = (value, text, attrs = {}) => ({
+    value,
+    textContent: text,
+    getAttribute: (k) => (attrs[k] !== undefined ? attrs[k] : null)
+  });
+
+  const makeEl = (id, tag = 'div') => {
+    const listeners = {};
+    const classes = new Set();
+    let _innerHtml = '';
+    const el = {
+      id,
+      tagName: tag.toUpperCase(),
+      value: '',
+      checked: false,
+      files: [],
+      textContent: '',
+      hidden: false,
+      disabled: false,
+      required: false,
+      min: '',
+      style: {},
+      options: [],
+      selectedOptions: [],
+      selectedIndex: 0,
+      dataset: {},
+      classList: {
+        add: (c) => classes.add(c),
+        remove: (c) => classes.delete(c),
+        toggle: (c, force) => (force === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (force ? classes.add(c) : classes.delete(c))),
+        contains: (c) => classes.has(c)
+      },
+      setAttribute: () => {},
+      getAttribute: (k) => (k === 'data-bk-step' ? el._stepAttr : (k === 'data-bk-step-target' ? el._targetAttr : null)),
+      addEventListener: (ev, fn) => { listeners[ev] = listeners[ev] || []; listeners[ev].push(fn); },
+      reset: () => {},
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      closest: () => null,
+      insertAdjacentHTML: (_pos, snippet) => {
+        const valMatch = snippet.match(/value="([^"]*)"/);
+        const txtMatch = snippet.match(/>([^<]*)</);
+        if (valMatch) {
+          const opt = mkOption(valMatch[1], txtMatch ? txtMatch[1] : valMatch[1]);
+          el.options.push(opt);
+          el.selectedOptions = [opt];
+        }
+      },
+      _listeners: listeners
+    };
+    Object.defineProperty(el, 'innerHTML', {
+      get: () => _innerHtml,
+      set: (htmlStr) => {
+        _innerHtml = String(htmlStr || '');
+        if (el.tagName === 'SELECT') {
+          el.options = [];
+          const regex = /<option\s+value="([^"]*)"([^>]*)>([\s\S]*?)<\/option>/gi;
+          let m;
+          while ((m = regex.exec(_innerHtml)) !== null) {
+            const rawAttrs = m[2] || '';
+            const isPkgMatch = rawAttrs.match(/data-is-pkg="([^"]*)"/);
+            const opt = mkOption(m[1], m[3], isPkgMatch ? { 'data-is-pkg': isPkgMatch[1] } : {});
+            el.options.push(opt);
+            if (/selected/i.test(rawAttrs)) el.value = opt.value;
+          }
+          if (el.options.length && !el.value) el.value = el.options[0].value;
+          const sel = el.options.find(o => o.value === el.value) || el.options[0] || null;
+          el.selectedOptions = sel ? [sel] : [];
+        }
+      }
+    });
+    return el;
+  };
+
+  const elements = new Map();
+  [
+    ['v2BkCreateForm', 'form'],
+    ['v2BkCreateCustomerSearch', 'input'],
+    ['v2BkCreateCustomer', 'select'],
+    ['v2BkCreateLocation', 'select'],
+    ['v2BkCreateCategory', 'select'],
+    ['v2BkCreateVehicleField', 'div'],
+    ['v2BkCreateVehicle', 'select'],
+    ['v2BkCreateSolarField', 'div'],
+    ['v2BkCreatePanelCount', 'input'],
+    ['v2BkCreateService', 'select'],
+    ['v2BkCreateServiceSummary', 'div'],
+    ['v2BkCreatePackage', 'select'],
+    ['v2BkCreateAddons', 'div'],
+    ['v2BkCreatePriceCard', 'div'],
+    ['v2BkCardServiceName', 'strong'],
+    ['v2BkCardAssetDetails', 'div'],
+    ['v2BkCardTotalAmount', 'strong'],
+    ['v2BkCreatePrice', 'input'],
+    ['v2BkCreatePaymentStatus', 'select'],
+    ['v2BkNewBookingCategoryCol', 'div'],
+    ['v2BkNewBookingSection', 'div'],
+    ['v2BkStep2RedeemedNotice', 'div'],
+    ['v2BkActivePackagesAlert', 'div'],
+    ['v2BkStep3SummaryCard', 'div'],
+    ['v2BkCreateDate', 'input'],
+    ['v2BkCreateTime', 'select'],
+    ['v2BkCreateStaff', 'select'],
+    ['v2BkCreateStaffLabel', 'label'],
+    ['v2BkCreateManualCompleteWrap', 'div'],
+    ['v2BkCreateMarkCompleted', 'input'],
+    ['v2BkCreateManualCompleteFields', 'div'],
+    ['v2BkCreateAfterPhoto', 'input'],
+    ['v2BkCreateNotesLabel', 'label'],
+    ['v2BkCreateNotes', 'input'],
+    ['v2BkCreateBackBtn', 'button'],
+    ['v2BkCreateNextBtn', 'button'],
+    ['v2BkCreateSubmitBtn', 'button']
+  ].forEach(([id, tag]) => elements.set(id, makeEl(id, tag)));
+
+  elements.get('v2BkCreateCategory').innerHTML = '<option value="car_wash" selected>Car Washing</option><option value="detailing">Detailing</option><option value="solar">Solar Panel Cleaning</option><option value="dcc">Daily Car Cleaning</option>';
+  elements.get('v2BkCreateTime').innerHTML = '<option value="09:00 AM - 11:00 AM" selected>09:00 AM - 11:00 AM</option>';
+  elements.get('v2BkCreatePaymentStatus').innerHTML = '<option value="unpaid" selected>Unpaid</option><option value="paid">Paid</option>';
+
+  const syncSelected = (sel) => {
+    const match = (sel.options || []).find(o => String(o.value) === String(sel.value));
+    sel.selectedOptions = match ? [match] : [];
+  };
+  ['v2BkCreateCustomer', 'v2BkCreateLocation', 'v2BkCreateCategory', 'v2BkCreateVehicle', 'v2BkCreateService', 'v2BkCreatePackage'].forEach(id => {
+    const el = elements.get(id);
+    let _v = el.value;
+    Object.defineProperty(el, 'value', {
+      get: () => _v,
+      set: (nv) => { _v = String(nv ?? ''); syncSelected(el); }
+    });
+  });
+
+  const apiRequests = [];
+  const toasts = [];
+  const solarBookingId = 'bkg-solar-rinku-1';
+  const customerId = 'cust-rinku-1';
+  const locId = 'loc-lanka-1';
+  const solarId = 'sol-rinku-1';
+  const solarSvcId = 'svc-solar-1';
+
+  const sandbox = {
+    console,
+    setTimeout,
+    clearTimeout,
+    sessionStorage: { getItem: () => 'tok' },
+    localStorage: { getItem: () => 'tok' },
+    document: {
+      readyState: 'complete',
+      getElementById: (id) => elements.get(id) || null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener: () => {}
+    },
+    window: null
+  };
+  sandbox.window = sandbox;
+  sandbox.window.addEventListener = () => {};
+  sandbox.window.CWP_ADMIN_V2 = {
+    shell: { navigateTo: () => {} },
+    api: {
+      request: async (action, payload) => {
+        apiRequests.push({ action, payload });
+        if (action === 'getAllCustomers') {
+          return [{ id: customerId, customerName: 'Rinku Tripathi', phone: '8004227300', customerNumber: '8004227300' }];
+        }
+        if (action === 'getServices') {
+          return { services: [{ id: solarSvcId, category: 'solar', name: 'Solar Panel Cleaning', is_active: true }] };
+        }
+        if (action === 'getPackages') return { packages: [] };
+        if (action === 'getStaffList') {
+          return { staff: [{ id: 'stf-1', staffCode: 'STF01', name: 'Gaurav Kr Gupta', is_active: true, can_solar: true, can_car_wash: true }] };
+        }
+        if (action === 'getAddons') return { addons: [] };
+        if (action === 'getCustomerProfile') {
+          return {
+            profile: {
+              customer: { id: customerId, name: 'Rinku Tripathi', phone: '8004227300', service_category: 'Solar Panel Cleaning' },
+              addresses: [{ id: locId, label: 'Home', address_text: 'Lanka', is_primary: true, is_active: true }],
+              vehicles: [], // Zero vehicles registered!
+              solarInstallations: [{ id: solarId, customer_id: customerId, location_id: locId, panel_count: 15, is_active: true }],
+              bookings: [{
+                id: solarBookingId,
+                customer_id: customerId,
+                location_id: locId,
+                asset_type: 'solar',
+                resolved_category: 'solar',
+                service_id: solarSvcId,
+                service_name: 'Solar Panel Cleaning',
+                solar_id: solarId,
+                panel_count: 15,
+                total_count: 1,
+                remaining_count: 1,
+                status: 'active'
+              }]
+            }
+          };
+        }
+        if (action === 'createServiceBooking') {
+          return { success: true, booking: { id: 'job-created-1' } };
+        }
+        return {};
+      },
+      withLoadingButton: async (_btn, fn) => fn()
+    },
+    toast: {
+      show: (msg, type) => toasts.push({ msg, type }),
+      success: (msg) => toasts.push({ msg, type: 'success' }),
+      error: (msg) => toasts.push({ msg, type: 'error' }),
+      warning: (msg) => toasts.push({ msg, type: 'warning' }),
+      info: (msg) => toasts.push({ msg, type: 'info' })
+    },
+    overlay: { open: () => {}, close: () => {} }
+  };
+
+  vm.runInNewContext(bookingsJs, sandbox);
+  sandbox.window.CWP_ADMIN_V2.bookings.init();
+
+  await sandbox.window.CWP_ADMIN_V2.bookings.openCreateAndRedeem(customerId, solarBookingId);
+
+  assert.equal(elements.get('v2BkCreateCategory').value, 'solar', 'Solar package redemption MUST set category to solar (never car_wash)');
+  assert.equal(elements.get('v2BkCreatePanelCount').value, '15', 'Solar redemption must auto-fill 15 panels');
+  assert.doesNotMatch(elements.get('v2BkStep3SummaryCard').innerHTML, /No vehicles registered/i, 'Step 3 summary must NEVER show No vehicles registered for solar');
+  assert.match(elements.get('v2BkStep3SummaryCard').innerHTML, /15 Solar Panels/, 'Step 3 summary must display Solar Panels');
+
+  // Check Log as Already Completed (Manual Entry), select Solar staff, and submit
+  elements.get('v2BkCreateMarkCompleted').checked = true;
+  elements.get('v2BkCreateStaff').value = 'STF01';
+  elements.get('v2BkCreateDate').value = '2026-12-08';
+
+  const submitHandler = elements.get('v2BkCreateForm')._listeners.submit[0];
+  await submitHandler({ preventDefault: () => {} });
+
+  assert.equal(toasts.some(t => /vehicle is required/i.test(t.msg)), false, 'Must NEVER trigger vehicle required toast for Solar manual entry');
+  const createCall = apiRequests.find(r => r.action === 'createServiceBooking');
+  assert.ok(createCall, 'createServiceBooking API must be called');
+  assert.equal(createCall.payload.bookingData.assetType, 'solar');
+  assert.equal(createCall.payload.bookingData.vehicleId, null);
+  assert.equal(createCall.payload.bookingData.solarId, solarId);
+  assert.equal(createCall.payload.bookingData.panelCount, 15);
+  assert.equal(createCall.payload.bookingData.serviceCategoryId, 'solar');
+  assert.equal(createCall.payload.bookingData.markCompleted, true);
+  assert.equal(createCall.payload.bookingData.bookingId, solarBookingId);
+  console.log('PASS 6: Solar package redemption & manual completed entry succeeds cleanly without car/vehicle prompt');
+}
+
 (async () => {
   await testOwnershipAndDomContracts();
   await testServerUpdateBookingAmcToOneTime();
   await testConsumablesSyncAfterBookingUpdate();
   await testFrontendCustomerAndEditBookingVm();
+  await testSolarManualEntryAndAssetInference();
+  await testFrontendSolarRedeemManualEntryVm();
   console.log('ALL BOOKING EDIT & AMC-TO-ONETIME QA TESTS PASSED!');
 })().catch((err) => {
   console.error(err);
