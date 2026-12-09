@@ -216,6 +216,14 @@ async function getAllCustomers({ search = '', category = null, staffId = null, l
   const bookingsRes = await db.query(
     `SELECT b.*,
             COALESCE(p.name, svc.name) AS package_name,
+            COALESCE(svc.category, (
+              SELECT s2.category
+              FROM public.package_items pi2
+              JOIN public.services s2 ON pi2.service_id = s2.id
+              WHERE pi2.package_id = b.package_id
+              ORDER BY (s2.category = 'dcc') DESC, s2.sort_order ASC, s2.name ASC
+              LIMIT 1
+            )) AS booking_category,
             r_st.route_id,
             r_st.route_name,
             CASE WHEN r_st.route_id IS NOT NULL THEN r_st.id ELSE st.id END AS staff_id,
@@ -294,10 +302,19 @@ async function getAllCustomers({ search = '', category = null, staffId = null, l
     const primaryLoc = locs.find(l => l.is_primary) || locs[0] || null;
     const secondaryLoc = locs.find(l => !l.is_primary) || (locs.length > 1 ? locs[1] : null);
 
-    // Active / stopped subscription (daily clean) — prefer routed/DCC active booking over newer non-DCC bookings
-    const activeSub = subs.find(s => s.status === 'active' && (s.route_id || s.staff_id || s.frequency === 'daily' || s.frequency === 'alternate'))
-      || subs.find(s => s.status === 'active')
-      || null;
+    const isDccCentralBooking = (s) => Boolean(
+      s && s.asset_type !== 'solar' && (
+        s.route_id ||
+        s.booking_category === 'dcc' ||
+        s.frequency === 'daily' ||
+        s.frequency === 'alternate' ||
+        /dcc|daily/i.test(s.package_name || '')
+      )
+    );
+
+    // Active / stopped subscription (daily clean) — prefer routed/DCC active booking over non-DCC central bookings
+    const activeSub = subs.find(s => s.status === 'active' && isDccCentralBooking(s)) || null;
+    const activeCentralBooking = activeSub || subs.find(s => s.status === 'active') || null;
     const stoppedSub = subs.find(s => s.status === 'stopped') || null;
     const activeHybrid = hybrids[0] || null;
     const activeSee = seeEnts[0] || null;
@@ -330,6 +347,17 @@ async function getAllCustomers({ search = '', category = null, staffId = null, l
     } else if (activeHybrid) {
       serviceCategory = 'Daily Car Cleaning';
       serviceStatus = 'active';
+    } else if (activeCentralBooking) {
+      if (activeCentralBooking.asset_type === 'solar' || activeCentralBooking.booking_category === 'solar') {
+        serviceCategory = 'Solar Panel Cleaning';
+      } else if (activeCentralBooking.booking_category === 'detailing') {
+        serviceCategory = 'Detailing';
+      } else {
+        serviceCategory = 'Car Washing';
+      }
+      serviceStatus = 'active';
+      staffName = activeCentralBooking.staff_name || '';
+      assignedStaffId = activeCentralBooking.staff_code || '';
     } else if (activeJob) {
       if (activeJob.service_category_id === 'solar_cleaning') {
         serviceCategory = 'Solar Panel Cleaning';
@@ -366,7 +394,7 @@ async function getAllCustomers({ search = '', category = null, staffId = null, l
       serviceStatus = 'none';
     }
 
-    const hasService = Boolean(activeSub || stoppedSub || activeHybrid || activeJob || activeSee);
+    const hasService = Boolean(activeSub || activeCentralBooking || stoppedSub || activeHybrid || activeJob || activeSee);
     sheetName = (serviceCategory === 'Daily Car Cleaning') ? 'Daily Clean' : 'All Other Work';
 
     let resolvedPackageName = '';
@@ -377,6 +405,9 @@ async function getAllCustomers({ search = '', category = null, staffId = null, l
     } else if (activeSub) {
       resolvedPackageName = activeSub.package_name || 'Daily Car Cleaning';
       planSource = 'dcc';
+    } else if (activeCentralBooking) {
+      resolvedPackageName = activeCentralBooking.package_name || serviceCategory;
+      planSource = 'booking';
     } else if (activeSee) {
       resolvedPackageName = activeSee.package_name || activeSee.service_name || serviceCategory;
       planSource = 'see';

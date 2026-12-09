@@ -50,6 +50,14 @@ const BOOKING_SELECT_BASE = `
          c.name AS customer_name, c.name_hi AS customer_name_hi, c.phone AS customer_phone, c.customer_code,
          p.name AS package_name, p.validity_days AS package_validity_days,
          svc.name AS service_name, svc.category AS service_category,
+         COALESCE(svc.category, (
+           SELECT s2.category
+           FROM public.package_items pi2
+           JOIN public.services s2 ON pi2.service_id = s2.id
+           WHERE pi2.package_id = b.package_id
+           ORDER BY (s2.category = 'dcc') DESC, s2.sort_order ASC, s2.name ASC
+           LIMIT 1
+         )) AS resolved_category,
          v.registration_no, v.seater_type, v.car_model, v.car_color,
          si.panel_count, si.kw_load,
          loc.label AS location_label, loc.address_text, loc.address_text_hi, loc.google_maps_url, loc.latitude, loc.longitude,
@@ -404,46 +412,103 @@ async function createBooking({
 }
 
 async function updateBooking(id, updates = {}, client = null) {
-  const runner = client || db;
-  const fields = [];
-  const params = [id];
+  const execute = async (runner) => {
+    const fields = [];
+    const params = [id];
 
-  if (updates.assignedDccStaffId !== undefined) {
-    params.push(updates.assignedDccStaffId || null);
-    fields.push(`assigned_dcc_staff_id = $${params.length}`);
-  }
-  if (updates.paymentStatus !== undefined) {
-    params.push(normalizePaymentStatus(updates.paymentStatus));
-    fields.push(`payment_status = $${params.length}`);
-  }
-  if (updates.totalAmount !== undefined) {
-    params.push(Number(updates.totalAmount));
-    fields.push(`total_amount = $${params.length}`);
-  }
-  if (updates.status !== undefined) {
-    params.push(updates.status);
-    fields.push(`status = $${params.length}`);
-  }
-  if (updates.endDate !== undefined) {
-    params.push(updates.endDate || null);
-    fields.push(`end_date = $${params.length}::date`);
-  }
-  if (updates.notes !== undefined) {
-    params.push(updates.notes ? String(updates.notes).trim() : null);
-    fields.push(`notes = $${params.length}`);
-  }
+    if (updates.packageId !== undefined) {
+      params.push(updates.packageId || null);
+      fields.push(`package_id = $${params.length}`);
+    }
+    if (updates.serviceId !== undefined) {
+      params.push(updates.serviceId || null);
+      fields.push(`service_id = $${params.length}`);
+    }
+    if (updates.vehicleId !== undefined) {
+      params.push(updates.vehicleId || null);
+      fields.push(`vehicle_id = $${params.length}`);
+    }
+    if (updates.solarId !== undefined) {
+      params.push(updates.solarId || null);
+      fields.push(`solar_id = $${params.length}`);
+    }
+    if (updates.locationId !== undefined) {
+      params.push(updates.locationId);
+      fields.push(`location_id = $${params.length}`);
+    }
+    if (updates.assignedDccStaffId !== undefined) {
+      params.push(updates.assignedDccStaffId || null);
+      fields.push(`assigned_dcc_staff_id = $${params.length}`);
+    }
+    if (updates.frequency !== undefined) {
+      params.push(updates.frequency || null);
+      fields.push(`frequency = $${params.length}`);
+    }
+    if (updates.startDate !== undefined) {
+      params.push(updates.startDate || null);
+      fields.push(`start_date = $${params.length}::date`);
+    }
+    if (updates.endDate !== undefined) {
+      params.push(updates.endDate || null);
+      fields.push(`end_date = $${params.length}::date`);
+    }
+    if (updates.paymentStatus !== undefined) {
+      params.push(normalizePaymentStatus(updates.paymentStatus));
+      fields.push(`payment_status = $${params.length}`);
+    }
+    if (updates.totalAmount !== undefined) {
+      params.push(Number(updates.totalAmount));
+      fields.push(`total_amount = $${params.length}`);
+    }
+    if (updates.totalCount !== undefined) {
+      params.push(Math.max(0, parseInt(updates.totalCount, 10)));
+      fields.push(`total_count = $${params.length}`);
+    }
+    if (updates.remainingCount !== undefined) {
+      params.push(Math.max(0, parseInt(updates.remainingCount, 10)));
+      fields.push(`remaining_count = $${params.length}`);
+    }
+    if (updates.status !== undefined) {
+      params.push(updates.status);
+      fields.push(`status = $${params.length}`);
+    }
+    if (updates.notes !== undefined) {
+      params.push(updates.notes ? String(updates.notes).trim() : null);
+      fields.push(`notes = $${params.length}`);
+    }
 
-  if (fields.length === 0) return findById(id, runner);
-  fields.push('updated_at = CURRENT_TIMESTAMP');
+    if (fields.length === 0) return findById(id, runner);
+    fields.push('updated_at = CURRENT_TIMESTAMP');
 
-  const res = await runner.query(
-    `UPDATE public.bookings
-     SET ${fields.join(', ')}
-     WHERE id = $1
-     RETURNING *`,
-    params
-  );
-  return res.rows[0] ? findById(id, runner) : null;
+    const res = await runner.query(
+      `UPDATE public.bookings
+       SET ${fields.join(', ')}
+       WHERE id = $1
+       RETURNING *`,
+      params
+    );
+    if (!res.rows[0]) return null;
+
+    const shouldSyncConsumables = (
+      updates.packageId !== undefined ||
+      updates.serviceId !== undefined ||
+      updates.frequency !== undefined ||
+      updates.startDate !== undefined ||
+      updates.endDate !== undefined ||
+      updates.totalCount !== undefined ||
+      updates.remainingCount !== undefined ||
+      updates.status !== undefined ||
+      updates.assignedDccStaffId !== undefined
+    );
+    if (shouldSyncConsumables) {
+      const bookingConsumablesRepo = require('./bookingConsumablesRepo');
+      await bookingConsumablesRepo.syncAfterBookingUpdate(res.rows[0], runner).catch(() => null);
+    }
+
+    return findById(id, runner);
+  };
+
+  return client ? execute(client) : db.withTransaction(execute);
 }
 
 async function cancelBooking(id, { notes = null } = {}, client = null) {

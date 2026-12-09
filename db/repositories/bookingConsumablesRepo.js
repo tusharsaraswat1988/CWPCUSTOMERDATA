@@ -251,8 +251,214 @@ async function findDueConsumables({ daysAhead = 7, limit = 100 } = {}, client = 
   return res.rows;
 }
 
+async function syncAfterBookingUpdate(booking, client = null) {
+  if (!booking || !booking.id) return [];
+  const runner = client || db;
+
+  const startStr = booking.start_date
+    ? (booking.start_date instanceof Date ? booking.start_date.toISOString().slice(0, 10) : String(booking.start_date).slice(0, 10))
+    : getTodayIst();
+  const endStr = booking.end_date
+    ? (booking.end_date instanceof Date ? booking.end_date.toISOString().slice(0, 10) : String(booking.end_date).slice(0, 10))
+    : null;
+
+  let items = [];
+  if (booking.package_id) {
+    const piRes = await runner.query(
+      `SELECT pi.service_id, pi.quantity, pi.frequency, s.category
+       FROM public.package_items pi
+       JOIN public.services s ON pi.service_id = s.id
+       WHERE pi.package_id = $1`,
+      [booking.package_id]
+    );
+    items = piRes.rows;
+  } else if (booking.service_id) {
+    const svcRes = await runner.query(
+      'SELECT id AS service_id, category FROM public.services WHERE id = $1 LIMIT 1',
+      [booking.service_id]
+    );
+    if (svcRes.rows[0]) {
+      items = [{
+        service_id: svcRes.rows[0].service_id,
+        category: svcRes.rows[0].category,
+        quantity: Number(booking.total_count ?? 1),
+        frequency: booking.frequency || 'one_time'
+      }];
+    }
+  }
+
+  if (items.length === 0) return [];
+
+  const existingRes = await runner.query(
+    'SELECT * FROM public.booking_consumables WHERE booking_id = $1 ORDER BY created_at ASC',
+    [booking.id]
+  );
+  const existingRows = existingRes.rows || [];
+  const bookingStatus = String(booking.status || 'active').toLowerCase();
+  const nonDccUsedFromBooking = Math.max(0, Number(booking.total_count ?? 0) - Number(booking.remaining_count ?? 0));
+
+  // Common single-service conversion case (e.g., Solar AMC package -> One-Time Solar service or vice versa)
+  if (items.length === 1 && existingRows.length === 1) {
+    const item = items[0];
+    const ex = existingRows[0];
+    const cat = item.category;
+    const isDcc = cat === 'dcc';
+    const totalQty = isDcc ? 0 : Math.max(0, Number(booking.total_count ?? item.quantity ?? 1));
+    const { cadenceMode, frequency, intervalDays } = resolveCadence(
+      cat,
+      booking.frequency || item.frequency || 'one_time',
+      totalQty,
+      startStr,
+      endStr
+    );
+    const consumedQty = isDcc ? 0 : Math.max(Number(ex.consumed_qty || 0), Math.min(totalQty, nonDccUsedFromBooking - Number(ex.reserved_qty || 0)));
+    const reservedQty = isDcc ? 0 : Number(ex.reserved_qty || 0);
+    const availableQty = isDcc ? 0 : Math.max(0, totalQty - consumedQty - reservedQty);
+    const rowStatus = bookingStatus === 'cancelled'
+      ? 'cancelled'
+      : (bookingStatus === 'expired'
+        ? 'expired'
+        : (!isDcc && availableQty <= 0 && reservedQty === 0 ? 'exhausted' : 'active'));
+    const nextDue = isDcc
+      ? startStr
+      : (availableQty <= 0 ? null : (ex.next_due_date || startStr));
+
+    const upd = await runner.query(
+      `UPDATE public.booking_consumables
+       SET service_id = $2,
+           service_category = $3,
+           cadence_mode = $4,
+           frequency = $5,
+           interval_days = $6,
+           total_qty = $7,
+           consumed_qty = $8,
+           valid_from = $9::date,
+           valid_until = $10::date,
+           next_due_date = $11::date,
+           preferred_staff_id = $12,
+           status = $13,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $1
+       RETURNING *`,
+      [
+        ex.id,
+        item.service_id,
+        cat,
+        cadenceMode,
+        frequency,
+        intervalDays,
+        totalQty,
+        consumedQty,
+        startStr,
+        endStr,
+        nextDue,
+        booking.assigned_dcc_staff_id || null,
+        rowStatus
+      ]
+    );
+    return upd.rows;
+  }
+
+  // General case: sync per target item, preserving consumed/reserved rows
+  const targetSvcIds = new Set(items.map(i => String(i.service_id)));
+  for (const ex of existingRows) {
+    if (!targetSvcIds.has(String(ex.service_id))) {
+      if (Number(ex.consumed_qty || 0) === 0 && Number(ex.reserved_qty || 0) === 0) {
+        await runner.query('DELETE FROM public.booking_consumables WHERE id = $1', [ex.id]);
+      } else if (bookingStatus === 'cancelled' || bookingStatus === 'expired') {
+        await runner.query(
+          'UPDATE public.booking_consumables SET status = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $1',
+          [ex.id, bookingStatus]
+        );
+      }
+    }
+  }
+
+  const synced = [];
+  for (const item of items) {
+    const cat = item.category;
+    const isDcc = cat === 'dcc';
+    const qty = isDcc ? 0 : Math.max(1, Number(items.length === 1 ? (booking.total_count ?? item.quantity ?? 1) : (item.quantity ?? 1)));
+    const { cadenceMode, frequency, intervalDays } = resolveCadence(
+      cat,
+      (items.length === 1 ? (booking.frequency || item.frequency) : (item.frequency || booking.frequency)) || 'one_time',
+      qty,
+      startStr,
+      endStr
+    );
+    const existing = existingRows.find(r => String(r.service_id) === String(item.service_id));
+    if (existing) {
+      const consumedQty = isDcc ? 0 : Number(existing.consumed_qty || 0);
+      const reservedQty = isDcc ? 0 : Number(existing.reserved_qty || 0);
+      const avail = isDcc ? 0 : Math.max(0, qty - consumedQty - reservedQty);
+      const rowStatus = bookingStatus === 'cancelled'
+        ? 'cancelled'
+        : (bookingStatus === 'expired'
+          ? 'expired'
+          : (!isDcc && avail <= 0 && reservedQty === 0 ? 'exhausted' : 'active'));
+      const nextDue = isDcc ? startStr : (avail <= 0 ? null : (existing.next_due_date || startStr));
+      const upd = await runner.query(
+        `UPDATE public.booking_consumables
+         SET cadence_mode = $2,
+             frequency = $3,
+             interval_days = $4,
+             total_qty = $5,
+             valid_from = $6::date,
+             valid_until = $7::date,
+             next_due_date = $8::date,
+             preferred_staff_id = $9,
+             status = $10,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1
+         RETURNING *`,
+        [existing.id, cadenceMode, frequency, intervalDays, qty, startStr, endStr, nextDue, booking.assigned_dcc_staff_id || null, rowStatus]
+      );
+      if (upd.rows[0]) synced.push(upd.rows[0]);
+    } else {
+      const initConsumed = (items.length === 1 && !isDcc && existingRows.length === 0)
+        ? Math.min(qty, nonDccUsedFromBooking)
+        : 0;
+      const avail = isDcc ? 0 : Math.max(0, qty - initConsumed);
+      const rowStatus = bookingStatus === 'cancelled'
+        ? 'cancelled'
+        : (bookingStatus === 'expired'
+          ? 'expired'
+          : (!isDcc && avail <= 0 ? 'exhausted' : 'active'));
+      const nextDue = isDcc ? startStr : (avail <= 0 ? null : startStr);
+      const ins = await runner.query(
+        `INSERT INTO public.booking_consumables (
+           booking_id, customer_id, service_id, service_category, cadence_mode,
+           frequency, interval_days, total_qty, reserved_qty, consumed_qty,
+           valid_from, valid_until, next_due_date, preferred_staff_id, status
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9, $10::date, $11::date, $12::date, $13, $14)
+         ON CONFLICT (booking_id, service_id) DO NOTHING
+         RETURNING *`,
+        [
+          booking.id,
+          booking.customer_id,
+          item.service_id,
+          cat,
+          cadenceMode,
+          frequency,
+          intervalDays,
+          qty,
+          initConsumed,
+          startStr,
+          endStr,
+          nextDue,
+          booking.assigned_dcc_staff_id || null,
+          rowStatus
+        ]
+      );
+      if (ins.rows[0]) synced.push(ins.rows[0]);
+    }
+  }
+  return synced;
+}
+
 module.exports = {
   provisionForBooking,
+  syncAfterBookingUpdate,
   reserveCredit,
   releaseReservedCredit,
   consumeReservedCredit,

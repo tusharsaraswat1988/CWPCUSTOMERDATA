@@ -1425,7 +1425,8 @@ async function getCustomerTimeline(customerId, { limit = 80 } = {}) {
       const ent = String(log.entity_type || '').toLowerCase();
       title = ent.includes('booking') ? 'Package / Booking Updated'
         : (ent.includes('job') ? 'Service Job Updated' : 'Customer Profile Updated');
-      const changedKeys = Object.keys(after).filter(k => k !== 'updatedAt' && k !== 'updated_at' && JSON.stringify(before[k]) !== JSON.stringify(after[k]));
+      if (after.reason) parts.push(`Reason: ${after.reason}`);
+      const changedKeys = Object.keys(after).filter(k => k !== 'updatedAt' && k !== 'updated_at' && k !== 'customerId' && k !== 'reason' && JSON.stringify(before[k]) !== JSON.stringify(after[k]));
       if (changedKeys.length) parts.push(`Updated: ${changedKeys.slice(0, 4).join(', ')}`);
     }
 

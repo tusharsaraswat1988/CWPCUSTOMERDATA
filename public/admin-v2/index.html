@@ -37,7 +37,7 @@
   <link rel="stylesheet" href="/admin-v2/css/v2-components.css?v=2.2.8">
   <link rel="stylesheet" href="/admin-v2/css/v2-customers.css?v=2.3.0">
   <link rel="stylesheet" href="/admin-v2/css/v2-staff.css?v=2.2.4">
-  <link rel="stylesheet" href="/admin-v2/css/v2-bookings.css?v=2.2.12">
+  <link rel="stylesheet" href="/admin-v2/css/v2-bookings.css?v=2.2.15">
   <link rel="stylesheet" href="/admin-v2/css/v2-leads.css?v=2.2.2">
   <link rel="stylesheet" href="/admin-v2/css/v2-track-staff.css?v=2.2.0">
   <link rel="stylesheet" href="/admin-v2/css/v2-clean-reports.css?v=2.2.1">
@@ -145,9 +145,9 @@
                 <span class="cwp-v2-nav-label">Customers</span>
                 <span id="v2BadgeRecords" class="cwp-v2-nav-badge">—</span>
               </button>
-              <button type="button" id="v2NavBtnServiceAssign" class="cwp-v2-nav-item" data-tab="serviceAssign" title="Assign Booking">
+              <button type="button" id="v2NavBtnServiceAssign" class="cwp-v2-nav-item" data-tab="serviceAssign" title="Create / Manage Booking">
                 <span class="material-symbols-outlined" aria-hidden="true">assignment_turned_in</span>
-                <span class="cwp-v2-nav-label">Assign Booking</span>
+                <span class="cwp-v2-nav-label">Create / Manage Booking</span>
                 <span id="v2BadgeServiceAssign" class="cwp-v2-nav-badge">—</span>
               </button>
               <button type="button" id="v2NavBtnLeads" class="cwp-v2-nav-item" data-tab="leads" title="Leads">
@@ -6845,15 +6845,15 @@
             </div>
           </section>
 
-          <section id="v2View_serviceAssign" class="cwp-v2-view" aria-label="Assign Booking">
+          <section id="v2View_serviceAssign" class="cwp-v2-view" aria-label="Create / Manage Booking">
             <!-- Contextual Header -->
             <div class="cwp-v2-bk-header-bar">
               <div class="cwp-v2-bk-title-group">
                 <h2 class="cwp-v2-bk-title">
                   <span class="material-symbols-outlined" style="color:var(--cwp-v2-sys-primary,#1e40af);" aria-hidden="true">assignment_turned_in</span>
-                  <span>Assign Booking</span>
+                  <span>Create / Manage Booking</span>
                 </h2>
-                <p class="cwp-v2-bk-subtitle">Operational booking queue, staff allocation &amp; schedule dispatch</p>
+                <p class="cwp-v2-bk-subtitle">Create bookings, view &amp; edit customer plans/AMCs, and assign staff</p>
               </div>
               <div class="cwp-v2-bk-top-actions">
                 <button type="button" id="v2BkBtnDueConsumables" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" title="View due package visits &amp; bulk schedule">
@@ -6866,9 +6866,23 @@
                 </button>
                 <button type="button" id="v2BkBtnNewBooking" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-sm">
                   <span class="material-symbols-outlined" style="font-size:16px;" aria-hidden="true">add_task</span>
-                  <span>New Booking</span>
+                  <span>Create Booking</span>
                 </button>
               </div>
+            </div>
+
+            <!-- Mode Switcher: Dispatch Queue vs Customer-Wise Bookings -->
+            <div class="cwp-v2-bk-subtabs" id="v2BkViewModeTabs" role="tablist" aria-label="Booking management views">
+              <button type="button" class="cwp-v2-bk-subtab-btn is-active" data-bk-view-mode="queue" role="tab" aria-selected="true">
+                <span class="material-symbols-outlined" style="font-size:16px;" aria-hidden="true">view_list</span>
+                <span>Dispatch &amp; Job Queue</span>
+                <span class="cwp-v2-bk-subtab-badge" id="v2BkModeQueueBadge">—</span>
+              </button>
+              <button type="button" class="cwp-v2-bk-subtab-btn" data-bk-view-mode="customerWise" role="tab" aria-selected="false">
+                <span class="material-symbols-outlined" style="font-size:16px;" aria-hidden="true">groups</span>
+                <span>Customer-Wise Bookings</span>
+                <span class="cwp-v2-bk-subtab-badge" id="v2BkModeCustomerBadge">—</span>
+              </button>
             </div>
 
             <!-- Compact Operational Summary Strip -->
@@ -7018,6 +7032,9 @@
                 <button type="button" id="v2BkBulkClearBtn" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-sm">Clear Selection</button>
               </div>
             </div>
+
+            <!-- Customer-Wise Bookings & Plans View -->
+            <div id="v2BkCustomerWiseWrap" class="cwp-v2-bk-cw-wrap" hidden></div>
 
             <!-- Split-View Booking Queue + Dismissible Detail Panel -->
             <div class="cwp-v2-bk-split-view is-detail-closed" id="v2BkSplitView">
@@ -9954,6 +9971,159 @@
       </div>
     </div>
 
+    <!-- Edit Booking Modal (Convert AMC <-> One-Time, Adjust Visits, Pricing, Dates & Status) -->
+    <div id="v2ModalEditBooking" class="cwp-v2-overlay-backdrop" aria-hidden="true" style="display:none;">
+      <div class="cwp-v2-modal cwp-v2-modal-lg" role="dialog" aria-modal="true" aria-labelledby="v2BkEditModalTitle">
+        <div class="cwp-v2-modal-header">
+          <div>
+            <h2 id="v2BkEditModalTitle" class="cwp-v2-modal-title">Edit Booking &amp; Plan</h2>
+            <div id="v2BkEditSubtitle" style="font-size:12px; color:#64748b; margin-top:2px;">Update package, switch AMC to One-Time, or adjust visits &amp; pricing</div>
+          </div>
+          <button type="button" class="cwp-v2-modal-close-btn" data-overlay-close aria-label="Close edit booking modal">
+            <span class="material-symbols-outlined" aria-hidden="true">close</span>
+          </button>
+        </div>
+        <form id="v2BkEditForm" style="display:flex; flex-direction:column; max-height:calc(88vh - 80px); overflow:hidden;">
+          <input type="hidden" id="v2BkEditId" />
+          <div class="cwp-v2-modal-body" style="display:flex; flex-direction:column; gap:14px; overflow-y:auto; flex:1 1 auto;">
+            <div id="v2BkEditError" class="cwp-v2-form-alert is-error" role="alert" aria-live="assertive" hidden></div>
+
+            <!-- Booking Summary Banner -->
+            <div id="v2BkEditContextBanner" class="cwp-v2-bk-edit-context"></div>
+
+            <!-- Plan Type Mode Switcher -->
+            <div class="cwp-v2-field">
+              <span class="cwp-v2-field-label" style="display:block; margin-bottom:6px;">Booking Plan Type</span>
+              <div class="cwp-v2-bk-edit-mode-toggle" id="v2BkEditModeToggle">
+                <button type="button" class="cwp-v2-bk-edit-mode-btn is-active" data-bk-edit-mode="package">
+                  <span class="material-symbols-outlined" style="font-size:18px; color:#1e40af;">inventory_2</span>
+                  <span>
+                    Package / AMC Plan
+                    <span class="cwp-v2-bk-edit-mode-sub">Recurring visits or multi-wash pack</span>
+                  </span>
+                </button>
+                <button type="button" class="cwp-v2-bk-edit-mode-btn" data-bk-edit-mode="one_time">
+                  <span class="material-symbols-outlined" style="font-size:18px; color:#b45309;">cleaning_services</span>
+                  <span>
+                    One-Time / Single Service
+                    <span class="cwp-v2-bk-edit-mode-sub">Convert AMC to one-time cleaning</span>
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Package OR Service + Frequency -->
+            <div class="cwp-v2-bk-edit-grid-2">
+              <div class="cwp-v2-field" id="v2BkEditPackageField">
+                <label for="v2BkEditPackageId" class="cwp-v2-field-label">Package / Plan <span class="cwp-v2-req-star">*</span></label>
+                <select id="v2BkEditPackageId" class="cwp-v2-select">
+                  <option value="">Select package…</option>
+                </select>
+              </div>
+              <div class="cwp-v2-field" id="v2BkEditServiceField" style="display:none;">
+                <label for="v2BkEditServiceId" class="cwp-v2-field-label">Single Service <span class="cwp-v2-req-star">*</span></label>
+                <select id="v2BkEditServiceId" class="cwp-v2-select">
+                  <option value="">Select service…</option>
+                </select>
+              </div>
+              <div class="cwp-v2-field">
+                <label for="v2BkEditFrequency" class="cwp-v2-field-label">Schedule Frequency</label>
+                <select id="v2BkEditFrequency" class="cwp-v2-select">
+                  <option value="one_time">One-Time</option>
+                  <option value="monthly">Monthly</option>
+                  <option value="biweekly">Every 2 Weeks</option>
+                  <option value="weekly">Weekly</option>
+                  <option value="daily">Daily</option>
+                  <option value="alternate">Alternate Days</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- Visits, Amount, Payment -->
+            <div class="cwp-v2-bk-edit-grid-3">
+              <div class="cwp-v2-field">
+                <label for="v2BkEditTotalCount" class="cwp-v2-field-label">Total Visits Included <span class="cwp-v2-req-star">*</span></label>
+                <input type="number" id="v2BkEditTotalCount" class="cwp-v2-input" min="0" step="1" required />
+                <div id="v2BkEditRemainingPreview" class="cwp-v2-field-hint" style="font-size:11.5px; margin-top:4px; color:#0369a1; font-weight:600;"></div>
+              </div>
+              <div class="cwp-v2-field">
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                  <label for="v2BkEditTotalAmount" class="cwp-v2-field-label" style="margin-bottom:0;">Total Amount (&#8377;) <span class="cwp-v2-req-star">*</span></label>
+                  <button type="button" id="v2BkEditRecalcPriceBtn" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" style="height:22px; padding:0 6px; font-size:11px; color:#1d4ed8;">Auto-Calc</button>
+                </div>
+                <input type="number" id="v2BkEditTotalAmount" class="cwp-v2-input" min="0" step="1" required style="margin-top:4px;" />
+                <div id="v2BkEditPriceHint" class="cwp-v2-field-hint" style="font-size:11px; margin-top:4px; color:#64748b;"></div>
+              </div>
+              <div class="cwp-v2-field">
+                <label for="v2BkEditPaymentStatus" class="cwp-v2-field-label">Payment Status</label>
+                <select id="v2BkEditPaymentStatus" class="cwp-v2-select">
+                  <option value="unpaid">Pending / Unpaid</option>
+                  <option value="paid">Paid</option>
+                  <option value="partial">Partially Paid</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- Dates & Status -->
+            <div class="cwp-v2-bk-edit-grid-3">
+              <div class="cwp-v2-field">
+                <label for="v2BkEditStartDate" class="cwp-v2-field-label">Start Date <span class="cwp-v2-req-star">*</span></label>
+                <input type="date" id="v2BkEditStartDate" class="cwp-v2-input" required />
+              </div>
+              <div class="cwp-v2-field">
+                <label for="v2BkEditEndDate" class="cwp-v2-field-label">Valid Until (End Date)</label>
+                <input type="date" id="v2BkEditEndDate" class="cwp-v2-input" />
+              </div>
+              <div class="cwp-v2-field">
+                <label for="v2BkEditStatus" class="cwp-v2-field-label">Booking Status</label>
+                <select id="v2BkEditStatus" class="cwp-v2-select">
+                  <option value="active">Active</option>
+                  <option value="expired">Expired</option>
+                  <option value="cancelled">Cancelled</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- Optional Location / DCC Staff -->
+            <div class="cwp-v2-bk-edit-grid-2" id="v2BkEditMetaRow">
+              <div class="cwp-v2-field" id="v2BkEditLocationField">
+                <label for="v2BkEditLocationId" class="cwp-v2-field-label">Service Address</label>
+                <select id="v2BkEditLocationId" class="cwp-v2-select"></select>
+              </div>
+              <div class="cwp-v2-field" id="v2BkEditStaffField" style="display:none;">
+                <label for="v2BkEditStaffId" class="cwp-v2-field-label">Assigned DCC Staff</label>
+                <select id="v2BkEditStaffId" class="cwp-v2-select">
+                  <option value="">Unassigned</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- Reason & Notes -->
+            <div class="cwp-v2-bk-edit-grid-2">
+              <div class="cwp-v2-field">
+                <label for="v2BkEditReason" class="cwp-v2-field-label">Reason for Change (Audit Log)</label>
+                <input type="text" id="v2BkEditReason" class="cwp-v2-input" placeholder="e.g. Customer switched from AMC to One-Time cleaning" />
+              </div>
+              <div class="cwp-v2-field">
+                <label for="v2BkEditNotes" class="cwp-v2-field-label">Booking Notes</label>
+                <input type="text" id="v2BkEditNotes" class="cwp-v2-input" placeholder="Additional remarks or billing instructions" />
+              </div>
+            </div>
+          </div>
+          <div class="cwp-v2-modal-footer" style="justify-content:space-between;">
+            <button type="button" id="v2BkEditCancelBookingBtn" class="cwp-v2-btn cwp-v2-btn-ghost" style="color:#dc2626;">Cancel &amp; Settle Booking</button>
+            <div style="display:flex; gap:8px;">
+              <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary" data-overlay-close>Close</button>
+              <button type="submit" id="v2BkEditSubmitBtn" class="cwp-v2-btn cwp-v2-btn-primary">
+                <span class="material-symbols-outlined" style="font-size:16px;">save</span>
+                <span>Save Booking Changes</span>
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+
     <!-- Cancel & Settle Booking Modal -->
     <div id="v2ModalCancelBooking" class="cwp-v2-overlay-backdrop" aria-hidden="true" style="display:none;">
       <div class="cwp-v2-modal cwp-v2-modal-md" role="dialog" aria-modal="true" aria-labelledby="v2BkCancelModalTitle">
@@ -10461,10 +10631,10 @@
   <script src="/admin-v2/js/v2-overlay.js?v=2.1.2"></script>
   <script src="/admin-v2/js/v2-search.js?v=2.1.3"></script>
   <script src="/admin-v2/js/v2-notifications.js?v=2.1.6"></script>
-  <script src="/admin-v2/js/v2-shell.js?v=2.1.6"></script>
-  <script src="/admin-v2/js/v2-customers.js?v=2.5.33"></script>
+  <script src="/admin-v2/js/v2-shell.js?v=2.1.7"></script>
+  <script src="/admin-v2/js/v2-customers.js?v=2.5.34"></script>
   <script src="/admin-v2/js/v2-staff.js?v=2.4.2"></script>
-  <script src="/admin-v2/js/v2-bookings.js?v=2.3.17"></script>
+  <script src="/admin-v2/js/v2-bookings.js?v=2.3.19"></script>
   <script src="/admin-v2/js/v2-leads.js?v=2.2.3"></script>
   <script src="/admin-v2/js/v2-track-staff.js?v=2.1.3"></script>
   <script src="/admin-v2/js/v2-clean-reports.js?v=2.2.2"></script>

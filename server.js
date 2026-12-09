@@ -7864,7 +7864,10 @@ const server = http.createServer(async (req, res) => {
             }
 
             const updates = {};
-            const rawStaffId = payload.assignedDccStaffId !== undefined ? payload.assignedDccStaffId : payload.assigned_dcc_staff_id;
+            const hasField = (k1, k2) => payload[k1] !== undefined || (k2 && payload[k2] !== undefined);
+            const pickField = (k1, k2) => (payload[k1] !== undefined ? payload[k1] : payload[k2]);
+
+            const rawStaffId = pickField('assignedDccStaffId', 'assigned_dcc_staff_id');
             if (rawStaffId !== undefined) {
               if (rawStaffId === null || rawStaffId === '') {
                 updates.assignedDccStaffId = null;
@@ -7893,12 +7896,141 @@ const server = http.createServer(async (req, res) => {
               }
             }
 
-            const rawPayStatus = payload.paymentStatus !== undefined ? payload.paymentStatus : payload.payment_status;
+            if (hasField('packageId', 'package_id') || hasField('serviceId', 'service_id')) {
+              const rawPkgId = hasField('packageId', 'package_id') ? pickField('packageId', 'package_id') : existingBooking.package_id;
+              const rawSvcId = hasField('serviceId', 'service_id') ? pickField('serviceId', 'service_id') : existingBooking.service_id;
+              const nextPkgId = rawPkgId ? String(rawPkgId).trim() : null;
+              const nextSvcId = rawSvcId ? String(rawSvcId).trim() : null;
+
+              if (!nextPkgId && !nextSvcId) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: 'Either packageId or serviceId is required.' }));
+              }
+              if (nextPkgId) {
+                const pkg = await repos.catalog.findPackageById(nextPkgId);
+                if (!pkg) {
+                  res.writeHead(400, { 'Content-Type': 'application/json' });
+                  return res.end(JSON.stringify({ success: false, error: `Package '${nextPkgId}' not found.` }));
+                }
+                if (existingBooking.asset_type === 'solar' && !pkg.includes_solar) {
+                  res.writeHead(400, { 'Content-Type': 'application/json' });
+                  return res.end(JSON.stringify({ success: false, error: 'Solar bookings can only be switched to a Solar package or Solar service.' }));
+                }
+                if (existingBooking.asset_type === 'vehicle' && pkg.includes_solar && !pkg.includes_car) {
+                  res.writeHead(400, { 'Content-Type': 'application/json' });
+                  return res.end(JSON.stringify({ success: false, error: 'Vehicle bookings cannot use a Solar-only package.' }));
+                }
+              }
+              if (nextSvcId) {
+                const svc = await repos.catalog.findServiceById(nextSvcId);
+                if (!svc) {
+                  res.writeHead(400, { 'Content-Type': 'application/json' });
+                  return res.end(JSON.stringify({ success: false, error: `Service '${nextSvcId}' not found.` }));
+                }
+                if (existingBooking.asset_type === 'solar' && svc.category !== 'solar') {
+                  res.writeHead(400, { 'Content-Type': 'application/json' });
+                  return res.end(JSON.stringify({ success: false, error: 'Solar bookings can only be switched to a Solar service.' }));
+                }
+                if (existingBooking.asset_type === 'vehicle' && svc.category === 'solar') {
+                  res.writeHead(400, { 'Content-Type': 'application/json' });
+                  return res.end(JSON.stringify({ success: false, error: 'Vehicle bookings cannot use a Solar service.' }));
+                }
+              }
+              if (hasField('packageId', 'package_id')) updates.packageId = nextPkgId;
+              if (hasField('serviceId', 'service_id')) updates.serviceId = nextSvcId;
+            }
+
+            if (payload.frequency !== undefined) {
+              const allowedFreqs = ['daily', 'alternate', 'weekly', 'biweekly', 'monthly', 'one_time'];
+              const rawFreq = payload.frequency === null || payload.frequency === '' ? null : String(payload.frequency).trim().toLowerCase();
+              if (rawFreq !== null && !allowedFreqs.includes(rawFreq)) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: `Invalid frequency '${payload.frequency}'.` }));
+              }
+              updates.frequency = rawFreq;
+            }
+
+            if (hasField('locationId', 'location_id')) {
+              const locId = String(pickField('locationId', 'location_id') || '').trim();
+              const locObj = locId ? await repos.serviceLocations.findById(locId) : null;
+              if (!locObj || String(locObj.customer_id) !== String(existingBooking.customer_id)) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: 'Valid locationId belonging to customer is required.' }));
+              }
+              updates.locationId = locObj.id;
+            }
+
+            if (hasField('solarId', 'solar_id')) {
+              if (existingBooking.asset_type !== 'solar') {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: 'Cannot set solarId on a vehicle booking.' }));
+              }
+              const sId = String(pickField('solarId', 'solar_id') || '').trim();
+              const sObj = sId ? await repos.solarInstallations.findById(sId) : null;
+              if (!sObj || String(sObj.customer_id) !== String(existingBooking.customer_id)) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: 'Valid solarId belonging to customer is required.' }));
+              }
+              updates.solarId = sObj.id;
+            }
+
+            if (hasField('vehicleId', 'vehicle_id')) {
+              if (existingBooking.asset_type !== 'vehicle') {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: 'Cannot set vehicleId on a solar booking.' }));
+              }
+              const vId = String(pickField('vehicleId', 'vehicle_id') || '').trim();
+              const vObj = vId ? await repos.vehicles.findById(vId) : null;
+              if (!vObj || String(vObj.customer_id) !== String(existingBooking.customer_id)) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: 'Valid vehicleId belonging to customer is required.' }));
+              }
+              updates.vehicleId = vObj.id;
+            }
+
+            const usedCount = Math.max(0, Number(existingBooking.total_count ?? 0) - Number(existingBooking.remaining_count ?? 0));
+            const rawTotalCount = pickField('totalCount', 'total_count');
+            const rawRemainingCount = pickField('remainingCount', 'remaining_count');
+            let effectiveTotalCount = Number(existingBooking.total_count ?? 1);
+
+            if (rawTotalCount !== undefined) {
+              const numCnt = Number(rawTotalCount);
+              if (!Number.isInteger(numCnt) || numCnt < 0) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: 'totalCount must be a non-negative integer.' }));
+              }
+              if (rawRemainingCount === undefined && numCnt < usedCount) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({
+                  success: false,
+                  error: `Total visits (${numCnt}) cannot be less than already used/scheduled visits (${usedCount}).`
+                }));
+              }
+              effectiveTotalCount = numCnt;
+              updates.totalCount = numCnt;
+              if (rawRemainingCount === undefined) {
+                updates.remainingCount = Math.max(0, numCnt - usedCount);
+              }
+            }
+
+            if (rawRemainingCount !== undefined) {
+              const numRem = Number(rawRemainingCount);
+              if (!Number.isInteger(numRem) || numRem < 0 || numRem > effectiveTotalCount) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({
+                  success: false,
+                  error: `remainingCount must be an integer between 0 and totalCount (${effectiveTotalCount}).`
+                }));
+              }
+              updates.remainingCount = numRem;
+            }
+
+            const rawPayStatus = pickField('paymentStatus', 'payment_status');
             if (rawPayStatus !== undefined) {
               updates.paymentStatus = normalizeBookingPaymentStatus(rawPayStatus);
             }
 
-            const rawTotal = payload.totalAmount !== undefined ? payload.totalAmount : payload.total_amount;
+            const rawTotal = pickField('totalAmount', 'total_amount');
             if (rawTotal !== undefined) {
               const numTotal = Number(rawTotal);
               if (!Number.isFinite(numTotal) || numTotal < 0) {
@@ -7924,13 +8056,31 @@ const server = http.createServer(async (req, res) => {
               updates.status = nextStatus;
             }
 
-            const rawEndDate = payload.endDate !== undefined ? payload.endDate : payload.end_date;
+            const rawStartDate = pickField('startDate', 'start_date');
+            if (rawStartDate !== undefined) {
+              const cleanStart = rawStartDate ? String(rawStartDate).trim().slice(0, 10) : '';
+              if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanStart)) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: 'startDate must be YYYY-MM-DD.' }));
+              }
+              updates.startDate = cleanStart;
+            }
+
+            const rawEndDate = pickField('endDate', 'end_date');
             if (rawEndDate !== undefined) {
-              if (rawEndDate !== null && rawEndDate !== '' && !/^\d{4}-\d{2}-\d{2}$/.test(String(rawEndDate).trim())) {
+              const cleanEnd = rawEndDate !== null && rawEndDate !== '' ? String(rawEndDate).trim().slice(0, 10) : null;
+              if (cleanEnd !== null && !/^\d{4}-\d{2}-\d{2}$/.test(cleanEnd)) {
                 res.writeHead(400, { 'Content-Type': 'application/json' });
                 return res.end(JSON.stringify({ success: false, error: 'endDate must be YYYY-MM-DD.' }));
               }
-              updates.endDate = rawEndDate ? String(rawEndDate).trim() : null;
+              updates.endDate = cleanEnd;
+            }
+
+            const effStart = updates.startDate || (existingBooking.start_date ? String(existingBooking.start_date).slice(0, 10) : null);
+            const effEnd = updates.endDate !== undefined ? updates.endDate : (existingBooking.end_date ? String(existingBooking.end_date).slice(0, 10) : null);
+            if (effStart && effEnd && effEnd < effStart) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'endDate cannot be earlier than startDate.' }));
             }
 
             if (payload.notes !== undefined) {
@@ -7947,6 +8097,43 @@ const server = http.createServer(async (req, res) => {
               res.writeHead(404, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Booking not found or could not be updated.' }));
             }
+            if (repos.auditLogs && typeof repos.auditLogs.logChange === 'function' && existingBooking.customer_id) {
+              await repos.auditLogs.logChange({
+                entityType: 'booking',
+                entityId: bookingId,
+                action: 'UPDATE',
+                changedBy: adminSess.username || adminSess.user || 'admin',
+                beforeState: {
+                  customerId: existingBooking.customer_id,
+                  packageId: existingBooking.package_id || null,
+                  serviceId: existingBooking.service_id || null,
+                  frequency: existingBooking.frequency || null,
+                  totalCount: existingBooking.total_count,
+                  remainingCount: existingBooking.remaining_count,
+                  totalAmount: existingBooking.total_amount,
+                  paymentStatus: existingBooking.payment_status,
+                  startDate: existingBooking.start_date ? String(existingBooking.start_date).slice(0, 10) : null,
+                  endDate: existingBooking.end_date ? String(existingBooking.end_date).slice(0, 10) : null,
+                  status: existingBooking.status
+                },
+                afterState: {
+                  customerId: existingBooking.customer_id,
+                  packageId: updated.package_id ?? updates.packageId ?? existingBooking.package_id ?? null,
+                  serviceId: updated.service_id ?? updates.serviceId ?? existingBooking.service_id ?? null,
+                  frequency: updated.frequency ?? updates.frequency ?? existingBooking.frequency ?? null,
+                  totalCount: updated.total_count ?? updates.totalCount ?? existingBooking.total_count,
+                  remainingCount: updated.remaining_count ?? updates.remainingCount ?? existingBooking.remaining_count,
+                  totalAmount: updated.total_amount ?? updates.totalAmount ?? existingBooking.total_amount,
+                  paymentStatus: updated.payment_status ?? updates.paymentStatus ?? existingBooking.payment_status,
+                  startDate: updated.start_date ? String(updated.start_date).slice(0, 10) : (updates.startDate || null),
+                  endDate: updated.end_date ? String(updated.end_date).slice(0, 10) : (updates.endDate || null),
+                  status: updated.status ?? updates.status ?? existingBooking.status,
+                  reason: payload.reason ? String(payload.reason).trim() : undefined
+                }
+              }).catch(() => null);
+            }
+            invalidateLiveCustomersCache();
+            broadcastAdminRealtimeEvent('CUSTOMER_ASSIGNMENT_CHANGED', { action: 'updated', bookingId, customerId: existingBooking.customer_id });
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: true, booking: updated }));
           } catch (err) {

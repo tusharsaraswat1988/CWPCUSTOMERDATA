@@ -13,7 +13,9 @@
   window.CWP_ADMIN_V2 = window.CWP_ADMIN_V2 || {};
 
   const state = {
+    viewMode: 'queue', // 'queue' | 'customerWise'
     allBookings: [],
+    rawCentralBookings: [],
     filteredBookings: [],
     customers: [],
     customerMap: {},
@@ -50,8 +52,18 @@
       selectedStaffId: ''
     },
     cancelModal: {
-      jobId: null
+      jobId: null,
+      booking: null,
+      onSaved: null
     },
+    editBookingModal: {
+      booking: null,
+      mode: 'package',
+      usedCount: 0,
+      locations: [],
+      onSaved: null
+    },
+    solarTiers: [],
     failModal: {
       jobId: null
     },
@@ -332,6 +344,7 @@
     bindDetailEvents();
     bindAssignModalEvents();
     bindCreateModalEvents();
+    bindEditBookingModalEvents();
     bindCancelFailModalEvents();
 
     window.addEventListener('cwp-v2:tab-changed', (e) => {
@@ -405,11 +418,12 @@
       const rawDccBookings = (dccRes.status === 'fulfilled' && dccRes.value)
         ? (Array.isArray(dccRes.value.bookings) ? dccRes.value.bookings : [])
         : [];
+      state.rawCentralBookings = rawDccBookings;
 
-      // Adapt DCC bookings to the same shape as special jobs so the table renders them
-      const adaptedDcc = rawDccBookings.map(b => adaptDccBooking(b));
+      // Adapt central bookings (DCC plans, Solar AMCs, Car Wash/Detailing packages) to the workstation shape
+      const adaptedCentral = rawDccBookings.map(b => adaptCentralBooking(b));
 
-      state.allBookings = [...rawJobs.map(j => enrichBooking(adaptSeeJob(j))), ...adaptedDcc.map(j => enrichBooking(j))];
+      state.allBookings = [...rawJobs.map(j => enrichBooking(adaptSeeJob(j))), ...adaptedCentral.map(j => enrichBooking(j))];
       state.hasLoadedOnce = true;
 
       if (jobsRes.status === 'rejected' && dccRes.status === 'rejected') {
@@ -433,23 +447,54 @@
     }
   }
 
-  // Adapt a DCC booking record (from /bookings table) to the same shape used by service_jobs
-  function adaptDccBooking(b) {
-    const staffId = b.assigned_dcc_staff_id || b.assignedDccStaffId || null;
-    const staffName = b.assigned_dcc_staff_name || b.assignedDccStaffName || '';
-    const routeId = b.route_id || b.routeId || null;
-    const routeName = b.route_name || b.routeName || '';
+  // Adapt a central booking record (from public.bookings) to the workstation shape
+  function adaptCentralBooking(b) {
+    const resolvedCat = String(b.resolved_category || b.service_category || '').toLowerCase().trim();
+    const isSolar = b.asset_type === 'solar' || resolvedCat === 'solar';
+    const isDcc = !isSolar && (
+      resolvedCat === 'dcc' ||
+      b.frequency === 'daily' ||
+      b.frequency === 'alternate' ||
+      Boolean(b.route_id || b.routeId) ||
+      /dcc|daily/i.test(b.package_name || b.service_name || '')
+    );
+
+    const staffId = isDcc ? (b.assigned_dcc_staff_id || b.assignedDccStaffId || null) : null;
+    const staffName = isDcc ? (b.assigned_dcc_staff_name || b.assignedDccStaffName || '') : '';
+    const routeId = isDcc ? (b.route_id || b.routeId || null) : null;
+    const routeName = isDcc ? (b.route_name || b.routeName || '') : '';
     const rawBookingStatus = String(b.status || '').toLowerCase().trim();
-    let status = staffId ? 'assigned' : 'unassigned';
+    let status = isDcc ? (staffId ? 'assigned' : 'unassigned') : 'booked';
     if (rawBookingStatus === 'cancelled') status = 'cancelled';
-    const vehicle = [b.registration_no, b.car_model].filter(Boolean).join(' · ');
+    else if (rawBookingStatus === 'expired') status = 'completed';
+
+    const vehicle = isSolar ? '' : [b.registration_no, b.car_model].filter(Boolean).join(' · ');
     const totalCount = b.total_count !== null && b.total_count !== undefined ? Number(b.total_count) : 0;
     const remainingCount = b.remaining_count !== null && b.remaining_count !== undefined ? Number(b.remaining_count) : 0;
+
+    let serviceCategory = 'Daily Car Cleaning';
+    let serviceCategoryId = 'dcc';
+    if (isSolar) {
+      serviceCategory = 'Solar Panel Cleaning';
+      serviceCategoryId = 'solar_cleaning';
+    } else if (!isDcc) {
+      if (resolvedCat === 'detailing') {
+        serviceCategory = 'Detailing';
+        serviceCategoryId = 'detailing';
+      } else {
+        serviceCategory = 'Car Wash';
+        serviceCategoryId = 'car_washing';
+      }
+    }
+
     return {
       id: b.id,
       jobId: b.id,
       bookingId: b.id,
-      isDccBooking: true,
+      isCentralBooking: true,
+      isDccBooking: isDcc,
+      assetType: b.asset_type || (isSolar ? 'solar' : 'vehicle'),
+      _rawCentralBooking: b,
       routeId,
       routeName,
       routeSequenceOrder: b.route_sequence_order || null,
@@ -457,20 +502,24 @@
       customerName: b.customer_name,
       customerPhone: b.customer_phone,
       vehicle,
-      vehicleId: b.vehicle_id,
+      vehicleId: b.vehicle_id || null,
+      solarId: b.solar_id || null,
       locationId: b.location_id || null,
       packageId: b.package_id || null,
-      serviceType: b.package_name || 'Daily Car Cleaning',
-      serviceCategory: 'Daily Car Cleaning',
-      serviceCategoryId: 'dcc',
+      serviceId: b.service_id || null,
+      serviceType: b.package_name || b.service_name || serviceCategory,
+      serviceCategory,
+      serviceCategoryId,
+      frequency: b.frequency || null,
       scheduledDate: b.start_date,
       address: b.address_text,
       googleMapsUrl: b.google_maps_url,
       staffId: rawBookingStatus === 'cancelled' ? null : staffId,
       staffName: rawBookingStatus === 'cancelled' ? 'Unassigned' : (staffName || (staffId ? staffId : 'Unassigned')),
       status,
-      seaterType: b.seater_type,
-      panelCount: null,
+      rawBookingStatus,
+      seaterType: b.seater_type || null,
+      panelCount: isSolar ? (b.panel_count ?? null) : null,
       startDate: b.start_date,
       endDate: b.end_date,
       totalCount,
@@ -791,6 +840,253 @@
     renderTable();
     renderPagination();
     updateBulkBar();
+    updateViewModeBadges();
+    if (state.viewMode === 'customerWise') {
+      renderCustomerWiseBookings();
+    }
+  }
+
+  function updateViewModeBadges() {
+    const qBadge = document.getElementById('v2BkModeQueueBadge');
+    const cBadge = document.getElementById('v2BkModeCustomerBadge');
+    if (qBadge) qBadge.textContent = String(state.filteredBookings.length);
+    if (cBadge) {
+      const custIds = new Set();
+      (state.rawCentralBookings || []).forEach(b => { if (b.customer_id) custIds.add(String(b.customer_id)); });
+      (state.allBookings || []).filter(b => !b.isCentralBooking && !b.bookingId && !b.booking_id && b.customerId).forEach(b => custIds.add(String(b.customerId)));
+      cBadge.textContent = String(custIds.size);
+    }
+  }
+
+  function setViewMode(mode) {
+    state.viewMode = mode === 'customerWise' ? 'customerWise' : 'queue';
+    const isCustomerWise = state.viewMode === 'customerWise';
+    document.querySelectorAll('#v2BkViewModeTabs [data-bk-view-mode]').forEach(btn => {
+      const active = btn.getAttribute('data-bk-view-mode') === state.viewMode;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    const splitEl = document.getElementById('v2BkSplitView');
+    const cwWrap = document.getElementById('v2BkCustomerWiseWrap');
+    const kpiEl = document.getElementById('v2BkKpiStrip');
+    const bulkEl = document.getElementById('v2BkBulkBar');
+    const dateGroup = document.querySelector('.cwp-v2-bk-date-filter-group');
+    const staffWrap = document.getElementById('v2BkFilterStaffWrap');
+    const routeEl = document.getElementById('v2BkFilterRoute');
+
+    if (splitEl) splitEl.style.display = isCustomerWise ? 'none' : '';
+    if (cwWrap) cwWrap.hidden = !isCustomerWise;
+    if (kpiEl) kpiEl.style.display = isCustomerWise ? 'none' : '';
+    if (bulkEl && isCustomerWise) bulkEl.hidden = true;
+    if (dateGroup) dateGroup.style.display = isCustomerWise ? 'none' : '';
+    if (staffWrap) staffWrap.style.display = isCustomerWise ? 'none' : '';
+    if (routeEl) routeEl.style.display = isCustomerWise ? 'none' : '';
+
+    if (isCustomerWise) {
+      renderCustomerWiseBookings();
+    } else {
+      applyFiltersAndRender();
+    }
+  }
+
+  function renderCustomerWiseBookings() {
+    const wrap = document.getElementById('v2BkCustomerWiseWrap');
+    if (!wrap) return;
+
+    const q = state.searchQuery.trim().toLowerCase();
+    const selectedServices = state.filters.services || [];
+    const statusFilter = state.filters.status || 'all';
+
+    const formatFreq = (freq) => {
+      const f = String(freq || '').toLowerCase();
+      if (f === 'daily') return 'Daily';
+      if (f === 'alternate') return 'Alternate Days';
+      if (f === 'weekly') return 'Weekly';
+      if (f === 'biweekly') return 'Every 2 Weeks';
+      if (f === 'monthly') return 'Monthly';
+      if (f === 'one_time' || !f) return 'One-Time';
+      return freq;
+    };
+
+    const getCatBadge = (catId) => {
+      if (catId === 'solar_cleaning') return { label: 'Solar Cleaning', bg: '#fffbeb', color: '#b45309' };
+      if (catId === 'dcc') return { label: 'Daily Car Cleaning', bg: '#eff6ff', color: '#1d4ed8' };
+      if (catId === 'detailing') return { label: 'Detailing', bg: '#f5f3ff', color: '#6d28d9' };
+      return { label: 'Car Wash', bg: '#f0f9ff', color: '#0369a1' };
+    };
+
+    const centralAdapted = (state.rawCentralBookings || []).map(b => adaptCentralBooking(b));
+    const standaloneJobs = (state.allBookings || []).filter(b => !b.isCentralBooking && !b.bookingId && !b.booking_id);
+    const allEntries = [...centralAdapted, ...standaloneJobs];
+
+    const matchesService = (entry) => {
+      if (!selectedServices.length) return true;
+      return selectedServices.some(svc => {
+        if (svc === 'daily_car_cleaning') return entry.serviceCategoryId === 'dcc' || entry.isDccBooking;
+        return entry.serviceCategoryId === svc;
+      });
+    };
+
+    const matchesStatus = (entry) => {
+      if (!statusFilter || statusFilter === 'all') return true;
+      const rawSt = String(entry.rawBookingStatus || entry.status || '').toLowerCase();
+      if (statusFilter === 'assigned' || statusFilter === 'unassigned') {
+        return rawSt === 'active' || rawSt === statusFilter;
+      }
+      if (statusFilter === 'completed') {
+        return rawSt === 'completed' || rawSt === 'verified' || rawSt === 'expired';
+      }
+      return rawSt === statusFilter;
+    };
+
+    const filteredEntries = allEntries.filter(entry => {
+      if (!matchesService(entry)) return false;
+      if (!matchesStatus(entry)) return false;
+      if (!q) return true;
+      const cust = state.customerMap[entry.customerId] || {};
+      const hay = [
+        entry.customerName,
+        entry.customerPhone,
+        entry.customerCode,
+        cust.customerCode,
+        cust.phone,
+        entry.vehicle,
+        entry.serviceType,
+        entry.serviceCategory,
+        entry.address,
+        entry.notes
+      ].filter(Boolean).join(' ').toLowerCase();
+      return hay.includes(q);
+    });
+
+    // Group by customerId
+    const groupsMap = new Map();
+    filteredEntries.forEach(entry => {
+      const cid = String(entry.customerId || entry.customerName || 'unknown');
+      if (!groupsMap.has(cid)) {
+        const cust = state.customerMap[cid] || {};
+        groupsMap.set(cid, {
+          customerId: entry.customerId,
+          customerName: entry.customerName || cust.customerName || cust.name || 'Customer',
+          customerPhone: entry.customerPhone || cust.phone || cust.customerNumber || '',
+          customerCode: entry.customerCode || cust.customerCode || '',
+          address: entry.address || cust.address || '',
+          entries: []
+        });
+      }
+      groupsMap.get(cid).entries.push(entry);
+    });
+
+    // Also surface matching customers with zero bookings yet when searching
+    if (q) {
+      (state.customers || []).forEach(c => {
+        const cid = String(c.id || '');
+        if (!cid || groupsMap.has(cid)) return;
+        const hay = [c.customerName, c.name, c.phone, c.customerNumber, c.customerCode, c.address, c.vehicle]
+          .filter(Boolean).join(' ').toLowerCase();
+        if (hay.includes(q)) {
+          groupsMap.set(cid, {
+            customerId: cid,
+            customerName: c.customerName || c.name || 'Customer',
+            customerPhone: c.phone || c.customerNumber || '',
+            customerCode: c.customerCode || '',
+            address: c.address || '',
+            entries: []
+          });
+        }
+      });
+    }
+
+    const groups = Array.from(groupsMap.values()).sort((a, b) =>
+      String(a.customerName || '').localeCompare(String(b.customerName || ''))
+    );
+
+    if (groups.length === 0) {
+      wrap.innerHTML = `
+        <div style="background:#fff; border:1px solid #e2e8f0; border-radius:10px; padding:36px; text-align:center; color:#64748b;">
+          <span class="material-symbols-outlined" style="font-size:32px; opacity:0.6; display:block; margin:0 auto 8px;">group_off</span>
+          <div style="font-weight:600; color:#334155;">No customer bookings match the current filters</div>
+          <div style="font-size:12px; margin-top:4px;">Try clearing the search/service filter or click Create Booking above.</div>
+        </div>
+      `;
+      return;
+    }
+
+    wrap.innerHTML = groups.map(g => {
+      const activeCount = g.entries.filter(e => String(e.rawBookingStatus || e.status).toLowerCase() === 'active' || (!e.isCentralBooking && !isTerminalBooking(e))).length;
+      const rowsHtml = g.entries.length === 0
+        ? `<div class="cwp-v2-bk-cw-row"><span style="font-size:12px; color:#64748b;">No bookings recorded for this customer yet. Click <strong>Create Booking</strong> to add one.</span></div>`
+        : g.entries.map(entry => {
+          const catBadge = getCatBadge(entry.serviceCategoryId);
+          const isCentral = Boolean(entry.isCentralBooking);
+          const rawSt = isCentral ? String(entry.rawBookingStatus || 'active').toLowerCase() : normalizeStatus(entry.status, entry.staffId, entry.staffName);
+          const statusCls = rawSt === 'active' || rawSt === 'completed' || rawSt === 'verified'
+            ? 'is-completed'
+            : (rawSt === 'cancelled' || rawSt === 'unable_to_complete' ? 'is-exception' : 'is-assigned');
+          const assetLabel = entry.panelCount ? `${entry.panelCount} Solar Panels` : (entry.vehicle || 'Standard Asset');
+          const dateLabel = isCentral
+            ? `${formatDateDisplay(entry.startDate)}${entry.endDate ? ` → ${formatDateDisplay(entry.endDate)}` : ''}`
+            : `${formatDateDisplay(entry.scheduledDate)}${entry.scheduledTime ? ` · ${entry.scheduledTime}` : ''}`;
+          const amtLabel = entry.totalAmount !== undefined && entry.totalAmount !== null
+            ? `₹${Number(entry.totalAmount).toLocaleString('en-IN')}`
+            : '';
+          const payLabel = entry.paymentStatus ? `Payment: ${entry.paymentStatus}` : '';
+          const usageLabel = isCentral && entry.totalCount > 0
+            ? `Visits: ${entry.consumedCount}/${entry.totalCount} Used · ${entry.remainingCount} Left`
+            : '';
+          const freqLabel = isCentral && entry.frequency ? `Schedule: ${formatFreq(entry.frequency)}` : '';
+          const subText = [assetLabel, freqLabel, dateLabel, amtLabel, payLabel, usageLabel].filter(Boolean).join(' · ');
+
+          let actionHtml = '';
+          if (isCentral) {
+            actionHtml += `<button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" data-bk-cw-edit="${escapeHtml(entry.id)}"><span class="material-symbols-outlined" style="font-size:14px;">edit</span><span>Edit Booking</span></button>`;
+            if (rawSt === 'active' && !entry.isDccBooking && entry.remainingCount > 0) {
+              actionHtml += `<button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-xs" data-bk-cw-redeem="${escapeHtml(entry.id)}">+ Schedule Visit (${entry.remainingCount})</button>`;
+            }
+            if (rawSt === 'active') {
+              actionHtml += `<button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" style="color:#dc2626;" data-bk-cw-cancel="${escapeHtml(entry.id)}">Cancel</button>`;
+            }
+          } else {
+            actionHtml += `<button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" data-bk-cw-open-job="${escapeHtml(entry.id)}">Manage Visit</button>`;
+          }
+
+          return `
+            <div class="cwp-v2-bk-cw-row">
+              <div class="cwp-v2-bk-cw-row-main">
+                <div class="cwp-v2-bk-cw-row-title">
+                  <span>${escapeHtml(entry.serviceType || catBadge.label)}</span>
+                  <span style="font-size:10px; font-weight:600; padding:1px 7px; border-radius:999px; background:${catBadge.bg}; color:${catBadge.color};">${escapeHtml(catBadge.label)}</span>
+                  <span class="cwp-v2-bk-status ${statusCls}">${escapeHtml(rawSt)}</span>
+                </div>
+                <div class="cwp-v2-bk-cw-row-sub">${escapeHtml(subText)}</div>
+              </div>
+              <div class="cwp-v2-bk-cw-row-actions">${actionHtml}</div>
+            </div>
+          `;
+        }).join('');
+
+      return `
+        <div class="cwp-v2-bk-cw-card">
+          <div class="cwp-v2-bk-cw-head">
+            <div class="cwp-v2-bk-cw-cust-info">
+              <div class="cwp-v2-bk-cw-cust-name">
+                <span>${escapeHtml(g.customerName)}</span>
+                ${g.customerCode ? `<span class="cwp-v2-badge is-neutral" style="font-size:10.5px;">${escapeHtml(g.customerCode)}</span>` : ''}
+                <span class="cwp-v2-badge is-info" style="font-size:10.5px;">${g.entries.length} Booking${g.entries.length === 1 ? '' : 's'}${activeCount ? ` (${activeCount} active)` : ''}</span>
+              </div>
+              <div class="cwp-v2-bk-cw-cust-meta">${escapeHtml([g.customerPhone, g.address].filter(Boolean).join(' · ') || '—')}</div>
+            </div>
+            <div class="cwp-v2-bk-cw-head-actions">
+              ${g.customerId ? `
+                <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" data-bk-cw-profile="${escapeHtml(g.customerId)}">Open Customer</button>
+                <button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-xs" data-bk-cw-create="${escapeHtml(g.customerId)}">+ Create Booking</button>
+              ` : ''}
+            </div>
+          </div>
+          <div class="cwp-v2-bk-cw-rows">${rowsHtml}</div>
+        </div>
+      `;
+    }).join('');
   }
 
   function renderTable() {
@@ -805,12 +1101,27 @@
     const pageItems = state.filteredBookings.slice(startIdx, startIdx + pageSize);
 
     if (pageItems.length === 0) {
+      const q = state.searchQuery.trim().toLowerCase();
+      const hiddenMatches = q
+        ? (state.allBookings || []).filter(b => {
+            const hay = [b.customerName, b.customerPhone, b.customerCode, b.vehicle, b.serviceCategory, b.serviceType, b.address, b.routeName, b.staffName, b.packageCode]
+              .filter(Boolean).join(' ').toLowerCase();
+            return hay.includes(q);
+          }).length
+        : 0;
+      const hintActions = hiddenMatches > 0
+        ? `<div style="margin-top:10px; display:flex; justify-content:center; gap:8px; flex-wrap:wrap;">
+             <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" id="v2BkEmptyShowAllBtn">Show All Dates (${hiddenMatches} match${hiddenMatches === 1 ? '' : 'es'})</button>
+             <button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-xs" id="v2BkEmptyCustomerWiseBtn">View Customer-Wise Bookings</button>
+           </div>`
+        : `<div style="margin-top:8px;"><button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" id="v2BkEmptyCustomerWiseBtn">View Customer-Wise Bookings</button></div>`;
       tbody.innerHTML = `
         <tr>
           <td colspan="9" style="text-align:center; padding:32px; color:#64748b;">
             <span class="material-symbols-outlined" style="font-size:28px; display:block; margin:0 auto 6px; opacity:0.6;">event_busy</span>
             <div style="font-weight:600; color:#334155;">No bookings match the current filters</div>
-            <div style="font-size:11.5px; margin-top:2px;">Try clearing filters or create a new booking</div>
+            <div style="font-size:11.5px; margin-top:2px;">${hiddenMatches > 0 ? `${hiddenMatches} booking(s) for "${escapeHtml(state.searchQuery.trim())}" exist under All Dates or Customer-Wise view.` : 'Try clearing filters or create a booking'}</div>
+            ${hintActions}
           </td>
         </tr>
       `;
@@ -840,9 +1151,12 @@
       const isRouteManaged = Boolean(b.isDccBooking && b.routeId);
       const endIso = b.endDate ? extractBookingDateIso(b.endDate) : '';
       const isExpired = Boolean(endIso && endIso < getTodayIso());
-      const hasWashCredits = Boolean(!isExpired && b.remainingCount > 0 && (b.isDccBooking ? /wash/i.test(b.serviceType || '') : Boolean(b.bookingId || b.booking_id)));
+      const hasWashCredits = Boolean(!isExpired && b.remainingCount > 0 && ((b.isDccBooking || b.isCentralBooking) ? (b.serviceCategoryId === 'solar_cleaning' || /wash|solar|detail/i.test(b.serviceType || '')) : Boolean(b.bookingId || b.booking_id)));
       const redeemBtn = hasWashCredits
         ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-sm" style="color:#0284c7; border:1px solid #bae6fd; background:#f0f9ff; margin-right:4px;" data-bk-action="redeem-wash" data-job-id="${escapeHtml(id)}" title="Schedule 1 included visit from this package">+ Visit (${b.remainingCount})</button>`
+        : '';
+      const editPlanBtn = b.isCentralBooking
+        ? `<button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" style="margin-right:4px;" data-bk-action="edit-booking" data-job-id="${escapeHtml(id)}" title="Edit booking plan, visits, pricing or convert AMC to One-Time">Edit</button>`
         : '';
       const normSt = normalizeStatus(b.status, b.staffId, b.staffName);
       const verifyBtn = normSt === 'completed'
@@ -851,16 +1165,20 @@
       const actionBtn = terminal
         ? `${verifyBtn}<button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-sm" data-bk-action="view" data-job-id="${escapeHtml(id)}">View</button>`
         : (isRouteManaged
-          ? `${redeemBtn}<button type="button" class="cwp-v2-btn ${unassigned ? 'cwp-v2-btn-primary' : 'cwp-v2-btn-secondary'} cwp-v2-btn-sm" data-bk-action="manage-route" data-route-id="${escapeHtml(b.routeId)}" title="Managed via DCC Route Plan (${escapeHtml(b.routeName || 'Route')})">${unassigned ? 'Assign Route' : 'Route Plan'}</button>`
-          : `${redeemBtn}<button type="button" class="cwp-v2-btn ${unassigned ? 'cwp-v2-btn-primary' : 'cwp-v2-btn-secondary'} cwp-v2-btn-sm" data-bk-action="assign" data-job-id="${escapeHtml(id)}">${actionLabel}</button>`);
+          ? `${redeemBtn}${editPlanBtn}<button type="button" class="cwp-v2-btn ${unassigned ? 'cwp-v2-btn-primary' : 'cwp-v2-btn-secondary'} cwp-v2-btn-sm" data-bk-action="manage-route" data-route-id="${escapeHtml(b.routeId)}" title="Managed via DCC Route Plan (${escapeHtml(b.routeName || 'Route')})">${unassigned ? 'Assign Route' : 'Route Plan'}</button>`
+          : (b.isCentralBooking && !b.isDccBooking
+            ? `${redeemBtn}${editPlanBtn}<button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-sm" data-bk-action="view" data-job-id="${escapeHtml(id)}">View</button>`
+            : `${redeemBtn}${editPlanBtn}<button type="button" class="cwp-v2-btn ${unassigned ? 'cwp-v2-btn-primary' : 'cwp-v2-btn-secondary'} cwp-v2-btn-sm" data-bk-action="assign" data-job-id="${escapeHtml(id)}">${actionLabel}</button>`));
 
       const typeBadge = b.isDccBooking
         ? '<span style="display:inline-block; font-size:10px; font-weight:600; padding:1px 6px; border-radius:4px; background:#eff6ff; color:#1d4ed8; margin-right:4px;">DCC Plan</span>'
-        : (b.booking_id || b.bookingId
-          ? '<span style="display:inline-block; font-size:10px; font-weight:600; padding:1px 6px; border-radius:4px; background:#f0fdf4; color:#15803d; margin-right:4px;">Package Wash</span>'
-          : '<span style="display:inline-block; font-size:10px; font-weight:600; padding:1px 6px; border-radius:4px; background:#f8fafc; color:#475569; margin-right:4px;">On-Demand</span>');
-      const washBalanceText = (b.isDccBooking && (b.totalCount > 0 || /wash/i.test(b.serviceType || '')))
-        ? ` • Washes: ${b.consumedCount || 0}/${b.totalCount || 0} Used, ${b.remainingCount || 0} Left`
+        : (b.isCentralBooking
+          ? '<span style="display:inline-block; font-size:10px; font-weight:600; padding:1px 6px; border-radius:4px; background:#fffbeb; color:#b45309; margin-right:4px;">Plan / AMC</span>'
+          : (b.booking_id || b.bookingId
+            ? '<span style="display:inline-block; font-size:10px; font-weight:600; padding:1px 6px; border-radius:4px; background:#f0fdf4; color:#15803d; margin-right:4px;">Package Visit</span>'
+            : '<span style="display:inline-block; font-size:10px; font-weight:600; padding:1px 6px; border-radius:4px; background:#f8fafc; color:#475569; margin-right:4px;">On-Demand</span>'));
+      const washBalanceText = (b.isCentralBooking && (b.totalCount > 0 || /wash|solar/i.test(b.serviceType || '')))
+        ? ` • Visits: ${b.consumedCount || 0}/${b.totalCount || 0} Used, ${b.remainingCount || 0} Left`
         : '';
 
       return `
@@ -969,6 +1287,7 @@
     const requestedId = state.pendingNavigationBookingId;
     const requestedStaffId = state.pendingNavigationStaffId;
     if (!requestedId && !requestedStaffId) return;
+    if (state.viewMode !== 'queue') setViewMode('queue');
     const booking = requestedId
       ? state.allBookings.find(item => String(item.id || item.jobId) === requestedId)
       : null;
@@ -1145,8 +1464,24 @@
 
     const id = b.id || b.jobId;
     const isRouteManaged = Boolean(b.isDccBooking && b.routeId);
+    const parentBookingId = !b.isCentralBooking ? (b.bookingId || b.booking_id || null) : null;
     let btns = '';
-    if (normSt === 'completed' && !b.isDccBooking) {
+    if (b.isCentralBooking) {
+      btns += `
+        <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-detail-act="edit-booking" data-job-id="${escapeHtml(id)}">
+          <span class="material-symbols-outlined" style="font-size:15px;">edit</span>
+          <span>Edit Booking</span>
+        </button>
+      `;
+    } else if (parentBookingId) {
+      btns += `
+        <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-detail-act="edit-parent-booking" data-booking-id="${escapeHtml(parentBookingId)}" data-customer-id="${escapeHtml(b.customerId || '')}">
+          <span class="material-symbols-outlined" style="font-size:15px;">edit_note</span>
+          <span>Edit Plan / Booking</span>
+        </button>
+      `;
+    }
+    if (normSt === 'completed' && !b.isCentralBooking) {
       btns += `
         <button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-sm" data-detail-act="verify" data-job-id="${escapeHtml(id)}">
           <span class="material-symbols-outlined" style="font-size:15px;">verified</span>
@@ -1154,55 +1489,75 @@
         </button>
       `;
     } else if (!terminal) {
-      if (isRouteManaged) {
-        btns += `
-          <button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-sm" data-detail-act="manage-route" data-route-id="${escapeHtml(b.routeId)}">
-            <span class="material-symbols-outlined" style="font-size:15px;">route</span>
-            <span>Manage in Route Plan</span>
-          </button>
-        `;
-      } else {
-        btns += `
-          <button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-sm" data-detail-act="assign" data-job-id="${escapeHtml(id)}">
-            <span class="material-symbols-outlined" style="font-size:15px;">assignment_ind</span>
-            <span>${unassigned ? 'Assign Staff' : 'Reassign'}</span>
-          </button>
-        `;
-        if (!b.seeManaged && !unassigned && normSt === 'assigned') {
+      if (b.isCentralBooking && !b.isDccBooking) {
+        if (b.remainingCount > 0) {
           btns += `
-            <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-detail-act="unassign" data-job-id="${escapeHtml(id)}">
-              <span>Unassign</span>
+            <button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-sm" data-detail-act="redeem-visit" data-job-id="${escapeHtml(id)}">
+              <span class="material-symbols-outlined" style="font-size:15px;">add_task</span>
+              <span>Schedule Visit (${escapeHtml(String(b.remainingCount))} left)</span>
             </button>
           `;
         }
-      }
-      if (!b.isDccBooking) {
         btns += `
-          <button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-sm" data-detail-act="manual-complete" data-job-id="${escapeHtml(id)}" title="Mark completed manually by Admin">
-            <span class="material-symbols-outlined" style="font-size:15px;">task_alt</span>
-            <span>Mark Completed</span>
-          </button>
-        `;
-      }
-      if (normSt === 'assigned' || normSt === 'in_progress') {
-        btns += `
-          <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-detail-act="fail" data-job-id="${escapeHtml(id)}">
-            <span>Unable to Complete</span>
-          </button>
-        `;
-      }
-      if (normSt !== 'in_progress') {
-        btns += `
-          <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-detail-act="reschedule" data-job-id="${escapeHtml(id)}">
-            <span class="material-symbols-outlined" style="font-size:15px;">event_repeat</span>
-            <span>Reschedule</span>
-          </button>
           <button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-sm" style="color:#dc2626;" data-detail-act="cancel" data-job-id="${escapeHtml(id)}">
             <span>Cancel Booking</span>
           </button>
         `;
+      } else {
+        if (isRouteManaged) {
+          btns += `
+            <button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-sm" data-detail-act="manage-route" data-route-id="${escapeHtml(b.routeId)}">
+              <span class="material-symbols-outlined" style="font-size:15px;">route</span>
+              <span>Manage in Route Plan</span>
+            </button>
+          `;
+        } else {
+          btns += `
+            <button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-sm" data-detail-act="assign" data-job-id="${escapeHtml(id)}">
+              <span class="material-symbols-outlined" style="font-size:15px;">assignment_ind</span>
+              <span>${unassigned ? 'Assign Staff' : 'Reassign'}</span>
+            </button>
+          `;
+          if (!b.seeManaged && !unassigned && normSt === 'assigned') {
+            btns += `
+              <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-detail-act="unassign" data-job-id="${escapeHtml(id)}">
+                <span>Unassign</span>
+              </button>
+            `;
+          }
+        }
+        if (!b.isCentralBooking) {
+          btns += `
+            <button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-sm" data-detail-act="manual-complete" data-job-id="${escapeHtml(id)}" title="Mark completed manually by Admin">
+              <span class="material-symbols-outlined" style="font-size:15px;">task_alt</span>
+              <span>Mark Completed</span>
+            </button>
+          `;
+        }
+        if (!b.isCentralBooking && (normSt === 'assigned' || normSt === 'in_progress')) {
+          btns += `
+            <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-detail-act="fail" data-job-id="${escapeHtml(id)}">
+              <span>Unable to Complete</span>
+            </button>
+          `;
+        }
+        if (normSt !== 'in_progress') {
+          if (!b.isCentralBooking) {
+            btns += `
+              <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-detail-act="reschedule" data-job-id="${escapeHtml(id)}">
+                <span class="material-symbols-outlined" style="font-size:15px;">event_repeat</span>
+                <span>Reschedule</span>
+              </button>
+            `;
+          }
+          btns += `
+            <button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-sm" style="color:#dc2626;" data-detail-act="cancel" data-job-id="${escapeHtml(id)}">
+              <span>Cancel Booking</span>
+            </button>
+          `;
+        }
       }
-    } else if (!b.isDccBooking && (normSt === 'cancelled' || normSt === 'unable_to_complete')) {
+    } else if (!b.isCentralBooking && (normSt === 'cancelled' || normSt === 'unable_to_complete')) {
       btns += `
         <button type="button" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-sm" data-detail-act="reschedule" data-job-id="${escapeHtml(id)}">
           <span class="material-symbols-outlined" style="font-size:15px;">event_repeat</span>
@@ -2554,10 +2909,11 @@
     ctxEl.hidden = false;
   }
 
-  async function openCancelModal(jobId) {
+  async function openCancelModal(jobId, opts = {}) {
     state.cancelModal.jobId = jobId;
-    const b = state.allBookings.find(item => (item.id || item.jobId) === jobId) || null;
+    const b = opts.booking || state.allBookings.find(item => (item.id || item.jobId) === jobId) || null;
     state.cancelModal.booking = b;
+    state.cancelModal.onSaved = typeof opts.onSaved === 'function' ? opts.onSaved : null;
 
     const form = document.getElementById('v2BkCancelForm');
     if (form) form.reset();
@@ -2567,7 +2923,7 @@
     });
 
     const defaultMode = 'waive';
-    const baseAmt = b ? Math.max(0, Number(b.totalAmount || b.price || 0)) : 0;
+    const baseAmt = b ? Math.max(0, Number(b.totalAmount ?? b.total_amount ?? b.price ?? 0)) : 0;
     syncCancelSettlementUi(defaultMode, baseAmt);
     renderCancelContextBanner(b, null);
 
@@ -2575,7 +2931,7 @@
       window.CWP_ADMIN_V2.overlay.open('v2ModalCancelBooking');
     }
 
-    if (b && b.isDccBooking) {
+    if (b && (b.isDccBooking || b.isCentralBooking)) {
       try {
         const preview = await window.CWP_ADMIN_V2.api.request('getBookingCancellationPreview', {
           bookingId: b.bookingId || b.id
@@ -2594,6 +2950,12 @@
         // Non-blocking preview fallback
       }
     }
+  }
+
+  function openCancelCentralBooking(rawBooking, opts = {}) {
+    if (!rawBooking || !rawBooking.id) return;
+    const adapted = adaptCentralBooking(rawBooking);
+    return openCancelModal(adapted.id, { booking: adapted, onSaved: opts.onSaved });
   }
 
   async function submitCancelModal(e) {
@@ -2615,16 +2977,16 @@
       : (rawAmt !== undefined && rawAmt !== '' ? Math.max(0, Number(rawAmt) || 0) : undefined);
 
     const b = state.cancelModal.booking || state.allBookings.find(item => (item.id || item.jobId) === state.cancelModal.jobId);
-    const isDcc = Boolean(b && b.isDccBooking);
+    const isCentral = Boolean(b && (b.isDccBooking || b.isCentralBooking));
 
     const submitBtn = document.getElementById('v2BkCancelSubmitBtn');
     state.isSubmitting = true;
     try {
       await window.CWP_ADMIN_V2.api.withLoadingButton(submitBtn, async () => {
-        if (isDcc) {
+        if (isCentral) {
           await window.CWP_ADMIN_V2.api.request('cancelAndSettleBooking', {
             bookingId: b.bookingId || b.id,
-            isDccBooking: true,
+            isDccBooking: Boolean(b.isDccBooking),
             reason,
             remarks,
             settlementMode,
@@ -2643,7 +3005,12 @@
         if (window.CWP_ADMIN_V2.overlay) {
           window.CWP_ADMIN_V2.overlay.close('v2ModalCancelBooking');
         }
-        await loadData();
+        if (state.hasLoadedOnce) await loadData();
+        if (typeof state.cancelModal.onSaved === 'function') {
+          const cb = state.cancelModal.onSaved;
+          state.cancelModal.onSaved = null;
+          await cb();
+        }
       });
     } catch (err) {
       showToast(err.message || 'Failed to cancel booking.', 'error');
@@ -2700,6 +3067,78 @@
   function bindToolbarEvents() {
     document.getElementById('v2BkBtnRefresh')?.addEventListener('click', () => loadData());
     document.getElementById('v2BkBtnNewBooking')?.addEventListener('click', () => openCreateModal());
+
+    document.getElementById('v2BkViewModeTabs')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-bk-view-mode]');
+      if (!btn) return;
+      setViewMode(btn.getAttribute('data-bk-view-mode'));
+    });
+
+    document.getElementById('v2BkCustomerWiseWrap')?.addEventListener('click', (e) => {
+      const editBtn = e.target.closest('[data-bk-cw-edit]');
+      if (editBtn) {
+        const bid = editBtn.getAttribute('data-bk-cw-edit');
+        const raw = (state.rawCentralBookings || []).find(b => String(b.id) === String(bid));
+        openEditBookingModal(raw || bid);
+        return;
+      }
+      const redeemBtn = e.target.closest('[data-bk-cw-redeem]');
+      if (redeemBtn) {
+        const bid = redeemBtn.getAttribute('data-bk-cw-redeem');
+        const raw = (state.rawCentralBookings || []).find(b => String(b.id) === String(bid));
+        if (raw && raw.customer_id) openCreateAndRedeem(raw.customer_id, raw.id);
+        return;
+      }
+      const cancelBtn = e.target.closest('[data-bk-cw-cancel]');
+      if (cancelBtn) {
+        const bid = cancelBtn.getAttribute('data-bk-cw-cancel');
+        const raw = (state.rawCentralBookings || []).find(b => String(b.id) === String(bid));
+        if (raw) openCancelCentralBooking(raw);
+        return;
+      }
+      const createBtn = e.target.closest('[data-bk-cw-create]');
+      if (createBtn) {
+        openCreateModal(createBtn.getAttribute('data-bk-cw-create'));
+        return;
+      }
+      const profileBtn = e.target.closest('[data-bk-cw-profile]');
+      if (profileBtn) {
+        const cid = profileBtn.getAttribute('data-bk-cw-profile');
+        if (window.CWP_ADMIN_V2.shell && typeof window.CWP_ADMIN_V2.shell.navigateTo === 'function') {
+          window.CWP_ADMIN_V2.shell.navigateTo('records');
+        }
+        if (window.CWP_ADMIN_V2.customers && typeof window.CWP_ADMIN_V2.customers.selectCustomer === 'function') {
+          window.CWP_ADMIN_V2.customers.selectCustomer(cid);
+        }
+        return;
+      }
+      const openJobBtn = e.target.closest('[data-bk-cw-open-job]');
+      if (openJobBtn) {
+        const jid = openJobBtn.getAttribute('data-bk-cw-open-job');
+        setViewMode('queue');
+        state.filters.datePreset = 'all';
+        state.filters.status = 'all';
+        syncDateFilterUi();
+        applyFiltersAndRender();
+        openDetail(jid);
+      }
+    });
+
+    document.getElementById('v2BkTableBody')?.addEventListener('click', (e) => {
+      if (e.target.closest('#v2BkEmptyShowAllBtn')) {
+        state.filters.datePreset = 'all';
+        state.filters.status = 'all';
+        const stEl = document.getElementById('v2BkFilterStatus');
+        if (stEl) stEl.value = 'all';
+        syncDateFilterUi();
+        updateKpis();
+        applyFiltersAndRender();
+        return;
+      }
+      if (e.target.closest('#v2BkEmptyCustomerWiseBtn')) {
+        setViewMode('customerWise');
+      }
+    });
 
     document.querySelectorAll('#v2BkKpiStrip .cwp-v2-bk-kpi-card').forEach(card => {
       card.addEventListener('click', () => {
@@ -2924,6 +3363,7 @@
           const jobId = actBtn.getAttribute('data-job-id');
           if (act === 'assign') openAssignModal([jobId]);
           else if (act === 'manage-route') openRoutePlanForBooking(actBtn.getAttribute('data-route-id'));
+          else if (act === 'edit-booking') openEditBookingModal(jobId);
           else if (act === 'view') openDetail(jobId);
           else if (act === 'verify') {
             (async () => {
@@ -3048,6 +3488,18 @@
       const jobId = btn.getAttribute('data-job-id');
       if (act === 'assign') openAssignModal([jobId]);
       else if (act === 'manage-route') openRoutePlanForBooking(btn.getAttribute('data-route-id'));
+      else if (act === 'edit-booking') openEditBookingModal(jobId);
+      else if (act === 'edit-parent-booking') {
+        const parentId = btn.getAttribute('data-booking-id');
+        const custId = btn.getAttribute('data-customer-id');
+        if (parentId) openEditBookingModal(parentId, { customerId: custId });
+      }
+      else if (act === 'redeem-visit') {
+        const targetBooking = state.allBookings.find(b => (b.id || b.jobId) === jobId);
+        if (targetBooking && targetBooking.customerId) {
+          openCreateAndRedeem(targetBooking.customerId, targetBooking.bookingId || targetBooking.id);
+        }
+      }
       else if (act === 'unassign') handleUnassignJob(jobId);
       else if (act === 'reschedule') openRescheduleModal(jobId);
       else if (act === 'cancel') openCancelModal(jobId);
@@ -3270,6 +3722,507 @@
     }
   }
 
+  // -------------------------------------------------------------------------
+  // EDIT CENTRAL BOOKING MODAL (AMC <-> ONE-TIME, VISITS, PRICING & DATES)
+  // -------------------------------------------------------------------------
+  async function loadEditBookingCatalogs() {
+    await Promise.all([
+      loadSeeServicesForBooking(false),
+      ensureStaffLoaded(),
+      (async () => {
+        if (Array.isArray(state.solarTiers) && state.solarTiers.length > 0) return;
+        try {
+          const res = await window.CWP_ADMIN_V2.api.request('getSolarPricingTiers', {});
+          const tiers = Array.isArray(res) ? res : (res?.tiers || []);
+          state.solarTiers = tiers.filter(t => t && t.is_active !== false);
+        } catch (_e) {
+          state.solarTiers = [];
+        }
+      })()
+    ]);
+  }
+
+  function calculateSolarTierPriceLocal(panelCount, isAmc, visitCount) {
+    const panels = Math.max(1, parseInt(panelCount, 10) || 1);
+    const visits = Math.max(1, parseInt(visitCount, 10) || 1);
+    const tiers = (state.solarTiers || []).filter(t =>
+      Number(t.min_panels) <= panels && (t.max_panels === null || t.max_panels === undefined || Number(t.max_panels) >= panels)
+    ).sort((a, b) => Number(a.min_panels) - Number(b.min_panels));
+    const tier = tiers[0] || null;
+    if (tier) {
+      const perPanel = Number(tier.per_panel_rate || 0);
+      const floor = isAmc ? Number(tier.min_billing_amc || 0) : Number(tier.min_billing_onetime || 0);
+      const perVisit = Math.max(floor, panels * perPanel);
+      return {
+        perVisit,
+        total: perVisit * visits,
+        tierName: tier.tier_name,
+        perPanel,
+        floor
+      };
+    }
+    // Fallback matching v2-bookings default solar bracket
+    let fallbackPerVisit = 600;
+    if (panels <= 15) fallbackPerVisit = Math.max(isAmc ? 500 : 600, panels * 60);
+    else if (panels <= 30) fallbackPerVisit = Math.max(isAmc ? 499 : 600, panels * 35);
+    else if (panels <= 50) fallbackPerVisit = Math.max(800, panels * 50);
+    else if (panels <= 100) fallbackPerVisit = Math.max(1199, panels * 25);
+    else fallbackPerVisit = Math.max(800, panels * 45);
+    return {
+      perVisit: fallbackPerVisit,
+      total: fallbackPerVisit * visits,
+      tierName: 'Standard Tier',
+      perPanel: null,
+      floor: null
+    };
+  }
+
+  function computeSuggestedEditBookingPrice(autoApplyAmount = false) {
+    const b = state.editBookingModal.booking;
+    if (!b) return;
+    const mode = state.editBookingModal.mode;
+    const freq = document.getElementById('v2BkEditFrequency')?.value || 'one_time';
+    const totalCount = Math.max(0, parseInt(document.getElementById('v2BkEditTotalCount')?.value, 10) || 0);
+    const amountEl = document.getElementById('v2BkEditTotalAmount');
+    const hintEl = document.getElementById('v2BkEditPriceHint');
+
+    let suggested = null;
+    let hintText = '';
+
+    if (b.asset_type === 'solar') {
+      const panels = Number(b.panel_count || 0);
+      const isAmc = mode === 'package' && freq !== 'one_time';
+      if (panels > 0) {
+        const quote = calculateSolarTierPriceLocal(panels, isAmc, Math.max(1, totalCount));
+        suggested = quote.total;
+        hintText = `${panels} panels · ₹${quote.perVisit.toLocaleString('en-IN')}/visit × ${Math.max(1, totalCount)} = ₹${quote.total.toLocaleString('en-IN')}`;
+      }
+    } else {
+      const is5Plus = b.seater_type === '5_plus_seater';
+      if (mode === 'package') {
+        const pkgId = document.getElementById('v2BkEditPackageId')?.value;
+        const pkg = (state.seePackages || []).find(p => String(p.id) === String(pkgId));
+        if (pkg && pkg.price_5_seater !== null && pkg.price_5_seater !== undefined) {
+          suggested = is5Plus ? Number(pkg.price_5_plus_seater ?? pkg.price_5_seater) : Number(pkg.price_5_seater);
+          hintText = `${pkg.name} (${is5Plus ? '5+ Seater' : '5 Seater'}) = ₹${suggested.toLocaleString('en-IN')}`;
+        }
+      } else {
+        const svcId = document.getElementById('v2BkEditServiceId')?.value;
+        const svc = (state.seeServices || []).find(s => String(s.id) === String(svcId));
+        if (svc && svc.price_5_seater !== null && svc.price_5_seater !== undefined) {
+          const perVisit = is5Plus ? Number(svc.price_5_plus_seater ?? svc.price_5_seater) : Number(svc.price_5_seater);
+          suggested = perVisit * Math.max(1, totalCount);
+          hintText = `${svc.name}: ₹${perVisit.toLocaleString('en-IN')} × ${Math.max(1, totalCount)} = ₹${suggested.toLocaleString('en-IN')}`;
+        }
+      }
+    }
+
+    if (hintEl) hintEl.textContent = hintText || 'Enter agreed total amount for this booking';
+    if (autoApplyAmount && amountEl && suggested !== null && Number.isFinite(suggested)) {
+      amountEl.value = String(suggested);
+    }
+    return suggested;
+  }
+
+  function syncEditBookingRemainingPreview() {
+    const previewEl = document.getElementById('v2BkEditRemainingPreview');
+    const totalEl = document.getElementById('v2BkEditTotalCount');
+    if (!previewEl || !totalEl) return;
+    const used = Number(state.editBookingModal.usedCount || 0);
+    const total = Math.max(0, parseInt(totalEl.value, 10) || 0);
+    const rem = Math.max(0, total - used);
+    if (total < used) {
+      previewEl.style.color = '#dc2626';
+      previewEl.textContent = `Used/scheduled (${used}) exceeds Total (${total})`;
+    } else {
+      previewEl.style.color = rem === 0 ? '#15803d' : '#0369a1';
+      previewEl.textContent = `Used: ${used} · Remaining: ${rem}${rem === 0 && total > 0 ? ' (All done)' : ''}`;
+    }
+  }
+
+  function syncEditBookingModeUi(mode, applyDefaults = false) {
+    state.editBookingModal.mode = mode === 'one_time' ? 'one_time' : 'package';
+    const isOneTime = state.editBookingModal.mode === 'one_time';
+
+    document.querySelectorAll('#v2BkEditModeToggle .cwp-v2-bk-edit-mode-btn').forEach(btn => {
+      btn.classList.toggle('is-active', btn.getAttribute('data-bk-edit-mode') === state.editBookingModal.mode);
+    });
+
+    const pkgField = document.getElementById('v2BkEditPackageField');
+    const svcField = document.getElementById('v2BkEditServiceField');
+    const pkgSel = document.getElementById('v2BkEditPackageId');
+    const svcSel = document.getElementById('v2BkEditServiceId');
+    const freqSel = document.getElementById('v2BkEditFrequency');
+    const totalEl = document.getElementById('v2BkEditTotalCount');
+    const startEl = document.getElementById('v2BkEditStartDate');
+    const endEl = document.getElementById('v2BkEditEndDate');
+    const reasonEl = document.getElementById('v2BkEditReason');
+
+    if (pkgField) pkgField.style.display = isOneTime ? 'none' : '';
+    if (svcField) svcField.style.display = isOneTime ? '' : 'none';
+    if (pkgSel) pkgSel.required = !isOneTime;
+    if (svcSel) svcSel.required = isOneTime;
+
+    if (applyDefaults) {
+      const used = Number(state.editBookingModal.usedCount || 0);
+      if (isOneTime) {
+        if (svcSel && !svcSel.value && svcSel.options.length > 1) {
+          svcSel.selectedIndex = 1;
+        }
+        if (freqSel) freqSel.value = 'one_time';
+        if (totalEl) totalEl.value = String(Math.max(1, used));
+        if (startEl && startEl.value && endEl) {
+          const startIso = startEl.value;
+          const baseEnd = used >= 1 ? getTodayIso() : shiftDateIso(startIso, 30);
+          endEl.value = baseEnd >= startIso ? baseEnd : startIso;
+        }
+        if (reasonEl && !reasonEl.value.trim()) {
+          reasonEl.value = 'Converted from AMC / Package to One-Time Cleaning';
+        }
+        computeSuggestedEditBookingPrice(true);
+      } else {
+        if (pkgSel && !pkgSel.value && pkgSel.options.length > 1) {
+          pkgSel.selectedIndex = 1;
+        }
+        const pkg = (state.seePackages || []).find(p => String(p.id) === String(pkgSel?.value));
+        if (pkg) {
+          const items = Array.isArray(pkg.items) ? pkg.items : [];
+          const nonDccQty = items.filter(i => i.service_category !== 'dcc').reduce((acc, i) => acc + Number(i.quantity || 1), 0);
+          const itemFreq = items[0]?.frequency || (pkg.includes_dcc ? 'daily' : 'monthly');
+          if (freqSel && itemFreq) freqSel.value = itemFreq;
+          if (totalEl) totalEl.value = String(Math.max(used, nonDccQty > 0 ? nonDccQty : 30));
+          if (startEl && startEl.value && endEl && pkg.validity_days) {
+            endEl.value = shiftDateIso(startEl.value, Number(pkg.validity_days));
+          }
+        }
+        computeSuggestedEditBookingPrice(true);
+      }
+    } else {
+      computeSuggestedEditBookingPrice(false);
+    }
+    syncEditBookingRemainingPreview();
+  }
+
+  async function openEditBookingModal(bookingOrId, opts = {}) {
+    let b = (bookingOrId && typeof bookingOrId === 'object') ? bookingOrId : null;
+    const bookingId = b ? b.id : String(bookingOrId || '').trim();
+    if (!bookingId) return;
+
+    // If passed an adapted object from v2-bookings, unwrap or fetch fresh row from API
+    if (b && b._rawCentralBooking) b = b._rawCentralBooking;
+    if (!b || !b.customer_id) {
+      const cached = state.allBookings.find(item => String(item.bookingId || item.id) === bookingId);
+      if (cached && cached._rawCentralBooking) b = cached._rawCentralBooking;
+    }
+
+    try {
+      await loadEditBookingCatalogs();
+      if (!b || !b.customer_id) {
+        const res = await window.CWP_ADMIN_V2.api.request('getBookings', {
+          customerId: opts.customerId || undefined
+        });
+        const list = Array.isArray(res?.bookings) ? res.bookings : [];
+        b = list.find(item => String(item.id) === bookingId) || b;
+      }
+      if (!b) {
+        showToast('Booking details not found.', 'error');
+        return;
+      }
+
+      let locations = [];
+      try {
+        const profRes = await window.CWP_ADMIN_V2.api.request('getCustomerProfile', { customerId: b.customer_id });
+        const profile = (profRes && profRes.profile) ? profRes.profile : (profRes || {});
+        locations = (profile.addresses || profile.locations || []).filter(l => l.is_active !== false);
+      } catch (_e) {
+        locations = [];
+      }
+
+      const usedCount = Math.max(0, Number(b.total_count ?? 0) - Number(b.remaining_count ?? 0));
+      state.editBookingModal = {
+        booking: b,
+        mode: b.package_id ? 'package' : 'one_time',
+        usedCount,
+        locations,
+        onSaved: typeof opts.onSaved === 'function' ? opts.onSaved : null
+      };
+
+      const errEl = document.getElementById('v2BkEditError');
+      if (errEl) { errEl.textContent = ''; errEl.hidden = true; }
+
+      document.getElementById('v2BkEditId').value = b.id;
+      const custName = b.customer_name || opts.customer?.customerName || opts.customer?.name || 'Customer';
+      const assetDesc = b.asset_type === 'solar'
+        ? `${b.panel_count || '?'} Solar Panels`
+        : (b.registration_no ? `Vehicle ${b.registration_no}` : 'Vehicle');
+      const curPlan = b.package_name || b.service_name || 'Booking';
+
+      const subEl = document.getElementById('v2BkEditSubtitle');
+      if (subEl) subEl.textContent = `${custName} • ${assetDesc}`;
+
+      const ctxEl = document.getElementById('v2BkEditContextBanner');
+      if (ctxEl) {
+        ctxEl.innerHTML = `
+          <div class="cwp-v2-bk-edit-context-top">
+            <strong style="font-size:13px; color:#0f172a;">Current Plan: ${escapeHtml(curPlan)}</strong>
+            <span class="cwp-v2-badge ${b.status === 'active' ? 'cwp-v2-badge-success' : 'cwp-v2-badge-neutral'}" style="font-size:10.5px;">${escapeHtml(b.status || 'active')}</span>
+          </div>
+          <div class="cwp-v2-bk-edit-context-stats">
+            <span>Asset: <strong>${escapeHtml(assetDesc)}</strong></span>
+            <span>Used: <strong>${usedCount} / ${Number(b.total_count ?? 0)}</strong></span>
+            <span>Remaining: <strong>${Number(b.remaining_count ?? 0)}</strong></span>
+            <span>Billed: <strong>₹${Number(b.total_amount || 0).toLocaleString('en-IN')}</strong> (${escapeHtml(b.payment_status || 'unpaid')})</span>
+          </div>
+        `;
+      }
+
+      // Populate compatible packages & services
+      const isSolar = b.asset_type === 'solar';
+      const resolvedCat = String(b.resolved_category || b.service_category || '').toLowerCase();
+      const pkgSel = document.getElementById('v2BkEditPackageId');
+      if (pkgSel) {
+        const compatPkgs = (state.seePackages || []).filter(p => {
+          if (!p) return false;
+          if (String(p.id) === String(b.package_id)) return true;
+          if (p.is_active === false) return false;
+          return isSolar ? Boolean(p.includes_solar) : Boolean(p.includes_car && !p.includes_solar);
+        });
+        pkgSel.innerHTML = '<option value="">Select package…</option>' + compatPkgs.map(p =>
+          `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)} (${p.validity_days || 30}d)</option>`
+        ).join('');
+        if (b.package_id) pkgSel.value = b.package_id;
+      }
+
+      const svcSel = document.getElementById('v2BkEditServiceId');
+      if (svcSel) {
+        const compatSvcs = (state.seeServices || []).filter(s => {
+          if (!s) return false;
+          if (String(s.id) === String(b.service_id)) return true;
+          if (s.is_active === false) return false;
+          return isSolar ? s.category === 'solar' : s.category !== 'solar';
+        });
+        svcSel.innerHTML = '<option value="">Select service…</option>' + compatSvcs.map(s =>
+          `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)} (${escapeHtml(s.category)})</option>`
+        ).join('');
+        if (b.service_id) {
+          svcSel.value = b.service_id;
+        } else if (isSolar && compatSvcs.length > 0) {
+          svcSel.value = compatSvcs[0].id;
+        }
+      }
+
+      const freqSel = document.getElementById('v2BkEditFrequency');
+      if (freqSel) freqSel.value = b.frequency || 'one_time';
+
+      const totalCountEl = document.getElementById('v2BkEditTotalCount');
+      if (totalCountEl) {
+        totalCountEl.min = isSolar || resolvedCat !== 'dcc' ? String(usedCount) : '0';
+        totalCountEl.value = String(Number(b.total_count ?? 1));
+      }
+
+      const amountEl = document.getElementById('v2BkEditTotalAmount');
+      if (amountEl) amountEl.value = String(Number(b.total_amount ?? 0));
+
+      const payEl = document.getElementById('v2BkEditPaymentStatus');
+      if (payEl) payEl.value = b.payment_status || 'unpaid';
+
+      const startEl = document.getElementById('v2BkEditStartDate');
+      if (startEl) startEl.value = extractBookingDateIso(b.start_date) || getTodayIso();
+
+      const endEl = document.getElementById('v2BkEditEndDate');
+      if (endEl) endEl.value = extractBookingDateIso(b.end_date) || '';
+
+      const statusEl = document.getElementById('v2BkEditStatus');
+      if (statusEl) statusEl.value = b.status || 'active';
+
+      const locSel = document.getElementById('v2BkEditLocationId');
+      if (locSel) {
+        if (locations.length > 0) {
+          locSel.innerHTML = locations.map(l => {
+            const lbl = l.label || (l.is_primary ? 'Home' : 'Address');
+            return `<option value="${escapeHtml(l.id)}">${escapeHtml(lbl)} — ${escapeHtml(l.address_text || '')}</option>`;
+          }).join('');
+          if (b.location_id) locSel.value = b.location_id;
+        } else {
+          locSel.innerHTML = `<option value="${escapeHtml(b.location_id || '')}">${escapeHtml(b.address_text || 'Primary Location')}</option>`;
+        }
+      }
+
+      const isDcc = !isSolar && (resolvedCat === 'dcc' || b.frequency === 'daily' || b.frequency === 'alternate');
+      const staffField = document.getElementById('v2BkEditStaffField');
+      const staffSel = document.getElementById('v2BkEditStaffId');
+      if (staffField) staffField.style.display = isDcc ? '' : 'none';
+      if (staffSel && isDcc) {
+        const dccStaff = (state.staffList || []).filter(s => isStaffActive(s) && staffHasCapability(s, 'daily_car_cleaning'));
+        staffSel.innerHTML = '<option value="">Unassigned</option>' + dccStaff.map(s =>
+          `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)} (${escapeHtml(s.staffCode || s.staff_code || '')})</option>`
+        ).join('');
+        staffSel.value = b.assigned_dcc_staff_id || '';
+      }
+
+      const reasonEl = document.getElementById('v2BkEditReason');
+      if (reasonEl) reasonEl.value = '';
+      const notesEl = document.getElementById('v2BkEditNotes');
+      if (notesEl) notesEl.value = b.notes || '';
+
+      const cancelBtn = document.getElementById('v2BkEditCancelBookingBtn');
+      if (cancelBtn) {
+        cancelBtn.style.display = b.status === 'active' ? '' : 'none';
+      }
+
+      syncEditBookingModeUi(b.package_id ? 'package' : 'one_time', false);
+
+      if (window.CWP_ADMIN_V2.overlay) {
+        window.CWP_ADMIN_V2.overlay.open('v2ModalEditBooking');
+      }
+    } catch (err) {
+      showToast(`Could not open booking editor: ${err.message}`, 'error');
+    }
+  }
+
+  async function submitEditBookingModal(e) {
+    e.preventDefault();
+    if (state.isSubmitting) return;
+    const b = state.editBookingModal.booking;
+    if (!b || !b.id) return;
+
+    const errEl = document.getElementById('v2BkEditError');
+    const showEditErr = (msg) => {
+      if (errEl) { errEl.textContent = msg; errEl.hidden = false; }
+      showToast(msg, 'warning');
+    };
+    if (errEl) { errEl.textContent = ''; errEl.hidden = true; }
+
+    const mode = state.editBookingModal.mode;
+    const isOneTime = mode === 'one_time';
+    const packageId = isOneTime ? null : (document.getElementById('v2BkEditPackageId')?.value || null);
+    const serviceId = isOneTime ? (document.getElementById('v2BkEditServiceId')?.value || null) : null;
+    const frequency = document.getElementById('v2BkEditFrequency')?.value || 'one_time';
+    const totalCount = parseInt(document.getElementById('v2BkEditTotalCount')?.value, 10);
+    const totalAmount = Number(document.getElementById('v2BkEditTotalAmount')?.value);
+    const paymentStatus = document.getElementById('v2BkEditPaymentStatus')?.value || 'unpaid';
+    const startDate = document.getElementById('v2BkEditStartDate')?.value || '';
+    const endDate = document.getElementById('v2BkEditEndDate')?.value || null;
+    const status = document.getElementById('v2BkEditStatus')?.value || 'active';
+    const locationId = document.getElementById('v2BkEditLocationId')?.value || null;
+    const reason = (document.getElementById('v2BkEditReason')?.value || '').trim();
+    const notes = (document.getElementById('v2BkEditNotes')?.value || '').trim();
+
+    if (!isOneTime && !packageId) return showEditErr('Please select a Package / Plan.');
+    if (isOneTime && !serviceId) return showEditErr('Please select a Single Service.');
+    if (!Number.isInteger(totalCount) || totalCount < 0) return showEditErr('Total visits must be a valid non-negative integer.');
+    if (totalCount < state.editBookingModal.usedCount) {
+      return showEditErr(`Total visits (${totalCount}) cannot be less than already used/scheduled visits (${state.editBookingModal.usedCount}).`);
+    }
+    if (!Number.isFinite(totalAmount) || totalAmount < 0) return showEditErr('Total amount must be 0 or greater.');
+    if (!startDate) return showEditErr('Start date is required.');
+    if (endDate && endDate < startDate) return showEditErr('End date cannot be earlier than start date.');
+
+    const payload = {
+      id: b.id,
+      packageId,
+      serviceId,
+      frequency,
+      totalCount,
+      totalAmount,
+      paymentStatus,
+      startDate,
+      endDate: endDate || null,
+      status,
+      notes: notes || null,
+      reason: reason || (isOneTime && b.package_id ? 'Converted from AMC / Package to One-Time Cleaning' : 'Edited booking details')
+    };
+    if (locationId) payload.locationId = locationId;
+
+    const staffField = document.getElementById('v2BkEditStaffField');
+    if (staffField && staffField.style.display !== 'none') {
+      const nextStaffId = document.getElementById('v2BkEditStaffId')?.value || null;
+      if ((nextStaffId || null) !== (b.assigned_dcc_staff_id || null)) {
+        payload.assignedDccStaffId = nextStaffId;
+      }
+    }
+
+    const submitBtn = document.getElementById('v2BkEditSubmitBtn');
+    state.isSubmitting = true;
+    try {
+      await window.CWP_ADMIN_V2.api.withLoadingButton(submitBtn, async () => {
+        const res = await window.CWP_ADMIN_V2.api.request('updateBooking', payload);
+        showToast('Booking updated successfully!', 'success');
+        if (window.CWP_ADMIN_V2.overlay) {
+          window.CWP_ADMIN_V2.overlay.close('v2ModalEditBooking');
+        }
+        if (state.hasLoadedOnce) {
+          await loadData();
+        }
+        if (typeof state.editBookingModal.onSaved === 'function') {
+          const cb = state.editBookingModal.onSaved;
+          state.editBookingModal.onSaved = null;
+          await cb(res?.booking || null);
+        }
+      });
+    } catch (err) {
+      showEditErr(err.message || 'Failed to update booking.');
+    } finally {
+      state.isSubmitting = false;
+    }
+  }
+
+  function bindEditBookingModalEvents() {
+    document.getElementById('v2BkEditModeToggle')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-bk-edit-mode]');
+      if (!btn) return;
+      syncEditBookingModeUi(btn.getAttribute('data-bk-edit-mode'), true);
+    });
+    document.getElementById('v2BkEditPackageId')?.addEventListener('change', () => {
+      const pkgId = document.getElementById('v2BkEditPackageId')?.value;
+      const pkg = (state.seePackages || []).find(p => String(p.id) === String(pkgId));
+      if (pkg) {
+        const items = Array.isArray(pkg.items) ? pkg.items : [];
+        const nonDccQty = items.filter(i => i.service_category !== 'dcc').reduce((acc, i) => acc + Number(i.quantity || 1), 0);
+        const itemFreq = items[0]?.frequency || (pkg.includes_dcc ? 'daily' : 'monthly');
+        const freqSel = document.getElementById('v2BkEditFrequency');
+        const totalEl = document.getElementById('v2BkEditTotalCount');
+        const startEl = document.getElementById('v2BkEditStartDate');
+        const endEl = document.getElementById('v2BkEditEndDate');
+        if (freqSel && itemFreq) freqSel.value = itemFreq;
+        if (totalEl) totalEl.value = String(Math.max(state.editBookingModal.usedCount, nonDccQty > 0 ? nonDccQty : 30));
+        if (startEl && startEl.value && endEl && pkg.validity_days) {
+          endEl.value = shiftDateIso(startEl.value, Number(pkg.validity_days));
+        }
+      }
+      computeSuggestedEditBookingPrice(true);
+      syncEditBookingRemainingPreview();
+    });
+    document.getElementById('v2BkEditServiceId')?.addEventListener('change', () => {
+      computeSuggestedEditBookingPrice(true);
+    });
+    document.getElementById('v2BkEditFrequency')?.addEventListener('change', () => {
+      computeSuggestedEditBookingPrice(false);
+    });
+    document.getElementById('v2BkEditTotalCount')?.addEventListener('input', () => {
+      syncEditBookingRemainingPreview();
+      computeSuggestedEditBookingPrice(false);
+    });
+    document.getElementById('v2BkEditRecalcPriceBtn')?.addEventListener('click', () => {
+      const suggested = computeSuggestedEditBookingPrice(true);
+      if (suggested !== null && Number.isFinite(suggested)) {
+        showToast(`Suggested amount applied: ₹${suggested.toLocaleString('en-IN')}`, 'info');
+      } else {
+        showToast('No automatic tier rate available for this service; enter amount manually.', 'info');
+      }
+    });
+    document.getElementById('v2BkEditCancelBookingBtn')?.addEventListener('click', () => {
+      const b = state.editBookingModal.booking;
+      const onSaved = state.editBookingModal.onSaved;
+      if (!b) return;
+      if (window.CWP_ADMIN_V2.overlay) {
+        window.CWP_ADMIN_V2.overlay.close('v2ModalEditBooking');
+      }
+      openCancelCentralBooking(b, { onSaved });
+    });
+    document.getElementById('v2BkEditForm')?.addEventListener('submit', submitEditBookingModal);
+  }
+
   function bindCancelFailModalEvents() {
     document.getElementById('v2BkBtnDueConsumables')?.addEventListener('click', openDueConsumablesModal);
     document.getElementById('v2BkDueBulkSubmitBtn')?.addEventListener('click', submitDueConsumablesBulk);
@@ -3301,12 +4254,15 @@
   window.CWP_ADMIN_V2.bookings = {
     init,
     loadData,
+    setViewMode,
     openDetail,
     closeDetail,
     openAssignModal,
     openCreateModal,
     openCreateForCustomer,
     openCreateAndRedeem,
+    openEditBookingModal,
+    openCancelCentralBooking,
     navigateToBooking,
     navigateToStaffBookings,
     getState: () => state

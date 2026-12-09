@@ -91,10 +91,10 @@
       group: 'MANAGEMENT',
       groupEn: 'Management',
       groupHi: 'प्रबंधन',
-      title: 'Assign Booking',
-      titleHi: 'बुकिंग आवंटन',
-      subtitle: 'Schedule on-demand bookings & package redemptions',
-      subtitleHi: 'ऑन-डिमांड सेवा बुकिंग और पैकेज रिडेम्पशन'
+      title: 'Create / Manage Booking',
+      titleHi: 'बुकिंग बनाएं / प्रबंधित करें',
+      subtitle: 'Create bookings, manage customer plans/AMCs & assign staff',
+      subtitleHi: 'बुकिंग बनाएं, कस्टमर प्लान/AMC एडिट करें और स्टाफ आवंटित करें'
     },
     leads: {
       group: 'MANAGEMENT',
