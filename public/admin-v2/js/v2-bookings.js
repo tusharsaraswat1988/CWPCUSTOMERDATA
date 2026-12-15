@@ -380,10 +380,8 @@
     if (!hasAuthToken()) return;
     if (activeLoadPromise) {
       if (opts && opts.force) queuedForceReload = true;
-      await activeLoadPromise;
-      if (queuedForceReload && opts && opts.force) {
-        queuedForceReload = false;
-        return loadData({ force: false });
+      while (activeLoadPromise) {
+        await activeLoadPromise;
       }
       return;
     }
@@ -398,6 +396,8 @@
 
     activeLoadPromise = (async () => {
     try {
+      do {
+        queuedForceReload = false;
       const [jobsRes, dccRes, custRes, staffRes, routesRes, catalogRes] = await Promise.allSettled([
         api.request('getSpecialJobs', {}),
         api.request('getAllBookings', {}),
@@ -473,19 +473,17 @@
       if (state.selectedBookingId) {
         renderDetailPanel();
       }
+      } while (queuedForceReload);
     } catch (err) {
       showToast(err.message || 'Failed to load bookings.', 'error');
     } finally {
       state.isLoading = false;
       activeLoadPromise = null;
+      queuedForceReload = false;
     }
     })();
 
     await activeLoadPromise;
-    if (queuedForceReload) {
-      queuedForceReload = false;
-      return loadData({ force: false });
-    }
   }
 
   // Adapt a central booking record (from public.bookings) to the workstation shape

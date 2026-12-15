@@ -80,7 +80,7 @@ assert(mig048.includes('UPDATE public.booking_consumables'), 'Migration 048 must
 
 // 6. Cache-busting query params bumped in public/admin-v2/index.html
 const indexHtml = read('public/admin-v2/index.html');
-assert(indexHtml.includes('v2-bookings.js?v=2.3.33'), 'index.html must bump v2-bookings.js version');
+assert(indexHtml.includes('v2-bookings.js?v=2.3.34'), 'index.html must bump v2-bookings.js version');
 assert(indexHtml.includes('v2-see-packages.js?v=2.3.5'), 'index.html must bump v2-see-packages.js version');
 
 // 7. Behavioral check on resolveCadence via indirect module check
