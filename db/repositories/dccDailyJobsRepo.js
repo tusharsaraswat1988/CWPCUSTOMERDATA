@@ -52,7 +52,43 @@ async function generateForDate(istDate = null, { staffId = null, vehicleId = nul
     'v.is_active = TRUE',
     'c.deleted_at IS NULL',
     'COALESCE(rta.cover_staff_id, r.staff_id) IS NOT NULL',
-    `(b.id IS NULL OR (b.status = 'active' AND b.start_date <= $1::date AND (b.end_date IS NULL OR b.end_date >= $1::date)))`
+    `(
+      (b.id IS NOT NULL AND b.status = 'active' AND b.start_date <= $1::date AND (b.end_date IS NULL OR b.end_date >= $1::date))
+      OR (
+        b.id IS NULL
+        AND (
+          EXISTS (
+            SELECT 1 FROM public.bookings b2
+            LEFT JOIN public.services svc2 ON b2.service_id = svc2.id
+            LEFT JOIN public.packages pkg2 ON b2.package_id = pkg2.id
+            WHERE b2.vehicle_id = v.id
+              AND b2.status = 'active'
+              AND b2.start_date <= $1::date
+              AND (b2.end_date IS NULL OR b2.end_date >= $1::date)
+              AND (
+                b2.frequency IN ('daily', 'alternate')
+                OR svc2.category = 'dcc'
+                OR svc2.name ILIKE '%Daily Car Cleaning%'
+                OR pkg2.name ILIKE '%DCC%'
+                OR pkg2.name ILIKE '%Daily Car Cleaning%'
+                OR EXISTS (
+                  SELECT 1 FROM public.package_items pi2
+                  JOIN public.services s3 ON pi2.service_id = s3.id
+                  WHERE pi2.package_id = b2.package_id AND (s3.category = 'dcc' OR s3.name ILIKE '%Daily Car Cleaning%')
+                )
+              )
+          )
+          OR EXISTS (
+            SELECT 1 FROM public.subscription_vehicles sv
+            JOIN public.subscriptions s ON s.id = sv.subscription_id
+            WHERE sv.vehicle_id = v.id
+              AND s.deleted_at IS NULL
+              AND s.status = 'active'
+              AND s.service_category_id = 'daily_car_cleaning'
+          )
+        )
+      )
+    )`
   ];
   const params = [targetDate];
 
@@ -163,7 +199,44 @@ async function findByStaffAndDate(staffId, istDate = null, client = null) {
      LEFT JOIN public.packages p ON b.package_id = p.id
      WHERE dj.job_date = $1::date
        AND (dj.assigned_staff_id = $2 OR dj.actual_staff_id = $2)
-       AND (dj.status <> 'auto_generated' OR b.id IS NULL OR LOWER(COALESCE(b.status, '')) NOT IN ('cancelled', 'expired'))
+       AND (
+         dj.status <> 'auto_generated'
+         OR (
+           (b.id IS NOT NULL AND LOWER(COALESCE(b.status, '')) = 'active')
+           OR (
+             b.id IS NULL
+             AND (
+               EXISTS (
+                 SELECT 1 FROM public.bookings b2
+                 LEFT JOIN public.services svc2 ON b2.service_id = svc2.id
+                 LEFT JOIN public.packages pkg2 ON b2.package_id = pkg2.id
+                 WHERE b2.vehicle_id = dj.vehicle_id
+                   AND b2.status = 'active'
+                   AND (
+                     b2.frequency IN ('daily', 'alternate')
+                     OR svc2.category = 'dcc'
+                     OR svc2.name ILIKE '%Daily Car Cleaning%'
+                     OR pkg2.name ILIKE '%DCC%'
+                     OR pkg2.name ILIKE '%Daily Car Cleaning%'
+                     OR EXISTS (
+                       SELECT 1 FROM public.package_items pi2
+                       JOIN public.services s3 ON pi2.service_id = s3.id
+                       WHERE pi2.package_id = b2.package_id AND (s3.category = 'dcc' OR s3.name ILIKE '%Daily Car Cleaning%')
+                     )
+                   )
+               )
+               OR EXISTS (
+                 SELECT 1 FROM public.subscription_vehicles sv
+                 JOIN public.subscriptions s ON s.id = sv.subscription_id
+                 WHERE sv.vehicle_id = dj.vehicle_id
+                   AND s.deleted_at IS NULL
+                   AND s.status = 'active'
+                   AND s.service_category_id = 'daily_car_cleaning'
+               )
+             )
+           )
+         )
+       )
      ORDER BY rs.sequence_order ASC NULLS LAST, dj.created_at ASC`,
     [targetDate, staffId]
   );
@@ -239,7 +312,44 @@ async function queryDailyJobs({
   conditions.push(`dj.job_date >= $${params.length}::date`);
   params.push(effectiveEnd);
   conditions.push(`dj.job_date <= $${params.length}::date`);
-  conditions.push(`(dj.status <> 'auto_generated' OR b.id IS NULL OR LOWER(COALESCE(b.status, '')) NOT IN ('cancelled', 'expired'))`);
+  conditions.push(`(
+    dj.status <> 'auto_generated'
+    OR (
+      (b.id IS NOT NULL AND LOWER(COALESCE(b.status, '')) = 'active')
+      OR (
+        b.id IS NULL
+        AND (
+          EXISTS (
+            SELECT 1 FROM public.bookings b2
+            LEFT JOIN public.services svc2 ON b2.service_id = svc2.id
+            LEFT JOIN public.packages pkg2 ON b2.package_id = pkg2.id
+            WHERE b2.vehicle_id = dj.vehicle_id
+              AND b2.status = 'active'
+              AND (
+                b2.frequency IN ('daily', 'alternate')
+                OR svc2.category = 'dcc'
+                OR svc2.name ILIKE '%Daily Car Cleaning%'
+                OR pkg2.name ILIKE '%DCC%'
+                OR pkg2.name ILIKE '%Daily Car Cleaning%'
+                OR EXISTS (
+                  SELECT 1 FROM public.package_items pi2
+                  JOIN public.services s3 ON pi2.service_id = s3.id
+                  WHERE pi2.package_id = b2.package_id AND (s3.category = 'dcc' OR s3.name ILIKE '%Daily Car Cleaning%')
+                )
+              )
+          )
+          OR EXISTS (
+            SELECT 1 FROM public.subscription_vehicles sv
+            JOIN public.subscriptions s ON s.id = sv.subscription_id
+            WHERE sv.vehicle_id = dj.vehicle_id
+              AND s.deleted_at IS NULL
+              AND s.status = 'active'
+              AND s.service_category_id = 'daily_car_cleaning'
+          )
+        )
+      )
+    )
+  )`);
 
   if (staffId && staffId !== 'all') {
     if (/^[0-9a-f]{8}-[0-9a-f]{4}/i.test(staffId)) {

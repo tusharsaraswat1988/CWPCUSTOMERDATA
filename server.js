@@ -8418,7 +8418,30 @@ const server = http.createServer(async (req, res) => {
               return res.end(JSON.stringify({ success: false, error: 'No valid updatable fields provided.' }));
             }
 
-            const updated = await repos.bookings.updateBooking(bookingId, updates);
+            const prevStatus = String(existingBooking.status || '').toLowerCase();
+            const nextStatus = updates.status ? String(updates.status).toLowerCase() : prevStatus;
+            const leavingActive = prevStatus === 'active' && ['cancelled', 'expired', 'completed', 'paused'].includes(nextStatus);
+            const actorName = adminSess.username || adminSess.user || 'admin';
+            if (leavingActive && ['cancelled', 'expired'].includes(nextStatus) && updates.assignedDccStaffId === undefined) {
+              updates.assignedDccStaffId = null;
+            }
+
+            const updated = leavingActive
+              ? await db.withTransaction(async (client) => {
+                  const row = await repos.bookings.updateBooking(bookingId, updates, client);
+                  if (!row) return null;
+                  await bookingService.deallocateBookingOperationalState({
+                    bookingId,
+                    vehicleId: existingBooking.vehicle_id,
+                    customerId: existingBooking.customer_id,
+                    reason: payload.reason ? String(payload.reason).trim() : `Booking marked ${nextStatus}`,
+                    actor: actorName,
+                    effectiveEndDate: updates.endDate !== undefined ? updates.endDate : bookingService.toYmdDate(existingBooking.end_date),
+                    targetStatus: nextStatus
+                  }, client);
+                  return row;
+                })
+              : await repos.bookings.updateBooking(bookingId, updates);
             if (!updated) {
               res.writeHead(404, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Booking not found or could not be updated.' }));
@@ -10635,8 +10658,11 @@ if (require.main === module) {
         const ms = msUntilISTTime(5, 0);
         setTimeout(async () => {
           try {
-            const generated = await repos.dccDailyJobs.generateForDate(repos.routes.getTodayIstDate());
-            console.log(`[Scheduler] DCC daily jobs generated at 05:00 IST (${generated.length} created/updated)`);
+            const todayIst = repos.routes.getTodayIstDate();
+            const expired = await repos.bookings.expireEndedBookings(todayIst);
+            const reconciled = await bookingService.reconcileInactiveDccOperationalState();
+            const generated = await repos.dccDailyJobs.generateForDate(todayIst);
+            console.log(`[Scheduler] DCC 05:00 IST cycle (expired=${expired.length}, reconciledStops=${reconciled.removedStops}, purgedJobs=${reconciled.purgedDailyJobs}, generated=${generated.length})`);
           } catch (e) { console.error('[Scheduler] DCC generation error:', e.message); }
           scheduleDCCGeneration();
         }, ms);
@@ -10644,8 +10670,11 @@ if (require.main === module) {
       }
       async function catchUpDCCGeneration() {
         try {
-          const generated = await repos.dccDailyJobs.generateForDate(repos.routes.getTodayIstDate());
-          console.log(`[Scheduler] DCC startup catch-up complete (${generated.length} created/updated)`);
+          const todayIst = repos.routes.getTodayIstDate();
+          const expired = await repos.bookings.expireEndedBookings(todayIst);
+          const reconciled = await bookingService.reconcileInactiveDccOperationalState();
+          const generated = await repos.dccDailyJobs.generateForDate(todayIst);
+          console.log(`[Scheduler] DCC startup catch-up complete (expired=${expired.length}, reconciledStops=${reconciled.removedStops}, purgedJobs=${reconciled.purgedDailyJobs}, generated=${generated.length})`);
         } catch (e) {
           console.error('[Scheduler] DCC startup catch-up failed:', e.message);
         }

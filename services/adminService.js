@@ -11,6 +11,7 @@ const authService = require('./authService');
 const staffPortalService = require('./staffPortalService');
 const indicService = require('./indicTransliterateService');
 const bilingualSearchService = require('./bilingualSearchService');
+const bookingService = require('./bookingService');
 const CANONICAL_CATEGORIES = {
   daily_car_cleaning: { id: 'daily_car_cleaning', name: 'Daily Car Cleaning' },
   car_washing: { id: 'car_washing', name: 'Car Washing' },
@@ -1432,7 +1433,16 @@ async function updateCustomer(custData, adminUser = 'admin') {
             const evBookings = customerBookings.filter(b => b.vehicle_id === ev.id && b.status === 'active');
             for (const eb of evBookings) {
               await repos.bookings.cancelBooking(eb.id, { notes: 'Vehicle removed' }, client).catch(() => null);
+              await bookingService.deallocateBookingOperationalState({
+                bookingId: eb.id,
+                vehicleId: ev.id,
+                customerId: customer.id,
+                reason: 'Vehicle removed',
+                actor: adminUser,
+                targetStatus: 'cancelled'
+              }, client).catch(() => null);
             }
+            await bookingService.deallocateDccVehicleOperationalState({ vehicleId: ev.id }, client).catch(() => null);
             await repos.vehicles.softDelete(ev.id, client);
           }
         }
@@ -1520,6 +1530,14 @@ async function updateCustomer(custData, adminUser = 'admin') {
       // On-demand service category (Solar, Car Wash, Detailing)
       for (const bk of activeDccBookings) {
         await repos.bookings.cancelBooking(bk.id, { notes: `Changed service category to ${normCategory}` }, client).catch(() => null);
+        await bookingService.deallocateBookingOperationalState({
+          bookingId: bk.id,
+          vehicleId: bk.vehicle_id,
+          customerId: customer.id,
+          reason: `Changed service category to ${normCategory}`,
+          actor: adminUser,
+          targetStatus: 'cancelled'
+        }, client).catch(() => null);
       }
       const existingJobs = await repos.serviceJobs.findByCustomerId(customer.id, client);
       const isSolar = normCategory === 'Solar Panel Cleaning';
@@ -1629,8 +1647,17 @@ async function deleteCustomer(id, { reason = 'Administrative deletion', adminUse
     for (const b of custBookings) {
       if (b.status === 'active') {
         await repos.bookings.cancelBooking(b.id, { notes: `Customer deleted: ${reason}` }, client).catch(() => null);
+        await bookingService.deallocateBookingOperationalState({
+          bookingId: b.id,
+          vehicleId: b.vehicle_id,
+          customerId: customer.id,
+          reason: `Customer deleted: ${reason}`,
+          actor: adminUser,
+          targetStatus: 'cancelled'
+        }, client).catch(() => null);
       }
     }
+    await bookingService.deallocateDccVehicleOperationalState({ customerId: customer.id }, client).catch(() => null);
 
     // 3. Cancel non-verified active jobs
     const jobs = await repos.serviceJobs.findAll({ customerId: customer.id, client }).catch(() => []);
@@ -3758,14 +3785,49 @@ async function getDailyCleanAssignments({ staffId = null, unassignedOnly = false
            rs.sequence_order
     FROM public.route_stops rs
     JOIN public.routes r ON rs.route_id = r.id AND r.is_active = TRUE
-    JOIN public.vehicles v ON rs.vehicle_id = v.id AND v.deleted_at IS NULL
+    JOIN public.vehicles v ON rs.vehicle_id = v.id AND v.deleted_at IS NULL AND v.is_active = TRUE
     JOIN public.customers c ON v.customer_id = c.id AND c.deleted_at IS NULL AND c.is_active = TRUE
-    LEFT JOIN public.bookings b ON rs.booking_id = b.id AND b.status = 'active'
+    LEFT JOIN public.bookings b ON rs.booking_id = b.id
     LEFT JOIN public.packages p ON b.package_id = p.id
     LEFT JOIN public.staff st ON COALESCE(r.staff_id, b.assigned_dcc_staff_id) = st.id
     LEFT JOIN public.service_locations v_loc ON v_loc.id = v.location_id AND v_loc.deleted_at IS NULL
     LEFT JOIN public.service_locations loc ON loc.customer_id = c.id AND loc.is_primary = TRUE AND loc.deleted_at IS NULL
     WHERE rs.is_active = TRUE
+      AND (
+        (b.id IS NOT NULL AND b.status = 'active')
+        OR (
+          b.id IS NULL
+          AND (
+            EXISTS (
+              SELECT 1 FROM public.bookings b2
+              LEFT JOIN public.services svc2 ON b2.service_id = svc2.id
+              LEFT JOIN public.packages pkg2 ON b2.package_id = pkg2.id
+              WHERE b2.vehicle_id = v.id
+                AND b2.status = 'active'
+                AND (
+                  b2.frequency IN ('daily', 'alternate')
+                  OR svc2.category = 'dcc'
+                  OR svc2.name ILIKE '%Daily Car Cleaning%'
+                  OR pkg2.name ILIKE '%DCC%'
+                  OR pkg2.name ILIKE '%Daily Car Cleaning%'
+                  OR EXISTS (
+                    SELECT 1 FROM public.package_items pi2
+                    JOIN public.services s3 ON pi2.service_id = s3.id
+                    WHERE pi2.package_id = b2.package_id AND (s3.category = 'dcc' OR s3.name ILIKE '%Daily Car Cleaning%')
+                  )
+                )
+            )
+            OR EXISTS (
+              SELECT 1 FROM public.subscription_vehicles sv
+              JOIN public.subscriptions s ON s.id = sv.subscription_id
+              WHERE sv.vehicle_id = v.id
+                AND s.deleted_at IS NULL
+                AND s.status = 'active'
+                AND s.service_category_id = 'daily_car_cleaning'
+            )
+          )
+        )
+      )
     ORDER BY (st.name IS NULL) DESC, st.name ASC, rs.sequence_order ASC NULLS LAST, c.name ASC
   `;
   const res = await db.query(sql);
@@ -4092,6 +4154,23 @@ async function stopCustomerService({ customerId, reason = 'Customer requested se
        RETURNING id`,
       [reason, adminUser, customer.id]
     );
+
+    // 1b. Cancel active bookings & deallocate DCC route stops / pending daily jobs
+    const custBookings = await repos.bookings.findAll({ customerId: customer.id, client }).catch(() => []);
+    for (const b of custBookings) {
+      if (b.status === 'active') {
+        await repos.bookings.cancelBooking(b.id, { notes: `Service stopped: ${reason}` }, client).catch(() => null);
+        await bookingService.deallocateBookingOperationalState({
+          bookingId: b.id,
+          vehicleId: b.vehicle_id,
+          customerId: customer.id,
+          reason: `Service stopped: ${reason}`,
+          actor: adminUser,
+          targetStatus: 'cancelled'
+        }, client).catch(() => null);
+      }
+    }
+    await bookingService.deallocateDccVehicleOperationalState({ customerId: customer.id }, client).catch(() => null);
 
     // 2. Lock and cancel pending / requested / booked / assigned jobs, releasing any SEE reservations atomically
     const openJobsRes = await client.query(

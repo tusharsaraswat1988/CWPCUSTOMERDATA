@@ -21,6 +21,7 @@ const crypto = require('crypto');
 const db = require('../db/index');
 const repos = require('../db/repositories/index');
 const staffCapabilityService = require('./staffCapabilityService');
+const bookingService = require('./bookingService');
 
 // In-memory mock stores for isolated test / offline execution
 let localSubscriptionsStore = [];
@@ -386,6 +387,14 @@ async function stopSubscription({ subscriptionId, reason = 'Customer requested s
         [subscriptionId, reason, actor]
       );
 
+      const svRes = await client.query(
+        'SELECT vehicle_id FROM public.subscription_vehicles WHERE subscription_id = $1',
+        [subscriptionId]
+      );
+      for (const sv of svRes.rows) {
+        await bookingService.deallocateDccVehicleOperationalState({ vehicleId: sv.vehicle_id }, client).catch(() => null);
+      }
+
       await repos.auditLogs.logChange({
         entityType: 'dcc_subscription',
         entityId: subscriptionId,
@@ -432,6 +441,14 @@ async function cancelSubscription(arg1, arg2 = 'Subscription cancelled', arg3 = 
         unassignedBy: actor,
         reason: reason || 'Subscription cancelled'
       }, client);
+
+      const svRes = await client.query(
+        'SELECT vehicle_id FROM public.subscription_vehicles WHERE subscription_id = $1',
+        [subscriptionId]
+      );
+      for (const sv of svRes.rows) {
+        await bookingService.deallocateDccVehicleOperationalState({ vehicleId: sv.vehicle_id }, client).catch(() => null);
+      }
 
       await repos.auditLogs.logChange({
         entityType: 'dcc_subscription',

@@ -78,6 +78,44 @@ async function getStopsByRouteId(routeId, { activeOnly = true, client = null } =
      LEFT JOIN public.bookings b ON rs.booking_id = b.id
      LEFT JOIN public.packages p ON b.package_id = p.id
      WHERE rs.route_id = $1 ${activeClause}
+       AND v.deleted_at IS NULL
+       AND v.is_active = TRUE
+       AND c.deleted_at IS NULL
+       AND (
+         (b.id IS NOT NULL AND b.status = 'active')
+         OR (
+           b.id IS NULL
+           AND (
+             EXISTS (
+               SELECT 1 FROM public.bookings b2
+               LEFT JOIN public.services svc2 ON b2.service_id = svc2.id
+               LEFT JOIN public.packages pkg2 ON b2.package_id = pkg2.id
+               WHERE b2.vehicle_id = v.id
+                 AND b2.status = 'active'
+                 AND (
+                   b2.frequency IN ('daily', 'alternate')
+                   OR svc2.category = 'dcc'
+                   OR svc2.name ILIKE '%Daily Car Cleaning%'
+                   OR pkg2.name ILIKE '%DCC%'
+                   OR pkg2.name ILIKE '%Daily Car Cleaning%'
+                   OR EXISTS (
+                     SELECT 1 FROM public.package_items pi2
+                     JOIN public.services s3 ON pi2.service_id = s3.id
+                     WHERE pi2.package_id = b2.package_id AND (s3.category = 'dcc' OR s3.name ILIKE '%Daily Car Cleaning%')
+                   )
+                 )
+             )
+             OR EXISTS (
+               SELECT 1 FROM public.subscription_vehicles sv
+               JOIN public.subscriptions s ON s.id = sv.subscription_id
+               WHERE sv.vehicle_id = v.id
+                 AND s.deleted_at IS NULL
+                 AND s.status = 'active'
+                 AND s.service_category_id = 'daily_car_cleaning'
+             )
+           )
+         )
+       )
      ORDER BY rs.sequence_order ASC`,
     [routeId]
   );
@@ -182,10 +220,19 @@ async function findAll({
             s.name AS staff_name,
             s.staff_code,
             s.phone AS staff_phone,
-            COUNT(rs.id) FILTER (WHERE rs.is_active = TRUE)::int AS stop_count
+            s.can_dcc AS staff_can_dcc,
+            COUNT(rs.id) FILTER (
+              WHERE rs.is_active = TRUE
+                AND v.id IS NOT NULL AND v.deleted_at IS NULL AND v.is_active = TRUE
+                AND c.id IS NOT NULL AND c.deleted_at IS NULL
+                AND (b.id IS NULL OR b.status = 'active')
+            )::int AS stop_count
      FROM public.routes r
      LEFT JOIN public.staff s ON r.staff_id = s.id
      LEFT JOIN public.route_stops rs ON rs.route_id = r.id
+     LEFT JOIN public.vehicles v ON rs.vehicle_id = v.id
+     LEFT JOIN public.customers c ON v.customer_id = c.id
+     LEFT JOIN public.bookings b ON rs.booking_id = b.id
      ${where}
      GROUP BY r.id, s.id
      ORDER BY r.name ASC`,
@@ -207,6 +254,7 @@ async function findAll({
     r.active_cover = coverByRouteId.get(r.id) || null;
     if (includeStops) {
       r.stops = await getStopsByRouteId(r.id, { activeOnly: true, client: runner });
+      r.stop_count = r.stops.length;
     }
   }
   return routes;

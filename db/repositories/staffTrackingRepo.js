@@ -681,9 +681,12 @@ async function evaluateOperationalIntelligence({
     `SELECT loc.latitude AS stop_lat, loc.longitude AS stop_lng
      FROM public.routes r
      JOIN public.route_stops rs ON rs.route_id = r.id AND rs.is_active = TRUE
-     JOIN public.vehicles v ON rs.vehicle_id = v.id
+     JOIN public.vehicles v ON rs.vehicle_id = v.id AND v.deleted_at IS NULL AND v.is_active = TRUE
+     JOIN public.customers c ON v.customer_id = c.id AND c.deleted_at IS NULL
      JOIN public.service_locations loc ON v.location_id = loc.id
+     LEFT JOIN public.bookings b ON rs.booking_id = b.id
      WHERE r.is_active = TRUE
+       AND (b.id IS NULL OR b.status = 'active')
        AND (
          r.staff_id = $1
          OR EXISTS (
