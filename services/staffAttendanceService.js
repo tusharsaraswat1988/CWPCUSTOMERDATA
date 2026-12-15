@@ -212,8 +212,88 @@ async function adminUpdateAttendanceStatus({
   return { success: true, record };
 }
 
+function extractCoordsFromMapsUrl(rawInput) {
+  if (!rawInput || typeof rawInput !== 'string') return null;
+  let text = rawInput.trim();
+  if (!text) return null;
+  try { text = decodeURIComponent(text); } catch (_) {}
+
+  const patterns = [
+    /!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/,
+    /@(-?\d+(?:\.\d+)?),\s*\+?(-?\d+(?:\.\d+)?)/,
+    /[?&](?:q|ll|center|query|destination|saddr|daddr)=\s*(-?\d+(?:\.\d+)?)[,\s]+\+?(-?\d+(?:\.\d+)?)/i,
+    /(?:place|search)\/(-?\d+(?:\.\d+)?)[,\s]+\+?(-?\d+(?:\.\d+)?)/i,
+    /^\s*(-?\d{1,2}\.\d+)\s*[,\s]\s*\+?(-?\d{1,3}\.\d+)\s*$/
+  ];
+
+  for (const re of patterns) {
+    const m = text.match(re);
+    if (m) {
+      const lat = Number(m[1]);
+      const lng = Number(m[2]);
+      if (Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+        return { latitude: lat, longitude: lng };
+      }
+    }
+  }
+  return null;
+}
+
+async function resolveMapsUrl(rawUrl) {
+  const direct = extractCoordsFromMapsUrl(rawUrl);
+  if (direct) return { success: true, ...direct, resolvedUrl: rawUrl };
+
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl || '').trim());
+  } catch (_) {
+    throw new Error('Invalid Google Maps URL.');
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol)) {
+    throw new Error('Only HTTP/HTTPS Google Maps links are supported.');
+  }
+  const allowedHosts = ['maps.app.goo.gl', 'goo.gl', 'maps.google.com', 'www.google.com', 'google.com'];
+  const host = parsed.hostname.toLowerCase();
+  if (!allowedHosts.includes(host)) {
+    throw new Error('Only Google Maps URLs are allowed for short-link resolution.');
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const resp = await fetch(parsed.toString(), {
+      method: 'GET',
+      redirect: 'follow',
+      signal: controller.signal,
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; CWP-Admin/1.0)' }
+    });
+    const finalUrl = resp.url || parsed.toString();
+    const fromFinal = extractCoordsFromMapsUrl(finalUrl);
+    if (fromFinal) {
+      return { success: true, ...fromFinal, resolvedUrl: finalUrl };
+    }
+    const html = await resp.text();
+    const fromHtml = extractCoordsFromMapsUrl(html) ||
+      (() => {
+        const metaMatch = html.match(/center=(-?\d+\.\d+)(?:%2C|,)(-?\d+\.\d+)/i);
+        if (metaMatch) {
+          return { latitude: Number(metaMatch[1]), longitude: Number(metaMatch[2]) };
+        }
+        return null;
+      })();
+    if (fromHtml) {
+      return { success: true, ...fromHtml, resolvedUrl: finalUrl };
+    }
+    throw new Error('Could not find latitude/longitude in this Google Maps link. Please paste the full link or coordinates.');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 module.exports = {
   getTodayIstDate,
+  extractCoordsFromMapsUrl,
+  resolveMapsUrl,
   getStaffAttendanceStatus,
   submitStaffCheckIn,
   submitStaffCheckOut,

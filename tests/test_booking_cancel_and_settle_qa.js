@@ -93,8 +93,12 @@ assert(/v2-customers\.js\?v=\d+\.\d+\.\d+/.test(indexHtml), 'v2-customers.js cac
 
   try {
     db.isConfigured = () => true;
+    const capturedQueries = [];
     db.withTransaction = async (fn) => fn({
-      query: async () => ({ rows: [], rowCount: 0 })
+      query: async (sql, params) => {
+        capturedQueries.push({ sql: String(sql || ''), params });
+        return { rows: [], rowCount: 0 };
+      }
     });
     repos.bookings.findByIdForUpdate = async () => ({
       id: 'bk-test-mon-nov-30',
@@ -134,6 +138,21 @@ assert(/v2-customers\.js\?v=\d+\.\d+\.\d+/.test(indexHtml), 'v2-customers.js cac
       effectiveEndDate: '2026-11-15'
     }, 'admin');
     assert.strictEqual(capturedUpdate.endDate, '2026-11-30', 'endDate must clamp to YYYY-MM-DD start_date');
+
+    // 7. Regression check: stopping subscriptions must join public.subscription_vehicles (subscriptions table has no vehicle_id column)
+    const subUpdateQueries = capturedQueries.filter(q => /UPDATE\s+public\.subscriptions/i.test(q.sql));
+    assert(subUpdateQueries.length >= 1, 'Expected at least one UPDATE public.subscriptions query');
+    for (const q of subUpdateQueries) {
+      assert(
+        /FROM\s+public\.subscription_vehicles\s+sv/i.test(q.sql) && /sv\.vehicle_id\s*=\s*\$4/i.test(q.sql),
+        `UPDATE public.subscriptions must join public.subscription_vehicles on sv.vehicle_id = $4, got: ${q.sql}`
+      );
+      assert(
+        !/WHERE[\s\S]*\bAND\s+vehicle_id\s*=/i.test(q.sql),
+        `UPDATE public.subscriptions must not reference non-existent subscriptions.vehicle_id column: ${q.sql}`
+      );
+    }
+
     console.log('All Booking Cancel & Settle QA checks passed!');
   } finally {
     db.isConfigured = origIsConfigured;

@@ -3922,6 +3922,22 @@ const server = http.createServer(async (req, res) => {
           }
         }
 
+        if (payload.action === 'adminResolveMapsUrl') {
+          const adminSess = await resolveAdminSession(token);
+          if (!adminSess) {
+            res.writeHead(401, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin session required' }));
+          }
+          try {
+            const result = await staffAttendanceService.resolveMapsUrl(payload.url);
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify(result));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
         if (payload.action === 'adminGetAttendanceLocations') {
           const adminSess = await resolveAdminSession(token);
           if (!adminSess) {

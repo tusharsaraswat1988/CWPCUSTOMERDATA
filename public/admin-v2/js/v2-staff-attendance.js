@@ -340,10 +340,57 @@
   }
 
   function parseMapsLink(raw) {
-    if (!raw) return null;
-    const m = raw.match(/[@?q=](-?\d+\.\d+),\s*(-?\d+\.\d+)/);
-    if (m) return { lat: m[1], lng: m[2] };
+    if (!raw || typeof raw !== 'string') return null;
+    let text = raw.trim();
+    if (!text) return null;
+    try { text = decodeURIComponent(text); } catch (_) {}
+
+    const patterns = [
+      /!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/,
+      /@(-?\d+(?:\.\d+)?),\s*\+?(-?\d+(?:\.\d+)?)/,
+      /[?&](?:q|ll|center|query|destination|saddr|daddr)=\s*(-?\d+(?:\.\d+)?)[,\s]+\+?(-?\d+(?:\.\d+)?)/i,
+      /(?:place|search)\/(-?\d+(?:\.\d+)?)[,\s]+\+?(-?\d+(?:\.\d+)?)/i,
+      /^\s*(-?\d{1,2}\.\d+)\s*[,\s]\s*\+?(-?\d{1,3}\.\d+)\s*$/
+    ];
+
+    for (const re of patterns) {
+      const m = text.match(re);
+      if (m) {
+        const lat = Number(m[1]);
+        const lng = Number(m[2]);
+        if (Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+          return { lat: String(lat), lng: String(lng) };
+        }
+      }
+    }
     return null;
+  }
+
+  let mapsResolveTimer = null;
+  async function handleMapsLinkChange(rawVal) {
+    const val = String(rawVal || '').trim();
+    if (!val) return;
+    const direct = parseMapsLink(val);
+    if (direct) {
+      document.getElementById('v2AttLocLat').value = direct.lat;
+      document.getElementById('v2AttLocLng').value = direct.lng;
+      return;
+    }
+    if (/^https?:\/\/(maps\.app\.goo\.gl|goo\.gl\/maps|(?:www\.|maps\.)?google\.com\/maps)/i.test(val)) {
+      clearTimeout(mapsResolveTimer);
+      mapsResolveTimer = setTimeout(async () => {
+        try {
+          const res = await getApi().request('adminResolveMapsUrl', { url: val });
+          if (res && res.success && res.latitude !== undefined && res.longitude !== undefined) {
+            document.getElementById('v2AttLocLat').value = String(res.latitude);
+            document.getElementById('v2AttLocLng').value = String(res.longitude);
+            toast('Coordinates extracted from Google Maps link', 'success');
+          }
+        } catch (err) {
+          toast(err.message || 'Could not extract coordinates from this Maps link', 'error');
+        }
+      }, 250);
+    }
   }
 
   function bindEvents() {
@@ -415,12 +462,9 @@
 
     const mapsInput = document.getElementById('v2AttLocMapsUrl');
     if (mapsInput) {
-      mapsInput.addEventListener('input', () => {
-        const parsed = parseMapsLink(mapsInput.value);
-        if (parsed) {
-          document.getElementById('v2AttLocLat').value = parsed.lat;
-          document.getElementById('v2AttLocLng').value = parsed.lng;
-        }
+      mapsInput.addEventListener('input', () => handleMapsLinkChange(mapsInput.value));
+      mapsInput.addEventListener('paste', () => {
+        setTimeout(() => handleMapsLinkChange(mapsInput.value), 30);
       });
     }
 

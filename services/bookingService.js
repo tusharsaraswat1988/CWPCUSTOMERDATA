@@ -1268,16 +1268,21 @@ async function cancelAndSettleCentralBooking(opts = {}, actor = 'admin') {
     if (existing.customer_id) {
       const subRes = existing.vehicle_id
         ? await client.query(
-            `UPDATE public.subscriptions
+            `UPDATE public.subscriptions s
              SET status = 'stopped', stopped_at = CURRENT_TIMESTAMP, stopped_reason = $1, stopped_by = $2, updated_at = CURRENT_TIMESTAMP
-             WHERE customer_id = $3 AND vehicle_id = $4 AND status = 'active'
-             RETURNING id`,
+             FROM public.subscription_vehicles sv
+             WHERE sv.subscription_id = s.id
+               AND sv.vehicle_id = $4
+               AND s.customer_id = $3
+               AND s.deleted_at IS NULL
+               AND s.status = 'active'
+             RETURNING s.id`,
             [reason, actor, existing.customer_id, existing.vehicle_id]
           )
         : await client.query(
             `UPDATE public.subscriptions
              SET status = 'stopped', stopped_at = CURRENT_TIMESTAMP, stopped_reason = $1, stopped_by = $2, updated_at = CURRENT_TIMESTAMP
-             WHERE customer_id = $3 AND status = 'active'
+             WHERE customer_id = $3 AND deleted_at IS NULL AND status = 'active'
              RETURNING id`,
             [reason, actor, existing.customer_id]
           );

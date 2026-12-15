@@ -44,5 +44,22 @@ assert.strictEqual(typeof staffAttendanceService.adminSaveAttendanceLocation, 'f
 assert.strictEqual(typeof staffAttendanceService.adminDeleteAttendanceLocation, 'function');
 assert.strictEqual(typeof staffAttendanceService.adminGetStaffAttendance, 'function');
 assert.strictEqual(typeof staffAttendanceService.adminUpdateAttendanceStatus, 'function');
+assert.strictEqual(typeof staffAttendanceService.resolveMapsUrl, 'function');
+
+// 5. Google Maps URL coordinate extraction across all common formats
+const c1 = staffAttendanceService.extractCoordsFromMapsUrl('https://www.google.com/maps/place/Sigra/@25.32007,82.98719,17z/data=!3m1!4b1!4m6!3m5!1s0x0:0x0!8m2!3d25.3200712!4d82.9871945');
+assert.deepStrictEqual(c1, { latitude: 25.3200712, longitude: 82.9871945 }, 'Should prefer !3d!4d pin coords');
+
+const c2 = staffAttendanceService.extractCoordsFromMapsUrl('https://maps.google.com/?q=25.29375,82.99800');
+assert.deepStrictEqual(c2, { latitude: 25.29375, longitude: 82.998 }, 'Should parse ?q=lat,lng');
+
+const c3 = staffAttendanceService.extractCoordsFromMapsUrl('https://www.google.com/maps/search/25.3176,+82.9739');
+assert.deepStrictEqual(c3, { latitude: 25.3176, longitude: 82.9739 }, 'Should parse /search/lat,+lng');
+
+const c4 = staffAttendanceService.extractCoordsFromMapsUrl('https://www.google.com/maps/search/?api=1&query=25.3176%2C82.9739');
+assert.deepStrictEqual(c4, { latitude: 25.3176, longitude: 82.9739 }, 'Should parse URL-encoded query=lat%2Clng');
+
+const c5 = staffAttendanceService.extractCoordsFromMapsUrl('25.32007, 82.98719');
+assert.deepStrictEqual(c5, { latitude: 25.32007, longitude: 82.98719 }, 'Should parse raw lat, lng');
 
 console.log('ALL STAFF ATTENDANCE QA TESTS PASSED!');
