@@ -580,6 +580,20 @@
     }
   }
 
+  async function waitForActiveSw(reg) {
+    if (!reg) return null;
+    if (reg.active) return reg;
+    try {
+      const readyReg = await Promise.race([
+        navigator.serviceWorker.ready,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('SW ready timeout')), 5000))
+      ]);
+      return readyReg || reg;
+    } catch (_) {
+      return reg;
+    }
+  }
+
   async function syncPushSubscriptionState() {
     if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
       updatePushBannerUI({ subscribed: false });
@@ -588,8 +602,27 @@
     try {
       const reg = await registerAdminServiceWorker();
       if (!reg) return;
-      const sub = await reg.pushManager.getSubscription();
-      updatePushBannerUI({ subscribed: Boolean(sub) });
+      const activeReg = await waitForActiveSw(reg);
+      let sub = await activeReg.pushManager.getSubscription();
+      if (sub) {
+        // Ensure server DB has this device's active subscription
+        const deviceLabel = /Android/i.test(navigator.userAgent)
+          ? 'Android Phone'
+          : (/iPhone|iPad/i.test(navigator.userAgent) ? 'iOS Device' : 'Desktop/Tablet');
+        fetch('/api/admin-push/subscribe', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ subscription: sub.toJSON(), deviceLabel })
+        }).catch(() => {});
+        updatePushBannerUI({ subscribed: true });
+        return;
+      }
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        await enablePhonePush();
+        return;
+      }
+      updatePushBannerUI({ subscribed: false });
     } catch (_) {
       updatePushBannerUI({ subscribed: false });
     }
@@ -608,14 +641,15 @@
       }
       const reg = await registerAdminServiceWorker();
       if (!reg) throw new Error('Service Worker unavailable');
+      const activeReg = await waitForActiveSw(reg);
 
       const keyRes = await fetch('/api/admin-push/vapid-public-key', { credentials: 'same-origin' });
       const keyData = await keyRes.json();
       if (!keyRes.ok || !keyData.publicKey) throw new Error(keyData.error || 'Failed to get push key');
 
-      let sub = await reg.pushManager.getSubscription();
+      let sub = await activeReg.pushManager.getSubscription();
       if (!sub) {
-        sub = await reg.pushManager.subscribe({
+        sub = await activeReg.pushManager.subscribe({
           userVisibleOnly: true,
           applicationServerKey: urlBase64ToUint8Array(keyData.publicKey)
         });
