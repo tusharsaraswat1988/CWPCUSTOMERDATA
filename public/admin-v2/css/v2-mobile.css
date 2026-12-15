@@ -5,9 +5,10 @@
  */
 
 /* Hide mobile-only search trigger/close on desktop & tablet */
+#v2MobileSearchToggleBtn,
 .cwp-v2-mobile-search-toggle,
 .cwp-v2-mobile-search-close {
-  display: none;
+  display: none !important;
 }
 
 /* =========================================================================
@@ -181,8 +182,9 @@
   }
 
   /* Mobile Search Toggle + Full-Width Overlay Bar */
+  #v2MobileSearchToggleBtn,
   .cwp-v2-mobile-search-toggle {
-    display: inline-flex;
+    display: inline-flex !important;
   }
 
   .cwp-v2-global-search {
@@ -215,7 +217,7 @@
   }
 
   .cwp-v2-header.is-mobile-search-open .cwp-v2-mobile-search-close {
-    display: inline-flex;
+    display: inline-flex !important;
     align-items: center;
     justify-content: center;
     min-width: 36px;
@@ -245,13 +247,20 @@
   /* KPI grids: clean 2-column cards on all phones & foldables */
   .cwp-v2-cust-kpi-grid,
   .cwp-v2-bk-kpi-grid,
+  .cwp-v2-bk-kpi-strip,
   .cwp-v2-ld-kpi-grid,
+  .cwp-v2-ld-kpi-strip,
   .cwp-v2-staff-kpi-grid,
   .cwp-v2-cr-kpi-grid,
+  .cwp-v2-cr-kpi-strip,
   .cwp-v2-sj-kpi-grid,
+  .cwp-v2-sj-kpi-strip,
   .cwp-v2-aj-kpi-grid,
+  .cwp-v2-aj-kpi-strip,
   .cwp-v2-trk-kpi-grid,
+  .cwp-v2-trk-kpi-strip,
   .cwp-v2-seq-kpi-grid,
+  .cwp-v2-seq-kpi-strip,
   .cwp-v2-dash-kpi-grid,
   .cwp-v2-dash-quick-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
@@ -337,7 +346,7 @@
     grid-template-columns: 1fr !important;
   }
 
-  /* Table Containers & Cells */
+  /* Table Containers & Cells: prevent vertical collapse & header overlap */
   .cwp-v2-cust-table-wrap,
   .cwp-v2-bk-table-wrap,
   .cwp-v2-ld-table-wrap,
@@ -349,9 +358,34 @@
   .cwp-v2-trk-stops-table-wrap,
   .cwp-v2-pay-table-wrap {
     max-width: 100%;
+    height: auto !important;
+    min-height: 220px;
+    max-height: none !important;
     overflow-x: auto;
+    overflow-y: visible !important;
     -webkit-overflow-scrolling: touch;
     border-radius: 10px;
+  }
+
+  .cwp-v2-cust-table,
+  .cwp-v2-bk-table,
+  .cwp-v2-ld-table,
+  .cwp-v2-staff-table,
+  .cwp-v2-cr-table,
+  .cwp-v2-sj-table,
+  .cwp-v2-aj-table {
+    table-layout: auto !important;
+    min-width: 720px;
+  }
+
+  .cwp-v2-cust-table th,
+  .cwp-v2-bk-table th,
+  .cwp-v2-ld-table th,
+  .cwp-v2-staff-table th,
+  .cwp-v2-cr-table th,
+  .cwp-v2-sj-table th,
+  .cwp-v2-aj-table th {
+    white-space: nowrap;
   }
 
   .cwp-v2-view table tbody tr > td[colspan] {
@@ -463,8 +497,8 @@
    ========================================================================= */
 @media (max-width: 1023px) and (max-height: 500px) and (orientation: landscape) {
   .cwp-v2-header {
-    min-height: 46px;
-    padding: 4px 10px;
+    min-height: 44px;
+    padding: 3px 10px;
   }
 
   .cwp-v2-header-actions .cwp-v2-icon-btn,
@@ -481,13 +515,20 @@
   /* Compact KPI strips into a single horizontal scrollable row so tables/actions fit above the fold */
   .cwp-v2-cust-kpi-grid,
   .cwp-v2-bk-kpi-grid,
+  .cwp-v2-bk-kpi-strip,
   .cwp-v2-ld-kpi-grid,
+  .cwp-v2-ld-kpi-strip,
   .cwp-v2-staff-kpi-grid,
   .cwp-v2-cr-kpi-grid,
+  .cwp-v2-cr-kpi-strip,
   .cwp-v2-sj-kpi-grid,
+  .cwp-v2-sj-kpi-strip,
   .cwp-v2-aj-kpi-grid,
+  .cwp-v2-aj-kpi-strip,
   .cwp-v2-trk-kpi-grid,
+  .cwp-v2-trk-kpi-strip,
   .cwp-v2-seq-kpi-grid,
+  .cwp-v2-seq-kpi-strip,
   .cwp-v2-dash-kpi-grid {
     display: flex !important;
     flex-wrap: nowrap !important;
@@ -499,13 +540,20 @@
 
   .cwp-v2-cust-kpi-grid > *,
   .cwp-v2-bk-kpi-grid > *,
+  .cwp-v2-bk-kpi-strip > *,
   .cwp-v2-ld-kpi-grid > *,
+  .cwp-v2-ld-kpi-strip > *,
   .cwp-v2-staff-kpi-grid > *,
   .cwp-v2-cr-kpi-grid > *,
+  .cwp-v2-cr-kpi-strip > *,
   .cwp-v2-sj-kpi-grid > *,
+  .cwp-v2-sj-kpi-strip > *,
   .cwp-v2-aj-kpi-grid > *,
+  .cwp-v2-aj-kpi-strip > *,
   .cwp-v2-trk-kpi-grid > *,
+  .cwp-v2-trk-kpi-strip > *,
   .cwp-v2-seq-kpi-grid > *,
+  .cwp-v2-seq-kpi-strip > *,
   .cwp-v2-dash-kpi-grid > * {
     flex: 0 0 auto;
     min-width: 140px;
