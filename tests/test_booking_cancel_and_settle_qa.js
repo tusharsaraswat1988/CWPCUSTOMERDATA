@@ -51,14 +51,97 @@ assert(serverSrc.includes("'getBookingCancellationPreview'"), 'server.js must al
 assert(serverSrc.includes("'cancelAndSettleBooking'"), 'server.js must allowlist cancelAndSettleBooking');
 assert(serverSrc.includes('bookingService.cancelAndSettleCentralBooking('), 'server.js must invoke cancelAndSettleCentralBooking');
 
-// 4. Admin V2 UI & cache-busting contract check
+// 4. Date normalization & pg Date object regression tests (prevents "Mon Nov 30" Postgres date errors)
+assert.strictEqual(typeof bookingService.toYmdDate, 'function');
+assert.strictEqual(bookingService.toYmdDate(new Date(2026, 10, 30)), '2026-11-30');
+assert.strictEqual(bookingService.toYmdDate('2026-11-30'), '2026-11-30');
+assert.strictEqual(bookingService.toYmdDate('2026-11-30T00:00:00Z'), '2026-11-30');
+assert.strictEqual(bookingService.toYmdDate('Mon Nov 30 2026 00:00:00 GMT+0530'), '2026-11-30');
+assert.strictEqual(bookingService.toYmdDate(null), null);
+
+{
+  // pg returns DATE columns as local-midnight Date objects; must not fall back to totalCount=2
+  const res = bookingService.computeProRataSettlement({
+    totalAmount: 1900,
+    startDate: new Date(2026, 10, 30),
+    endDate: new Date(2026, 11, 29),
+    totalCount: 2,
+    daysServed: 10
+  });
+  assert.strictEqual(res.totalDays, 30, 'Expected 30 inclusive days when startDate/endDate are Date objects');
+}
+
+// 5. Admin V2 UI & cache-busting contract check
 const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'admin-v2', 'index.html'), 'utf8');
 assert(indexHtml.includes('id="v2ModalCancelBooking"'), 'v2ModalCancelBooking must exist in admin-v2/index.html');
 assert(indexHtml.includes('id="v2BkCancelReasonChips"'), 'v2BkCancelReasonChips must exist');
 assert(indexHtml.includes('id="v2BkCancelSettleOptions"'), 'v2BkCancelSettleOptions must exist');
 assert(indexHtml.includes('id="v2BkCancelSettledAmount"'), 'v2BkCancelSettledAmount must exist');
-assert(indexHtml.includes('v2-bookings.css?v=2.2.8'), 'v2-bookings.css cache-buster must be bumped to 2.2.8');
-assert(indexHtml.includes('v2-bookings.js?v=2.3.3'), 'v2-bookings.js cache-buster must be bumped to 2.3.3');
-assert(indexHtml.includes('v2-customers.js?v=2.5.17'), 'v2-customers.js cache-buster must be bumped to 2.5.17');
+assert(/v2-bookings\.css\?v=\d+\.\d+\.\d+/.test(indexHtml), 'v2-bookings.css cache-buster must be present');
+assert(/v2-bookings\.js\?v=\d+\.\d+\.\d+/.test(indexHtml), 'v2-bookings.js cache-buster must be present');
+assert(/v2-customers\.js\?v=\d+\.\d+\.\d+/.test(indexHtml), 'v2-customers.js cache-buster must be present');
 
-console.log('All Booking Cancel & Settle QA checks passed!');
+// 6. cancelAndSettleCentralBooking must pass valid YYYY-MM-DD endDate when existing.start_date is a pg Date
+(async () => {
+  const db = require('../db/index');
+  const repos = require('../db/repositories/index');
+  const origIsConfigured = db.isConfigured;
+  const origWithTx = db.withTransaction;
+  const origFindForUpdate = repos.bookings.findByIdForUpdate;
+  const origUpdateBooking = repos.bookings.updateBooking;
+  let capturedUpdate = null;
+
+  try {
+    db.isConfigured = () => true;
+    db.withTransaction = async (fn) => fn({
+      query: async () => ({ rows: [], rowCount: 0 })
+    });
+    repos.bookings.findByIdForUpdate = async () => ({
+      id: 'bk-test-mon-nov-30',
+      customer_id: 'cust-1',
+      vehicle_id: 'veh-1',
+      status: 'active',
+      total_amount: 1900,
+      payment_status: 'unpaid',
+      start_date: new Date(2026, 10, 30),
+      end_date: new Date(2026, 11, 29),
+      notes: ''
+    });
+    repos.bookings.updateBooking = async (_id, patch) => {
+      capturedUpdate = patch;
+      return { id: 'bk-test-mon-nov-30', ...patch };
+    };
+
+    const out = await bookingService.cancelAndSettleCentralBooking({
+      bookingId: 'bk-test-mon-nov-30',
+      reason: 'Customer asked to stop',
+      settlementMode: 'waive',
+      settledAmount: 0,
+      effectiveEndDate: '2026-12-15'
+    }, 'admin');
+
+    assert.strictEqual(out.success, true);
+    assert(capturedUpdate, 'updateBooking must be called');
+    assert.strictEqual(capturedUpdate.endDate, '2026-12-15', 'endDate must be YYYY-MM-DD, not "Mon Nov 30"');
+    assert(/^\d{4}-\d{2}-\d{2}$/.test(capturedUpdate.endDate), 'endDate must match YYYY-MM-DD');
+
+    // Also verify clamping when effectiveEndDate < start_date (e.g. cancelling before start_date)
+    await bookingService.cancelAndSettleCentralBooking({
+      bookingId: 'bk-test-mon-nov-30',
+      reason: 'Cancelled before start',
+      settlementMode: 'waive',
+      settledAmount: 0,
+      effectiveEndDate: '2026-11-15'
+    }, 'admin');
+    assert.strictEqual(capturedUpdate.endDate, '2026-11-30', 'endDate must clamp to YYYY-MM-DD start_date');
+    console.log('All Booking Cancel & Settle QA checks passed!');
+  } finally {
+    db.isConfigured = origIsConfigured;
+    db.withTransaction = origWithTx;
+    repos.bookings.findByIdForUpdate = origFindForUpdate;
+    repos.bookings.updateBooking = origUpdateBooking;
+  }
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

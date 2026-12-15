@@ -65,9 +65,11 @@ const homepageConfigService = require('./services/homepageConfigService');
 const careerService = require('./services/careerService');
 const seoConfig = require('./services/seoConfig');
 const bookingService = require('./services/bookingService');
+const paymentService = require('./services/paymentService');
 const dccService = require('./services/dccService');
 const routeService = require('./services/routeService');
 const staffCapabilityService = require('./services/staffCapabilityService');
+const adminPushService = require('./services/adminPushService');
 
 function isNeonConfigured() {
   return db.isConfigured();
@@ -253,8 +255,8 @@ function normalizeBookingPaymentStatus(val) {
   if (['partial', 'partially_paid'].includes(s)) {
     return 'partial';
   }
-  if (s === 'refunded') {
-    return 'refunded';
+  if (s === 'refunded' || s === 'refund_pending' || s === 'overpaid' || s === 'legacy_unverified') {
+    return s;
   }
   return 'unpaid';
 }
@@ -1576,7 +1578,6 @@ function invalidateLiveCustomersCache() {
 const adminRealtimeClients = new Set();
 
 function broadcastAdminRealtimeEvent(eventType, eventData = {}) {
-  if (adminRealtimeClients.size === 0) return;
   const enrichedData = {
     eventId: eventData.eventId || `evt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     type: eventType,
@@ -1585,6 +1586,11 @@ function broadcastAdminRealtimeEvent(eventType, eventData = {}) {
     timestamp: eventData.timestamp || new Date().toISOString(),
     ...eventData
   };
+
+  // Dispatch background Web Push to subscribed admin devices even when 0 browser tabs are open
+  adminPushService.sendPushToAllAdmins(eventType, enrichedData).catch(() => {});
+
+  if (adminRealtimeClients.size === 0) return;
   const payload = JSON.stringify({
     type: eventType,
     data: enrichedData,
@@ -2162,6 +2168,33 @@ const server = http.createServer(async (req, res) => {
   // PWA STATIC ASSETS (Manifest, Service Worker, Offline Shell & Icons)
   // =========================================================================
 
+  // Serve Admin V2 PWA Web App Manifest
+  if (pathname === '/admin/manifest.json' || pathname === '/admin-manifest.json') {
+    const adminManifestPath = path.join(__dirname, 'admin-manifest.json');
+    if (fs.existsSync(adminManifestPath)) {
+      res.writeHead(200, {
+        'Content-Type': 'application/manifest+json; charset=utf-8',
+        'Cache-Control': 'public, max-age=3600'
+      });
+      return fs.createReadStream(adminManifestPath).pipe(res);
+    }
+  }
+
+  // Serve Admin V2 Push Service Worker (never aggressively cached)
+  if (pathname === '/admin/sw.js' || pathname === '/admin-sw.js') {
+    const adminSwPath = path.join(__dirname, 'admin-sw.js');
+    if (fs.existsSync(adminSwPath)) {
+      res.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0',
+        'Pragma': 'no-cache',
+        'Expires': '0',
+        'Service-Worker-Allowed': '/admin'
+      });
+      return fs.createReadStream(adminSwPath).pipe(res);
+    }
+  }
+
   // Serve PWA Web App Manifest
   if (pathname === '/manifest.json' || pathname === '/manifest.webmanifest' || pathname === '/staff/manifest.json') {
     const manifestPath = path.join(__dirname, 'manifest.json');
@@ -2452,6 +2485,82 @@ const server = http.createServer(async (req, res) => {
       adminRealtimeClients.delete(res);
     });
     return;
+  }
+
+  // Admin Web Push (Background Phone Notifications & Announcements)
+  if (pathname.startsWith('/api/admin-push/')) {
+    const reqCookies = adminSecurityService.parseCookies(req);
+    const token =
+      (req.headers.authorization && req.headers.authorization.replace(/^Bearer\s+/i, '').trim()) ||
+      reqCookies[adminSecurityService.COOKIE_SESSION];
+    const adminSess = await resolveAdminSession(token);
+    if (!adminSess) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin session required' }));
+    }
+
+    if (req.method === 'GET' && pathname === '/api/admin-push/vapid-public-key') {
+      try {
+        const publicKey = await adminPushService.getPublicKey();
+        const subs = await adminPushService.listActiveSubscriptions();
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ success: true, publicKey, activeDevices: subs.length }));
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ success: false, error: err.message }));
+      }
+    }
+
+    if (req.method === 'POST') {
+      let rawBody = '';
+      req.on('data', chunk => { rawBody += chunk; });
+      req.on('end', async () => {
+        try {
+          const payload = JSON.parse(rawBody || '{}');
+          if (pathname === '/api/admin-push/subscribe') {
+            await adminPushService.subscribe(payload.subscription, {
+              adminUser: adminSess.username || adminSess.role || 'admin',
+              deviceLabel: payload.deviceLabel || '',
+              userAgent: req.headers['user-agent'] || ''
+            });
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true }));
+          }
+          if (pathname === '/api/admin-push/unsubscribe') {
+            await adminPushService.unsubscribe(payload.endpoint);
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true }));
+          }
+          if (pathname === '/api/admin-push/test') {
+            const result = await adminPushService.sendPushToAllAdmins('TEST_PUSH', {});
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, result }));
+          }
+          if (pathname === '/api/admin-push/announce') {
+            const title = String(payload.title || 'CWP Announcement').trim();
+            const message = String(payload.message || '').trim();
+            if (!message) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Announcement message is required' }));
+            }
+            broadcastAdminRealtimeEvent('ADMIN_ANNOUNCEMENT', {
+              title,
+              message,
+              tab: payload.tab || 'dashboard',
+              urgent: Boolean(payload.urgent)
+            });
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true }));
+          }
+          res.writeHead(404, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ success: false, error: 'Unknown admin-push endpoint' }));
+        } catch (err) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ success: false, error: err.message }));
+        }
+      });
+      return;
+    }
   }
 
   // GET /api/staff-ping-stream - SSE stream for realtime on-demand location pings
@@ -8076,8 +8185,8 @@ const server = http.createServer(async (req, res) => {
               updates.endDate = cleanEnd;
             }
 
-            const effStart = updates.startDate || (existingBooking.start_date ? String(existingBooking.start_date).slice(0, 10) : null);
-            const effEnd = updates.endDate !== undefined ? updates.endDate : (existingBooking.end_date ? String(existingBooking.end_date).slice(0, 10) : null);
+            const effStart = updates.startDate || bookingService.toYmdDate(existingBooking.start_date);
+            const effEnd = updates.endDate !== undefined ? updates.endDate : bookingService.toYmdDate(existingBooking.end_date);
             if (effStart && effEnd && effEnd < effStart) {
               res.writeHead(400, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'endDate cannot be earlier than startDate.' }));
@@ -8112,8 +8221,8 @@ const server = http.createServer(async (req, res) => {
                   remainingCount: existingBooking.remaining_count,
                   totalAmount: existingBooking.total_amount,
                   paymentStatus: existingBooking.payment_status,
-                  startDate: existingBooking.start_date ? String(existingBooking.start_date).slice(0, 10) : null,
-                  endDate: existingBooking.end_date ? String(existingBooking.end_date).slice(0, 10) : null,
+                  startDate: bookingService.toYmdDate(existingBooking.start_date),
+                  endDate: bookingService.toYmdDate(existingBooking.end_date),
                   status: existingBooking.status
                 },
                 afterState: {
@@ -8125,8 +8234,8 @@ const server = http.createServer(async (req, res) => {
                   remainingCount: updated.remaining_count ?? updates.remainingCount ?? existingBooking.remaining_count,
                   totalAmount: updated.total_amount ?? updates.totalAmount ?? existingBooking.total_amount,
                   paymentStatus: updated.payment_status ?? updates.paymentStatus ?? existingBooking.payment_status,
-                  startDate: updated.start_date ? String(updated.start_date).slice(0, 10) : (updates.startDate || null),
-                  endDate: updated.end_date ? String(updated.end_date).slice(0, 10) : (updates.endDate || null),
+                  startDate: bookingService.toYmdDate(updated.start_date) || updates.startDate || null,
+                  endDate: bookingService.toYmdDate(updated.end_date) || updates.endDate || null,
                   status: updated.status ?? updates.status ?? existingBooking.status,
                   reason: payload.reason ? String(payload.reason).trim() : undefined
                 }
@@ -8391,6 +8500,228 @@ const server = http.createServer(async (req, res) => {
             }
           }
           // Otherwise fall through to cancelSpecialJob handler for service_jobs
+        }
+
+        // =========================================================================
+        // PHASE 1A: OPERATIONAL FINANCIAL SUBLEDGER (PAYMENTS, ACCOUNTS, ALLOCATIONS)
+        // =========================================================================
+        if (payload.action === 'getFinanceBootstrap') {
+          try {
+            const adminSess = await resolveAdminSession(token);
+            if (!adminSess) {
+              res.writeHead(401, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
+            }
+            const buId = payload.businessUnitId && payload.businessUnitId !== 'all' ? payload.businessUnitId : null;
+            const [businessUnits, receivingAccounts, kpis] = await Promise.all([
+              repos.payments.listBusinessUnits({ includeInactive: true }),
+              repos.payments.listReceivingAccounts({ businessUnitId: buId, includeInactive: true }),
+              repos.payments.getFinanceKpis({ businessUnitId: buId })
+            ]);
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, businessUnits, receivingAccounts, kpis }));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'saveBusinessUnit') {
+          try {
+            const adminSess = await resolveAdminSession(token);
+            if (!adminSess) {
+              res.writeHead(401, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
+            }
+            const bu = await repos.payments.saveBusinessUnit({
+              id: payload.id || null,
+              code: payload.code,
+              name: payload.name,
+              city: payload.city,
+              stateName: payload.stateName,
+              stateCode: payload.stateCode,
+              legalEntityName: payload.legalEntityName,
+              gstin: payload.gstin || null,
+              receiptPrefix: payload.receiptPrefix || 'RCPT',
+              isActive: payload.isActive !== false
+            });
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, businessUnit: bu }));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'saveReceivingAccount') {
+          try {
+            const adminSess = await resolveAdminSession(token);
+            if (!adminSess) {
+              res.writeHead(401, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
+            }
+            const acct = await repos.payments.saveReceivingAccount({
+              id: payload.id || null,
+              businessUnitId: payload.businessUnitId,
+              name: payload.name,
+              accountType: payload.accountType,
+              accountIdentifier: payload.accountIdentifier,
+              ifscCode: payload.ifscCode || null,
+              upiId: payload.upiId || null,
+              isDefault: Boolean(payload.isDefault),
+              isActive: payload.isActive !== false
+            });
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, receivingAccount: acct }));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'getPayments') {
+          try {
+            const adminSess = await resolveAdminSession(token);
+            if (!adminSess) {
+              res.writeHead(401, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
+            }
+            const payments = await repos.payments.listEffectivePayments({
+              businessUnitId: payload.businessUnitId || null,
+              customerId: payload.customerId || null,
+              verificationStatus: payload.verificationStatus || null,
+              onlyUnallocated: Boolean(payload.onlyUnallocated),
+              search: payload.search || null,
+              limit: Number(payload.limit || 200),
+              offset: Number(payload.offset || 0)
+            });
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, payments }));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'getPaymentDetails') {
+          try {
+            const adminSess = await resolveAdminSession(token);
+            if (!adminSess) {
+              res.writeHead(401, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
+            }
+            const payment = await repos.payments.findEffectivePaymentById(payload.paymentId);
+            if (!payment) {
+              res.writeHead(404, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Payment not found' }));
+            }
+            const [allocations, events, customerBookings] = await Promise.all([
+              repos.payments.listAllocations({ paymentId: payment.id, includeReversed: true }),
+              repos.payments.listPaymentEvents(payment.id),
+              repos.bookings.findByCustomerId(payment.customer_id)
+            ]);
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, payment, allocations, events, customerBookings }));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'recordPayment') {
+          try {
+            const adminSess = await resolveAdminSession(token);
+            const staffSess = adminSess ? null : await resolveStaffSession(token);
+            if (!adminSess && !staffSess) {
+              res.writeHead(401, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
+            }
+            const actor = adminSess
+              ? (adminSess.username || adminSess.id || 'admin')
+              : (staffSess.staffCode || staffSess.name || staffSess.staffId || 'staff');
+            const result = await paymentService.recordPayment(payload, actor, {
+              isStaffCollection: Boolean(!adminSess && staffSess),
+              staffId: staffSess ? staffSess.staffId : null
+            });
+            invalidateLiveCustomersCache();
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify(result));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'verifyStaffPayment') {
+          try {
+            const adminSess = await resolveAdminSession(token);
+            if (!adminSess) {
+              res.writeHead(401, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
+            }
+            const actor = adminSess.username || adminSess.id || 'admin';
+            const result = await paymentService.verifyStaffPayment(payload, actor);
+            invalidateLiveCustomersCache();
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify(result));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'allocatePayment') {
+          try {
+            const adminSess = await resolveAdminSession(token);
+            if (!adminSess) {
+              res.writeHead(401, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
+            }
+            const actor = adminSess.username || adminSess.id || 'admin';
+            const result = await paymentService.allocatePayment(payload, actor);
+            invalidateLiveCustomersCache();
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify(result));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'reversePaymentAllocation') {
+          try {
+            const adminSess = await resolveAdminSession(token);
+            if (!adminSess) {
+              res.writeHead(401, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
+            }
+            const actor = adminSess.username || adminSess.id || 'admin';
+            const result = await paymentService.reverseAllocation(payload, actor);
+            invalidateLiveCustomersCache();
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify(result));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'correctOrReversePayment') {
+          try {
+            const adminSess = await resolveAdminSession(token);
+            if (!adminSess) {
+              res.writeHead(401, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
+            }
+            const actor = adminSess.username || adminSess.id || 'admin';
+            const result = await paymentService.correctOrReversePayment(payload, actor);
+            invalidateLiveCustomersCache();
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify(result));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
         }
 
         // Service Jobs: createServiceJob

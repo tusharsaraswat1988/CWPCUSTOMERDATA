@@ -184,10 +184,8 @@ async function getEligiblePackagesForBooking(arg1, arg2, arg3 = null) {
     if ((b.status || '').toLowerCase() !== 'active') return false;
     if (Number(b.remaining_count || 0) <= 0) return false;
     if (b.end_date) {
-      const endStr = (b.end_date instanceof Date)
-        ? b.end_date.toISOString().slice(0, 10)
-        : String(b.end_date).slice(0, 10);
-      if (endStr < todayIst) return false;
+      const endStr = toYmdDate(b.end_date);
+      if (endStr && endStr < todayIst) return false;
     }
     const rawBookingCat = b.resolved_category || b.service_category || (b.asset_type === 'solar' ? 'solar' : '');
     const bCat = resolveCanonicalCategory(rawBookingCat);
@@ -1033,6 +1031,32 @@ function getIstDateStr() {
 }
 
 /**
+ * Safely format a PostgreSQL DATE (which pg returns as a local-midnight Date),
+ * ISO date string, or Date.toString() string into YYYY-MM-DD without UTC shift.
+ */
+function toYmdDate(val) {
+  if (!val) return null;
+  if (val instanceof Date) {
+    if (Number.isNaN(val.getTime())) return null;
+    const y = val.getFullYear();
+    const m = String(val.getMonth() + 1).padStart(2, '0');
+    const d = String(val.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  const s = String(val).trim();
+  if (!s) return null;
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const parsed = new Date(s);
+  if (!Number.isNaN(parsed.getTime())) {
+    const y = parsed.getFullYear();
+    const m = String(parsed.getMonth() + 1).padStart(2, '0');
+    const d = String(parsed.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  return null;
+}
+
+/**
  * Pure helper to compute pro-rata settlement for recurring/DCC bookings.
  */
 function computeProRataSettlement({ totalAmount = 0, startDate = null, endDate = null, totalCount = null, daysServed = 0, totalDays = null } = {}) {
@@ -1041,9 +1065,11 @@ function computeProRataSettlement({ totalAmount = 0, startDate = null, endDate =
 
   let planDays = Number(totalDays);
   if (!Number.isFinite(planDays) || planDays <= 0) {
-    if (startDate && endDate) {
-      const s = new Date(`${String(startDate).slice(0, 10)}T00:00:00Z`);
-      const e = new Date(`${String(endDate).slice(0, 10)}T00:00:00Z`);
+    const sYmd = toYmdDate(startDate);
+    const eYmd = toYmdDate(endDate);
+    if (sYmd && eYmd) {
+      const s = new Date(`${sYmd}T00:00:00Z`);
+      const e = new Date(`${eYmd}T00:00:00Z`);
       if (!Number.isNaN(s.getTime()) && !Number.isNaN(e.getTime()) && e >= s) {
         planDays = Math.round((e - s) / 86400000) + 1;
       }
@@ -1083,7 +1109,7 @@ async function getBookingCancellationPreview({ bookingId } = {}) {
 
   let daysServed = 0;
   try {
-    const startStr = booking.start_date ? String(booking.start_date).slice(0, 10) : getIstDateStr();
+    const startStr = toYmdDate(booking.start_date) || getIstDateStr();
     if (booking.vehicle_id) {
       const res = await db.query(
         `SELECT COUNT(DISTINCT job_date)::int AS cnt
@@ -1202,10 +1228,15 @@ async function cancelAndSettleCentralBooking(opts = {}, actor = 'admin') {
       ? `${String(existing.notes).trim()}\n${cancelNoteLine}`
       : cancelNoteLine;
 
+    const existingStartYmd = toYmdDate(existing.start_date);
+    const clampedEndDate = (existingStartYmd && effectiveEndDate < existingStartYmd)
+      ? existingStartYmd
+      : effectiveEndDate;
+
     const updatedBooking = await repos.bookings.updateBooking(bookingId, {
       status: 'cancelled',
       assignedDccStaffId: null,
-      endDate: effectiveEndDate >= String(existing.start_date).slice(0, 10) ? effectiveEndDate : String(existing.start_date).slice(0, 10),
+      endDate: clampedEndDate,
       totalAmount: nextTotalAmount,
       paymentStatus: nextPaymentStatus,
       notes: combinedNotes
@@ -1366,7 +1397,7 @@ async function rescheduleJob({
 
     const nextStatus = nextStaffId ? 'assigned' : 'scheduled';
     const resetEnrolled = existing.status === 'enrolled' || existing.status === 'cancelled';
-    const fromDate = existing.scheduled_date ? String(existing.scheduled_date).slice(0, 10) : 'Unscheduled';
+    const fromDate = toYmdDate(existing.scheduled_date) || 'Unscheduled';
     const reschedLine = `[Rescheduled ${fromDate} → ${targetDate}${scheduledTime ? ` (${scheduledTime})` : ''}: ${cleanReason}]`;
     const combinedNotes = [existing.notes, reschedLine].filter(Boolean).join('\n');
 
@@ -1618,9 +1649,7 @@ async function getConsumablesWatchlist({ daysWindow = 7, limit = 50 } = {}) {
   const items = [];
 
   for (const r of res.rows) {
-    const endStr = r.end_date
-      ? (r.end_date instanceof Date ? r.end_date.toISOString().slice(0, 10) : String(r.end_date).slice(0, 10))
-      : null;
+    const endStr = toYmdDate(r.end_date);
     const daysLeft = endStr ? Math.round((Date.parse(endStr + 'T00:00:00Z') - todayMs) / 86400000) : null;
     const rem = Number(r.remaining_count || 0);
     const total = Number(r.total_count || 0);
@@ -1760,6 +1789,7 @@ module.exports = {
   completeJob,
   cancelBooking,
   computeProRataSettlement,
+  toYmdDate,
   getBookingCancellationPreview,
   cancelAndSettleCentralBooking,
   failJob,
