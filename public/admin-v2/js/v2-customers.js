@@ -444,7 +444,7 @@
         if (Array.isArray(c.vehicles)) {
           vehicleMatch = c.vehicles.some(v =>
             (v.registration_no || v.plateNumber || '').toLowerCase().includes(q) ||
-            (v.brand_or_model || v.car_make || '').toLowerCase().includes(q) ||
+            (v.car_model || v.brand_or_model || v.car_make || '').toLowerCase().includes(q) ||
             (v.car_color || '').toLowerCase().includes(q)
           );
         }
@@ -625,7 +625,7 @@
         vehCount = c.vehicles.length;
         const v1 = c.vehicles[0];
         const plate = formatPlateDisplay(v1.registration_no || v1.plateNumber || '');
-        const model = v1.brand_or_model || v1.car_make || '';
+        const model = v1.car_model || v1.brand_or_model || v1.car_make || '';
         vehSummary = `${plate} ${model}`.trim();
       } else if (c.vehicle) {
         vehSummary = c.vehicle;
@@ -852,7 +852,7 @@
     if (vehList.length > 0) {
       vehiclesHtml = vehList.map((v, i) => {
         const plate = escapeHtml(formatPlateDisplay(v.registration_no || v.plateNumber || '') || 'NO PLATE');
-        const make = escapeHtml(v.car_make || v.brand_or_model || cust.carMake || 'Sedan / Hatchback');
+        const make = escapeHtml(v.car_model || v.car_make || v.brand_or_model || cust.carMake || 'Sedan / Hatchback');
         const color = escapeHtml(v.car_color || cust.carColor || 'Standard');
         const seater = escapeHtml(v.seater_type || v.seaterType || cust.seaterType || '5_seater').replace('_', ' ').toUpperCase();
         const isPrimary = i === 0;
@@ -2097,7 +2097,7 @@
       ? target.vehicles.map(v => ({
           id: v.id || null,
           registrationNo: v.registration_no || v.plateNumber || '',
-          carMake: v.brand_or_model || v.car_make || '',
+          carMake: v.car_model || v.brand_or_model || v.car_make || '',
           carColor: v.car_color || target.carColor || 'White',
           seaterType: v.seater_type || target.seaterType || '5_seater',
           photoUrl: v.photo_url || v.photoUrl || v.photo || '',
@@ -2436,7 +2436,7 @@
       } else {
         bodyEl.innerHTML = vehList.map((v, idx) => {
           const plate = escapeHtml(formatPlateDisplay(v.registration_no || v.plateNumber || '') || 'NO PLATE');
-          const make = escapeHtml(v.car_make || v.brand_or_model || cust.carMake || 'Model not specified');
+          const make = escapeHtml(v.car_model || v.car_make || v.brand_or_model || cust.carMake || 'Model not specified');
           const color = escapeHtml(v.car_color || cust.carColor || 'Standard');
           const rawSeater = v.seater_type || v.seaterType || cust.seaterType || '5_seater';
           const seaterLabel = (rawSeater === '5_plus_seater' || rawSeater === '7_seater') ? '5+ Seater (SUV/MPV)' : '5 Seater';
@@ -2515,7 +2515,7 @@
     }
     existingVehs.push(newVeh);
 
-    const summaryStr = existingVehs.map(v => `${v.registration_no} ${v.brand_or_model || v.car_make}`.trim()).join(' / ');
+    const summaryStr = existingVehs.map(v => `${v.registration_no} ${v.car_model || v.brand_or_model || v.car_make || ''}`.trim()).join(' / ');
 
     const btn = document.getElementById('v2BtnSubmitAddVehDirect');
     try {

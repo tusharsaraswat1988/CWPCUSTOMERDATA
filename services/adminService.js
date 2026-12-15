@@ -431,15 +431,25 @@ async function getAllCustomers({ search = '', category = null, staffId = null, l
     }
 
     // Vehicles summary string e.g. "UP85BY2928 (White Swift)"
-    const vehicleStrings = vehs.map(v => {
+    const normalizedVehs = vehs.map(v => {
+      const resolvedModel = v.car_model || v.brand_or_model || v.car_make || '';
+      return {
+        ...v,
+        car_model: resolvedModel || v.car_model || null,
+        brand_or_model: v.brand_or_model || resolvedModel,
+        car_make: v.car_make || resolvedModel
+      };
+    });
+    const vehicleStrings = normalizedVehs.map(v => {
       const reg = (v.registration_no && !/^\[object\s+object\]$/i.test(v.registration_no)) ? v.registration_no : '';
-      const model = (v.brand_or_model && !/^\[object\s+object\]$/i.test(v.brand_or_model)) ? v.brand_or_model : '';
+      const rawModel = v.car_model || v.brand_or_model || v.car_make || '';
+      const model = (rawModel && !/^\[object\s+object\]$/i.test(rawModel)) ? rawModel : '';
       return (reg && model) ? `${reg} (${model})` : (reg || model || '');
     }).filter(Boolean);
     const mainVehicle = vehicleStrings[0] || '';
-    const mainPhoto = vehs[0]?.photo_url || '';
-    const resolvedCarMake = c.car_make || vehs[0]?.car_make || '';
-    const resolvedCarColor = c.car_color || vehs[0]?.car_color || '';
+    const mainPhoto = normalizedVehs[0]?.photo_url || '';
+    const resolvedCarMake = c.car_make || normalizedVehs[0]?.car_model || normalizedVehs[0]?.car_make || '';
+    const resolvedCarColor = c.car_color || normalizedVehs[0]?.car_color || '';
 
     results.push({
       id: c.id,
@@ -470,7 +480,7 @@ async function getAllCustomers({ search = '', category = null, staffId = null, l
       secondaryLongitude: secondaryLoc?.longitude != null ? parseFloat(secondaryLoc.longitude) : null,
       secondaryParkingDetails: secondaryLoc?.parking_details || '',
       vehicle: mainVehicle,
-      vehicles: vehs,
+      vehicles: normalizedVehs,
       solarInstallations: solars,
       carMake: resolvedCarMake,
       car_make: resolvedCarMake,
@@ -765,7 +775,7 @@ async function saveCustomer(custData, adminUser = 'admin') {
         const vItem = custData.vehicles[i];
         if (!vItem || typeof vItem !== 'object') continue;
         const rawReg = String(vItem.registration_no ?? vItem.registrationNo ?? vItem.reg ?? '').trim();
-        let rawModel = String(vItem.brand_or_model ?? vItem.brandOrModel ?? vItem.model ?? '').trim();
+        let rawModel = String(vItem.car_model ?? vItem.carModel ?? vItem.brand_or_model ?? vItem.brandOrModel ?? vItem.model ?? '').trim();
         let reg = rawReg.toUpperCase().slice(0, 20);
         if (rawReg && !rawModel && /[()\-–—]/.test(rawReg)) {
           const parsed = parseVehicleString(rawReg);
@@ -1270,7 +1280,7 @@ async function updateCustomer(custData, adminUser = 'admin') {
       const seenPlates = new Set();
       for (const vItem of incomingRaw) {
         const rawReg = String(vItem.registration_no ?? vItem.registrationNo ?? vItem.reg ?? '').trim();
-        let rawModel = String(vItem.brand_or_model ?? vItem.brandOrModel ?? vItem.model ?? '').trim();
+        let rawModel = String(vItem.car_model ?? vItem.carModel ?? vItem.brand_or_model ?? vItem.brandOrModel ?? vItem.model ?? '').trim();
         let reg = rawReg.toUpperCase().slice(0, 20);
         if (rawReg && !rawModel && /[()\-–—]/.test(rawReg)) {
           const parsed = parseVehicleString(rawReg);
@@ -1290,12 +1300,16 @@ async function updateCustomer(custData, adminUser = 'admin') {
           }
           reg = formatted;
         }
+        const hasExplicitPhoto =
+          vItem.photo_url !== undefined ||
+          vItem.photoUrl !== undefined ||
+          vItem.photo !== undefined;
         normalizedIncoming.push({
           id: vItem.id || null,
           registrationNo: reg,
           brandOrModel: rawModel || null,
           vehicleType: vItem.vehicle_type || vItem.vehicleType || 'Car',
-          photoUrl: vItem.photo_url || vItem.photoUrl || vItem.photo || undefined,
+          photoUrl: hasExplicitPhoto ? (vItem.photo_url || vItem.photoUrl || vItem.photo || null) : undefined,
           carMake: vItem.car_make !== undefined ? vItem.car_make : (vItem.carMake !== undefined ? vItem.carMake : carMakeUpdate),
           carColor: vItem.car_color !== undefined ? vItem.car_color : (vItem.carColor !== undefined ? vItem.carColor : carColorUpdate),
           seaterType: vItem.seater_type || vItem.seaterType || custData.seaterType || custData.seater_type || '5_seater'
@@ -1351,7 +1365,7 @@ async function updateCustomer(custData, adminUser = 'admin') {
           if (existingMatch) {
             await repos.vehicles.updateVehicle(existingMatch.id, {
               registrationNo: inc.registrationNo,
-              brandOrModel: inc.brandOrModel !== null ? inc.brandOrModel : existingMatch.brand_or_model,
+              brandOrModel: inc.brandOrModel !== null ? inc.brandOrModel : (inc.carMake !== undefined ? undefined : (existingMatch.car_model ?? existingMatch.brand_or_model)),
               vehicleType: inc.vehicleType || existingMatch.vehicle_type,
               photoUrl: inc.photoUrl !== undefined ? inc.photoUrl : existingMatch.photo_url,
               carMake: inc.carMake !== undefined ? inc.carMake : existingMatch.car_make,
