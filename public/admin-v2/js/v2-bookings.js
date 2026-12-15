@@ -37,7 +37,7 @@
     filters: {
       status: 'all',
       services: [], // empty = All Services except Daily Car Cleaning (default)
-      datePreset: 'today', // 'today' | 'yesterday' | 'day_before_yesterday' | 'last_6_days' | 'all' | 'custom'
+      datePreset: 'action_needed', // 'action_needed' | 'today' | 'tomorrow' | 'upcoming' | 'yesterday' | 'day_before_yesterday' | 'last_6_days' | 'all' | 'custom'
       date: '',
       staffs: [], // empty = All Staff
       route: 'all'
@@ -153,7 +153,7 @@
   }
 
   function matchesDateFilter(scheduledDate, booking = null) {
-    const preset = state.filters.datePreset || 'today';
+    const preset = state.filters.datePreset || 'action_needed';
     if (preset === 'all') return true;
     const bDate = extractBookingDateIso(scheduledDate);
     const today = getTodayIso();
@@ -345,7 +345,7 @@
   function init() {
     if (state.initialized) return;
     state.initialized = true;
-    state.filters.datePreset = 'today';
+    state.filters.datePreset = 'action_needed';
     state.filters.date = getTodayIso();
 
     bindToolbarEvents();
@@ -666,7 +666,7 @@
   function syncDateFilterUi() {
     const presetEl = document.getElementById('v2BkFilterDatePreset');
     const dateEl = document.getElementById('v2BkFilterDate');
-    const preset = state.filters.datePreset || 'today';
+    const preset = state.filters.datePreset || 'action_needed';
     if (presetEl) presetEl.value = preset;
     if (dateEl) {
       dateEl.hidden = preset !== 'custom';
@@ -1094,22 +1094,60 @@
           const catBadge = getCatBadge(entry.serviceCategoryId);
           const isCentral = Boolean(entry.isCentralBooking);
           const rawSt = isCentral ? String(entry.rawBookingStatus || 'active').toLowerCase() : normalizeStatus(entry.status, entry.staffId, entry.staffName);
-          const statusCls = rawSt === 'active' || rawSt === 'completed' || rawSt === 'verified'
-            ? 'is-completed'
-            : (rawSt === 'cancelled' || rawSt === 'unable_to_complete' ? 'is-exception' : 'is-assigned');
+          const stMeta = isCentral
+            ? (rawSt === 'active'
+                ? { label: 'Active Plan', cls: 'is-completed' }
+                : rawSt === 'cancelled'
+                  ? { label: 'Cancelled', cls: 'is-exception' }
+                  : { label: rawSt === 'expired' ? 'Expired' : 'Completed', cls: 'is-completed' })
+            : getStatusMeta(entry);
+          const statusCls = stMeta.cls;
+          const statusLabel = stMeta.label;
           const assetLabel = entry.panelCount ? `${entry.panelCount} Solar Panels` : (entry.vehicle || 'Standard Asset');
           const dateLabel = isCentral
             ? `${formatDateDisplay(entry.startDate)}${entry.endDate ? ` → ${formatDateDisplay(entry.endDate)}` : ''}`
-            : `${formatDateDisplay(entry.scheduledDate)}${entry.scheduledTime ? ` · ${entry.scheduledTime}` : ''}`;
+            : (entry.scheduledDate ? `${formatDateDisplay(entry.scheduledDate)}${entry.scheduledTime ? ` · ${entry.scheduledTime}` : ''}` : 'Date Not Set');
           const amtLabel = entry.totalAmount !== undefined && entry.totalAmount !== null
             ? `₹${Number(entry.totalAmount).toLocaleString('en-IN')}`
             : '';
-          const payLabel = entry.paymentStatus ? `Payment: ${entry.paymentStatus}` : '';
+          const payStatus = String(entry.paymentStatus || '').toLowerCase().trim();
           const usageLabel = isCentral && entry.totalCount > 0
             ? `Visits: ${entry.consumedCount}/${entry.totalCount} Used · ${entry.remainingCount} Left`
             : '';
-          const freqLabel = isCentral && entry.frequency ? `Schedule: ${formatFreq(entry.frequency)}` : '';
-          const subText = [assetLabel, freqLabel, dateLabel, amtLabel, payLabel, usageLabel].filter(Boolean).join(' · ');
+          const freqLabel = isCentral && entry.frequency ? formatFreq(entry.frequency) : '';
+
+          // Operational alert badges (Overdue, No Date Set, Unscheduled Plan, Unpaid)
+          const alertBadges = [];
+          const todayIso = getTodayIso();
+          if (!isCentral && !isTerminalBooking(entry)) {
+            const bDateIso = extractBookingDateIso(entry.scheduledDate);
+            if (!bDateIso) {
+              alertBadges.push('<span class="cwp-v2-bk-cw-alert is-danger">No Date Set</span>');
+            } else if (bDateIso < todayIso) {
+              const diffDays = Math.max(1, Math.round((new Date(todayIso) - new Date(bDateIso)) / 86400000));
+              alertBadges.push(`<span class="cwp-v2-bk-cw-alert is-danger">Overdue ${diffDays}d</span>`);
+            }
+          }
+          if (isCentral && rawSt === 'active') {
+            if (!entry.isDccBooking && entry.remainingCount > 0 && (!entry.childJobs || entry.childJobs.length === 0)) {
+              alertBadges.push('<span class="cwp-v2-bk-cw-alert is-warn">Needs Scheduling</span>');
+            }
+            if (payStatus === 'unpaid') {
+              alertBadges.push('<span class="cwp-v2-bk-cw-alert is-warn">Unpaid</span>');
+            }
+          }
+
+          const metaChips = [
+            `<span class="cwp-v2-bk-cw-chip is-kind">${isCentral ? 'Plan' : 'Visit'}</span>`,
+            `<span class="cwp-v2-bk-cw-chip">${escapeHtml(assetLabel)}</span>`,
+            freqLabel ? `<span class="cwp-v2-bk-cw-chip">${escapeHtml(freqLabel)}</span>` : '',
+            `<span class="cwp-v2-bk-cw-chip">${escapeHtml(dateLabel)}</span>`,
+            amtLabel ? `<span class="cwp-v2-bk-cw-chip">${escapeHtml(amtLabel)}${payStatus && payStatus !== 'unpaid' ? ` · ${escapeHtml(entry.paymentStatus)}` : ''}</span>` : '',
+            usageLabel ? `<span class="cwp-v2-bk-cw-chip">${escapeHtml(usageLabel)}</span>` : '',
+            (!isCentral && entry.staffName && String(entry.staffName).toLowerCase() !== 'unassigned')
+              ? `<span class="cwp-v2-bk-cw-chip">Staff: ${escapeHtml(entry.staffName)}</span>`
+              : ''
+          ].filter(Boolean).join('');
 
           let actionHtml = '';
           if (isCentral) {
@@ -1144,14 +1182,15 @@
 
           const displayServiceTitle = String(entry.serviceType || catBadge.label).replace(/\s+(?:p|pkg|svc)-mx0[a-z0-9-]+$/i, '').trim() || catBadge.label;
           return `
-            <div class="cwp-v2-bk-cw-row" style="flex-wrap:wrap;">
+            <div class="cwp-v2-bk-cw-row">
               <div class="cwp-v2-bk-cw-row-main">
                 <div class="cwp-v2-bk-cw-row-title" title="${escapeHtml(entry.serviceType || '')}">
                   <span>${escapeHtml(displayServiceTitle)}</span>
                   <span style="font-size:10px; font-weight:600; padding:1px 7px; border-radius:999px; background:${catBadge.bg}; color:${catBadge.color};">${escapeHtml(catBadge.label)}</span>
-                  <span class="cwp-v2-bk-status ${statusCls}">${escapeHtml(isCentral && entry.status === 'completed' ? 'completed' : rawSt)}</span>
+                  <span class="cwp-v2-bk-status ${statusCls}">${escapeHtml(statusLabel)}</span>
+                  ${alertBadges.join('')}
                 </div>
-                <div class="cwp-v2-bk-cw-row-sub">${escapeHtml(subText)}</div>
+                <div class="cwp-v2-bk-cw-meta-pills">${metaChips}</div>
               </div>
               <div class="cwp-v2-bk-cw-row-actions">${actionHtml}</div>
               ${childHtml}
@@ -3482,7 +3521,7 @@
     const dateEl = document.getElementById('v2BkFilterDate');
     if (datePresetEl) {
       datePresetEl.addEventListener('change', () => {
-        state.filters.datePreset = datePresetEl.value || 'today';
+        state.filters.datePreset = datePresetEl.value || 'action_needed';
         if (state.filters.datePreset === 'custom' && !state.filters.date) {
           state.filters.date = getTodayIso();
         }
@@ -3568,7 +3607,7 @@
       state.filters = {
         status: 'all',
         services: [],
-        datePreset: 'today',
+        datePreset: 'action_needed',
         date: getTodayIso(),
         staffs: [],
         route: 'all'
