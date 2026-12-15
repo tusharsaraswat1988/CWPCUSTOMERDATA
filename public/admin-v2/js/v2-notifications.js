@@ -572,6 +572,22 @@
     });
   }
 
+  function scoreVoiceNaturalness(voice) {
+    if (!voice) return -1;
+    const name = String(voice.name || '').toLowerCase();
+    const lang = String(voice.lang || '').toLowerCase();
+    const isEnIn = /^en[-_]in$/.test(lang);
+    const isEn = /^en[-_]/.test(lang);
+    if (!isEn) return 0;
+
+    let score = isEnIn ? 50 : 20;
+    if (name.includes('natural') || name.includes('neural') || name.includes('online')) score += 40;
+    if (name.includes('google')) score += 30;
+    if (name.includes('neerja') || name.includes('aria') || name.includes('jenny') || name.includes('samantha') || name.includes('ava')) score += 15;
+    if (voice.localService === false) score += 10;
+    return score;
+  }
+
   function selectPreferredVoice() {
     try {
       if (typeof window.speechSynthesis !== 'object' || typeof window.speechSynthesis.getVoices !== 'function') {
@@ -579,12 +595,10 @@
       }
       const voices = window.speechSynthesis.getVoices() || [];
       if (!voices.length) return null;
-      return (
-        voices.find(v => /^en[-_]IN$/i.test(v.lang)) ||
-        voices.find(v => /^en[-_]/i.test(v.lang)) ||
-        voices[0] ||
-        null
-      );
+      const ranked = voices
+        .slice()
+        .sort((a, b) => scoreVoiceNaturalness(b) - scoreVoiceNaturalness(a));
+      return ranked[0] || null;
     } catch (e) {
       return null;
     }
@@ -599,19 +613,19 @@
     if (evtType === 'DAILY_CLEAN_CHANGED') {
       if (action === 'completed' || action === 'recorded') {
         return hasCustomer
-          ? `${rawCustomer}'s car has been cleaned by ${staffName}.`
-          : `Car cleaning has been completed by ${staffName}.`;
+          ? `${rawCustomer}'s car has been cleaned, by ${staffName}.`
+          : `Car cleaning has been completed, by ${staffName}.`;
       }
       if (action === 'car_not_present' || action === 'customer_absent') {
         return hasCustomer
           ? `${rawCustomer}'s car was not present, reported by ${staffName}.`
-          : `Car not present reported by ${staffName}.`;
+          : `Car not present, reported by ${staffName}.`;
       }
       if (action === 'updated') {
         const statusLabel = String(data.status || 'updated').replace(/_/g, ' ');
         return hasCustomer
-          ? `Cleaning status for ${rawCustomer} updated to ${statusLabel} by ${staffName}.`
-          : `Cleaning record updated to ${statusLabel} by ${staffName}.`;
+          ? `Cleaning status for ${rawCustomer} updated to ${statusLabel}, by ${staffName}.`
+          : `Cleaning record updated to ${statusLabel}, by ${staffName}.`;
       }
       return '';
     }
@@ -621,18 +635,18 @@
       const reasonPart = data.reason ? ` Reason: ${String(data.reason).trim()}.` : '';
       if (action === 'started') {
         return hasCustomer
-          ? `${svcName} of ${rawCustomer} has been started by ${staffName}.`
-          : `${svcName} has been started by ${staffName}.`;
+          ? `${svcName} of ${rawCustomer} has been started, by ${staffName}.`
+          : `${svcName} has been started, by ${staffName}.`;
       }
       if (action === 'completed') {
         return hasCustomer
-          ? `${svcName} of ${rawCustomer} has been completed by ${staffName}.`
-          : `${svcName} has been completed by ${staffName}.`;
+          ? `${svcName} of ${rawCustomer} has been completed, by ${staffName}.`
+          : `${svcName} has been completed, by ${staffName}.`;
       }
       if (action === 'failed' || action === 'unable_to_complete' || action === 'no_show') {
         return hasCustomer
-          ? `${svcName} of ${rawCustomer} could not be completed by ${staffName}.${reasonPart}`
-          : `${svcName} could not be completed by ${staffName}.${reasonPart}`;
+          ? `${svcName} of ${rawCustomer} could not be completed, by ${staffName}.${reasonPart}`
+          : `${svcName} could not be completed, by ${staffName}.${reasonPart}`;
       }
       if (action === 'cancelled') {
         return hasCustomer
@@ -691,8 +705,8 @@
       } else {
         utterance.lang = 'en-IN';
       }
-      utterance.rate = 0.98;
-      utterance.pitch = 1.0;
+      utterance.rate = 0.84;
+      utterance.pitch = 1.02;
       utterance.volume = 1.0;
 
       utterance.onerror = (err) => {
