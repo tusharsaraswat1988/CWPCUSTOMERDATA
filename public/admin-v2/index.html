@@ -9759,7 +9759,10 @@
 
                 <!-- Vehicle Field (Vehicle Services) -->
                 <div class="cwp-v2-field" id="v2BkCreateVehicleField">
-                  <label for="v2BkCreateVehicle" class="cwp-v2-field-label">4. Customer Vehicle <span class="cwp-v2-req-star">*</span></label>
+                  <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                    <label for="v2BkCreateVehicle" class="cwp-v2-field-label" style="margin-bottom:0;">4. Customer Vehicle <span class="cwp-v2-req-star">*</span></label>
+                    <button type="button" id="v2BkQuickAddVehicleBtn" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" style="color:#2563eb; font-weight:600; padding:2px 8px; height:auto; min-height:0;" title="Add a new car for this customer">+ Add New Car</button>
+                  </div>
                   <select id="v2BkCreateVehicle" class="cwp-v2-select" required disabled>
                     <option value="">Select customer first</option>
                   </select>
@@ -9767,7 +9770,10 @@
 
                 <!-- Solar Panels Field (Solar Cleaning) -->
                 <div class="cwp-v2-field" id="v2BkCreateSolarField" style="display:none;">
-                  <label for="v2BkCreatePanelCount" class="cwp-v2-field-label">4. Number of Solar Panels <span class="cwp-v2-req-star">*</span></label>
+                  <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                    <label for="v2BkCreatePanelCount" class="cwp-v2-field-label" style="margin-bottom:0;">4. Number of Solar Panels <span class="cwp-v2-req-star">*</span></label>
+                    <button type="button" id="v2BkQuickAddSolarBtn" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" style="color:#2563eb; font-weight:600; padding:2px 8px; height:auto; min-height:0;" title="Add a new solar installation for this customer">+ Add New Solar</button>
+                  </div>
                   <input type="number" id="v2BkCreatePanelCount" class="cwp-v2-input" min="1" step="1" value="10" placeholder="e.g. 10 panels" />
                 </div>
               </div>
@@ -9898,6 +9904,86 @@
               <button type="button" id="v2BkCreateNextBtn" class="cwp-v2-btn cwp-v2-btn-primary">Next Step →</button>
               <button type="submit" id="v2BkCreateSubmitBtn" class="cwp-v2-btn cwp-v2-btn-primary" style="display:none;">Create Booking</button>
             </div>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Quick-Add Asset Modal (Nested over Create Booking) -->
+    <div id="v2ModalQuickAddAsset" class="cwp-v2-overlay-backdrop" aria-hidden="true" style="display:none;">
+      <div class="cwp-v2-modal" role="dialog" aria-modal="true" aria-labelledby="v2QuickAssetModalTitle" style="max-width:480px;">
+        <div class="cwp-v2-modal-header">
+          <div>
+            <h2 id="v2QuickAssetModalTitle" class="cwp-v2-modal-title">Add New Vehicle</h2>
+            <div id="v2QuickAssetModalSub" style="font-size:12px; color:#64748b; margin-top:2px;">Save directly to this customer and select for booking</div>
+          </div>
+          <button type="button" class="cwp-v2-modal-close-btn" data-overlay-close aria-label="Close add asset modal">
+            <span class="material-symbols-outlined" aria-hidden="true">close</span>
+          </button>
+        </div>
+        <form id="v2QuickAssetForm" autocomplete="off">
+          <div class="cwp-v2-modal-body" style="display:flex; flex-direction:column; gap:12px;">
+            <input type="hidden" id="v2QuickAssetMode" value="vehicle" />
+
+            <div class="cwp-v2-field">
+              <label for="v2QuickAssetLocation" class="cwp-v2-field-label">Service Location <span class="cwp-v2-req-star">*</span></label>
+              <select id="v2QuickAssetLocation" class="cwp-v2-select" required></select>
+            </div>
+
+            <!-- Vehicle Fields -->
+            <div id="v2QuickAssetVehicleFields" style="display:flex; flex-direction:column; gap:12px;">
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+                <div class="cwp-v2-field">
+                  <label for="v2QuickAssetRegNo" class="cwp-v2-field-label">Registration No. <span class="cwp-v2-req-star">*</span></label>
+                  <input type="text" id="v2QuickAssetRegNo" class="cwp-v2-input" placeholder="e.g. UP 65 AB 1234" style="text-transform:uppercase;" />
+                </div>
+                <div class="cwp-v2-field">
+                  <label for="v2QuickAssetSeater" class="cwp-v2-field-label">Seater Type <span class="cwp-v2-req-star">*</span></label>
+                  <select id="v2QuickAssetSeater" class="cwp-v2-select">
+                    <option value="5_seater">5-Seater (Hatch / Sedan)</option>
+                    <option value="5_plus_seater">5+ Seater (SUV / MPV)</option>
+                  </select>
+                </div>
+              </div>
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+                <div class="cwp-v2-field">
+                  <label for="v2QuickAssetCarModel" class="cwp-v2-field-label">Car Model (Optional)</label>
+                  <input type="text" id="v2QuickAssetCarModel" class="cwp-v2-input" placeholder="e.g. XUV 7XO, Swift" />
+                </div>
+                <div class="cwp-v2-field">
+                  <label for="v2QuickAssetCarColor" class="cwp-v2-field-label">Color (Optional)</label>
+                  <input type="text" id="v2QuickAssetCarColor" class="cwp-v2-input" placeholder="e.g. White, Black" />
+                </div>
+              </div>
+            </div>
+
+            <!-- Solar Fields -->
+            <div id="v2QuickAssetSolarFields" style="display:none; flex-direction:column; gap:12px;">
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+                <div class="cwp-v2-field">
+                  <label for="v2QuickAssetPanelCount" class="cwp-v2-field-label">Number of Panels <span class="cwp-v2-req-star">*</span></label>
+                  <input type="number" id="v2QuickAssetPanelCount" class="cwp-v2-input" min="1" step="1" placeholder="e.g. 10" />
+                </div>
+                <div class="cwp-v2-field">
+                  <label for="v2QuickAssetCapacityKw" class="cwp-v2-field-label">Capacity (kW, Optional)</label>
+                  <input type="number" id="v2QuickAssetCapacityKw" class="cwp-v2-input" min="0" step="0.1" placeholder="e.g. 5.0" />
+                </div>
+              </div>
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+                <div class="cwp-v2-field">
+                  <label for="v2QuickAssetRoofType" class="cwp-v2-field-label">Roof Type (Optional)</label>
+                  <input type="text" id="v2QuickAssetRoofType" class="cwp-v2-input" placeholder="e.g. Flat RCC, Tin Shed" />
+                </div>
+                <div class="cwp-v2-field">
+                  <label for="v2QuickAssetNotes" class="cwp-v2-field-label">Site Notes (Optional)</label>
+                  <input type="text" id="v2QuickAssetNotes" class="cwp-v2-input" placeholder="e.g. 2nd floor terrace" />
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="cwp-v2-modal-footer">
+            <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary" data-overlay-close>Cancel</button>
+            <button type="submit" id="v2QuickAssetSubmitBtn" class="cwp-v2-btn cwp-v2-btn-primary">Save &amp; Select</button>
           </div>
         </form>
       </div>
@@ -10689,7 +10775,7 @@
   <script src="/admin-v2/js/v2-shell.js?v=2.1.7"></script>
   <script src="/admin-v2/js/v2-customers.js?v=2.5.35"></script>
   <script src="/admin-v2/js/v2-staff.js?v=2.4.2"></script>
-  <script src="/admin-v2/js/v2-bookings.js?v=2.3.28"></script>
+  <script src="/admin-v2/js/v2-bookings.js?v=2.3.29"></script>
   <script src="/admin-v2/js/v2-leads.js?v=2.2.4"></script>
   <script src="/admin-v2/js/v2-track-staff.js?v=2.1.3"></script>
   <script src="/admin-v2/js/v2-clean-reports.js?v=2.2.2"></script>

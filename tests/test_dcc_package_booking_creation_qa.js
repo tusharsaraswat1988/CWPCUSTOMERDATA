@@ -15,7 +15,11 @@ const bookingsJs = fs.readFileSync(path.join(root, 'public', 'admin-v2', 'js', '
 const indexHtml = fs.readFileSync(path.join(root, 'public', 'admin-v2', 'index.html'), 'utf8');
 
 // 1. Admin V2 UI & cache-busting contract
-assert(indexHtml.includes('v2-bookings.js?v=2.3.28'), 'admin-v2/index.html must reference v2-bookings.js?v=2.3.28');
+assert(indexHtml.includes('v2-bookings.js?v=2.3.29'), 'admin-v2/index.html must reference v2-bookings.js?v=2.3.29');
+assert(indexHtml.includes('id="v2BkQuickAddVehicleBtn"'), 'Step 2 must include Quick-Add Car button');
+assert(indexHtml.includes('id="v2BkQuickAddSolarBtn"'), 'Step 2 must include Quick-Add Solar button');
+assert(indexHtml.includes('id="v2ModalQuickAddAsset"'), 'Admin V2 must include nested Quick-Add Asset modal');
+assert(bookingsJs.includes('openQuickAddAssetModal') && bookingsJs.includes('submitQuickAddAssetModal'), 'v2-bookings.js must implement quick-add asset modal handlers');
 assert(
   !/entitlementAccountId:\s*entitlementAccountId\s*\|\|\s*\(state\.selectedSeePackage/.test(bookingsJs),
   'v2-bookings.js must never send state.selectedSeePackage.id as entitlementAccountId'

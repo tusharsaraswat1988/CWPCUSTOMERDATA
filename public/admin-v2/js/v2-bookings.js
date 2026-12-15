@@ -3913,7 +3913,189 @@
         setCreateWizardStep(target);
       }
     });
+    document.getElementById('v2BkQuickAddVehicleBtn')?.addEventListener('click', () => openQuickAddAssetModal('vehicle'));
+    document.getElementById('v2BkQuickAddSolarBtn')?.addEventListener('click', () => openQuickAddAssetModal('solar'));
+    document.getElementById('v2QuickAssetForm')?.addEventListener('submit', submitQuickAddAssetModal);
     document.getElementById('v2BkCreateForm')?.addEventListener('submit', submitCreateModal);
+  }
+
+  function openQuickAddAssetModal(mode = 'vehicle') {
+    const customerId = document.getElementById('v2BkCreateCustomer')?.value || '';
+    if (!customerId) {
+      showToast('Please select a customer in Step 1 first.', 'warning');
+      return;
+    }
+    const bookingLocSel = document.getElementById('v2BkCreateLocation');
+    const validLocOpts = bookingLocSel
+      ? Array.from(bookingLocSel.options).filter(o => Boolean(o.value))
+      : [];
+    if (!validLocOpts.length) {
+      showToast('Please add a service location for this customer first.', 'warning');
+      return;
+    }
+
+    const form = document.getElementById('v2QuickAssetForm');
+    if (form) form.reset();
+
+    const modeInput = document.getElementById('v2QuickAssetMode');
+    if (modeInput) modeInput.value = mode;
+
+    const locSel = document.getElementById('v2QuickAssetLocation');
+    if (locSel) {
+      locSel.innerHTML = validLocOpts
+        .map(o => `<option value="${escapeHtml(o.value)}">${escapeHtml(o.textContent)}</option>`)
+        .join('');
+      if (bookingLocSel.value && Array.from(locSel.options).some(o => o.value === bookingLocSel.value)) {
+        locSel.value = bookingLocSel.value;
+      }
+    }
+
+    const isSolar = mode === 'solar';
+    const vehFields = document.getElementById('v2QuickAssetVehicleFields');
+    const solFields = document.getElementById('v2QuickAssetSolarFields');
+    if (vehFields) vehFields.style.display = isSolar ? 'none' : 'flex';
+    if (solFields) solFields.style.display = isSolar ? 'flex' : 'none';
+
+    const regInp = document.getElementById('v2QuickAssetRegNo');
+    const seaterSel = document.getElementById('v2QuickAssetSeater');
+    const panelInp = document.getElementById('v2QuickAssetPanelCount');
+    if (regInp) regInp.required = !isSolar;
+    if (seaterSel) {
+      seaterSel.required = !isSolar;
+      seaterSel.value = '5_seater';
+    }
+    if (panelInp) {
+      panelInp.required = isSolar;
+      if (isSolar) {
+        const curPanels = parseInt(document.getElementById('v2BkCreatePanelCount')?.value, 10);
+        panelInp.value = String(!isNaN(curPanels) && curPanels > 0 ? curPanels : 10);
+      }
+    }
+
+    const titleEl = document.getElementById('v2QuickAssetModalTitle');
+    const submitBtn = document.getElementById('v2QuickAssetSubmitBtn');
+    if (titleEl) titleEl.textContent = isSolar ? 'Add New Solar Installation' : 'Add New Vehicle';
+    if (submitBtn) submitBtn.textContent = isSolar ? 'Save & Select Solar' : 'Save & Select Car';
+
+    if (window.CWP_ADMIN_V2.overlay) {
+      window.CWP_ADMIN_V2.overlay.open('v2ModalQuickAddAsset', {
+        initialFocus: isSolar ? '#v2QuickAssetPanelCount' : '#v2QuickAssetRegNo'
+      });
+    }
+  }
+
+  async function submitQuickAddAssetModal(e) {
+    e.preventDefault();
+    const customerId = document.getElementById('v2BkCreateCustomer')?.value || '';
+    const locationId = document.getElementById('v2QuickAssetLocation')?.value || '';
+    const mode = document.getElementById('v2QuickAssetMode')?.value || 'vehicle';
+    const submitBtn = document.getElementById('v2QuickAssetSubmitBtn');
+
+    if (!customerId) {
+      showToast('Customer selection is required.', 'warning');
+      return;
+    }
+    if (!locationId) {
+      showToast('Service location is required.', 'warning');
+      return;
+    }
+
+    try {
+      await window.CWP_ADMIN_V2.api.withLoadingButton(submitBtn, async () => {
+        if (mode === 'solar') {
+          const panelCount = parseInt(document.getElementById('v2QuickAssetPanelCount')?.value, 10);
+          if (!Number.isInteger(panelCount) || panelCount <= 0) {
+            throw new Error('Please enter a valid positive number of solar panels.');
+          }
+          const capRaw = document.getElementById('v2QuickAssetCapacityKw')?.value;
+          const capacityKw = capRaw !== '' && capRaw != null ? Number(capRaw) : null;
+          const roofType = (document.getElementById('v2QuickAssetRoofType')?.value || '').trim() || null;
+          const notes = (document.getElementById('v2QuickAssetNotes')?.value || '').trim() || null;
+
+          const res = await window.CWP_ADMIN_V2.api.request('saveSolarInstallation', {
+            customerId,
+            locationId,
+            panelCount,
+            capacityKw: Number.isFinite(capacityKw) && capacityKw > 0 ? capacityKw : null,
+            roofType,
+            notes
+          });
+          const sol = res?.solarInstallation || null;
+          if (sol) {
+            state.customerSolarInstallations = [sol, ...(state.customerSolarInstallations || [])];
+            state.selectedSolarId = sol.id || null;
+          }
+          const bkPanelInp = document.getElementById('v2BkCreatePanelCount');
+          if (bkPanelInp) {
+            bkPanelInp.value = String(sol?.panel_count || panelCount);
+            bkPanelInp.dataset.prefilledFromCustomer = 'true';
+          }
+          if (window.CWP_ADMIN_V2.overlay) {
+            window.CWP_ADMIN_V2.overlay.close('v2ModalQuickAddAsset');
+          }
+          updateBookingCalculatedPrice();
+          renderActivePackagesAlert();
+          renderBookingEntitlements(state.customerBookings, document.getElementById('v2BkCreateService')?.value);
+          showToast(`Solar installation (${sol?.panel_count || panelCount} panels) added and selected!`, 'success');
+          return;
+        }
+
+        const registrationNo = (document.getElementById('v2QuickAssetRegNo')?.value || '').trim().toUpperCase();
+        const seaterType = document.getElementById('v2QuickAssetSeater')?.value || '5_seater';
+        const carModel = (document.getElementById('v2QuickAssetCarModel')?.value || '').trim() || null;
+        const carColor = (document.getElementById('v2QuickAssetCarColor')?.value || '').trim() || null;
+        if (!registrationNo) {
+          throw new Error('Vehicle registration number is required.');
+        }
+
+        const res = await window.CWP_ADMIN_V2.api.request('saveVehicle', {
+          customerId,
+          locationId,
+          registrationNo,
+          seaterType,
+          carModel,
+          carColor
+        });
+        const v = res?.vehicle;
+        if (!v || !v.id) {
+          throw new Error('Vehicle saved but response was incomplete.');
+        }
+
+        const vehicleSel = document.getElementById('v2BkCreateVehicle');
+        if (vehicleSel) {
+          if (vehicleSel.disabled || !Array.from(vehicleSel.options).some(o => o.value)) {
+            vehicleSel.innerHTML = '<option value="">Select vehicle…</option>';
+          }
+          const seater = v.seater_type || seaterType || '5_seater';
+          const reg = v.registration_no || registrationNo;
+          const brandModel = [v.car_brand, v.car_model].filter(Boolean).join(' ');
+          const label = brandModel
+            ? `${reg} (${brandModel} - ${seater === '5_plus_seater' ? '5+ Seater' : '5 Seater'})`
+            : `${reg} (${seater === '5_plus_seater' ? '5+ Seater' : '5 Seater'})`;
+          vehicleSel.insertAdjacentHTML(
+            'beforeend',
+            `<option value="${escapeHtml(v.id)}" data-seater="${escapeHtml(seater)}">${escapeHtml(label)}</option>`
+          );
+          vehicleSel.disabled = false;
+          vehicleSel.value = v.id;
+        }
+        state.lastSelectedVehicleId = v.id;
+
+        const pkgSel = document.getElementById('v2BkCreatePackage');
+        if (pkgSel && pkgSel.value) {
+          pkgSel.value = '';
+          syncBookingModalMode(false);
+        }
+
+        if (window.CWP_ADMIN_V2.overlay) {
+          window.CWP_ADMIN_V2.overlay.close('v2ModalQuickAddAsset');
+        }
+        onBookingCategoryChanged();
+        showToast(`Vehicle ${v.registration_no || registrationNo} added and selected!`, 'success');
+      });
+    } catch (err) {
+      showToast(err.message || 'Failed to save asset.', 'error');
+    }
   }
 
   async function openDueConsumablesModal() {
