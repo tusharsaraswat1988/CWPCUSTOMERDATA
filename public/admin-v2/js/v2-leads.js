@@ -205,11 +205,44 @@
     return lead ? (lead.id || lead.customerCode || '') : '';
   }
 
+  function parseLeadNotesEntries(rawInput) {
+    if (Array.isArray(rawInput)) {
+      return rawInput
+        .map(item => (typeof item === 'string' ? item : (item && (item.text || item.note || item.message) ? String(item.text || item.note || item.message) : '')))
+        .map(s => s.trim())
+        .filter(Boolean);
+    }
+    const raw = String(rawInput || '').trim();
+    if (!raw) return [];
+    if (raw.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return parseLeadNotesEntries(parsed);
+        }
+      } catch (_err) {
+        // Fallback: extract "text" values if JSON string was truncated
+        const matches = Array.from(raw.matchAll(/"text"\s*:\s*"((?:\\.|[^"\\])*)"/g));
+        if (matches.length > 0) {
+          return matches
+            .map(m => m[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\').trim())
+            .filter(Boolean);
+        }
+      }
+    }
+    return raw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  }
+
+  function formatLeadNotesText(lead) {
+    if (!lead) return '';
+    const entries = parseLeadNotesEntries(lead.leadNotes || lead.notes || '');
+    return entries.join('\n');
+  }
+
   function getLatestNoteLine(lead) {
-    const raw = (lead.leadNotes || lead.notes || '').trim();
-    if (!raw) return '';
-    const lines = raw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-    return lines.length > 0 ? lines[lines.length - 1] : raw;
+    const entries = parseLeadNotesEntries(lead && (lead.leadNotes || lead.notes || ''));
+    if (entries.length === 0) return '';
+    return entries[entries.length - 1].replace(/\s+/g, ' ').trim();
   }
 
   // -------------------------------------------------------------------------
@@ -493,7 +526,7 @@
       const address = (lead.address || '').trim();
       const service = (lead.interestedService || lead.serviceCategory || 'Daily Car Cleaning').trim();
       const stage = normalizeStage(lead.leadStatus || lead.stage);
-      const fullNotes = (lead.leadNotes || lead.notes || '').trim();
+      const fullNotes = formatLeadNotesText(lead);
       const latestNote = getLatestNoteLine(lead);
       const isSelected = state.selectedLeadId === id;
 
@@ -641,7 +674,7 @@
     const makeColor = [lead.carMake || lead.car_make, lead.carColor || lead.car_color].filter(Boolean).join(' • ') || '—';
     const address = (lead.address || '').trim() || 'Not provided';
     const mapsUrl = (lead.googleMapsUrl || lead.mapsUrl || '').trim();
-    const notes = (lead.leadNotes || lead.notes || '').trim();
+    const notes = formatLeadNotesText(lead);
     const waText = encodeURIComponent(`Hello ${name}, reaching out from CWP Detailers regarding your ${service} inquiry.`);
 
     headerEl.innerHTML = `
@@ -962,7 +995,7 @@
       document.getElementById('v2LeadVehicleInput').value = lead.vehicle || lead.vehicleDetails || '';
       document.getElementById('v2LeadCarMakeInput').value = lead.carMake || lead.car_make || '';
       document.getElementById('v2LeadCarColorInput').value = lead.carColor || lead.car_color || '';
-      document.getElementById('v2LeadNotesInput').value = lead.leadNotes || lead.notes || '';
+      document.getElementById('v2LeadNotesInput').value = formatLeadNotesText(lead);
     } else {
       if (editIdEl) editIdEl.value = '';
       if (titleEl) titleEl.textContent = 'Add New Lead';
@@ -1350,7 +1383,7 @@
 
     document.getElementById('v2LeadNoteTargetId').value = getLeadKey(lead);
     document.getElementById('v2LeadNoteSubject').textContent = `${lead.customerName || lead.name || 'Prospect'}${lead.vehicle ? ' • ' + lead.vehicle : ''}`;
-    document.getElementById('v2LeadNoteHistory').textContent = (lead.leadNotes || lead.notes || '').trim() || 'No prior notes logged.';
+    document.getElementById('v2LeadNoteHistory').textContent = formatLeadNotesText(lead) || 'No prior notes logged.';
     document.getElementById('v2LeadNoteTextInput').value = '';
 
     if (window.CWP_ADMIN_V2.overlay) {
