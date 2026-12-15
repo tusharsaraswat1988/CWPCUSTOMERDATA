@@ -576,15 +576,27 @@
     if (!voice) return -1;
     const name = String(voice.name || '').toLowerCase();
     const lang = String(voice.lang || '').toLowerCase();
-    const isEnIn = /^en[-_]in$/.test(lang);
+    const isEnIn = /^en[-_]in$/.test(lang) || name.includes('india');
+    const isHiIn = /^hi[-_]in$/.test(lang);
     const isEn = /^en[-_]/.test(lang);
-    if (!isEn) return 0;
 
-    let score = isEnIn ? 50 : 20;
-    if (name.includes('natural') || name.includes('neural') || name.includes('online')) score += 40;
-    if (name.includes('google')) score += 30;
-    if (name.includes('neerja') || name.includes('aria') || name.includes('jenny') || name.includes('samantha') || name.includes('ava')) score += 15;
-    if (voice.localService === false) score += 10;
+    if (!isEnIn && !isHiIn && !isEn) return -1;
+
+    // Strictly prioritize Indian accent voices (en-IN first, then hi-IN) over US/UK English
+    let score = isEnIn ? 1000 : (isHiIn ? 700 : 100);
+    if (name.includes('natural') || name.includes('neural') || name.includes('online')) score += 80;
+    if (name.includes('google')) score += 60;
+    if (
+      name.includes('neerja') ||
+      name.includes('swara') ||
+      name.includes('prabhat') ||
+      name.includes('veena') ||
+      name.includes('rishi') ||
+      name.includes('heera')
+    ) {
+      score += 40;
+    }
+    if (voice.localService === false) score += 20;
     return score;
   }
 
@@ -596,9 +608,9 @@
       const voices = window.speechSynthesis.getVoices() || [];
       if (!voices.length) return null;
       const ranked = voices
-        .slice()
+        .filter(v => scoreVoiceNaturalness(v) > 0)
         .sort((a, b) => scoreVoiceNaturalness(b) - scoreVoiceNaturalness(a));
-      return ranked[0] || null;
+      return ranked[0] || voices[0] || null;
     } catch (e) {
       return null;
     }
@@ -705,8 +717,8 @@
       } else {
         utterance.lang = 'en-IN';
       }
-      utterance.rate = 0.84;
-      utterance.pitch = 1.02;
+      utterance.rate = 0.85;
+      utterance.pitch = 1.0;
       utterance.volume = 1.0;
 
       utterance.onerror = (err) => {
