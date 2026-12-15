@@ -354,6 +354,8 @@
 
     setEl('v2LeadsHeaderCount', `${counts.all} ${counts.all === 1 ? 'lead' : 'leads'}`);
     setEl('v2BadgeLeads', counts.all > 500 ? '500+' : counts.all);
+    const leadsBadgeEl = document.getElementById('v2BadgeLeads');
+    if (leadsBadgeEl) leadsBadgeEl.hidden = counts.all === 0;
     setEl('v2LeadsKpiTotal', counts.all);
     setEl('v2LeadsKpiNew', counts.open);
     setEl('v2LeadsKpiFollowUp', counts.follow_up);

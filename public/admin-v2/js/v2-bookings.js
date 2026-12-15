@@ -33,6 +33,7 @@
     checkedIds: new Set(),
     kpiFilter: null, // null | 'unassigned' | 'assigned' | 'in_progress' | 'completed' | 'exceptions'
     searchQuery: '',
+    hideTestData: true,
     filters: {
       status: 'all',
       services: [], // empty = All Services except Daily Car Cleaning (default)
@@ -767,8 +768,23 @@
   // -------------------------------------------------------------------------
   // KPI SUMMARY & FILTERING
   // -------------------------------------------------------------------------
+  function isTestRecord(item) {
+    if (!item) return false;
+    const hay = [
+      item.customerName,
+      item.customer_name,
+      item.customerId,
+      item.customer_id,
+      item.serviceType,
+      item.service_name,
+      item.packageCode
+    ].filter(Boolean).join(' ');
+    return /^qa\b|\bqa\s+phase|\b(?:ksm|cust|lead|pkg|p|svc)-mx0/i.test(hay);
+  }
+
   function updateKpis() {
     const list = state.allBookings.filter(b =>
+      (!state.hideTestData || !isTestRecord(b)) &&
       matchesServiceFilter(b, state.filters.services) &&
       matchesDateFilter(b.scheduledDate, b)
     );
@@ -809,6 +825,7 @@
     const { status, services, staffs, route } = state.filters;
 
     let filtered = state.allBookings.filter(b => {
+      if (state.hideTestData && isTestRecord(b)) return false;
       const normSt = normalizeStatus(b.status, b.staffId, b.staffName);
 
       if (state.kpiFilter === 'unassigned' && !isUnassignedBooking(b)) return false;
@@ -975,9 +992,10 @@
     const allEntries = [...centralAdapted, ...standaloneJobs];
 
     const matchesService = (entry) => {
-      if (!selectedServices.length) return true;
+      const isDcc = entry.serviceCategoryId === 'dcc' || entry.isDccBooking;
+      if (!selectedServices.length) return !isDcc;
       return selectedServices.some(svc => {
-        if (svc === 'daily_car_cleaning') return entry.serviceCategoryId === 'dcc' || entry.isDccBooking;
+        if (svc === 'daily_car_cleaning') return isDcc;
         return entry.serviceCategoryId === svc;
       });
     };
@@ -995,6 +1013,7 @@
     };
 
     const filteredEntries = allEntries.filter(entry => {
+      if (state.hideTestData && isTestRecord(entry)) return false;
       if (!matchesService(entry)) return false;
       if (!matchesStatus(entry)) return false;
       if (!q) return true;
@@ -1123,7 +1142,7 @@
               </div>`
             : '';
 
-          const displayServiceTitle = String(entry.serviceType || catBadge.label).replace(/\s+(?:p|pkg)-mx0[a-z0-9-]+$/i, '').trim() || catBadge.label;
+          const displayServiceTitle = String(entry.serviceType || catBadge.label).replace(/\s+(?:p|pkg|svc)-mx0[a-z0-9-]+$/i, '').trim() || catBadge.label;
           return `
             <div class="cwp-v2-bk-cw-row" style="flex-wrap:wrap;">
               <div class="cwp-v2-bk-cw-row-main">
@@ -1144,11 +1163,11 @@
         <div class="cwp-v2-bk-cw-card">
           <div class="cwp-v2-bk-cw-head">
             <div class="cwp-v2-bk-cw-cust-info">
-              <div class="cwp-v2-bk-cw-cust-name" title="${escapeHtml(g.customerCode || g.customerId || '')}">
-                <span>${escapeHtml(g.customerName)}</span>
+              <div class="cwp-v2-bk-cw-cust-name" title="${escapeHtml([g.customerName, g.customerCode || g.customerId].filter(Boolean).join(' · '))}">
+                <span>${escapeHtml(String(g.customerName || '').replace(/\s+(?:cust|ksm|lead)-mx0[a-z0-9-]+$/i, '').trim() || g.customerName)}</span>
                 <span class="cwp-v2-badge is-info" style="font-size:10.5px;">${g.entries.length} Booking${g.entries.length === 1 ? '' : 's'}${activeCount ? ` (${activeCount} active)` : ''}</span>
               </div>
-              <div class="cwp-v2-bk-cw-cust-meta">${escapeHtml([g.customerPhone, g.address].filter(Boolean).join(' · ') || '—')}</div>
+              <div class="cwp-v2-bk-cw-cust-meta" title="${escapeHtml(g.address || '')}">${escapeHtml([g.customerPhone, String(g.address || '').replace(/\s*#?(?:loc|addr)-mx0[a-z0-9-]+/gi, '').trim()].filter(Boolean).join(' · ') || '—')}</div>
             </div>
             <div class="cwp-v2-bk-cw-head-actions">
               ${g.customerId ? `
@@ -2197,6 +2216,7 @@
 
   async function openCreateModal(preselectedCustomerId = '') {
     state.selectedSeeService = null;
+    state.selectedSeePackage = null;
     state.selectedSolarId = null;
     state.customerBookings = [];
     state.customerSolarInstallations = [];
@@ -3049,14 +3069,14 @@
             seaterType,
             panelCount: isSolar ? panelCount : null,
             locationId,
-            serviceId: state.selectedSeePackage ? (state.selectedSeePackage.items?.[0]?.service_id || serviceIdOrCode) : (serviceIdOrCode || null),
+            serviceId: entitlementAccountId ? (serviceIdOrCode || null) : (state.selectedSeePackage ? null : (serviceIdOrCode || null)),
             serviceIdOrCode: serviceIdOrCode || null,
             serviceType: resolvedServiceType,
             serviceCategoryId: category,
             servicePrice,
             paymentStatus,
             bookingId: entitlementAccountId || null,
-            entitlementAccountId: entitlementAccountId || (state.selectedSeePackage ? state.selectedSeePackage.id : null),
+            entitlementAccountId: entitlementAccountId || null,
             packageId: resolvedPackageId,
             addonIds,
             scheduledDate: scheduledDate || null,
@@ -3339,6 +3359,12 @@
   function bindToolbarEvents() {
     document.getElementById('v2BkBtnRefresh')?.addEventListener('click', () => loadData());
     document.getElementById('v2BkBtnNewBooking')?.addEventListener('click', () => openCreateModal());
+    document.getElementById('v2BkHideTestToggle')?.addEventListener('change', (e) => {
+      state.hideTestData = Boolean(e.target.checked);
+      state.pagination.currentPage = 1;
+      applyFiltersAndRender();
+      if (state.viewMode === 'customerWise') renderCustomerWiseBookings();
+    });
 
     document.getElementById('v2BkViewModeTabs')?.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-bk-view-mode]');

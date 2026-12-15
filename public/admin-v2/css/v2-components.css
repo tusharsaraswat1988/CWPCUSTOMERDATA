@@ -4343,3 +4343,81 @@ body.cwp-v2-modal-open {
   min-height: 0 !important;
   overflow-y: auto !important;
 }
+
+/* Unified single-arrow <select> across all Admin V2 pages & modals */
+.cwp-v2-root select.cwp-v2-select,
+.cwp-v2-root select.cwp-v2-bk-filter-select,
+.cwp-v2-root select.cwp-v2-ld-filter-select,
+.cwp-v2-root select.cwp-v2-sj-filter-select,
+.cwp-v2-root select.cwp-v2-staff-filter-select,
+.cwp-v2-root select.cwp-v2-cr-filter-select,
+.cwp-v2-root .cwp-v2-modal select.cwp-v2-select {
+  -webkit-appearance: auto !important;
+  -moz-appearance: auto !important;
+  appearance: auto !important;
+  background-image: none !important;
+  padding-right: 10px !important;
+}
+
+/* Full-width table fit at 1280x800 (eliminate horizontal clipping on action columns) */
+.cwp-v2-view .cwp-v2-cust-table th {
+  padding: 7px 5px !important;
+  font-size: 10px !important;
+}
+.cwp-v2-view .cwp-v2-cust-table.is-compact tbody tr td {
+  padding: 3px 5px !important;
+  max-width: 128px !important;
+}
+.cwp-v2-view .cwp-v2-cust-table.is-compact tbody tr td:last-child {
+  max-width: none !important;
+}
+
+.cwp-v2-view .cwp-v2-sj-table {
+  table-layout: fixed !important;
+  width: 100% !important;
+}
+.cwp-v2-view .cwp-v2-sj-table thead th {
+  padding: 7px 4px !important;
+  font-size: 10px !important;
+}
+.cwp-v2-view .cwp-v2-sj-table tbody td {
+  padding: 4px 4px !important;
+  font-size: 11.5px !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+}
+.cwp-v2-view .cwp-v2-sj-table thead th:last-child {
+  width: 155px !important;
+}
+.cwp-v2-view .cwp-v2-sj-table tbody td:last-child {
+  overflow: visible !important;
+  white-space: normal !important;
+}
+.cwp-v2-view .cwp-v2-sj-table tbody td:last-child > div,
+.cwp-v2-view .cwp-v2-sj-table tbody td:last-child {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.cwp-v2-view .cwp-v2-sj-cell-primary {
+  max-width: 100% !important;
+}
+
+.cwp-v2-view .cwp-v2-staff-table th {
+  padding: 7px 4px !important;
+  font-size: 10px !important;
+}
+.cwp-v2-view .cwp-v2-staff-table td {
+  padding: 4px 4px !important;
+  font-size: 11.5px !important;
+  max-width: 115px !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+}
+.cwp-v2-view .cwp-v2-staff-table td:last-child {
+  max-width: none !important;
+  overflow: visible !important;
+}

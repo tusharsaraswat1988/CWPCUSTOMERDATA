@@ -312,6 +312,8 @@
       const leads = Array.isArray(leadVal) ? leadVal : (Array.isArray(leadVal.leads) ? leadVal.leads : (Array.isArray(leadVal.records) ? leadVal.records : []));
       state.snapshots.leads = leads;
       setNavBadge('v2BadgeLeads', formatCapCount(leads.length, 500));
+      const leadsBadgeEl = document.getElementById('v2BadgeLeads');
+      if (leadsBadgeEl) leadsBadgeEl.hidden = leads.length === 0;
     }
 
     if (results[2].status === 'fulfilled' && results[2].value) {

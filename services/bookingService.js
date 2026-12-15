@@ -228,7 +228,10 @@ function inferAuthoritativeBookingCategory({ initialNormCat, params = {}, linked
   }
   if (pkg) {
     if (pkg.includes_solar && !pkg.includes_car) return 'solar_cleaning';
-    if (pkg.includes_dcc && !params.bookingId && !params.entitlementAccountId) return 'daily_car_cleaning';
+    const isCatalogPackageEcho = Boolean(params.entitlementAccountId && String(params.entitlementAccountId) === String(pkg.id) && !params.bookingId);
+    if (pkg.includes_dcc && !linkedBooking && !params.bookingId && (!params.entitlementAccountId || isCatalogPackageEcho)) {
+      return 'daily_car_cleaning';
+    }
   }
   return normCat;
 }
@@ -315,7 +318,14 @@ async function createBooking(params = {}, actor = 'admin') {
         throw new Error(`Customer with ID '${customerId}' not found.`);
       }
 
-      const targetBookingId = params.bookingId || entitlementAccountIdParam || null;
+      const rawTargetBookingId = params.bookingId || entitlementAccountIdParam || null;
+      const isCatalogPackageEcho = Boolean(
+        rawTargetBookingId &&
+        packageId &&
+        String(rawTargetBookingId) === String(packageId) &&
+        !params.bookingId
+      );
+      const targetBookingId = isCatalogPackageEcho ? null : rawTargetBookingId;
       const preLinkedBooking = (targetBookingId && /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(String(targetBookingId)))
         ? await repos.bookings.findById(String(targetBookingId), client)
         : null;
@@ -348,7 +358,7 @@ async function createBooking(params = {}, actor = 'admin') {
       const effectiveIsSolar = effectiveNormCat === 'solar_cleaning';
 
       if (!effectiveServiceId && resolvedPkgObj && Array.isArray(resolvedPkgObj.items)) {
-        const jobCatKey = toServiceJobCategory(effectiveNormCat);
+        const jobCatKey = effectiveNormCat === 'daily_car_cleaning' ? 'dcc' : toServiceJobCategory(effectiveNormCat);
         const matchingItem = resolvedPkgObj.items.find(it => !jobCatKey || it.service_category === jobCatKey) || resolvedPkgObj.items[0];
         if (matchingItem && matchingItem.service_id) {
           effectiveServiceId = matchingItem.service_id;
