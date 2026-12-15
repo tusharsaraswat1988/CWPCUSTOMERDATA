@@ -383,6 +383,16 @@
       }
       audioUnlocked = true;
     } catch (e) {}
+    try {
+      if (typeof window.speechSynthesis === 'object' && window.speechSynthesis) {
+        if (typeof window.speechSynthesis.getVoices === 'function') {
+          window.speechSynthesis.getVoices();
+        }
+        if (window.speechSynthesis.paused && typeof window.speechSynthesis.resume === 'function') {
+          window.speechSynthesis.resume();
+        }
+      }
+    } catch (e) {}
   }
 
   function setupAudioUnlockListeners() {
@@ -395,6 +405,154 @@
     ['click', 'pointerdown', 'keydown', 'touchstart'].forEach(evt => {
       window.addEventListener(evt, unlockHandler, { capture: true, once: true });
     });
+  }
+
+  function selectPreferredVoice() {
+    try {
+      if (typeof window.speechSynthesis !== 'object' || typeof window.speechSynthesis.getVoices !== 'function') {
+        return null;
+      }
+      const voices = window.speechSynthesis.getVoices() || [];
+      if (!voices.length) return null;
+      return (
+        voices.find(v => /^en[-_]IN$/i.test(v.lang)) ||
+        voices.find(v => /^en[-_]/i.test(v.lang)) ||
+        voices[0] ||
+        null
+      );
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function buildActivityVoiceMessage(evtType, data = {}) {
+    const action = String(data.action || '').toLowerCase();
+    const staffName = String(data.staffName || 'Staff Member').trim();
+    const rawCustomer = String(data.customerName || '').trim();
+    const hasCustomer = Boolean(rawCustomer && rawCustomer.toLowerCase() !== 'customer');
+
+    if (evtType === 'DAILY_CLEAN_CHANGED') {
+      if (action === 'completed' || action === 'recorded') {
+        return hasCustomer
+          ? `${rawCustomer}'s car has been cleaned by ${staffName}.`
+          : `Car cleaning has been completed by ${staffName}.`;
+      }
+      if (action === 'car_not_present' || action === 'customer_absent') {
+        return hasCustomer
+          ? `${rawCustomer}'s car was not present, reported by ${staffName}.`
+          : `Car not present reported by ${staffName}.`;
+      }
+      if (action === 'updated') {
+        const statusLabel = String(data.status || 'updated').replace(/_/g, ' ');
+        return hasCustomer
+          ? `Cleaning status for ${rawCustomer} updated to ${statusLabel} by ${staffName}.`
+          : `Cleaning record updated to ${statusLabel} by ${staffName}.`;
+      }
+      return '';
+    }
+
+    if (evtType === 'SPECIAL_JOB_CHANGED') {
+      const svcName = String(data.serviceName || 'Special Job').trim();
+      const reasonPart = data.reason ? ` Reason: ${String(data.reason).trim()}.` : '';
+      if (action === 'started') {
+        return hasCustomer
+          ? `${svcName} of ${rawCustomer} has been started by ${staffName}.`
+          : `${svcName} has been started by ${staffName}.`;
+      }
+      if (action === 'completed') {
+        return hasCustomer
+          ? `${svcName} of ${rawCustomer} has been completed by ${staffName}.`
+          : `${svcName} has been completed by ${staffName}.`;
+      }
+      if (action === 'failed' || action === 'unable_to_complete' || action === 'no_show') {
+        return hasCustomer
+          ? `${svcName} of ${rawCustomer} could not be completed by ${staffName}.${reasonPart}`
+          : `${svcName} could not be completed by ${staffName}.${reasonPart}`;
+      }
+      if (action === 'cancelled') {
+        return hasCustomer
+          ? `${svcName} of ${rawCustomer} has been cancelled.${reasonPart}`
+          : `${svcName} has been cancelled.${reasonPart}`;
+      }
+      return '';
+    }
+
+    return '';
+  }
+
+  function speakNotification(text, eventId) {
+    if (soundMuted) return false;
+    const message = String(text || '').trim();
+    if (!message) {
+      playNotificationChime(eventId);
+      return false;
+    }
+
+    const now = Date.now();
+    try {
+      const lastSoundStr = localStorage.getItem(STORAGE_KEY_LAST_SOUND);
+      if (lastSoundStr) {
+        const lastSound = JSON.parse(lastSoundStr);
+        if (lastSound && lastSound.eventId && lastSound.eventId === eventId && (now - lastSound.time < 5000)) {
+          return false;
+        }
+      }
+    } catch (e) {}
+
+    if (
+      typeof window.speechSynthesis !== 'object' ||
+      !window.speechSynthesis ||
+      typeof window.SpeechSynthesisUtterance !== 'function'
+    ) {
+      playNotificationChime(eventId);
+      return false;
+    }
+
+    try {
+      const synth = window.speechSynthesis;
+      if (synth.paused && typeof synth.resume === 'function') {
+        synth.resume();
+      }
+      // Prevent unbounded speech backlog during bursts
+      if (synth.pending && synth.speaking) {
+        synth.cancel();
+      }
+
+      const utterance = new window.SpeechSynthesisUtterance(message);
+      const voice = selectPreferredVoice();
+      if (voice) {
+        utterance.voice = voice;
+        utterance.lang = voice.lang || 'en-IN';
+      } else {
+        utterance.lang = 'en-IN';
+      }
+      utterance.rate = 0.98;
+      utterance.pitch = 1.0;
+      utterance.volume = 1.0;
+
+      utterance.onerror = (err) => {
+        const errCode = err && err.error ? err.error : '';
+        if (errCode !== 'canceled' && errCode !== 'interrupted') {
+          console.warn('[Realtime Alert] Voice synthesis error:', errCode || err);
+        }
+      };
+
+      synth.speak(utterance);
+      lastSoundTime = now;
+
+      if (alertBroadcastChannel) {
+        alertBroadcastChannel.postMessage({ type: 'SOUND_PLAYED', eventId, time: now });
+      }
+      try {
+        localStorage.setItem(STORAGE_KEY_LAST_SOUND, JSON.stringify({ eventId, time: now }));
+      } catch (e) {}
+
+      return true;
+    } catch (err) {
+      console.warn('[Realtime Alert] Voice playback error:', err.message);
+      playNotificationChime(eventId);
+      return false;
+    }
   }
 
   function playNotificationChime(eventId) {
@@ -490,7 +648,13 @@
       localStorage.setItem(STORAGE_KEY_SOUND_MUTED, String(soundMuted));
     } catch (e) {}
     updateSoundToggleUI();
-    if (!soundMuted) {
+    if (soundMuted) {
+      try {
+        if (typeof window.speechSynthesis === 'object' && window.speechSynthesis && typeof window.speechSynthesis.cancel === 'function') {
+          window.speechSynthesis.cancel();
+        }
+      } catch (e) {}
+    } else {
       unlockAudio();
     }
     if (alertBroadcastChannel) {
@@ -661,8 +825,9 @@
 
     if (!isQualifying) return;
 
-    // 1. Short Notification Sound
-    playNotificationChime(eventId);
+    // 1. Voice Notification (falls back to chime if speechSynthesis is unavailable)
+    const voiceMessage = buildActivityVoiceMessage(evtType, data);
+    speakNotification(voiceMessage, eventId);
 
     // 2. Persistent Sidebar Attention (Glow + Unread Count)
     const currentTab = window.CWP_ADMIN_V2.shell && typeof window.CWP_ADMIN_V2.shell.getActiveTab === 'function'
@@ -1206,6 +1371,8 @@
     toggleSoundMute,
     isSoundMuted: () => soundMuted,
     playNotificationChime,
+    speakNotification,
+    buildActivityVoiceMessage,
     handleRealtimeActivityAlert,
     clearTabAttention,
     getActivityState: () => ({ ...activityState }),
