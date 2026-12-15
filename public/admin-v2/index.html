@@ -41,7 +41,7 @@
   <link rel="stylesheet" href="/admin-v2/css/v2-tokens.css?v=2.2.2">
   <link rel="stylesheet" href="/admin-v2/css/v2-base.css?v=2.2.3">
   <link rel="stylesheet" href="/admin-v2/css/v2-layout.css?v=2.2.3">
-  <link rel="stylesheet" href="/admin-v2/css/v2-components.css?v=2.2.15">
+  <link rel="stylesheet" href="/admin-v2/css/v2-components.css?v=2.2.16">
   <link rel="stylesheet" href="/admin-v2/css/v2-customers.css?v=2.3.0">
   <link rel="stylesheet" href="/admin-v2/css/v2-staff.css?v=2.2.5">
   <link rel="stylesheet" href="/admin-v2/css/v2-bookings.css?v=2.2.20">
@@ -8420,6 +8420,7 @@
                   <input type="tel" id="v2AddCustPhone" class="cwp-v2-input" placeholder="e.g. 9876543210" maxlength="10" required autocomplete="tel" />
                   <span class="cwp-v2-field-error"></span>
                 </div>
+                <div id="v2AddCustPhoneMatchBanner" class="cwp-v2-phone-match-banner cwp-v2-form-col-full" role="alert" hidden></div>
                 <div class="cwp-v2-field">
                   <label for="v2AddCustAltPhone">Alternate Phone (Optional)</label>
                   <input type="tel" id="v2AddCustAltPhone" class="cwp-v2-input" placeholder="e.g. 9123456789" maxlength="10" />
@@ -9534,6 +9535,7 @@
                 <label for="v2LeadPhoneInput" class="cwp-v2-field-label">Mobile Number (Optional)</label>
                 <input type="tel" id="v2LeadPhoneInput" class="cwp-v2-input cwp-v2-input-md" maxlength="10" inputmode="numeric" placeholder="10-digit mobile (starts with 6-9)">
               </div>
+              <div id="v2LeadPhoneMatchBanner" class="cwp-v2-phone-match-banner" style="grid-column: 1 / -1; margin-top: 0;" role="alert" hidden></div>
               <div class="cwp-v2-field">
                 <label for="v2LeadServiceInput" class="cwp-v2-field-label">Interested Service</label>
                 <select id="v2LeadServiceInput" class="cwp-v2-select cwp-v2-input-md">
@@ -9658,6 +9660,11 @@
             <div class="cwp-v2-field">
               <label for="v2ConvertPackageInput" class="cwp-v2-field-label">Package / Plan (Optional)</label>
               <select id="v2ConvertPackageInput" class="cwp-v2-select cwp-v2-input-md"></select>
+            </div>
+            <div class="cwp-v2-field" id="v2ConvertVehicleInputGroup">
+              <label for="v2ConvertVehicleInput" class="cwp-v2-field-label">Vehicle Registration Number <span id="v2ConvertVehicleReqStar" class="cwp-v2-req-star" hidden>*</span></label>
+              <input type="text" id="v2ConvertVehicleInput" class="cwp-v2-input cwp-v2-input-md" placeholder="e.g. UP65 AB 1234" autocomplete="off">
+              <span style="font-size:11.5px; color:#64748b; margin-top:2px;">Required if booking a vehicle package or service. Leave blank for Customer Only.</span>
             </div>
             <div class="cwp-v2-field" id="v2ConvertSeaterGroup">
               <label for="v2ConvertSeaterInput" class="cwp-v2-field-label">Vehicle Seater Type</label>
@@ -11106,11 +11113,11 @@
   <script src="/admin-v2/js/v2-notifications.js?v=2.1.13"></script>
   <script src="/admin-v2/js/v2-shell.js?v=2.1.9"></script>
   <script src="/admin-v2/js/v2-payments.js?v=1.0.0"></script>
-  <script src="/admin-v2/js/v2-customers.js?v=2.5.36"></script>
+  <script src="/admin-v2/js/v2-customers.js?v=2.5.37"></script>
   <script src="/admin-v2/js/v2-staff.js?v=2.4.3"></script>
   <script src="/admin-v2/js/v2-staff-attendance.js?v=1.0.1"></script>
   <script src="/admin-v2/js/v2-bookings.js?v=2.3.31"></script>
-  <script src="/admin-v2/js/v2-leads.js?v=2.2.5"></script>
+  <script src="/admin-v2/js/v2-leads.js?v=2.2.6"></script>
   <script src="/admin-v2/js/v2-track-staff.js?v=2.1.3"></script>
   <script src="/admin-v2/js/v2-clean-reports.js?v=2.2.2"></script>
   <script src="/admin-v2/js/v2-assign-jobs.js?v=1.0.3"></script>

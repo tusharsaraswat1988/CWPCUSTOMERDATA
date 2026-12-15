@@ -1384,6 +1384,106 @@
     return custom || 'Other';
   }
 
+  let custPhoneCheckTimer = null;
+  let custPhoneCheckSeq = 0;
+
+  function clearAddCustPhoneMatchBanner() {
+    const banner = document.getElementById('v2AddCustPhoneMatchBanner');
+    if (banner) {
+      banner.hidden = true;
+      banner.innerHTML = '';
+      banner.className = 'cwp-v2-phone-match-banner cwp-v2-form-col-full';
+    }
+  }
+
+  function renderAddCustPhoneMatchBanner(matchType, matchRecord) {
+    const banner = document.getElementById('v2AddCustPhoneMatchBanner');
+    if (!banner || !matchRecord) {
+      clearAddCustPhoneMatchBanner();
+      return;
+    }
+    const isLead = matchType === 'lead';
+    const name = matchRecord.name || (isLead ? 'Existing Lead' : 'Existing Customer');
+    const detail = isLead
+      ? `Stage: ${matchRecord.leadStatus || 'open'}${matchRecord.interestedService ? ' • ' + matchRecord.interestedService : ''}`
+      : (matchRecord.customerCode ? `Code: ${matchRecord.customerCode}` : '');
+    const btnLabel = isLead ? 'Open in Leads' : 'Open Customer';
+    const iconName = isLead ? 'person_search' : 'person_check';
+    const title = isLead ? 'Already Present in Leads Pipeline' : 'Customer Already Exists';
+
+    banner.className = `cwp-v2-phone-match-banner cwp-v2-form-col-full ${isLead ? 'is-lead' : 'is-customer'}`;
+    banner.innerHTML = `
+      <div class="cwp-v2-phone-match-banner-body">
+        <span class="material-symbols-outlined" aria-hidden="true">${iconName}</span>
+        <div>
+          <span class="cwp-v2-phone-match-banner-title">${title}</span>
+          <span class="cwp-v2-phone-match-banner-sub">${escapeHtml(name)}${detail ? ' • ' + escapeHtml(detail) : ''}</span>
+        </div>
+      </div>
+      <button type="button" class="cwp-v2-phone-match-banner-btn" data-match-jump="${isLead ? 'lead' : 'customer'}" data-match-id="${escapeHtml(matchRecord.id || '')}">
+        <span>${btnLabel}</span>
+        <span class="material-symbols-outlined" style="font-size:15px;" aria-hidden="true">arrow_forward</span>
+      </button>
+    `;
+    banner.hidden = false;
+
+    const jumpBtn = banner.querySelector('[data-match-jump]');
+    if (jumpBtn) {
+      jumpBtn.addEventListener('click', () => {
+        const targetId = jumpBtn.getAttribute('data-match-id');
+        if (window.CWP_ADMIN_V2.overlay) {
+          window.CWP_ADMIN_V2.overlay.close('v2ModalAddCustomer');
+        }
+        if (isLead) {
+          if (window.CWP_ADMIN_V2.leads && typeof window.CWP_ADMIN_V2.leads.focusLead === 'function') {
+            window.CWP_ADMIN_V2.leads.focusLead(targetId);
+          } else if (window.CWP_ADMIN_V2.shell && typeof window.CWP_ADMIN_V2.shell.navigateTo === 'function') {
+            window.CWP_ADMIN_V2.shell.navigateTo('leads');
+          }
+        } else {
+          focusCustomer(targetId);
+        }
+      });
+    }
+  }
+
+  async function checkAddCustPhoneMatch(rawPhone) {
+    const cleanPhone = String(rawPhone || '').replace(/\D/g, '').slice(-10);
+    if (!/^[6-9]\d{9}$/.test(cleanPhone)) {
+      clearAddCustPhoneMatchBanner();
+      return null;
+    }
+    const seq = ++custPhoneCheckSeq;
+    try {
+      const res = await window.CWP_ADMIN_V2.api.request('lookupPhoneMatch', { phone: cleanPhone });
+      if (seq !== custPhoneCheckSeq) return null;
+      if (res && res.customer) {
+        renderAddCustPhoneMatchBanner('customer', res.customer);
+        return { type: 'customer', record: res.customer };
+      }
+      if (res && res.lead) {
+        renderAddCustPhoneMatchBanner('lead', res.lead);
+        return { type: 'lead', record: res.lead };
+      }
+      clearAddCustPhoneMatchBanner();
+      return null;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  async function focusCustomer(customerId) {
+    if (!customerId) return;
+    if (window.CWP_ADMIN_V2.shell && typeof window.CWP_ADMIN_V2.shell.navigateTo === 'function') {
+      window.CWP_ADMIN_V2.shell.navigateTo('customers');
+    }
+    const exists = (state.allCustomers || []).some(c => c.id === customerId || c.customerCode === customerId);
+    if (!exists) {
+      await loadData(true);
+    }
+    selectCustomer(customerId);
+  }
+
   function openAddCustomerModal() {
     state.addWizard.currentStep = 1;
     state.addWizard.assetMode = 'vehicle';
@@ -1397,6 +1497,7 @@
     // Reset wizard fields
     const form = document.getElementById('v2AddCustomerForm');
     if (form) form.reset();
+    clearAddCustPhoneMatchBanner();
     syncAddressLabelField('v2AddCustAddrType', 'v2AddCustAddrLabelField', 'v2AddCustAddrLabel');
 
     const modeEl = document.getElementById('v2AddCustAssetMode');
@@ -2043,6 +2144,10 @@
       });
     } catch (err) {
       console.error('[AddCustomer] Submission failed:', err);
+      if (err && err.data && err.data.duplicateType && err.data.match) {
+        goToAddCustomerStep(1);
+        renderAddCustPhoneMatchBanner(err.data.duplicateType, err.data.match);
+      }
       if (err && (err.status === 409 || /already exists/i.test(err.message || ''))) {
         loadData(true);
       }
@@ -2994,6 +3099,15 @@
       addVehBtn.addEventListener('click', addWizardVehicle);
     }
 
+    const addCustPhoneEl = document.getElementById('v2AddCustPhone');
+    if (addCustPhoneEl) {
+      addCustPhoneEl.addEventListener('input', () => {
+        clearTimeout(custPhoneCheckTimer);
+        custPhoneCheckTimer = setTimeout(() => checkAddCustPhoneMatch(addCustPhoneEl.value), 300);
+      });
+      addCustPhoneEl.addEventListener('blur', () => checkAddCustPhoneMatch(addCustPhoneEl.value));
+    }
+
     const catSelect = document.getElementById('v2AddCustCategory');
     if (catSelect) {
       catSelect.addEventListener('change', () => {
@@ -3713,6 +3827,7 @@
     init,
     loadData,
     selectCustomer,
+    focusCustomer,
     closeDetailPanel,
     openAddCustomerModal,
     openEditCustomerModal,

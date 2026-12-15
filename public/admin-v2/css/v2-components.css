@@ -2326,10 +2326,8 @@ body.cwp-v2-modal-open {
   padding: 10px 14px;
   border-radius: var(--cwp-v2-radius-md);
   font-size: 12.5px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  line-height: 1.4;
+  display: block;
+  line-height: 1.45;
 }
 
 .cwp-v2-form-alert.is-error {
@@ -2342,6 +2340,95 @@ body.cwp-v2-modal-open {
   background-color: #f0fdf4;
   border: 1px solid #bbf7d0;
   color: #166534;
+}
+
+.cwp-v2-form-alert.is-info {
+  background-color: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e40af;
+}
+
+.cwp-v2-form-alert.is-warning {
+  background-color: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #92400e;
+}
+
+.cwp-v2-phone-match-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-top: 6px;
+  border-radius: var(--cwp-v2-radius-md, 8px);
+  font-size: 12.5px;
+  line-height: 1.4;
+  border: 1px solid #fde68a;
+  background-color: #fffbeb;
+  color: #92400e;
+}
+
+.cwp-v2-phone-match-banner[hidden] {
+  display: none !important;
+}
+
+.cwp-v2-phone-match-banner.is-customer {
+  border-color: #fecdd3;
+  background-color: #fff1f2;
+  color: #9f1239;
+}
+
+.cwp-v2-phone-match-banner.is-lead {
+  border-color: #bfdbfe;
+  background-color: #eff6ff;
+  color: #1e40af;
+}
+
+.cwp-v2-phone-match-banner-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.cwp-v2-phone-match-banner-body .material-symbols-outlined {
+  font-size: 18px;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.cwp-v2-phone-match-banner-title {
+  font-weight: 700;
+  display: block;
+}
+
+.cwp-v2-phone-match-banner-sub {
+  font-size: 12px;
+  opacity: 0.9;
+  display: block;
+}
+
+.cwp-v2-phone-match-banner-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid currentColor;
+  background: #ffffff;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, transform 0.1s ease;
+}
+
+.cwp-v2-phone-match-banner-btn:hover {
+  background: rgba(255, 255, 255, 0.7);
 }
 
 /* =========================================================================

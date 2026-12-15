@@ -592,15 +592,51 @@ async function saveCustomer(custData, adminUser = 'admin') {
     return { success: false, error: 'Customer name is required.' };
   }
 
-  if (normPhone && !isLeadRecord) {
+  if (normPhone) {
     const existingByPhone = await repos.customers.findByPhone(normPhone);
-    const activeDup = (existingByPhone || []).find(c => !c.is_lead && !c.deleted_at);
-    if (activeDup) {
-      return {
-        success: false,
-        statusCode: 409,
-        error: `Customer phone number already exists (${activeDup.name}${activeDup.customer_code ? ` • ${activeDup.customer_code}` : ''})`
-      };
+    const activeRows = (existingByPhone || []).filter(c => !c.deleted_at);
+    const activeCustomerDup = activeRows.find(c => !c.is_lead);
+    const activeLeadDup = activeRows.find(c => c.is_lead);
+
+    if (!isLeadRecord) {
+      if (activeCustomerDup) {
+        return {
+          success: false,
+          statusCode: 409,
+          duplicateType: 'customer',
+          match: formatPhoneMatchRecord(activeCustomerDup),
+          error: `Customer phone number already exists (${activeCustomerDup.name}${activeCustomerDup.customer_code ? ` • ${activeCustomerDup.customer_code}` : ''})`
+        };
+      }
+      if (activeLeadDup) {
+        const stageLabel = activeLeadDup.lead_stage || activeLeadDup.lead_status || 'open';
+        return {
+          success: false,
+          statusCode: 409,
+          duplicateType: 'lead',
+          match: formatPhoneMatchRecord(activeLeadDup),
+          error: `This mobile number is already present in Leads (${activeLeadDup.name} • ${stageLabel}). Please open Leads to convert this lead.`
+        };
+      }
+    } else {
+      if (activeCustomerDup) {
+        return {
+          success: false,
+          statusCode: 409,
+          duplicateType: 'customer',
+          match: formatPhoneMatchRecord(activeCustomerDup),
+          error: `This mobile number already belongs to an active Customer (${activeCustomerDup.name}${activeCustomerDup.customer_code ? ` • ${activeCustomerDup.customer_code}` : ''}).`
+        };
+      }
+      if (activeLeadDup) {
+        return {
+          success: false,
+          statusCode: 409,
+          duplicateType: 'lead',
+          match: formatPhoneMatchRecord(activeLeadDup),
+          error: `A lead with this mobile number already exists (${activeLeadDup.name}).`
+        };
+      }
     }
   }
 
@@ -2749,6 +2785,47 @@ async function backfillHindiCustomerData(adminUser = 'admin') {
   return { success: true, total: allCusts.length, updated: updatedCount };
 }
 
+function formatPhoneMatchRecord(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    customerCode: row.customer_code || null,
+    name: row.name || '',
+    phone: row.phone || '',
+    isLead: Boolean(row.is_lead),
+    leadStatus: row.lead_stage || row.lead_status || (row.is_lead ? 'open' : null),
+    interestedService: row.interested_service || null
+  };
+}
+
+/**
+ * Cross-check a mobile number against active Customers and Leads.
+ * Mobile number is the primary identity source.
+ */
+async function lookupPhoneMatch(rawPhone, { excludeId = null } = {}) {
+  const cleanRaw = String(rawPhone || '').trim();
+  if (!cleanRaw || !isValidIndianMobile(cleanRaw)) {
+    return { success: true, valid: false, phone: '', customer: null, lead: null };
+  }
+  const normPhone = normalizeIndianMobile(cleanRaw);
+  const rows = await repos.customers.findByPhone(normPhone);
+  const activeRows = (rows || []).filter(c => {
+    if (c.deleted_at) return false;
+    if (excludeId && (c.id === excludeId || c.customer_code === excludeId)) return false;
+    return true;
+  });
+  const matchedCustomer = activeRows.find(c => !c.is_lead) || null;
+  const matchedLead = activeRows.find(c => c.is_lead) || null;
+
+  return {
+    success: true,
+    valid: true,
+    phone: normPhone,
+    customer: formatPhoneMatchRecord(matchedCustomer),
+    lead: formatPhoneMatchRecord(matchedLead)
+  };
+}
+
 /**
  * Retrieve all Leads
  */
@@ -2781,7 +2858,36 @@ async function updateLead(leadData, adminUser = 'admin') {
     const rawPhone = (leadData.customerNumber || leadData.phone || '').toString().trim();
     let normPhone = customer.phone;
     if (rawPhone) {
+      if (!isValidIndianMobile(rawPhone)) {
+        return {
+          success: false,
+          statusCode: 400,
+          error: 'Please enter a valid 10-digit Indian mobile number (starting with 6, 7, 8, or 9).'
+        };
+      }
       normPhone = normalizeIndianMobile(rawPhone);
+      const existingByPhone = await repos.customers.findByPhone(normPhone, client);
+      const otherRows = (existingByPhone || []).filter(c => !c.deleted_at && c.id !== customer.id);
+      const dupCustomer = otherRows.find(c => !c.is_lead);
+      const dupLead = otherRows.find(c => c.is_lead);
+      if (dupCustomer) {
+        return {
+          success: false,
+          statusCode: 409,
+          duplicateType: 'customer',
+          match: formatPhoneMatchRecord(dupCustomer),
+          error: `This mobile number already belongs to an active Customer (${dupCustomer.name}${dupCustomer.customer_code ? ` • ${dupCustomer.customer_code}` : ''}).`
+        };
+      }
+      if (dupLead) {
+        return {
+          success: false,
+          statusCode: 409,
+          duplicateType: 'lead',
+          match: formatPhoneMatchRecord(dupLead),
+          error: `Another lead with this mobile number already exists (${dupLead.name}).`
+        };
+      }
     } else if (leadData.customerNumber === '' || leadData.phone === '') {
       normPhone = null;
     }
@@ -2851,15 +2957,26 @@ async function updateLead(leadData, adminUser = 'admin') {
       if (existingVehs.length > 0) {
         await repos.vehicles.updateVehicle(existingVehs[0].id, {
           registrationNo: parsed.reg || existingVehs[0].registration_no || rawVeh,
-          brandOrModel: parsed.model || existingVehs[0].brand_or_model,
+          brandOrModel: parsed.model || existingVehs[0].car_model,
           carMake: carMakeVal || existingVehs[0].car_make,
           carColor: carColorVal || existingVehs[0].car_color
         }, client);
-      } else if (rawVeh || carMakeVal || carColorVal) {
+      } else if (rawVeh) {
+        if (!primaryLoc) {
+          primaryLoc = await repos.serviceLocations.createLocation({
+            customerId: customer.id,
+            addressType: 'primary',
+            addressText: addr || 'Varanasi',
+            addressTextHi: addressHi || null,
+            googleMapsUrl: rawMapsUrl || null,
+            isPrimary: true
+          }, client);
+        }
         await repos.vehicles.createVehicle({
           customerId: customer.id,
-          defaultLocationId: primaryLoc ? primaryLoc.id : null,
-          registrationNo: parsed.reg || rawVeh || 'LEAD_VEH',
+          locationId: primaryLoc.id,
+          registrationNo: parsed.reg || rawVeh,
+          seaterType: leadData.seaterType || leadData.seater_type || '5_seater',
           brandOrModel: parsed.model || null,
           carMake: carMakeVal || null,
           carColor: carColorVal || null
@@ -3121,7 +3238,7 @@ async function convertLeadToCustomer(leadId, convertData = {}, adminUser = 'admi
     }
 
     let solarInstallation = null;
-    if (Number(convertData.panelCount) > 0) {
+    if (isSolar && Number(convertData.panelCount) > 0) {
       solarInstallation = await repos.solarInstallations.createSolarInstallation({
         customerId: customer.id,
         locationId: primaryLocation.id,
@@ -4430,6 +4547,7 @@ module.exports = {
   getDashboardSummary,
   backfillHindiCustomerData,
   getLeads,
+  lookupPhoneMatch,
   updateLead,
   convertLeadToCustomer,
   addLeadNote,

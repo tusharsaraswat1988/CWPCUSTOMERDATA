@@ -115,6 +115,126 @@
   };
 
   let searchDebounceTimer = null;
+  let leadPhoneCheckTimer = null;
+  let leadPhoneCheckSeq = 0;
+
+  function clearLeadPhoneMatchBanner() {
+    const banner = document.getElementById('v2LeadPhoneMatchBanner');
+    if (banner) {
+      banner.hidden = true;
+      banner.innerHTML = '';
+      banner.className = 'cwp-v2-phone-match-banner';
+    }
+  }
+
+  function renderLeadPhoneMatchBanner(matchType, matchRecord) {
+    const banner = document.getElementById('v2LeadPhoneMatchBanner');
+    if (!banner || !matchRecord) {
+      clearLeadPhoneMatchBanner();
+      return;
+    }
+    const isCustomer = matchType === 'customer';
+    const name = matchRecord.name || (isCustomer ? 'Existing Customer' : 'Existing Lead');
+    const detail = isCustomer
+      ? (matchRecord.customerCode ? `Code: ${matchRecord.customerCode}` : formatPhoneDisplay(matchRecord.phone))
+      : `Stage: ${getStageMeta(matchRecord.leadStatus).label}`;
+    const btnLabel = isCustomer ? 'Open Customer' : 'View Lead';
+    const iconName = isCustomer ? 'person_check' : 'person_search';
+
+    banner.className = `cwp-v2-phone-match-banner ${isCustomer ? 'is-customer' : 'is-lead'}`;
+    banner.innerHTML = `
+      <div class="cwp-v2-phone-match-banner-body">
+        <span class="material-symbols-outlined" aria-hidden="true">${iconName}</span>
+        <div>
+          <span class="cwp-v2-phone-match-banner-title">${isCustomer ? 'Already an Active Customer' : 'Already in Leads Pipeline'}</span>
+          <span class="cwp-v2-phone-match-banner-sub">${escapeHtml(name)}${detail ? ' • ' + escapeHtml(detail) : ''}</span>
+        </div>
+      </div>
+      <button type="button" class="cwp-v2-phone-match-banner-btn" data-match-jump="${isCustomer ? 'customer' : 'lead'}" data-match-id="${escapeHtml(matchRecord.id || '')}">
+        <span>${btnLabel}</span>
+        <span class="material-symbols-outlined" style="font-size:15px;" aria-hidden="true">arrow_forward</span>
+      </button>
+    `;
+    banner.hidden = false;
+
+    const jumpBtn = banner.querySelector('[data-match-jump]');
+    if (jumpBtn) {
+      jumpBtn.addEventListener('click', () => {
+        const targetId = jumpBtn.getAttribute('data-match-id');
+        if (window.CWP_ADMIN_V2.overlay) {
+          window.CWP_ADMIN_V2.overlay.close('v2ModalLeadForm');
+        }
+        if (isCustomer) {
+          if (window.CWP_ADMIN_V2.shell && typeof window.CWP_ADMIN_V2.shell.navigateTo === 'function') {
+            window.CWP_ADMIN_V2.shell.navigateTo('customers');
+          }
+          if (window.CWP_ADMIN_V2.customers && typeof window.CWP_ADMIN_V2.customers.focusCustomer === 'function') {
+            window.CWP_ADMIN_V2.customers.focusCustomer(targetId);
+          } else if (window.CWP_ADMIN_V2.customers && typeof window.CWP_ADMIN_V2.customers.selectCustomer === 'function') {
+            setTimeout(() => window.CWP_ADMIN_V2.customers.selectCustomer(targetId), 150);
+          }
+        } else {
+          focusLead(targetId);
+        }
+      });
+    }
+  }
+
+  async function checkLeadPhoneMatch(rawPhone) {
+    const num10 = getCleanPhone10(rawPhone);
+    if (!INDIAN_PHONE_REGEX.test(num10)) {
+      clearLeadPhoneMatchBanner();
+      return null;
+    }
+    const editId = (document.getElementById('v2LeadEditId')?.value || '').trim() || null;
+    const seq = ++leadPhoneCheckSeq;
+    try {
+      const res = await window.CWP_ADMIN_V2.api.request('lookupPhoneMatch', { phone: num10, excludeId: editId });
+      if (seq !== leadPhoneCheckSeq) return null;
+      if (res && res.customer) {
+        renderLeadPhoneMatchBanner('customer', res.customer);
+        return { type: 'customer', record: res.customer };
+      }
+      if (res && res.lead) {
+        renderLeadPhoneMatchBanner('lead', res.lead);
+        return { type: 'lead', record: res.lead };
+      }
+      clearLeadPhoneMatchBanner();
+      return null;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  async function focusLead(leadId) {
+    if (!leadId) return;
+    if (window.CWP_ADMIN_V2.shell && typeof window.CWP_ADMIN_V2.shell.navigateTo === 'function') {
+      window.CWP_ADMIN_V2.shell.navigateTo('leads');
+    }
+    resetAllFilters();
+    if (!state.hasLoadedOnce || !getLeadById(leadId)) {
+      await loadData({ forceRefresh: true });
+    }
+    const lead = getLeadById(leadId);
+    if (!lead) {
+      showToast('Lead record not found.', 'warning');
+      return;
+    }
+    const targetKey = getLeadKey(lead);
+    const idx = state.filteredLeads.findIndex(l => getLeadKey(l) === targetKey);
+    if (idx >= 0) {
+      state.pagination.currentPage = Math.floor(idx / state.pagination.pageSize) + 1;
+      renderTable();
+      renderPagination();
+    }
+    state.selectedLeadId = targetKey;
+    renderDetailPanel();
+    document.querySelectorAll('#v2LeadsTableBody tr[data-lead-id]').forEach(tr => {
+      const isMatch = tr.getAttribute('data-lead-id') === targetKey;
+      tr.classList.toggle('is-selected-row', isMatch);
+      if (isMatch) tr.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  }
 
   function escapeHtml(val) {
     if (window.CWP_ADMIN_V2.ui && typeof window.CWP_ADMIN_V2.ui.escapeHtml === 'function') {
@@ -969,6 +1089,7 @@
     const form = document.getElementById('v2LeadForm');
     if (form) form.reset();
     setFormAlert('v2LeadFormAlert', '');
+    clearLeadPhoneMatchBanner();
 
     const editIdEl = document.getElementById('v2LeadEditId');
     const titleEl = document.getElementById('v2LeadFormModalTitle');
@@ -1091,6 +1212,9 @@
         await loadData({ forceRefresh: true, silent: true });
       }, editId ? 'Updating...' : 'Saving...');
     } catch (err) {
+      if (err && err.data && err.data.duplicateType && err.data.match) {
+        renderLeadPhoneMatchBanner(err.data.duplicateType, err.data.match);
+      }
       setFormAlert('v2LeadFormAlert', err && err.message ? err.message : 'Unable to save lead.');
     } finally {
       state.isSubmitting = false;
@@ -1150,6 +1274,10 @@
     if (staffGroup) staffGroup.hidden = !showDccStaff;
     if (!showDccStaff && staffSelect) staffSelect.value = '';
     if (nonDccNote) nonDccNote.hidden = showDccStaff || !selectedPlanVal;
+
+    const vehReqStar = document.getElementById('v2ConvertVehicleReqStar');
+    const isSolar = normalizeCategoryKey(document.getElementById('v2ConvertServiceInput')?.value || '') === 'solar';
+    if (vehReqStar) vehReqStar.hidden = !selectedPlanVal || isSolar;
   }
 
   function updateConvertCategoryFields(category) {
@@ -1157,10 +1285,12 @@
     const isSolar = canonicalCat === 'solar';
     const solarGroup = document.getElementById('v2ConvertSolarGroup');
     const seaterGroup = document.getElementById('v2ConvertSeaterGroup');
+    const vehGroup = document.getElementById('v2ConvertVehicleInputGroup');
     const pkgSelect = document.getElementById('v2ConvertPackageInput');
 
     if (solarGroup) solarGroup.hidden = !isSolar;
     if (seaterGroup) seaterGroup.hidden = isSolar;
+    if (vehGroup) vehGroup.hidden = isSolar;
 
     if (pkgSelect) {
       const prevVal = pkgSelect.value || '';
@@ -1212,11 +1342,16 @@
     // Store lead vehicle/address data in hidden fields so submit can pass them through
     const hidVeh = document.getElementById('v2ConvertHidVehicle');
     const hidMake = document.getElementById('v2ConvertHidCarMake');
+    const hidModel = document.getElementById('v2ConvertHidCarModel');
     const hidColor = document.getElementById('v2ConvertHidCarColor');
     const hidAddr = document.getElementById('v2ConvertHidAddress');
     const hidMaps = document.getElementById('v2ConvertHidMapsUrl');
-    if (hidVeh) hidVeh.value = lead.vehicle || lead.vehicleDetails || '';
+    const vehInput = document.getElementById('v2ConvertVehicleInput');
+    const existingVeh = (lead.vehicle || lead.vehicleDetails || '').trim();
+    if (hidVeh) hidVeh.value = existingVeh;
+    if (vehInput) vehInput.value = existingVeh;
     if (hidMake) hidMake.value = lead.carMake || lead.car_make || '';
+    if (hidModel) hidModel.value = lead.carModel || lead.car_model || '';
     if (hidColor) hidColor.value = lead.carColor || lead.car_color || '';
     if (hidAddr) hidAddr.value = lead.address || '';
     if (hidMaps) hidMaps.value = lead.googleMapsUrl || lead.mapsUrl || '';
@@ -1282,8 +1417,9 @@
     }
     const notes = (document.getElementById('v2ConvertNotesInput').value || '').trim();
 
-    // Retrieve lead vehicle/address data from hidden fields
-    const vehicleReg = (document.getElementById('v2ConvertHidVehicle')?.value || '').trim();
+    // Retrieve lead vehicle/address data (prefer inline editable input)
+    const inlineVeh = (document.getElementById('v2ConvertVehicleInput')?.value || '').trim();
+    const vehicleReg = inlineVeh || (document.getElementById('v2ConvertHidVehicle')?.value || '').trim();
     const carMake = (document.getElementById('v2ConvertHidCarMake')?.value || '').trim();
     const carModel = (document.getElementById('v2ConvertHidCarModel')?.value || '').trim();
     const carColor = (document.getElementById('v2ConvertHidCarColor')?.value || '').trim();
@@ -1305,7 +1441,9 @@
         return;
       }
       if (!needsSolar && !vehicleReg) {
-        setFormAlert('v2ConvertLeadAlert', 'This lead has no vehicle registration number. Edit the lead to add the vehicle first, or choose "Customer Only".');
+        setFormAlert('v2ConvertLeadAlert', 'Please enter a Vehicle Registration Number above to book this package/service, or choose "Customer Only".');
+        const vehInputEl = document.getElementById('v2ConvertVehicleInput');
+        if (vehInputEl) vehInputEl.focus();
         return;
       }
       if (needsDcc && !staffId) {
@@ -1740,6 +1878,15 @@
     const leadForm = document.getElementById('v2LeadForm');
     if (leadForm) leadForm.addEventListener('submit', handleLeadFormSubmit);
 
+    const leadPhoneInput = document.getElementById('v2LeadPhoneInput');
+    if (leadPhoneInput) {
+      leadPhoneInput.addEventListener('input', () => {
+        clearTimeout(leadPhoneCheckTimer);
+        leadPhoneCheckTimer = setTimeout(() => checkLeadPhoneMatch(leadPhoneInput.value), 300);
+      });
+      leadPhoneInput.addEventListener('blur', () => checkLeadPhoneMatch(leadPhoneInput.value));
+    }
+
     const gpsBtn = document.getElementById('v2LeadDetectGpsBtn');
     if (gpsBtn) gpsBtn.addEventListener('click', detectGpsLocation);
 
@@ -1782,6 +1929,7 @@
   window.CWP_ADMIN_V2.leads = {
     init,
     loadData,
+    focusLead,
     openLeadFormModal,
     openConvertLeadModal,
     openLeadNoteModal,

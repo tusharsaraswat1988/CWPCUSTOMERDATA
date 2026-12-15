@@ -4077,6 +4077,7 @@ const server = http.createServer(async (req, res) => {
           'getAllCustomers',
           'getLeads',
           'convertLead',
+          'lookupPhoneMatch',
           'addLeadNote',
           'saveLead',
           'deleteLead',
@@ -4412,6 +4413,52 @@ const server = http.createServer(async (req, res) => {
           return res.end(JSON.stringify(fetchResult.leads || []));
         }
 
+        // Admin: Cross-check mobile number against active Customers and Leads
+        if (payload.action === 'lookupPhoneMatch') {
+          const rawPhone = (payload.phone || '').toString().trim();
+          const excludeId = payload.excludeId || null;
+          if (!rawPhone || !isValidIndianMobile(rawPhone)) {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, valid: false, phone: '', customer: null, lead: null }));
+          }
+          if (isNeonConfigured()) {
+            try {
+              const matchRes = await adminService.lookupPhoneMatch(rawPhone, { excludeId });
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify(matchRes));
+            } catch (err) {
+              res.writeHead(500, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: err.message }));
+            }
+          }
+          const normPhone = normalizeIndianMobile(rawPhone);
+          const allLocal = (appState && appState.customers) || [];
+          const activeLocal = allLocal.filter(c => {
+            if (excludeId && (c.id === excludeId || c.customerCode === excludeId)) return false;
+            const cPhone = normalizeIndianMobile(c.customerNumber || c.phone || '');
+            return cPhone === normPhone;
+          });
+          const custMatch = activeLocal.find(c => !(c.isLead || c.tag === 'lead')) || null;
+          const leadMatch = activeLocal.find(c => Boolean(c.isLead || c.tag === 'lead')) || null;
+          const fmt = (r) => r ? {
+            id: r.id,
+            customerCode: r.customerCode || null,
+            name: r.customerName || r.name || '',
+            phone: normPhone,
+            isLead: Boolean(r.isLead || r.tag === 'lead'),
+            leadStatus: r.leadStatus || r.stage || ((r.isLead || r.tag === 'lead') ? 'open' : null),
+            interestedService: r.interestedService || r.serviceCategory || null
+          } : null;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({
+            success: true,
+            valid: true,
+            phone: normPhone,
+            customer: fmt(custMatch),
+            lead: fmt(leadMatch)
+          }));
+        }
+
         // Admin: Convert Lead to Customer
         if (payload.action === 'convertLead') {
           const leadId = payload.leadId || (payload.customerData && payload.customerData.id);
@@ -4595,6 +4642,10 @@ const server = http.createServer(async (req, res) => {
             try {
               const adminUser = 'admin';
               const neonUpdateRes = await adminService.updateLead(leadData, adminUser);
+              if (!neonUpdateRes || neonUpdateRes.success === false) {
+                res.writeHead((neonUpdateRes && neonUpdateRes.statusCode) || 400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify(neonUpdateRes || { success: false, error: 'Failed to update lead.' }));
+              }
               invalidateLiveCustomersCache();
               res.writeHead(200, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify(neonUpdateRes));
