@@ -1347,9 +1347,15 @@
     const hidAddr = document.getElementById('v2ConvertHidAddress');
     const hidMaps = document.getElementById('v2ConvertHidMapsUrl');
     const vehInput = document.getElementById('v2ConvertVehicleInput');
+    const platePendingChk = document.getElementById('v2ConvertPlatePending');
     const existingVeh = (lead.vehicle || lead.vehicleDetails || '').trim();
     if (hidVeh) hidVeh.value = existingVeh;
-    if (vehInput) vehInput.value = existingVeh;
+    if (vehInput) {
+      vehInput.value = existingVeh;
+      vehInput.disabled = false;
+      vehInput.placeholder = 'e.g. UP65 AB 1234';
+    }
+    if (platePendingChk) platePendingChk.checked = false;
     if (hidMake) hidMake.value = lead.carMake || lead.car_make || '';
     if (hidModel) hidModel.value = lead.carModel || lead.car_model || '';
     if (hidColor) hidColor.value = lead.carColor || lead.car_color || '';
@@ -1418,8 +1424,9 @@
     const notes = (document.getElementById('v2ConvertNotesInput').value || '').trim();
 
     // Retrieve lead vehicle/address data (prefer inline editable input)
-    const inlineVeh = (document.getElementById('v2ConvertVehicleInput')?.value || '').trim();
-    const vehicleReg = inlineVeh || (document.getElementById('v2ConvertHidVehicle')?.value || '').trim();
+    const platePending = Boolean(document.getElementById('v2ConvertPlatePending')?.checked);
+    const inlineVeh = platePending ? '' : (document.getElementById('v2ConvertVehicleInput')?.value || '').trim();
+    const vehicleReg = platePending ? '' : (inlineVeh || (document.getElementById('v2ConvertHidVehicle')?.value || '').trim());
     const carMake = (document.getElementById('v2ConvertHidCarMake')?.value || '').trim();
     const carModel = (document.getElementById('v2ConvertHidCarModel')?.value || '').trim();
     const carColor = (document.getElementById('v2ConvertHidCarColor')?.value || '').trim();
@@ -1440,8 +1447,8 @@
         setFormAlert('v2ConvertLeadAlert', 'Please enter Solar Panel Count (> 0) to book a solar package or service, or choose "Customer Only".');
         return;
       }
-      if (!needsSolar && !vehicleReg) {
-        setFormAlert('v2ConvertLeadAlert', 'Please enter a Vehicle Registration Number above to book this package/service, or choose "Customer Only".');
+      if (!needsSolar && !vehicleReg && !platePending) {
+        setFormAlert('v2ConvertLeadAlert', 'Please enter a Vehicle Registration Number below (or tick "Car number not available yet"), or choose "Customer Only".');
         const vehInputEl = document.getElementById('v2ConvertVehicleInput');
         if (vehInputEl) vehInputEl.focus();
         return;
@@ -1475,6 +1482,7 @@
             // Pass lead vehicle/address data so they are retained on the customer record
             vehicle: vehicleReg,
             vehicleDetails: vehicleReg,
+            platePending,
             carMake,
             car_make: carMake,
             carModel,
@@ -1917,6 +1925,23 @@
     const convertPkg = document.getElementById('v2ConvertPackageInput');
     if (convertPkg) {
       convertPkg.addEventListener('change', updateConvertStaffVisibility);
+    }
+
+    const convertPlatePending = document.getElementById('v2ConvertPlatePending');
+    if (convertPlatePending) {
+      convertPlatePending.addEventListener('change', () => {
+        const vehInput = document.getElementById('v2ConvertVehicleInput');
+        if (!vehInput) return;
+        if (convertPlatePending.checked) {
+          vehInput.value = '';
+          vehInput.disabled = true;
+          vehInput.placeholder = 'Will be saved as Plate Pending';
+        } else {
+          vehInput.disabled = false;
+          vehInput.placeholder = 'e.g. UP65 AB 1234';
+          vehInput.focus();
+        }
+      });
     }
 
     const noteForm = document.getElementById('v2LeadNoteForm');

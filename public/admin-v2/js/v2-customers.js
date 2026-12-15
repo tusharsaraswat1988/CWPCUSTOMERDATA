@@ -117,7 +117,27 @@
     return null;
   }
 
+  const PENDING_PLATE_REGEX = /^PENDING(?:[-_\s]?[A-Z0-9]+)?$/i;
+
+  function isPendingPlate(raw) {
+    return PENDING_PLATE_REGEX.test(String(raw || '').trim());
+  }
+
+  function generateNextPendingPlate(seenSet) {
+    let idx = 1;
+    while (idx < 1000) {
+      const candidate = `PENDING-${idx}`;
+      const compact = candidate.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+      if (!seenSet || (!seenSet.has(candidate) && !seenSet.has(compact))) {
+        return candidate;
+      }
+      idx++;
+    }
+    return `PENDING-${Date.now().toString().slice(-4)}`;
+  }
+
   function formatPlateDisplay(raw) {
+    if (isPendingPlate(raw)) return 'Plate Pending';
     const parsed = parseGovtPlate(raw);
     return parsed ? parsed.formatted : String(raw || '').trim().toUpperCase();
   }
@@ -125,9 +145,24 @@
   function validateVehicleListPlates(vehicles) {
     const seen = new Set();
     for (let i = 0; i < vehicles.length; i++) {
-      const raw = (vehicles[i].registrationNo || vehicles[i].registration_no || '').trim();
+      const v = vehicles[i];
+      const raw = (v.registrationNo || v.registration_no || '').trim();
+      const pendingFlag = Boolean(v.platePending || v.plate_pending) || isPendingPlate(raw);
+      if (pendingFlag) {
+        let pendingReg = isPendingPlate(raw) ? raw.toUpperCase() : generateNextPendingPlate(seen);
+        let compactPending = normalizePlateCompact(pendingReg);
+        if (seen.has(compactPending)) {
+          pendingReg = generateNextPendingPlate(seen);
+          compactPending = normalizePlateCompact(pendingReg);
+        }
+        seen.add(compactPending);
+        v.platePending = true;
+        if ('registrationNo' in v || !('registration_no' in v)) v.registrationNo = pendingReg;
+        if ('registration_no' in v) v.registration_no = pendingReg;
+        continue;
+      }
       if (!raw) {
-        return { valid: false, error: `Vehicle #${i + 1}: Car registration number is required.` };
+        return { valid: false, error: `Vehicle #${i + 1}: Car registration number is required (or tick "Car number not available yet").` };
       }
       const parsed = parseGovtPlate(raw);
       if (!parsed) {
@@ -143,8 +178,9 @@
         };
       }
       seen.add(parsed.compact);
-      if ('registrationNo' in vehicles[i]) vehicles[i].registrationNo = parsed.formatted;
-      if ('registration_no' in vehicles[i]) vehicles[i].registration_no = parsed.formatted;
+      v.platePending = false;
+      if ('registrationNo' in v) v.registrationNo = parsed.formatted;
+      if ('registration_no' in v) v.registration_no = parsed.formatted;
     }
     return { valid: true };
   }
@@ -620,18 +656,24 @@
       // 3. Vehicles / Solar Assets
       let vehSummary = '';
       let vehCount = 0;
+      let hasPendingPlate = false;
       const solarList = Array.isArray(c.solarInstallations) ? c.solarInstallations : [];
       if (Array.isArray(c.vehicles) && c.vehicles.length > 0) {
         vehCount = c.vehicles.length;
+        hasPendingPlate = c.vehicles.some(v => isPendingPlate(v.registration_no || v.plateNumber || ''));
         const v1 = c.vehicles[0];
-        const plate = formatPlateDisplay(v1.registration_no || v1.plateNumber || '');
+        const rawP = v1.registration_no || v1.plateNumber || '';
+        const plate = formatPlateDisplay(rawP);
         const model = v1.car_model || v1.brand_or_model || v1.car_make || '';
         vehSummary = `${plate} ${model}`.trim();
       } else if (c.vehicle) {
-        vehSummary = c.vehicle;
+        hasPendingPlate = isPendingPlate(c.vehicle);
+        vehSummary = hasPendingPlate ? 'Plate Pending' : c.vehicle;
         vehCount = c.vehicle.includes('/') ? c.vehicle.split('/').length : 1;
       }
-      let vehBadge = vehSummary ? `<span class="cwp-v2-cust-vehicle-badge" title="${escapeHtml(vehSummary)}">${escapeHtml(vehSummary)}</span>` : '';
+      let vehBadge = hasPendingPlate
+        ? `<span class="cwp-v2-plate-pending-badge" title="Vehicle registration number not provided yet — open customer to fill"><span class="material-symbols-outlined" aria-hidden="true">pending_actions</span><span>Plate Pending</span></span>`
+        : (vehSummary ? `<span class="cwp-v2-cust-vehicle-badge" title="${escapeHtml(vehSummary)}">${escapeHtml(vehSummary)}</span>` : '');
       if (!vehBadge && solarList.length > 0) {
         const s1 = solarList[0];
         const sLabel = `Solar: ${s1.panel_count} Panels${s1.kw_load ? ` (${s1.kw_load} kW)` : ''}`;
@@ -850,8 +892,22 @@
       : (cust.vehicle ? parseVehicleStringToArray(cust.vehicle, cust) : []);
 
     if (vehList.length > 0) {
-      vehiclesHtml = vehList.map((v, i) => {
-        const plate = escapeHtml(formatPlateDisplay(v.registration_no || v.plateNumber || '') || 'NO PLATE');
+      const pendingVehCount = vehList.filter(v => isPendingPlate(v.registration_no || v.plateNumber || '')).length;
+      const pendingAlertHtml = pendingVehCount > 0
+        ? `<div class="cwp-v2-pending-plate-alert">
+             <div class="cwp-v2-pending-plate-alert-body">
+               <span class="material-symbols-outlined" style="font-size:17px;" aria-hidden="true">warning</span>
+               <span><strong>${pendingVehCount} vehicle${pendingVehCount > 1 ? 's' : ''} missing registration number.</strong> Add the real plate once received — it will update across all bookings and routes automatically.</span>
+             </div>
+             <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" onclick="window.CWP_ADMIN_V2.customers.openEditCustomerModal(window.CWP_ADMIN_V2.customers.getState().selectedCustomer); window.CWP_ADMIN_V2.customers.switchEditCustomerTab('vehicles');" style="flex-shrink:0;">Fill Plate</button>
+           </div>`
+        : '';
+      vehiclesHtml = pendingAlertHtml + vehList.map((v, i) => {
+        const rawReg = v.registration_no || v.plateNumber || '';
+        const vehIsPending = isPendingPlate(rawReg);
+        const plate = vehIsPending
+          ? `<span class="cwp-v2-plate-pending-badge" title="Registration number pending"><span class="material-symbols-outlined" aria-hidden="true">pending_actions</span><span>Plate Pending</span></span>`
+          : escapeHtml(formatPlateDisplay(rawReg) || 'NO PLATE');
         const make = escapeHtml(v.car_model || v.car_make || v.brand_or_model || cust.carMake || 'Sedan / Hatchback');
         const color = escapeHtml(v.car_color || cust.carColor || 'Standard');
         const seater = escapeHtml(v.seater_type || v.seaterType || cust.seaterType || '5_seater').replace('_', ' ').toUpperCase();
@@ -862,7 +918,7 @@
         return `
           <div class="cwp-v2-cust-rich-vehicle-card" data-vehicle-idx="${i}">
             <div class="cwp-v2-cust-rvc-header">
-              <span class="cwp-v2-cust-rvc-plate">${plate}</span>
+              ${vehIsPending ? plate : `<span class="cwp-v2-cust-rvc-plate">${plate}</span>`}
               <div>
                 ${isPrimary ? '<span class="cwp-v2-badge is-primary" style="font-size:9.5px;">Primary</span>' : ''}
                 <span class="cwp-v2-badge is-neutral" style="font-size:9.5px;">${seater}</span>
@@ -1718,10 +1774,11 @@
     let html = '';
     state.addWizard.vehicles.forEach((v, idx) => {
       const vehPhoto = v.photoUrl || v.photo || '';
+      const isPending = Boolean(v.platePending) || isPendingPlate(v.registrationNo || '');
       html += `
         <div class="cwp-v2-cust-rich-vehicle-card" data-wiz-idx="${idx}" style="padding:10px;">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-            <strong style="font-size:12px;">Vehicle #${idx + 1}</strong>
+            <strong style="font-size:12px;">Vehicle #${idx + 1} ${isPending ? '<span class="cwp-v2-plate-pending-badge" style="margin-left:6px;">Plate Pending</span>' : ''}</strong>
             ${state.addWizard.vehicles.length > 1 ? `
               <button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" onclick="window.CWP_ADMIN_V2.customers.removeWizardVehicle(${idx})" style="color:#dc2626;">
                 <span class="material-symbols-outlined" style="font-size:14px;">delete</span>
@@ -1731,8 +1788,12 @@
           </div>
           <div class="cwp-v2-form-grid">
             <div class="cwp-v2-field">
-              <label class="is-required">Registration Number</label>
-              <input type="text" class="cwp-v2-input wiz-veh-reg" value="${escapeHtml(v.registrationNo)}" placeholder="UP32 AB 1234" required />
+              <label class="${isPending ? '' : 'is-required'}">Registration Number</label>
+              <input type="text" class="cwp-v2-input wiz-veh-reg" value="${isPending ? '' : escapeHtml(v.registrationNo)}" placeholder="${isPending ? 'Will be saved as Plate Pending' : 'UP32 AB 1234'}" ${isPending ? 'disabled' : 'required'} />
+              <label class="cwp-v2-pending-plate-toggle">
+                <input type="checkbox" class="wiz-veh-pending-chk" ${isPending ? 'checked' : ''} onchange="window.CWP_ADMIN_V2.customers.toggleWizardVehiclePending(${idx}, this.checked)" />
+                <span>Car number not available yet</span>
+              </label>
             </div>
             <div class="cwp-v2-field">
               <label>Make &amp; Model</label>
@@ -1829,17 +1890,29 @@
     const cards = document.querySelectorAll('#v2WizardVehiclesContainer .cwp-v2-cust-rich-vehicle-card');
     cards.forEach((card, idx) => {
       const reg = card.querySelector('.wiz-veh-reg')?.value || '';
+      const isPending = Boolean(card.querySelector('.wiz-veh-pending-chk')?.checked);
       const make = card.querySelector('.wiz-veh-make')?.value || '';
       const color = card.querySelector('.wiz-veh-color')?.value || 'White';
       const seater = card.querySelector('.wiz-veh-seater')?.value || '5_seater';
 
       if (state.addWizard.vehicles[idx]) {
-        state.addWizard.vehicles[idx].registrationNo = reg.trim().toUpperCase();
+        state.addWizard.vehicles[idx].platePending = isPending;
+        state.addWizard.vehicles[idx].registrationNo = isPending
+          ? (isPendingPlate(state.addWizard.vehicles[idx].registrationNo) ? state.addWizard.vehicles[idx].registrationNo : `PENDING-${idx + 1}`)
+          : reg.trim().toUpperCase();
         state.addWizard.vehicles[idx].carMake = make.trim();
         state.addWizard.vehicles[idx].carColor = color;
         state.addWizard.vehicles[idx].seaterType = seater;
       }
     });
+  }
+
+  function toggleWizardVehiclePending(idx, checked) {
+    syncWizardVehiclesFromInputs();
+    if (!state.addWizard.vehicles[idx]) return;
+    state.addWizard.vehicles[idx].platePending = Boolean(checked);
+    state.addWizard.vehicles[idx].registrationNo = checked ? `PENDING-${idx + 1}` : '';
+    renderWizardVehicles();
   }
 
   function renderWizardSolars() {
@@ -2281,10 +2354,11 @@
     let html = '';
     state.editForm.vehicles.forEach((v, idx) => {
       const vehPhoto = v.photoUrl || v.photo || '';
+      const isPending = Boolean(v.platePending) || isPendingPlate(v.registrationNo || '');
       html += `
         <div class="cwp-v2-cust-rich-vehicle-card" data-edit-veh-idx="${idx}" style="padding:10px;">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-            <strong style="font-size:12px;">Vehicle #${idx + 1}</strong>
+            <strong style="font-size:12px;">Vehicle #${idx + 1} ${isPending ? '<span class="cwp-v2-plate-pending-badge" style="margin-left:6px;">Plate Pending</span>' : ''}</strong>
             ${state.editForm.vehicles.length > 1 ? `
               <button type="button" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-xs" onclick="window.CWP_ADMIN_V2.customers.removeEditVehicle(${idx})" style="color:#dc2626;">
                 <span class="material-symbols-outlined" style="font-size:14px;">delete</span>
@@ -2294,8 +2368,12 @@
           </div>
           <div class="cwp-v2-form-grid">
             <div class="cwp-v2-field">
-              <label class="is-required">Registration Number</label>
-              <input type="text" class="cwp-v2-input edit-veh-reg" value="${escapeHtml(v.registrationNo)}" required />
+              <label class="${isPending ? '' : 'is-required'}">Registration Number</label>
+              <input type="text" class="cwp-v2-input edit-veh-reg" value="${isPending ? '' : escapeHtml(v.registrationNo)}" placeholder="${isPending ? 'Enter real plate number when available' : 'UP65 AB 1234'}" ${isPending ? 'disabled' : 'required'} />
+              <label class="cwp-v2-pending-plate-toggle">
+                <input type="checkbox" class="edit-veh-pending-chk" ${isPending ? 'checked' : ''} onchange="window.CWP_ADMIN_V2.customers.toggleEditVehiclePending(${idx}, this.checked)" />
+                <span>Car number not available yet</span>
+              </label>
             </div>
             <div class="cwp-v2-field">
               <label>Make &amp; Model</label>
@@ -2391,17 +2469,29 @@
     const cards = document.querySelectorAll('#v2EditVehiclesContainer .cwp-v2-cust-rich-vehicle-card');
     cards.forEach((card, idx) => {
       const reg = card.querySelector('.edit-veh-reg')?.value || '';
+      const isPending = Boolean(card.querySelector('.edit-veh-pending-chk')?.checked);
       const make = card.querySelector('.edit-veh-make')?.value || '';
       const color = card.querySelector('.edit-veh-color')?.value || 'White';
       const seater = card.querySelector('.edit-veh-seater')?.value || '5_seater';
 
       if (state.editForm.vehicles[idx]) {
-        state.editForm.vehicles[idx].registrationNo = reg.trim().toUpperCase();
+        state.editForm.vehicles[idx].platePending = isPending;
+        state.editForm.vehicles[idx].registrationNo = isPending
+          ? (isPendingPlate(state.editForm.vehicles[idx].registrationNo) ? state.editForm.vehicles[idx].registrationNo : `PENDING-${idx + 1}`)
+          : reg.trim().toUpperCase();
         state.editForm.vehicles[idx].carMake = make.trim();
         state.editForm.vehicles[idx].carColor = color;
         state.editForm.vehicles[idx].seaterType = seater;
       }
     });
+  }
+
+  function toggleEditVehiclePending(idx, checked) {
+    syncEditVehiclesFromInputs();
+    if (!state.editForm.vehicles[idx]) return;
+    state.editForm.vehicles[idx].platePending = Boolean(checked);
+    state.editForm.vehicles[idx].registrationNo = checked ? `PENDING-${idx + 1}` : '';
+    renderEditVehicles();
   }
 
   async function submitEditCustomer() {
@@ -3834,6 +3924,9 @@
     toggleVehicleExtra,
     addWizardVehicle,
     removeWizardVehicle,
+    toggleWizardVehiclePending,
+    toggleEditVehiclePending,
+    isPendingPlate,
     removeWizardSolar,
     handleWizardVehiclePhoto,
     removeWizardVehiclePhoto,

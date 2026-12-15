@@ -41,7 +41,7 @@
   <link rel="stylesheet" href="/admin-v2/css/v2-tokens.css?v=2.2.2">
   <link rel="stylesheet" href="/admin-v2/css/v2-base.css?v=2.2.3">
   <link rel="stylesheet" href="/admin-v2/css/v2-layout.css?v=2.2.3">
-  <link rel="stylesheet" href="/admin-v2/css/v2-components.css?v=2.2.16">
+  <link rel="stylesheet" href="/admin-v2/css/v2-components.css?v=2.2.17">
   <link rel="stylesheet" href="/admin-v2/css/v2-customers.css?v=2.3.0">
   <link rel="stylesheet" href="/admin-v2/css/v2-staff.css?v=2.2.5">
   <link rel="stylesheet" href="/admin-v2/css/v2-bookings.css?v=2.2.20">
@@ -9664,7 +9664,11 @@
             <div class="cwp-v2-field" id="v2ConvertVehicleInputGroup">
               <label for="v2ConvertVehicleInput" class="cwp-v2-field-label">Vehicle Registration Number <span id="v2ConvertVehicleReqStar" class="cwp-v2-req-star" hidden>*</span></label>
               <input type="text" id="v2ConvertVehicleInput" class="cwp-v2-input cwp-v2-input-md" placeholder="e.g. UP65 AB 1234" autocomplete="off">
-              <span style="font-size:11.5px; color:#64748b; margin-top:2px;">Required if booking a vehicle package or service. Leave blank for Customer Only.</span>
+              <label class="cwp-v2-pending-plate-toggle">
+                <input type="checkbox" id="v2ConvertPlatePending">
+                <span>Car number not available yet (mark as Plate Pending)</span>
+              </label>
+              <span style="font-size:11.5px; color:#64748b; margin-top:2px;">Required to book a vehicle package/service unless marked Plate Pending. You can fill the real number later.</span>
             </div>
             <div class="cwp-v2-field" id="v2ConvertSeaterGroup">
               <label for="v2ConvertSeaterInput" class="cwp-v2-field-label">Vehicle Seater Type</label>
@@ -11110,14 +11114,14 @@
   <script src="/admin-v2/js/v2-auth.js?v=2.1.2"></script>
   <script src="/admin-v2/js/v2-overlay.js?v=2.1.3"></script>
   <script src="/admin-v2/js/v2-search.js?v=2.1.3"></script>
-  <script src="/admin-v2/js/v2-notifications.js?v=2.1.13"></script>
+  <script src="/admin-v2/js/v2-notifications.js?v=2.1.14"></script>
   <script src="/admin-v2/js/v2-shell.js?v=2.1.9"></script>
   <script src="/admin-v2/js/v2-payments.js?v=1.0.0"></script>
-  <script src="/admin-v2/js/v2-customers.js?v=2.5.37"></script>
+  <script src="/admin-v2/js/v2-customers.js?v=2.5.38"></script>
   <script src="/admin-v2/js/v2-staff.js?v=2.4.3"></script>
   <script src="/admin-v2/js/v2-staff-attendance.js?v=1.0.1"></script>
   <script src="/admin-v2/js/v2-bookings.js?v=2.3.31"></script>
-  <script src="/admin-v2/js/v2-leads.js?v=2.2.6"></script>
+  <script src="/admin-v2/js/v2-leads.js?v=2.2.7"></script>
   <script src="/admin-v2/js/v2-track-staff.js?v=2.1.3"></script>
   <script src="/admin-v2/js/v2-clean-reports.js?v=2.2.2"></script>
   <script src="/admin-v2/js/v2-assign-jobs.js?v=1.0.3"></script>

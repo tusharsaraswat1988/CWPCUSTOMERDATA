@@ -812,9 +812,12 @@ async function saveCustomer(custData, adminUser = 'admin') {
         const vItem = custData.vehicles[i];
         if (!vItem || typeof vItem !== 'object') continue;
         const rawReg = String(vItem.registration_no ?? vItem.registrationNo ?? vItem.reg ?? '').trim();
+        const isPendingFlag = Boolean(vItem.platePending || vItem.plate_pending) || isPendingPlate(rawReg);
         let rawModel = String(vItem.car_model ?? vItem.carModel ?? vItem.brand_or_model ?? vItem.brandOrModel ?? vItem.model ?? '').trim();
-        let reg = rawReg.toUpperCase().slice(0, 20);
-        if (rawReg && !rawModel && /[()\-–—]/.test(rawReg)) {
+        let reg = isPendingFlag
+          ? (isPendingPlate(rawReg) ? rawReg.toUpperCase().slice(0, 20) : generateNextPendingPlate(seenPlates))
+          : rawReg.toUpperCase().slice(0, 20);
+        if (!isPendingFlag && rawReg && !rawModel && /[()\-–—]/.test(rawReg)) {
           const parsed = parseVehicleString(rawReg);
           reg = parsed.reg;
           rawModel = parsed.model;
@@ -822,10 +825,14 @@ async function saveCustomer(custData, adminUser = 'admin') {
         if (!reg) continue;
         const compactPlate = reg.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
         if (seenPlates.has(compactPlate)) {
-          throw new Error(`Duplicate car registration number '${reg}' is not allowed for the same customer.`);
+          if (isPendingFlag) {
+            reg = generateNextPendingPlate(seenPlates);
+          } else {
+            throw new Error(`Duplicate car registration number '${reg}' is not allowed for the same customer.`);
+          }
         }
-        seenPlates.add(compactPlate);
-        if (!/^(TEST|SEE03)/i.test(compactPlate) && !/TEST/i.test(compactPlate)) {
+        seenPlates.add(reg.replace(/[^A-Za-z0-9]/g, '').toUpperCase());
+        if (!isPendingFlag && !/^(TEST|SEE03)/i.test(compactPlate) && !/TEST/i.test(compactPlate)) {
           const formatted = formatIndianGovtPlate(reg);
           if (!formatted) {
             throw new Error(`Invalid car registration number '${reg}'. Must follow Indian Govt. norms (e.g. UP 65 AP 5055 or 22 BH 1234 AA).`);
@@ -1317,9 +1324,12 @@ async function updateCustomer(custData, adminUser = 'admin') {
       const seenPlates = new Set();
       for (const vItem of incomingRaw) {
         const rawReg = String(vItem.registration_no ?? vItem.registrationNo ?? vItem.reg ?? '').trim();
+        const isPendingFlag = Boolean(vItem.platePending || vItem.plate_pending) || isPendingPlate(rawReg);
         let rawModel = String(vItem.car_model ?? vItem.carModel ?? vItem.brand_or_model ?? vItem.brandOrModel ?? vItem.model ?? '').trim();
-        let reg = rawReg.toUpperCase().slice(0, 20);
-        if (rawReg && !rawModel && /[()\-–—]/.test(rawReg)) {
+        let reg = isPendingFlag
+          ? (isPendingPlate(rawReg) ? rawReg.toUpperCase().slice(0, 20) : generateNextPendingPlate(seenPlates))
+          : rawReg.toUpperCase().slice(0, 20);
+        if (!isPendingFlag && rawReg && !rawModel && /[()\-–—]/.test(rawReg)) {
           const parsed = parseVehicleString(rawReg);
           reg = parsed.reg;
           rawModel = parsed.model;
@@ -1327,10 +1337,14 @@ async function updateCustomer(custData, adminUser = 'admin') {
         if (!reg) continue;
         const compactPlate = reg.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
         if (seenPlates.has(compactPlate)) {
-          throw new Error(`Duplicate car registration number '${reg}' is not allowed for the same customer.`);
+          if (isPendingFlag) {
+            reg = generateNextPendingPlate(seenPlates);
+          } else {
+            throw new Error(`Duplicate car registration number '${reg}' is not allowed for the same customer.`);
+          }
         }
-        seenPlates.add(compactPlate);
-        if (!/TEST|SEE03/i.test(compactPlate)) {
+        seenPlates.add(reg.replace(/[^A-Za-z0-9]/g, '').toUpperCase());
+        if (!isPendingFlag && !/TEST|SEE03/i.test(compactPlate)) {
           const formatted = formatIndianGovtPlate(reg);
           if (!formatted) {
             throw new Error(`Invalid car registration number '${reg}'. Must follow Indian Govt. norms (e.g. UP 65 AP 5055 or 22 BH 1234 AA).`);
@@ -2785,6 +2799,25 @@ async function backfillHindiCustomerData(adminUser = 'admin') {
   return { success: true, total: allCusts.length, updated: updatedCount };
 }
 
+const PENDING_PLATE_REGEX = /^PENDING(?:[-_\s]?[A-Z0-9]+)?$/i;
+
+function isPendingPlate(raw) {
+  return PENDING_PLATE_REGEX.test(String(raw || '').trim());
+}
+
+function generateNextPendingPlate(existingSet) {
+  let idx = 1;
+  while (idx < 1000) {
+    const candidate = `PENDING-${idx}`;
+    const compact = candidate.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    if (!existingSet || (!existingSet.has(candidate) && !existingSet.has(compact))) {
+      return candidate;
+    }
+    idx++;
+  }
+  return `PENDING-${Date.now().toString().slice(-4)}`;
+}
+
 function formatPhoneMatchRecord(row) {
   if (!row) return null;
   return {
@@ -3221,7 +3254,13 @@ async function convertLeadToCustomer(leadId, convertData = {}, adminUser = 'admi
     }
 
     let vehicle = null;
-    const incomingRegNo = (convertData.vehicle || convertData.vehicleDetails || convertData.registrationNo || '').trim();
+    const isPendingConvert = Boolean(convertData.platePending || convertData.plate_pending);
+    let incomingRegNo = (convertData.vehicle || convertData.vehicleDetails || convertData.registrationNo || '').trim();
+    if (!isSolar && !incomingRegNo && isPendingConvert) {
+      const existingVehs = await repos.vehicles.findByCustomerId(customer.id, { client });
+      const existingSet = new Set((existingVehs || []).map(v => String(v.registration_no || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase()));
+      incomingRegNo = generateNextPendingPlate(existingSet);
+    }
     if (!isSolar && incomingRegNo && primaryLocation) {
       vehicle = await repos.vehicles.findByCustomerAndReg(customer.id, incomingRegNo, client);
       if (!vehicle) {

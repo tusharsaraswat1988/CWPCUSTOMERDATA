@@ -1367,6 +1367,34 @@
         });
       }
 
+      if (Array.isArray(state.snapshots.customers) && state.snapshots.customers.length > 0) {
+        const pendingPlateRegex = /^PENDING(?:[-_\s]?[A-Z0-9]+)?$/i;
+        const pendingPlateCustomers = state.snapshots.customers.filter(c => {
+          const vehs = Array.isArray(c.vehicles) ? c.vehicles : [];
+          if (vehs.some(v => pendingPlateRegex.test(String(v.registration_no || v.plateNumber || '').trim()))) {
+            return true;
+          }
+          return pendingPlateRegex.test(String(c.vehicle || '').trim());
+        });
+        if (pendingPlateCustomers.length > 0) {
+          const namesPreview = pendingPlateCustomers
+            .slice(0, 3)
+            .map(c => c.customerName || c.name || 'Customer')
+            .join(', ');
+          const extraCount = pendingPlateCustomers.length > 3 ? ` +${pendingPlateCustomers.length - 3} more` : '';
+          items.push({
+            id: `pending_plates_${pendingPlateCustomers.length}`,
+            source: 'Vehicles',
+            category: 'customers_admin',
+            title: `${pendingPlateCustomers.length} customer${pendingPlateCustomers.length > 1 ? 's' : ''} with Plate Pending`,
+            subtitle: `${namesPreview}${extraCount} • Fill registration number once received`,
+            tab: 'customers',
+            icon: 'pending_actions',
+            timestamp: new Date().toISOString()
+          });
+        }
+      }
+
       state.liveFeedItems = items;
       recomputeUnreadCount();
       renderDrawerContent();

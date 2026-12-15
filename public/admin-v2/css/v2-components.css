@@ -2431,6 +2431,68 @@ body.cwp-v2-modal-open {
   background: rgba(255, 255, 255, 0.7);
 }
 
+/* Pending Vehicle Registration Number Badge & Toggle */
+.cwp-v2-plate-pending-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.3;
+  background-color: #fffbeb;
+  color: #92400e;
+  border: 1px solid #fcd34d;
+  white-space: nowrap;
+}
+
+.cwp-v2-plate-pending-badge .material-symbols-outlined {
+  font-size: 13px;
+}
+
+.cwp-v2-pending-plate-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #475569;
+  cursor: pointer;
+  user-select: none;
+}
+
+.cwp-v2-pending-plate-toggle input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--cwp-v2-sys-primary, #1e40af);
+  cursor: pointer;
+}
+
+.cwp-v2-pending-plate-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  background-color: #fffbeb;
+  border: 1px solid #fcd34d;
+  color: #92400e;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.cwp-v2-pending-plate-alert-body {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 /* =========================================================================
    14. Selection Controls, Dropdown & Operational Filter System (Task 06)
    STRICTLY SCOPED & ISOLATED
