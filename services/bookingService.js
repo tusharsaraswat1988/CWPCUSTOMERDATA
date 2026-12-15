@@ -1289,6 +1289,70 @@ async function cancelAndSettleCentralBooking(opts = {}, actor = 'admin') {
       stoppedSubscriptions = subRes.rowCount || 0;
     }
 
+    // Clean up uncompleted auto_generated DCC daily jobs & route stops for this booking
+    let cancelledDccDailyJobs = 0;
+    let removedRouteStops = 0;
+    let hasOtherActiveBookingForVehicle = false;
+    if (existing.vehicle_id) {
+      const otherActiveRes = await client.query(
+        `SELECT 1 FROM public.bookings
+         WHERE id <> $1
+           AND vehicle_id = $2
+           AND status = 'active'
+         LIMIT 1`,
+        [bookingId, existing.vehicle_id]
+      );
+      hasOtherActiveBookingForVehicle = otherActiveRes.rows.length > 0;
+    }
+
+    const purgeConditionDate = effectiveEndDate > istToday ? effectiveEndDate : istToday;
+    const dateOp = effectiveEndDate > istToday ? '>' : '>=';
+    if (existing.vehicle_id && !hasOtherActiveBookingForVehicle) {
+      const delDccRes = await client.query(
+        `DELETE FROM public.dcc_daily_jobs
+         WHERE status = 'auto_generated'
+           AND actual_staff_id IS NULL
+           AND photo_url IS NULL
+           AND job_date ${dateOp} $2::date
+           AND (booking_id = $1 OR (vehicle_id = $3 AND booking_id IS NULL))`,
+        [bookingId, purgeConditionDate, existing.vehicle_id]
+      );
+      cancelledDccDailyJobs = delDccRes.rowCount || 0;
+    } else {
+      const delDccRes = await client.query(
+        `DELETE FROM public.dcc_daily_jobs
+         WHERE booking_id = $1
+           AND status = 'auto_generated'
+           AND actual_staff_id IS NULL
+           AND photo_url IS NULL
+           AND job_date ${dateOp} $2::date`,
+        [bookingId, purgeConditionDate]
+      );
+      cancelledDccDailyJobs = delDccRes.rowCount || 0;
+    }
+
+    if (!effectiveEndDate || effectiveEndDate <= istToday) {
+      const stopQuery = (existing.vehicle_id && !hasOtherActiveBookingForVehicle)
+        ? await client.query(
+            `SELECT id FROM public.route_stops
+             WHERE is_active = TRUE
+               AND (booking_id = $1 OR (vehicle_id = $2 AND booking_id IS NULL))`,
+            [bookingId, existing.vehicle_id]
+          )
+        : await client.query(
+            `SELECT id FROM public.route_stops
+             WHERE is_active = TRUE
+               AND booking_id = $1`,
+            [bookingId]
+          );
+      for (const st of stopQuery.rows) {
+        if (repos.routes && typeof repos.routes.removeStopFromRoute === 'function') {
+          await repos.routes.removeStopFromRoute(st.id, client);
+          removedRouteStops += 1;
+        }
+      }
+    }
+
     // Tag customer notes if payment denied so future bookings surface a warning
     if (settlementMode === 'payment_denied' && existing.customer_id) {
       const denyTag = `[PAYMENT DENIED: ₹${parsedSettled} on ${istToday} - ${reason}]`;
@@ -1318,7 +1382,9 @@ async function cancelAndSettleCentralBooking(opts = {}, actor = 'admin') {
           settledAmount: nextTotalAmount,
           paymentStatus: nextPaymentStatus,
           stoppedSubscriptions,
-          cancelledJobs: openJobsRes.rows.length
+          cancelledJobs: openJobsRes.rows.length,
+          cancelledDccDailyJobs,
+          removedRouteStops
         }
       }, client).catch(() => null);
     }
@@ -1328,6 +1394,8 @@ async function cancelAndSettleCentralBooking(opts = {}, actor = 'admin') {
       booking: updatedBooking,
       cancelledJobs: openJobsRes.rows.length,
       stoppedSubscriptions,
+      cancelledDccDailyJobs,
+      removedRouteStops,
       settlementMode,
       settledAmount: nextTotalAmount,
       paymentStatus: nextPaymentStatus,

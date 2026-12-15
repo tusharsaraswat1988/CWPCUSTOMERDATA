@@ -163,6 +163,7 @@ async function findByStaffAndDate(staffId, istDate = null, client = null) {
      LEFT JOIN public.packages p ON b.package_id = p.id
      WHERE dj.job_date = $1::date
        AND (dj.assigned_staff_id = $2 OR dj.actual_staff_id = $2)
+       AND (dj.status <> 'auto_generated' OR b.id IS NULL OR LOWER(COALESCE(b.status, '')) NOT IN ('cancelled', 'expired'))
      ORDER BY rs.sequence_order ASC NULLS LAST, dj.created_at ASC`,
     [targetDate, staffId]
   );
@@ -238,6 +239,7 @@ async function queryDailyJobs({
   conditions.push(`dj.job_date >= $${params.length}::date`);
   params.push(effectiveEnd);
   conditions.push(`dj.job_date <= $${params.length}::date`);
+  conditions.push(`(dj.status <> 'auto_generated' OR b.id IS NULL OR LOWER(COALESCE(b.status, '')) NOT IN ('cancelled', 'expired'))`);
 
   if (staffId && staffId !== 'all') {
     if (/^[0-9a-f]{8}-[0-9a-f]{4}/i.test(staffId)) {
@@ -352,6 +354,7 @@ async function queryDailyJobs({
     LEFT JOIN public.staff act ON dj.actual_staff_id = act.id
     JOIN public.customers c ON dj.customer_id = c.id
     JOIN public.vehicles v ON dj.vehicle_id = v.id
+    LEFT JOIN public.bookings b ON dj.booking_id = b.id
     ${whereClause}
   `;
 
