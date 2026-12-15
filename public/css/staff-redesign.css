@@ -1068,7 +1068,7 @@ body.staff-active-today #customerFeed .staff-dcc-task-card .card-status-actions-
   border: 1px solid #a7f3d0;
   border-radius: 14px;
   padding: 10px 12px;
-  margin-bottom: 10px;
+  margin-bottom: 0;
 }
 .staff-attendance-bar-info {
   display: flex;

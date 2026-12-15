@@ -32,7 +32,7 @@
   <link rel="stylesheet" href="/css/style.css?v=3.6.0">
   <link rel="stylesheet" href="/css/m3-tokens.css?v=3.5.5">
   <link rel="stylesheet" href="/css/staff-m3.css?v=3.5.7">
-  <link rel="stylesheet" href="/css/staff-redesign.css?v=1.0.21">
+  <link rel="stylesheet" href="/css/staff-redesign.css?v=1.0.22">
   <style>
   .is-hidden, [hidden], .header-dropdown-wrap.is-hidden, .header-account-trigger.is-hidden { display: none !important; }
   </style>
@@ -187,20 +187,6 @@
     </div>
 
     <div id="staffJobsPanel" class="staff-jobs-panel">
-      <!-- Compact Attendance Status & Check-Out Bar -->
-      <div id="staffAttendanceStatusBar" class="staff-attendance-bar" style="display: none;">
-        <div class="staff-attendance-bar-info">
-          <span class="material-symbols-outlined staff-att-in-icon" aria-hidden="true">verified</span>
-          <div>
-            <div class="staff-att-bar-title" id="attBarTitle">Check-In: —</div>
-            <div class="staff-att-bar-sub" id="attBarSub">ड्यूटी चालू है</div>
-          </div>
-        </div>
-        <button type="button" id="btnStartCheckOut" class="staff-att-checkout-btn" onclick="openAttendanceCamera('checkout')">
-          <span class="material-symbols-outlined" aria-hidden="true">logout</span>
-          <span id="btnStartCheckOutText">Check-Out</span>
-        </button>
-      </div>
     <div class="staff-search-row">
     <div class="search-bar-wrapper">
     <span class="material-symbols-outlined search-icon" aria-hidden="true">search</span>
@@ -333,6 +319,20 @@
           <span class="info-value text-emerald" id="staffPortalSalaryDisplay">-</span>
         </div>
       </div>
+    </div>
+    <!-- Compact Attendance Status & Check-Out Bar (shown below My Staff Profile in Settings) -->
+    <div id="staffAttendanceStatusBar" class="staff-attendance-bar" style="display: none;">
+      <div class="staff-attendance-bar-info">
+        <span class="material-symbols-outlined staff-att-in-icon" aria-hidden="true">verified</span>
+        <div>
+          <div class="staff-att-bar-title" id="attBarTitle">Check-In: —</div>
+          <div class="staff-att-bar-sub" id="attBarSub">ड्यूटी चालू है</div>
+        </div>
+      </div>
+      <button type="button" id="btnStartCheckOut" class="staff-att-checkout-btn" onclick="openAttendanceCamera('checkout')">
+        <span class="material-symbols-outlined" aria-hidden="true">logout</span>
+        <span id="btnStartCheckOutText">Check-Out</span>
+      </button>
     </div>
     <div class="staff-settings-info-card staff-settings-prefs-card">
     <div class="settings-card-header">
