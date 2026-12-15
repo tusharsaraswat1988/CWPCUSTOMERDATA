@@ -2,8 +2,15 @@
 <html lang="en" class="cwp-v2-page">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0b1a2b">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="CWP Admin">
   <title>CWP Admin — Operations &amp; Management Shell</title>
+  <link rel="manifest" href="/admin/manifest.json">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
   <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32x32.png">
   <link rel="icon" type="image/png" sizes="48x48" href="/icons/favicon-48x48.png">
 
@@ -38,6 +45,7 @@
   <link rel="stylesheet" href="/admin-v2/css/v2-customers.css?v=2.3.0">
   <link rel="stylesheet" href="/admin-v2/css/v2-staff.css?v=2.2.4">
   <link rel="stylesheet" href="/admin-v2/css/v2-bookings.css?v=2.2.19">
+  <link rel="stylesheet" href="/admin-v2/css/v2-payments.css?v=1.0.1">
   <link rel="stylesheet" href="/admin-v2/css/v2-leads.css?v=2.2.2">
   <link rel="stylesheet" href="/admin-v2/css/v2-track-staff.css?v=2.2.0">
   <link rel="stylesheet" href="/admin-v2/css/v2-clean-reports.css?v=2.2.1">
@@ -45,6 +53,7 @@
   <link rel="stylesheet" href="/admin-v2/css/v2-special-jobs.css?v=2.2.2">
     <link rel="stylesheet" href="/admin-v2/css/v2-sequence.css?v=2.2.0">
   <link rel="stylesheet" href="/admin-v2/css/v2-dashboard.css?v=2.3.1">
+  <link rel="stylesheet" href="/admin-v2/css/v2-mobile.css?v=1.0.0">
     <script>
     (function () {
       var root = document.documentElement;
@@ -150,6 +159,10 @@
                 <span class="cwp-v2-nav-label">Create / Manage Booking</span>
                 <span id="v2BadgeServiceAssign" class="cwp-v2-nav-badge">—</span>
               </button>
+              <button type="button" id="v2NavBtnPayments" class="cwp-v2-nav-item" data-tab="payments" title="Payments & Credit">
+                <span class="material-symbols-outlined" aria-hidden="true">payments</span>
+                <span class="cwp-v2-nav-label">Payments &amp; Credit</span>
+              </button>
               <button type="button" id="v2NavBtnLeads" class="cwp-v2-nav-item" data-tab="leads" title="Leads">
                 <span class="material-symbols-outlined" aria-hidden="true">contact_mail</span>
                 <span class="cwp-v2-nav-label">Leads</span>
@@ -247,9 +260,17 @@
                   <span class="material-symbols-outlined" aria-hidden="true" style="font-size:16px;">close</span>
                 </button>
                 <kbd class="cwp-v2-global-search-kbd" aria-hidden="true">/</kbd>
+                <button type="button" id="v2MobileSearchCloseBtn" class="cwp-v2-mobile-search-close" aria-label="Close search">
+                  <span class="material-symbols-outlined" aria-hidden="true" style="font-size:18px;">arrow_back</span>
+                </button>
               </div>
               <div id="v2GlobalSearchResults" class="cwp-v2-search-results-popover" role="listbox" aria-label="Search results" hidden></div>
             </div>
+
+            <!-- Mobile Search Trigger (<=767px) -->
+            <button type="button" id="v2MobileSearchToggleBtn" class="cwp-v2-icon-btn cwp-v2-mobile-search-toggle" aria-label="Open search" aria-expanded="false" title="Search">
+              <span class="material-symbols-outlined" aria-hidden="true">search</span>
+            </button>
 
             <!-- Sound Mute/Unmute Toggle -->
             <button type="button" id="v2SoundToggleBtn" class="cwp-v2-icon-btn" aria-label="Mute notification sounds" title="Notification sounds: On">
@@ -6845,6 +6866,71 @@
             </div>
           </section>
 
+          <section id="v2View_payments" class="cwp-v2-view" aria-label="Payments &amp; Credit">
+            <div class="cwp-v2-pay-kpis">
+              <div class="cwp-v2-pay-kpi">
+                <div class="cwp-v2-pay-kpi-label">Confirmed Collections</div>
+                <div class="cwp-v2-pay-kpi-val" id="v2PayKpiConfirmed">—</div>
+                <div class="cwp-v2-pay-kpi-sub" id="v2PayKpiConfirmedSub">Excludes legacy unverified</div>
+              </div>
+              <div class="cwp-v2-pay-kpi">
+                <div class="cwp-v2-pay-kpi-label">Pending Verification</div>
+                <div class="cwp-v2-pay-kpi-val" id="v2PayKpiPending" style="color:#b45309;">—</div>
+                <div class="cwp-v2-pay-kpi-sub" id="v2PayKpiPendingSub">Staff reported collections</div>
+              </div>
+              <div class="cwp-v2-pay-kpi">
+                <div class="cwp-v2-pay-kpi-label">Unallocated Credit</div>
+                <div class="cwp-v2-pay-kpi-val" id="v2PayKpiCredit" style="color:#1d4ed8;">—</div>
+                <div class="cwp-v2-pay-kpi-sub" id="v2PayKpiCreditSub">Available for future bookings</div>
+              </div>
+              <div class="cwp-v2-pay-kpi">
+                <div class="cwp-v2-pay-kpi-label">Legacy Unverified</div>
+                <div class="cwp-v2-pay-kpi-val" id="v2PayKpiLegacy" style="color:#64748b;">—</div>
+                <div class="cwp-v2-pay-kpi-sub" id="v2PayKpiLegacySub">Excluded from confirmed totals</div>
+              </div>
+            </div>
+
+            <div class="cwp-v2-pay-toolbar">
+              <div class="cwp-v2-pay-filters">
+                <input type="search" id="v2PaySearchInput" class="cwp-v2-input" placeholder="Search receipt, customer, UTR…" style="min-width:220px;">
+                <select id="v2PayFilterBu" class="cwp-v2-select"><option value="all">All Business Units</option></select>
+                <select id="v2PayFilterStatus" class="cwp-v2-select">
+                  <option value="all">All Statuses</option>
+                  <option value="confirmed">Confirmed</option>
+                  <option value="pending_verification">Pending Verification</option>
+                  <option value="rejected">Rejected</option>
+                  <option value="reversed">Reversed</option>
+                </select>
+                <label style="display:inline-flex; align-items:center; gap:6px; font-size:12.5px; cursor:pointer;">
+                  <input type="checkbox" id="v2PayFilterUnalloc"> Unallocated Credit Only
+                </label>
+              </div>
+              <div style="display:flex; gap:8px;">
+                <button type="button" id="v2PayBtnRefresh" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm">Refresh</button>
+                <button type="button" id="v2PayBtnRecord" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-sm">+ Record Payment</button>
+              </div>
+            </div>
+
+            <div class="cwp-v2-pay-table-wrap">
+              <table class="cwp-v2-pay-table">
+                <thead>
+                  <tr>
+                    <th>Receipt #</th>
+                    <th>Customer</th>
+                    <th>Amount</th>
+                    <th>Mode / Ref</th>
+                    <th>Effective Account</th>
+                    <th>Effective Date</th>
+                    <th>Status</th>
+                    <th>Credit</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="v2PayTableBody"></tbody>
+              </table>
+            </div>
+          </section>
+
           <section id="v2View_serviceAssign" class="cwp-v2-view" aria-label="Create / Manage Booking">
             <!-- Contextual Header -->
             <div class="cwp-v2-bk-header-bar">
@@ -8869,6 +8955,19 @@
           </button>
         </div>
         <div class="cwp-v2-drawer-body">
+          <div id="v2PushBanner" class="cwp-v2-push-banner" style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 12px; margin-bottom:10px; border-radius:10px; background:#f1f5f9; border:1px solid #e2e8f0; flex-wrap:wrap;">
+            <div style="min-width:0; flex:1 1 180px;">
+              <div style="font-size:12.5px; font-weight:700; color:#0f172a; display:flex; align-items:center; gap:6px;">
+                <span class="material-symbols-outlined" aria-hidden="true" style="font-size:16px; color:#0b1a2b;">notifications_active</span>
+                <span>Background Phone Alerts</span>
+              </div>
+              <div id="v2PushStatusText" style="font-size:11.5px; color:#475569; margin-top:2px;">Get alerts &amp; announcements even when browser is closed.</div>
+            </div>
+            <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+              <button type="button" id="v2PushToggleBtn" class="cwp-v2-btn cwp-v2-btn-primary cwp-v2-btn-sm">Enable Push</button>
+              <button type="button" id="v2PushTestBtn" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" hidden>Test</button>
+            </div>
+          </div>
           <div class="cwp-v2-notif-toolbar">
             <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
               <button type="button" id="v2NotifUnreadFilterBtn" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" aria-pressed="false">
@@ -10688,6 +10787,86 @@
       </div>
     </div>
 
+    <div id="v2ModalRecordPayment" class="cwp-v2-overlay-backdrop" aria-hidden="true" style="display:none;">
+      <div class="cwp-v2-modal cwp-v2-modal-md" role="dialog" aria-modal="true" aria-labelledby="v2PayRecModalTitle">
+        <div class="cwp-v2-modal-header">
+          <h2 id="v2PayRecModalTitle" class="cwp-v2-modal-title">Record Manual Payment</h2>
+          <button type="button" class="cwp-v2-modal-close-btn" data-overlay-close aria-label="Close"><span class="material-symbols-outlined">close</span></button>
+        </div>
+        <form id="v2PayRecordForm">
+          <div class="cwp-v2-modal-body" style="display:flex; flex-direction:column; gap:12px;">
+            <div class="cwp-v2-field">
+              <label for="v2PayRecCustomer" class="cwp-v2-field-label">Customer <span class="cwp-v2-req-star">*</span></label>
+              <select id="v2PayRecCustomer" class="cwp-v2-select" required></select>
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+              <div class="cwp-v2-field">
+                <label for="v2PayRecBusinessUnit" class="cwp-v2-field-label">Business Unit <span class="cwp-v2-req-star">*</span></label>
+                <select id="v2PayRecBusinessUnit" class="cwp-v2-select" required></select>
+              </div>
+              <div class="cwp-v2-field">
+                <label for="v2PayRecAccount" class="cwp-v2-field-label">Receiving Account <span class="cwp-v2-req-star">*</span></label>
+                <select id="v2PayRecAccount" class="cwp-v2-select" required></select>
+              </div>
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:12px;">
+              <div class="cwp-v2-field">
+                <label for="v2PayRecAmount" class="cwp-v2-field-label">Amount (&#8377;) <span class="cwp-v2-req-star">*</span></label>
+                <input type="number" id="v2PayRecAmount" class="cwp-v2-input" min="0.01" step="0.01" required>
+              </div>
+              <div class="cwp-v2-field">
+                <label for="v2PayRecMode" class="cwp-v2-field-label">Payment Mode <span class="cwp-v2-req-star">*</span></label>
+                <select id="v2PayRecMode" class="cwp-v2-select" required>
+                  <option value="cash">Cash</option>
+                  <option value="upi">UPI</option>
+                  <option value="netbanking">NetBanking</option>
+                  <option value="bank_transfer">Bank Transfer</option>
+                  <option value="online">Online</option>
+                </select>
+              </div>
+              <div class="cwp-v2-field">
+                <label for="v2PayRecDate" class="cwp-v2-field-label">Payment Date <span class="cwp-v2-req-star">*</span></label>
+                <input type="date" id="v2PayRecDate" class="cwp-v2-input" required>
+              </div>
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+              <div class="cwp-v2-field">
+                <label for="v2PayRecRef" class="cwp-v2-field-label">UTR / Reference No.</label>
+                <input type="text" id="v2PayRecRef" class="cwp-v2-input" placeholder="Optional UTR or receipt ref">
+              </div>
+              <div class="cwp-v2-field">
+                <label for="v2PayRecBooking" class="cwp-v2-field-label">Allocate to Booking (Optional)</label>
+                <select id="v2PayRecBooking" class="cwp-v2-select">
+                  <option value="">Leave Unallocated (Customer Credit)</option>
+                </select>
+              </div>
+            </div>
+            <div class="cwp-v2-field">
+              <label for="v2PayRecNotes" class="cwp-v2-field-label">Notes</label>
+              <input type="text" id="v2PayRecNotes" class="cwp-v2-input" placeholder="Optional payment notes">
+            </div>
+          </div>
+          <div class="cwp-v2-modal-footer">
+            <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary" data-overlay-close>Cancel</button>
+            <button type="submit" class="cwp-v2-btn cwp-v2-btn-primary">Confirm &amp; Record Payment</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div id="v2ModalPaymentDetails" class="cwp-v2-overlay-backdrop" aria-hidden="true" style="display:none;">
+      <div class="cwp-v2-modal cwp-v2-modal-lg" role="dialog" aria-modal="true" aria-labelledby="v2PayDetailTitle">
+        <div class="cwp-v2-modal-header">
+          <h2 id="v2PayDetailTitle" class="cwp-v2-modal-title">Payment &amp; Allocation Details</h2>
+          <button type="button" class="cwp-v2-modal-close-btn" data-overlay-close aria-label="Close"><span class="material-symbols-outlined">close</span></button>
+        </div>
+        <div class="cwp-v2-modal-body" id="v2PayDetailBody" style="max-height:68vh; overflow-y:auto;"></div>
+        <div class="cwp-v2-modal-footer">
+          <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary" data-overlay-close>Close</button>
+        </div>
+      </div>
+    </div>
+
     <div id="v2SecRenameDeviceModal" class="cwp-v2-overlay-backdrop" aria-hidden="true" style="display:none;">
       <div class="cwp-v2-modal cwp-v2-modal-sm" role="dialog" aria-modal="true" aria-labelledby="v2SecRenameDeviceTitle">
         <div class="cwp-v2-modal-header">
@@ -10771,8 +10950,9 @@
   <script src="/admin-v2/js/v2-auth.js?v=2.1.2"></script>
   <script src="/admin-v2/js/v2-overlay.js?v=2.1.2"></script>
   <script src="/admin-v2/js/v2-search.js?v=2.1.3"></script>
-  <script src="/admin-v2/js/v2-notifications.js?v=2.1.11"></script>
-  <script src="/admin-v2/js/v2-shell.js?v=2.1.7"></script>
+  <script src="/admin-v2/js/v2-notifications.js?v=2.1.12"></script>
+  <script src="/admin-v2/js/v2-shell.js?v=2.1.9"></script>
+  <script src="/admin-v2/js/v2-payments.js?v=1.0.0"></script>
   <script src="/admin-v2/js/v2-customers.js?v=2.5.36"></script>
   <script src="/admin-v2/js/v2-staff.js?v=2.4.2"></script>
   <script src="/admin-v2/js/v2-bookings.js?v=2.3.29"></script>

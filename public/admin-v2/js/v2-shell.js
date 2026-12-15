@@ -96,6 +96,15 @@
       subtitle: 'Create bookings, manage customer plans/AMCs & assign staff',
       subtitleHi: 'बुकिंग बनाएं, कस्टमर प्लान/AMC एडिट करें और स्टाफ आवंटित करें'
     },
+    payments: {
+      group: 'MANAGEMENT',
+      groupEn: 'Management',
+      groupHi: 'प्रबंधन',
+      title: 'Payments & Credit',
+      titleHi: 'भुगतान और क्रेडिट',
+      subtitle: 'Immutable payment ledger, verification, allocations & receiving accounts',
+      subtitleHi: 'भुगतान लेजर, सत्यापन और ग्राहक क्रेडिट प्रबंधन'
+    },
     leads: {
       group: 'MANAGEMENT',
       groupEn: 'Management',
@@ -742,10 +751,32 @@
     if (closeBtn) closeBtn.addEventListener('click', closeMobileDrawer);
     if (backdrop) backdrop.addEventListener('click', closeMobileDrawer);
 
+    const headerEl = document.querySelector('.cwp-v2-header');
+    const mobileSearchToggleBtn = document.getElementById('v2MobileSearchToggleBtn');
+    const mobileSearchCloseBtn = document.getElementById('v2MobileSearchCloseBtn');
+    const globalSearchInput = document.getElementById('v2GlobalSearchInput');
+    function closeMobileSearch() {
+      if (headerEl) headerEl.classList.remove('is-mobile-search-open');
+      if (mobileSearchToggleBtn) mobileSearchToggleBtn.setAttribute('aria-expanded', 'false');
+    }
+    if (mobileSearchToggleBtn && headerEl) {
+      mobileSearchToggleBtn.addEventListener('click', () => {
+        headerEl.classList.add('is-mobile-search-open');
+        mobileSearchToggleBtn.setAttribute('aria-expanded', 'true');
+        if (globalSearchInput) setTimeout(() => globalSearchInput.focus(), 40);
+      });
+    }
+    if (mobileSearchCloseBtn) {
+      mobileSearchCloseBtn.addEventListener('click', closeMobileSearch);
+    }
+
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         if (sidebar && sidebar.classList.contains('is-drawer-open')) {
           closeMobileDrawer();
+        }
+        if (headerEl && headerEl.classList.contains('is-mobile-search-open')) {
+          closeMobileSearch();
         }
       }
     });

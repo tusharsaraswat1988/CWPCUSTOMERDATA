@@ -8513,6 +8513,10 @@ const server = http.createServer(async (req, res) => {
               return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
             }
             const buId = payload.businessUnitId && payload.businessUnitId !== 'all' ? payload.businessUnitId : null;
+            if (!(await repos.payments.checkAdminBusinessUnitAccess(adminSess, buId || 'all'))) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Forbidden: Business unit access denied' }));
+            }
             const [businessUnits, receivingAccounts, kpis] = await Promise.all([
               repos.payments.listBusinessUnits({ includeInactive: true }),
               repos.payments.listReceivingAccounts({ businessUnitId: buId, includeInactive: true }),
@@ -8586,6 +8590,10 @@ const server = http.createServer(async (req, res) => {
               res.writeHead(401, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
             }
+            if (!(await repos.payments.checkAdminBusinessUnitAccess(adminSess, payload.businessUnitId || 'all'))) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Forbidden: Business unit access denied' }));
+            }
             const payments = await repos.payments.listEffectivePayments({
               businessUnitId: payload.businessUnitId || null,
               customerId: payload.customerId || null,
@@ -8615,6 +8623,10 @@ const server = http.createServer(async (req, res) => {
               res.writeHead(404, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Payment not found' }));
             }
+            if (!(await repos.payments.checkAdminBusinessUnitAccess(adminSess, payment.business_unit_id))) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Forbidden: Business unit access denied' }));
+            }
             const [allocations, events, customerBookings] = await Promise.all([
               repos.payments.listAllocations({ paymentId: payment.id, includeReversed: true }),
               repos.payments.listPaymentEvents(payment.id),
@@ -8635,6 +8647,10 @@ const server = http.createServer(async (req, res) => {
             if (!adminSess && !staffSess) {
               res.writeHead(401, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
+            }
+            if (adminSess && !(await repos.payments.checkAdminBusinessUnitAccess(adminSess, payload.businessUnitId))) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Forbidden: Business unit access denied' }));
             }
             const actor = adminSess
               ? (adminSess.username || adminSess.id || 'admin')
@@ -8659,6 +8675,11 @@ const server = http.createServer(async (req, res) => {
               res.writeHead(401, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
             }
+            const existingPay = await repos.payments.findEffectivePaymentById(payload.paymentId);
+            if (existingPay && !(await repos.payments.checkAdminBusinessUnitAccess(adminSess, existingPay.business_unit_id))) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Forbidden: Business unit access denied' }));
+            }
             const actor = adminSess.username || adminSess.id || 'admin';
             const result = await paymentService.verifyStaffPayment(payload, actor);
             invalidateLiveCustomersCache();
@@ -8676,6 +8697,11 @@ const server = http.createServer(async (req, res) => {
             if (!adminSess) {
               res.writeHead(401, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
+            }
+            const existingPay = await repos.payments.findEffectivePaymentById(payload.paymentId);
+            if (existingPay && !(await repos.payments.checkAdminBusinessUnitAccess(adminSess, existingPay.business_unit_id))) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Forbidden: Business unit access denied' }));
             }
             const actor = adminSess.username || adminSess.id || 'admin';
             const result = await paymentService.allocatePayment(payload, actor);
@@ -8712,6 +8738,11 @@ const server = http.createServer(async (req, res) => {
             if (!adminSess) {
               res.writeHead(401, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
+            }
+            const existingPay = await repos.payments.findEffectivePaymentById(payload.paymentId);
+            if (existingPay && !(await repos.payments.checkAdminBusinessUnitAccess(adminSess, existingPay.business_unit_id))) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Forbidden: Business unit access denied' }));
             }
             const actor = adminSess.username || adminSess.id || 'admin';
             const result = await paymentService.correctOrReversePayment(payload, actor);

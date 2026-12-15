@@ -483,6 +483,11 @@
       subtitle = [payload && payload.action, payload && payload.staffId].filter(Boolean).join(' • ') || 'Route/customer assignment updated';
       tab = 'jobAssignment';
       icon = 'assignment_add';
+    } else if (evtType === 'ADMIN_ANNOUNCEMENT') {
+      title = (payload && payload.title) || 'CWP Announcement';
+      subtitle = (payload && (payload.message || payload.body)) || 'Operational announcement';
+      tab = (payload && payload.tab) || 'dashboard';
+      icon = 'campaign';
     }
 
     state.sseEvents.unshift({
@@ -498,6 +503,184 @@
     if (state.sseEvents.length > 30) state.sseEvents.length = 30;
     recomputeUnreadCount();
     renderDrawerContent();
+  }
+
+  // =========================================================================
+  // Background Web Push (Works even when browser/app is closed)
+  // =========================================================================
+  let adminSwReg = null;
+  let pushBusy = false;
+
+  function urlBase64ToUint8Array(base64String) {
+    const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+    const rawData = window.atob(base64);
+    const outputArray = new Uint8Array(rawData.length);
+    for (let i = 0; i < rawData.length; ++i) {
+      outputArray[i] = rawData.charCodeAt(i);
+    }
+    return outputArray;
+  }
+
+  function updatePushBannerUI(statusObj) {
+    const statusEl = document.getElementById('v2PushStatusText');
+    const toggleBtn = document.getElementById('v2PushToggleBtn');
+    const testBtn = document.getElementById('v2PushTestBtn');
+    if (!statusEl || !toggleBtn) return;
+
+    if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+      statusEl.textContent = 'Push not supported on this browser. On iPhone/iPad, use Share -> Add to Home Screen first.';
+      toggleBtn.disabled = true;
+      toggleBtn.textContent = 'Unsupported';
+      if (testBtn) testBtn.hidden = true;
+      return;
+    }
+
+    if (Notification.permission === 'denied') {
+      statusEl.textContent = 'Notifications blocked in browser settings. Allow notifications for this site.';
+      toggleBtn.disabled = false;
+      toggleBtn.textContent = 'Blocked';
+      if (testBtn) testBtn.hidden = true;
+      return;
+    }
+
+    const subscribed = Boolean(statusObj && statusObj.subscribed);
+    toggleBtn.disabled = pushBusy;
+    if (subscribed) {
+      statusEl.textContent = 'Active on this device — alerts arrive even when browser is closed.';
+      toggleBtn.textContent = 'Disable';
+      toggleBtn.classList.remove('cwp-v2-btn-primary');
+      toggleBtn.classList.add('cwp-v2-btn-secondary');
+      if (testBtn) testBtn.hidden = false;
+    } else {
+      statusEl.textContent = 'Get alerts & announcements on your phone even when browser is closed.';
+      toggleBtn.textContent = 'Enable Push';
+      toggleBtn.classList.add('cwp-v2-btn-primary');
+      toggleBtn.classList.remove('cwp-v2-btn-secondary');
+      if (testBtn) testBtn.hidden = true;
+    }
+  }
+
+  async function registerAdminServiceWorker() {
+    if (!('serviceWorker' in navigator)) return null;
+    if (adminSwReg) return adminSwReg;
+    try {
+      adminSwReg = await navigator.serviceWorker.register('/admin/sw.js', { scope: '/admin' });
+      navigator.serviceWorker.addEventListener('message', (event) => {
+        if (event.data && event.data.type === 'ADMIN_PUSH_NAVIGATE' && event.data.tab) {
+          if (window.CWP_ADMIN_V2.shell && typeof window.CWP_ADMIN_V2.shell.switchTab === 'function') {
+            window.CWP_ADMIN_V2.shell.switchTab(event.data.tab);
+          }
+        }
+      });
+      return adminSwReg;
+    } catch (err) {
+      console.warn('[AdminPush] SW registration failed:', err.message);
+      return null;
+    }
+  }
+
+  async function syncPushSubscriptionState() {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+      updatePushBannerUI({ subscribed: false });
+      return;
+    }
+    try {
+      const reg = await registerAdminServiceWorker();
+      if (!reg) return;
+      const sub = await reg.pushManager.getSubscription();
+      updatePushBannerUI({ subscribed: Boolean(sub) });
+    } catch (_) {
+      updatePushBannerUI({ subscribed: false });
+    }
+  }
+
+  async function enablePhonePush() {
+    if (pushBusy) return;
+    pushBusy = true;
+    updatePushBannerUI({ subscribed: false });
+    try {
+      const permission = await Notification.requestPermission();
+      if (permission !== 'granted') {
+        updatePushBannerUI({ subscribed: false });
+        if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.warning('Please allow notification permission to receive phone alerts.');
+        return;
+      }
+      const reg = await registerAdminServiceWorker();
+      if (!reg) throw new Error('Service Worker unavailable');
+
+      const keyRes = await fetch('/api/admin-push/vapid-public-key', { credentials: 'same-origin' });
+      const keyData = await keyRes.json();
+      if (!keyRes.ok || !keyData.publicKey) throw new Error(keyData.error || 'Failed to get push key');
+
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) {
+        sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(keyData.publicKey)
+        });
+      }
+
+      const deviceLabel = /Android/i.test(navigator.userAgent)
+        ? 'Android Phone'
+        : (/iPhone|iPad/i.test(navigator.userAgent) ? 'iOS Device' : 'Desktop/Tablet');
+
+      const saveRes = await fetch('/api/admin-push/subscribe', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ subscription: sub.toJSON(), deviceLabel })
+      });
+      if (!saveRes.ok) throw new Error('Failed to save push subscription');
+
+      updatePushBannerUI({ subscribed: true });
+      if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.success('Background phone alerts enabled!');
+    } catch (err) {
+      updatePushBannerUI({ subscribed: false });
+      if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.error(err.message || 'Could not enable push alerts');
+    } finally {
+      pushBusy = false;
+    }
+  }
+
+  async function disablePhonePush() {
+    if (pushBusy) return;
+    pushBusy = true;
+    try {
+      const reg = await registerAdminServiceWorker();
+      const sub = reg ? await reg.pushManager.getSubscription() : null;
+      if (sub) {
+        await fetch('/api/admin-push/unsubscribe', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ endpoint: sub.endpoint })
+        }).catch(() => {});
+        await sub.unsubscribe().catch(() => {});
+      }
+      updatePushBannerUI({ subscribed: false });
+      if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.info('Background phone alerts disabled for this device.');
+    } finally {
+      pushBusy = false;
+    }
+  }
+
+  async function sendTestPhonePush() {
+    try {
+      const res = await fetch('/api/admin-push/test', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Test push failed');
+      if (window.CWP_ADMIN_V2.toast) {
+        window.CWP_ADMIN_V2.toast.success(`Test push sent (${data.result?.sent || 0} device(s)).`);
+      }
+    } catch (err) {
+      if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.error(err.message || 'Test push failed');
+    }
   }
 
   function initBroadcastChannel() {
@@ -1650,12 +1833,31 @@
       soundBtn.addEventListener('click', toggleSoundMute);
     }
 
+    const pushToggleBtn = document.getElementById('v2PushToggleBtn');
+    if (pushToggleBtn) {
+      pushToggleBtn.addEventListener('click', async () => {
+        const reg = await registerAdminServiceWorker();
+        const sub = reg ? await reg.pushManager.getSubscription() : null;
+        if (sub) {
+          await disablePhonePush();
+        } else {
+          await enablePhonePush();
+        }
+      });
+    }
+
+    const pushTestBtn = document.getElementById('v2PushTestBtn');
+    if (pushTestBtn) {
+      pushTestBtn.addEventListener('click', sendTestPhonePush);
+    }
+
     initBroadcastChannel();
     setupAudioUnlockListeners();
     updateSoundToggleUI();
     updateSidebarAlertUI('cleanReports');
     updateSidebarAlertUI('specialJobs');
     updateSsePillUI();
+    syncPushSubscriptionState().catch(() => {});
   }
 
   window.CWP_ADMIN_V2.notifications = {
