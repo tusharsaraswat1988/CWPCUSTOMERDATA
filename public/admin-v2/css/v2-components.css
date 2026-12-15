@@ -536,6 +536,11 @@
   color: var(--cwp-v2-sys-on-surface-muted);
 }
 
+/* Login gate input placeholder - accessible contrast per WCAG AA (4.5:1) */
+#v2LoginGate .cwp-v2-input::placeholder {
+  color: var(--cwp-v2-sys-on-surface-variant);
+}
+
 .cwp-v2-input:disabled {
   cursor: not-allowed;
   color: var(--cwp-v2-sys-on-surface-muted);
@@ -3837,7 +3842,83 @@ body.cwp-v2-modal-open {
   background: var(--cwp-v2-ref-rose-50);
 }
 
-/* Notification Drawer Items */
+/* Notification Drawer Toolbar, Categories & Items */
+.cwp-v2-root .cwp-v2-notif-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.cwp-v2-root .cwp-v2-notif-toolbar .is-filter-active {
+  background: var(--cwp-v2-ref-blue-50);
+  border-color: var(--cwp-v2-ref-blue-400);
+  color: var(--cwp-v2-sys-primary);
+  font-weight: 600;
+}
+
+.cwp-v2-root .cwp-v2-notif-cats {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 8px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--cwp-v2-sys-border-subtle);
+  scrollbar-width: none;
+}
+
+.cwp-v2-root .cwp-v2-notif-cats::-webkit-scrollbar {
+  display: none;
+}
+
+.cwp-v2-root .cwp-v2-notif-cat-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--cwp-v2-sys-border-subtle);
+  background: var(--cwp-v2-sys-surface);
+  color: var(--cwp-v2-sys-on-surface-variant);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.cwp-v2-root .cwp-v2-notif-cat-tab:hover {
+  background: var(--cwp-v2-ref-slate-50);
+  border-color: var(--cwp-v2-ref-blue-300, #93c5fd);
+}
+
+.cwp-v2-root .cwp-v2-notif-cat-tab.is-active {
+  background: var(--cwp-v2-sys-primary);
+  border-color: var(--cwp-v2-sys-primary);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.cwp-v2-root .cwp-v2-notif-cat-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  background: rgba(15, 23, 42, 0.08);
+  color: inherit;
+}
+
+.cwp-v2-root .cwp-v2-notif-cat-tab.is-active .cwp-v2-notif-cat-count {
+  background: rgba(255, 255, 255, 0.22);
+}
+
 .cwp-v2-root .cwp-v2-notif-list {
   display: flex;
   flex-direction: column;
@@ -3845,6 +3926,7 @@ body.cwp-v2-modal-open {
 }
 
 .cwp-v2-root .cwp-v2-notif-item {
+  position: relative;
   display: flex;
   align-items: flex-start;
   gap: 10px;
@@ -3866,6 +3948,86 @@ body.cwp-v2-modal-open {
 .cwp-v2-root .cwp-v2-notif-item.is-unread {
   background: var(--cwp-v2-ref-blue-50);
   border-color: var(--cwp-v2-ref-blue-100);
+}
+
+.cwp-v2-root .cwp-v2-notif-icon-wrap {
+  position: relative;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: rgba(37, 99, 235, 0.08);
+  color: var(--cwp-v2-sys-primary);
+}
+
+.cwp-v2-root .cwp-v2-notif-item.is-unread .cwp-v2-notif-icon-wrap::after {
+  content: '';
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--cwp-v2-sys-primary);
+  border: 1.5px solid #ffffff;
+}
+
+.cwp-v2-root .cwp-v2-notif-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.cwp-v2-root .cwp-v2-notif-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--cwp-v2-sys-on-surface-variant);
+}
+
+.cwp-v2-root .cwp-v2-notif-pill.is-ops {
+  background: rgba(16, 185, 129, 0.12);
+  color: #047857;
+}
+
+.cwp-v2-root .cwp-v2-notif-pill.is-bookings {
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+}
+
+.cwp-v2-root .cwp-v2-notif-pill.is-customers {
+  background: rgba(59, 130, 246, 0.12);
+  color: #1d4ed8;
+}
+
+.cwp-v2-root .cwp-v2-notif-read-toggle {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--cwp-v2-sys-on-surface-muted);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.cwp-v2-root .cwp-v2-notif-read-toggle:hover {
+  background: rgba(15, 23, 42, 0.08);
+  color: var(--cwp-v2-sys-primary);
 }
 
 /* Production Tab Workspace Frames & Skeletons */
@@ -3930,7 +4092,8 @@ body.cwp-v2-modal-open {
   position: fixed;
   inset: 0;
   z-index: 2000;
-  background: linear-gradient(135deg, #07131f 0%, #0b1a2b 55%, #0f2942 100%);
+  background-color: var(--cwp-v2-backdrop-bg);
+  backdrop-filter: blur(2px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3945,6 +4108,11 @@ body.cwp-v2-modal-open {
   border-radius: var(--cwp-v2-radius-lg);
   padding: 28px 24px;
   box-shadow: var(--cwp-v2-elevation-3);
+}
+
+/* Login gate field label - ensure design system color token is applied */
+#v2LoginGate .cwp-v2-field-label {
+  color: var(--cwp-v2-sys-on-surface);
 }
 
 .cwp-v2-root .cwp-v2-login-brand {
@@ -3963,6 +4131,21 @@ body.cwp-v2-modal-open {
   border-radius: 14px;
   border: 1px solid rgba(11, 26, 43, 0.08);
   box-shadow: 0 4px 14px -2px rgba(11, 26, 43, 0.12), 0 2px 6px -1px rgba(11, 26, 43, 0.06);
+}
+
+/* Login gate password visibility toggle - accessible 44x44 touch target */
+#v2LoginPasswordToggle {
+  min-width: 44px;
+  min-height: 44px;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+#v2LoginPasswordToggle .material-symbols-outlined {
+  font-size: 24px;
 }
 
 .cwp-v2-root .cwp-v2-login-remember {

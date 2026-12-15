@@ -34,10 +34,10 @@
   <link rel="stylesheet" href="/admin-v2/css/v2-tokens.css?v=2.2.2">
   <link rel="stylesheet" href="/admin-v2/css/v2-base.css?v=2.2.3">
   <link rel="stylesheet" href="/admin-v2/css/v2-layout.css?v=2.2.3">
-  <link rel="stylesheet" href="/admin-v2/css/v2-components.css?v=2.2.9">
+  <link rel="stylesheet" href="/admin-v2/css/v2-components.css?v=2.2.10">
   <link rel="stylesheet" href="/admin-v2/css/v2-customers.css?v=2.3.0">
   <link rel="stylesheet" href="/admin-v2/css/v2-staff.css?v=2.2.4">
-  <link rel="stylesheet" href="/admin-v2/css/v2-bookings.css?v=2.2.15">
+  <link rel="stylesheet" href="/admin-v2/css/v2-bookings.css?v=2.2.16">
   <link rel="stylesheet" href="/admin-v2/css/v2-leads.css?v=2.2.2">
   <link rel="stylesheet" href="/admin-v2/css/v2-track-staff.css?v=2.2.0">
   <link rel="stylesheet" href="/admin-v2/css/v2-clean-reports.css?v=2.2.1">
@@ -7089,13 +7089,6 @@
                   </div>
                 </div>
               </div>
-
-              <!-- Dismissible Booking Detail Panel -->
-              <aside class="cwp-v2-bk-detail-panel" aria-label="Booking Detail Panel">
-                <div class="cwp-v2-bk-detail-header" id="v2BkDetailHeader"></div>
-                <div class="cwp-v2-bk-detail-scroll" id="v2BkDetailScroll"></div>
-                <div class="cwp-v2-bk-detail-actions" id="v2BkDetailActions"></div>
-              </aside>
             </div>
           </section>
 
@@ -8872,15 +8865,27 @@
           </button>
         </div>
         <div class="cwp-v2-drawer-body">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px;">
-            <button type="button" id="v2NotifMarkAllReadBtn" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm">
-              <span class="material-symbols-outlined" aria-hidden="true" style="font-size:16px;">done_all</span>
-              <span>Mark all read</span>
-            </button>
+          <div class="cwp-v2-notif-toolbar">
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              <button type="button" id="v2NotifUnreadFilterBtn" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" aria-pressed="false">
+                <span class="material-symbols-outlined" aria-hidden="true" style="font-size:15px;">mark_email_unread</span>
+                <span id="v2NotifUnreadFilterLabel">Unread</span>
+              </button>
+              <button type="button" id="v2NotifMarkAllReadBtn" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm">
+                <span class="material-symbols-outlined" aria-hidden="true" style="font-size:15px;">done_all</span>
+                <span>Mark all read</span>
+              </button>
+            </div>
             <button type="button" id="v2NotifRefreshBtn" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm">
-              <span class="material-symbols-outlined" aria-hidden="true" style="font-size:16px;">refresh</span>
+              <span class="material-symbols-outlined" aria-hidden="true" style="font-size:15px;">refresh</span>
               <span>Refresh</span>
             </button>
+          </div>
+          <div id="v2NotifCategoryTabs" class="cwp-v2-notif-cats" role="tablist" aria-label="Notification categories">
+            <button type="button" class="cwp-v2-notif-cat-tab is-active" data-notif-cat="all" role="tab" aria-selected="true">All</button>
+            <button type="button" class="cwp-v2-notif-cat-tab" data-notif-cat="operations" role="tab" aria-selected="false">Cleaning &amp; Ops</button>
+            <button type="button" class="cwp-v2-notif-cat-tab" data-notif-cat="bookings_leads" role="tab" aria-selected="false">Bookings &amp; Leads</button>
+            <button type="button" class="cwp-v2-notif-cat-tab" data-notif-cat="customers_admin" role="tab" aria-selected="false">Customers &amp; Admin</button>
           </div>
           <div id="v2NotificationsList" class="cwp-v2-notif-list"></div>
         </div>
@@ -9670,7 +9675,7 @@
         <div class="cwp-v2-modal-header">
           <div>
             <h2 id="v2BkCreateModalTitle" class="cwp-v2-modal-title">New Service Booking</h2>
-            <div style="font-size:12px; color:var(--cwp-v2-sys-on-surface-variant, #64748b);">Schedule on-demand Car Wash, Detailing, or Solar Cleaning</div>
+            <div id="v2BkCreateModalSubtitle" style="font-size:12px; color:var(--cwp-v2-sys-on-surface-variant, #64748b);">Schedule on-demand Car Wash, Detailing, or Solar Cleaning</div>
           </div>
           <button type="button" class="cwp-v2-modal-close-btn" data-overlay-close aria-label="Close new booking modal">
             <span class="material-symbols-outlined" aria-hidden="true">close</span>
@@ -10121,6 +10126,52 @@
             </div>
           </div>
         </form>
+      </div>
+    </div>
+
+    <!-- Visit & Job Detail Sequential Modal (replaces right-side drawer) -->
+    <div id="v2ModalBkDetail" class="cwp-v2-overlay-backdrop" aria-hidden="true" style="display:none;">
+      <div class="cwp-v2-modal cwp-v2-modal-lg" role="dialog" aria-modal="true" aria-labelledby="v2BkDetailModalTitle">
+        <div class="cwp-v2-modal-header" id="v2BkDetailHeader">
+          <div>
+            <h2 id="v2BkDetailModalTitle" class="cwp-v2-modal-title">Visit &amp; Job Details</h2>
+            <div style="font-size:12px; color:#64748b;">Sequential visit summary, staff assignment, and actions</div>
+          </div>
+          <button type="button" class="cwp-v2-modal-close-btn" data-overlay-close aria-label="Close visit detail modal">
+            <span class="material-symbols-outlined" aria-hidden="true">close</span>
+          </button>
+        </div>
+        <div class="cwp-v2-modal-body cwp-v2-bk-detail-modal-body" id="v2BkDetailScroll" style="max-height:66vh; overflow-y:auto;"></div>
+        <div class="cwp-v2-modal-footer cwp-v2-bk-detail-modal-footer" id="v2BkDetailActions"></div>
+      </div>
+    </div>
+
+    <!-- Customer Quick-View Sequential Modal (replaces Open Customer redirect) -->
+    <div id="v2ModalBkCustomerQuickView" class="cwp-v2-overlay-backdrop" aria-hidden="true" style="display:none;">
+      <div class="cwp-v2-modal cwp-v2-modal-lg" role="dialog" aria-modal="true" aria-labelledby="v2BkCustQuickTitle">
+        <div class="cwp-v2-modal-header">
+          <div>
+            <h2 id="v2BkCustQuickTitle" class="cwp-v2-modal-title">Customer Overview</h2>
+            <div id="v2BkCustQuickSubtitle" style="font-size:12px; color:#64748b; margin-top:2px;">Quick profile, assets, addresses &amp; active bookings</div>
+          </div>
+          <button type="button" class="cwp-v2-modal-close-btn" data-overlay-close aria-label="Close customer overview modal">
+            <span class="material-symbols-outlined" aria-hidden="true">close</span>
+          </button>
+        </div>
+        <div class="cwp-v2-modal-body" id="v2BkCustQuickBody" style="max-height:66vh; overflow-y:auto; display:flex; flex-direction:column; gap:12px;"></div>
+        <div class="cwp-v2-modal-footer" style="justify-content:space-between; flex-wrap:wrap; gap:8px;">
+          <button type="button" id="v2BkCustQuickOpenFullBtn" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-sm">
+            <span class="material-symbols-outlined" style="font-size:15px;">open_in_new</span>
+            <span>Open Full Customers Tab</span>
+          </button>
+          <div style="display:flex; gap:8px;">
+            <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary" data-overlay-close>Close</button>
+            <button type="button" id="v2BkCustQuickCreateBtn" class="cwp-v2-btn cwp-v2-btn-primary">
+              <span class="material-symbols-outlined" style="font-size:16px;">add</span>
+              <span>Create Booking</span>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -10630,11 +10681,11 @@
   <script src="/admin-v2/js/v2-auth.js?v=2.1.2"></script>
   <script src="/admin-v2/js/v2-overlay.js?v=2.1.2"></script>
   <script src="/admin-v2/js/v2-search.js?v=2.1.3"></script>
-  <script src="/admin-v2/js/v2-notifications.js?v=2.1.7"></script>
+  <script src="/admin-v2/js/v2-notifications.js?v=2.1.8"></script>
   <script src="/admin-v2/js/v2-shell.js?v=2.1.7"></script>
   <script src="/admin-v2/js/v2-customers.js?v=2.5.35"></script>
   <script src="/admin-v2/js/v2-staff.js?v=2.4.2"></script>
-  <script src="/admin-v2/js/v2-bookings.js?v=2.3.21"></script>
+  <script src="/admin-v2/js/v2-bookings.js?v=2.3.22"></script>
   <script src="/admin-v2/js/v2-leads.js?v=2.2.3"></script>
   <script src="/admin-v2/js/v2-track-staff.js?v=2.1.3"></script>
   <script src="/admin-v2/js/v2-clean-reports.js?v=2.2.2"></script>

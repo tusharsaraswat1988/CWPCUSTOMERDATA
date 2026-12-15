@@ -21,6 +21,7 @@
 
   const STORAGE_KEY_SOUND_MUTED = 'cwp_admin_sound_muted';
   const STORAGE_KEY_LAST_SOUND = 'cwp_admin_last_sound_evt';
+  const STORAGE_KEY_READ_IDS = 'cwp_admin_notif_read_ids';
   const CHANNEL_NAME = 'cwp_admin_realtime_alerts';
 
   let soundMuted = false;
@@ -39,13 +40,33 @@
     specialJobsUnread: 0
   };
 
+  function loadPersistedReadIds() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_READ_IDS);
+      if (!raw) return new Set();
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
+    } catch (e) {
+      return new Set();
+    }
+  }
+
+  function persistReadIds(readSet) {
+    try {
+      const arr = Array.from(readSet).slice(-250);
+      localStorage.setItem(STORAGE_KEY_READ_IDS, JSON.stringify(arr));
+    } catch (e) {}
+  }
+
   const state = {
     sseStatus: 'offline', // 'live' | 'reconnecting' | 'offline'
     lastSyncAt: null,
     sseEvents: [],
     liveFeedItems: [],
-    readIds: new Set(),
+    readIds: loadPersistedReadIds(),
     unreadCount: 0,
+    activeCategory: 'all', // 'all' | 'operations' | 'bookings_leads' | 'customers_admin'
+    unreadOnly: false,
     feedError: null,
     snapshots: {
       customers: null,
@@ -60,6 +81,149 @@
       auditLogs: null
     }
   };
+
+  const NOTIF_CATEGORY_META = {
+    operations: { label: 'Cleaning & Ops', pillClass: 'is-ops' },
+    bookings_leads: { label: 'Bookings & Leads', pillClass: 'is-bookings' },
+    customers_admin: { label: 'Customers & Admin', pillClass: 'is-customers' }
+  };
+
+  function classifyNotificationCategory(tab, entityOrSource) {
+    const t = String(tab || '').toLowerCase();
+    const s = String(entityOrSource || '').toLowerCase();
+    if (
+      t === 'cleanreports' ||
+      t === 'specialjobs' ||
+      t === 'jobassignment' ||
+      t === 'sequence' ||
+      t === 'tracking' ||
+      s.includes('clean') ||
+      s.includes('route') ||
+      s.includes('assignment') ||
+      s.includes('special')
+    ) {
+      return 'operations';
+    }
+    if (
+      t === 'serviceassign' ||
+      t === 'leads' ||
+      s.includes('booking') ||
+      s.includes('lead') ||
+      s.includes('package')
+    ) {
+      return 'bookings_leads';
+    }
+    return 'customers_admin';
+  }
+
+  function safeParseJsonState(val) {
+    if (!val) return null;
+    if (typeof val === 'object') return val;
+    if (typeof val === 'string') {
+      try {
+        return JSON.parse(val);
+      } catch (e) {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  function formatAuditLogNotification(log) {
+    const entityRaw = String(log.entity_type || log.entityType || '').trim();
+    const entity = entityRaw.toLowerCase();
+    const actionRaw = String(log.action || log.summary || 'updated').trim();
+    const action = actionRaw.toLowerCase();
+    const actor = String(log.changed_by || log.actor_name || log.actor || 'admin').trim();
+
+    const afterObj = safeParseJsonState(log.after_state || log.afterState) || {};
+    const beforeObj = safeParseJsonState(log.before_state || log.beforeState) || {};
+    const info = Object.keys(afterObj).length ? afterObj : beforeObj;
+
+    const personName = info.customer_name || info.customerName || info.name || info.staff_name || info.staffName || '';
+    const vehicle = info.registration_no || info.vehicleNumber || info.vehicle_number || '';
+    const service = info.service_type || info.serviceName || info.service_name || '';
+    const phone = info.phone || info.mobile || '';
+    const subjectParts = [];
+    if (personName) subjectParts.push(personName);
+    if (vehicle) subjectParts.push(vehicle);
+    if (!personName && phone) subjectParts.push(phone);
+    if (service) subjectParts.push(service);
+    const subject = subjectParts.join(' • ') || (log.entity_id ? `#${log.entity_id}` : '');
+
+    let tab = 'dashboard';
+    let icon = 'history';
+    if (entity.includes('customer')) {
+      tab = 'records';
+      icon = 'person';
+    } else if (entity.includes('lead')) {
+      tab = 'leads';
+      icon = 'contact_mail';
+    } else if (entity.includes('booking') || entity.includes('service_job') || entity.includes('job')) {
+      tab = entity.includes('booking') ? 'serviceAssign' : 'specialJobs';
+      icon = 'event_note';
+    } else if (entity.includes('staff')) {
+      tab = 'staff';
+      icon = 'badge';
+    } else if (entity.includes('route') || entity.includes('clean')) {
+      tab = entity.includes('route') ? 'sequence' : 'cleanReports';
+      icon = 'directions_car';
+    }
+
+    let title = '';
+    if (action === 'create_lead') {
+      title = 'New lead added';
+    } else if (action === 'convert_lead') {
+      title = 'Lead converted to customer';
+    } else if (action === 'create' || action === 'created') {
+      title = entity ? `New ${entityRaw.replace(/_/g, ' ')} created` : 'New record created';
+    } else if (action === 'update' || action === 'updated') {
+      title = entity ? `${entityRaw.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())} updated` : 'Record updated';
+    } else if (action === 'delete' || action === 'deleted') {
+      title = entity ? `${entityRaw.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())} removed` : 'Record removed';
+    } else {
+      const cleanAction = actionRaw.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+      title = entity ? `${cleanAction} • ${entityRaw.replace(/_/g, ' ')}` : cleanAction;
+    }
+
+    const subtitle = subject ? `${subject} • by ${actor}` : `Updated by ${actor}`;
+    const category = classifyNotificationCategory(tab, entityRaw);
+
+    return { title, subtitle, tab, icon, category };
+  }
+
+  function formatIstDateTime(dateVal) {
+    try {
+      const d = dateVal instanceof Date ? dateVal : new Date(dateVal);
+      if (Number.isNaN(d.getTime())) return '';
+      const tz = 'Asia/Kolkata';
+      const now = new Date();
+      const fmtDay = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' });
+      const dStr = fmtDay.format(d);
+      const todayStr = fmtDay.format(now);
+      const yestStr = fmtDay.format(new Date(now.getTime() - 86400000));
+
+      const timeStr = d.toLocaleTimeString('en-IN', {
+        timeZone: tz,
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true
+      });
+
+      if (dStr === todayStr) return `Today • ${timeStr}`;
+      if (dStr === yestStr) return `Yesterday • ${timeStr}`;
+
+      const dateStr = d.toLocaleDateString('en-IN', {
+        timeZone: tz,
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric'
+      });
+      return `${dateStr} • ${timeStr}`;
+    } catch (e) {
+      return formatIstTime(dateVal);
+    }
+  }
 
   function formatIstTime(dateVal) {
     try {
@@ -322,6 +486,7 @@
     state.sseEvents.unshift({
       id,
       source: 'SSE',
+      category: classifyNotificationCategory(tab, evtType),
       title,
       subtitle,
       tab,
@@ -893,22 +1058,16 @@
 
       if (auditRes.status === 'fulfilled' && auditRes.value && Array.isArray(auditRes.value.logs)) {
         state.snapshots.auditLogs = auditRes.value.logs;
-        auditRes.value.logs.slice(0, 8).forEach(log => {
-          const entity = String(log.entity_type || log.entityType || '').toLowerCase();
-          let tab = 'dashboard';
-          if (entity.includes('customer')) tab = 'records';
-          else if (entity.includes('lead')) tab = 'leads';
-          else if (entity.includes('staff')) tab = 'staff';
-          else if (entity.includes('job')) tab = 'specialJobs';
-          else if (entity.includes('route')) tab = 'sequence';
-
+        auditRes.value.logs.slice(0, 12).forEach(log => {
+          const formatted = formatAuditLogNotification(log);
           items.push({
             id: `audit_${log.id || log.created_at || Math.random()}`,
             source: 'Audit',
-            title: log.action || log.summary || 'Admin audit event',
-            subtitle: [log.changed_by || log.actor_name || log.actor || 'admin', log.entity_type || log.entityType].filter(Boolean).join(' • '),
-            tab,
-            icon: 'history',
+            category: formatted.category,
+            title: formatted.title,
+            subtitle: formatted.subtitle,
+            tab: formatted.tab,
+            icon: formatted.icon,
             timestamp: log.created_at || log.timestamp || ''
           });
         });
@@ -920,11 +1079,12 @@
           items.push({
             id: `clean_nophoto_${sum.withoutPhotoCount}`,
             source: 'Daily Clean',
+            category: 'operations',
             title: `${sum.withoutPhotoCount} clean report(s) without proof photo`,
             subtitle: `${sum.totalCleaned || 0} cleaned today • ${sum.photoRate || 0}% photo rate`,
             tab: 'cleanReports',
             icon: 'photo_camera',
-            timestamp: sum.latestPunchTime || ''
+            timestamp: sum.latestPunchTime || new Date().toISOString()
           });
         }
       }
@@ -939,11 +1099,12 @@
             id: `booking_unassigned_${bookingId}`,
             bookingId,
             source: 'Bookings',
+            category: 'bookings_leads',
             title: `Unassigned booking · ${job.customerName || job.customer_name || bookingId}`,
-            subtitle: 'View this booking and review its assignment.',
+            subtitle: `${job.serviceType || job.service_type || 'Special job'} • Assign staff to schedule`,
             tab: 'serviceAssign',
             icon: 'solar_power',
-            timestamp: job.scheduledDate || job.scheduled_date || ''
+            timestamp: job.createdAt || job.created_at || job.scheduledDate || job.scheduled_date || ''
           });
         });
       }
@@ -952,11 +1113,12 @@
         items.push({
           id: `leads_total_${leadsRes.value.length}`,
           source: 'Leads',
+          category: 'bookings_leads',
           title: `${leadsRes.value.length} active lead(s) in pipeline`,
           subtitle: 'Review and convert leads in Leads tab',
           tab: 'leads',
           icon: 'contact_mail',
-          timestamp: ''
+          timestamp: new Date().toISOString()
         });
       }
 
@@ -970,7 +1132,11 @@
   }
 
   function getCombinedNotifications() {
-    return state.sseEvents.concat(state.liveFeedItems);
+    const combined = state.sseEvents.concat(state.liveFeedItems);
+    return combined.map(item => ({
+      ...item,
+      category: item.category || classifyNotificationCategory(item.tab, item.source)
+    }));
   }
 
   function recomputeUnreadCount() {
@@ -986,12 +1152,57 @@
         badgeEl.hidden = true;
       }
     }
+    const unreadFilterLabel = document.getElementById('v2NotifUnreadFilterLabel');
+    if (unreadFilterLabel) {
+      unreadFilterLabel.textContent = state.unreadCount > 0 ? `Unread (${state.unreadCount})` : 'Unread';
+    }
+  }
+
+  function markItemRead(notifId, isRead = true) {
+    if (!notifId) return;
+    if (isRead) state.readIds.add(notifId);
+    else state.readIds.delete(notifId);
+    persistReadIds(state.readIds);
+    recomputeUnreadCount();
+    renderDrawerContent();
   }
 
   function markAllRead() {
     getCombinedNotifications().forEach(item => state.readIds.add(item.id));
+    persistReadIds(state.readIds);
     recomputeUnreadCount();
     renderDrawerContent();
+  }
+
+  function updateCategoryTabsUI(allItems) {
+    const tabsEl = document.getElementById('v2NotifCategoryTabs');
+    if (!tabsEl) return;
+
+    const counts = { all: 0, operations: 0, bookings_leads: 0, customers_admin: 0 };
+    allItems.forEach(item => {
+      if (state.unreadOnly && state.readIds.has(item.id)) return;
+      counts.all++;
+      if (counts[item.category] !== undefined) counts[item.category]++;
+    });
+
+    tabsEl.querySelectorAll('.cwp-v2-notif-cat-tab').forEach(btn => {
+      const cat = btn.getAttribute('data-notif-cat') || 'all';
+      const activeCat = cat === state.activeCategory;
+      btn.classList.toggle('is-active', activeCat);
+      btn.setAttribute('aria-selected', activeCat ? 'true' : 'false');
+
+      const baseLabel = cat === 'all'
+        ? 'All'
+        : (NOTIF_CATEGORY_META[cat] ? NOTIF_CATEGORY_META[cat].label : cat);
+      const c = counts[cat] || 0;
+      btn.innerHTML = `${baseLabel} <span class="cwp-v2-notif-cat-count">${c}</span>`;
+    });
+
+    const unreadBtn = document.getElementById('v2NotifUnreadFilterBtn');
+    if (unreadBtn) {
+      unreadBtn.classList.toggle('is-filter-active', state.unreadOnly);
+      unreadBtn.setAttribute('aria-pressed', state.unreadOnly ? 'true' : 'false');
+    }
   }
 
   function renderDrawerContent() {
@@ -1011,32 +1222,51 @@
       return;
     }
 
-    const items = getCombinedNotifications();
-    if (items.length === 0) {
+    const allItems = getCombinedNotifications();
+    updateCategoryTabsUI(allItems);
+
+    const filteredItems = allItems.filter(item => {
+      if (state.activeCategory !== 'all' && item.category !== state.activeCategory) return false;
+      if (state.unreadOnly && state.readIds.has(item.id)) return false;
+      return true;
+    });
+
+    if (filteredItems.length === 0) {
       if (ui) {
         ui.renderEmptyState(listEl, {
-          icon: 'notifications_none',
-          title: 'All caught up',
-          description: 'Live SSE operational events and audit alerts will appear here.'
+          icon: state.unreadOnly ? 'mark_email_read' : 'notifications_none',
+          title: state.unreadOnly ? 'No unread notifications' : 'All caught up',
+          description: state.unreadOnly
+            ? 'All notifications in this category have been read.'
+            : 'Live SSE operational events and audit alerts will appear here.'
         });
       }
       return;
     }
 
-    listEl.innerHTML = items.map(item => {
+    listEl.innerHTML = filteredItems.map(item => {
       const unread = !state.readIds.has(item.id);
-      const timeLabel = item.timestamp ? formatIstTime(item.timestamp) : item.source;
+      const dateTimeLabel = item.timestamp ? formatIstDateTime(item.timestamp) : (item.source || 'Live');
+      const catMeta = NOTIF_CATEGORY_META[item.category] || NOTIF_CATEGORY_META.customers_admin;
       return `
-        <button type="button" class="cwp-v2-notif-item${unread ? ' is-unread' : ''}" data-notif-id="${esc(item.id)}" data-notif-tab="${esc(item.tab)}"${item.bookingId ? ` data-notif-booking-id="${esc(item.bookingId)}"` : ''}>
-          <span class="material-symbols-outlined" aria-hidden="true" style="color:var(--cwp-v2-sys-primary); font-size:20px; margin-top:2px;">${esc(item.icon || 'notifications')}</span>
+        <div role="button" tabindex="0" class="cwp-v2-notif-item${unread ? ' is-unread' : ''}" data-notif-id="${esc(item.id)}" data-notif-tab="${esc(item.tab)}"${item.bookingId ? ` data-notif-booking-id="${esc(item.bookingId)}"` : ''}>
+          <span class="cwp-v2-notif-icon-wrap" aria-hidden="true">
+            <span class="material-symbols-outlined" style="font-size:18px;">${esc(item.icon || 'notifications')}</span>
+          </span>
           <div style="flex:1; min-width:0;">
-            <div style="display:flex; justify-content:space-between; gap:8px; align-items:baseline;">
-              <strong style="font-size:13px; color:var(--cwp-v2-sys-on-surface);">${esc(item.title)}</strong>
-              <span style="font-size:10.5px; color:var(--cwp-v2-sys-on-surface-muted); flex-shrink:0;">${esc(timeLabel)}</span>
+            <div style="display:flex; justify-content:space-between; gap:8px; align-items:flex-start;">
+              <strong style="font-size:13px; line-height:1.35; font-weight:${unread ? '650' : '500'}; color:var(--cwp-v2-sys-on-surface);">${esc(item.title)}</strong>
+              <button type="button" class="cwp-v2-notif-read-toggle" data-notif-toggle-read="${esc(item.id)}" data-is-unread="${unread ? 'true' : 'false'}" title="${unread ? 'Mark as read' : 'Mark as unread'}" aria-label="${unread ? 'Mark as read' : 'Mark as unread'}">
+                <span class="material-symbols-outlined" aria-hidden="true" style="font-size:16px;">${unread ? 'mark_email_read' : 'mark_email_unread'}</span>
+              </button>
             </div>
-            <div style="font-size:12px; color:var(--cwp-v2-sys-on-surface-variant); margin-top:2px;">${esc(item.subtitle)}</div>
+            <div style="font-size:12px; color:var(--cwp-v2-sys-on-surface-variant); margin-top:2px; line-height:1.35;">${esc(item.subtitle)}</div>
+            <div class="cwp-v2-notif-meta">
+              <span class="cwp-v2-notif-pill ${esc(catMeta.pillClass)}">${esc(catMeta.label)}</span>
+              <span style="font-size:10.5px; color:var(--cwp-v2-sys-on-surface-muted); white-space:nowrap;">${esc(dateTimeLabel)}</span>
+            </div>
           </div>
-        </button>
+        </div>
       `;
     }).join('');
   }
@@ -1235,6 +1465,8 @@
 
     const notifBtn = document.getElementById('v2NotificationsBtn');
     const markAllBtn = document.getElementById('v2NotifMarkAllReadBtn');
+    const unreadFilterBtn = document.getElementById('v2NotifUnreadFilterBtn');
+    const catTabsEl = document.getElementById('v2NotifCategoryTabs');
     const drawerRefreshBtn = document.getElementById('v2NotifRefreshBtn');
     const listEl = document.getElementById('v2NotificationsList');
     const ssePill = document.getElementById('v2SseStatusPill');
@@ -1249,6 +1481,25 @@
       markAllBtn.addEventListener('click', markAllRead);
     }
 
+    if (unreadFilterBtn) {
+      unreadFilterBtn.addEventListener('click', () => {
+        state.unreadOnly = !state.unreadOnly;
+        renderDrawerContent();
+      });
+    }
+
+    if (catTabsEl) {
+      catTabsEl.addEventListener('click', (e) => {
+        const tabBtn = e.target.closest('.cwp-v2-notif-cat-tab');
+        if (!tabBtn) return;
+        const nextCat = tabBtn.getAttribute('data-notif-cat') || 'all';
+        if (state.activeCategory !== nextCat) {
+          state.activeCategory = nextCat;
+          renderDrawerContent();
+        }
+      });
+    }
+
     if (drawerRefreshBtn) {
       drawerRefreshBtn.addEventListener('click', () => {
         const api = window.CWP_ADMIN_V2.api;
@@ -1257,34 +1508,53 @@
       });
     }
 
+    function activateNotificationCard(btn) {
+      const notifId = btn.getAttribute('data-notif-id');
+      const targetTab = btn.getAttribute('data-notif-tab');
+      const bookingId = btn.getAttribute('data-notif-booking-id');
+      if (notifId) {
+        markItemRead(notifId, true);
+      }
+      const currentTab = window.CWP_ADMIN_V2.shell && typeof window.CWP_ADMIN_V2.shell.getActiveTab === 'function'
+        ? window.CWP_ADMIN_V2.shell.getActiveTab()
+        : null;
+      if (bookingId && targetTab === 'serviceAssign' && window.CWP_ADMIN_V2.bookings) {
+        if (window.CWP_ADMIN_V2.overlay) window.CWP_ADMIN_V2.overlay.close('v2NotificationsDrawer', { skipHistoryBack: true });
+        window.CWP_ADMIN_V2.bookings.navigateToBooking(bookingId);
+      } else if (targetTab && window.CWP_ADMIN_V2.shell && targetTab !== currentTab) {
+        if (window.CWP_ADMIN_V2.overlay) {
+          window.CWP_ADMIN_V2.overlay.close('v2NotificationsDrawer', { skipHistoryBack: true });
+        }
+        window.CWP_ADMIN_V2.shell.navigateTo(targetTab, { replace: true });
+      } else {
+        if (window.CWP_ADMIN_V2.overlay) {
+          window.CWP_ADMIN_V2.overlay.close('v2NotificationsDrawer');
+        }
+      }
+    }
+
     if (listEl) {
       listEl.addEventListener('click', (e) => {
+        const toggleBtn = e.target.closest('[data-notif-toggle-read]');
+        if (toggleBtn) {
+          e.stopPropagation();
+          const notifId = toggleBtn.getAttribute('data-notif-toggle-read');
+          const isUnread = toggleBtn.getAttribute('data-is-unread') === 'true';
+          markItemRead(notifId, isUnread);
+          return;
+        }
         const btn = e.target.closest('.cwp-v2-notif-item');
         if (!btn) return;
-        const notifId = btn.getAttribute('data-notif-id');
-        const targetTab = btn.getAttribute('data-notif-tab');
-        const bookingId = btn.getAttribute('data-notif-booking-id');
-        if (notifId) {
-          state.readIds.add(notifId);
-          recomputeUnreadCount();
-          renderDrawerContent();
-        }
-        const currentTab = window.CWP_ADMIN_V2.shell && typeof window.CWP_ADMIN_V2.shell.getActiveTab === 'function'
-          ? window.CWP_ADMIN_V2.shell.getActiveTab()
-          : null;
-        if (bookingId && targetTab === 'serviceAssign' && window.CWP_ADMIN_V2.bookings) {
-          if (window.CWP_ADMIN_V2.overlay) window.CWP_ADMIN_V2.overlay.close('v2NotificationsDrawer', { skipHistoryBack: true });
-          window.CWP_ADMIN_V2.bookings.navigateToBooking(bookingId);
-        } else if (targetTab && window.CWP_ADMIN_V2.shell && targetTab !== currentTab) {
-          if (window.CWP_ADMIN_V2.overlay) {
-            window.CWP_ADMIN_V2.overlay.close('v2NotificationsDrawer', { skipHistoryBack: true });
-          }
-          window.CWP_ADMIN_V2.shell.navigateTo(targetTab, { replace: true });
-        } else {
-          if (window.CWP_ADMIN_V2.overlay) {
-            window.CWP_ADMIN_V2.overlay.close('v2NotificationsDrawer');
-          }
-        }
+        activateNotificationCard(btn);
+      });
+
+      listEl.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        if (e.target.closest('[data-notif-toggle-read]')) return;
+        const btn = e.target.closest('.cwp-v2-notif-item');
+        if (!btn) return;
+        e.preventDefault();
+        activateNotificationCard(btn);
       });
     }
 
