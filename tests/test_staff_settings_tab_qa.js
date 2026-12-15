@@ -56,7 +56,7 @@ assert.ok(serverCode.includes("const isPhotoRetake = Boolean(existingDaily && ex
 assert.ok(staffPortalCode.includes('navigator.share({ files: [photo.file]') && staffPortalCode.includes('shareCleaningPhotoToWhatsApp(jobForShare, uploadedPhoto'), '1.26 A saved DCC photo automatically opens the native WhatsApp share flow');
 assert.ok(staffPortalCode.includes('data-whatsapp-vehicle') && staffPortalCode.includes('proceedToWhatsAppChat'), '1.27 Completed DCC cards expose a manual WhatsApp photo share action');
 assert.ok(staffRedesignCode.includes('.btn-clean-wa:not([data-whatsapp-vehicle])'), '1.28 Legacy proof visibility rules do not hide the DCC WhatsApp share button');
-assert.ok(staffPortalCode.includes("localStorage.setItem('cwp_staff_wa_group_' + staffId, value)"), '1.29 Staff WhatsApp destinations persist for future share actions');
+assert.ok(!staffPortalCode.includes('openStaffWhatsAppGroupModal') && !staffPortalCode.includes('cwp_staff_wa_group') && !indexHtml.includes('staffWhatsAppGroupModal'), '1.29 Team WhatsApp group setting is removed from active Staff UI');
 console.log('✅ PASS 1: All required DOM elements present in Index.html.');
 
 // 2. Behavioral Simulation in JS DOM mock

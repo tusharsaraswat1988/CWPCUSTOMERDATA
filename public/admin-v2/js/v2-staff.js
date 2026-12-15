@@ -1267,7 +1267,7 @@
         `<option value="${escapeHtml(c.id)}">${escapeHtml(c.customerName || c.name)} (${escapeHtml(c.phone || '')})</option>`
       ).join('');
     }
-    if (window.CWP_ADMIN_V2.overlay) window.CWP_ADMIN_V2.overlay.open('v2ModalStaffAssignJob');
+    if (window.CWP_ADMIN_V2.overlay) window.CWP_ADMIN_V2.overlay.open('v2ModalStaffAssignJob', { nested: true });
   }
 
   async function submitStaffAssignJob() {
@@ -1299,7 +1299,7 @@
         `<option value="${escapeHtml(r.id)}">${escapeHtml(r.route_name || r.name)}</option>`
       ).join('');
     }
-    if (window.CWP_ADMIN_V2.overlay) window.CWP_ADMIN_V2.overlay.open('v2ModalStaffChangeRoute');
+    if (window.CWP_ADMIN_V2.overlay) window.CWP_ADMIN_V2.overlay.open('v2ModalStaffChangeRoute', { nested: true });
   }
 
   async function submitChangeRoute() {

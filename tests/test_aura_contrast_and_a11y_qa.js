@@ -101,13 +101,12 @@ assert.ok(
 console.log('✅ PASS 3: Universal :focus-visible keyboard focus styling verified.');
 passCount++;
 
-// TEST 4: Modal Dialog ARIA Semantics Across All 19 Modals
-console.log('--- TEST 4: Modal Dialog ARIA Semantics (19 Modals) ---');
+// TEST 4: Modal Dialog ARIA Semantics Across All 18 Modals
+console.log('--- TEST 4: Modal Dialog ARIA Semantics (18 Modals) ---');
 const modalRegistry = [
   { id: 'seqResetModal', titleId: 'seqResetModalTitle' },
   { id: 'cleaningCameraModal', titleId: 'cameraModalCustName' },
   { id: 'reportPhotoLightboxModal', titleId: 'lightboxModalTitle' },
-  { id: 'staffWhatsAppGroupModal', titleId: 'staffWhatsAppGroupModalTitle' },
   { id: 'whatsAppImageShareModal', titleId: 'whatsAppImageShareModalTitle' },
   { id: 'imageModal', titleId: 'imageModalTitleText' },
   { id: 'addressViewModal', titleId: 'addressViewModalTitle' },

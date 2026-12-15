@@ -31,8 +31,8 @@
   <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&family=Noto+Sans+Devanagari:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/css/style.css?v=3.6.0">
   <link rel="stylesheet" href="/css/m3-tokens.css?v=3.5.5">
-  <link rel="stylesheet" href="/css/staff-m3.css?v=3.5.7">
-  <link rel="stylesheet" href="/css/staff-redesign.css?v=1.0.22">
+  <link rel="stylesheet" href="/css/staff-m3.css?v=3.5.8">
+  <link rel="stylesheet" href="/css/staff-redesign.css?v=1.0.24">
   <style>
   .is-hidden, [hidden], .header-dropdown-wrap.is-hidden, .header-account-trigger.is-hidden { display: none !important; }
   </style>
@@ -276,11 +276,7 @@
     <div class="route-header-title-wrap">
     <span class="route-header-icon">🧭</span>
     <div>
-    <div style="display: flex; align-items: center; gap: 8px;">
     <h3 class="route-header-title" id="routeHeaderTitle" style="margin: 0;">Today's Cleaning Route</h3>
-    <button type="button" class="btn-clean-wa wa-ready" style="height: 28px; padding: 0 10px; font-size: 11.5px; border-radius: 6px; box-shadow: none;" onclick="openStaffWhatsAppGroupModal()" title="Set Team WhatsApp Group">
-    <span>📱 WhatsApp ग्रुप</span>
-    </button>
     </div>
     <div class="route-header-sub">
     स्टाफ: <strong id="routeStaffName">स्टाफ</strong> • कुल असाइन गाड़ियां: <strong id="routeTotalCount">0</strong>
@@ -355,7 +351,7 @@
     <span class="pref-title">थीम (Theme)</span>
     </div>
     <div class="pref-toggle-segmented" role="group" aria-label="Theme mode">
-    <button type="button" class="btn-pref-segment" id="btnPrefThemeLight" onclick="setAppThemeMode('light')">â˜€ï¸ Light</button>
+    <button type="button" class="btn-pref-segment" id="btnPrefThemeLight" onclick="setAppThemeMode('light')">☀️ Light</button>
     <button type="button" class="btn-pref-segment" id="btnPrefThemeDark" onclick="setAppThemeMode('dark')">🌙 Dark</button>
     </div></div>
     <div class="pref-row">
@@ -534,29 +530,6 @@
     <span class="material-symbols-outlined" style="font-size: 14px; vertical-align: middle; margin-right: 4px;">chat</span> Forward to Customer on WhatsApp
     </button>
     </div></div></div>
-  <div id="staffWhatsAppGroupModal" class="camera-modal-overlay" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="staffWhatsAppGroupModalTitle">
-  <div class="modal-card-box" onclick="event.stopPropagation()" style="max-width: 440px; width: 94%;">
-    <div class="modal-card-header">
-    <h3 class="modal-card-title" id="staffWhatsAppGroupModalTitle" style="display: flex; align-items: center; gap: 6px;"><span class="material-symbols-outlined" style="font-size: 18px; color: #2563eb;">groups</span> Team WhatsApp Group Settings</h3>
-    <button type="button" class="modal-close-x" onclick="closeStaffWhatsAppGroupModal()" aria-label="Close dialog">✕</button>
-    </div>
-    <div style="padding: 16px;">
-    <p style="font-size: 13px; color: var(--text-secondary); margin-bottom: 12px; line-height: 1.5;">
-    कार की सफाई पूरी होते ही फोटो और रिपोर्ट सीधे आपके चुने हुए व्हाट्सएप ग्रुप या नंबर पर भेजी जाएगी।
-    </p>
-    <div class="cwp-form-group" style="margin-bottom: 14px;">
-    <label style="font-size: 12px; font-weight: 700; color: var(--text-primary); margin-bottom: 6px; display: block;">
-    WhatsApp Group Link या Mobile Number:
-    </label>
-    <input type="text" id="staffWaGroupInput" class="report-search-input" style="width: 100%; font-size: 13px;" placeholder="उदा. https://chat.whatsapp.com/... या 98XXXXXXXX">
-    <span style="font-size: 11px; color: var(--text-muted); margin-top: 4px; display: block;">
-    यदि खाली छोड़ेंगे, तो सफाई के बाद व्हाट्सएप का चैट सेलेक्टर खुलेगा।
-    </span>
-    </div>
-    <div style="display: flex; justify-content: flex-end; gap: 8px;">
-    <button type="button" class="btn-clean-done" style="width: auto; height: 38px;" onclick="closeStaffWhatsAppGroupModal()">रद्द करें</button>
-    <button type="button" class="btn-primary-compact" style="height: 38px; padding: 0 16px;" onclick="saveStaffWhatsAppGroupSetting()">✓ सुरक्षित करें (Save)</button>
-    </div></div></div></div>
   <div id="whatsAppImageShareModal" class="camera-modal-overlay" style="display: none;" onclick="closeWhatsAppImageModal()" role="dialog" aria-modal="true" aria-labelledby="whatsAppImageShareModalTitle">
   <div class="modal-card-box" onclick="event.stopPropagation()" style="max-width: 440px; width: 94%; text-align: center; border-radius: 16px; overflow: hidden; box-shadow: 0 20px 48px rgba(0,0,0,0.4);">
     <div class="modal-card-header" style="justify-content: space-between; display: flex; align-items: center; padding: 14px 18px; background: #0f172a; color: #fff;">
@@ -951,9 +924,9 @@
   var initialMode = "<?= typeof initialMode !== 'undefined' ? initialMode : 'staff' ?>";
   var webAppBaseUrl = "<?= typeof webAppUrl !== 'undefined' ? webAppUrl : '' ?>";
   </script>
-  <script src="/js/staff-portal.js?v=3.7.4"></script>
-  <script src="/js/staff-attendance.js?v=1.0.1"></script>
-  <script src="/js/staff-redesign.js?v=1.0.6" defer></script>
+  <script src="/js/staff-portal.js?v=3.7.5"></script>
+  <script src="/js/staff-attendance.js?v=1.0.2"></script>
+  <script src="/js/staff-redesign.js?v=1.0.8" defer></script>
 </body>
 </html>
 

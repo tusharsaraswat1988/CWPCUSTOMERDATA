@@ -155,18 +155,6 @@
       observer.observe(feed, { childList: true, subtree: true, characterData: true });
     }
 
-    if (settings && routeHeader) {
-      var groupButton = routeHeader.querySelector('button[onclick*="openStaffWhatsAppGroupModal"]');
-      if (groupButton) {
-        var utilityRow = document.createElement('div');
-        utilityRow.className = 'staff-utility-row';
-        utilityRow.innerHTML = '<span><span class="material-symbols-outlined" aria-hidden="true">groups</span><span data-utility-label>टीम WhatsApp ग्रुप</span></span>';
-        utilityRow.appendChild(groupButton);
-        var prefs = settings.querySelector('.staff-settings-prefs-card');
-        if (prefs) prefs.appendChild(utilityRow);
-      }
-    }
-
     if (settings) {
       var profileCard = document.getElementById('staffPortalProfileDetailsCard');
       if (profileCard) {
@@ -254,7 +242,6 @@
     cleanText(document.getElementById('completeSpecialJobModal'));
     cleanText(document.getElementById('cancelSpecialJobModal'));
     cleanText(document.getElementById('cleaningCameraModal'));
-    cleanText(document.getElementById('staffWhatsAppGroupModal'));
     replaceMapIcons();
   }
 
@@ -279,12 +266,32 @@
     }
     var installLabel = document.querySelector('[data-install-label]');
     if (installLabel) installLabel.textContent = isEnglish ? 'Install staff app' : 'स्टाफ ऐप इंस्टॉल करें';
-    var utilityLabel = document.querySelector('[data-utility-label]');
-    if (utilityLabel) utilityLabel.textContent = isEnglish ? 'Team WhatsApp group' : 'टीम WhatsApp ग्रुप';
     var heading = document.getElementById('routeHeaderTitle');
     if (heading) heading.textContent = isEnglish ? "Today's route" : 'आज का रूट';
     var jobsHeading = document.getElementById('staffJobsHeading');
     if (jobsHeading) jobsHeading.textContent = isEnglish ? 'Assigned jobs' : 'आज के असाइन किए गए काम';
+    var searchInput = document.getElementById('staffSearchInput');
+    if (searchInput) {
+      searchInput.placeholder = isEnglish
+        ? 'Search customer name, vehicle or address...'
+        : 'ग्राहक का नाम, गाड़ी नंबर या पता खोजें...';
+    }
+    var chipMap = [
+      ['chipOtherAll', isEnglish ? 'All' : 'सभी (All)'],
+      ['chipOtherWash', isEnglish ? '🧼 Car Wash' : '🧼 कार वॉश'],
+      ['chipOtherSolar', isEnglish ? '☀️ Solar' : '☀️ सोलर'],
+      ['chipOtherDetailing', isEnglish ? '✨ Detailing' : '✨ डिटेलिंग']
+    ];
+    chipMap.forEach(function (entry) {
+      var span = document.querySelector('#' + entry[0] + ' span');
+      if (span) span.textContent = entry[1];
+    });
+    var profileTitle = document.querySelector('#staffPortalProfileDetailsCard .settings-card-title');
+    if (profileTitle) profileTitle.textContent = isEnglish ? 'My Staff Profile' : 'मेरी प्रोफ़ाइल जानकारी (My Staff Profile)';
+    var alarmSpan = document.querySelector('#btnTestAlarmSound span:last-child');
+    if (alarmSpan) alarmSpan.textContent = isEnglish ? 'Test Alarm (Full Vol)' : 'टेस्ट अलार्म (Full Vol)';
+    var logoutLabel = document.querySelector('#btnStaffSettingsLogout .logout-label');
+    if (logoutLabel) logoutLabel.textContent = isEnglish ? 'Sign Out (End Shift)' : 'लॉगआउट करें (Shift Sign Out)';
   }
 
   function updateActiveDestination() {

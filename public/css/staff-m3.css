@@ -260,9 +260,9 @@ body.staff-mode-active #adminLogoutBtn,
 }
 
 #staffAuthGate .auth-card-logo {
-  height: 42px !important;
+  height: 56px !important;
   width: auto !important;
-  max-width: 180px !important;
+  max-width: 190px !important;
   object-fit: contain !important;
   display: block !important;
 }
@@ -296,7 +296,8 @@ body.staff-mode-active #adminLogoutBtn,
   position: relative !important;
   display: flex !important;
   align-items: center !important;
-  height: 48px !important;
+  height: 50px !important;
+  min-height: 50px !important;
   border: 1.5px solid var(--md-sys-color-outline-variant, #cbd5e1) !important;
   border-radius: 10px !important;
   background: var(--md-sys-color-surface, #ffffff) !important;
@@ -314,30 +315,39 @@ body.staff-mode-active #adminLogoutBtn,
   font-size: 13.5px !important;
   font-weight: 700 !important;
   color: var(--md-sys-color-on-surface, #0f172a) !important;
-  margin-right: 8px !important;
+  min-width: 38px !important;
+  margin-right: 10px !important;
   display: inline-flex !important;
   align-items: center !important;
+  justify-content: center !important;
   gap: 4px !important;
   user-select: none !important;
   background: transparent !important;
   border: none !important;
-  padding: 0 !important;
+  border-right: 1px solid var(--md-sys-color-outline-variant, #cbd5e1) !important;
+  padding: 0 10px 0 2px !important;
+  height: 24px !important;
+  flex-shrink: 0 !important;
 }
 
 #staffAuthGate .auth-input-icon {
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
+  width: 24px !important;
   font-size: 16px !important;
-  margin-right: 8px !important;
+  margin-right: 10px !important;
   color: var(--md-sys-color-outline, #64748b) !important;
   background: transparent !important;
   border: none !important;
   padding: 0 !important;
+  flex-shrink: 0 !important;
 }
 
 #staffAuthGate .auth-field-input {
   flex: 1 !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
   height: 100% !important;
   border: none !important;
   outline: none !important;
@@ -347,6 +357,7 @@ body.staff-mode-active #adminLogoutBtn,
   color: var(--md-sys-color-on-surface, #0f172a) !important;
   font-family: inherit !important;
   box-shadow: none !important;
+  padding: 0 !important;
 }
 
 #staffAuthGate .auth-field-input::placeholder {
@@ -1488,9 +1499,10 @@ body.theme-dark #staffView .btn-clean-wa.wa-idle {
   padding: 0 12px !important;
 }
 
-/* Job Completion & Start Special Job Modals */
+/* Job Completion, Start & Cancel Special Job Modals */
 #completeSpecialJobModal .camera-modal-card,
-#startSpecialJobModal .camera-modal-card {
+#startSpecialJobModal .camera-modal-card,
+#cancelSpecialJobModal .camera-modal-card {
   width: 92% !important;
   max-width: 440px !important;
   max-height: 90vh !important;
@@ -1504,7 +1516,8 @@ body.theme-dark #staffView .btn-clean-wa.wa-idle {
 }
 
 #completeSpecialJobModal .camera-modal-header,
-#startSpecialJobModal .camera-modal-header {
+#startSpecialJobModal .camera-modal-header,
+#cancelSpecialJobModal .camera-modal-header {
   padding: 14px 18px !important;
   background: var(--md-sys-color-surface, #ffffff) !important;
   color: var(--md-sys-color-on-surface, #0f172a) !important;
@@ -1515,7 +1528,8 @@ body.theme-dark #staffView .btn-clean-wa.wa-idle {
 }
 
 #completeSpecialJobModal .camera-modal-header h3,
-#startSpecialJobModal .camera-modal-header h3 {
+#startSpecialJobModal .camera-modal-header h3,
+#cancelSpecialJobModal .camera-modal-header h3 {
   margin: 0 !important;
   font-size: 16px !important;
   font-weight: 700 !important;
@@ -1523,13 +1537,15 @@ body.theme-dark #staffView .btn-clean-wa.wa-idle {
 }
 
 #completeSpecialJobModal #completeJobSubTitle,
-#startSpecialJobModal #startJobSubTitle {
+#startSpecialJobModal #startJobSubTitle,
+#cancelSpecialJobModal #cancelJobSubTitle {
   font-size: 12px !important;
   color: var(--md-sys-color-outline, #64748b) !important;
 }
 
 #completeSpecialJobModal .modal-close-x,
-#startSpecialJobModal .modal-close-x {
+#startSpecialJobModal .modal-close-x,
+#cancelSpecialJobModal .modal-close-x {
   color: var(--md-sys-color-outline, #64748b) !important;
   background: transparent !important;
   border: none !important;
@@ -1538,13 +1554,15 @@ body.theme-dark #staffView .btn-clean-wa.wa-idle {
 }
 
 #completeSpecialJobModal .camera-modal-body,
-#startSpecialJobModal .camera-modal-body {
+#startSpecialJobModal .camera-modal-body,
+#cancelSpecialJobModal .camera-modal-body {
   padding: 16px 18px !important;
   overflow-y: auto !important;
 }
 
 #completeJobCustomerSummary,
-#startJobCustomerSummary {
+#startJobCustomerSummary,
+#cancelJobCustomerSummary {
   background: var(--md-sys-color-surface-container-low, #f8fafc) !important;
   border: 1px solid var(--md-sys-color-outline-variant, #e2e8f0) !important;
   border-radius: 10px !important;
@@ -2199,14 +2217,16 @@ body.theme-dark .staff-settings-logout-card {
 
 body.theme-dark #addressViewModal .modal-card-box,
 body.theme-dark #completeSpecialJobModal .camera-modal-card,
-body.theme-dark #startSpecialJobModal .camera-modal-card {
+body.theme-dark #startSpecialJobModal .camera-modal-card,
+body.theme-dark #cancelSpecialJobModal .camera-modal-card {
   background: var(--md-sys-color-surface-container-lowest, #0f172a) !important;
   border-color: var(--md-sys-color-outline-variant, #334155) !important;
   color: #f8fafc !important;
 }
 
 body.theme-dark #completeSpecialJobModal .camera-modal-header,
-body.theme-dark #startSpecialJobModal .camera-modal-header {
+body.theme-dark #startSpecialJobModal .camera-modal-header,
+body.theme-dark #cancelSpecialJobModal .camera-modal-header {
   background: #0f172a !important;
   border-color: #334155 !important;
   color: #f8fafc !important;
@@ -2214,6 +2234,7 @@ body.theme-dark #startSpecialJobModal .camera-modal-header {
 
 body.theme-dark #completeSpecialJobModal .camera-modal-header h3,
 body.theme-dark #startSpecialJobModal .camera-modal-header h3,
+body.theme-dark #cancelSpecialJobModal .camera-modal-header h3,
 body.theme-dark #addressViewModal .modal-card-title {
   color: #f8fafc !important;
 }
@@ -2221,7 +2242,8 @@ body.theme-dark #addressViewModal .modal-card-title {
 body.theme-dark #addressViewModal #addrModalPrimaryCard,
 body.theme-dark #addressViewModal #addrModalSecondaryCard,
 body.theme-dark #completeJobCustomerSummary,
-body.theme-dark #startJobCustomerSummary {
+body.theme-dark #startJobCustomerSummary,
+body.theme-dark #cancelJobCustomerSummary {
   background: var(--md-sys-color-surface-container-low, #1e293b) !important;
   border-color: var(--md-sys-color-outline-variant, #334155) !important;
 }

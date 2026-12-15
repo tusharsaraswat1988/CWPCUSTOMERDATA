@@ -34,9 +34,9 @@ assert.ok(indexHtml.includes('id="lightboxModalImg"'), 'Lightbox modal image mus
 assert.ok(indexHtml.includes('id="btnLightboxSendWhatsApp"'), 'Lightbox forward to WhatsApp button must exist');
 console.log('✅ PASS: Admin photo lightbox modal exists in DOM');
 
-assert.ok(indexHtml.includes('id="staffWhatsAppGroupModal"'), 'Staff WhatsApp group modal must exist');
-assert.ok(indexHtml.includes('id="staffWaGroupInput"'), 'Staff WhatsApp group input must exist');
-console.log('✅ PASS: Staff WhatsApp group setting modal exists in DOM');
+assert.ok(!indexHtml.includes('id="staffWhatsAppGroupModal"'), 'Staff WhatsApp group modal must be removed');
+assert.ok(!indexHtml.includes('id="staffWaGroupInput"'), 'Staff WhatsApp group input must be removed');
+console.log('✅ PASS: Staff WhatsApp group setting modal is removed from DOM');
 
 assert.ok(indexHtml.includes('id="tabBtnCleanReports"'), 'Admin Daily Clean Reports tab button must exist');
 assert.ok(indexHtml.includes('id="adminTabCleanReports"'), 'Admin Daily Clean Reports pane must exist');

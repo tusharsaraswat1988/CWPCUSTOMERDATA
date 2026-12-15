@@ -551,7 +551,7 @@
     const sel = document.getElementById('v2SeqAssignStaffSelect');
     const titleEl = document.getElementById('v2SeqAssignStaffTitle');
     if (form) form.dataset.routeId = routeId;
-    if (titleEl) titleEl.textContent = `Assign Staff — ${route.route_code}`;
+    if (titleEl) titleEl.textContent = `Assign Staff — ${route.route_code || route.routeCode || route.name || 'Route'}`;
 
     const eligible = state.staffList.filter(isDccEligibleStaff);
     if (sel) {

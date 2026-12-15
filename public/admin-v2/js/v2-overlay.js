@@ -64,7 +64,7 @@
     }
 
     const triggerEl = options.triggerEl || document.activeElement;
-    const isNested = overlayStack.length > 0;
+    const isNested = Boolean(options.nested) || overlayStack.length > 0;
 
     const config = {
       backdropClose: options.backdropClose !== false,

@@ -655,6 +655,13 @@
       updateStaffRoleNotice(state.staffData);
       return;
     }
+    if (state.activeFilter !== filter && state.searchQuery) {
+      state.searchQuery = '';
+      const sInput = document.getElementById('staffSearchInput');
+      const sClear = document.getElementById('btnStaffSearchClear');
+      if (sInput) sInput.value = '';
+      if (sClear) sClear.style.display = 'none';
+    }
     state.activeFilter = filter;
 
     const pillDaily = document.getElementById('pillDailyClean');
@@ -940,11 +947,6 @@
     return new Intl.DateTimeFormat(String(state.lang || '').startsWith('en') ? 'en-IN' : 'hi-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }).format(date);
   }
 
-  function getStaffWhatsAppGroup() {
-    const staffId = state.activeStaffId || 'STF01';
-    return localStorage.getItem('cwp_staff_wa_group_' + staffId) || localStorage.getItem('cwp_staff_wa_group') || '';
-  }
-
   function isMobileShareEnvironment() {
     const ua = typeof navigator !== 'undefined' ? (navigator.userAgent || '') : '';
     return /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua) ||
@@ -1151,19 +1153,8 @@
   window.closeWhatsAppImageShareModal = closeWhatsAppImageModal;
 
   function proceedToWhatsAppChat() {
-    const target = getStaffWhatsAppGroup().trim();
     const isMobile = isMobileShareEnvironment();
-    let url = isMobile ? 'https://wa.me/' : 'https://web.whatsapp.com/';
-    if (/^https?:\/\//i.test(target)) {
-      url = target;
-    } else {
-      const digits = target.replace(/\D/g, '');
-      if (digits.length === 10) {
-        url = isMobile ? `https://wa.me/91${digits}` : `https://web.whatsapp.com/send?phone=91${digits}`;
-      } else if (digits.length === 12 && digits.startsWith('91')) {
-        url = isMobile ? `https://wa.me/${digits}` : `https://web.whatsapp.com/send?phone=${digits}`;
-      }
-    }
+    const url = isMobile ? 'https://wa.me/' : 'https://web.whatsapp.com/';
     window.open(url, '_blank', 'noopener');
     showToast(
       isMobile
@@ -1828,13 +1819,17 @@
   // 14. Search
   function handleStaffSearch(query) {
     state.searchQuery = (query || '').trim();
+    const clearBtn = document.getElementById('btnStaffSearchClear');
+    if (clearBtn) clearBtn.style.display = state.searchQuery ? 'inline-flex' : 'none';
     applyFiltersAndRender();
   }
   window.handleStaffSearch = handleStaffSearch;
 
   function clearStaffSearch() {
     const input = document.getElementById('staffSearchInput');
+    const clearBtn = document.getElementById('btnStaffSearchClear');
     if (input) input.value = '';
+    if (clearBtn) clearBtn.style.display = 'none';
     state.searchQuery = '';
     applyFiltersAndRender();
   }
@@ -1867,32 +1862,7 @@
   }
   window.copyLocationAddress = copyLocationAddress;
 
-  // 16. WhatsApp Settings & Language / Theme
-  function openStaffWhatsAppGroupModal() {
-    const m = document.getElementById('staffWhatsAppGroupModal');
-    const input = document.getElementById('staffWaGroupInput');
-    if (input) input.value = getStaffWhatsAppGroup();
-    if (m) m.style.display = 'flex';
-  }
-  window.openStaffWhatsAppGroupModal = openStaffWhatsAppGroupModal;
-
-  function closeStaffWhatsAppGroupModal() {
-    const m = document.getElementById('staffWhatsAppGroupModal');
-    if (m) m.style.display = 'none';
-  }
-  window.closeStaffWhatsAppGroupModal = closeStaffWhatsAppGroupModal;
-
-  function saveStaffWhatsAppGroupSetting() {
-    const input = document.getElementById('staffWaGroupInput');
-    const value = (input ? input.value : '').trim();
-    const staffId = state.activeStaffId || 'STF01';
-    localStorage.setItem('cwp_staff_wa_group_' + staffId, value);
-    localStorage.setItem('cwp_staff_wa_group', value);
-    closeStaffWhatsAppGroupModal();
-    showToast('WhatsApp गंतव्य सुरक्षित हो गया।', 'success');
-  }
-  window.saveStaffWhatsAppGroupSetting = saveStaffWhatsAppGroupSetting;
-
+  // 16. Language & Theme Settings
   function updateSettingsPrefButtons() {
     const lang = (localStorage.getItem('cwp_lang') || 'hi').toLowerCase();
     const isEn = lang.startsWith('en');

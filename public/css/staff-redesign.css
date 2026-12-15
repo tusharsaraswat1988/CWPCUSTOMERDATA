@@ -1,6 +1,7 @@
 /* Staff-only field workflow layer. Keeps the existing Admin styles and tokens untouched. */
 body.staff-mode-active {
   --staff-ink: #102a43;
+  --staff-header-bg: #102a43;
   --staff-muted: #526579;
   --staff-line: #c6d2dc;
   --staff-canvas: #f3f6f8;
@@ -20,11 +21,16 @@ body.staff-mode-active {
   line-height: 1.5;
 }
 
+body.staff-mode-active {
+  overflow-x: hidden;
+  max-width: 100%;
+}
 body.staff-mode-active #staffView {
   max-width: 760px;
   min-height: 100dvh;
   padding: 12px 16px calc(100px + env(safe-area-inset-bottom, 0px));
   color: var(--staff-ink);
+  overflow-x: hidden;
 }
 
 body.staff-mode-active .top-header {
@@ -32,7 +38,7 @@ body.staff-mode-active .top-header {
   top: 0;
   z-index: 30;
   min-height: 56px;
-  background: var(--staff-ink) !important;
+  background: var(--staff-header-bg, #102a43) !important;
   border: 0 !important;
   box-shadow: 0 2px 10px rgb(16 42 67 / 14%) !important;
   backdrop-filter: none !important;
@@ -49,6 +55,13 @@ body.staff-mode-active .staff-offline-badge { min-height: 36px; align-items: cen
 body.staff-mode-active #staffPwaInstallBanner { display: none !important; }
 body.staff-mode-active #staffContent { padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px)) !important; }
 body.staff-mode-active #staffJobsPanel { display: block; }
+body.staff-mode-active.staff-attendance-locked #staffJobsPanel,
+body.staff-mode-active.staff-attendance-locked #staffSettingsPanel,
+body.staff-mode-active.staff-attendance-locked #staffBottomNav { display: none !important; }
+body.staff-mode-active.staff-active-profile #staffJobsPanel { display: none !important; }
+body.staff-mode-active:not(.staff-active-profile) #staffSettingsPanel,
+body.staff-mode-active.staff-active-today #staffSettingsPanel,
+body.staff-mode-active.staff-active-jobs #staffSettingsPanel { display: none !important; }
 body.staff-mode-active .staff-role-notice:not([hidden]) { display: flex; align-items: flex-start; gap: 9px; margin: 0 0 12px; padding: 10px 12px; color: var(--staff-muted); background: #edf4f7; border: 1px solid #d5e3e9; border-radius: 12px; font-size: 12px; line-height: 1.5; }
 body.staff-mode-active .staff-role-notice .material-symbols-outlined { flex: 0 0 auto; color: var(--staff-primary); font-size: 18px; }
 body.staff-mode-active #pillOtherJobs[hidden] { display: none !important; }
@@ -249,7 +262,6 @@ body.staff-mode-active #startSpecialJobModal,
 body.staff-mode-active #completeSpecialJobModal,
 body.staff-mode-active #cancelSpecialJobModal,
 body.staff-mode-active #addressViewModal,
-body.staff-mode-active #staffWhatsAppGroupModal,
 body.staff-mode-active #whatsAppImageShareModal,
 body.staff-mode-active #logoutConfirmModal,
 body.staff-mode-active #pwaIosModal {
@@ -262,7 +274,6 @@ body.staff-mode-active #startSpecialJobModal .camera-modal-card,
 body.staff-mode-active #completeSpecialJobModal .camera-modal-card,
 body.staff-mode-active #cancelSpecialJobModal .camera-modal-card,
 body.staff-mode-active #addressViewModal .modal-card-box,
-body.staff-mode-active #staffWhatsAppGroupModal .modal-card-box,
 body.staff-mode-active #whatsAppImageShareModal .modal-card-box {
   width: min(100%, 560px) !important;
   max-width: 560px !important;
@@ -369,7 +380,6 @@ body.staff-mode-active .pwa-update-bar { padding-bottom: max(12px, env(safe-area
 body.staff-mode-active .staff-utility-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 56px; padding: 8px 0; border-top: 1px solid #e5ebef; color: var(--staff-ink); font-size: 14px; font-weight: 600; }
 body.staff-mode-active .staff-utility-row > span { display: inline-flex; align-items: center; gap: 10px; }
 body.staff-mode-active .staff-utility-row > span .material-symbols-outlined { color: var(--staff-primary); font-size: 20px; }
-body.staff-mode-active .staff-utility-row .btn-clean-wa,
 body.staff-mode-active .staff-utility-row #staffPwaInstallBtn { min-width: 48px; min-height: 44px; display: inline-flex !important; align-items: center; justify-content: center; border-radius: 12px !important; }
 body.staff-mode-active .staff-utility-row #staffPwaInstallBtn[style*="display: none"] { display: none !important; }
 body.staff-mode-active .staff-utility-row #staffPwaInstallBtn[hidden] { display: none !important; }
@@ -389,7 +399,6 @@ body.staff-mode-active .staff-sync-card .settings-info-item.is-offline .info-val
   body.staff-mode-active #completeSpecialJobModal,
   body.staff-mode-active #cancelSpecialJobModal,
   body.staff-mode-active #addressViewModal,
-  body.staff-mode-active #staffWhatsAppGroupModal,
   body.staff-mode-active #whatsAppImageShareModal,
   body.staff-mode-active #logoutConfirmModal,
   body.staff-mode-active #pwaIosModal { align-items: center !important; padding: 24px !important; }
@@ -397,7 +406,6 @@ body.staff-mode-active .staff-sync-card .settings-info-item.is-offline .info-val
   body.staff-mode-active #completeSpecialJobModal .camera-modal-card,
   body.staff-mode-active #cancelSpecialJobModal .camera-modal-card,
   body.staff-mode-active #addressViewModal .modal-card-box,
-  body.staff-mode-active #staffWhatsAppGroupModal .modal-card-box,
   body.staff-mode-active #whatsAppImageShareModal .modal-card-box,
   body.staff-mode-active #logoutConfirmModal .logout-confirm-box,
   body.staff-mode-active #pwaIosModal .modal-card-box { border-radius: 22px !important; }
@@ -423,6 +431,7 @@ body.staff-mode-active .staff-sync-card .settings-info-item.is-offline .info-val
 body.staff-mode-active.theme-dark,
 body.staff-mode-active.theme-dark #staffView {
   --staff-ink: #f0f5f8;
+  --staff-header-bg: #0b192c;
   --staff-muted: #b5c3ce;
   --staff-line: #465866;
   --staff-canvas: #111e28;
@@ -455,6 +464,8 @@ body.staff-mode-active.theme-dark .staff-bottom-tab.active { background: #243e4d
 body.staff-mode-active.theme-dark .staff-bottom-nav { background: #182732 !important; border-color: var(--staff-line) !important; }
 body.staff-mode-active.theme-dark #customerFeed .card-vehicle-row { border-color: var(--staff-line); }
 body.staff-mode-active.theme-dark .staff-utility-row { border-color: var(--staff-line); color: var(--staff-ink); }
+body.staff-mode-active.theme-dark .route-progress-bar-bg { background: #243746 !important; }
+body.staff-mode-active.theme-dark .top-header { background: #0b192c !important; }
 
 /* Final visual polish from the supplied Staff screen references. */
 body.staff-mode-active {
@@ -516,17 +527,6 @@ body.staff-mode-active #btnTestAlarmSound {
   box-shadow: none !important;
   font-size: 12px !important;
   line-height: 1.25;
-}
-body.staff-mode-active #staffSettingsPanel .staff-utility-row .btn-clean-wa {
-  min-height: 40px;
-  padding: 7px 11px !important;
-  border: 1px solid var(--staff-line) !important;
-  border-radius: 10px !important;
-  background: #eaf2f6 !important;
-  color: var(--staff-primary) !important;
-  box-shadow: none !important;
-  font-size: 12px !important;
-  font-weight: 700;
 }
 body.staff-mode-active #staffSettingsPanel .staff-install-row { min-height: 52px; min-width: 0; }
 body.staff-mode-active #staffSettingsPanel .staff-install-row > span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }

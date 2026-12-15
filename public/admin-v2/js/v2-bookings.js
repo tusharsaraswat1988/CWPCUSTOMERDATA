@@ -1506,7 +1506,7 @@
     const actionsEl = document.getElementById('v2BkDetailActions');
     if (!headerEl || !scrollEl || !actionsEl) return;
 
-    const b = state.allBookings.find(item => (item.id || item.jobId) === state.selectedBookingId);
+    const b = state.allBookings.find(item => String(item.id || item.jobId) === String(state.selectedBookingId));
     if (!b) {
       closeDetail();
       return;
@@ -1964,6 +1964,9 @@
           }
           state.checkedIds.clear();
           await loadData();
+          if (state.selectedBookingId) {
+            renderDetailPanel();
+          }
         } else {
           const msg = errors[0] || 'Assignment failed.';
           if (errEl) {

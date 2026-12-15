@@ -147,6 +147,8 @@
     const checkedIn = Boolean((rec && rec.checkin_at) || hasPendingCheckInToday());
     const checkedOut = Boolean((rec && rec.checkout_at) || hasPendingCheckOutToday());
 
+    document.body.classList.toggle('staff-attendance-locked', !checkedIn);
+
     if (!checkedIn) {
       if (gate) gate.style.display = 'block';
       if (jobsPanel) jobsPanel.style.display = 'none';
@@ -195,7 +197,9 @@
     }
 
     if (gate) gate.style.display = 'none';
-    if (jobsPanel) jobsPanel.style.display = '';
+    if (jobsPanel) {
+      jobsPanel.style.display = document.body.classList.contains('staff-active-profile') ? 'none' : '';
+    }
     if (bottomNav) {
       bottomNav.hidden = false;
       bottomNav.classList.remove('is-hidden');
@@ -528,11 +532,30 @@
     }
   };
 
+  function hydrateAttendanceFromCache() {
+    try {
+      const cached = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
+      if (cached && cached.date === getTodayIsoIst()) {
+        attState.todayDate = cached.date;
+        attState.record = cached.record || null;
+        attState.checkinLocations = cached.checkinLocations || [];
+        attState.checkoutLocations = cached.checkoutLocations || [];
+      } else {
+        attState.record = null;
+      }
+    } catch (_) {
+      attState.record = null;
+    }
+    renderAttendanceUI();
+  }
+
   window.addEventListener('cwp:staff-portal-shown', () => {
+    hydrateAttendanceFromCache();
     flushPendingAttendance().then(refreshAttendanceStatus);
   });
 
   window.addEventListener('cwp:staff-portal-hidden', () => {
+    document.body.classList.remove('staff-attendance-locked');
     if (attState.clockTimer) {
       clearInterval(attState.clockTimer);
       attState.clockTimer = null;
