@@ -1,0 +1,235 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { postStaffAction, isNetworkOfflineError } from './apiClient';
+import { useStaffAuth } from './staffAuthContext';
+import {
+  createMutationId,
+  enqueueSyncItem,
+  getSyncQueue,
+  removeSyncItem,
+  updateSyncItem,
+} from './offlineStore';
+
+const SyncContext = createContext(null);
+
+export function SyncProvider({ children }) {
+  const { staff, isAuthenticated } = useStaffAuth();
+  const queryClient = useQueryClient();
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
+  const [queue, setQueue] = useState([]);
+  const [recentConfirmed, setRecentConfirmed] = useState([]);
+  const [syncing, setSyncing] = useState(false);
+  const flushingRef = useRef(false);
+
+  const staffId = staff?.staffId || null;
+
+  const refreshQueue = useCallback(async () => {
+    if (!staffId) {
+      setQueue([]);
+      return [];
+    }
+    const items = await getSyncQueue(staffId);
+    setQueue(items);
+    return items;
+  }, [staffId]);
+
+  useEffect(() => {
+    refreshQueue();
+  }, [refreshQueue]);
+
+  const flushQueue = useCallback(async () => {
+    if (!staffId || !isAuthenticated || flushingRef.current) return { synced: 0, failed: 0 };
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return { synced: 0, failed: 0 };
+
+    const items = await getSyncQueue(staffId);
+    const pending = items.filter((i) => i.syncStatus !== 'server_confirmed');
+    if (!pending.length) return { synced: 0, failed: 0 };
+
+    flushingRef.current = true;
+    setSyncing(true);
+    let syncedCount = 0;
+    let failedCount = 0;
+
+    try {
+      // 1. Batch daily_clean and special_complete via offlineSyncService (/api syncCompletions)
+      const batchItems = pending.filter((i) => i.kind === 'daily_clean' || i.kind === 'special_complete');
+      if (batchItems.length > 0) {
+        try {
+          const completions = batchItems.map((i) => ({
+            ...i.payload,
+            clientMutationId: i.clientMutationId,
+          }));
+          const batchRes = await postStaffAction('syncCompletions', { completions });
+          const results = Array.isArray(batchRes?.results) ? batchRes.results : [];
+          for (const item of batchItems) {
+            const match = results.find((r) => r.mutationId === item.clientMutationId);
+            if (match && match.status === 'synced') {
+              await removeSyncItem(item.clientMutationId);
+              syncedCount++;
+              setRecentConfirmed((prev) => [
+                { id: item.clientMutationId, label: item.label, confirmedAt: new Date().toISOString(), idempotent: Boolean(match.idempotent) },
+                ...prev.slice(0, 9),
+              ]);
+            } else {
+              failedCount++;
+              await updateSyncItem(item.clientMutationId, {
+                syncStatus: 'sync_failed',
+                attempts: (item.attempts || 0) + 1,
+                lastError: match?.error || 'Server rejected completion during sync.',
+              });
+            }
+          }
+        } catch (batchErr) {
+          if (!isNetworkOfflineError(batchErr)) {
+            for (const item of batchItems) {
+              failedCount++;
+              await updateSyncItem(item.clientMutationId, {
+                syncStatus: 'sync_failed',
+                attempts: (item.attempts || 0) + 1,
+                lastError: batchErr.message || 'Batch sync failed.',
+              });
+            }
+          }
+        }
+      }
+
+      // 2. Non-batch actions (attendance & failServiceJob)
+      const otherItems = pending.filter((i) => i.kind !== 'daily_clean' && i.kind !== 'special_complete');
+      for (const item of otherItems) {
+        const actionMap = {
+          attendance_checkin: 'submitStaffCheckIn',
+          attendance_checkout: 'submitStaffCheckOut',
+          special_fail: 'failServiceJob',
+        };
+        const action = actionMap[item.kind];
+        if (!action) continue;
+        try {
+          await postStaffAction(action, { ...item.payload, clientMutationId: item.clientMutationId });
+          await removeSyncItem(item.clientMutationId);
+          syncedCount++;
+          setRecentConfirmed((prev) => [
+            { id: item.clientMutationId, label: item.label, confirmedAt: new Date().toISOString() },
+            ...prev.slice(0, 9),
+          ]);
+        } catch (err) {
+          if (isNetworkOfflineError(err)) break;
+          failedCount++;
+          await updateSyncItem(item.clientMutationId, {
+            syncStatus: 'sync_failed',
+            attempts: (item.attempts || 0) + 1,
+            lastError: err.message || 'Sync error.',
+          });
+        }
+      }
+
+      await refreshQueue();
+      if (syncedCount > 0) {
+        queryClient.invalidateQueries({ queryKey: ['staff-data'] });
+        queryClient.invalidateQueries({ queryKey: ['staff-attendance'] });
+        queryClient.invalidateQueries({ queryKey: ['staff-today-v1'] });
+      }
+      return { synced: syncedCount, failed: failedCount };
+    } finally {
+      flushingRef.current = false;
+      setSyncing(false);
+    }
+  }, [staffId, isAuthenticated, refreshQueue, queryClient]);
+
+  useEffect(() => {
+    const onOnline = () => {
+      setIsOnline(true);
+      flushQueue();
+    };
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [flushQueue]);
+
+  useEffect(() => {
+    if (isAuthenticated && isOnline) {
+      flushQueue();
+    }
+  }, [isAuthenticated, isOnline, flushQueue]);
+
+  const executeOrQueue = useCallback(
+    async ({ kind, label, payload, onlineExecutor }) => {
+      if (!staffId) throw new Error('Staff session required.');
+      const clientMutationId = createMutationId();
+      const onlineNow = typeof navigator !== 'undefined' ? navigator.onLine : isOnline;
+
+      if (onlineNow && typeof onlineExecutor === 'function') {
+        try {
+          const res = await onlineExecutor(clientMutationId);
+          setRecentConfirmed((prev) => [
+            { id: clientMutationId, label, confirmedAt: new Date().toISOString() },
+            ...prev.slice(0, 9),
+          ]);
+          return { syncState: 'server_confirmed', clientMutationId, res };
+        } catch (err) {
+          if (!isNetworkOfflineError(err)) {
+            throw err;
+          }
+          // Network dropped mid-request -> queue offline as saved_locally
+        }
+      }
+
+      const queued = await enqueueSyncItem({
+        clientMutationId,
+        staffId,
+        kind,
+        label,
+        payload,
+        syncStatus: onlineNow ? 'waiting_sync' : 'saved_locally',
+      });
+      await refreshQueue();
+      return { syncState: queued.syncStatus, clientMutationId, queued };
+    },
+    [staffId, isOnline, refreshQueue]
+  );
+
+  const retryItem = useCallback(
+    async (clientMutationId) => {
+      await updateSyncItem(clientMutationId, { syncStatus: 'waiting_sync', lastError: null });
+      await refreshQueue();
+      return flushQueue();
+    },
+    [refreshQueue, flushQueue]
+  );
+
+  const dismissFailedItem = useCallback(
+    async (clientMutationId) => {
+      await removeSyncItem(clientMutationId);
+      await refreshQueue();
+    },
+    [refreshQueue]
+  );
+
+  const value = useMemo(
+    () => ({
+      isOnline,
+      queue,
+      pendingCount: queue.filter((i) => i.syncStatus !== 'server_confirmed').length,
+      failedCount: queue.filter((i) => i.syncStatus === 'sync_failed').length,
+      recentConfirmed,
+      syncing,
+      executeOrQueue,
+      flushQueue,
+      retryItem,
+      dismissFailedItem,
+      refreshQueue,
+    }),
+    [isOnline, queue, recentConfirmed, syncing, executeOrQueue, flushQueue, retryItem, dismissFailedItem, refreshQueue]
+  );
+
+  return <SyncContext.Provider value={value}>{children}</SyncContext.Provider>;
+}
+
+export function useSync() {
+  const ctx = useContext(SyncContext);
+  if (!ctx) throw new Error('useSync must be used within SyncProvider');
+  return ctx;
+}

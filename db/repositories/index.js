@@ -25,5 +25,10 @@ module.exports = {
   staffTracking: require('./staffTrackingRepo'),
   staffAttendance: require('./staffAttendanceRepo'),
   jobApplications: require('./jobApplicationsRepo'),
-  settings: require('./settingsRepo')
+  settings: require('./settingsRepo'),
+  orgAccess: require('./orgAccessRepo'),
+  authRateLimits: require('./authRateLimitsRepo'),
+  jobExecutionLogs: require('./jobExecutionLogsRepo'),
+  outbox: require('./outboxRepo'),
+  entitlements: require('./entitlementsRepo')
 };

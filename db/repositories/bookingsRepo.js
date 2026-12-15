@@ -299,6 +299,7 @@ async function createBooking({
   vehicleId = null,
   solarId = null,
   locationId,
+  businessUnitId = null,
   assignedDccStaffId = null,
   frequency = null,
   startDate = null,
@@ -366,12 +367,30 @@ async function createBooking({
       ? Math.max(0, parseInt(remainingCount, 10))
       : effTotalCount;
 
+    let effBusinessUnitId = businessUnitId || null;
+    if (!effBusinessUnitId) {
+      const buRes = await runner.query(
+        `SELECT id FROM public.business_units
+         WHERE is_active = TRUE
+         ORDER BY (code = 'VNS-HQ') DESC, created_at ASC
+         LIMIT 1`
+      );
+      effBusinessUnitId = buRes.rows[0]?.id || null;
+    }
+
+    const effTotalAmount = Math.max(0, Number((Number(totalAmount) || 0).toFixed(2)));
+    const effPaidAmount = 0;
+    const effDueAmount = effTotalAmount;
+    // Financial invariant: a new booking cannot be marked paid/partial without a confirmed payment allocation
+    const effPaymentStatus = 'unpaid';
+
     const bRes = await runner.query(
       `INSERT INTO public.bookings (
          customer_id, package_id, service_id, asset_type, vehicle_id, solar_id, location_id,
-         assigned_dcc_staff_id, frequency, start_date, end_date, total_amount, payment_status,
+         business_unit_id, assigned_dcc_staff_id, frequency, start_date, end_date,
+         total_amount, paid_amount, due_amount, payment_status, historical_classification,
          total_count, remaining_count, status, notes
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10::date, (NOW() AT TIME ZONE 'Asia/Kolkata')::date), $11::date, $12, $13, $14, $15, $16, $17)
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, COALESCE($11::date, (NOW() AT TIME ZONE 'Asia/Kolkata')::date), $12::date, $13, $14, $15, $16, 'verified', $17, $18, $19, $20)
        RETURNING *`,
       [
         customerId,
@@ -381,12 +400,15 @@ async function createBooking({
         assetType === 'vehicle' ? vehicleId : null,
         assetType === 'solar' ? solarId : null,
         locationId,
+        effBusinessUnitId,
         assignedDccStaffId || null,
         frequency || null,
         startDate || null,
         endDate || null,
-        Number(totalAmount) || 0,
-        normalizePaymentStatus(paymentStatus),
+        effTotalAmount,
+        effPaidAmount,
+        effDueAmount,
+        effPaymentStatus,
         effTotalCount,
         effRemaining,
         status || 'active',
@@ -396,17 +418,17 @@ async function createBooking({
 
     const booking = bRes.rows[0];
     const bookingConsumablesRepo = require('./bookingConsumablesRepo');
-    await bookingConsumablesRepo.provisionForBooking(booking, runner).catch(() => null);
+    await bookingConsumablesRepo.provisionForBooking(booking, runner);
     if (Array.isArray(addons) && addons.length > 0) {
       for (const ad of addons) {
         const addonId = ad.addonId || ad.addon_id;
         if (!addonId) continue;
         const qty = Math.max(1, parseInt(ad.quantity || 1, 10));
-        let unitPrice = ad.unitPrice !== undefined ? Number(ad.unitPrice) : (ad.unit_price !== undefined ? Number(ad.unit_price) : null);
-        if (unitPrice === null || !Number.isFinite(unitPrice)) {
-          const adRow = await runner.query('SELECT price FROM public.addons WHERE id = $1 LIMIT 1', [addonId]);
-          unitPrice = adRow.rows[0] ? Number(adRow.rows[0].price) : 0;
+        const adRow = await runner.query('SELECT price FROM public.addons WHERE id = $1 LIMIT 1', [addonId]);
+        if (!adRow.rows[0]) {
+          throw new Error(`Addon '${addonId}' not found.`);
         }
+        const unitPrice = Math.max(0, Number(adRow.rows[0].price || 0));
         await runner.query(
           `INSERT INTO public.booking_addons (booking_id, addon_id, quantity, unit_price)
            VALUES ($1, $2, $3, $4)`,
@@ -462,12 +484,8 @@ async function updateBooking(id, updates = {}, client = null) {
       params.push(updates.endDate || null);
       fields.push(`end_date = $${params.length}::date`);
     }
-    if (updates.paymentStatus !== undefined) {
-      params.push(normalizePaymentStatus(updates.paymentStatus));
-      fields.push(`payment_status = $${params.length}`);
-    }
     if (updates.totalAmount !== undefined) {
-      params.push(Number(updates.totalAmount));
+      params.push(Math.max(0, Number((Number(updates.totalAmount) || 0).toFixed(2))));
       fields.push(`total_amount = $${params.length}`);
     }
     if (updates.totalCount !== undefined) {
@@ -512,7 +530,12 @@ async function updateBooking(id, updates = {}, client = null) {
     );
     if (shouldSyncConsumables) {
       const bookingConsumablesRepo = require('./bookingConsumablesRepo');
-      await bookingConsumablesRepo.syncAfterBookingUpdate(res.rows[0], runner).catch(() => null);
+      await bookingConsumablesRepo.syncAfterBookingUpdate(res.rows[0], runner);
+    }
+
+    if (updates.totalAmount !== undefined) {
+      const paymentsRepo = require('./paymentsRepo');
+      await paymentsRepo.recalculateBookingPaymentSummary(id, runner);
     }
 
     return findById(id, runner);

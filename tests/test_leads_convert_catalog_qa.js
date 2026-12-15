@@ -13,7 +13,7 @@ function testSourceHygiene() {
     'v2-leads.js must not contain hardcoded legacy package strings');
 
   const html = fs.readFileSync(path.join(root, 'public/admin-v2/index.html'), 'utf8');
-  assert.match(html, /v2-leads\.js\?v=2\.2\.3/, 'index.html must bump v2-leads.js cache-buster');
+  assert.match(html, /v2-leads\.js\?v=2\.2\.7/, 'index.html must load intended v2-leads.js cache-buster (2.2.7)');
   assert.match(html, /<select id="v2ConvertPackageInput" class="cwp-v2-select cwp-v2-input-md"><\/select>/,
     'v2ConvertPackageInput must allow optional Customer Only selection');
   assert.match(html, /id="v2ConvertStaffGroup"/, 'Convert Lead modal must wrap staff input in #v2ConvertStaffGroup');

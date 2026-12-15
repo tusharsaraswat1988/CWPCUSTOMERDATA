@@ -1,0 +1,25 @@
+# CWP Phase 7 — Implementation Report
+
+**Verdict:** **`PHASE 7 IMPLEMENTATION COMPLETE — READY FOR INTEGRATION`**  
+**Branch:** `feat/phase-1b-financial-integrity` (`2fc70e3436100ebd8aa1b8e156500d586635a23c`)  
+**Scope:** Workforce Master, Attendance & Shifts, Staff Operations & Substitutions, Effective-Dated Compensation, Reproducible Payroll Engine, Manual Salary Settlement integrated with Phase 6 Ledger, `D-17` Workforce/Payroll RBAC, `/api/v1/workforce/*` & `/api/v1/payroll/*`, Admin V2 Workforce & Payroll Suite, Staff PWA self-scope helpers, and unexecuted local migration `056`.
+
+---
+
+## 1. Objective-Wise Completion Table (A–G)
+
+| Objective | Status | Key File References | Test Evidence |
+|---|---|---|---|
+| **A — Workforce Master** | **COMPLETE** | [`services/workforceMasterService.js`](file:///d:/cwp%20customer%20data%20app/services/workforceMasterService.js), [`docs/architecture/CWP_PHASE_7_WORKFORCE_ARCHITECTURE.md`](file:///d:/cwp%20customer%20data%20app/docs/architecture/CWP_PHASE_7_WORKFORCE_ARCHITECTURE.md) | `test_phase7_workforce_payroll.js` #1–3, #9, #18 (duplicate guard, transfer history, termination access revocation, private KYC) |
+| **B — Attendance & Shift Management** | **COMPLETE** | [`services/attendanceShiftService.js`](file:///d:/cwp%20customer%20data%20app/services/attendanceShiftService.js), [`docs/architecture/CWP_PHASE_7_ATTENDANCE_AND_SHIFT_SPECIFICATION.md`](file:///d:/cwp%20customer%20data%20app/docs/architecture/CWP_PHASE_7_ATTENDANCE_AND_SHIFT_SPECIFICATION.md) | `test_phase7_workforce_payroll.js` #4–7 (independent attendance, duplicate prevention, shifts/holidays, leave, corrections, verify vs override audit) |
+| **C — Staff Assignment & Operations** | **COMPLETE** | [`services/staffOperationsService.js`](file:///d:/cwp%20customer%20data%20app/services/staffOperationsService.js), [`docs/architecture/CWP_PHASE_7_STAFF_OPERATIONS_SPECIFICATION.md`](file:///d:/cwp%20customer%20data%20app/docs/architecture/CWP_PHASE_7_STAFF_OPERATIONS_SPECIFICATION.md) | `test_phase7_workforce_payroll.js` #8 (substitution preserving `originalStaffId`, unassigned alerts, workload) |
+| **D — Productivity & Compensation** | **COMPLETE** | [`services/compensationService.js`](file:///d:/cwp%20customer%20data%20app/services/compensationService.js), [`docs/architecture/CWP_PHASE_7_COMPENSATION_SPECIFICATION.md`](file:///d:/cwp%20customer%20data%20app/docs/architecture/CWP_PHASE_7_COMPENSATION_SPECIFICATION.md) | `test_phase7_workforce_payroll.js` #10–11 (effective-dated versions, historical rate retention, verified-work gating) |
+| **E — Payroll Engine** | **COMPLETE** | [`services/payrollEngineService.js`](file:///d:/cwp%20customer%20data%20app/services/payrollEngineService.js), [`docs/architecture/CWP_PHASE_7_PAYROLL_SPECIFICATION.md`](file:///d:/cwp%20customer%20data%20app/docs/architecture/CWP_PHASE_7_PAYROLL_SPECIFICATION.md) | `test_phase7_workforce_payroll.js` #12–14, #17 (reproducible `sourceHash`, component uniqueness, approval boundaries, finalized immutability, concurrency lock) |
+| **F — Salary Payment & Settlement** | **COMPLETE** | [`services/payrollEngineService.js`](file:///d:/cwp%20customer%20data%20app/services/payrollEngineService.js), [`services/financialLedgerService.js`](file:///d:/cwp%20customer%20data%20app/services/financialLedgerService.js) | `test_phase7_workforce_payroll.js` #15–16 (partial/full manual settlement, over-settlement guard, Phase 6 ledger entry separate from customer refunds) |
+| **G — Admin V2 & Staff PWA** | **COMPLETE** | [`routes/v1/workforceRouter.js`](file:///d:/cwp%20customer%20data%20app/routes/v1/workforceRouter.js), [`routes/v1/payrollRouter.js`](file:///d:/cwp%20customer%20data%20app/routes/v1/payrollRouter.js), [`routes/v1/router.js`](file:///d:/cwp%20customer%20data%20app/routes/v1/router.js), [`public/admin-v2/index.html`](file:///d:/cwp%20customer%20data%20app/public/admin-v2/index.html), [`public/admin-v2/js/v2-workforce.js`](file:///d:/cwp%20customer%20data%20app/public/admin-v2/js/v2-workforce.js), [`public/admin-v2/css/v2-workforce.css`](file:///d:/cwp%20customer%20data%20app/public/admin-v2/css/v2-workforce.css), [`public/admin-v2/js/v2-shell.js`](file:///d:/cwp%20customer%20data%20app/public/admin-v2/js/v2-shell.js), [`public/js/staff-portal.js`](file:///d:/cwp%20customer%20data%20app/public/js/staff-portal.js) | `test_phase7_workforce_payroll.js` HTTP tests (`D-17` isolation, `/api/v1/workforce/me/today` without financial exposure) + `node --check` |
+
+---
+
+## 2. Pending / Gated Items
+- **Unexecuted Local Migration:** [`migrations/056_phase7_workforce_attendance_payroll.sql`](file:///d:/cwp%20customer%20data%20app/migrations/056_phase7_workforce_attendance_payroll.sql) (requires `049`–`055` and explicit owner DDL authorization).
+- **Pending HR / Payroll Policy Decisions:** `D-09` (training-day stipend/full-pay rule), `D-10` (fuel per-km evidence & caps), `D-18` (Staff PWA payroll visibility boundary beyond Phase 9), and `OPS-P1C-PIN` (`display_pin` drop signoff).

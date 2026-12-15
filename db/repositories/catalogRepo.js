@@ -338,6 +338,16 @@ async function savePackage({
 
 async function deletePackage(id, client = null) {
   const runner = client || db;
+  const refRes = await runner.query(
+    'SELECT 1 FROM public.bookings WHERE package_id = $1 LIMIT 1',
+    [id]
+  );
+  if (refRes.rows.length > 0) {
+    const err = new Error('Cannot delete a package that is referenced by existing bookings. Deactivate it instead.');
+    err.statusCode = 409;
+    err.code = 'PACKAGE_IN_USE';
+    throw err;
+  }
   const res = await runner.query('DELETE FROM public.packages WHERE id = $1 RETURNING *', [id]);
   return res.rows[0] || null;
 }

@@ -13,6 +13,7 @@
 
 const crypto = require('crypto');
 const adminSecurityService = require('./adminSecurityService');
+const orgScopeService = require('./orgScopeService');
 
 const STAFF_COOKIE_SESSION = 'cwp_stf_sess';
 const STAFF_COOKIE_CSRF = 'cwp_stf_csrf';
@@ -102,6 +103,7 @@ function buildActionPolicyMap() {
         readOnly: Boolean(cfg.readOnly),
         csrfExempt: Boolean(cfg.csrfExempt),
         requiredRole: cfg.requiredRole || null,
+        requiredPermissions: Array.isArray(cfg.requiredPermissions) ? Object.freeze([...cfg.requiredPermissions]) : null,
         buScoped: Boolean(cfg.buScoped),
         blockedStatus: cfg.blockedStatus || null,
         blockedError: cfg.blockedError || null,
@@ -142,30 +144,14 @@ function buildActionPolicyMap() {
     'getSolarPricingTiers',
     'getAddons',
     'getAdminSettings',
-    'getBookings',
-    'getAllBookings',
-    'getBookingCancellationPreview',
-    'getTempRouteAssignments',
-    'getDccDailyJobs',
-    'getStaffSequence',
-    'getDailyCleanReports',
     'getDashboardSummary',
-    'getSpecialJobs',
-    'getDailyCleanAssignments',
     'getAuditLogs',
     'getCustomerPackages',
     'getPackageRedemptionHistory',
     'getEligiblePackagesForBooking',
     'getCustomerServiceJobs',
-    'getCustomerTimeline',
-    'getConsumablesWatchlist',
-    'getDueConsumables',
     'getCustomerDccDetails',
     'getCustomerDccSubscriptions',
-    'getAllRoutes',
-    'getRoutes',
-    'getRouteDetails',
-    'getUnassignedDccVehicles',
     'getDailyRouteReconciliation',
     'getDesignationsList',
     'getStaffHierarchy',
@@ -182,6 +168,33 @@ function buildActionPolicyMap() {
     'getPaymentDetails'
   ], { actor: 'admin', readOnly: true });
 
+  // D-17 Scoped Read-Only actions (Stage 10.2)
+  register(['getCustomerProfile', 'getCustomerTimeline'], {
+    actor: 'admin',
+    readOnly: true,
+    requiredPermissions: ['crm.customers.read']
+  });
+  register(['getBookings', 'getAllBookings', 'getConsumablesWatchlist', 'getDueConsumables'], {
+    actor: 'admin',
+    readOnly: true,
+    requiredPermissions: ['ops.bookings.manage', 'ops.contracts.read']
+  });
+  register(['getBookingCancellationPreview'], {
+    actor: 'admin',
+    readOnly: true,
+    requiredPermissions: ['ops.bookings.manage', 'ops.contracts.manage']
+  });
+  register(['getDailyCleanReports', 'getDccDailyJobs', 'getSpecialJobs'], {
+    actor: 'admin',
+    readOnly: true,
+    requiredPermissions: ['ops.work.verify', 'ops.routes.manage', 'ops.bookings.manage', 'ops.staff.progress.view']
+  });
+  register(['getAllRoutes', 'getRoutes', 'getRouteDetails', 'getUnassignedDccVehicles', 'getTempRouteAssignments'], {
+    actor: 'admin',
+    readOnly: true,
+    requiredPermissions: ['ops.routes.manage', 'ops.work.verify', 'ops.bookings.manage']
+  });
+
   // Superadmin-only mutations
   register(['saveBusinessUnit'], { actor: 'admin', readOnly: false, requiredRole: 'superadmin' });
 
@@ -190,6 +203,40 @@ function buildActionPolicyMap() {
     'saveReceivingAccount',
     'reversePaymentAllocation'
   ], { actor: 'admin', readOnly: false, buScoped: true });
+
+  register(['getStaffSequence', 'getDailyCleanAssignments'], { actor: 'admin', readOnly: true });
+
+  // D-17 Scoped Admin Mutations (Stage 10.2)
+  register(['createBooking', 'createServiceJob', 'createServiceBooking', 'rescheduleServiceJob', 'bulkScheduleConsumables'], {
+    actor: 'admin',
+    readOnly: false,
+    requiredPermissions: ['ops.bookings.manage']
+  });
+  register(['updateBooking', 'cancelBooking', 'cancelAndSettleBooking'], {
+    actor: 'admin',
+    readOnly: false,
+    requiredPermissions: ['ops.bookings.manage', 'ops.contracts.manage']
+  });
+  register(['generateDccDailyJobs'], {
+    actor: 'admin',
+    readOnly: false,
+    requiredPermissions: ['ops.routes.manage', 'ops.bookings.manage']
+  });
+  register(['updateDailyCleanReportStatus', 'verifySpecialJob'], {
+    actor: 'admin',
+    readOnly: false,
+    requiredPermissions: ['ops.work.verify']
+  });
+  register(['assignSpecialJob', 'reassignSpecialJob'], {
+    actor: 'admin',
+    readOnly: false,
+    requiredPermissions: ['workforce.operations.assign', 'ops.bookings.manage']
+  });
+  register(['createTempRouteAssignment', 'endTempRouteAssignment'], {
+    actor: 'admin',
+    readOnly: false,
+    requiredPermissions: ['ops.routes.manage', 'workforce.operations.substitute']
+  });
 
   register([
     'saveLead',
@@ -217,26 +264,11 @@ function buildActionPolicyMap() {
     'saveAddon',
     'deleteAddon',
     'saveAdminSettings',
-    'createBooking',
-    'updateBooking',
-    'cancelBooking',
-    'cancelAndSettleBooking',
-    'createServiceJob',
-    'createServiceBooking',
-    'rescheduleServiceJob',
-    'bulkScheduleConsumables',
-    'createTempRouteAssignment',
-    'endTempRouteAssignment',
-    'generateDccDailyJobs',
-    'assignSpecialJob',
-    'reassignSpecialJob',
-    'verifySpecialJob',
     'deleteSpecialJob',
     'assignDailyCleanCustomer',
     'unassignDailyCleanCustomer',
     'assignCustomerService',
     'stopCustomerService',
-    'updateDailyCleanReportStatus',
     'deleteDailyCleanReport',
     'renewCustomerDccSubscription',
     'stopCustomerDccSubscription',
@@ -622,8 +654,28 @@ async function enforcePostApiPolicy(req, payload, resolvers) {
       return {
         allowed: false,
         status: 403,
-        body: { success: false, error: 'Forbidden: Superadmin role required' }
+        body: { success: false, code: 'ROLE_PERMISSION_DENIED', error: 'Forbidden: Superadmin role required' }
       };
+    }
+  }
+
+  if (auth.actor === 'admin' && Array.isArray(policy.requiredPermissions) && policy.requiredPermissions.length > 0) {
+    const rawRole = (auth.adminSess && (auth.adminSess.adminRole || auth.adminSess.role)) || 'superadmin';
+    const normRole = orgScopeService.normalizeRole(rawRole);
+    if (normRole !== 'superadmin') {
+      const rolePerms = orgScopeService.D17_ROLE_PERMISSIONS[normRole] || {};
+      const hasPerm = policy.requiredPermissions.some((p) => Boolean(rolePerms[p]));
+      if (!hasPerm) {
+        return {
+          allowed: false,
+          status: 403,
+          body: {
+            success: false,
+            code: 'ROLE_PERMISSION_DENIED',
+            error: `Forbidden: Role '${normRole}' lacks required D-17 permission (${policy.requiredPermissions.join(' | ')})`
+          }
+        };
+      }
     }
   }
 

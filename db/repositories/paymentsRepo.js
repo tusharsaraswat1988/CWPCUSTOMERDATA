@@ -370,12 +370,23 @@ async function recalculateBookingPaymentSummary(bookingId, client) {
   const confirmedPaid = Number(allocRes.rows[0]?.paid || 0);
   const totalAmt = Math.max(0, Number(booking.total_amount || 0));
 
-  // Preserve legacy_unverified classification when no real confirmed payments exist
-  if (booking.historical_classification === 'legacy_unverified' && confirmedPaid === 0) {
-    return booking;
-  }
-
   const dueAmt = Math.max(0, Number((totalAmt - confirmedPaid).toFixed(2)));
+
+  // Preserve legacy_unverified classification when no real confirmed payments exist,
+  // while still enforcing total_amount = paid_amount + due_amount.
+  if (booking.historical_classification === 'legacy_unverified' && confirmedPaid === 0) {
+    const updLegacy = await client.query(
+      `UPDATE public.bookings
+       SET paid_amount = 0,
+           due_amount = $2::numeric,
+           payment_status = CASE WHEN $2::numeric = 0 THEN 'unpaid' ELSE payment_status END,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $1
+       RETURNING *`,
+      [bookingId, dueAmt]
+    );
+    return updLegacy.rows[0] || booking;
+  }
   let nextPayStatus = 'unpaid';
   if (confirmedPaid > totalAmt && totalAmt >= 0) {
     nextPayStatus = 'overpaid';

@@ -1,0 +1,234 @@
+/**
+ * /api/v1/workforce Domain Router (Phase 7 — Objectives A, B, C, G)
+ *
+ * Enforces D-17 RBAC across Superadmin, BU Admin, City Manager, Supervisor,
+ * and Cleaner (/me/* self-scope for Staff PWA without financial exposure).
+ */
+'use strict';
+
+const { sendSuccess, sendError, readJsonBody } = require('./apiResponse');
+const orgScopeService = require('../../services/orgScopeService');
+const workforceMasterService = require('../../services/workforceMasterService');
+const attendanceShiftService = require('../../services/attendanceShiftService');
+const staffOperationsService = require('../../services/staffOperationsService');
+const operationalCalendarService = require('../../services/operationalCalendarService');
+
+const defaultWorkforce = workforceMasterService.createWorkforceMasterService();
+const defaultAttendance = attendanceShiftService.createAttendanceShiftService({ workforceMaster: defaultWorkforce });
+const defaultOperations = staffOperationsService.createStaffOperationsService({
+  workforceMaster: defaultWorkforce,
+  attendanceService: defaultAttendance
+});
+
+async function handleWorkforceRoute({ method, subPath, query, req, res, authContext, deps = {} }) {
+  if (!authContext || !authContext.actor) {
+    return sendError(res, 'Authentication required', 401, 'UNAUTHORIZED');
+  }
+
+  const scope = authContext.scope || orgScopeService.buildActorScope(authContext.actor);
+  const actorName = scope.username || scope.staffId || scope.actorId || 'system';
+  const wf = deps.workforceMaster || defaultWorkforce;
+  const att = deps.attendanceService || defaultAttendance;
+  const ops = deps.operationsService || defaultOperations;
+
+  // --- Staff PWA Self-Scope (/api/v1/workforce/me/*) ---
+  if (subPath === '/me/today' && method === 'GET') {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    const staffId = scope.staffId || authContext.actor.staffId;
+    const today = (query && query.get('date')) || operationalCalendarService.formatIstDate();
+    const profile = wf.store.staff.has(staffId) ? wf.getStaffProfile({ staffId, scope }) : null;
+    const myAttendance = att.listAttendance({ staffId, startDate: today, endDate: today, scope });
+    const myAssignments = ops.listMyAssignments({ staffId, date: today });
+    return sendSuccess(res, {
+      date: today,
+      profile: profile ? {
+        id: profile.id,
+        staffCode: profile.staffCode,
+        fullName: profile.fullName,
+        designationCode: profile.designationCode,
+        status: profile.status,
+        zoneId: profile.zoneId
+      } : null,
+      attendance: myAttendance[0] || null,
+      assignments: myAssignments
+    });
+  }
+
+  if (subPath === '/me/assignments' && method === 'GET') {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    const staffId = scope.staffId || authContext.actor.staffId;
+    const assignments = ops.listMyAssignments({ staffId, date: query && query.get('date') });
+    return sendSuccess(res, { assignments });
+  }
+
+  if (method === 'POST' && subPath.startsWith('/me/assignments/') && subPath.endsWith('/accept')) {
+    orgScopeService.assertPermission(scope, 'workforce.operations.self');
+    const staffId = scope.staffId || authContext.actor.staffId;
+    const assignmentId = subPath.slice('/me/assignments/'.length, -'/accept'.length);
+    const updated = ops.acceptAssignment({ assignmentId, staffId, scope });
+    return sendSuccess(res, { assignment: updated });
+  }
+
+  if (method === 'POST' && subPath === '/me/attendance/checkin') {
+    const body = await readJsonBody(req);
+    const staffId = scope.staffId || authContext.actor.staffId;
+    const record = att.checkIn({
+      staffId,
+      attendanceDate: body.attendanceDate || operationalCalendarService.formatIstDate(),
+      checkinAt: body.checkinAt || new Date().toISOString(),
+      deviceId: body.deviceId || null,
+      lat: body.lat ?? null,
+      lng: body.lng ?? null,
+      actor: actorName,
+      scope
+    });
+    return sendSuccess(res, { attendance: record }, 201);
+  }
+
+  if (method === 'POST' && subPath === '/me/attendance/checkout') {
+    const body = await readJsonBody(req);
+    const staffId = scope.staffId || authContext.actor.staffId;
+    const record = att.checkOut({
+      staffId,
+      attendanceDate: body.attendanceDate || operationalCalendarService.formatIstDate(),
+      checkoutAt: body.checkoutAt || new Date().toISOString(),
+      actor: actorName,
+      scope
+    });
+    return sendSuccess(res, { attendance: record });
+  }
+
+  // --- Objective A: Workforce Master ---
+  if (method === 'GET' && subPath === '/staff') {
+    const staff = wf.listStaff({
+      scope,
+      businessUnitId: query && query.get('businessUnitId'),
+      cityId: query && query.get('cityId'),
+      zoneId: query && query.get('zoneId'),
+      status: query && query.get('status')
+    });
+    return sendSuccess(res, { staff });
+  }
+
+  if (method === 'POST' && subPath === '/staff') {
+    const body = await readJsonBody(req);
+    const created = wf.registerStaff({ ...body, actor: actorName, scope });
+    return sendSuccess(res, created, 201);
+  }
+
+  if (method === 'GET' && subPath.startsWith('/staff/') && subPath.endsWith('/kyc')) {
+    const staffId = subPath.slice('/staff/'.length, -'/kyc'.length);
+    const documents = wf.listKycDocuments({ staffId, scope });
+    return sendSuccess(res, { documents });
+  }
+
+  if (method === 'POST' && subPath.startsWith('/staff/') && subPath.endsWith('/kyc')) {
+    const staffId = subPath.slice('/staff/'.length, -'/kyc'.length);
+    const body = await readJsonBody(req);
+    const doc = wf.addKycDocument({ ...body, staffId, actor: actorName, scope });
+    return sendSuccess(res, { document: doc }, 201);
+  }
+
+  if (method === 'POST' && subPath.startsWith('/staff/') && subPath.endsWith('/transfer')) {
+    const staffId = subPath.slice('/staff/'.length, -'/transfer'.length);
+    const body = await readJsonBody(req);
+    const result = wf.transferStaff({ ...body, staffId, actor: actorName, scope });
+    return sendSuccess(res, result);
+  }
+
+  if (method === 'POST' && subPath.startsWith('/staff/') && subPath.endsWith('/status')) {
+    const staffId = subPath.slice('/staff/'.length, -'/status'.length);
+    const body = await readJsonBody(req);
+    const staff = wf.updateEmploymentState({ ...body, staffId, actor: actorName, scope });
+    return sendSuccess(res, { staff });
+  }
+
+  if (method === 'GET' && subPath.startsWith('/staff/')) {
+    const staffId = subPath.slice('/staff/'.length);
+    const profile = wf.getStaffProfile({ staffId, scope });
+    return sendSuccess(res, { staff: profile });
+  }
+
+  // --- Objective B: Attendance & Shifts ---
+  if (method === 'GET' && subPath === '/attendance') {
+    orgScopeService.assertPermission(scope, 'workforce.staff.read');
+    const records = att.listAttendance({
+      staffId: query && query.get('staffId'),
+      businessUnitId: query && query.get('businessUnitId'),
+      startDate: query && query.get('startDate'),
+      endDate: query && query.get('endDate'),
+      scope
+    });
+    return sendSuccess(res, { records });
+  }
+
+  if (method === 'POST' && subPath === '/shifts') {
+    const body = await readJsonBody(req);
+    const shift = att.createShift({ ...body, scope });
+    return sendSuccess(res, { shift }, 201);
+  }
+
+  if (method === 'POST' && subPath === '/attendance/override') {
+    const body = await readJsonBody(req);
+    const record = att.overrideAttendance({ ...body, actor: actorName, scope });
+    return sendSuccess(res, { attendance: record });
+  }
+
+  if (method === 'POST' && subPath === '/attendance/verify') {
+    const body = await readJsonBody(req);
+    const record = att.verifyAttendance({ ...body, actor: actorName, scope });
+    return sendSuccess(res, { attendance: record });
+  }
+
+  if (method === 'POST' && subPath === '/leave-requests') {
+    const body = await readJsonBody(req);
+    const leaveRequest = att.requestLeave({ ...body, actor: actorName, scope });
+    return sendSuccess(res, { leaveRequest }, 201);
+  }
+
+  if (method === 'POST' && subPath.startsWith('/leave-requests/') && subPath.endsWith('/review')) {
+    const leaveRequestId = subPath.slice('/leave-requests/'.length, -'/review'.length);
+    const body = await readJsonBody(req);
+    const leaveRequest = att.reviewLeave({ ...body, leaveRequestId, actor: actorName, scope });
+    return sendSuccess(res, { leaveRequest });
+  }
+
+  // --- Objective C: Staff Operations ---
+  if (method === 'POST' && subPath === '/assignments') {
+    const body = await readJsonBody(req);
+    const assignment = ops.assignStaff({ ...body, actor: actorName, scope });
+    return sendSuccess(res, { assignment }, 201);
+  }
+
+  if (method === 'POST' && subPath === '/substitutions') {
+    const body = await readJsonBody(req);
+    const result = ops.substituteWorkOccurrence({ ...body, actor: actorName, scope });
+    return sendSuccess(res, result, 201);
+  }
+
+  if (method === 'GET' && subPath === '/unassigned-alerts') {
+    orgScopeService.assertPermission(scope, 'workforce.staff.read');
+    const alerts = ops.listUnassignedWorkAlerts({
+      businessUnitId: query && query.get('businessUnitId'),
+      cityId: query && query.get('cityId'),
+      scheduledDate: query && query.get('date'),
+      scope
+    });
+    return sendSuccess(res, { alerts });
+  }
+
+  if (method === 'GET' && subPath === '/workload') {
+    const workload = ops.getWorkloadSummary({
+      businessUnitId: query && query.get('businessUnitId'),
+      date: query && query.get('date'),
+      scope
+    });
+    return sendSuccess(res, { workload });
+  }
+
+  return false;
+}
+
+module.exports = {
+  handleWorkforceRoute
+};

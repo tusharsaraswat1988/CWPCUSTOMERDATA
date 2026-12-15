@@ -1,0 +1,77 @@
+@import "tailwindcss";
+
+/* ==========================================================================
+   CWP Admin V2 React Design System — Material Design 3 + CWP Brand Identity
+   Preserves Midnight Navy (#0E141B), Electric Cyan (#05EAF5), Off-white (#F5F7FB)
+   ========================================================================== */
+@font-face {
+  font-family: 'Material Symbols Outlined';
+  font-style: normal;
+  font-weight: 100 700;
+  font-display: block;
+  src: url('/fonts/material-symbols-outlined.woff2') format('woff2');
+}
+
+@theme {
+  --color-cwp-navy: #0E141B;
+  --color-cwp-navy-surface: #15202B;
+  --color-cwp-navy-elevated: #1D2B3A;
+  --color-cwp-cyan: #05EAF5;
+  --color-cwp-cyan-dark: #00B8C4;
+  --color-cwp-ground: #F5F7FB;
+  --color-cwp-primary: #2563EB;
+  --color-cwp-primary-hover: #1D4ED8;
+  --font-sans: 'Inter', 'Noto Sans Devanagari', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+:root {
+  --cwp-navy: #0E141B;
+  --cwp-cyan: #05EAF5;
+  --cwp-ground: #F5F7FB;
+  --md-sys-color-primary: #2563EB;
+  --md-sys-color-on-primary: #FFFFFF;
+  --md-sys-color-surface: #FFFFFF;
+  --md-sys-color-surface-container: #F5F7FB;
+  --md-sys-color-on-surface: #0F172A;
+  --md-sys-color-on-surface-variant: #475569;
+  --md-sys-color-outline: #CBD5E1;
+}
+
+.material-symbols-outlined {
+  font-family: 'Material Symbols Outlined';
+  font-weight: normal;
+  font-style: normal;
+  font-size: 20px;
+  line-height: 1;
+  letter-spacing: normal;
+  text-transform: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  word-wrap: normal;
+  direction: ltr;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+/* Native <dialog> scroll containment (Modern Web Guidance) */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog::backdrop {
+  background: rgba(14, 20, 27, 0.55);
+  backdrop-filter: blur(2px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Post-interaction validation feedback */
+input:user-invalid,
+select:user-invalid,
+textarea:user-invalid,
+[aria-invalid="true"] {
+  border-color: #E11D48;
+}

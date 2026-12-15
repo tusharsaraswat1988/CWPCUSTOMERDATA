@@ -4670,13 +4670,16 @@
       frequency,
       totalCount,
       totalAmount,
-      paymentStatus,
       startDate,
       endDate: endDate || null,
       status,
       notes: notes || null,
       reason: reason || (isOneTime && b.package_id ? 'Converted from AMC / Package to One-Time Cleaning' : 'Edited booking details')
     };
+    const origPayStatus = String(b.payment_status || 'unpaid').toLowerCase();
+    if (paymentStatus && paymentStatus !== origPayStatus) {
+      payload.paymentStatus = paymentStatus;
+    }
     if (locationId) payload.locationId = locationId;
 
     const staffField = document.getElementById('v2BkEditStaffField');
@@ -4706,7 +4709,9 @@
         }
       });
     } catch (err) {
-      showEditErr(err.message || 'Failed to update booking.');
+      const msg = err.message || 'Failed to update booking.';
+      showEditErr(msg);
+      showToast(msg, 'error');
     } finally {
       state.isSubmitting = false;
     }
@@ -4922,6 +4927,38 @@
     `;
   }
 
+  async function fetchAvailableSlots({ date, cityId, zoneId, businessUnitId, durationMinutes = 30 } = {}) {
+    const params = new URLSearchParams();
+    if (date) params.set('date', date);
+    if (cityId) params.set('cityId', cityId);
+    if (zoneId) params.set('zoneId', zoneId);
+    if (businessUnitId) params.set('businessUnitId', businessUnitId);
+    params.set('durationMinutes', String(durationMinutes));
+    const res = await fetch(`/api/v1/bookings/slots?${params.toString()}`, { credentials: 'same-origin' });
+    const json = await res.json();
+    if (!res.ok || !json.success) {
+      throw new Error((json.error && json.error.message) || 'Failed to load slots');
+    }
+    return json.data;
+  }
+
+  async function saveCalendarConfig(payload) {
+    const csrfMatch = document.cookie.match(/(?:^|;\s*)cwp_csrf=([^;]+)/);
+    const headers = { 'Content-Type': 'application/json' };
+    if (csrfMatch) headers['X-CSRF-Token'] = decodeURIComponent(csrfMatch[1]);
+    const res = await fetch('/api/v1/bookings/calendar/config', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify(payload || {})
+    });
+    const json = await res.json();
+    if (!res.ok || !json.success) {
+      throw new Error((json.error && json.error.message) || 'Failed to save calendar configuration');
+    }
+    return json.data && json.data.config;
+  }
+
   window.CWP_ADMIN_V2.bookings = {
     init,
     loadData,
@@ -4937,6 +4974,8 @@
     openCancelCentralBooking,
     navigateToBooking,
     navigateToStaffBookings,
+    fetchAvailableSlots,
+    saveCalendarConfig,
     getState: () => state
   };
 })(window);

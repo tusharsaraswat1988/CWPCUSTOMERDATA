@@ -738,6 +738,254 @@ async function revokeOtherTrustedDevices({ adminId = null, currentDeviceHash = n
   return { success: true, revokedCount: count };
 }
 
+/**
+ * Persistent Rate Limit & CAPTCHA Store (Package E — S-13).
+ * Survives process restarts and multi-replica deployments via public.auth_rate_limits.
+ * Fails closed when the backing repository/database is unavailable.
+ */
+function createPersistentRateLimitStore(rateLimitsRepo = require('../db/repositories/authRateLimitsRepo')) {
+  function assertRepo() {
+    if (!rateLimitsRepo || typeof rateLimitsRepo.getBucket !== 'function' || typeof rateLimitsRepo.upsertBucket !== 'function') {
+      const err = new Error('Persistent rate-limit repository unavailable');
+      err.statusCode = 503;
+      err.code = 'RATE_LIMIT_STORE_UNAVAILABLE';
+      throw err;
+    }
+  }
+
+  function evaluateBucketState(rec, maxFails, nowMs) {
+    if (!rec) return { locked: false, count: 0, recentlyLocked: false };
+    const lockedUntilMs = rec.locked_until ? new Date(rec.locked_until).getTime() : 0;
+    if (lockedUntilMs && nowMs < lockedUntilMs) {
+      return {
+        locked: true,
+        remainingSec: Math.ceil((lockedUntilMs - nowMs) / 1000),
+        count: Number(rec.attempt_count || 0),
+        recentlyLocked: true
+      };
+    }
+    if (lockedUntilMs && nowMs >= lockedUntilMs) {
+      return {
+        locked: false,
+        count: Math.max(CAPTCHA_TRIGGER_THRESHOLD, Math.floor(maxFails / 2)),
+        recentlyLocked: true
+      };
+    }
+    return {
+      locked: false,
+      count: Number(rec.attempt_count || 0),
+      recentlyLocked: !!rec.recently_locked
+    };
+  }
+
+  async function checkAdminLoginRateLimitPersistent({ clientIp = 'unknown', username = 'admin', hasTrustedDevice = false } = {}) {
+    assertRepo();
+    const ip = String(clientIp || 'unknown').trim();
+    const user = String(username || 'admin').trim().toLowerCase();
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    try {
+      const volKey = `vol:${ip}`;
+      const existingVol = await rateLimitsRepo.getBucket(volKey);
+      const volWindowStart = existingVol ? new Date(existingVol.window_start).getTime() : nowMs;
+      const inVolWindow = existingVol && (nowMs - volWindowStart <= ENDPOINT_VOL_WINDOW_MS);
+      const volCount = inVolWindow ? Number(existingVol.attempt_count || 0) + 1 : 1;
+      const nextWindowStart = inVolWindow ? new Date(volWindowStart).toISOString() : nowIso;
+
+      await rateLimitsRepo.upsertBucket({
+        bucketKey: volKey,
+        bucketType: 'endpoint_volume',
+        attemptCount: volCount,
+        firstFailAt: nextWindowStart,
+        windowStart: nextWindowStart,
+        expiresAt: new Date(nowMs + ENDPOINT_VOL_WINDOW_MS * 2).toISOString()
+      });
+
+      if (volCount > ENDPOINT_VOL_MAX) {
+        const retrySec = Math.max(10, Math.ceil((new Date(nextWindowStart).getTime() + ENDPOINT_VOL_WINDOW_MS - nowMs) / 1000));
+        return {
+          allowed: false,
+          remainingSec: retrySec,
+          captchaRequired: true,
+          reason: 'volume_limit',
+          error: `Too many requests. Please wait ${retrySec} seconds before trying again.`
+        };
+      }
+
+      const ipAcctRec = await rateLimitsRepo.getBucket(`ip_acct:${ip}:${user}`);
+      const ipAcctStatus = evaluateBucketState(ipAcctRec, IP_ACCT_MAX_FAILS, nowMs);
+      if (ipAcctStatus.locked) {
+        return {
+          allowed: false,
+          remainingSec: ipAcctStatus.remainingSec,
+          captchaRequired: true,
+          reason: 'ip_account_lockout',
+          error: `Too many failed login attempts. Please try again in ${Math.ceil(ipAcctStatus.remainingSec / 60)} minute(s).`
+        };
+      }
+
+      const ipRec = await rateLimitsRepo.getBucket(`ip:${ip}`);
+      const ipStatus = evaluateBucketState(ipRec, IP_MAX_FAILS, nowMs);
+      if (ipStatus.locked) {
+        return {
+          allowed: false,
+          remainingSec: ipStatus.remainingSec,
+          captchaRequired: true,
+          reason: 'ip_lockout',
+          error: `Too many failed login attempts from this network. Please try again in ${Math.ceil(ipStatus.remainingSec / 60)} minute(s).`
+        };
+      }
+
+      const acctRec = await rateLimitsRepo.getBucket(`acct:${user}`);
+      const acctCount = acctRec ? Number(acctRec.attempt_count || 0) : 0;
+
+      const captchaRequired =
+        ipAcctStatus.count >= CAPTCHA_TRIGGER_THRESHOLD ||
+        ipAcctStatus.recentlyLocked ||
+        ipStatus.count >= 4 ||
+        volCount >= 12 ||
+        (!hasTrustedDevice && acctCount >= ACCT_SOFT_CAPTCHA_THRESHOLD) ||
+        acctCount >= ACCT_SOFT_CAPTCHA_THRESHOLD;
+
+      return {
+        allowed: true,
+        captchaRequired,
+        failCount: ipAcctStatus.count,
+        persistent: true
+      };
+    } catch (err) {
+      // Fail closed on DB unavailability — never silently allow unlimited login attempts
+      return {
+        allowed: false,
+        remainingSec: 30,
+        captchaRequired: true,
+        reason: 'rate_limit_store_unavailable',
+        error: 'Authentication rate-limit verification unavailable. Please retry shortly.'
+      };
+    }
+  }
+
+  async function recordAdminLoginFailurePersistent({ clientIp = 'unknown', username = 'admin' } = {}) {
+    assertRepo();
+    const ip = String(clientIp || 'unknown').trim();
+    const user = String(username || 'admin').trim().toLowerCase();
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    const bump = async (bucketKey, bucketType, maxFails, cooldownMs) => {
+      if (typeof rateLimitsRepo.incrementBucketAttempt === 'function') {
+        const row = await rateLimitsRepo.incrementBucketAttempt({
+          bucketKey,
+          bucketType,
+          maxFails,
+          cooldownMs
+        });
+        const count = Number((row && row.attempt_count) || 1);
+        const locked = !!(row && row.locked_until && new Date(row.locked_until).getTime() > Date.now());
+        return { count, locked };
+      }
+      const existing = await rateLimitsRepo.getBucket(bucketKey);
+      const firstFailMs = existing ? new Date(existing.first_fail_at).getTime() : nowMs;
+      const expiredWindow = !existing || (nowMs - firstFailMs > cooldownMs * 2);
+      const count = expiredWindow ? 1 : Number(existing.attempt_count || 0) + 1;
+      const lockedUntil = count >= maxFails ? new Date(nowMs + cooldownMs).toISOString() : null;
+      const recentlyLocked = count >= maxFails ? true : !!(existing && existing.recently_locked);
+
+      await rateLimitsRepo.upsertBucket({
+        bucketKey,
+        bucketType,
+        attemptCount: count,
+        firstFailAt: expiredWindow ? nowIso : new Date(firstFailMs).toISOString(),
+        windowStart: nowIso,
+        lockedUntil,
+        recentlyLocked,
+        expiresAt: new Date(nowMs + cooldownMs * 3).toISOString()
+      });
+      return { count, locked: !!lockedUntil };
+    };
+
+    const ipAcct = await bump(`ip_acct:${ip}:${user}`, 'ip_account', IP_ACCT_MAX_FAILS, IP_ACCT_COOLDOWN_MS);
+    await bump(`ip:${ip}`, 'ip', IP_MAX_FAILS, IP_COOLDOWN_MS);
+    await bump(`acct:${user}`, 'account', 9999, IP_ACCT_COOLDOWN_MS * 2);
+
+    return {
+      ipAcctCount: ipAcct.count,
+      locked: ipAcct.locked,
+      captchaRequired: ipAcct.count >= CAPTCHA_TRIGGER_THRESHOLD
+    };
+  }
+
+  async function resetAdminLoginRateLimitPersistent({ clientIp = 'unknown', username = 'admin' } = {}) {
+    assertRepo();
+    const ip = String(clientIp || 'unknown').trim();
+    const user = String(username || 'admin').trim().toLowerCase();
+    await rateLimitsRepo.deleteBucket(`ip_acct:${ip}:${user}`);
+    await rateLimitsRepo.deleteBucket(`ip:${ip}`);
+    await rateLimitsRepo.deleteBucket(`acct:${user}`);
+  }
+
+  async function generateCaptchaChallengePersistent({ clientIp = 'unknown', username = 'admin' } = {}) {
+    assertRepo();
+    const ip = String(clientIp || 'unknown').trim();
+    const user = String(username || 'admin').trim().toLowerCase();
+    const nowMs = Date.now();
+    const challengeId = crypto.randomUUID();
+
+    const a = crypto.randomInt(6, 29);
+    const b = crypto.randomInt(3, 19);
+    const answer = a + b;
+    const prompt = `What is ${a} + ${b}?`;
+    const answerHash = hashCaptchaAnswer(challengeId, answer);
+
+    await rateLimitsRepo.upsertBucket({
+      bucketKey: `captcha:${challengeId}`,
+      bucketType: 'captcha_challenge',
+      attemptCount: 0,
+      firstFailAt: new Date(nowMs).toISOString(),
+      windowStart: new Date(nowMs).toISOString(),
+      expiresAt: new Date(nowMs + CAPTCHA_TTL_MS).toISOString(),
+      metadata: { answerHash, clientIp: ip, username: user, used: false }
+    });
+
+    return { success: true, challengeId, prompt, expiresInSec: Math.floor(CAPTCHA_TTL_MS / 1000) };
+  }
+
+  async function verifyCaptchaChallengePersistent({ challengeId, answer, clientIp = 'unknown', username = 'admin' } = {}) {
+    assertRepo();
+    if (!challengeId || answer === undefined || answer === null || String(answer).trim() === '') {
+      return { valid: false, error: 'Security verification answer is required.' };
+    }
+    const bucketKey = `captcha:${String(challengeId).trim()}`;
+    const rec = await rateLimitsRepo.getBucket(bucketKey);
+    if (!rec || !rec.metadata) {
+      return { valid: false, error: 'Security challenge expired or invalid. Please refresh.' };
+    }
+    const meta = rec.metadata;
+    if (meta.used) {
+      return { valid: false, error: 'Security challenge has already been used.' };
+    }
+    if (meta.clientIp !== String(clientIp || 'unknown').trim() || meta.username !== String(username || 'admin').trim().toLowerCase()) {
+      return { valid: false, error: 'Security challenge does not match this login session.' };
+    }
+    const expected = hashCaptchaAnswer(challengeId, answer);
+    const valid = crypto.timingSafeEqual(Buffer.from(expected, 'utf8'), Buffer.from(String(meta.answerHash), 'utf8'));
+    await rateLimitsRepo.deleteBucket(bucketKey);
+    if (!valid) {
+      return { valid: false, error: 'Incorrect security answer. Please try again.' };
+    }
+    return { valid: true };
+  }
+
+  return {
+    checkAdminLoginRateLimitPersistent,
+    recordAdminLoginFailurePersistent,
+    resetAdminLoginRateLimitPersistent,
+    generateCaptchaChallengePersistent,
+    verifyCaptchaChallengePersistent
+  };
+}
+
 module.exports = {
   ADMIN_IDLE_TIMEOUT_MS,
   ADMIN_ABSOLUTE_TTL_MS,
@@ -769,5 +1017,6 @@ module.exports = {
   listTrustedDevicesForUI,
   renameTrustedDeviceByRef,
   revokeTrustedDeviceByRef,
-  revokeOtherTrustedDevices
+  revokeOtherTrustedDevices,
+  createPersistentRateLimitStore
 };

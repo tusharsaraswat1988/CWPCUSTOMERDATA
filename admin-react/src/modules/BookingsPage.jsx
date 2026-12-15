@@ -1,0 +1,1761 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link, useSearch } from 'wouter';
+import {
+  postAction,
+  restRequest,
+  formatCurrency,
+  formatIstDate,
+  extractIstDate,
+  shiftIstDate,
+  formatIstDateTime,
+} from '../lib/apiClient';
+import { useAuth } from '../lib/authContext';
+import {
+  buildDrillDownHref,
+  matchesOrgScopeParams,
+  parseDrillDownSearch,
+  updateCurrentQueryParams,
+} from '../lib/drillDown';
+import {
+  Button,
+  Card,
+  DataTable,
+  Dialog,
+  Drawer,
+  Input,
+  KpiCard,
+  Select,
+  StatusBadge,
+  Tabs,
+  Textarea,
+  statusToneFor,
+  useToast,
+} from '../components/ui';
+import {
+  DatabaseUnavailableCard,
+  DrillDownScopeBanner,
+  NotIntegratedNotice,
+  PersistenceStatusPill,
+} from '../components/OperationalStatePanel';
+
+const BOOKING_STATUS_OPTIONS = [
+  { value: 'all', label: 'All Booking Statuses' },
+  { value: 'active', label: 'Active' },
+  { value: 'paused', label: 'Paused' },
+  { value: 'completed', label: 'Completed' },
+  { value: 'cancelled', label: 'Cancelled' },
+  { value: 'expired', label: 'Expired' },
+];
+
+const PAYMENT_STATUS_OPTIONS = [
+  { value: 'all', label: 'All Payment Statuses' },
+  { value: 'unpaid', label: 'Unpaid' },
+  { value: 'partial', label: 'Partial' },
+  { value: 'paid', label: 'Paid' },
+  { value: 'overpaid', label: 'Overpaid' },
+  { value: 'legacy_unverified', label: 'Legacy Unverified' },
+];
+
+const CATEGORY_OPTIONS = [
+  { value: 'all', label: 'All Service Categories' },
+  { value: 'dcc', label: 'Daily Car Cleaning (DCC)' },
+  { value: 'car_wash', label: 'Car Wash' },
+  { value: 'solar', label: 'Solar Panel Cleaning' },
+  { value: 'detailing', label: 'Detailing' },
+];
+
+const ASSIGNED_OPTIONS = [
+  { value: 'all', label: 'All Assignment States' },
+  { value: 'assigned', label: 'Assigned' },
+  { value: 'unassigned', label: 'Unassigned Only' },
+];
+
+const CATEGORY_LABELS = {
+  dcc: 'Daily Car Cleaning',
+  car_wash: 'Car Wash',
+  solar: 'Solar Cleaning',
+  detailing: 'Detailing',
+};
+
+function normalizeCategory(raw) {
+  const s = String(raw || '').toLowerCase().trim();
+  if (s === 'daily_car_cleaning' || s === 'dcc') return 'dcc';
+  if (s === 'car_washing' || s === 'car_wash') return 'car_wash';
+  if (s === 'solar_cleaning' || s === 'solar') return 'solar';
+  if (s === 'interior_detailing' || s === 'exterior_detailing' || s === 'detailing') return 'detailing';
+  return s || 'unknown';
+}
+
+function getBookingCategory(b) {
+  if (!b) return 'unknown';
+  if (b.resolved_category) return normalizeCategory(b.resolved_category);
+  if (b.service_category) return normalizeCategory(b.service_category);
+  if (b.frequency === 'daily' || b.frequency === 'alternate') return 'dcc';
+  if (b.asset_type === 'solar') return 'solar';
+  return normalizeCategory(b.service_name || b.package_name);
+}
+
+function isBookingAssigned(b) {
+  if (!b) return false;
+  return Boolean(b.route_id || b.assigned_dcc_staff_id);
+}
+
+function formatPaymentStatusLabel(raw) {
+  const val = String(raw || 'unpaid').toLowerCase();
+  if (val === 'legacy_unverified') return 'Legacy Unverified';
+  return val.replace(/_/g, ' ').replace(/\b\w/g, (m) => m.toUpperCase());
+}
+
+function staffMatchesCategory(staff, category) {
+  if (!staff) return false;
+  const active = staff.is_active === true || staff.active === true || staff.isActive === true || staff.active === 'Yes';
+  if (!active || String(staff.status || '').toLowerCase() === 'inactive') return false;
+  if (category === 'dcc') return staff.can_dcc !== false && Boolean(staff.can_dcc ?? true);
+  if (category === 'car_wash') return Boolean(staff.can_wash ?? staff.can_car_wash ?? true);
+  if (category === 'solar') return Boolean(staff.can_solar ?? true);
+  if (category === 'detailing') return Boolean(staff.can_detailing ?? true);
+  return true;
+}
+
+export default function BookingsPage() {
+  const { hasPermission } = useAuth();
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const wouterSearch = useSearch();
+
+  const canManageBookings = hasPermission('ops.bookings.manage');
+  const canReadCustomers = hasPermission('crm.customers.read');
+  const canAssignWork = hasPermission('workforce.operations.assign') || canManageBookings;
+
+  const urlParams = useMemo(() => parseDrillDownSearch(wouterSearch), [wouterSearch]);
+
+  const [activeTab, setActiveTab] = useState(urlParams.tab || 'list');
+  const [search, setSearch] = useState(urlParams.search || '');
+  const [statusFilter, setStatusFilter] = useState(urlParams.status || 'all');
+  const [paymentFilter, setPaymentFilter] = useState(urlParams.paymentStatus || 'all');
+  const [categoryFilter, setCategoryFilter] = useState(urlParams.category || 'all');
+  const [assignedFilter, setAssignedFilter] = useState(urlParams.assigned || 'all');
+  const [calendarDate, setCalendarDate] = useState(urlParams.date || formatIstDate());
+  const [orgScope, setOrgScope] = useState({
+    businessUnitId: urlParams.businessUnitId || '',
+    cityId: urlParams.cityId || '',
+    zoneId: urlParams.zoneId || '',
+  });
+
+  useEffect(() => {
+    if (urlParams.tab) setActiveTab(urlParams.tab);
+    if (urlParams.search !== undefined) setSearch(urlParams.search);
+    if (urlParams.status) setStatusFilter(urlParams.status);
+    if (urlParams.paymentStatus) setPaymentFilter(urlParams.paymentStatus);
+    if (urlParams.category) setCategoryFilter(urlParams.category);
+    if (urlParams.assigned) setAssignedFilter(urlParams.assigned);
+    if (urlParams.date) setCalendarDate(urlParams.date);
+    setOrgScope({
+      businessUnitId: urlParams.businessUnitId || '',
+      cityId: urlParams.cityId || '',
+      zoneId: urlParams.zoneId || '',
+    });
+  }, [urlParams]);
+
+  // Selection & Modals
+  const [selectedBooking, setSelectedBooking] = useState(null);
+  const [editModalBooking, setEditModalBooking] = useState(null);
+  const [editForm, setEditForm] = useState({ status: 'active', frequency: '', startDate: '', endDate: '', notes: '', reason: '' });
+
+  const [cancelBookingTarget, setCancelBookingTarget] = useState(null);
+  const [cancelForm, setCancelForm] = useState({ reason: '', remarks: '', settlementMode: 'keep', settledAmount: '' });
+
+  const [scheduleJobTarget, setScheduleJobTarget] = useState(null);
+  const [scheduleJobForm, setScheduleJobForm] = useState({ scheduledDate: formatIstDate(), assignedStaffId: '', notes: '' });
+
+  const [assignJobTarget, setAssignJobTarget] = useState(null);
+  const [assignStaffId, setAssignStaffId] = useState('');
+
+  const [rescheduleTarget, setRescheduleTarget] = useState(null);
+  const [rescheduleForm, setRescheduleForm] = useState({ scheduledDate: formatIstDate(), scheduledTime: '', staffId: '', reason: '' });
+
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createForm, setCreateForm] = useState({
+    customerId: '',
+    assetType: 'vehicle',
+    vehicleId: '',
+    solarId: '',
+    locationId: '',
+    mode: 'package',
+    packageId: '',
+    serviceId: '',
+    frequency: 'monthly',
+    assignedDccStaffId: '',
+    startDate: formatIstDate(),
+    endDate: '',
+    notes: '',
+  });
+
+  // Primary Data Queries
+  const bookingsQuery = useQuery({
+    queryKey: ['bookings'],
+    queryFn: () => postAction('getBookings', {}),
+    staleTime: 25_000,
+  });
+
+  const jobsQuery = useQuery({
+    queryKey: ['special-jobs', 'bookings-view'],
+    queryFn: () => postAction('getSpecialJobs', {}),
+    staleTime: 25_000,
+  });
+
+  const unassignedDccQuery = useQuery({
+    queryKey: ['unassigned-dcc-vehicles'],
+    queryFn: () => postAction('getUnassignedDccVehicles', {}),
+    staleTime: 30_000,
+  });
+
+  const staffQuery = useQuery({
+    queryKey: ['staff-list', 'active'],
+    queryFn: () => postAction('getStaffList', { activeOnly: true }),
+    staleTime: 120_000,
+  });
+
+  const packagesQuery = useQuery({
+    queryKey: ['package-catalog'],
+    queryFn: () => postAction('getPackageCatalog', {}),
+    staleTime: 120_000,
+  });
+
+  const servicesQuery = useQuery({
+    queryKey: ['services-catalog'],
+    queryFn: () => postAction('getServices', {}),
+    staleTime: 120_000,
+  });
+
+  const customersQuery = useQuery({
+    queryKey: ['customers', 'booking-picker'],
+    queryFn: () => postAction('getAllCustomers', {}),
+    enabled: canReadCustomers && createOpen,
+    staleTime: 60_000,
+  });
+
+  const createCustomerProfileQuery = useQuery({
+    queryKey: ['customer-profile', createForm.customerId],
+    queryFn: () => postAction('getCustomerProfile', { customerId: createForm.customerId }),
+    enabled: canReadCustomers && createOpen && Boolean(createForm.customerId),
+  });
+
+  const selectedCustomerProfileQuery = useQuery({
+    queryKey: ['customer-profile', selectedBooking?.customer_id],
+    queryFn: () => postAction('getCustomerProfile', { customerId: selectedBooking.customer_id }),
+    enabled: canReadCustomers && Boolean(selectedBooking?.customer_id),
+  });
+
+  const cancelPreviewQuery = useQuery({
+    queryKey: ['booking-cancel-preview', cancelBookingTarget?.id],
+    queryFn: () => postAction('getBookingCancellationPreview', { bookingId: cancelBookingTarget.id }),
+    enabled: Boolean(cancelBookingTarget?.id) && canManageBookings,
+  });
+
+  const readinessQuery = useQuery({
+    queryKey: ['command-centre-readiness', 'bookings'],
+    queryFn: () => restRequest('/api/v1/command-centre/overview'),
+    staleTime: 60_000,
+  });
+
+  const bookings = bookingsQuery.data?.bookings || [];
+  const bookingsPersistence = bookingsQuery.data?.persistenceMode || (bookingsQuery.isSuccess ? 'postgresql' : 'unknown');
+  const jobs = jobsQuery.data?.jobs || [];
+  const unassignedDccVehicles = unassignedDccQuery.data?.vehicles || [];
+  const staffList = staffQuery.data?.staff || staffQuery.data?.staffList || [];
+  const packages = packagesQuery.data?.packages || packagesQuery.data?.catalog || [];
+  const services = servicesQuery.data?.services || [];
+  const customers = customersQuery.data?.customers || [];
+
+  const pendingMigrations = readinessQuery.data?.readiness?.pendingMigrations || [];
+  const migration053Pending = pendingMigrations.includes('053') || pendingMigrations.length === 0;
+
+  // Derived Filtered Bookings
+  const filteredBookings = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return bookings.filter((b) => {
+      if (!matchesOrgScopeParams(b, orgScope)) return false;
+      if (statusFilter !== 'all' && String(b.status || '').toLowerCase() !== statusFilter) return false;
+      if (paymentFilter !== 'all' && String(b.payment_status || 'unpaid').toLowerCase() !== paymentFilter) return false;
+      const cat = getBookingCategory(b);
+      if (categoryFilter !== 'all' && cat !== categoryFilter) return false;
+      const assigned = isBookingAssigned(b);
+      if (assignedFilter === 'unassigned' && assigned) return false;
+      if (assignedFilter === 'assigned' && !assigned) return false;
+      if (urlParams.date && activeTab === 'list') {
+        const s = extractIstDate(b.start_date);
+        const e = extractIstDate(b.end_date);
+        if (s && s > urlParams.date) return false;
+        if (e && e < urlParams.date) return false;
+      }
+      if (q) {
+        const hay = [
+          b.customer_name,
+          b.customer_phone,
+          b.customer_code,
+          b.booking_code,
+          b.registration_no,
+          b.package_name,
+          b.service_name,
+          b.route_name,
+          b.location_label,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [bookings, orgScope, statusFilter, paymentFilter, categoryFilter, assignedFilter, search, urlParams.date, activeTab]);
+
+  // 7-day Calendar Strip around calendarDate
+  const calendarDays = useMemo(() => {
+    const days = [];
+    for (let offset = -2; offset <= 4; offset += 1) {
+      const ymd = shiftIstDate(calendarDate, offset);
+      const dayJobs = jobs.filter((j) => matchesOrgScopeParams(j, orgScope) && extractIstDate(j.scheduled_date) === ymd);
+      const dayActiveBookings = bookings.filter((b) => {
+        if (!matchesOrgScopeParams(b, orgScope)) return false;
+        if (String(b.status || '').toLowerCase() !== 'active') return false;
+        const s = extractIstDate(b.start_date);
+        const e = extractIstDate(b.end_date);
+        if (s && ymd < s) return false;
+        if (e && ymd > e) return false;
+        return true;
+      });
+      days.push({
+        ymd,
+        jobsCount: dayJobs.length,
+        unassignedCount: dayJobs.filter((j) => !j.assigned_staff_id && !['cancelled', 'verified', 'completed'].includes(j.status)).length,
+        activeBookingsCount: dayActiveBookings.length,
+      });
+    }
+    return days;
+  }, [calendarDate, jobs, bookings, orgScope]);
+
+  const jobsForCalendarDate = useMemo(() => {
+    return jobs.filter((j) => {
+      if (!matchesOrgScopeParams(j, orgScope)) return false;
+      if (extractIstDate(j.scheduled_date) !== calendarDate) return false;
+      if (categoryFilter !== 'all' && normalizeCategory(j.service_category) !== categoryFilter) return false;
+      return true;
+    });
+  }, [jobs, calendarDate, orgScope, categoryFilter]);
+
+  const unassignedJobs = useMemo(() => {
+    return jobs.filter(
+      (j) =>
+        matchesOrgScopeParams(j, orgScope) &&
+        !j.assigned_staff_id &&
+        !['cancelled', 'verified', 'completed'].includes(String(j.status || '').toLowerCase())
+    );
+  }, [jobs, orgScope]);
+
+  // KPI Counters (strictly from real PG rows)
+  const kpis = useMemo(() => {
+    const scoped = bookings.filter((b) => matchesOrgScopeParams(b, orgScope));
+    const active = scoped.filter((b) => String(b.status || '').toLowerCase() === 'active').length;
+    const unpaidOrPartial = scoped.filter((b) =>
+      ['unpaid', 'partial', 'legacy_unverified'].includes(String(b.payment_status || 'unpaid').toLowerCase())
+    ).length;
+    const totalDue = scoped
+      .filter((b) => String(b.status || '').toLowerCase() !== 'cancelled')
+      .reduce((acc, b) => acc + Math.max(0, Number(b.total_amount || 0) - Number(b.paid_amount || 0)), 0);
+    return {
+      total: scoped.length,
+      active,
+      unpaidOrPartial,
+      totalDue,
+      unassignedQueue: unassignedJobs.length + unassignedDccVehicles.length,
+    };
+  }, [bookings, orgScope, unassignedJobs.length, unassignedDccVehicles.length]);
+
+  // Sync URL on interactive tab/filter updates
+  function syncFilterState(patch) {
+    updateCurrentQueryParams({
+      tab: patch.tab ?? activeTab,
+      status: patch.status ?? statusFilter,
+      paymentStatus: patch.paymentStatus ?? paymentFilter,
+      category: patch.category ?? categoryFilter,
+      assigned: patch.assigned ?? assignedFilter,
+      date: patch.date ?? calendarDate,
+      search: patch.search ?? search,
+    });
+  }
+
+  function clearAllFilters() {
+    setSearch('');
+    setStatusFilter('all');
+    setPaymentFilter('all');
+    setCategoryFilter('all');
+    setAssignedFilter('all');
+    setOrgScope({ businessUnitId: '', cityId: '', zoneId: '' });
+    setCalendarDate(formatIstDate());
+    updateCurrentQueryParams({
+      tab: activeTab,
+      status: '',
+      paymentStatus: '',
+      category: '',
+      assigned: '',
+      date: '',
+      search: '',
+      businessUnitId: '',
+      cityId: '',
+      zoneId: '',
+    });
+  }
+
+  // Mutations
+  const updateBookingMutation = useMutation({
+    mutationFn: (body) => postAction('updateBooking', body),
+    onSuccess: (res) => {
+      toast.success('Booking updated in PostgreSQL.');
+      queryClient.invalidateQueries({ queryKey: ['bookings'] });
+      if (selectedBooking && res?.booking && selectedBooking.id === res.booking.id) {
+        setSelectedBooking((prev) => ({ ...prev, ...res.booking }));
+      }
+      setEditModalBooking(null);
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to update booking'),
+  });
+
+  const cancelBookingMutation = useMutation({
+    mutationFn: (body) => postAction('cancelAndSettleBooking', body),
+    onSuccess: () => {
+      toast.success('Booking cancelled & settled cleanly.');
+      queryClient.invalidateQueries({ queryKey: ['bookings'] });
+      queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
+      setCancelBookingTarget(null);
+      setSelectedBooking(null);
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to cancel booking'),
+  });
+
+  const createServiceJobMutation = useMutation({
+    mutationFn: (body) => postAction('createServiceJob', body),
+    onSuccess: () => {
+      toast.success('Service visit scheduled.');
+      queryClient.invalidateQueries({ queryKey: ['bookings'] });
+      queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
+      setScheduleJobTarget(null);
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to schedule visit'),
+  });
+
+  const assignJobMutation = useMutation({
+    mutationFn: (body) => postAction('assignSpecialJob', body),
+    onSuccess: () => {
+      toast.success('Staff assigned to service job.');
+      queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
+      setAssignJobTarget(null);
+      setAssignStaffId('');
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to assign job'),
+  });
+
+  const rescheduleJobMutation = useMutation({
+    mutationFn: (body) => postAction('rescheduleServiceJob', body),
+    onSuccess: () => {
+      toast.success('Service job rescheduled.');
+      queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
+      setRescheduleTarget(null);
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to reschedule job'),
+  });
+
+  const createBookingMutation = useMutation({
+    mutationFn: (body) => postAction('createBooking', body),
+    onSuccess: () => {
+      toast.success('Booking created in PostgreSQL (server-side pricing applied).');
+      queryClient.invalidateQueries({ queryKey: ['bookings'] });
+      queryClient.invalidateQueries({ queryKey: ['unassigned-dcc-vehicles'] });
+      setCreateOpen(false);
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to create booking'),
+  });
+
+  const openEditModal = (booking) => {
+    setEditModalBooking(booking);
+    setEditForm({
+      status: booking.status || 'active',
+      frequency: booking.frequency || '',
+      startDate: extractIstDate(booking.start_date) || '',
+      endDate: extractIstDate(booking.end_date) || '',
+      notes: booking.notes || '',
+      reason: '',
+    });
+  };
+
+  const openScheduleModal = (booking) => {
+    setScheduleJobTarget(booking);
+    setScheduleJobForm({
+      scheduledDate: formatIstDate(),
+      assignedStaffId: '',
+      notes: '',
+    });
+  };
+
+  const handleSubmitCreateBooking = (e) => {
+    e.preventDefault();
+    if (!createForm.customerId) return toast.error('Select a customer');
+    if (createForm.mode === 'package' && !createForm.packageId) return toast.error('Select a package');
+    if (createForm.mode === 'service' && !createForm.serviceId) return toast.error('Select a service');
+    if (createForm.assetType === 'vehicle' && !createForm.vehicleId) return toast.error('Select a vehicle asset');
+    if (createForm.assetType === 'solar' && !createForm.solarId) return toast.error('Select a solar installation');
+    if (!createForm.locationId) return toast.error('Select a service location');
+
+    const payload = {
+      customerId: createForm.customerId,
+      assetType: createForm.assetType,
+      vehicleId: createForm.assetType === 'vehicle' ? createForm.vehicleId : undefined,
+      solarId: createForm.assetType === 'solar' ? createForm.solarId : undefined,
+      locationId: createForm.locationId,
+      packageId: createForm.mode === 'package' ? createForm.packageId : undefined,
+      serviceId: createForm.mode === 'service' ? createForm.serviceId : undefined,
+      frequency: createForm.frequency || undefined,
+      assignedDccStaffId: createForm.assignedDccStaffId || undefined,
+      startDate: createForm.startDate || formatIstDate(),
+      endDate: createForm.endDate || undefined,
+      notes: createForm.notes || undefined,
+    };
+    createBookingMutation.mutate(payload);
+  };
+
+  const bookingColumns = [
+    {
+      key: 'customer',
+      label: 'Customer & Asset',
+      sortable: true,
+      sortValue: (b) => b.customer_name || '',
+      render: (b) => (
+        <div>
+          <p className="font-semibold text-slate-900">{b.customer_name || '—'}</p>
+          <p className="text-xs text-slate-500">
+            {b.customer_phone || b.customer_code || '—'} ·{' '}
+            {b.asset_type === 'solar'
+              ? `Solar (${b.panel_count || '?'} panels)`
+              : b.registration_no || 'Vehicle'}
+          </p>
+        </div>
+      ),
+    },
+    {
+      key: 'service',
+      label: 'Package / Service',
+      sortable: true,
+      sortValue: (b) => b.package_name || b.service_name || '',
+      render: (b) => {
+        const cat = getBookingCategory(b);
+        return (
+          <div>
+            <p className="font-medium text-slate-900">{b.package_name || b.service_name || 'Service Booking'}</p>
+            <p className="text-xs text-slate-500">
+              {CATEGORY_LABELS[cat] || cat} · {b.frequency || 'one_time'} · Rem{' '}
+              <span className="font-semibold text-slate-700">{b.remaining_count ?? 0}/{b.total_count ?? 0}</span>
+            </p>
+          </div>
+        );
+      },
+    },
+    {
+      key: 'bookingStatus',
+      label: 'Booking Status',
+      sortable: true,
+      sortValue: (b) => b.status || '',
+      render: (b) => (
+        <div className="space-y-1">
+          <StatusBadge label={b.status || 'active'} tone={statusToneFor(b.status)} dot />
+          <p className="text-[11px] text-slate-500">
+            {extractIstDate(b.start_date) || '—'} → {extractIstDate(b.end_date) || 'Open'}
+          </p>
+        </div>
+      ),
+    },
+    {
+      key: 'paymentStatus',
+      label: 'Payment Status',
+      sortable: true,
+      sortValue: (b) => b.payment_status || 'unpaid',
+      render: (b) => {
+        const paid = Number(b.paid_amount || 0);
+        const total = Number(b.total_amount || 0);
+        const due = Math.max(0, total - paid);
+        const payStatus = String(b.payment_status || 'unpaid').toLowerCase();
+        const tone = payStatus === 'paid' ? 'success' : payStatus === 'partial' ? 'warning' : payStatus === 'legacy_unverified' ? 'info' : 'danger';
+        return (
+          <div className="space-y-1">
+            <StatusBadge label={formatPaymentStatusLabel(payStatus)} tone={tone} />
+            <p className="text-[11px] text-slate-600 tabular-nums">
+              {formatCurrency(total)} {due > 0 ? `(Due ${formatCurrency(due)})` : ''}
+            </p>
+          </div>
+        );
+      },
+    },
+    {
+      key: 'assignment',
+      label: 'Route / Assignment',
+      render: (b) => {
+        if (b.route_name) {
+          return (
+            <div>
+              <StatusBadge label={b.route_name} tone="info" />
+              <p className="text-[11px] text-slate-500 mt-0.5">{b.assigned_dcc_staff_name || 'Unstaffed route'}</p>
+            </div>
+          );
+        }
+        if (b.assigned_dcc_staff_name) {
+          return <span className="text-xs font-medium text-slate-700">{b.assigned_dcc_staff_name}</span>;
+        }
+        return <StatusBadge label="Unassigned" tone="warning" />;
+      },
+    },
+  ];
+
+  const customerAssets = createCustomerProfileQuery.data?.profile;
+  const selectedProfile = selectedCustomerProfileQuery.data?.profile;
+  const selectedBookingConsumables = useMemo(() => {
+    if (!selectedBooking || !selectedProfile?.consumables) return [];
+    return selectedProfile.consumables.filter((c) => String(c.booking_id) === String(selectedBooking.id));
+  }, [selectedBooking, selectedProfile]);
+
+  const selectedBookingJobs = useMemo(() => {
+    if (!selectedBooking) return [];
+    return jobs.filter((j) => String(j.booking_id) === String(selectedBooking.id));
+  }, [selectedBooking, jobs]);
+
+  const dccStaffOptions = useMemo(
+    () => [
+      { value: '', label: 'Select DCC staff…' },
+      ...staffList
+        .filter((s) => staffMatchesCategory(s, 'dcc'))
+        .map((s) => ({ value: s.id, label: `${s.name} (${s.staff_code || s.id.slice(0, 6)})` })),
+    ],
+    [staffList]
+  );
+
+  const selectedPackageObj = useMemo(
+    () => packages.find((p) => String(p.id) === String(createForm.packageId)),
+    [packages, createForm.packageId]
+  );
+  const selectedServiceObj = useMemo(
+    () => services.find((s) => String(s.id) === String(createForm.serviceId)),
+    [services, createForm.serviceId]
+  );
+  const createRequiresDccStaff = useMemo(() => {
+    if (createForm.mode === 'package' && selectedPackageObj) {
+      return Boolean(
+        selectedPackageObj.items?.some((it) => it.service_category === 'dcc' || it.category === 'dcc') ||
+          String(selectedPackageObj.name || '').toLowerCase().includes('dcc')
+      );
+    }
+    return selectedServiceObj?.category === 'dcc';
+  }, [createForm.mode, selectedPackageObj, selectedServiceObj]);
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900">Bookings & Calendar</h1>
+            <PersistenceStatusPill persistenceMode={bookingsPersistence} sourceLabel="bookings" />
+          </div>
+          <p className="text-sm text-slate-600 mt-1">
+            Bookings lifecycle, separated payment vs booking statuses, IST operational calendar, and unassigned dispatch queues.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Link href="/operations">
+            <Button variant="secondary" icon="engineering">
+              Operations & DCC
+            </Button>
+          </Link>
+          {canManageBookings ? (
+            <Button variant="primary" icon="add_circle" onClick={() => setCreateOpen(true)}>
+              New Booking
+            </Button>
+          ) : null}
+        </div>
+      </div>
+
+      <DrillDownScopeBanner
+        params={{
+          date: urlParams.date,
+          status: statusFilter,
+          paymentStatus: paymentFilter,
+          category: categoryFilter,
+          assigned: assignedFilter,
+          ...orgScope,
+        }}
+        onClear={clearAllFilters}
+      />
+
+      {/* KPI Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <KpiCard label="Total Bookings" value={kpis.total} hint="PostgreSQL central bookings" icon="event_note" />
+        <KpiCard label="Active Bookings" value={kpis.active} hint="Currently live service schedules" icon="check_circle" tone="success" />
+        <KpiCard
+          label="Unpaid / Partial"
+          value={kpis.unpaidOrPartial}
+          hint={`Outstanding ${formatCurrency(kpis.totalDue)}`}
+          icon="payments"
+          tone={kpis.unpaidOrPartial > 0 ? 'warning' : 'neutral'}
+        />
+        <KpiCard
+          label="Unassigned Queue"
+          value={kpis.unassignedQueue}
+          hint={`${unassignedJobs.length} jobs · ${unassignedDccVehicles.length} DCC vehicles`}
+          icon="assignment_late"
+          tone={kpis.unassignedQueue > 0 ? 'danger' : 'success'}
+        />
+      </div>
+
+      {bookingsPersistence === 'unavailable' ? (
+        <DatabaseUnavailableCard title="Central Bookings Unavailable" onRetry={() => bookingsQuery.refetch()} />
+      ) : null}
+
+      <Tabs
+        activeId={activeTab}
+        onChange={(next) => {
+          setActiveTab(next);
+          syncFilterState({ tab: next });
+        }}
+        ariaLabel="Bookings & Calendar views"
+        tabs={[
+          { id: 'list', label: 'Bookings List', icon: 'list_alt', badge: filteredBookings.length },
+          { id: 'calendar', label: 'IST Calendar & Schedule', icon: 'calendar_month', badge: jobsForCalendarDate.length },
+          { id: 'unassigned', label: 'Unassigned Queue', icon: 'pending_actions', badge: kpis.unassignedQueue },
+          { id: 'slots', label: '15-Min Slots & Closures (053)', icon: 'schedule' },
+        ]}
+      />
+
+      {activeTab === 'list' ? (
+        <Card
+          title="Bookings Registry"
+          subtitle="Click any booking row to inspect asset details, booking vs payment status, and permitted actions."
+        >
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3 mb-4">
+            <Input
+              label="Search"
+              placeholder="Customer, phone, reg no, route…"
+              value={search}
+              leadingIcon="search"
+              onChange={(e) => {
+                setSearch(e.target.value);
+                syncFilterState({ search: e.target.value });
+              }}
+            />
+            <Select
+              label="Booking Status"
+              value={statusFilter}
+              options={BOOKING_STATUS_OPTIONS}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                syncFilterState({ status: e.target.value });
+              }}
+            />
+            <Select
+              label="Payment Status"
+              value={paymentFilter}
+              options={PAYMENT_STATUS_OPTIONS}
+              onChange={(e) => {
+                setPaymentFilter(e.target.value);
+                syncFilterState({ paymentStatus: e.target.value });
+              }}
+            />
+            <Select
+              label="Category"
+              value={categoryFilter}
+              options={CATEGORY_OPTIONS}
+              onChange={(e) => {
+                setCategoryFilter(e.target.value);
+                syncFilterState({ category: e.target.value });
+              }}
+            />
+            <Select
+              label="Assignment Queue"
+              value={assignedFilter}
+              options={ASSIGNED_OPTIONS}
+              onChange={(e) => {
+                setAssignedFilter(e.target.value);
+                syncFilterState({ assigned: e.target.value });
+              }}
+            />
+          </div>
+
+          <DataTable
+            columns={bookingColumns}
+            rows={filteredBookings}
+            loading={bookingsQuery.isLoading}
+            error={bookingsQuery.error?.message}
+            onRetry={() => bookingsQuery.refetch()}
+            onRowClick={(row) => setSelectedBooking(row)}
+            emptyTitle="No matching bookings"
+            emptyDescription="Try clearing or adjusting status, payment status, or search filters."
+            ariaLabel="Bookings table"
+          />
+        </Card>
+      ) : null}
+
+      {activeTab === 'calendar' ? (
+        <div className="space-y-4">
+          <Card
+            title={`IST Operational Calendar — ${calendarDate}`}
+            subtitle="Asia/Kolkata calendar dates (+05:30). Inspect scheduled non-DCC jobs & active recurring contracts."
+            actions={
+              <div className="flex items-center gap-2 flex-wrap">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon="chevron_left"
+                  onClick={() => {
+                    const prev = shiftIstDate(calendarDate, -1);
+                    setCalendarDate(prev);
+                    syncFilterState({ date: prev });
+                  }}
+                >
+                  Prev
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    const today = formatIstDate();
+                    setCalendarDate(today);
+                    syncFilterState({ date: today });
+                  }}
+                >
+                  Today (IST)
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon="chevron_right"
+                  onClick={() => {
+                    const next = shiftIstDate(calendarDate, 1);
+                    setCalendarDate(next);
+                    syncFilterState({ date: next });
+                  }}
+                >
+                  Next
+                </Button>
+                <input
+                  type="date"
+                  aria-label="Select IST date"
+                  value={calendarDate}
+                  onChange={(e) => {
+                    if (!e.target.value) return;
+                    setCalendarDate(e.target.value);
+                    syncFilterState({ date: e.target.value });
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs bg-white"
+                />
+              </div>
+            }
+          >
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 mb-5">
+              {calendarDays.map((d) => {
+                const isSelected = d.ymd === calendarDate;
+                return (
+                  <button
+                    key={d.ymd}
+                    type="button"
+                    onClick={() => {
+                      setCalendarDate(d.ymd);
+                      syncFilterState({ date: d.ymd });
+                    }}
+                    className={`p-3 rounded-xl border text-left transition ${
+                      isSelected
+                        ? 'border-blue-600 bg-blue-50/90 ring-1 ring-blue-600'
+                        : 'border-slate-200 bg-white hover:border-slate-300'
+                    }`}
+                  >
+                    <p className="text-xs font-bold text-slate-900">{d.ymd}</p>
+                    <p className="text-[11px] text-slate-600 mt-1">{d.jobsCount} scheduled job(s)</p>
+                    <p className="text-[11px] text-slate-500">{d.activeBookingsCount} active contracts</p>
+                    {d.unassignedCount > 0 ? (
+                      <p className="text-[11px] font-semibold text-rose-600 mt-1">{d.unassignedCount} unassigned</p>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+
+            <DataTable
+              columns={[
+                {
+                  key: 'customer',
+                  label: 'Customer & Asset',
+                  render: (j) => (
+                    <div>
+                      <p className="font-semibold text-slate-900">{j.customer_name || '—'}</p>
+                      <p className="text-xs text-slate-500">
+                        {j.registration_no || (j.panel_count ? `${j.panel_count} panels` : j.service_category)}
+                      </p>
+                    </div>
+                  ),
+                },
+                {
+                  key: 'service',
+                  label: 'Service & Time',
+                  render: (j) => (
+                    <div>
+                      <p className="font-medium text-slate-900">{j.service_name || j.service_category}</p>
+                      <p className="text-xs text-slate-500">{j.scheduled_time || 'Flexible slot'} · IST {extractIstDate(j.scheduled_date)}</p>
+                    </div>
+                  ),
+                },
+                {
+                  key: 'status',
+                  label: 'Job Status',
+                  render: (j) => <StatusBadge label={j.status || 'scheduled'} tone={statusToneFor(j.status)} dot />,
+                },
+                {
+                  key: 'staff',
+                  label: 'Assigned Staff',
+                  render: (j) =>
+                    j.assigned_staff_name ? (
+                      <span className="text-xs font-medium text-slate-800">
+                        {j.assigned_staff_name} ({j.assigned_staff_code || ''})
+                      </span>
+                    ) : (
+                      <StatusBadge label="Unassigned" tone="warning" />
+                    ),
+                },
+                {
+                  key: 'actions',
+                  label: 'Actions',
+                  render: (j) =>
+                    canManageBookings && !['cancelled', 'verified'].includes(j.status) ? (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          setRescheduleTarget(j);
+                          setRescheduleForm({
+                            scheduledDate: extractIstDate(j.scheduled_date) || calendarDate,
+                            scheduledTime: j.scheduled_time || '',
+                            staffId: j.assigned_staff_id || '',
+                            reason: '',
+                          });
+                        }}
+                      >
+                        Reschedule
+                      </Button>
+                    ) : (
+                      <span className="text-xs text-slate-400">Read-only</span>
+                    ),
+                },
+              ]}
+              rows={jobsForCalendarDate}
+              loading={jobsQuery.isLoading}
+              error={jobsQuery.error?.message}
+              onRetry={() => jobsQuery.refetch()}
+              emptyTitle={`No non-DCC jobs scheduled for ${calendarDate}`}
+              emptyDescription="Select another date above or switch to Daily Cleaning in Operations & DCC."
+              ariaLabel="Calendar schedule table"
+            />
+          </Card>
+        </div>
+      ) : null}
+
+      {activeTab === 'unassigned' ? (
+        <div className="space-y-6">
+          <Card
+            title="Unassigned Non-DCC Service Jobs"
+            subtitle="Scheduled car wash, solar, or detailing visits awaiting staff allocation."
+          >
+            <DataTable
+              columns={[
+                {
+                  key: 'customer',
+                  label: 'Customer',
+                  render: (j) => (
+                    <div>
+                      <p className="font-semibold text-slate-900">{j.customer_name || '—'}</p>
+                      <p className="text-xs text-slate-500">{j.customer_phone || '—'} · {j.location_label || 'Location'}</p>
+                    </div>
+                  ),
+                },
+                {
+                  key: 'category',
+                  label: 'Category & Date',
+                  render: (j) => (
+                    <div>
+                      <p className="font-medium text-slate-900">{j.service_name || j.service_category}</p>
+                      <p className="text-xs text-slate-500">Scheduled {extractIstDate(j.scheduled_date) || 'Unset'}</p>
+                    </div>
+                  ),
+                },
+                {
+                  key: 'status',
+                  label: 'Status',
+                  render: (j) => <StatusBadge label={j.status || 'scheduled'} tone={statusToneFor(j.status)} dot />,
+                },
+                {
+                  key: 'assign',
+                  label: 'Assign',
+                  render: (j) =>
+                    canAssignWork ? (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() => {
+                          setAssignJobTarget(j);
+                          setAssignStaffId('');
+                        }}
+                      >
+                        Assign Staff
+                      </Button>
+                    ) : (
+                      <StatusBadge label="Permission Required" tone="neutral" />
+                    ),
+                },
+              ]}
+              rows={unassignedJobs}
+              loading={jobsQuery.isLoading}
+              emptyTitle="Zero unassigned service jobs"
+              emptyDescription="All non-DCC service jobs currently have staff assigned."
+            />
+          </Card>
+
+          <Card
+            title="Unassigned Active DCC Vehicles"
+            subtitle="Active DCC vehicle bookings without a mapped DCC route stop or assigned cleaner."
+            actions={
+              <Link href={buildDrillDownHref('/operations', { tab: 'routes' })}>
+                <Button size="sm" variant="secondary" icon="alt_route">
+                  Manage Routes in Operations
+                </Button>
+              </Link>
+            }
+          >
+            <DataTable
+              columns={[
+                {
+                  key: 'vehicle',
+                  label: 'Vehicle & Customer',
+                  render: (v) => (
+                    <div>
+                      <p className="font-semibold text-slate-900">{v.registration_no || '—'}</p>
+                      <p className="text-xs text-slate-500">{v.customer_name || '—'} · {v.customer_phone || '—'}</p>
+                    </div>
+                  ),
+                },
+                {
+                  key: 'location',
+                  label: 'Address / Area',
+                  render: (v) => <span className="text-xs text-slate-700">{v.address_text || v.location_label || '—'}</span>,
+                },
+                {
+                  key: 'package',
+                  label: 'Active Plan',
+                  render: (v) => <span className="text-xs font-medium text-slate-800">{v.package_name || v.service_name || 'DCC Active'}</span>,
+                },
+              ]}
+              rows={unassignedDccVehicles}
+              loading={unassignedDccQuery.isLoading}
+              emptyTitle="All active DCC vehicles mapped"
+              emptyDescription="No orphaned active DCC vehicles detected."
+            />
+          </Card>
+        </div>
+      ) : null}
+
+      {activeTab === 'slots' ? (
+        <div className="space-y-4">
+          <NotIntegratedNotice
+            title="15-Minute Slots, Travel Time & Slot Closures Not Yet PostgreSQL-Integrated"
+            migrationId={migration053Pending ? 'Migration 053 Pending' : '053'}
+            description="Phase 4 slot generation, holiday closures, and buffer overrides currently operate only against the in-memory store inside routes/v1/bookingsRouter.js. Until migration 053 (service_slots, booking_slot_locks, holiday_closures) is executed and wired, this screen refuses to display fabricated or ephemeral slot availability."
+            endpoints={['/api/v1/bookings/slots', '/api/v1/bookings/closures']}
+          />
+          <Card title="Current Persistence Strategy" subtitle="Safe non-DCC scheduling continues via central service_jobs">
+            <p className="text-sm text-slate-700 leading-relaxed">
+              Use the <strong>IST Calendar & Schedule</strong> tab or the <strong>Schedule Visit</strong> drawer action to create and reschedule persisted{' '}
+              <code className="px-1.5 py-0.5 rounded bg-slate-100 text-xs">service_jobs</code> rows in PostgreSQL today.
+            </p>
+          </Card>
+        </div>
+      ) : null}
+
+      {/* Booking Detail Drawer */}
+      <Drawer
+        open={Boolean(selectedBooking)}
+        onClose={() => setSelectedBooking(null)}
+        title={selectedBooking ? `Booking · ${selectedBooking.customer_name || ''}` : 'Booking Details'}
+        subtitle={selectedBooking ? `${selectedBooking.package_name || selectedBooking.service_name || 'Service'} (${selectedBooking.id})` : ''}
+        footer={
+          selectedBooking && canManageBookings ? (
+            <div className="flex flex-wrap justify-between gap-2">
+              <div className="flex gap-2">
+                {!['cancelled', 'expired', 'completed'].includes(selectedBooking.status) ? (
+                  <>
+                    <Button size="sm" variant="secondary" icon="edit" onClick={() => openEditModal(selectedBooking)}>
+                      Edit / Status
+                    </Button>
+                    {getBookingCategory(selectedBooking) !== 'dcc' && Number(selectedBooking.remaining_count ?? 0) > 0 ? (
+                      <Button size="sm" variant="primary" icon="event" onClick={() => openScheduleModal(selectedBooking)}>
+                        Schedule Visit
+                      </Button>
+                    ) : null}
+                  </>
+                ) : null}
+              </div>
+              {!['cancelled', 'completed'].includes(selectedBooking.status) ? (
+                <Button
+                  size="sm"
+                  variant="danger"
+                  icon="cancel"
+                  onClick={() => {
+                    setCancelBookingTarget(selectedBooking);
+                    setCancelForm({ reason: '', remarks: '', settlementMode: 'keep', settledAmount: '' });
+                  }}
+                >
+                  Cancel & Settle
+                </Button>
+              ) : null}
+            </div>
+          ) : null
+        }
+      >
+        {selectedBooking ? (
+          <div className="space-y-5 text-sm">
+            {/* Separated Booking Status vs Payment Status */}
+            <div className="grid grid-cols-2 gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Operational Booking Status</p>
+                <div className="mt-1.5">
+                  <StatusBadge label={selectedBooking.status} tone={statusToneFor(selectedBooking.status)} dot />
+                </div>
+                <p className="text-xs text-slate-600 mt-1.5">
+                  Remaining: <strong>{selectedBooking.remaining_count ?? 0}</strong> / {selectedBooking.total_count ?? 0}
+                </p>
+              </div>
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Financial Payment Status</p>
+                <div className="mt-1.5">
+                  <StatusBadge
+                    label={formatPaymentStatusLabel(selectedBooking.payment_status)}
+                    tone={selectedBooking.payment_status === 'paid' ? 'success' : selectedBooking.payment_status === 'partial' ? 'warning' : 'danger'}
+                  />
+                </div>
+                <p className="text-xs text-slate-600 mt-1.5 tabular-nums">
+                  Total {formatCurrency(selectedBooking.total_amount)} · Paid {formatCurrency(selectedBooking.paid_amount || 0)}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="p-3 rounded-xl border border-slate-200">
+                <p className="text-xs font-semibold text-slate-500">Customer & Contact</p>
+                <p className="font-semibold text-slate-900 mt-1">{selectedBooking.customer_name}</p>
+                <p className="text-xs text-slate-600">{selectedBooking.customer_phone || '—'} · {selectedBooking.customer_code || ''}</p>
+              </div>
+              <div className="p-3 rounded-xl border border-slate-200">
+                <p className="text-xs font-semibold text-slate-500">Asset & Location</p>
+                <p className="font-semibold text-slate-900 mt-1">
+                  {selectedBooking.asset_type === 'solar'
+                    ? `Solar (${selectedBooking.panel_count || '?'} panels / ${selectedBooking.kw_load || '?'} kW)`
+                    : `${selectedBooking.registration_no || 'Vehicle'} (${selectedBooking.seater_type || ''})`}
+                </p>
+                <p className="text-xs text-slate-600">{selectedBooking.location_label || selectedBooking.address_text || '—'}</p>
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-xl border border-slate-200 space-y-1.5">
+              <p className="text-xs font-semibold text-slate-500">Validity, Frequency & Dispatch</p>
+              <p className="text-xs text-slate-700">
+                Category: <strong>{CATEGORY_LABELS[getBookingCategory(selectedBooking)] || getBookingCategory(selectedBooking)}</strong> · Frequency:{' '}
+                <strong>{selectedBooking.frequency || 'one_time'}</strong>
+              </p>
+              <p className="text-xs text-slate-700">
+                Validity: <strong>{extractIstDate(selectedBooking.start_date) || '—'}</strong> to{' '}
+                <strong>{extractIstDate(selectedBooking.end_date) || 'Open-ended'}</strong>
+              </p>
+              <p className="text-xs text-slate-700">
+                Route / Staff: <strong>{selectedBooking.route_name || 'No route'}</strong>{' '}
+                {selectedBooking.assigned_dcc_staff_name ? `(${selectedBooking.assigned_dcc_staff_name})` : ''}
+              </p>
+              {selectedBooking.notes ? <p className="text-xs text-slate-600 pt-1 italic">Notes: {selectedBooking.notes}</p> : null}
+            </div>
+
+            {/* Add-ons */}
+            {Array.isArray(selectedBooking.addons) && selectedBooking.addons.length > 0 ? (
+              <div className="space-y-2">
+                <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Booking Add-ons</p>
+                <div className="space-y-1.5">
+                  {selectedBooking.addons.map((a) => (
+                    <div key={a.id} className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+                      <span className="font-medium text-slate-800">{a.addon_name}</span>
+                      <span className="tabular-nums text-slate-600">
+                        Qty {a.quantity ?? 1} · {formatCurrency(a.unit_price)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            {/* Consumables Entitlement Breakdown */}
+            <div className="space-y-2">
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Package Consumables Ledger</p>
+              {!canReadCustomers ? (
+                <p className="text-xs text-slate-500">Customer profile detail requires CRM read permission.</p>
+              ) : selectedCustomerProfileQuery.isLoading ? (
+                <p className="text-xs text-slate-500">Loading consumables…</p>
+              ) : selectedBookingConsumables.length === 0 ? (
+                <p className="text-xs text-slate-500">No separate package consumable rows linked to this booking.</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {selectedBookingConsumables.map((c) => {
+                    const avail = Math.max(0, Number(c.total_qty || 0) - Number(c.reserved_qty || 0) - Number(c.consumed_qty || 0));
+                    return (
+                      <div key={c.id} className="p-2.5 rounded-xl border border-slate-200 text-xs flex items-center justify-between">
+                        <div>
+                          <p className="font-semibold text-slate-900">{c.service_name}</p>
+                          <p className="text-slate-500">
+                            {c.cadence_mode} ({c.frequency}) · Valid till {extractIstDate(c.valid_until) || '—'}
+                          </p>
+                        </div>
+                        <div className="text-right tabular-nums">
+                          <p className="font-semibold text-slate-900">
+                            {avail} avail / {c.total_qty}
+                          </p>
+                          <p className="text-slate-500">
+                            Used {c.consumed_qty} · Res {c.reserved_qty}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Linked Service Jobs */}
+            <div className="space-y-2">
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Linked Service Visits ({selectedBookingJobs.length})</p>
+              {selectedBookingJobs.length === 0 ? (
+                <p className="text-xs text-slate-500">No service jobs logged under this booking yet.</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {selectedBookingJobs.slice(0, 8).map((j) => (
+                    <div key={j.id} className="p-2.5 rounded-xl border border-slate-200 text-xs flex items-center justify-between">
+                      <div>
+                        <p className="font-medium text-slate-800">{j.service_name || j.service_category}</p>
+                        <p className="text-slate-500">
+                          {extractIstDate(j.scheduled_date) || formatIstDateTime(j.created_at)} · {j.assigned_staff_name || 'Unassigned'}
+                        </p>
+                      </div>
+                      <StatusBadge label={j.status} tone={statusToneFor(j.status)} />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : null}
+      </Drawer>
+
+      {/* Edit / Pause Booking Modal */}
+      <Dialog
+        open={Boolean(editModalBooking)}
+        onClose={() => setEditModalBooking(null)}
+        title="Edit Booking"
+        subtitle={editModalBooking ? `${editModalBooking.customer_name} · ${editModalBooking.package_name || editModalBooking.service_name}` : ''}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setEditModalBooking(null)}>Close</Button>
+            <Button
+              variant="primary"
+              loading={updateBookingMutation.isPending}
+              onClick={() =>
+                updateBookingMutation.mutate({
+                  bookingId: editModalBooking.id,
+                  status: editForm.status,
+                  frequency: editForm.frequency || null,
+                  startDate: editForm.startDate || undefined,
+                  endDate: editForm.endDate || null,
+                  notes: editForm.notes,
+                  reason: editForm.reason || undefined,
+                })
+              }
+            >
+              Save Changes
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <Select
+            label="Booking Status"
+            value={editForm.status}
+            options={BOOKING_STATUS_OPTIONS.filter((o) => o.value !== 'all')}
+            onChange={(e) => setEditForm((f) => ({ ...f, status: e.target.value }))}
+          />
+          <Select
+            label="Frequency"
+            value={editForm.frequency}
+            options={[
+              { value: 'daily', label: 'Daily' },
+              { value: 'alternate', label: 'Alternate' },
+              { value: 'weekly', label: 'Weekly' },
+              { value: 'biweekly', label: 'Biweekly' },
+              { value: 'monthly', label: 'Monthly' },
+              { value: 'one_time', label: 'One-Time' },
+            ]}
+            onChange={(e) => setEditForm((f) => ({ ...f, frequency: e.target.value }))}
+          />
+          <div className="grid grid-cols-2 gap-3">
+            <Input
+              label="Start Date (IST)"
+              type="date"
+              value={editForm.startDate}
+              onChange={(e) => setEditForm((f) => ({ ...f, startDate: e.target.value }))}
+            />
+            <Input
+              label="End Date (IST)"
+              type="date"
+              value={editForm.endDate}
+              onChange={(e) => setEditForm((f) => ({ ...f, endDate: e.target.value }))}
+            />
+          </div>
+          <Textarea
+            label="Notes"
+            value={editForm.notes}
+            onChange={(e) => setEditForm((f) => ({ ...f, notes: e.target.value }))}
+          />
+          <Input
+            label="Audit Reason (if pausing/closing)"
+            value={editForm.reason}
+            onChange={(e) => setEditForm((f) => ({ ...f, reason: e.target.value }))}
+          />
+        </div>
+      </Dialog>
+
+      {/* Cancel & Settle Booking Modal */}
+      <Dialog
+        open={Boolean(cancelBookingTarget)}
+        onClose={() => setCancelBookingTarget(null)}
+        title="Cancel & Settle Booking"
+        subtitle={cancelBookingTarget ? `${cancelBookingTarget.customer_name} (${cancelBookingTarget.booking_code || ''})` : ''}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setCancelBookingTarget(null)}>Keep Active</Button>
+            <Button
+              variant="danger"
+              loading={cancelBookingMutation.isPending}
+              onClick={() => {
+                if (!cancelForm.reason.trim()) return toast.error('Cancellation reason is required');
+                cancelBookingMutation.mutate({
+                  bookingId: cancelBookingTarget.id,
+                  reason: cancelForm.reason.trim(),
+                  remarks: cancelForm.remarks.trim(),
+                  settlementMode: cancelForm.settlementMode,
+                  settledAmount: cancelForm.settledAmount ? Number(cancelForm.settledAmount) : undefined,
+                });
+              }}
+            >
+              Confirm Cancellation
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-sm">
+          {cancelPreviewQuery.isLoading ? (
+            <p className="text-xs text-slate-500">Calculating cancellation preview…</p>
+          ) : cancelPreviewQuery.data ? (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs space-y-1">
+              <p>
+                Total: <strong>{formatCurrency(cancelPreviewQuery.data.totalAmount)}</strong> · Paid:{' '}
+                <strong>{formatCurrency(cancelPreviewQuery.data.paidAmount)}</strong> · Due:{' '}
+                <strong>{formatCurrency(cancelPreviewQuery.data.dueAmount)}</strong>
+              </p>
+              {cancelPreviewQuery.data.prorataEstimate !== undefined ? (
+                <p>Prorata value estimate: <strong>{formatCurrency(cancelPreviewQuery.data.prorataEstimate)}</strong></p>
+              ) : null}
+            </div>
+          ) : null}
+          <Input
+            label="Reason"
+            required
+            placeholder="e.g. Customer relocated / vehicle sold"
+            value={cancelForm.reason}
+            onChange={(e) => setCancelForm((f) => ({ ...f, reason: e.target.value }))}
+          />
+          <Select
+            label="Settlement Mode"
+            value={cancelForm.settlementMode}
+            options={[
+              { value: 'keep', label: 'Keep Existing Ledger Balance' },
+              { value: 'waive', label: 'Waive Remaining Due' },
+              { value: 'prorata_paid', label: 'Settle Prorata' },
+            ]}
+            onChange={(e) => setCancelForm((f) => ({ ...f, settlementMode: e.target.value }))}
+          />
+          {cancelForm.settlementMode === 'prorata_paid' ? (
+            <Input
+              label="Settled Amount (₹)"
+              type="number"
+              value={cancelForm.settledAmount}
+              onChange={(e) => setCancelForm((f) => ({ ...f, settledAmount: e.target.value }))}
+            />
+          ) : null}
+          <Textarea
+            label="Remarks"
+            value={cancelForm.remarks}
+            onChange={(e) => setCancelForm((f) => ({ ...f, remarks: e.target.value }))}
+          />
+        </div>
+      </Dialog>
+
+      {/* Schedule Visit Modal */}
+      <Dialog
+        open={Boolean(scheduleJobTarget)}
+        onClose={() => setScheduleJobTarget(null)}
+        title="Schedule Service Visit"
+        subtitle={scheduleJobTarget ? `${scheduleJobTarget.customer_name} · ${scheduleJobTarget.package_name || scheduleJobTarget.service_name}` : ''}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setScheduleJobTarget(null)}>Cancel</Button>
+            <Button
+              variant="primary"
+              loading={createServiceJobMutation.isPending}
+              onClick={() =>
+                createServiceJobMutation.mutate({
+                  bookingId: scheduleJobTarget.id,
+                  customerId: scheduleJobTarget.customer_id,
+                  serviceCategory: getBookingCategory(scheduleJobTarget),
+                  locationId: scheduleJobTarget.location_id,
+                  scheduledDate: scheduleJobForm.scheduledDate,
+                  assignedStaffId: scheduleJobForm.assignedStaffId || undefined,
+                  notes: scheduleJobForm.notes || undefined,
+                })
+              }
+            >
+              Schedule Visit
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <Input
+            label="Scheduled Date (IST)"
+            type="date"
+            value={scheduleJobForm.scheduledDate}
+            onChange={(e) => setScheduleJobForm((f) => ({ ...f, scheduledDate: e.target.value }))}
+          />
+          <Select
+            label="Assign Capable Staff (Optional)"
+            value={scheduleJobForm.assignedStaffId}
+            options={[
+              { value: '', label: 'Leave in Unassigned Queue' },
+              ...staffList
+                .filter((s) => staffMatchesCategory(s, getBookingCategory(scheduleJobTarget)))
+                .map((s) => ({ value: s.id, label: `${s.name} (${s.staff_code || ''})` })),
+            ]}
+            onChange={(e) => setScheduleJobForm((f) => ({ ...f, assignedStaffId: e.target.value }))}
+          />
+          <Textarea
+            label="Instructions"
+            value={scheduleJobForm.notes}
+            onChange={(e) => setScheduleJobForm((f) => ({ ...f, notes: e.target.value }))}
+          />
+        </div>
+      </Dialog>
+
+      {/* Assign Staff to Unassigned Job Modal */}
+      <Dialog
+        open={Boolean(assignJobTarget)}
+        onClose={() => setAssignJobTarget(null)}
+        title="Assign Staff to Service Job"
+        subtitle={assignJobTarget ? `${assignJobTarget.customer_name} · ${assignJobTarget.service_name || assignJobTarget.service_category}` : ''}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setAssignJobTarget(null)}>Cancel</Button>
+            <Button
+              variant="primary"
+              loading={assignJobMutation.isPending}
+              onClick={() => {
+                if (!assignStaffId) return toast.error('Select a capable staff member');
+                assignJobMutation.mutate({ jobId: assignJobTarget.id, staffId: assignStaffId });
+              }}
+            >
+              Confirm Assignment
+            </Button>
+          </>
+        }
+      >
+        <Select
+          label="Capable Active Staff"
+          value={assignStaffId}
+          options={[
+            { value: '', label: 'Select staff…' },
+            ...staffList
+              .filter((s) => staffMatchesCategory(s, normalizeCategory(assignJobTarget?.service_category)))
+              .map((s) => ({ value: s.id, label: `${s.name} (${s.staff_code || ''})` })),
+          ]}
+          onChange={(e) => setAssignStaffId(e.target.value)}
+        />
+      </Dialog>
+
+      {/* Reschedule Job Modal */}
+      <Dialog
+        open={Boolean(rescheduleTarget)}
+        onClose={() => setRescheduleTarget(null)}
+        title="Reschedule Service Job"
+        subtitle={rescheduleTarget ? `${rescheduleTarget.customer_name} · ${rescheduleTarget.service_name || rescheduleTarget.service_category}` : ''}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setRescheduleTarget(null)}>Cancel</Button>
+            <Button
+              variant="primary"
+              loading={rescheduleJobMutation.isPending}
+              onClick={() =>
+                rescheduleJobMutation.mutate({
+                  jobId: rescheduleTarget.id,
+                  scheduledDate: rescheduleForm.scheduledDate,
+                  scheduledTime: rescheduleForm.scheduledTime || null,
+                  staffId: rescheduleForm.staffId || undefined,
+                  reason: rescheduleForm.reason || undefined,
+                })
+              }
+            >
+              Save Schedule
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 gap-3">
+            <Input
+              label="New IST Date"
+              type="date"
+              value={rescheduleForm.scheduledDate}
+              onChange={(e) => setRescheduleForm((f) => ({ ...f, scheduledDate: e.target.value }))}
+            />
+            <Input
+              label="Preferred Time (HH:MM)"
+              placeholder="e.g. 09:30"
+              value={rescheduleForm.scheduledTime}
+              onChange={(e) => setRescheduleForm((f) => ({ ...f, scheduledTime: e.target.value }))}
+            />
+          </div>
+          <Select
+            label="Staff"
+            value={rescheduleForm.staffId}
+            options={[
+              { value: '', label: 'Keep current / Unassigned' },
+              ...staffList
+                .filter((s) => staffMatchesCategory(s, normalizeCategory(rescheduleTarget?.service_category)))
+                .map((s) => ({ value: s.id, label: `${s.name} (${s.staff_code || ''})` })),
+            ]}
+            onChange={(e) => setRescheduleForm((f) => ({ ...f, staffId: e.target.value }))}
+          />
+          <Input
+            label="Reason"
+            value={rescheduleForm.reason}
+            onChange={(e) => setRescheduleForm((f) => ({ ...f, reason: e.target.value }))}
+          />
+        </div>
+      </Dialog>
+
+      {/* Create Booking Modal */}
+      <Dialog
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        title="Create Central Booking"
+        subtitle="Server-side catalog pricing and initial payment status (unpaid) enforced automatically."
+        size="lg"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setCreateOpen(false)}>Cancel</Button>
+            <Button variant="primary" loading={createBookingMutation.isPending} onClick={handleSubmitCreateBooking}>
+              Create Booking
+            </Button>
+          </>
+        }
+      >
+        <form onSubmit={handleSubmitCreateBooking} className="space-y-3">
+          <Select
+            label="Customer"
+            required
+            value={createForm.customerId}
+            options={[
+              { value: '', label: customersQuery.isLoading ? 'Loading customers…' : 'Select customer…' },
+              ...customers.map((c) => ({ value: c.id, label: `${c.name} (${c.phone || c.customer_code || ''})` })),
+            ]}
+            onChange={(e) =>
+              setCreateForm((f) => ({
+                ...f,
+                customerId: e.target.value,
+                vehicleId: '',
+                solarId: '',
+                locationId: '',
+              }))
+            }
+          />
+
+          <div className="grid grid-cols-2 gap-3">
+            <Select
+              label="Asset Type"
+              value={createForm.assetType}
+              options={[
+                { value: 'vehicle', label: 'Vehicle' },
+                { value: 'solar', label: 'Solar Installation' },
+              ]}
+              onChange={(e) => setCreateForm((f) => ({ ...f, assetType: e.target.value }))}
+            />
+            <Select
+              label="Catalog Mode"
+              value={createForm.mode}
+              options={[
+                { value: 'package', label: 'Package' },
+                { value: 'service', label: 'Single Service' },
+              ]}
+              onChange={(e) => setCreateForm((f) => ({ ...f, mode: e.target.value }))}
+            />
+          </div>
+
+          {createForm.customerId && customerAssets ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {createForm.assetType === 'vehicle' ? (
+                <Select
+                  label="Customer Vehicle"
+                  required
+                  value={createForm.vehicleId}
+                  options={[
+                    { value: '', label: 'Select vehicle…' },
+                    ...(customerAssets.vehicles || []).map((v) => ({
+                      value: v.id,
+                      label: `${v.registration_no} (${v.seater_type})`,
+                    })),
+                  ]}
+                  onChange={(e) => {
+                    const veh = (customerAssets.vehicles || []).find((v) => String(v.id) === String(e.target.value));
+                    setCreateForm((f) => ({
+                      ...f,
+                      vehicleId: e.target.value,
+                      locationId: f.locationId || veh?.location_id || '',
+                    }));
+                  }}
+                />
+              ) : (
+                <Select
+                  label="Customer Solar System"
+                  required
+                  value={createForm.solarId}
+                  options={[
+                    { value: '', label: 'Select solar installation…' },
+                    ...(customerAssets.solarInstallations || []).map((s) => ({
+                      value: s.id,
+                      label: `${s.panel_count} panels (${s.kw_load || '?'} kW)`,
+                    })),
+                  ]}
+                  onChange={(e) => {
+                    const sol = (customerAssets.solarInstallations || []).find((s) => String(s.id) === String(e.target.value));
+                    setCreateForm((f) => ({
+                      ...f,
+                      solarId: e.target.value,
+                      locationId: f.locationId || sol?.location_id || '',
+                    }));
+                  }}
+                />
+              )}
+
+              <Select
+                label="Service Location"
+                required
+                value={createForm.locationId}
+                options={[
+                  { value: '', label: 'Select address…' },
+                  ...(customerAssets.addresses || []).map((a) => ({
+                    value: a.id,
+                    label: `${a.label || 'Primary'} — ${String(a.address_text || '').slice(0, 40)}`,
+                  })),
+                ]}
+                onChange={(e) => setCreateForm((f) => ({ ...f, locationId: e.target.value }))}
+              />
+            </div>
+          ) : null}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {createForm.mode === 'package' ? (
+              <Select
+                label="Package"
+                required
+                value={createForm.packageId}
+                options={[
+                  { value: '', label: 'Select package…' },
+                  ...packages.map((p) => ({ value: p.id, label: p.name })),
+                ]}
+                onChange={(e) => setCreateForm((f) => ({ ...f, packageId: e.target.value }))}
+              />
+            ) : (
+              <Select
+                label="Service"
+                required
+                value={createForm.serviceId}
+                options={[
+                  { value: '', label: 'Select service…' },
+                  ...services.map((s) => ({ value: s.id, label: `${s.name} (${s.category})` })),
+                ]}
+                onChange={(e) => setCreateForm((f) => ({ ...f, serviceId: e.target.value }))}
+              />
+            )}
+
+            <Select
+              label="Frequency"
+              value={createForm.frequency}
+              options={[
+                { value: 'daily', label: 'Daily (DCC)' },
+                { value: 'alternate', label: 'Alternate (DCC)' },
+                { value: 'weekly', label: 'Weekly' },
+                { value: 'biweekly', label: 'Biweekly' },
+                { value: 'monthly', label: 'Monthly' },
+                { value: 'one_time', label: 'One-Time' },
+              ]}
+              onChange={(e) => setCreateForm((f) => ({ ...f, frequency: e.target.value }))}
+            />
+          </div>
+
+          {createRequiresDccStaff ? (
+            <Select
+              label="Assigned DCC Staff"
+              required
+              value={createForm.assignedDccStaffId}
+              options={dccStaffOptions}
+              onChange={(e) => setCreateForm((f) => ({ ...f, assignedDccStaffId: e.target.value }))}
+            />
+          ) : null}
+
+          <div className="grid grid-cols-2 gap-3">
+            <Input
+              label="Start Date (IST)"
+              type="date"
+              value={createForm.startDate}
+              onChange={(e) => setCreateForm((f) => ({ ...f, startDate: e.target.value }))}
+            />
+            <Input
+              label="End Date (Optional)"
+              type="date"
+              value={createForm.endDate}
+              onChange={(e) => setCreateForm((f) => ({ ...f, endDate: e.target.value }))}
+            />
+          </div>
+
+          <Textarea
+            label="Notes"
+            value={createForm.notes}
+            onChange={(e) => setCreateForm((f) => ({ ...f, notes: e.target.value }))}
+          />
+        </form>
+      </Dialog>
+    </div>
+  );
+}

@@ -103,9 +103,13 @@ function run() {
     assert.strictEqual(pProdCli.allowed, true);
     assert.strictEqual(pProdCli.mode, 'PRODUCTION_CLI');
 
-    const pProdStartup = startupSafety.evaluateMigrationPolicy({ env: prodEnv, dbConfig: prodDbCfg, source: 'server_startup' });
-    assert.strictEqual(pProdStartup.allowed, true);
-    assert.strictEqual(pProdStartup.mode, 'PRODUCTION_STARTUP');
+    const pProdStartupDefault = startupSafety.evaluateMigrationPolicy({ env: prodEnv, dbConfig: prodDbCfg, source: 'server_startup' });
+    assert.strictEqual(pProdStartupDefault.allowed, false);
+    assert.strictEqual(pProdStartupDefault.mode, 'DISABLED_BY_DEFAULT');
+
+    const pProdStartupExplicit = startupSafety.evaluateMigrationPolicy({ env: { ...prodEnv, AUTO_MIGRATE: 'true' }, dbConfig: prodDbCfg, source: 'server_startup' });
+    assert.strictEqual(pProdStartupExplicit.allowed, true);
+    assert.strictEqual(pProdStartupExplicit.mode, 'PRODUCTION_STARTUP');
 
     // UNKNOWN DB target must be hard-blocked locally (both server_startup and cli_migrate)
     const unknownDbCfg = resolveDatabaseConfig('postgresql://u:p@ep-cool-rain-123.c-4.ap-southeast-1.aws.neon.tech/appdb');
@@ -166,13 +170,21 @@ function run() {
       return {
         connect: async () => {},
         end: async () => {},
-        query: async (sql) => {
+        query: async (sql, params) => {
           executedSql.push(sql);
+          if (/pg_try_advisory_lock/.test(sql)) {
+            return { rows: [{ acquired: true }] };
+          }
+          if (/pg_advisory_unlock/.test(sql)) {
+            return { rows: [{ released: true }] };
+          }
           if (/SELECT current_database/.test(sql)) {
             return { rows: [{ current_database: 'neondb', current_user: 'mock', version: 'PostgreSQL 18' }] };
           }
           if (/SELECT \* FROM meta\.schema_migrations/.test(sql)) {
-            return { rows: [{ version: 'existing' }] }; // simulate all already applied
+            const ver = params && params[0];
+            const mig = require('../migrations/migrate').discoverMigrations().find(m => m.version === ver);
+            return { rows: [{ version: ver || 'existing', checksum: mig ? mig.rawChecksum : 'unknown' }] };
           }
           return { rows: [] };
         }
@@ -213,6 +225,7 @@ function run() {
       delete process.env.AUTO_MIGRATE;
 
       // 4c. Production CLI with 0 new migrations -> connects, skips setval()
+      process.env.DATABASE_URL = 'postgresql://u:p@ep-gentle-1.c-2.ap-southeast-1.aws.neon.tech/neondb';
       process.env.NODE_ENV = 'production';
       process.env.RAILWAY_ENVIRONMENT = 'production';
       const r3 = await migrate.runMigration({ source: 'cli_migrate' });

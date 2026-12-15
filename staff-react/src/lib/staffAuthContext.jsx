@@ -1,0 +1,184 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import {
+  postStaffAction,
+  setStaffAuthRevokedHandler,
+  setStaffCsrfToken,
+  getOrCreateDeviceId,
+  getTodayIst,
+  isNetworkOfflineError,
+} from './apiClient';
+import { clearRosterCacheOnLogout, loadAuthorizedRoster, saveAuthorizedRoster } from './offlineStore';
+
+const StaffAuthContext = createContext(null);
+
+export function StaffAuthProvider({ children }) {
+  const [status, setStatus] = useState('checking'); // 'checking' | 'authenticated' | 'unauthenticated'
+  const [staff, setStaff] = useState(null);
+  const [lockReason, setLockReason] = useState('');
+  const [inactiveNotice, setInactiveNotice] = useState(false);
+
+  const checkSession = useCallback(async () => {
+    setStatus('checking');
+    try {
+      const data = await postStaffAction(
+        'getStaffData',
+        { date: getTodayIst() },
+        { skipAuthRevokedHandler: true }
+      );
+      if (data && data.staffId) {
+        const cleanRoster = await saveAuthorizedRoster(data.staffId, data);
+        setStaff({
+          staffId: data.staffId,
+          staffName: data.staffName || 'Field Staff',
+          staffPhone: data.staffPhone || '',
+          workType: data.workType || '',
+          designationName: data.designationName || 'Field Staff',
+          isDccEligible: Boolean(data.isDccEligible),
+          serviceCapabilities: data.serviceCapabilities || [],
+          weeklyOff: data.weeklyOff || '',
+          dateOfJoining: data.dateOfJoining || '',
+          email: data.email || '',
+          photoUrl: data.photoUrl || '',
+        });
+        setLockReason('');
+        setInactiveNotice(false);
+        setStatus('authenticated');
+        return { ok: true, roster: cleanRoster };
+      }
+      setStatus('unauthenticated');
+      return { ok: false };
+    } catch (err) {
+      if (isNetworkOfflineError(err)) {
+        // Offline launch: verify if we have a remembered non-secret staffKey to read cached authorized roster ONLY if already authenticated in current browser context
+        const lastStaffHint = (() => {
+          try {
+            return window.sessionStorage.getItem('cwp_react_staff_hint') || '';
+          } catch {
+            return '';
+          }
+        })();
+        if (lastStaffHint) {
+          const cached = await loadAuthorizedRoster(lastStaffHint);
+          if (cached) {
+            setStaff({
+              staffId: cached.staffId,
+              staffName: cached.staffName,
+              staffPhone: cached.staffPhone,
+              workType: cached.workType,
+              designationName: cached.designationName,
+              isDccEligible: cached.isDccEligible,
+              serviceCapabilities: cached.serviceCapabilities,
+              weeklyOff: cached.weeklyOff,
+              offlineRestored: true,
+            });
+            setStatus('authenticated');
+            return { ok: true, offline: true };
+          }
+        }
+      }
+      setStaff(null);
+      setInactiveNotice(Boolean(err?.inactive));
+      setLockReason(err?.inactive ? err.message : '');
+      setStatus('unauthenticated');
+      return { ok: false };
+    }
+  }, []);
+
+  useEffect(() => {
+    setStaffAuthRevokedHandler(({ inactive, reason }) => {
+      setStaff(null);
+      setStaffCsrfToken('');
+      setInactiveNotice(Boolean(inactive));
+      setLockReason(reason || 'Session expired. Please sign in with your PIN.');
+      setStatus('unauthenticated');
+    });
+    checkSession();
+  }, [checkSession]);
+
+  const login = useCallback(async ({ phone, pin }) => {
+    const cleanPhone = String(phone || '').replace(/\D/g, '').slice(-10);
+    const cleanPin = String(pin || '').trim();
+    if (!/^[6-9]\d{9}$/.test(cleanPhone)) {
+      return { success: false, error: 'Enter a valid 10-digit registered mobile number.' };
+    }
+    if (!/^\d{4,6}$/.test(cleanPin)) {
+      return { success: false, error: 'Enter your 4–6 digit staff PIN.' };
+    }
+
+    try {
+      const res = await postStaffAction(
+        'verifyStaffPin',
+        { phone: cleanPhone, pin: cleanPin, deviceId: getOrCreateDeviceId() },
+        { skipCsrf: true, skipAuthRevokedHandler: true }
+      );
+      if (res && res.success) {
+        if (res.csrfToken) setStaffCsrfToken(res.csrfToken);
+        const sId = res.staffCode || res.staffId;
+        // Store non-secret display identifier hint only in sessionStorage for offline reload continuity (never token, never PIN)
+        try {
+          if (sId) window.sessionStorage.setItem('cwp_react_staff_hint', sId);
+        } catch {
+          // ignore
+        }
+        setStaff({
+          staffId: sId,
+          staffName: res.staffName || 'Field Staff',
+          staffPhone: res.staffPhone || cleanPhone,
+        });
+        setLockReason('');
+        setInactiveNotice(false);
+        setStatus('authenticated');
+        return { success: true };
+      }
+      return { success: false, error: res?.error || 'Invalid mobile number or PIN.' };
+    } catch (err) {
+      return {
+        success: false,
+        inactive: Boolean(err?.inactive),
+        error: err?.message || 'Unable to verify PIN.',
+      };
+    }
+  }, []);
+
+  const logout = useCallback(async () => {
+    const currentId = staff?.staffId;
+    try {
+      await postStaffAction('logoutStaff', {}, { skipAuthRevokedHandler: true });
+    } catch {
+      // allow client logout even if offline; queue remains durable!
+    }
+    try {
+      window.sessionStorage.removeItem('cwp_react_staff_hint');
+    } catch {
+      // ignore
+    }
+    await clearRosterCacheOnLogout(currentId);
+    setStaffCsrfToken('');
+    setStaff(null);
+    setLockReason('');
+    setInactiveNotice(false);
+    setStatus('unauthenticated');
+  }, [staff?.staffId]);
+
+  const value = useMemo(
+    () => ({
+      status,
+      isAuthenticated: status === 'authenticated',
+      staff,
+      lockReason,
+      inactiveNotice,
+      login,
+      logout,
+      checkSession,
+    }),
+    [status, staff, lockReason, inactiveNotice, login, logout, checkSession]
+  );
+
+  return <StaffAuthContext.Provider value={value}>{children}</StaffAuthContext.Provider>;
+}
+
+export function useStaffAuth() {
+  const ctx = useContext(StaffAuthContext);
+  if (!ctx) throw new Error('useStaffAuth must be used within StaffAuthProvider');
+  return ctx;
+}

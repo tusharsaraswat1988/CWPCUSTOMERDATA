@@ -96,6 +96,15 @@
       subtitle: 'Create bookings, manage customer plans/AMCs & assign staff',
       subtitleHi: 'बुकिंग बनाएं, कस्टमर प्लान/AMC एडिट करें और स्टाफ आवंटित करें'
     },
+    contracts: {
+      group: 'MANAGEMENT',
+      groupEn: 'Management',
+      groupHi: 'प्रबंधन',
+      title: 'Contracts (DCC & Solar)',
+      titleHi: 'अनुबंध (DCC और सोलर)',
+      subtitle: 'Canonical contract lifecycle, renewals, amendments & entitlement reconciliation',
+      subtitleHi: 'अनुबंध जीवनचक्र, नवीनीकरण, संशोधन और पात्रता मिलान'
+    },
     payments: {
       group: 'MANAGEMENT',
       groupEn: 'Management',
@@ -104,6 +113,15 @@
       titleHi: 'भुगतान और क्रेडिट',
       subtitle: 'Immutable payment ledger, verification, allocations & receiving accounts',
       subtitleHi: 'भुगतान लेजर, सत्यापन और ग्राहक क्रेडिट प्रबंधन'
+    },
+    financeSuite: {
+      group: 'MANAGEMENT',
+      groupEn: 'Management',
+      groupHi: 'प्रबंधन',
+      title: 'GST Invoices & Receivables',
+      titleHi: 'जीएसटी चालान और प्राप्य',
+      subtitle: 'GST invoicing, receivables ageing, refunds, credit notes & reconciliation',
+      subtitleHi: 'जीएसटी चालान, आयु विश्लेषण, रिफंड और मिलान'
     },
     leads: {
       group: 'MANAGEMENT',
@@ -122,6 +140,15 @@
       titleHi: 'स्टाफ',
       subtitle: 'Staff roster, designations, hierarchy & PIN management',
       subtitleHi: 'स्टाफ सूची, पद और पिन प्रबंधन'
+    },
+    workforcePayroll: {
+      group: 'MANAGEMENT',
+      groupEn: 'Management',
+      groupHi: 'प्रबंधन',
+      title: 'Workforce & Payroll',
+      titleHi: 'कार्यबल और पेरोल',
+      subtitle: 'Workforce lifecycle, attendance, shifts, compensation & salary settlement',
+      subtitleHi: 'कार्यबल, उपस्थिति, शिफ्ट, वेतन नियम और भुगतान'
     },
     seeServices: {
       group: 'CATALOGUE',

@@ -52,33 +52,64 @@ async function processCompletionBatch({ staffCodeOrId, completions = [], clientI
       }
 
       if (item.jobId) {
-        const job = await repos.serviceJobs.findById(item.jobId);
-        if (!job) throw new Error(`Job '${item.jobId}' not found.`);
-        if (String(job.assigned_staff_id || '') !== String(staff.id)) {
-          throw new Error(`Forbidden: Job ${item.jobId} is not assigned to this staff member.`);
-        }
-        if (!staffCapabilityService.hasServiceCapability(staff, job.service_category)) {
-          throw new Error(`Forbidden: Staff lacks required capability '${job.service_category}' for this job.`);
-        }
-        if (String(job.status || '').toLowerCase() !== 'in_progress') {
-          throw new Error(`Invalid state: Job '${item.jobId}' must be in_progress to complete (current: '${job.status}').`);
-        }
-        const completed = await repos.serviceJobs.completeJob(item.jobId, {
-          afterPhotos: item.photoUrl ? [item.photoUrl] : [],
-          notes: item.notes || null,
-          completedAt: completedAtDevice
-        });
-        if (!completed) {
-          throw new Error(`Job '${item.jobId}' could not be completed (invalid state).`);
-        }
+        const executeJobCompletion = async (client = null) => {
+          const job = (client && typeof repos.serviceJobs.findByIdForUpdate === 'function')
+            ? await repos.serviceJobs.findByIdForUpdate(item.jobId, client)
+            : await repos.serviceJobs.findById(item.jobId, client);
+          if (!job) throw new Error(`Job '${item.jobId}' not found.`);
+          if (String(job.assigned_staff_id || '') !== String(staff.id)) {
+            throw new Error(`Forbidden: Job ${item.jobId} is not assigned to this staff member.`);
+          }
+          if (!staffCapabilityService.hasServiceCapability(staff, job.service_category)) {
+            throw new Error(`Forbidden: Staff lacks required capability '${job.service_category}' for this job.`);
+          }
+          const curStatus = String(job.status || '').toLowerCase();
+          if (curStatus === 'completed' || curStatus === 'verified') {
+            return { job, idempotent: true };
+          }
+          if (curStatus !== 'in_progress') {
+            throw new Error(`Invalid state: Job '${item.jobId}' must be in_progress to complete (current: '${job.status}').`);
+          }
+          const completed = await repos.serviceJobs.completeJob(item.jobId, {
+            afterPhotos: item.photoUrl ? [item.photoUrl] : [],
+            notes: item.notes || null,
+            completedAt: completedAtDevice
+          }, client);
+          if (!completed) {
+            throw new Error(`Job '${item.jobId}' could not be completed (invalid state).`);
+          }
+          if (job.booking_id && repos.bookingConsumables && typeof repos.bookingConsumables.consumeReservedCredit === 'function') {
+            await repos.bookingConsumables.consumeReservedCredit(job.booking_id, job.service_id, completedAtDevice, client);
+          }
+          if (client && repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
+            await repos.auditLogs.logChange({
+              entityType: 'service_job',
+              entityId: item.jobId,
+              action: 'OFFLINE_JOB_COMPLETED',
+              changedBy: staff.staff_code || staff.name || staff.id,
+              afterState: {
+                customerId: job.customer_id || null,
+                status: 'completed',
+                mutationId,
+                completedAt: completedAtDevice
+              }
+            }, client);
+          }
+          return { job: completed, idempotent: false };
+        };
+
+        const outcome = (typeof db.isConfigured === 'function' && db.isConfigured() && typeof db.withTransaction === 'function')
+          ? await db.withTransaction((client) => executeJobCompletion(client))
+          : await executeJobCompletion(null);
+
         results.push({
           status: 'synced',
           mutationId,
           jobId: item.jobId,
-          logId: completed.id || item.jobId,
-          job: completed,
+          logId: outcome.job.id || item.jobId,
+          job: outcome.job,
           serviceDate: istServiceDate,
-          idempotent: false
+          idempotent: Boolean(outcome.idempotent)
         });
         continue;
       }

@@ -283,8 +283,6 @@ async function createBooking(params = {}, actor = 'admin') {
   const sequenceOrder = params.sequenceOrder || null;
   const staffId = params.staffId || params.assignedCleanerId || params.assignedStaffId || null;
   const specialInstructions = params.specialInstructions || null;
-  const servicePrice = params.servicePrice != null ? params.servicePrice : 0.00;
-  const paymentStatus = params.paymentStatus || null;
   const bookingSource = normalizeBookingSource(params.bookingSource);
   const city = params.city || null;
   const zone = params.zone || null;
@@ -333,7 +331,8 @@ async function createBooking(params = {}, actor = 'admin') {
 
   // Determine initial status: if staff assigned right away -> 'assigned', else 'scheduled'
   const initialStatus = staffId ? 'assigned' : 'scheduled';
-  const finalPaymentStatus = normalizePaymentStatus(paymentStatus);
+  // Financial authority: new bookings always start unpaid until a confirmed payment is allocated
+  const finalPaymentStatus = 'unpaid';
 
   if (isNeonActive()) {
     return db.withTransaction(async (client) => {
@@ -412,9 +411,10 @@ async function createBooking(params = {}, actor = 'admin') {
       let effectiveVehicleId = effectiveIsSolar ? null : (vehicleId || (preLinkedBooking && preLinkedBooking.vehicle_id) || null);
       let effectiveSolarId = effectiveIsSolar ? (params.solarId || (preLinkedBooking && preLinkedBooking.solar_id) || null) : null;
 
+      let resolvedVehObj = null;
       if (effectiveVehicleId) {
-        const veh = await repos.vehicles.findById(effectiveVehicleId, client);
-        if (!veh || veh.customer_id !== customer.id) {
+        resolvedVehObj = await repos.vehicles.findById(effectiveVehicleId, client);
+        if (!resolvedVehObj || resolvedVehObj.customer_id !== customer.id) {
           throw new Error('Selected vehicle does not belong to this customer.');
         }
       }
@@ -447,7 +447,19 @@ async function createBooking(params = {}, actor = 'admin') {
 
       const jobCategory = toServiceJobCategory(effectiveNormCat);
       if (!jobCategory) {
-        // DCC bookings live in public.bookings
+        // DCC bookings live in public.bookings — resolve price strictly from server-side catalog
+        const isPlusSeater = resolvedVehObj && resolvedVehObj.seater_type === '5_plus_seater';
+        let authoritativeTotalAmount = 0;
+        if (resolvedPkgObj) {
+          authoritativeTotalAmount = isPlusSeater
+            ? Number(resolvedPkgObj.price_5_plus_seater ?? resolvedPkgObj.price_5_seater ?? 0)
+            : Number(resolvedPkgObj.price_5_seater ?? 0);
+        } else if (svc) {
+          authoritativeTotalAmount = isPlusSeater
+            ? Number(svc.price_5_plus_seater ?? svc.price_5_seater ?? 0)
+            : Number(svc.price_5_seater ?? 0);
+        }
+
         const bookingRecord = await repos.bookings.createBooking({
           customerId: customer.id,
           packageId: packageId || null,
@@ -456,8 +468,8 @@ async function createBooking(params = {}, actor = 'admin') {
           vehicleId: effectiveVehicleId || null,
           locationId: targetLocId,
           assignedDccStaffId: resolvedStaffObj ? resolvedStaffObj.id : null,
-          totalAmount: parseFloat(servicePrice) || 0.00,
-          paymentStatus: finalPaymentStatus,
+          totalAmount: authoritativeTotalAmount,
+          paymentStatus: 'unpaid',
           notes: specialInstructions ? String(specialInstructions).trim() : null
         }, [], client);
 
@@ -480,11 +492,9 @@ async function createBooking(params = {}, actor = 'admin') {
         }
         linkedBookingId = decremented.id;
         if (repos.bookingConsumables && typeof repos.bookingConsumables.reserveCredit === 'function') {
-          await runOptionalInTx(client, 'reserve_credit', () =>
-            repos.bookingConsumables.reserveCredit(linkedBookingId, effectiveServiceId || null, client, {
-              allowAfterValidity: markCompleted
-            })
-          );
+          await repos.bookingConsumables.reserveCredit(linkedBookingId, effectiveServiceId || null, client, {
+            allowAfterValidity: markCompleted
+          });
         }
       }
 
@@ -523,33 +533,29 @@ async function createBooking(params = {}, actor = 'admin') {
           jobRecord = completedRecord;
         }
         if (linkedBookingId && repos.bookingConsumables && typeof repos.bookingConsumables.consumeReservedCredit === 'function') {
-          await runOptionalInTx(client, 'consume_credit_manual', () =>
-            repos.bookingConsumables.consumeReservedCredit(linkedBookingId, effectiveServiceId, compAt, client)
-          );
+          await repos.bookingConsumables.consumeReservedCredit(linkedBookingId, effectiveServiceId, compAt, client);
         }
       }
 
       if (repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
-        await runOptionalInTx(client, 'audit_create_booking', () =>
-          repos.auditLogs.logChange({
-            entityType: 'service_job',
-            entityId: jobRecord.id,
-            action: markCompleted
-              ? 'BOOKING_CREATED_AND_COMPLETED_MANUAL'
-              : (resolvedStaffObj ? 'BOOKING_CREATED_AND_ASSIGNED' : 'BOOKING_CREATED'),
-            changedBy: actor || 'admin',
-            afterState: {
-              customerId: customer.id,
-              serviceCategory: jobCategory,
-              serviceType: serviceType || jobCategory,
-              scheduledDate: scheduledDate || null,
-              scheduledTime: scheduledTime || null,
-              staffId: resolvedStaffObj ? resolvedStaffObj.id : null,
-              staffName: resolvedStaffObj ? resolvedStaffObj.name : null,
-              status: jobRecord.status
-            }
-          }, client)
-        );
+        await repos.auditLogs.logChange({
+          entityType: 'service_job',
+          entityId: jobRecord.id,
+          action: markCompleted
+            ? 'BOOKING_CREATED_AND_COMPLETED_MANUAL'
+            : (resolvedStaffObj ? 'BOOKING_CREATED_AND_ASSIGNED' : 'BOOKING_CREATED'),
+          changedBy: actor || 'admin',
+          afterState: {
+            customerId: customer.id,
+            serviceCategory: jobCategory,
+            serviceType: serviceType || jobCategory,
+            scheduledDate: scheduledDate || null,
+            scheduledTime: scheduledTime || null,
+            staffId: resolvedStaffObj ? resolvedStaffObj.id : null,
+            staffName: resolvedStaffObj ? resolvedStaffObj.name : null,
+            status: jobRecord.status
+          }
+        }, client);
       }
 
       return {
@@ -590,7 +596,7 @@ async function createBooking(params = {}, actor = 'admin') {
     status: markCompletedLocal ? 'completed' : initialStatus,
     staff_id: staffId || null,
     special_instructions: specialInstructions ? String(specialInstructions).trim() : null,
-    service_price: parseFloat(servicePrice) || 0.00,
+    service_price: 0.00,
     payment_status: finalPaymentStatus,
     booking_source: bookingSource || 'admin',
     entitlement_consumed: markCompletedLocal,
@@ -764,9 +770,7 @@ async function completeJob(arg1, arg2 = {}) {
       }
 
       if (job.booking_id && repos.bookingConsumables && typeof repos.bookingConsumables.consumeReservedCredit === 'function') {
-        await runOptionalInTx(client, 'consume_credit_complete', () =>
-          repos.bookingConsumables.consumeReservedCredit(job.booking_id, job.service_id, compAt, client)
-        );
+        await repos.bookingConsumables.consumeReservedCredit(job.booking_id, job.service_id, compAt, client);
       }
 
       return {
@@ -1665,6 +1669,15 @@ async function cancelAndSettleCentralBooking(opts = {}, actor = 'admin') {
       throw new Error(`Cannot cancel booking in '${curStatus}' status.`);
     }
 
+    const paidRes = await client.query(
+      `SELECT COALESCE(SUM(pa.allocated_amount), 0)::NUMERIC(12,2) AS confirmed_paid
+       FROM public.payment_allocations pa
+       JOIN public.payments p ON pa.payment_id = p.id
+       WHERE pa.booking_id = $1 AND pa.status = 'active' AND p.verification_status = 'confirmed'`,
+      [bookingId]
+    );
+    const confirmedPaid = Math.max(0, Number(paidRes.rows[0]?.confirmed_paid || 0));
+
     const origAmount = Math.max(0, Number(existing.total_amount) || 0);
     const hasSettledAmount = opts.settledAmount !== undefined && opts.settledAmount !== null && opts.settledAmount !== '';
     const parsedSettled = hasSettledAmount ? Math.max(0, Number(opts.settledAmount)) : origAmount;
@@ -1673,24 +1686,31 @@ async function cancelAndSettleCentralBooking(opts = {}, actor = 'admin') {
     }
 
     let nextTotalAmount = origAmount;
-    let nextPaymentStatus = existing.payment_status || 'unpaid';
     let settlementTag = '';
 
     if (settlementMode === 'waive') {
-      nextTotalAmount = 0;
-      nextPaymentStatus = 'unpaid';
-      settlementTag = '[Waived / No Charge]';
+      // Waive remaining unpaid dues; never reduce total below already-confirmed payments
+      nextTotalAmount = confirmedPaid;
+      settlementTag = confirmedPaid > 0
+        ? `[Remaining Due Waived; Confirmed Paid: ₹${confirmedPaid}]`
+        : '[Waived / No Charge]';
     } else if (settlementMode === 'prorata_paid') {
+      if (parsedSettled < confirmedPaid - 0.001) {
+        throw new Error(`Settled amount (₹${parsedSettled}) cannot be less than already-confirmed payments (₹${confirmedPaid}). Reverse excess allocation first.`);
+      }
       nextTotalAmount = parsedSettled;
-      nextPaymentStatus = 'paid';
-      settlementTag = `[Settled Pro-Rata: ₹${parsedSettled} Paid]`;
+      settlementTag = `[Settled Pro-Rata: ₹${parsedSettled}]`;
     } else if (settlementMode === 'prorata_pending') {
+      if (parsedSettled < confirmedPaid - 0.001) {
+        throw new Error(`Settled amount (₹${parsedSettled}) cannot be less than already-confirmed payments (₹${confirmedPaid}).`);
+      }
       nextTotalAmount = parsedSettled;
-      nextPaymentStatus = 'unpaid';
       settlementTag = `[Pro-Rata Pending: ₹${parsedSettled}]`;
     } else if (settlementMode === 'payment_denied') {
+      if (parsedSettled < confirmedPaid - 0.001) {
+        throw new Error(`Settled amount (₹${parsedSettled}) cannot be less than already-confirmed payments (₹${confirmedPaid}).`);
+      }
       nextTotalAmount = parsedSettled;
-      nextPaymentStatus = 'unpaid';
       settlementTag = `[PAYMENT DENIED: ₹${parsedSettled} unpaid]`;
     }
 
@@ -1707,14 +1727,17 @@ async function cancelAndSettleCentralBooking(opts = {}, actor = 'admin') {
       ? existingStartYmd
       : effectiveEndDate;
 
-    const updatedBooking = await repos.bookings.updateBooking(bookingId, {
+    await repos.bookings.updateBooking(bookingId, {
       status: 'cancelled',
       assignedDccStaffId: null,
       endDate: clampedEndDate,
       totalAmount: nextTotalAmount,
-      paymentStatus: nextPaymentStatus,
       notes: combinedNotes
     }, client);
+
+    // Enforce total_amount = paid_amount + due_amount and derive payment_status solely from confirmed allocations
+    const updatedBooking = await repos.payments.recalculateBookingPaymentSummary(bookingId, client);
+    const finalPaymentStatus = updatedBooking ? updatedBooking.payment_status : (existing.payment_status || 'unpaid');
 
     const dealloc = await deallocateBookingOperationalState({
       bookingId,
@@ -1754,13 +1777,13 @@ async function cancelAndSettleCentralBooking(opts = {}, actor = 'admin') {
           reason,
           settlementMode,
           settledAmount: nextTotalAmount,
-          paymentStatus: nextPaymentStatus,
+          paymentStatus: finalPaymentStatus,
           stoppedSubscriptions: dealloc.stoppedSubscriptions,
           cancelledJobs: dealloc.cancelledJobs,
           cancelledDccDailyJobs: dealloc.cancelledDccDailyJobs,
           removedRouteStops: dealloc.removedRouteStops
         }
-      }, client).catch(() => null);
+      }, client);
     }
 
     return {
@@ -1772,7 +1795,7 @@ async function cancelAndSettleCentralBooking(opts = {}, actor = 'admin') {
       removedRouteStops: dealloc.removedRouteStops,
       settlementMode,
       settledAmount: nextTotalAmount,
-      paymentStatus: nextPaymentStatus,
+      paymentStatus: finalPaymentStatus,
       message: 'Booking cancelled and settled cleanly.'
     };
   });

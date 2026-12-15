@@ -433,7 +433,7 @@
         addon: {
           id: editingAddon ? editingAddon.id : null,
           name,
-          price,
+          price: defaultPrice,
           defaultQuantity: 1,
           is_active: status !== 'retired'
         }

@@ -1,0 +1,239 @@
+/**
+ * CWP Staff PWA — Durable IndexedDB Offline Store
+ * Database: cwp_staff_react_offline_v1
+ *
+ * Security & Integrity Rules:
+ * - Never stores auth tokens, PINs, KYC docs, unassigned customers, or salary/payroll data.
+ * - Enforces staffKey ownership on authorizedRoster and syncQueue records.
+ * - Never discards syncQueue items on logout, session expiry, or SW activation.
+ */
+
+const DB_NAME = 'cwp_staff_react_offline_v1';
+const DB_VERSION = 1;
+const STORE_ROSTER = 'authorizedRoster';
+const STORE_QUEUE = 'syncQueue';
+
+// Fallback memory store when IndexedDB is unavailable in constrained environments
+const memoryFallback = {
+  roster: new Map(),
+  queue: new Map(),
+};
+
+export function createMutationId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `mut-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function openDb() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      return resolve(null);
+    }
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE_ROSTER)) {
+        db.createObjectStore(STORE_ROSTER, { keyPath: 'staffKey' });
+      }
+      if (!db.objectStoreNames.contains(STORE_QUEUE)) {
+        const qStore = db.createObjectStore(STORE_QUEUE, { keyPath: 'clientMutationId' });
+        qStore.createIndex('staffKey', 'staffKey', { unique: false });
+        qStore.createIndex('syncStatus', 'syncStatus', { unique: false });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function normalizeStaffKey(staffId) {
+  return String(staffId || '').trim().toUpperCase();
+}
+
+/**
+ * Scrubs sensitive fields (salary, masked KYC tails, secrets) before caching authorized work.
+ */
+export function scrubRosterForOffline(rawData, staffKey) {
+  if (!rawData || typeof rawData !== 'object') return null;
+  const scrubJobs = (list) =>
+    (Array.isArray(list) ? list : []).map((j) => ({
+      id: j.id || j.jobId || j.job_id || j.dccJobId || null,
+      dccJobId: j.dccJobId || null,
+      jobId: j.jobId || j.job_id || j.id || null,
+      vehicleId: j.vehicleId || j.vehicle_id || null,
+      customerId: j.customerId || j.customer_id || null,
+      customerName: j.customerName || j.customer_name || j.name || 'Customer',
+      customerPhone: j.customerPhone || j.phone || '',
+      address: j.address || j.locationAddress || '',
+      googleMapsUrl: j.googleMapsUrl || j.mapsUrl || '',
+      vehicle: j.vehicle || j.registration_no || '',
+      carMake: j.carMake || j.brand_or_model || '',
+      carColor: j.carColor || '',
+      panelCount: j.panelCount || j.panel_count || null,
+      serviceType: j.serviceType || j.service_name || j.service_category || '',
+      serviceCategoryId: j.serviceCategoryId || j.service_category || '',
+      instructions: j.instructions || j.notes || j.parkingDetails || '',
+      status: j.status || 'pending',
+      completedToday: Boolean(j.completedToday),
+      carNotAvailable: Boolean(j.carNotAvailable || j.status === 'car_not_available'),
+      stopOrder: j.stopOrder ?? j.sequenceOrder ?? null,
+      scheduledTime: j.scheduledTime || j.scheduled_time || '',
+    }));
+
+  return {
+    staffKey: normalizeStaffKey(staffKey || rawData.staffId || rawData.staffCode),
+    staffId: rawData.staffId || rawData.staffCode || '',
+    staffName: rawData.staffName || '',
+    staffPhone: rawData.staffPhone || '',
+    workType: rawData.workType || '',
+    designationName: rawData.designationName || 'Field Staff',
+    weeklyOff: rawData.weeklyOff || '',
+    serviceCapabilities: Array.isArray(rawData.serviceCapabilities) ? rawData.serviceCapabilities : [],
+    isDccEligible: Boolean(rawData.isDccEligible),
+    dailyCarCleaning: scrubJobs(rawData.dailyCarCleaning),
+    otherJobs: scrubJobs(rawData.otherJobs),
+    serviceDate: rawData.serviceDate || '',
+    cachedAt: new Date().toISOString(),
+  };
+}
+
+export async function saveAuthorizedRoster(staffId, rawData) {
+  const staffKey = normalizeStaffKey(staffId);
+  if (!staffKey) return null;
+  const clean = scrubRosterForOffline(rawData, staffKey);
+  if (!clean) return null;
+
+  const db = await openDb().catch(() => null);
+  if (!db) {
+    memoryFallback.roster.set(staffKey, clean);
+    return clean;
+  }
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_ROSTER, 'readwrite');
+    tx.objectStore(STORE_ROSTER).put(clean);
+    tx.oncomplete = () => resolve(clean);
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function loadAuthorizedRoster(staffId) {
+  const staffKey = normalizeStaffKey(staffId);
+  if (!staffKey) return null;
+  const db = await openDb().catch(() => null);
+  if (!db) {
+    return memoryFallback.roster.get(staffKey) || null;
+  }
+  return new Promise((resolve) => {
+    const tx = db.transaction(STORE_ROSTER, 'readonly');
+    const req = tx.objectStore(STORE_ROSTER).get(staffKey);
+    req.onsuccess = () => resolve(req.result || null);
+    req.onerror = () => resolve(null);
+  });
+}
+
+export async function clearRosterCacheOnLogout(staffId) {
+  const db = await openDb().catch(() => null);
+  if (!db) {
+    if (staffId) memoryFallback.roster.delete(normalizeStaffKey(staffId));
+    else memoryFallback.roster.clear();
+    return;
+  }
+  return new Promise((resolve) => {
+    const tx = db.transaction(STORE_ROSTER, 'readwrite');
+    if (staffId) tx.objectStore(STORE_ROSTER).delete(normalizeStaffKey(staffId));
+    else tx.objectStore(STORE_ROSTER).clear();
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => resolve();
+  });
+}
+
+export async function enqueueSyncItem(item) {
+  const staffKey = normalizeStaffKey(item.staffId);
+  const record = {
+    clientMutationId: item.clientMutationId || createMutationId(),
+    staffKey,
+    staffId: item.staffId,
+    kind: item.kind, // 'daily_clean' | 'special_complete' | 'special_fail' | 'attendance_checkin' | 'attendance_checkout'
+    label: item.label || item.kind,
+    payload: item.payload || {},
+    syncStatus: item.syncStatus || 'waiting_sync', // 'saved_locally' | 'waiting_sync' | 'sync_failed' | 'server_confirmed'
+    attempts: item.attempts || 0,
+    lastError: item.lastError || null,
+    createdAt: item.createdAt || new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+
+  const db = await openDb().catch(() => null);
+  if (!db) {
+    memoryFallback.queue.set(record.clientMutationId, record);
+    return record;
+  }
+
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_QUEUE, 'readwrite');
+    tx.objectStore(STORE_QUEUE).put(record);
+    tx.oncomplete = () => resolve(record);
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function getSyncQueue(staffId = null) {
+  const staffKey = staffId ? normalizeStaffKey(staffId) : null;
+  const db = await openDb().catch(() => null);
+  if (!db) {
+    const all = Array.from(memoryFallback.queue.values());
+    return (staffKey ? all.filter((r) => r.staffKey === staffKey) : all).sort((a, b) =>
+      String(a.createdAt).localeCompare(String(b.createdAt))
+    );
+  }
+  return new Promise((resolve) => {
+    const tx = db.transaction(STORE_QUEUE, 'readonly');
+    const req = tx.objectStore(STORE_QUEUE).getAll();
+    req.onsuccess = () => {
+      const all = Array.isArray(req.result) ? req.result : [];
+      const filtered = staffKey ? all.filter((r) => r.staffKey === staffKey) : all;
+      resolve(filtered.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt))));
+    };
+    req.onerror = () => resolve([]);
+  });
+}
+
+export async function updateSyncItem(clientMutationId, patch) {
+  const db = await openDb().catch(() => null);
+  if (!db) {
+    const cur = memoryFallback.queue.get(clientMutationId);
+    if (!cur) return null;
+    const next = { ...cur, ...patch, updatedAt: new Date().toISOString() };
+    memoryFallback.queue.set(clientMutationId, next);
+    return next;
+  }
+  return new Promise((resolve) => {
+    const tx = db.transaction(STORE_QUEUE, 'readwrite');
+    const store = tx.objectStore(STORE_QUEUE);
+    const getReq = store.get(clientMutationId);
+    getReq.onsuccess = () => {
+      const cur = getReq.result;
+      if (!cur) return resolve(null);
+      const next = { ...cur, ...patch, updatedAt: new Date().toISOString() };
+      store.put(next);
+      tx.oncomplete = () => resolve(next);
+    };
+    getReq.onerror = () => resolve(null);
+  });
+}
+
+export async function removeSyncItem(clientMutationId) {
+  const db = await openDb().catch(() => null);
+  if (!db) {
+    memoryFallback.queue.delete(clientMutationId);
+    return;
+  }
+  return new Promise((resolve) => {
+    const tx = db.transaction(STORE_QUEUE, 'readwrite');
+    tx.objectStore(STORE_QUEUE).delete(clientMutationId);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => resolve();
+  });
+}

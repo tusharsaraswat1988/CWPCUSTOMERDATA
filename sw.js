@@ -22,7 +22,6 @@ const PRECACHE_ASSETS = [
   '/css/m3-tokens.css',
   '/css/staff-m3.css',
   '/fonts/material-symbols-outlined.woff2',
-  '/js/app.js',
   '/favicon.ico',
   '/icons/favicon.ico',
   '/icons/icon-72x72.png',
@@ -104,7 +103,10 @@ self.addEventListener('fetch', (event) => {
     url.pathname === '/admin' ||
     url.pathname.startsWith('/admin/') ||
     url.pathname === '/admin-v2' ||
-    url.pathname.startsWith('/admin-v2/')
+    url.pathname.startsWith('/admin-v2/') ||
+    url.pathname === '/staff/react' ||
+    url.pathname.startsWith('/staff/react/') ||
+    url.pathname.startsWith('/staff-react/')
   ) {
     return;
   }

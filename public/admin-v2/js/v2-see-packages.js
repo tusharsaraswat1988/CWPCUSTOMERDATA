@@ -496,5 +496,39 @@
     }
   }
 
-  window.CWP_ADMIN_V2.seePackages = { init, load, openEditor };
+  async function previewPricingQuote(payload) {
+    const csrfMatch = document.cookie.match(/(?:^|;\s*)cwp_csrf=([^;]+)/);
+    const headers = { 'Content-Type': 'application/json' };
+    if (csrfMatch) headers['X-CSRF-Token'] = decodeURIComponent(csrfMatch[1]);
+    const res = await fetch('/api/v1/catalogue/pricing/quote', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify(payload || {})
+    });
+    const json = await res.json();
+    if (!res.ok || !json.success) {
+      throw new Error((json.error && json.error.message) || 'Failed to preview pricing quote');
+    }
+    return json.data && json.data.quote;
+  }
+
+  async function publishPackageVersion(versionId, { supersedeOverlapping = false } = {}) {
+    const csrfMatch = document.cookie.match(/(?:^|;\s*)cwp_csrf=([^;]+)/);
+    const headers = { 'Content-Type': 'application/json' };
+    if (csrfMatch) headers['X-CSRF-Token'] = decodeURIComponent(csrfMatch[1]);
+    const res = await fetch(`/api/v1/catalogue/packages/${encodeURIComponent(versionId)}/publish`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify({ supersedeOverlapping })
+    });
+    const json = await res.json();
+    if (!res.ok || !json.success) {
+      throw new Error((json.error && json.error.message) || 'Failed to publish package version');
+    }
+    return json.data && json.data.version;
+  }
+
+  window.CWP_ADMIN_V2.seePackages = { init, load, openEditor, previewPricingQuote, publishPackageVersion };
 })(window);

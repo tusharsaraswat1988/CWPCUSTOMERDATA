@@ -1,0 +1,370 @@
+import React, { useMemo, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { postAction } from '../lib/apiClient';
+import {
+  Button,
+  Card,
+  DataTable,
+  Dialog,
+  Input,
+  Select,
+  StatusBadge,
+  Textarea,
+  statusToneFor,
+  useToast,
+} from '../components/ui';
+
+const STAGES = ['new', 'contacted', 'quoted', 'followup', 'won', 'lost'];
+
+const EMPTY_LEAD = {
+  id: '',
+  name: '',
+  phone: '',
+  address: '',
+  vehicle: '',
+  serviceCategory: 'dcc',
+  stage: 'new',
+  notes: '',
+};
+
+export default function LeadsPage() {
+  const queryClient = useQueryClient();
+  const toast = useToast();
+
+  const [search, setSearch] = useState('');
+  const [stageFilter, setStageFilter] = useState('all');
+  const [formOpen, setFormOpen] = useState(false);
+  const [formState, setFormState] = useState(EMPTY_LEAD);
+  const [formErrors, setFormErrors] = useState({});
+  const [noteTarget, setNoteTarget] = useState(null);
+  const [noteText, setNoteText] = useState('');
+
+  const leadsQuery = useQuery({
+    queryKey: ['leads'],
+    queryFn: () => postAction('getLeads', {}),
+    staleTime: 30_000,
+  });
+
+  const leads = leadsQuery.data?.leads || leadsQuery.data?.data || [];
+
+  const filteredLeads = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return leads.filter((l) => {
+      const stage = String(l.stage || l.leadStatus || 'new').toLowerCase();
+      if (stageFilter !== 'all' && stage !== stageFilter) return false;
+      if (!q) return true;
+      return `${l.name || l.customerName || ''} ${l.phone || l.customerNumber || ''} ${l.address || ''}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [leads, search, stageFilter]);
+
+  const saveLeadMutation = useMutation({
+    mutationFn: async (data) => {
+      const cleanPhone = String(data.phone || '').replace(/\D/g, '').slice(-10);
+      const leadData = {
+        id: data.id || undefined,
+        customerName: data.name.trim(),
+        name: data.name.trim(),
+        customerNumber: cleanPhone,
+        phone: cleanPhone,
+        address: data.address.trim(),
+        vehicle: data.vehicle.trim(),
+        serviceCategory: data.serviceCategory,
+        isLead: true,
+        tag: 'lead',
+        leadStatus: data.stage,
+        stage: data.stage,
+        notes: data.notes.trim(),
+      };
+      return data.id
+        ? postAction('updateLead', { leadId: data.id, leadData })
+        : postAction('saveLead', { customerData: leadData });
+    },
+    onSuccess: (_, vars) => {
+      toast.success(vars.id ? 'Lead updated.' : 'Lead added to pipeline.');
+      setFormOpen(false);
+      queryClient.invalidateQueries({ queryKey: ['leads'] });
+    },
+    onError: (err) => toast.error(err.message || 'Failed to save lead.'),
+  });
+
+  const stageMutation = useMutation({
+    mutationFn: ({ leadId, stage }) => postAction('updateLeadStage', { leadId, stage }),
+    onSuccess: () => {
+      toast.success('Lead stage updated.');
+      queryClient.invalidateQueries({ queryKey: ['leads'] });
+    },
+    onError: (err) => toast.error(err.message || 'Failed to update stage.'),
+  });
+
+  const noteMutation = useMutation({
+    mutationFn: ({ leadId, note }) => postAction('addLeadNote', { leadId, note }),
+    onSuccess: () => {
+      toast.success('Note added.');
+      setNoteTarget(null);
+      setNoteText('');
+      queryClient.invalidateQueries({ queryKey: ['leads'] });
+    },
+    onError: (err) => toast.error(err.message || 'Failed to add note.'),
+  });
+
+  const convertMutation = useMutation({
+    mutationFn: (lead) => postAction('convertLead', { leadId: lead.id }),
+    onSuccess: () => {
+      toast.success('Lead converted to customer!');
+      queryClient.invalidateQueries({ queryKey: ['leads'] });
+      queryClient.invalidateQueries({ queryKey: ['customers'] });
+    },
+    onError: (err) => toast.error(err.message || 'Could not convert lead.'),
+  });
+
+  function openCreate() {
+    setFormErrors({});
+    setFormState(EMPTY_LEAD);
+    setFormOpen(true);
+  }
+
+  function openEdit(l) {
+    setFormErrors({});
+    setFormState({
+      id: l.id,
+      name: l.name || l.customerName || '',
+      phone: l.phone || l.customerNumber || '',
+      address: l.address || '',
+      vehicle: l.vehicle || l.vehicleDetails || '',
+      serviceCategory: l.serviceCategory || 'dcc',
+      stage: String(l.stage || l.leadStatus || 'new').toLowerCase(),
+      notes: l.notes || l.leadNotes || '',
+    });
+    setFormOpen(true);
+  }
+
+  function handleSave(e) {
+    e.preventDefault();
+    const errs = {};
+    if (!formState.name.trim()) errs.name = 'Name is required.';
+    if (String(formState.phone || '').replace(/\D/g, '').length < 10) errs.phone = 'Valid 10-digit phone required.';
+    setFormErrors(errs);
+    if (Object.keys(errs).length > 0) return;
+    saveLeadMutation.mutate(formState);
+  }
+
+  const columns = [
+    {
+      key: 'name',
+      label: 'Lead',
+      sortable: true,
+      render: (r) => (
+        <div>
+          <div className="font-semibold text-slate-900">{r.name || r.customerName || 'Unnamed'}</div>
+          <div className="text-xs text-slate-500">{r.phone || r.customerNumber || '—'}</div>
+        </div>
+      ),
+    },
+    {
+      key: 'serviceCategory',
+      label: 'Interest',
+      render: (r) => (
+        <div>
+          <div className="text-xs font-semibold uppercase text-slate-700">{r.serviceCategory || 'dcc'}</div>
+          <div className="text-xs text-slate-500 truncate max-w-[180px]">{r.vehicle || r.address || '—'}</div>
+        </div>
+      ),
+    },
+    {
+      key: 'stage',
+      label: 'Stage',
+      sortable: true,
+      render: (r) => {
+        const st = String(r.stage || r.leadStatus || 'new').toLowerCase();
+        return (
+          <select
+            aria-label={`Change stage for ${r.name || 'lead'}`}
+            value={st}
+            onChange={(e) => stageMutation.mutate({ leadId: r.id, stage: e.target.value })}
+            className="text-xs font-semibold rounded-lg border border-slate-200 bg-white px-2 py-1 text-slate-800"
+          >
+            {STAGES.map((s) => (
+              <option key={s} value={s}>
+                {s.toUpperCase()}
+              </option>
+            ))}
+          </select>
+        );
+      },
+    },
+    {
+      key: 'statusBadge',
+      label: 'Status',
+      render: (r) => {
+        const st = r.stage || r.leadStatus || 'new';
+        return <StatusBadge label={st} tone={statusToneFor(st)} />;
+      },
+    },
+    {
+      key: 'actions',
+      label: '',
+      render: (r) => (
+        <div className="flex items-center justify-end gap-1">
+          <Button variant="ghost" size="sm" icon="note_add" onClick={() => setNoteTarget(r)} title="Add note" />
+          <Button variant="ghost" size="sm" icon="edit" onClick={() => openEdit(r)} title="Edit lead" />
+          {String(r.stage || r.leadStatus || '').toLowerCase() !== 'converted' && (
+            <Button
+              variant="tonal"
+              size="sm"
+              onClick={() => convertMutation.mutate(r)}
+              loading={convertMutation.isPending}
+            >
+              Convert
+            </Button>
+          )}
+        </div>
+      ),
+    },
+  ];
+
+  return (
+    <div className="space-y-4">
+      <Card
+        padding="p-0"
+        title="CRM Leads Pipeline"
+        subtitle="Track inquiries, update stages, log follow-ups, and convert leads to customers"
+        actions={
+          <Button variant="primary" icon="add" onClick={openCreate}>
+            New Lead
+          </Button>
+        }
+      >
+        <div className="p-4 border-b border-slate-100 flex flex-wrap items-center gap-3">
+          <div className="flex-1 min-w-[220px]">
+            <Input
+              placeholder="Search lead name, phone, address..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              leadingIcon="search"
+            />
+          </div>
+          <Select
+            aria-label="Filter by stage"
+            value={stageFilter}
+            onChange={(e) => setStageFilter(e.target.value)}
+            options={[
+              { value: 'all', label: 'All Stages' },
+              ...STAGES.map((s) => ({ value: s, label: s.toUpperCase() })),
+            ]}
+          />
+        </div>
+
+        <DataTable
+          columns={columns}
+          rows={filteredLeads}
+          loading={leadsQuery.isLoading}
+          error={leadsQuery.error}
+          onRetry={() => leadsQuery.refetch()}
+          emptyTitle="No leads found"
+          ariaLabel="Leads table"
+        />
+      </Card>
+
+      {/* Create / Edit Lead Dialog */}
+      <Dialog
+        open={formOpen}
+        onClose={() => setFormOpen(false)}
+        title={formState.id ? 'Edit Lead' : 'New Lead'}
+        size="md"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setFormOpen(false)}>Cancel</Button>
+            <Button type="submit" form="lead-form" variant="primary" loading={saveLeadMutation.isPending}>
+              Save Lead
+            </Button>
+          </>
+        }
+      >
+        <form id="lead-form" noValidate onSubmit={handleSave} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <Input
+            label="Lead Name"
+            required
+            value={formState.name}
+            error={formErrors.name}
+            onChange={(e) => setFormState((s) => ({ ...s, name: e.target.value }))}
+          />
+          <Input
+            label="Phone"
+            required
+            type="tel"
+            value={formState.phone}
+            error={formErrors.phone}
+            onChange={(e) => setFormState((s) => ({ ...s, phone: e.target.value }))}
+          />
+          <Input
+            label="Address"
+            className="sm:col-span-2"
+            value={formState.address}
+            onChange={(e) => setFormState((s) => ({ ...s, address: e.target.value }))}
+          />
+          <Select
+            label="Service Category"
+            value={formState.serviceCategory}
+            onChange={(e) => setFormState((s) => ({ ...s, serviceCategory: e.target.value }))}
+            options={[
+              { value: 'dcc', label: 'Daily Car Cleaning' },
+              { value: 'car_washing', label: 'Car Washing' },
+              { value: 'solar_cleaning', label: 'Solar Cleaning' },
+            ]}
+          />
+          <Select
+            label="Stage"
+            value={formState.stage}
+            onChange={(e) => setFormState((s) => ({ ...s, stage: e.target.value }))}
+            options={STAGES.map((s) => ({ value: s, label: s.toUpperCase() }))}
+          />
+          <Input
+            label="Vehicle / Asset Info"
+            className="sm:col-span-2"
+            value={formState.vehicle}
+            onChange={(e) => setFormState((s) => ({ ...s, vehicle: e.target.value }))}
+          />
+          <Textarea
+            label="Notes"
+            className="sm:col-span-2"
+            value={formState.notes}
+            onChange={(e) => setFormState((s) => ({ ...s, notes: e.target.value }))}
+          />
+        </form>
+      </Dialog>
+
+      {/* Add Note Dialog */}
+      <Dialog
+        open={Boolean(noteTarget)}
+        onClose={() => setNoteTarget(null)}
+        title={`Add Note — ${noteTarget?.name || noteTarget?.customerName || ''}`}
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setNoteTarget(null)}>Cancel</Button>
+            <Button
+              variant="primary"
+              loading={noteMutation.isPending}
+              onClick={() => {
+                if (!noteText.trim()) return;
+                noteMutation.mutate({ leadId: noteTarget.id, note: noteText.trim() });
+              }}
+            >
+              Save Note
+            </Button>
+          </>
+        }
+      >
+        <Textarea
+          label="Follow-up Note"
+          value={noteText}
+          onChange={(e) => setNoteText(e.target.value)}
+          placeholder="Call outcome, quote shared, preferred callback time..."
+          autoFocus
+        />
+      </Dialog>
+    </div>
+  );
+}

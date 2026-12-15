@@ -1,0 +1,28 @@
+# CWP Phase 2 — Implementation Report
+
+**Verdict:** **`PHASE 2 COMPLETE — READY FOR RELEASE PLANNING`**  
+**D-17 Status:** **`OWNER APPROVED`** (`2026-12-16`)  
+**Branch:** `feat/phase-1b-financial-integrity` (`2fc70e3436100ebd8aa1b8e156500d586635a23c`)  
+**Scope:** Full local Phase 2 implementation, D-17 RBAC activation, and unexecuted migration package (`050`, `051`, plus separate `migrations/proposals/`). Zero production DB access, DDL/DML, backfills, financial corrections, deployment, or git commit/push/merge executed.
+
+---
+
+## 1. Objective-Wise Completion Table (A–G)
+
+| Objective | Status | Key File References | Test Evidence |
+|---|---|---|---|
+| **A — Activate D-17 RBAC** | **COMPLETE** | [`services/orgScopeService.js`](file:///d:/cwp%20customer%20data%20app/services/orgScopeService.js), [`routes/v1/router.js`](file:///d:/cwp%20customer%20data%20app/routes/v1/router.js), [`authRouter.js`](file:///d:/cwp%20customer%20data%20app/routes/v1/authRouter.js), [`orgRouter.js`](file:///d:/cwp%20customer%20data%20app/routes/v1/orgRouter.js), [`crmRouter.js`](file:///d:/cwp%20customer%20data%20app/routes/v1/crmRouter.js), [`server.js`](file:///d:/cwp%20customer%20data%20app/server.js#L10519-L10548) | `test_phase2_d17_rbac.js` (`10/10` pass — all 7 roles, escalation stripping, revoked/unassigned fail-closed, `403` audit logging) |
+| **B — Organizational Access Foundations** | **COMPLETE** | [`db/repositories/orgAccessRepo.js`](file:///d:/cwp%20customer%20data%20app/db/repositories/orgAccessRepo.js), [`db/repositories/index.js`](file:///d:/cwp%20customer%20data%20app/db/repositories/index.js), [`services/orgScopeService.js`](file:///d:/cwp%20customer%20data%20app/services/orgScopeService.js) | `test_phase2_d17_rbac.js` & `test_phase2_platform_foundation.js` (`resolveActorScopeFromDb`, BU->City->Zone->Team->Route->Work containment) |
+| **C — CRM & Multi-Asset Integrity** | **COMPLETE** | [`services/crmService.js`](file:///d:/cwp%20customer%20data%20app/services/crmService.js), [`routes/v1/crmRouter.js`](file:///d:/cwp%20customer%20data%20app/routes/v1/crmRouter.js), [`server.js`](file:///d:/cwp%20customer%20data%20app/server.js#L7755-L7850) | `test_phase2_platform_foundation.js` (lead state machine, idempotent `convertLead`, duplicate detection, `mergeCustomers` preserving bookings/payments/vehicles/solar/subscriptions, guarded asset deletion) |
+| **D — Persistent Security & Observability** | **COMPLETE** | [`db/repositories/authRateLimitsRepo.js`](file:///d:/cwp%20customer%20data%20app/db/repositories/authRateLimitsRepo.js), [`services/adminSecurityService.js`](file:///d:/cwp%20customer%20data%20app/services/adminSecurityService.js), [`lib/requestContext.js`](file:///d:/cwp%20customer%20data%20app/lib/requestContext.js), [`lib/logger.js`](file:///d:/cwp%20customer%20data%20app/lib/logger.js), [`db/repositories/jobExecutionLogsRepo.js`](file:///d:/cwp%20customer%20data%20app/db/repositories/jobExecutionLogsRepo.js), [`services/jobRunnerService.js`](file:///d:/cwp%20customer%20data%20app/services/jobRunnerService.js), [`db/repositories/outboxRepo.js`](file:///d:/cwp%20customer%20data%20app/db/repositories/outboxRepo.js), [`services/idempotencyService.js`](file:///d:/cwp%20customer%20data%20app/services/idempotencyService.js), [`services/outboxService.js`](file:///d:/cwp%20customer%20data%20app/services/outboxService.js) | `test_phase2_platform_foundation.js` (`incrementBucketAttempt`, lockout expiry CAPTCHA, fail-closed DB error, `X-Request-Id`, JSON log redaction, `jobRunnerService` array counts, transactional outbox & idempotency coalescing) |
+| **E — Varanasi & Noida Isolation** | **COMPLETE** | [`services/orgScopeService.js`](file:///d:/cwp%20customer%20data%20app/services/orgScopeService.js), [`routes/v1/orgRouter.js`](file:///d:/cwp%20customer%20data%20app/routes/v1/orgRouter.js), [`routes/v1/crmRouter.js`](file:///d:/cwp%20customer%20data%20app/routes/v1/crmRouter.js) | `test_phase2_platform_foundation.js` & `test_phase2_d17_rbac.js` (isolated Noida vs Varanasi HTTP & service tests) |
+| **F — Migration & Schema Package** | **COMPLETE (Local Draft — Execution Gated)** | [`migrations/050_phase2_platform_foundation.sql`](file:///d:/cwp%20customer%20data%20app/migrations/050_phase2_platform_foundation.sql), [`migrations/051_phase2_crm_and_constraints.sql`](file:///d:/cwp%20customer%20data%20app/migrations/051_phase2_crm_and_constraints.sql), `migrations/proposals/*` | `test_startup_safety.js` & `test_phase1c_migration_safety.js` (`001..051` verified; dormant `cities`/`zones` column reconciliation included in `050`) |
+| **G — Regression & Concurrency Tests** | **COMPLETE** | [`tests/test_phase2_d17_rbac.js`](file:///d:/cwp%20customer%20data%20app/tests/test_phase2_d17_rbac.js), [`tests/test_phase2_platform_foundation.js`](file:///d:/cwp%20customer%20data%20app/tests/test_phase2_platform_foundation.js) | All 6 suites passed post-final-edit (Phase 2 D-17 `10/10`, Phase 2 Foundation `12/12`, Phase 1A `25/25`, Phase 1B `13/13`, Phase 1C `9/9`, Startup Safety `PASS`). *Note: Phase 2 suites use local in-memory/mocked DB fixtures; live Neon integration requires release-phase DDL execution.* |
+
+---
+
+## 2. Production Release Gates (Deferred by Authorization Boundary)
+
+- Production/staging DDL execution (`049`, `050`, `051`).
+- Execution of `migrations/proposals/backfill_49_bookings_vns_hq.sql` (mapping approved; execution pending).
+- Owner decisions on the 2 financial discrepancies (`reconcile_two_financial_discrepancies.sql`), `OPS-P1C-PIN` (`drop_staff_auth_display_pin.sql`), `OBS-Q1-LEG` (`archive_legacy_subscriptions.sql`), `UX-P1D-COPY`, and Staff PWA cookie-switch staging verification.

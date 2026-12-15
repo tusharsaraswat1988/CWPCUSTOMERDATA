@@ -132,7 +132,7 @@ async function recordPayment(params = {}, actor = 'admin', { isStaffCollection =
           verificationStatus,
           allocationsCount: createdAllocations.length
         }
-      }, client).catch(() => null);
+      }, client);
     }
 
     const effective = await repos.payments.findEffectivePaymentById(inserted.id, client);
@@ -205,7 +205,7 @@ async function verifyStaffPayment({ paymentId, action, receivingAccountId = null
         changedBy: actor,
         beforeState: { verificationStatus: 'pending_verification', businessUnitId: p.business_unit_id },
         afterState: { verificationStatus: nextStatus, businessUnitId: p.business_unit_id, reason }
-      }, client).catch(() => null);
+      }, client);
     }
 
     const effective = await repos.payments.findEffectivePaymentById(paymentId, client);
@@ -233,6 +233,18 @@ async function allocatePayment({ paymentId, allocations = [], idempotencyKey = n
     if (!payment) throw new Error('Payment not found.');
     if (payment.verification_status !== 'confirmed') {
       throw new Error(`Cannot allocate payment in '${payment.verification_status}' status.`);
+    }
+
+    const existingAllocRes = await client.query(
+      `SELECT COALESCE(SUM(allocated_amount), 0)::NUMERIC(12,2) AS used
+       FROM public.payment_allocations
+       WHERE payment_id = $1 AND status = 'active'`,
+      [paymentId]
+    );
+    const alreadyAllocated = Number(existingAllocRes.rows[0]?.used || 0);
+    const requestedTotal = allocations.reduce((acc, it) => acc + (Number(it.amount || it.allocatedAmount) || 0), 0);
+    if (alreadyAllocated + requestedTotal > Number(payment.amount) + 0.001) {
+      throw new Error('Total allocations cannot exceed payment unallocated credit.');
     }
 
     const created = [];
@@ -274,7 +286,7 @@ async function allocatePayment({ paymentId, allocations = [], idempotencyKey = n
           customerId: payment.customer_id,
           allocations: created.map(c => ({ bookingId: c.booking_id, amount: c.allocated_amount }))
         }
-      }, client).catch(() => null);
+      }, client);
     }
 
     const effective = await repos.payments.findEffectivePaymentById(paymentId, client);
@@ -305,7 +317,7 @@ async function reverseAllocation({ allocationId, reason }, actor = 'admin') {
         changedBy: actor,
         beforeState: { status: 'active', amount: alloc.allocated_amount, bookingId: alloc.booking_id, businessUnitId: buId },
         afterState: { status: 'reversed', businessUnitId: buId, reason: String(reason).trim() }
-      }, client).catch(() => null);
+      }, client);
     }
 
     const effective = await repos.payments.findEffectivePaymentById(alloc.payment_id, client);
@@ -384,7 +396,7 @@ async function correctOrReversePayment({ paymentId, eventType, effectiveReceivin
         changedBy: actor,
         beforeState: { verificationStatus: payment.verification_status, businessUnitId: payment.business_unit_id },
         afterState: { eventType: cleanType, businessUnitId: payment.business_unit_id, reason, reversedBookings: reversedBookingIds }
-      }, client).catch(() => null);
+      }, client);
     }
 
     const effective = await repos.payments.findEffectivePaymentById(paymentId, client);

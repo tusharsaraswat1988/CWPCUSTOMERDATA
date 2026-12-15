@@ -2254,4 +2254,36 @@
     }
   });
 
+  // Phase 7 — Staff PWA Workforce Self-Scope Helpers (no payroll/settlement exposure)
+  window.CWP_STAFF_WORKFORCE = {
+    async fetchToday() {
+      const res = await fetch('/api/v1/workforce/me/today', { credentials: 'same-origin' });
+      const json = await res.json();
+      if (!res.ok || !json.success) throw new Error((json.error && json.error.message) || 'Failed to load today');
+      return json.data;
+    },
+    async fetchAssignments(date) {
+      const qs = date ? `?date=${encodeURIComponent(date)}` : '';
+      const res = await fetch(`/api/v1/workforce/me/assignments${qs}`, { credentials: 'same-origin' });
+      const json = await res.json();
+      if (!res.ok || !json.success) throw new Error((json.error && json.error.message) || 'Failed to load assignments');
+      return json.data.assignments || [];
+    },
+    async acceptAssignment(assignmentId) {
+      const m = document.cookie.match(/(?:^|;\s*)cwp_csrf=([^;]+)/);
+      const csrf = m ? decodeURIComponent(m[1]) : '';
+      const headers = { 'Content-Type': 'application/json' };
+      if (csrf) headers['X-CSRF-Token'] = csrf;
+      const res = await fetch(`/api/v1/workforce/me/assignments/${encodeURIComponent(assignmentId)}/accept`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers,
+        body: '{}'
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) throw new Error((json.error && json.error.message) || 'Failed to accept assignment');
+      return json.data.assignment;
+    }
+  };
+
 })(window, document);

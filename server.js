@@ -27,6 +27,11 @@ const path = require('path');
 const crypto = require('crypto');
 const cloudinary = require('cloudinary').v2;
 const adminSecurityService = require('./services/adminSecurityService');
+const requestContext = require('./lib/requestContext');
+const crmService = require('./services/crmService');
+const jobRunnerService = require('./services/jobRunnerService');
+const orgScopeService = require('./services/orgScopeService');
+const { handleApiV1Request } = require('./routes/v1/router');
 
 // Load local .env immediately if present (only when not running automated unit/fixture tests)
 if (process.env.NODE_ENV !== 'test' && !process.env.DATA_FILE) {
@@ -891,6 +896,76 @@ async function resolveAdminSession(token) {
     return { userType: 'admin', token };
   }
   return null;
+}
+
+async function resolvePostApiAdminScope(adminSess) {
+  if (!adminSess) return null;
+  const rawRole = (adminSess.adminRole || adminSess.role) || 'superadmin';
+  const role = orgScopeService.normalizeRole(rawRole);
+  if (role === 'superadmin') {
+    return orgScopeService.buildActorScope({ ...adminSess, role: 'superadmin' });
+  }
+  const hasExplicitArrays =
+    Array.isArray(adminSess.businessUnitIds) ||
+    Array.isArray(adminSess.cityIds) ||
+    Array.isArray(adminSess.zoneIds) ||
+    Array.isArray(adminSess.routeIds) ||
+    Array.isArray(adminSess.teamIds);
+  if (hasExplicitArrays || !isNeonConfigured() || !repos.orgAccess) {
+    return orgScopeService.buildActorScope({ ...adminSess, role });
+  }
+  const dbScope = await repos.orgAccess.resolveActorScopeFromDb(adminSess);
+  if (adminSess.staffId && repos.orgAccess.resolveStaffTeamAndRouteScope) {
+    const tr = await repos.orgAccess.resolveStaffTeamAndRouteScope(adminSess.staffId);
+    for (const id of tr.teamIds || []) dbScope.teamIds.add(String(id));
+    for (const id of tr.routeIds || []) dbScope.routeIds.add(String(id));
+    for (const id of tr.assignedWorkIds || []) dbScope.assignedWorkIds.add(String(id));
+  }
+  return dbScope;
+}
+
+function recordMatchesAdminScope(scope, record = {}) {
+  if (!scope || scope.isSuperadmin) return true;
+  if (!record || typeof record !== 'object') return false;
+  const buId = record.business_unit_id || record.businessUnitId || record.bu_id || null;
+  const cityId = record.city_id || record.cityId || null;
+  const zoneId = record.zone_id || record.zoneId || null;
+  const routeId = record.route_id || record.routeId || (record.stops !== undefined ? record.id : null);
+  const teamId = record.team_id || record.teamId || null;
+  const staffId = record.assigned_staff_id || record.assigned_dcc_staff_id || record.staff_id || record.staffId || record.cover_staff_id || null;
+
+  if (buId && !scope.businessUnitIds.has(String(buId))) {
+    return false;
+  }
+  if ((scope.role === 'business_unit_admin' || scope.role === 'finance_admin') && scope.businessUnitIds.size === 0) {
+    return false;
+  }
+  if (scope.role === 'city_manager') {
+    if (scope.cityIds.size === 0) return false;
+    if (cityId && !scope.cityIds.has(String(cityId))) return false;
+  }
+  if (scope.role === 'supervisor') {
+    if (scope.routeIds.size === 0 && scope.zoneIds.size === 0 && scope.teamIds.size === 0 && scope.businessUnitIds.size === 0) {
+      return false;
+    }
+    if (routeId && scope.routeIds.size > 0 && !scope.routeIds.has(String(routeId))) return false;
+    if (zoneId && scope.zoneIds.size > 0 && !scope.zoneIds.has(String(zoneId))) return false;
+    if (teamId && scope.teamIds.size > 0 && !scope.teamIds.has(String(teamId))) return false;
+    if (!routeId && !zoneId && !teamId && staffId && scope.teamIds.size > 0 && !scope.teamIds.has(String(staffId))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function filterRecordsByAdminScope(scope, records) {
+  if (!Array.isArray(records)) return [];
+  if (!scope || scope.isSuperadmin) return records;
+  return records.filter((rec) => recordMatchesAdminScope(scope, rec));
+}
+
+function isRecordOutsideAdminScope(scope, record) {
+  return Boolean(scope && !scope.isSuperadmin && record && !recordMatchesAdminScope(scope, record));
 }
 
 /**
@@ -2110,7 +2185,13 @@ function enrichJobForApi(job, staffRecord = null) {
   };
 }
 
-const server = http.createServer(async (req, res) => {
+const server = http.createServer((req, res) => {
+  const requestId = requestContext.resolveRequestId(req);
+  res.setHeader('X-Request-Id', requestId);
+  return requestContext.runWithContext({ requestId }, () => handleHttpRequest(req, res));
+});
+
+async function handleHttpRequest(req, res) {
   try {
   // Production Security Headers
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -2238,6 +2319,33 @@ const server = http.createServer(async (req, res) => {
         'Service-Worker-Allowed': '/admin'
       });
       return fs.createReadStream(adminSwPath).pipe(res);
+    }
+  }
+
+  // Serve React Staff PWA Web App Manifest
+  if (pathname === '/staff/react/manifest.json') {
+    const reactStaffManifest = path.join(__dirname, 'public', 'staff-react', 'manifest.json');
+    if (fs.existsSync(reactStaffManifest)) {
+      res.writeHead(200, {
+        'Content-Type': 'application/manifest+json; charset=utf-8',
+        'Cache-Control': 'public, max-age=3600'
+      });
+      return fs.createReadStream(reactStaffManifest).pipe(res);
+    }
+  }
+
+  // Serve React Staff PWA Scoped Service Worker
+  if (pathname === '/staff/react/sw.js') {
+    const reactStaffSw = path.join(__dirname, 'public', 'staff-react', 'sw.js');
+    if (fs.existsSync(reactStaffSw)) {
+      res.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0',
+        'Pragma': 'no-cache',
+        'Expires': '0',
+        'Service-Worker-Allowed': '/staff/react'
+      });
+      return fs.createReadStream(reactStaffSw).pipe(res);
     }
   }
 
@@ -2377,6 +2485,8 @@ const server = http.createServer(async (req, res) => {
     pathname.startsWith('/admin/js/') ||
     pathname.startsWith('/admin-v2/') ||
     pathname.startsWith('/admin/v2/') ||
+    pathname.startsWith('/admin-react/') ||
+    pathname.startsWith('/staff-react/') ||
     pathname.endsWith('.css') ||
     pathname.endsWith('.js') ||
     pathname.endsWith('.svg') ||
@@ -6351,6 +6461,7 @@ const server = http.createServer(async (req, res) => {
 
           if (isNeonConfigured()) {
             try {
+              const adminScope = await resolvePostApiAdminScope(centralAuth && centralAuth.adminSess);
               const reports = await repos.dccDailyJobs.queryDailyJobs({
                 startDate: payload.startDate || payload.date || null,
                 endDate: payload.endDate || payload.date || null,
@@ -6361,8 +6472,15 @@ const server = http.createServer(async (req, res) => {
                 limit: payload.limit ? parseInt(payload.limit, 10) : 200,
                 offset: payload.offset ? parseInt(payload.offset, 10) : 0
               });
+              const scopedRecords = filterRecordsByAdminScope(adminScope, reports.records || []);
+              const scopedPending = filterRecordsByAdminScope(adminScope, reports.pendingRecords || []);
               res.writeHead(200, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify(reports));
+              return res.end(JSON.stringify({
+                ...reports,
+                records: scopedRecords,
+                pendingRecords: scopedPending,
+                persistenceMode: 'postgresql'
+              }));
             } catch (reportErr) {
               console.error('getDailyCleanReports error:', reportErr.message);
               res.writeHead(500, { 'Content-Type': 'application/json' });
@@ -6475,6 +6593,24 @@ const server = http.createServer(async (req, res) => {
               if (!allowed.includes(payload.status)) {
                 res.writeHead(400, { 'Content-Type': 'application/json' });
                 return res.end(JSON.stringify({ success: false, error: `Invalid DCC status '${payload.status}'.` }));
+              }
+              const adminScope = await resolvePostApiAdminScope(centralAuth && centralAuth.adminSess);
+              if (adminScope && !adminScope.isSuperadmin) {
+                const scopeRowRes = await db.query(
+                  `SELECT d.id, d.route_id, d.assigned_staff_id
+                   FROM public.dcc_daily_jobs d
+                   WHERE d.id = $1 LIMIT 1`,
+                  [targetReportId]
+                );
+                const scopeRow = scopeRowRes.rows[0];
+                if (!scopeRow) {
+                  res.writeHead(404, { 'Content-Type': 'application/json' });
+                  return res.end(JSON.stringify({ success: false, error: 'DCC job not found' }));
+                }
+                if (isRecordOutsideAdminScope(adminScope, scopeRow)) {
+                  res.writeHead(403, { 'Content-Type': 'application/json' });
+                  return res.end(JSON.stringify({ success: false, code: 'ORG_SCOPE_DENIED', error: 'Forbidden: DCC job is outside your assigned organizational or route scope' }));
+                }
               }
               const updated = await repos.dccDailyJobs.updateStatusByAdmin(targetReportId, {
                 status: payload.status,
@@ -6959,9 +7095,17 @@ const server = http.createServer(async (req, res) => {
 
           try {
             const adminUser = 'admin';
-              if (isNeonConfigured()) {
-                const jd = payload.jobData || payload;
-                const result = await adminService.assignSpecialJob(jd, adminUser);
+            const adminScope = await resolvePostApiAdminScope(adminSess);
+            if (isNeonConfigured()) {
+              const jd = payload.jobData || payload;
+              if (adminScope && !adminScope.isSuperadmin && (jd.customerId || jd.customer_id)) {
+                const scCust = await repos.customers.findById(jd.customerId || jd.customer_id);
+                if (isRecordOutsideAdminScope(adminScope, scCust)) {
+                  res.writeHead(403, { 'Content-Type': 'application/json' });
+                  return res.end(JSON.stringify({ success: false, code: 'ORG_SCOPE_DENIED', error: 'Forbidden: Target customer is outside your assigned organizational scope' }));
+                }
+              }
+              const result = await adminService.assignSpecialJob(jd, adminUser);
                 if (!result || result.success === false) {
                   res.writeHead((result && result.statusCode) || 400, { 'Content-Type': 'application/json' });
                   return res.end(JSON.stringify(result || { success: false, error: 'Failed to assign special job.' }));
@@ -7059,15 +7203,16 @@ const server = http.createServer(async (req, res) => {
           }
 
           try {
+            const adminScope = await resolvePostApiAdminScope(adminSess);
             if (isNeonConfigured()) {
               const result = await adminService.getSpecialJobsAdmin(payload);
               const normalizedJobs = Array.isArray(result && result.jobs)
-                ? result.jobs.map(j => enrichJobForApi(j))
+                ? filterRecordsByAdminScope(adminScope, result.jobs).map(j => enrichJobForApi(j))
                 : [];
               res.writeHead(200, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ ...(result || { success: true }), jobs: normalizedJobs }));
+              return res.end(JSON.stringify({ ...(result || { success: true }), jobs: normalizedJobs, persistenceMode: 'postgresql' }));
             }
-            const localJobs = (appState.serviceJobs || []).map(j => {
+            const localJobs = filterRecordsByAdminScope(adminScope, appState.serviceJobs || []).map(j => {
               const assignedAt = j.assigned_at || j.assignedAt || j.createdAt || j.created_at || null;
               let elapsedMinutes = null;
               if (j.started_at && j.completed_at) {
@@ -7102,8 +7247,16 @@ const server = http.createServer(async (req, res) => {
 
           try {
             const adminUser = 'admin';
+            const adminScope = await resolvePostApiAdminScope(adminSess);
             if (isNeonConfigured()) {
               const jd = payload.jobData || payload;
+              if (adminScope && !adminScope.isSuperadmin && jd.jobId) {
+                const existingJob = await repos.serviceJobs.findById(jd.jobId);
+                if (isRecordOutsideAdminScope(adminScope, existingJob)) {
+                  res.writeHead(403, { 'Content-Type': 'application/json' });
+                  return res.end(JSON.stringify({ success: false, code: 'ORG_SCOPE_DENIED', error: 'Forbidden: Job is outside your assigned organizational scope' }));
+                }
+              }
               const isUnassign = (jd.unassign === true || jd.toStaffId === 'unassigned' || jd.newStaffId === 'unassigned' || jd.targetStaffId === 'unassigned');
               const result = await adminService.reassignSpecialJob(jd, adminUser);
               if (!result || result.success === false) {
@@ -7540,16 +7693,23 @@ const server = http.createServer(async (req, res) => {
               res.writeHead(404, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Customer not found' }));
             }
-            const [addresses, vehicles, solarInstallations, bookings, serviceJobs] = await Promise.all([
+            const adminScope = await resolvePostApiAdminScope(centralAuth && centralAuth.adminSess);
+            if (isRecordOutsideAdminScope(adminScope, customer)) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: 'ORG_SCOPE_DENIED', error: 'Forbidden: Customer is outside your assigned organizational scope' }));
+            }
+            const [addresses, vehicles, solarInstallations, bookings, serviceJobs, consumables] = await Promise.all([
               repos.serviceLocations.findByCustomerId(customer.id),
               repos.vehicles.findByCustomerId(customer.id),
               repos.solarInstallations.findByCustomerId(customer.id),
               repos.bookings.findAll({ customerId: customer.id }),
-              repos.serviceJobs.findByCustomerId(customer.id)
+              repos.serviceJobs.findByCustomerId(customer.id),
+              repos.bookingConsumables ? repos.bookingConsumables.findByCustomerId(customer.id).catch(() => []) : Promise.resolve([])
             ]);
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({
               success: true,
+              persistenceMode: 'postgresql',
               profile: {
                 viewOnly: true,
                 customer,
@@ -7557,7 +7717,8 @@ const server = http.createServer(async (req, res) => {
                 vehicles,
                 solarInstallations,
                 bookings,
-                serviceJobs
+                serviceJobs,
+                consumables
               }
             }));
           } catch (err) {
@@ -7749,17 +7910,15 @@ const server = http.createServer(async (req, res) => {
               return res.end(JSON.stringify({ success: false, error: 'Database not configured' }));
             }
             const vehicleId = payload.vehicleId || payload.id;
-            const deleted = vehicleId ? await repos.vehicles.softDelete(vehicleId) : null;
-            if (!deleted) {
-              res.writeHead(404, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ success: false, error: 'Vehicle not found' }));
-            }
+            await crmService.deleteVehicleGuarded(vehicleId, {
+              actor: adminSess?.username || 'admin'
+            });
             invalidateLiveCustomersCache();
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: true }));
           } catch (err) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: err.message }));
+            res.writeHead(err.statusCode || 400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message, code: err.code || undefined }));
           }
         }
 
@@ -7826,17 +7985,15 @@ const server = http.createServer(async (req, res) => {
               return res.end(JSON.stringify({ success: false, error: 'Database not configured' }));
             }
             const solarId = payload.solarId || payload.id;
-            const deleted = solarId ? await repos.solarInstallations.softDelete(solarId) : null;
-            if (!deleted) {
-              res.writeHead(404, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ success: false, error: 'Solar installation not found' }));
-            }
+            await crmService.deleteSolarInstallationGuarded(solarId, {
+              actor: adminSess?.username || 'admin'
+            });
             invalidateLiveCustomersCache();
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: true }));
           } catch (err) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: err.message }));
+            res.writeHead(err.statusCode || 400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message, code: err.code || undefined }));
           }
         }
 
@@ -7854,6 +8011,11 @@ const server = http.createServer(async (req, res) => {
             if (!route) {
               res.writeHead(404, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Route not found' }));
+            }
+            const adminScope = await resolvePostApiAdminScope(centralAuth && centralAuth.adminSess);
+            if (isRecordOutsideAdminScope(adminScope, { ...route, route_id: route.id })) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: 'ORG_SCOPE_DENIED', error: 'Forbidden: Route is outside your assigned organizational scope' }));
             }
             let coverStaff = null;
             if (coverInput) {
@@ -7910,6 +8072,11 @@ const server = http.createServer(async (req, res) => {
               res.writeHead(503, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Database not configured' }));
             }
+            const adminScope = await resolvePostApiAdminScope(centralAuth && centralAuth.adminSess);
+            if (adminScope && !adminScope.isSuperadmin && payload.routeId && isRecordOutsideAdminScope(adminScope, { route_id: payload.routeId })) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: 'ORG_SCOPE_DENIED', error: 'Forbidden: Route is outside your assigned organizational scope' }));
+            }
             let targetId = payload.assignmentId || payload.id || null;
             if (!targetId && payload.routeId) {
               const actives = await repos.routes.findActiveTempAssignments({ routeId: payload.routeId });
@@ -7942,8 +8109,9 @@ const server = http.createServer(async (req, res) => {
           try {
             if (!isNeonConfigured()) {
               res.writeHead(200, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ success: true, assignments: [] }));
+              return res.end(JSON.stringify({ success: true, assignments: [], persistenceMode: 'unavailable' }));
             }
+            const adminScope = await resolvePostApiAdminScope(centralAuth && centralAuth.adminSess);
             const conds = [];
             const params = [];
             if (payload.routeId) {
@@ -7964,8 +8132,9 @@ const server = http.createServer(async (req, res) => {
                ORDER BY rta.start_date DESC, rta.created_at DESC`,
               params
             );
+            const scopedAssignments = filterRecordsByAdminScope(adminScope, resRows.rows);
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: true, assignments: resRows.rows }));
+            return res.end(JSON.stringify({ success: true, assignments: scopedAssignments, persistenceMode: 'postgresql' }));
           } catch (err) {
             res.writeHead(500, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: err.message }));
@@ -7991,17 +8160,28 @@ const server = http.createServer(async (req, res) => {
 
         if (payload.action === 'getDccDailyJobs') {
           try {
-            const queryRes = isNeonConfigured()
+            const adminScope = await resolvePostApiAdminScope(centralAuth && centralAuth.adminSess);
+            const neonOk = isNeonConfigured();
+            const queryRes = neonOk
               ? await repos.dccDailyJobs.queryDailyJobs({
                   startDate: payload.startDate || payload.date || null,
                   endDate: payload.endDate || payload.date || null,
                   staffId: payload.staffId || null,
                   routeId: payload.routeId || null,
-                  status: payload.status || null
+                  status: payload.status || null,
+                  search: payload.search || null
                 })
-              : { records: [], summary: {} };
+              : { records: [], pendingRecords: [], summary: {} };
+            const scopedRecords = filterRecordsByAdminScope(adminScope, queryRes.records || []);
+            const scopedPending = filterRecordsByAdminScope(adminScope, queryRes.pendingRecords || []);
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: true, ...queryRes }));
+            return res.end(JSON.stringify({
+              success: true,
+              ...queryRes,
+              records: scopedRecords,
+              pendingRecords: scopedPending,
+              persistenceMode: neonOk ? 'postgresql' : 'unavailable'
+            }));
           } catch (err) {
             res.writeHead(500, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: err.message }));
@@ -8071,6 +8251,11 @@ const server = http.createServer(async (req, res) => {
             if (!existing) {
               res.writeHead(404, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Job not found' }));
+            }
+            const adminScope = await resolvePostApiAdminScope(adminSess);
+            if (isRecordOutsideAdminScope(adminScope, existing)) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: 'ORG_SCOPE_DENIED', error: 'Forbidden: Job is outside your assigned organizational scope' }));
             }
             if (existing.status !== 'completed') {
               res.writeHead(409, { 'Content-Type': 'application/json' });
@@ -8142,9 +8327,16 @@ const server = http.createServer(async (req, res) => {
         // GET bookings
         if (payload.action === 'getBookings' || payload.action === 'getAllBookings') {
           try {
-            const bookings = isNeonConfigured() ? await repos.bookings.findAll(payload) : [];
+            const adminScope = await resolvePostApiAdminScope(centralAuth && centralAuth.adminSess);
+            const neonOk = isNeonConfigured();
+            const rawBookings = neonOk ? await repos.bookings.findAll(payload) : [];
+            const bookings = filterRecordsByAdminScope(adminScope, rawBookings);
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: true, bookings }));
+            return res.end(JSON.stringify({
+              success: true,
+              bookings,
+              persistenceMode: neonOk ? 'postgresql' : 'unavailable'
+            }));
           } catch (err) {
             res.writeHead(500, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: err.message }));
@@ -8174,6 +8366,11 @@ const server = http.createServer(async (req, res) => {
             if (!existingBooking) {
               res.writeHead(404, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Booking not found.' }));
+            }
+            const adminScope = await resolvePostApiAdminScope(adminSess);
+            if (isRecordOutsideAdminScope(adminScope, existingBooking)) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: 'ORG_SCOPE_DENIED', error: 'Forbidden: Booking is outside your assigned organizational scope' }));
             }
 
             const updates = {};
@@ -8340,7 +8537,23 @@ const server = http.createServer(async (req, res) => {
 
             const rawPayStatus = pickField('paymentStatus', 'payment_status');
             if (rawPayStatus !== undefined) {
-              updates.paymentStatus = normalizeBookingPaymentStatus(rawPayStatus);
+              const requestedPayStatus = normalizeBookingPaymentStatus(rawPayStatus);
+              const currentPayStatus = String(existingBooking.payment_status || 'unpaid').toLowerCase();
+              const confirmedPaid = Number(existingBooking.paid_amount || 0);
+              if (['paid', 'partial', 'overpaid'].includes(requestedPayStatus) && requestedPayStatus !== currentPayStatus) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({
+                  success: false,
+                  error: `Cannot mark booking as '${requestedPayStatus}' directly; record and allocate a confirmed payment instead.`
+                }));
+              }
+              if (requestedPayStatus === 'unpaid' && confirmedPaid > 0) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({
+                  success: false,
+                  error: 'Cannot mark booking as unpaid while confirmed payment allocations exist.'
+                }));
+              }
             }
 
             const rawTotal = pickField('totalAmount', 'total_amount');
@@ -8349,6 +8562,14 @@ const server = http.createServer(async (req, res) => {
               if (!Number.isFinite(numTotal) || numTotal < 0) {
                 res.writeHead(400, { 'Content-Type': 'application/json' });
                 return res.end(JSON.stringify({ success: false, error: 'totalAmount must be a non-negative number.' }));
+              }
+              const confirmedPaid = Number(existingBooking.paid_amount || 0);
+              if (numTotal < confirmedPaid - 0.001) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({
+                  success: false,
+                  error: `totalAmount (₹${numTotal}) cannot be less than confirmed paid amount (₹${confirmedPaid}).`
+                }));
               }
               updates.totalAmount = numTotal;
             }
@@ -8413,60 +8634,60 @@ const server = http.createServer(async (req, res) => {
               updates.assignedDccStaffId = null;
             }
 
-            const updated = leavingActive
-              ? await db.withTransaction(async (client) => {
-                  const row = await repos.bookings.updateBooking(bookingId, updates, client);
-                  if (!row) return null;
-                  await bookingService.deallocateBookingOperationalState({
-                    bookingId,
-                    vehicleId: existingBooking.vehicle_id,
+            const updated = await db.withTransaction(async (client) => {
+              const row = await repos.bookings.updateBooking(bookingId, updates, client);
+              if (!row) return null;
+              if (leavingActive) {
+                await bookingService.deallocateBookingOperationalState({
+                  bookingId,
+                  vehicleId: existingBooking.vehicle_id,
+                  customerId: existingBooking.customer_id,
+                  reason: payload.reason ? String(payload.reason).trim() : `Booking marked ${nextStatus}`,
+                  actor: actorName,
+                  effectiveEndDate: updates.endDate !== undefined ? updates.endDate : bookingService.toYmdDate(existingBooking.end_date),
+                  targetStatus: nextStatus
+                }, client);
+              }
+              if (repos.auditLogs && typeof repos.auditLogs.logChange === 'function' && existingBooking.customer_id) {
+                await repos.auditLogs.logChange({
+                  entityType: 'booking',
+                  entityId: bookingId,
+                  action: 'UPDATE',
+                  changedBy: adminSess.username || adminSess.user || 'admin',
+                  beforeState: {
                     customerId: existingBooking.customer_id,
-                    reason: payload.reason ? String(payload.reason).trim() : `Booking marked ${nextStatus}`,
-                    actor: actorName,
-                    effectiveEndDate: updates.endDate !== undefined ? updates.endDate : bookingService.toYmdDate(existingBooking.end_date),
-                    targetStatus: nextStatus
-                  }, client);
-                  return row;
-                })
-              : await repos.bookings.updateBooking(bookingId, updates);
+                    packageId: existingBooking.package_id || null,
+                    serviceId: existingBooking.service_id || null,
+                    frequency: existingBooking.frequency || null,
+                    totalCount: existingBooking.total_count,
+                    remainingCount: existingBooking.remaining_count,
+                    totalAmount: existingBooking.total_amount,
+                    paymentStatus: existingBooking.payment_status,
+                    startDate: bookingService.toYmdDate(existingBooking.start_date),
+                    endDate: bookingService.toYmdDate(existingBooking.end_date),
+                    status: existingBooking.status
+                  },
+                  afterState: {
+                    customerId: existingBooking.customer_id,
+                    packageId: row.package_id ?? updates.packageId ?? existingBooking.package_id ?? null,
+                    serviceId: row.service_id ?? updates.serviceId ?? existingBooking.service_id ?? null,
+                    frequency: row.frequency ?? updates.frequency ?? existingBooking.frequency ?? null,
+                    totalCount: row.total_count ?? updates.totalCount ?? existingBooking.total_count,
+                    remainingCount: row.remaining_count ?? updates.remainingCount ?? existingBooking.remaining_count,
+                    totalAmount: row.total_amount ?? updates.totalAmount ?? existingBooking.total_amount,
+                    paymentStatus: row.payment_status ?? existingBooking.payment_status,
+                    startDate: bookingService.toYmdDate(row.start_date) || updates.startDate || null,
+                    endDate: bookingService.toYmdDate(row.end_date) || updates.endDate || null,
+                    status: row.status ?? updates.status ?? existingBooking.status,
+                    reason: payload.reason ? String(payload.reason).trim() : undefined
+                  }
+                }, client);
+              }
+              return row;
+            });
             if (!updated) {
               res.writeHead(404, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Booking not found or could not be updated.' }));
-            }
-            if (repos.auditLogs && typeof repos.auditLogs.logChange === 'function' && existingBooking.customer_id) {
-              await repos.auditLogs.logChange({
-                entityType: 'booking',
-                entityId: bookingId,
-                action: 'UPDATE',
-                changedBy: adminSess.username || adminSess.user || 'admin',
-                beforeState: {
-                  customerId: existingBooking.customer_id,
-                  packageId: existingBooking.package_id || null,
-                  serviceId: existingBooking.service_id || null,
-                  frequency: existingBooking.frequency || null,
-                  totalCount: existingBooking.total_count,
-                  remainingCount: existingBooking.remaining_count,
-                  totalAmount: existingBooking.total_amount,
-                  paymentStatus: existingBooking.payment_status,
-                  startDate: bookingService.toYmdDate(existingBooking.start_date),
-                  endDate: bookingService.toYmdDate(existingBooking.end_date),
-                  status: existingBooking.status
-                },
-                afterState: {
-                  customerId: existingBooking.customer_id,
-                  packageId: updated.package_id ?? updates.packageId ?? existingBooking.package_id ?? null,
-                  serviceId: updated.service_id ?? updates.serviceId ?? existingBooking.service_id ?? null,
-                  frequency: updated.frequency ?? updates.frequency ?? existingBooking.frequency ?? null,
-                  totalCount: updated.total_count ?? updates.totalCount ?? existingBooking.total_count,
-                  remainingCount: updated.remaining_count ?? updates.remainingCount ?? existingBooking.remaining_count,
-                  totalAmount: updated.total_amount ?? updates.totalAmount ?? existingBooking.total_amount,
-                  paymentStatus: updated.payment_status ?? updates.paymentStatus ?? existingBooking.payment_status,
-                  startDate: bookingService.toYmdDate(updated.start_date) || updates.startDate || null,
-                  endDate: bookingService.toYmdDate(updated.end_date) || updates.endDate || null,
-                  status: updated.status ?? updates.status ?? existingBooking.status,
-                  reason: payload.reason ? String(payload.reason).trim() : undefined
-                }
-              }).catch(() => null);
             }
             invalidateLiveCustomersCache();
             broadcastAdminRealtimeEvent('CUSTOMER_ASSIGNMENT_CHANGED', { action: 'updated', bookingId, customerId: existingBooking.customer_id });
@@ -8496,6 +8717,11 @@ const server = http.createServer(async (req, res) => {
             if (!cust) {
               res.writeHead(404, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Customer not found' }));
+            }
+            const adminScope = await resolvePostApiAdminScope(adminSess);
+            if (isRecordOutsideAdminScope(adminScope, cust)) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: 'ORG_SCOPE_DENIED', error: 'Forbidden: Customer is outside your assigned organizational scope' }));
             }
 
             const packageId = payload.packageId || payload.package_id || null;
@@ -8596,7 +8822,9 @@ const server = http.createServer(async (req, res) => {
               });
               baseAmount = Number(quote.totalAmount || 0);
             } else {
-              baseAmount = asset.seater_type === '5_plus_seater' ? 800 : 500;
+              baseAmount = asset.seater_type === '5_plus_seater'
+                ? Number(svc.price_5_plus_seater ?? svc.price_5_seater ?? 800)
+                : Number(svc.price_5_seater ?? 500);
             }
 
             const rawAddons = Array.isArray(payload.addons) ? payload.addons : [];
@@ -8610,7 +8838,8 @@ const server = http.createServer(async (req, res) => {
                 return res.end(JSON.stringify({ success: false, error: `Invalid addonId '${addonId}'` }));
               }
               const qty = Math.max(1, Number(a.quantity || catalogAddon.default_quantity || 1));
-              const unitPrice = Number(a.unitPrice ?? a.unit_price ?? catalogAddon.price ?? 0);
+              // Never trust client-supplied unitPrice; always use authoritative catalog price
+              const unitPrice = Math.max(0, Number(catalogAddon.price ?? 0));
               addonsTotal += unitPrice * qty;
               resolvedAddons.push({ addonId: catalogAddon.id, quantity: qty, unitPrice });
             }
@@ -8636,7 +8865,8 @@ const server = http.createServer(async (req, res) => {
               startDate,
               endDate,
               totalAmount: baseAmount + addonsTotal,
-              paymentStatus: normalizeBookingPaymentStatus(payload.paymentStatus),
+              // New bookings always start unpaid until a confirmed payment allocation exists
+              paymentStatus: 'unpaid',
               totalCount: nonDccCount > 0 ? nonDccCount : 30,
               remainingCount: nonDccCount > 0 ? nonDccCount : 30,
               status: 'active',
@@ -8682,6 +8912,14 @@ const server = http.createServer(async (req, res) => {
               return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
             }
             const bId = payload.bookingId || payload.id;
+            const adminScope = await resolvePostApiAdminScope(adminSess);
+            if (adminScope && !adminScope.isSuperadmin && bId && isNeonConfigured()) {
+              const targetBooking = await repos.bookings.findById(bId);
+              if (isRecordOutsideAdminScope(adminScope, targetBooking)) {
+                res.writeHead(403, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, code: 'ORG_SCOPE_DENIED', error: 'Forbidden: Booking is outside your assigned organizational scope' }));
+              }
+            }
             const preview = await bookingService.getBookingCancellationPreview({ bookingId: bId });
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify(preview));
@@ -8709,7 +8947,15 @@ const server = http.createServer(async (req, res) => {
                 return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
               }
               const actor = adminSess?.username || adminSess?.id || 'admin';
+              const adminScope = await resolvePostApiAdminScope(adminSess || (centralAuth && centralAuth.adminSess));
               const bId = candidateId || payload.jobId;
+              if (adminScope && !adminScope.isSuperadmin && bId && isNeonConfigured()) {
+                const targetBooking = await repos.bookings.findById(bId);
+                if (isRecordOutsideAdminScope(adminScope, targetBooking)) {
+                  res.writeHead(403, { 'Content-Type': 'application/json' });
+                  return res.end(JSON.stringify({ success: false, code: 'ORG_SCOPE_DENIED', error: 'Forbidden: Booking is outside your assigned organizational scope' }));
+                }
+              }
               const result = await bookingService.cancelAndSettleCentralBooking({
                 bookingId: bId,
                 reason: payload.reason || payload.cancellationReason || payload.notes,
@@ -9019,6 +9265,11 @@ const server = http.createServer(async (req, res) => {
               res.writeHead(404, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Customer not found' }));
             }
+            const adminScope = await resolvePostApiAdminScope(adminSess);
+            if (isRecordOutsideAdminScope(adminScope, cust)) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: 'ORG_SCOPE_DENIED', error: 'Forbidden: Customer is outside your assigned organizational scope' }));
+            }
             let booking = null;
             if (payload.bookingId) {
               booking = await repos.bookings.findById(payload.bookingId);
@@ -9222,6 +9473,14 @@ const server = http.createServer(async (req, res) => {
               return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin authentication required' }));
             }
             const actor = adminSess.username || adminSess.user || 'admin';
+            const adminScope = await resolvePostApiAdminScope(adminSess);
+            if (adminScope && !adminScope.isSuperadmin && (payload.jobId || payload.id) && isNeonConfigured()) {
+              const existingJob = await repos.serviceJobs.findById(payload.jobId || payload.id);
+              if (isRecordOutsideAdminScope(adminScope, existingJob)) {
+                res.writeHead(403, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, code: 'ORG_SCOPE_DENIED', error: 'Forbidden: Job is outside your assigned organizational scope' }));
+              }
+            }
             const result = await bookingService.rescheduleJob({
               jobId: payload.jobId || payload.id,
               scheduledDate: payload.scheduledDate || payload.date,
@@ -9245,12 +9504,20 @@ const server = http.createServer(async (req, res) => {
         // Admin: Get Due Consumables & Bulk Schedule
         if (payload.action === 'getDueConsumables') {
           try {
+            const adminScope = await resolvePostApiAdminScope(centralAuth && centralAuth.adminSess);
+            const neonOk = isNeonConfigured();
             const result = await bookingService.getDueConsumables({
               daysAhead: payload.daysAhead,
               limit: payload.limit
             });
+            const scopedItems = filterRecordsByAdminScope(adminScope, result?.items || result?.consumables || []);
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify(result));
+            return res.end(JSON.stringify({
+              ...result,
+              ...(Array.isArray(result?.items) ? { items: scopedItems } : {}),
+              ...(Array.isArray(result?.consumables) ? { consumables: scopedItems } : {}),
+              persistenceMode: neonOk ? 'postgresql' : 'unavailable'
+            }));
           } catch (err) {
             res.writeHead(500, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: err.message }));
@@ -9281,12 +9548,19 @@ const server = http.createServer(async (req, res) => {
         // Admin: Get Consumables & Expiry Watchlist
         if (payload.action === 'getConsumablesWatchlist') {
           try {
+            const adminScope = await resolvePostApiAdminScope(centralAuth && centralAuth.adminSess);
+            const neonOk = isNeonConfigured();
             const result = await bookingService.getConsumablesWatchlist({
               daysWindow: payload.daysWindow,
               limit: payload.limit
             });
+            const scopedItems = filterRecordsByAdminScope(adminScope, result?.items || []);
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify(result));
+            return res.end(JSON.stringify({
+              ...result,
+              ...(Array.isArray(result?.items) ? { items: scopedItems } : {}),
+              persistenceMode: neonOk ? 'postgresql' : 'unavailable'
+            }));
           } catch (err) {
             console.error('getConsumablesWatchlist error:', err.message);
             res.writeHead(500, { 'Content-Type': 'application/json' });
@@ -9300,9 +9574,17 @@ const server = http.createServer(async (req, res) => {
               res.writeHead(400, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Customer ID is required' }));
             }
+            const adminScope = await resolvePostApiAdminScope(centralAuth && centralAuth.adminSess);
+            if (adminScope && !adminScope.isSuperadmin && isNeonConfigured()) {
+              const cust = await repos.customers.findById(customerId);
+              if (isRecordOutsideAdminScope(adminScope, cust)) {
+                res.writeHead(403, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, code: 'ORG_SCOPE_DENIED', error: 'Forbidden: Customer is outside your assigned organizational scope' }));
+              }
+            }
             const result = await bookingService.getCustomerTimeline(customerId, { limit: payload.limit });
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify(result));
+            return res.end(JSON.stringify({ ...result, persistenceMode: isNeonConfigured() ? 'postgresql' : 'unavailable' }));
           } catch (err) {
             console.error('getCustomerTimeline error:', err.message);
             res.writeHead(500, { 'Content-Type': 'application/json' });
@@ -9483,9 +9765,11 @@ const server = http.createServer(async (req, res) => {
         // Admin: List all Routes
         if (payload.action === 'getAllRoutes' || payload.action === 'getRoutes') {
           try {
-            const routes = await routeService.getAllRoutes(payload);
+            const adminScope = await resolvePostApiAdminScope(centralAuth && centralAuth.adminSess);
+            const rawRoutes = await routeService.getAllRoutes(payload);
+            const routes = filterRecordsByAdminScope(adminScope, (rawRoutes || []).map(r => ({ ...r, route_id: r.id })));
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: true, count: routes.length, routes }));
+            return res.end(JSON.stringify({ success: true, count: routes.length, routes, persistenceMode: isNeonConfigured() ? 'postgresql' : 'unavailable' }));
           } catch (err) {
             res.writeHead(500, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: err.message }));
@@ -9496,9 +9780,14 @@ const server = http.createServer(async (req, res) => {
         if (payload.action === 'getRouteDetails') {
           try {
             const routeId = payload.routeId || payload.id;
+            const adminScope = await resolvePostApiAdminScope(centralAuth && centralAuth.adminSess);
             const details = await routeService.getRouteDetails(routeId);
+            if (isRecordOutsideAdminScope(adminScope, { ...(details?.route || details), route_id: routeId })) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: 'ORG_SCOPE_DENIED', error: 'Forbidden: Route is outside your assigned organizational scope' }));
+            }
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: true, ...details }));
+            return res.end(JSON.stringify({ success: true, ...details, persistenceMode: isNeonConfigured() ? 'postgresql' : 'unavailable' }));
           } catch (err) {
             res.writeHead(err.statusCode || 404, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: err.message }));
@@ -9706,9 +9995,15 @@ const server = http.createServer(async (req, res) => {
         // Admin: Get Unassigned DCC Vehicles
         if (payload.action === 'getUnassignedDccVehicles') {
           try {
+            const adminScope = await resolvePostApiAdminScope(centralAuth && centralAuth.adminSess);
             const result = await routeService.getUnassignedDccVehicles();
+            const scopedVehicles = filterRecordsByAdminScope(adminScope, result?.vehicles || []);
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify(result));
+            return res.end(JSON.stringify({
+              ...result,
+              ...(Array.isArray(result?.vehicles) ? { vehicles: scopedVehicles, count: scopedVehicles.length } : {}),
+              persistenceMode: isNeonConfigured() ? 'postgresql' : 'unavailable'
+            }));
           } catch (err) {
             res.writeHead(500, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: err.message }));
@@ -9881,6 +10176,18 @@ const server = http.createServer(async (req, res) => {
           if (staffSess && !adminSess && String(existingJob.assigned_staff_id || existingJob.staffId || '') !== String(staffSess.staffId || '')) {
             res.writeHead(403, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: 'Forbidden: You are not assigned to this job' }));
+          }
+          if (adminSess) {
+            const adminScope = await resolvePostApiAdminScope(adminSess);
+            const permEval = orgScopeService.evaluatePermission(adminScope, 'ops.bookings.manage');
+            if (!permEval.allowed) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: 'ROLE_PERMISSION_DENIED', error: permEval.reason || 'Forbidden' }));
+            }
+            if (isRecordOutsideAdminScope(adminScope, existingJob)) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: 'ORG_SCOPE_DENIED', error: 'Forbidden: Job is outside your assigned organizational scope' }));
+            }
           }
           if (existingJob.status !== 'enrolled') {
             res.writeHead(409, { 'Content-Type': 'application/json' });
@@ -10078,6 +10385,18 @@ const server = http.createServer(async (req, res) => {
             res.writeHead(403, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: 'Forbidden: You are not assigned to this job' }));
           }
+          if (adminSess) {
+            const adminScope = await resolvePostApiAdminScope(adminSess);
+            const permEval = orgScopeService.evaluatePermission(adminScope, 'ops.bookings.manage');
+            if (!permEval.allowed) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: 'ROLE_PERMISSION_DENIED', error: permEval.reason || 'Forbidden' }));
+            }
+            if (isRecordOutsideAdminScope(adminScope, existingJob)) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: 'ORG_SCOPE_DENIED', error: 'Forbidden: Job is outside your assigned organizational scope' }));
+            }
+          }
           const isAdminManual = Boolean(adminSess && (payload.adminManualOverride || payload.manualAdminEntry));
           if (isAdminManual) {
             if (['completed', 'verified', 'cancelled'].includes(existingJob.status)) {
@@ -10168,8 +10487,28 @@ const server = http.createServer(async (req, res) => {
               locationId: existingJob.location_id,
               customerId: existingJob.customer_id
             });
-            let updatedJob = isNeonConfigured()
-              ? await repos.serviceJobs.completeJob(jobId, {
+            let hydratedJob = null;
+            if (isNeonConfigured()) {
+              hydratedJob = await db.withTransaction(async (client) => {
+                const lockedJob = await repos.serviceJobs.findByIdForUpdate(jobId, client);
+                if (!lockedJob) {
+                  const notFoundErr = new Error('Job not found');
+                  notFoundErr.statusCode = 404;
+                  throw notFoundErr;
+                }
+                if (isAdminManual) {
+                  if (['completed', 'verified', 'cancelled'].includes(lockedJob.status)) {
+                    const stateErr = new Error(`Job is already in terminal status '${lockedJob.status}'.`);
+                    stateErr.statusCode = 409;
+                    throw stateErr;
+                  }
+                } else if (lockedJob.status !== 'in_progress') {
+                  const stateErr = new Error(`Only an in-progress job can be completed (current status: '${lockedJob.status}')`);
+                  stateErr.statusCode = 409;
+                  throw stateErr;
+                }
+
+                const completedRow = await repos.serviceJobs.completeJob(jobId, {
                   afterPhotos: afterPhotoUrls,
                   completedAt,
                   notes: notes || null,
@@ -10182,50 +10521,54 @@ const server = http.createServer(async (req, res) => {
                   gpsDistanceMeters: completePunchLoc.gpsDistanceMeters,
                   gpsVerified: completePunchLoc.gpsVerified,
                   punchLocationStatus: completePunchLoc.punchStatus
-                })
-              : (() => {
-                  const localJob = (appState.serviceJobs || []).find((item) => String(item.id || item.job_id) === String(jobId));
-                  if (!localJob) return null;
-                  localJob.status = 'completed';
-                  localJob.completed_at = completedAt;
-                  localJob.after_photos = afterPhotoUrls;
-                  localJob.completion_notes = notes || null;
-                  if (resolvedManualStaffUuid || manualStaffId) {
-                    localJob.assigned_staff_id = resolvedManualStaffUuid || manualStaffId;
-                  }
-                  localJob.auto_verify_at = new Date(new Date(completedAt).getTime() + autoVerifyHours * 60 * 60 * 1000).toISOString();
-                  saveLocalData(appState);
-                  return localJob;
-                })();
-
-            if (!updatedJob) {
-              res.writeHead(409, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ success: false, error: 'Job could not be completed (invalid state)' }));
-            }
-
-            if (isNeonConfigured() && existingJob.booking_id && repos.bookingConsumables && typeof repos.bookingConsumables.consumeReservedCredit === 'function') {
-              await repos.bookingConsumables.consumeReservedCredit(existingJob.booking_id, existingJob.service_id, completedAt).catch(() => null);
-            }
-
-            const hydratedJob = isNeonConfigured() ? (await repos.serviceJobs.findById(jobId) || updatedJob) : updatedJob;
-            const enrichedUpdatedJob = enrichJobForApi(hydratedJob);
-
-            if (isNeonConfigured() && repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
-              await repos.auditLogs.logChange({
-                entityType: 'service_job',
-                entityId: jobId,
-                action: 'JOB_COMPLETED',
-                changedBy: actor,
-                afterState: {
-                  customerId: existingJob.customer_id,
-                  status: 'completed',
-                  staffId: enrichedUpdatedJob?.staff_db_id || resolvedManualStaffUuid || existingJob.assigned_staff_id || null,
-                  staffName: enrichedUpdatedJob?.staffName || null,
-                  afterPhotosCount: afterPhotoUrls.length,
-                  notes: notes || null
+                }, client);
+                if (!completedRow) {
+                  const stateErr = new Error('Job could not be completed (invalid state)');
+                  stateErr.statusCode = 409;
+                  throw stateErr;
                 }
-              }).catch(() => null);
+
+                if (lockedJob.booking_id && repos.bookingConsumables && typeof repos.bookingConsumables.consumeReservedCredit === 'function') {
+                  await repos.bookingConsumables.consumeReservedCredit(lockedJob.booking_id, lockedJob.service_id, completedAt, client);
+                }
+
+                const freshJob = (await repos.serviceJobs.findById(jobId, client)) || completedRow;
+                if (repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
+                  await repos.auditLogs.logChange({
+                    entityType: 'service_job',
+                    entityId: jobId,
+                    action: 'JOB_COMPLETED',
+                    changedBy: actor,
+                    afterState: {
+                      customerId: lockedJob.customer_id,
+                      status: 'completed',
+                      staffId: resolvedManualStaffUuid || lockedJob.assigned_staff_id || null,
+                      afterPhotosCount: afterPhotoUrls.length,
+                      notes: notes || null
+                    }
+                  }, client);
+                }
+                return freshJob;
+              });
+            } else {
+              const localJob = (appState.serviceJobs || []).find((item) => String(item.id || item.job_id) === String(jobId));
+              if (!localJob) {
+                res.writeHead(409, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: 'Job could not be completed (invalid state)' }));
+              }
+              localJob.status = 'completed';
+              localJob.completed_at = completedAt;
+              localJob.after_photos = afterPhotoUrls;
+              localJob.completion_notes = notes || null;
+              if (resolvedManualStaffUuid || manualStaffId) {
+                localJob.assigned_staff_id = resolvedManualStaffUuid || manualStaffId;
+              }
+              localJob.auto_verify_at = new Date(new Date(completedAt).getTime() + autoVerifyHours * 60 * 60 * 1000).toISOString();
+              saveLocalData(appState);
+              hydratedJob = localJob;
             }
+
+            const enrichedUpdatedJob = enrichJobForApi(hydratedJob);
             invalidateLiveCustomersCache();
             await broadcastAuthoritativeSpecialJobEvent('completed', {
               jobId: jobId,
@@ -10327,6 +10670,18 @@ const server = http.createServer(async (req, res) => {
           if (staffSess && !adminSess && String(existingJob.assigned_staff_id || existingJob.staffId || '') !== String(staffSess.staffId || '')) {
             res.writeHead(403, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: 'Forbidden: You are not assigned to this job' }));
+          }
+          if (adminSess) {
+            const adminScope = await resolvePostApiAdminScope(adminSess);
+            const permEval = orgScopeService.evaluatePermission(adminScope, 'ops.bookings.manage');
+            if (!permEval.allowed) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: 'ROLE_PERMISSION_DENIED', error: permEval.reason || 'Forbidden' }));
+            }
+            if (isRecordOutsideAdminScope(adminScope, existingJob)) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: 'ORG_SCOPE_DENIED', error: 'Forbidden: Job is outside your assigned organizational scope' }));
+            }
           }
 
           const reason = (payload.reason || payload.cancellationReason || '').trim();
@@ -10459,6 +10814,40 @@ const server = http.createServer(async (req, res) => {
   }
 
   // =========================================================================
+  // MODULAR /api/v1/* ROUTER (Phase 2 — Package A)
+  // =========================================================================
+  if (pathname.startsWith('/api/v1/')) {
+    const handledV1 = await handleApiV1Request(req, res, parsedUrl, {
+      resolveAuthContext: async (request) => {
+        const isReadOnly = request.method === 'GET' || request.method === 'HEAD' || request.method === 'OPTIONS';
+        const auth = await securityPolicyService.authenticateRequest(
+          request,
+          { actor: 'admin_or_staff', readOnly: isReadOnly },
+          null,
+          { resolveAdminSession, resolveStaffSession }
+        );
+        if (!auth.ok) {
+          const err = new Error(auth.error || 'Unauthorized');
+          err.statusCode = auth.status || 401;
+          err.code = auth.status === 403 ? 'FORBIDDEN' : 'UNAUTHORIZED';
+          throw err;
+        }
+        const actor = auth.adminSess || auth.staffSess;
+        const scope = (isNeonConfigured() && auth.actor === 'admin' && repos.orgAccess)
+          ? await repos.orgAccess.resolveActorScopeFromDb(actor)
+          : null;
+        return {
+          actorType: auth.actor,
+          actor,
+          scope,
+          usedCookieAuth: auth.transport === 'cookie'
+        };
+      }
+    });
+    if (handledV1) return;
+  }
+
+  // =========================================================================
   // MAIN UI ROUTE (Index.html) - In-Memory Cached for High Concurrency
   // =========================================================================
   if (pathname.startsWith('/api/')) {
@@ -10471,8 +10860,10 @@ const server = http.createServer(async (req, res) => {
 
   const normPath = parsedUrl.pathname.toLowerCase().replace(/\/+$/, '');
   const isLegacyAdminV2Route = normPath === '/admin-v2' || normPath.startsWith('/admin-v2/') || normPath === '/admin/v2' || normPath.startsWith('/admin/v2/');
-  const isStaffRoute = normPath === '/staff' || normPath.startsWith('/staff/');
-  const isAdminRoute = (normPath === '/admin' || normPath.startsWith('/admin/')) && !isLegacyAdminV2Route;
+  const isReactAdminRoute = normPath === '/admin/react' || normPath.startsWith('/admin/react/');
+  const isReactStaffRoute = normPath === '/staff/react' || normPath.startsWith('/staff/react/');
+  const isStaffRoute = (normPath === '/staff' || normPath.startsWith('/staff/')) && !isReactStaffRoute;
+  const isAdminRoute = (normPath === '/admin' || normPath.startsWith('/admin/')) && !isLegacyAdminV2Route && !isReactAdminRoute;
   const rawStaffParam = parsedUrl.searchParams.get('staff') || parsedUrl.searchParams.get('id') || '';
   const staffParam = /^[a-zA-Z0-9_-]{1,64}$/.test(rawStaffParam) ? rawStaffParam : '';
   const adminParam = parsedUrl.searchParams.get('admin');
@@ -10508,6 +10899,34 @@ const server = http.createServer(async (req, res) => {
     return res.end();
   }
 
+  // 1c-react. React Admin V2 Portal Route (/admin/react and /admin/react/*)
+  if (isReactAdminRoute) {
+    const reactAdminPath = path.join(__dirname, 'public', 'admin-react', 'index.html');
+    if (fs.existsSync(reactAdminPath)) {
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0',
+        'Pragma': 'no-cache',
+        'Expires': '0'
+      });
+      return fs.createReadStream(reactAdminPath).pipe(res);
+    }
+  }
+
+  // 1c-react-staff. React Staff PWA Portal Route (/staff/react and /staff/react/*)
+  if (isReactStaffRoute) {
+    const reactStaffPath = path.join(__dirname, 'public', 'staff-react', 'index.html');
+    if (fs.existsSync(reactStaffPath)) {
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0',
+        'Pragma': 'no-cache',
+        'Expires': '0'
+      });
+      return fs.createReadStream(reactStaffPath).pipe(res);
+    }
+  }
+
   // 1c. Canonical Admin Portal Route (/admin serves Admin V2 directly)
   if (isAdminRoute) {
     const adminV2Path = path.join(__dirname, 'public', 'admin-v2', 'index.html');
@@ -10524,7 +10943,7 @@ const server = http.createServer(async (req, res) => {
 
   // 2. Customer Homepage Route (/ and /home, /terms, /privacy, /refund)
   // Non-portal visitors at root receive the modern M3 Customer Homepage
-  const isInternalPortal = isStaffRoute || staffParam || isAdminRoute;
+  const isInternalPortal = isStaffRoute || isReactStaffRoute || staffParam || isAdminRoute || isReactAdminRoute;
   if (!isInternalPortal && (normPath === '' || normPath === '/home' || normPath === '/terms' || normPath === '/privacy' || normPath === '/refund')) {
     const homePath = path.join(__dirname, 'public', 'home.html');
     if (fs.existsSync(homePath)) {
@@ -10576,7 +10995,7 @@ const server = http.createServer(async (req, res) => {
       try { res.end(); } catch (_) {}
     }
   }
-});
+}
 
 if (require.main === module) {
   process.on('uncaughtException', (err) => {
@@ -10690,11 +11109,14 @@ if (require.main === module) {
         const ms = msUntilISTTime(5, 0);
         setTimeout(async () => {
           try {
-            const todayIst = repos.routes.getTodayIstDate();
-            const expired = await repos.bookings.expireEndedBookings(todayIst);
-            const reconciled = await bookingService.reconcileInactiveDccOperationalState();
-            const generated = await repos.dccDailyJobs.generateForDate(todayIst);
-            console.log(`[Scheduler] DCC 05:00 IST cycle (expired=${expired.length}, reconciledStops=${reconciled.removedStops}, purgedJobs=${reconciled.purgedDailyJobs}, generated=${generated.length})`);
+            await jobRunnerService.runTrackedJob('dcc_daily_generation', async () => {
+              const todayIst = repos.routes.getTodayIstDate();
+              const expired = await repos.bookings.expireEndedBookings(todayIst);
+              const reconciled = await bookingService.reconcileInactiveDccOperationalState();
+              const generated = await repos.dccDailyJobs.generateForDate(todayIst);
+              console.log(`[Scheduler] DCC 05:00 IST cycle (expired=${expired.length}, reconciledStops=${reconciled.removedStops}, purgedJobs=${reconciled.purgedDailyJobs}, generated=${generated.length})`);
+              return { recordsProcessed: generated.length };
+            });
           } catch (e) { console.error('[Scheduler] DCC generation error:', e.message); }
           scheduleDCCGeneration();
         }, ms);
@@ -10702,11 +11124,14 @@ if (require.main === module) {
       }
       async function catchUpDCCGeneration() {
         try {
-          const todayIst = repos.routes.getTodayIstDate();
-          const expired = await repos.bookings.expireEndedBookings(todayIst);
-          const reconciled = await bookingService.reconcileInactiveDccOperationalState();
-          const generated = await repos.dccDailyJobs.generateForDate(todayIst);
-          console.log(`[Scheduler] DCC startup catch-up complete (expired=${expired.length}, reconciledStops=${reconciled.removedStops}, purgedJobs=${reconciled.purgedDailyJobs}, generated=${generated.length})`);
+          await jobRunnerService.runTrackedJob('dcc_startup_catchup', async () => {
+            const todayIst = repos.routes.getTodayIstDate();
+            const expired = await repos.bookings.expireEndedBookings(todayIst);
+            const reconciled = await bookingService.reconcileInactiveDccOperationalState();
+            const generated = await repos.dccDailyJobs.generateForDate(todayIst);
+            console.log(`[Scheduler] DCC startup catch-up complete (expired=${expired.length}, reconciledStops=${reconciled.removedStops}, purgedJobs=${reconciled.purgedDailyJobs}, generated=${generated.length})`);
+            return { recordsProcessed: generated.length };
+          });
         } catch (e) {
           console.error('[Scheduler] DCC startup catch-up failed:', e.message);
         }
@@ -10715,10 +11140,7 @@ if (require.main === module) {
         const ms = msUntilISTTime(23, 55);
         setTimeout(async () => {
           try {
-            if (typeof dccService !== 'undefined' && dccService.markMissedJobs) {
-              await dccService.markMissedJobs();
-              console.log('[Scheduler] DCC missed jobs marked at 23:55 IST');
-            }
+            await runDccMissedSweep();
           } catch (e) { console.error('[Scheduler] DCC missed error:', e.message); }
           scheduleDCCMissed();
         }, ms);
@@ -10726,13 +11148,7 @@ if (require.main === module) {
       }
       async function autoVerifyServiceJobs() {
         try {
-          const setting = await repos.settings.get('auto_verify_hours').catch(() => ({ value: '24' }));
-          const hours = parseInt((setting && setting.value) || '24', 10);
-          const cutoff = new Date(Date.now() - hours * 3600 * 1000);
-          if (repos.serviceJobs && repos.serviceJobs.autoVerifyCompleted) {
-            const count = await repos.serviceJobs.autoVerifyCompleted(cutoff);
-            if (count > 0) console.log('[Scheduler] Auto-verified ' + count + ' service job(s)');
-          }
+          await runAutoVerifyExpiredJobs();
         } catch (e) { console.error('[Scheduler] Auto-verify error:', e.message); }
       }
       scheduleDCCGeneration();
@@ -10745,6 +11161,31 @@ if (require.main === module) {
   };
 
   startServer();
+}
+
+async function runDccMissedSweep(istDate = null) {
+  const outcome = await jobRunnerService.runTrackedJob('dcc_missed_sweep', async () => {
+    const targetDate = istDate || repos.dccDailyJobs.getTodayIstDate();
+    const swept = await repos.dccDailyJobs.sweepMissedForDate(targetDate);
+    if (Array.isArray(swept) && swept.length > 0) {
+      console.log(`[Scheduler] DCC missed jobs marked for ${targetDate}: ${swept.length}`);
+    }
+    return swept || [];
+  });
+  return outcome.result;
+}
+
+async function runAutoVerifyExpiredJobs() {
+  const outcome = await jobRunnerService.runTrackedJob('auto_verify_expired_jobs', async () => {
+    if (repos.serviceJobs && typeof repos.serviceJobs.autoVerifyExpiredJobs === 'function') {
+      const verified = await repos.serviceJobs.autoVerifyExpiredJobs();
+      const count = Array.isArray(verified) ? verified.length : Number(verified || 0);
+      if (count > 0) console.log('[Scheduler] Auto-verified ' + count + ' service job(s)');
+      return verified || [];
+    }
+    return [];
+  });
+  return outcome.result;
 }
 
 module.exports = {
@@ -10801,7 +11242,9 @@ module.exports = {
   adminSecurityService,
   broadcastAdminRealtimeEvent,
   broadcastAuthoritativeDailyCleanEvent,
-  broadcastAuthoritativeSpecialJobEvent
+  broadcastAuthoritativeSpecialJobEvent,
+  runDccMissedSweep,
+  runAutoVerifyExpiredJobs
 };
 
 

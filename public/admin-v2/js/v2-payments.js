@@ -295,6 +295,13 @@
                <option value="false_confirmation_reversal">Reverse False Confirmation</option>
                <option value="bank_upi_bounce">Reverse Bank / UPI Bounce</option>
              </select>
+             <select id="v2PayCorrDestAccount" class="cwp-v2-select" style="flex:1; display:none;">
+               <option value="">Select destination account...</option>
+               ${state.receivingAccounts
+                 .filter(a => a.business_unit_id === p.business_unit_id && a.id !== p.effective_receiving_account_id && a.is_active !== false)
+                 .map(a => `<option value="${esc(a.id)}">${esc(a.account_name)} (${esc(a.account_type)})</option>`)
+                 .join('')}
+             </select>
              <input type="text" id="v2PayCorrReason" class="cwp-v2-input" style="flex:2;" placeholder="Mandatory audit reason">
              <button type="button" id="v2PayCorrSubmitBtn" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm">Apply Event</button>
            </div>
@@ -338,56 +345,68 @@
       if (btn) openPaymentDetailModal(btn.getAttribute('data-pay-detail'));
     });
 
+    document.getElementById('v2PayDetailBody')?.addEventListener('change', (e) => {
+      if (e.target.id === 'v2PayCorrType') {
+        const destSel = document.getElementById('v2PayCorrDestAccount');
+        if (destSel) destSel.style.display = e.target.value === 'account_reclassification' ? 'inline-block' : 'none';
+      }
+    });
+
     document.getElementById('v2PayDetailBody')?.addEventListener('click', async (e) => {
       const p = state.activeDetailPayment && state.activeDetailPayment.payment;
       if (!p) return;
 
-      const revBtn = e.target.closest('[data-rev-alloc]');
-      if (revBtn) {
-        const reason = window.prompt('Reason for reversing this allocation:') || 'Admin reversal';
-        await apiReq('reversePaymentAllocation', { allocationId: revBtn.getAttribute('data-rev-alloc'), reason });
-        toast('Allocation reversed to unallocated credit.', 'success');
-        await openPaymentDetailModal(p.id);
-        await loadAll();
-        return;
-      }
-
-      if (e.target.id === 'v2PayAllocSubmitBtn') {
-        const bId = document.getElementById('v2PayAllocBookingSel')?.value;
-        const amt = Number(document.getElementById('v2PayAllocAmtInput')?.value || 0);
-        await apiReq('allocatePayment', { paymentId: p.id, allocations: [{ bookingId: bId, amount: amt }] });
-        toast('Credit allocated to booking.', 'success');
-        await openPaymentDetailModal(p.id);
-        await loadAll();
-      } else if (e.target.id === 'v2PayVerifyConfirmBtn') {
-        await apiReq('verifyStaffPayment', { paymentId: p.id, action: 'confirm' });
-        toast('Staff payment confirmed.', 'success');
-        await openPaymentDetailModal(p.id);
-        await loadAll();
-      } else if (e.target.id === 'v2PayVerifyRejectBtn') {
-        const reason = window.prompt('Rejection reason:') || 'Not received';
-        await apiReq('verifyStaffPayment', { paymentId: p.id, action: 'reject', reason });
-        toast('Staff payment rejected.', 'info');
-        await openPaymentDetailModal(p.id);
-        await loadAll();
-      } else if (e.target.id === 'v2PayCorrSubmitBtn') {
-        const eventType = document.getElementById('v2PayCorrType')?.value;
-        const reason = document.getElementById('v2PayCorrReason')?.value;
-        if (!reason) { toast('Audit reason is required.', 'error'); return; }
-        let extra = {};
-        if (eventType === 'account_reclassification') {
-          const acct = state.receivingAccounts.find(a => a.business_unit_id === p.business_unit_id && a.id !== p.effective_receiving_account_id);
-          if (!acct) { toast('No alternate receiving account in this business unit.', 'error'); return; }
-          extra.effectiveReceivingAccountId = acct.id;
-        } else if (eventType === 'date_correction') {
-          const newDate = window.prompt('Enter corrected payment date (YYYY-MM-DD):', String(p.effective_payment_date || '').slice(0, 10));
-          if (!newDate) return;
-          extra.effectivePaymentDate = newDate;
+      try {
+        const revBtn = e.target.closest('[data-rev-alloc]');
+        if (revBtn) {
+          const reason = window.prompt('Reason for reversing this allocation:') || 'Admin reversal';
+          await apiReq('reversePaymentAllocation', { allocationId: revBtn.getAttribute('data-rev-alloc'), reason });
+          toast('Allocation reversed to unallocated credit.', 'success');
+          await openPaymentDetailModal(p.id);
+          await loadAll();
+          return;
         }
-        await apiReq('correctOrReversePayment', { paymentId: p.id, eventType, reason, ...extra });
-        toast('Correction/reversal event recorded.', 'success');
-        await openPaymentDetailModal(p.id);
-        await loadAll();
+
+        if (e.target.id === 'v2PayAllocSubmitBtn') {
+          const bId = document.getElementById('v2PayAllocBookingSel')?.value;
+          const amt = Number(document.getElementById('v2PayAllocAmtInput')?.value || 0);
+          await apiReq('allocatePayment', { paymentId: p.id, allocations: [{ bookingId: bId, amount: amt }] });
+          toast('Credit allocated to booking.', 'success');
+          await openPaymentDetailModal(p.id);
+          await loadAll();
+        } else if (e.target.id === 'v2PayVerifyConfirmBtn') {
+          await apiReq('verifyStaffPayment', { paymentId: p.id, action: 'confirm' });
+          toast('Staff payment confirmed.', 'success');
+          await openPaymentDetailModal(p.id);
+          await loadAll();
+        } else if (e.target.id === 'v2PayVerifyRejectBtn') {
+          const reason = window.prompt('Rejection reason:') || 'Not received';
+          await apiReq('verifyStaffPayment', { paymentId: p.id, action: 'reject', reason });
+          toast('Staff payment rejected.', 'info');
+          await openPaymentDetailModal(p.id);
+          await loadAll();
+        } else if (e.target.id === 'v2PayCorrSubmitBtn') {
+          const eventType = document.getElementById('v2PayCorrType')?.value;
+          const reason = document.getElementById('v2PayCorrReason')?.value;
+          if (!reason) { toast('Audit reason is required.', 'error'); return; }
+          let extra = {};
+          if (eventType === 'account_reclassification') {
+            const selectedAcctId = document.getElementById('v2PayCorrDestAccount')?.value;
+            const acct = state.receivingAccounts.find(a => a.id === selectedAcctId && a.business_unit_id === p.business_unit_id && a.id !== p.effective_receiving_account_id);
+            if (!acct) { toast('Please select a valid destination receiving account.', 'error'); return; }
+            extra.effectiveReceivingAccountId = acct.id;
+          } else if (eventType === 'date_correction') {
+            const newDate = window.prompt('Enter corrected payment date (YYYY-MM-DD):', String(p.effective_payment_date || '').slice(0, 10));
+            if (!newDate) return;
+            extra.effectivePaymentDate = newDate;
+          }
+          await apiReq('correctOrReversePayment', { paymentId: p.id, eventType, reason, ...extra });
+          toast('Correction/reversal event recorded.', 'success');
+          await openPaymentDetailModal(p.id);
+          await loadAll();
+        }
+      } catch (err) {
+        toast(err.message || 'Payment operation failed.', 'error');
       }
     });
   }

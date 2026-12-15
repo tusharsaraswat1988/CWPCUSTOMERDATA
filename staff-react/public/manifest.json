@@ -1,0 +1,21 @@
+{
+  "id": "/staff/react",
+  "name": "CWP Detailers — Staff Field App",
+  "short_name": "CWP Staff",
+  "description": "CWP Detailers & Motors field staff daily operations, route stops, attendance and offline job sync",
+  "start_url": "/staff/react",
+  "scope": "/staff/react",
+  "display": "standalone",
+  "background_color": "#0E141B",
+  "theme_color": "#0E141B",
+  "orientation": "portrait-primary",
+  "lang": "en",
+  "dir": "ltr",
+  "categories": ["business", "productivity", "utilities"],
+  "icons": [
+    { "src": "/icons/icon-192x192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512x512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/maskable-icon-192x192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "/icons/maskable-icon-512x512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

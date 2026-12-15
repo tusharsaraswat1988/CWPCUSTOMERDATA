@@ -45,7 +45,10 @@
   <link rel="stylesheet" href="/admin-v2/css/v2-customers.css?v=2.3.0">
   <link rel="stylesheet" href="/admin-v2/css/v2-staff.css?v=2.2.5">
   <link rel="stylesheet" href="/admin-v2/css/v2-bookings.css?v=2.2.20">
+  <link rel="stylesheet" href="/admin-v2/css/v2-contracts.css?v=1.0.0">
   <link rel="stylesheet" href="/admin-v2/css/v2-payments.css?v=1.0.1">
+  <link rel="stylesheet" href="/admin-v2/css/v2-finance.css?v=1.0.0">
+  <link rel="stylesheet" href="/admin-v2/css/v2-workforce.css?v=1.0.0">
   <link rel="stylesheet" href="/admin-v2/css/v2-leads.css?v=2.2.3">
   <link rel="stylesheet" href="/admin-v2/css/v2-track-staff.css?v=2.2.0">
   <link rel="stylesheet" href="/admin-v2/css/v2-clean-reports.css?v=2.2.1">
@@ -159,9 +162,17 @@
                 <span class="cwp-v2-nav-label">Create / Manage Booking</span>
                 <span id="v2BadgeServiceAssign" class="cwp-v2-nav-badge">—</span>
               </button>
+              <button type="button" id="v2NavBtnContracts" class="cwp-v2-nav-item" data-tab="contracts" title="Contracts">
+                <span class="material-symbols-outlined" aria-hidden="true">description</span>
+                <span class="cwp-v2-nav-label">Contracts (DCC &amp; Solar)</span>
+              </button>
               <button type="button" id="v2NavBtnPayments" class="cwp-v2-nav-item" data-tab="payments" title="Payments & Credit">
                 <span class="material-symbols-outlined" aria-hidden="true">payments</span>
                 <span class="cwp-v2-nav-label">Payments &amp; Credit</span>
+              </button>
+              <button type="button" id="v2NavBtnFinanceSuite" class="cwp-v2-nav-item" data-tab="financeSuite" title="GST Invoices & Receivables">
+                <span class="material-symbols-outlined" aria-hidden="true">receipt_long</span>
+                <span class="cwp-v2-nav-label">GST Invoices &amp; AR</span>
               </button>
               <button type="button" id="v2NavBtnLeads" class="cwp-v2-nav-item" data-tab="leads" title="Leads">
                 <span class="material-symbols-outlined" aria-hidden="true">contact_mail</span>
@@ -172,6 +183,10 @@
                 <span class="material-symbols-outlined" aria-hidden="true">badge</span>
                 <span class="cwp-v2-nav-label">Staff</span>
                 <span id="v2BadgeStaff" class="cwp-v2-nav-badge">—</span>
+              </button>
+              <button type="button" id="v2NavBtnWorkforcePayroll" class="cwp-v2-nav-item" data-tab="workforcePayroll" title="Workforce &amp; Payroll">
+                <span class="material-symbols-outlined" aria-hidden="true">engineering</span>
+                <span class="cwp-v2-nav-label">Workforce &amp; Payroll</span>
               </button>
             </div>
           </div>
@@ -208,7 +223,7 @@
               <span class="material-symbols-outlined cwp-v2-nav-group-chevron" aria-hidden="true">expand_more</span>
             </button>
             <div id="v2NavGroupLab" class="cwp-v2-nav-group-items">
-              <button type="button" id="v2NavBtnUiLab" class="cwp-v2-nav-item" data-tab="ui-lab" title="Playground">
+              <button type="button" id="v2NavBtnUiLab" class="cwp-v2-nav-item" data-tab="ui-lab" title="Playground" style="display:none;">
                 <span class="material-symbols-outlined" aria-hidden="true">science</span>
                 <span class="cwp-v2-nav-label">Playground</span>
                 <span id="v2BadgeUiLab" class="cwp-v2-nav-badge">LAB</span>
@@ -298,6 +313,10 @@
                   <div id="v2PopoverProfileName" style="font-size:13px; font-weight:700; color:var(--cwp-v2-sys-on-surface);">admin</div>
                   <div id="v2PopoverProfileRole" style="font-size:11.5px; color:var(--cwp-v2-sys-on-surface-variant);">superadmin • Active Session</div>
                 </div>
+                <a href="/admin/react" id="v2OpenReactAdminLink" class="cwp-v2-popover-item" role="menuitem" style="text-decoration:none;">
+                  <span class="material-symbols-outlined" aria-hidden="true" style="font-size:18px;">deployed_code</span>
+                  <span>React Admin V2 (Beta)</span>
+                </a>
                 <button type="button" id="v2OpenSecurityCenterBtn" class="cwp-v2-popover-item" role="menuitem">
                   <span class="material-symbols-outlined" aria-hidden="true" style="font-size:18px;">shield_lock</span>
                   <span>Security &amp; Devices</span>
@@ -6866,6 +6885,76 @@
             </div>
           </section>
 
+          <section id="v2View_contracts" class="cwp-v2-view" aria-label="Contracts Management">
+            <div class="cwp-v2-contracts-toolbar">
+              <input type="text" id="v2ContractsSearchInput" class="cwp-v2-input" placeholder="Search contract #, customer, status..." style="max-width:260px;">
+              <select id="v2ContractsTypeFilter" class="cwp-v2-select-compact" aria-label="Filter by contract type">
+                <option value="">All Types</option>
+                <option value="dcc">DCC</option>
+                <option value="solar_amc">Solar AMC</option>
+                <option value="detailing_amc">Detailing AMC</option>
+                <option value="custom">Custom</option>
+              </select>
+              <select id="v2ContractsStatusFilter" class="cwp-v2-select-compact" aria-label="Filter by contract status">
+                <option value="">All Statuses</option>
+                <option value="draft">Draft</option>
+                <option value="quoted">Quoted</option>
+                <option value="pending_confirmation">Pending Confirmation</option>
+                <option value="active">Active</option>
+                <option value="suspended">Suspended</option>
+                <option value="on_hold">On Hold</option>
+                <option value="renewal_pending">Renewal Pending</option>
+                <option value="renewed">Renewed</option>
+                <option value="expired">Expired</option>
+                <option value="cancelled">Cancelled</option>
+                <option value="terminated">Terminated</option>
+              </select>
+              <button type="button" id="v2ContractsRefreshBtn" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm">Refresh</button>
+            </div>
+            <div class="cwp-v2-table-container">
+              <table class="cwp-v2-table">
+                <thead>
+                  <tr>
+                    <th>Contract #</th>
+                    <th>Type</th>
+                    <th>Status</th>
+                    <th>Customer</th>
+                    <th>Validity</th>
+                    <th>Frequency</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="v2ContractsTableBody">
+                  <tr><td colspan="7" class="cwp-v2-contracts-empty">Select Contracts tab to load contracts.</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div id="v2ContractsDetailPanel" class="cwp-v2-contracts-detail" hidden></div>
+          </section>
+
+          <section id="v2View_financeSuite" class="cwp-v2-view" aria-label="GST Invoices &amp; Receivables">
+            <div id="v2FinKpis" class="cwp-v2-pay-kpis"></div>
+            <div class="cwp-v2-fin-subtabs">
+              <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-fin-subtab="invoices">Invoice Register</button>
+              <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-fin-subtab="ageing">Receivables Ageing</button>
+              <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-fin-subtab="ledger">Financial Ledger</button>
+              <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-fin-subtab="reconcile">Reconciliation</button>
+            </div>
+            <div id="v2FinContent"></div>
+          </section>
+
+          <section id="v2View_workforcePayroll" class="cwp-v2-view" aria-label="Workforce &amp; Payroll">
+            <div id="v2WfKpis" class="cwp-v2-pay-kpis"></div>
+            <div class="cwp-v2-wf-subtabs" role="tablist" aria-label="Workforce &amp; Payroll Sections">
+              <button type="button" class="cwp-v2-wf-subtab is-active" data-wf-subtab="dashboard">Dashboard &amp; Directory</button>
+              <button type="button" class="cwp-v2-wf-subtab" data-wf-subtab="attendance">Attendance &amp; Shifts</button>
+              <button type="button" class="cwp-v2-wf-subtab" data-wf-subtab="operations">Assignments &amp; Alerts</button>
+              <button type="button" class="cwp-v2-wf-subtab" data-wf-subtab="compensation">Compensation Rules</button>
+              <button type="button" class="cwp-v2-wf-subtab" data-wf-subtab="payroll">Payroll &amp; Settlement</button>
+            </div>
+            <div id="v2WfBody" class="cwp-v2-wf-panel"></div>
+          </section>
+
           <section id="v2View_payments" class="cwp-v2-view" aria-label="Payments &amp; Credit">
             <div class="cwp-v2-pay-kpis">
               <div class="cwp-v2-pay-kpi">
@@ -7592,7 +7681,7 @@
                 </button>
                 <button type="button" id="v2AttBtnMarkLeave" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm">
                   <span class="material-symbols-outlined" style="font-size:16px;">event_note</span>
-                  <span>Mark Leave / Status</span>
+                  <span>Mark Inactive</span>
                 </button>
               </div>
 
@@ -11115,12 +11204,15 @@
   <script src="/admin-v2/js/v2-overlay.js?v=2.1.4"></script>
   <script src="/admin-v2/js/v2-search.js?v=2.1.3"></script>
   <script src="/admin-v2/js/v2-notifications.js?v=2.1.14"></script>
-  <script src="/admin-v2/js/v2-shell.js?v=2.1.9"></script>
-  <script src="/admin-v2/js/v2-payments.js?v=1.0.0"></script>
+  <script src="/admin-v2/js/v2-shell.js?v=2.1.12"></script>
+  <script src="/admin-v2/js/v2-payments.js?v=1.0.2"></script>
+  <script src="/admin-v2/js/v2-finance.js?v=1.0.0"></script>
+  <script src="/admin-v2/js/v2-workforce.js?v=1.0.0"></script>
   <script src="/admin-v2/js/v2-customers.js?v=2.5.38"></script>
   <script src="/admin-v2/js/v2-staff.js?v=2.5.0"></script>
   <script src="/admin-v2/js/v2-staff-attendance.js?v=1.0.1"></script>
-  <script src="/admin-v2/js/v2-bookings.js?v=2.3.34"></script>
+  <script src="/admin-v2/js/v2-bookings.js?v=2.3.36"></script>
+  <script src="/admin-v2/js/v2-contracts.js?v=1.0.0"></script>
   <script src="/admin-v2/js/v2-leads.js?v=2.2.7"></script>
   <script src="/admin-v2/js/v2-track-staff.js?v=2.1.3"></script>
   <script src="/admin-v2/js/v2-clean-reports.js?v=2.2.2"></script>
@@ -11130,8 +11222,8 @@
   <script src="/admin-v2/js/v2-dashboard.js?v=2.3.2"></script>
   <script src="/admin-v2/js/v2-security.js?v=2.1.2"></script>
   <script src="/admin-v2/js/v2-see-services.js?v=2.3.3"></script>
-  <script src="/admin-v2/js/v2-see-packages.js?v=2.3.5"></script>
-    <script src="/admin-v2/js/v2-see-addons.js?v=2.3.1"></script>
+  <script src="/admin-v2/js/v2-see-packages.js?v=2.3.6"></script>
+    <script src="/admin-v2/js/v2-see-addons.js?v=2.3.2"></script>
   <script src="/admin-v2/js/v2-app.js?v=2.1.4"></script>
 
     <!-- Lazy UI Playground Loader: loads v2-playground.js ONLY when /admin-v2/ui-lab or ui-lab view is active -->
