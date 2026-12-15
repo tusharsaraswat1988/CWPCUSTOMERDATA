@@ -437,12 +437,12 @@ async function main() {
         assert.strictEqual(r2.status, 401, `${action} with invalid token must return 401`);
       }
 
-      // Staff token used as admin -> 401
+      // Staff token used as admin -> 403 (authenticated as Staff, forbidden from Admin action)
       const staffTok = appModule.createStaffSession('staff-uuid-1', 'Test Staff', '9999999999');
       const rStaff = await postApi({ action: 'updateBooking', id: '66666666-6666-4666-8666-666666666666', status: 'cancelled' }, {
         Authorization: `Bearer ${staffTok}`
       });
-      assert.strictEqual(rStaff.status, 401, 'Staff token must not access admin updateBooking');
+      assert.strictEqual(rStaff.status, 403, 'Staff token must be forbidden (403) from admin updateBooking');
 
       // Valid admin session: test getBookings & updateBooking validation
       const adminTok = appModule.createAdminSession('test_admin');

@@ -12,6 +12,7 @@ const staffPortalService = require('./staffPortalService');
 const indicService = require('./indicTransliterateService');
 const bilingualSearchService = require('./bilingualSearchService');
 const bookingService = require('./bookingService');
+const mediaSecurityService = require('./mediaSecurityService');
 const CANONICAL_CATEGORIES = {
   daily_car_cleaning: { id: 'daily_car_cleaning', name: 'Daily Car Cleaning' },
   car_washing: { id: 'car_washing', name: 'Car Washing' },
@@ -1794,18 +1795,9 @@ async function getStaffList({ isAdmin = true } = {}) {
       });
     } else {
       const auth = authByStaff.get(String(s.id)) || null;
-      let displayPin = '';
-      if (auth && auth.display_pin) {
-        displayPin = auth.display_pin;
-      } else if (auth && auth.pin_hash && /^\d{4,6}$/.test(auth.pin_hash)) {
-        displayPin = auth.pin_hash;
-      } else if (s.staff_code === 'STF01') {
-        displayPin = '123456';
-      } else if (s.staff_code === 'STF02') {
-        displayPin = '654321';
-      }
       const isLocked = Boolean(auth && auth.locked_until && new Date() < new Date(auth.locked_until));
       const activeSess = activeSessByStaff.get(String(s.id)) || null;
+      const kycSummary = mediaSecurityService.buildMaskedKycSummary(s);
       results.push({
         id: s.id,
         dbId: s.id,
@@ -1823,8 +1815,11 @@ async function getStaffList({ isAdmin = true } = {}) {
         activeDeviceId: activeSess ? activeSess.device_id : null,
         failedAttempts: auth ? (auth.failed_attempts || 0) : 0,
         lockedUntil: auth && auth.locked_until ? auth.locked_until : null,
-        displayPin: displayPin,
         hasPin: Boolean(auth && auth.pin_hash),
+        aadharMasked: kycSummary.aadharMasked,
+        panMasked: kycSummary.panMasked,
+        drivingLicenseMasked: kycSummary.drivingLicenseMasked,
+        kycFiles: kycSummary.kycFiles,
         can_dcc: Boolean(s.can_dcc),
         can_car_wash: Boolean(s.can_car_wash),
         can_solar: Boolean(s.can_solar),
@@ -1994,6 +1989,8 @@ async function saveStaffMember({
         staff = await repos.staff.findByStaffCode(codeInput, client);
       }
     }
+    const prevPhone = staff ? String(staff.phone || '').trim() : '';
+    const prevStatusLower = staff ? String(staff.status || '').trim().toLowerCase() : '';
 
     const cleanPhone = phone ? normalizeIndianMobile(phone) : (staff ? staff.phone : '');
     if (!cleanPhone || !isValidIndianMobile(cleanPhone)) {
@@ -2221,15 +2218,28 @@ async function saveStaffMember({
     }
 
     // Update PIN if provided and valid (4-6 digits)
-    if (pin && /^\d{4,6}$/.test(String(pin).trim())) {
+    const pinUpdated = Boolean(pin && /^\d{4,6}$/.test(String(pin).trim()));
+    if (pinUpdated) {
       const cleanPin = String(pin).trim();
       const pinHash = authService.hashPinScrypt(cleanPin);
       const salt = pinHash.split(':')[1];
-      await repos.staffAuth.setPin(staff.id, pinHash, salt, client, cleanPin);
+      await repos.staffAuth.setPin(staff.id, pinHash, salt, client, cleanPin.length);
     }
 
-    if (!isNowActive && staff && staff.id) {
-      await authService.revokeAllStaffSessions(staff.id, `deactivated_by_${adminUser}`);
+    const phoneChanged = Boolean(!isNew && prevPhone && cleanPhone !== prevPhone);
+    const deactivated = Boolean(!isNew && !isNowActive && prevStatusLower === 'active');
+    let sessionsRevoked = false;
+    if (!isNew && staff && staff.id) {
+      if (!isNowActive || deactivated) {
+        await authService.revokeAllStaffSessions(staff.id, `deactivated_by_${adminUser}`, client);
+        sessionsRevoked = true;
+      } else if (pinUpdated) {
+        await authService.revokeAllStaffSessions(staff.id, `pin_updated_by_${adminUser}`, client);
+        sessionsRevoked = true;
+      } else if (phoneChanged) {
+        await authService.revokeAllStaffSessions(staff.id, `phone_updated_by_${adminUser}`, client);
+        sessionsRevoked = true;
+      }
     }
 
     await repos.auditLogs.logChange({
@@ -2252,6 +2262,7 @@ async function saveStaffMember({
       success: true,
       staffId: staff.id,
       staffCode: staff.staff_code,
+      sessionsRevoked,
       staff: {
         ...staff,
         hasPin: true

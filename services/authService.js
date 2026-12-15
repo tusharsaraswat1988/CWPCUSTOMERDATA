@@ -7,6 +7,7 @@
 
 const crypto = require('crypto');
 const repos = require('../db/repositories/index');
+const staffCapabilityService = require('./staffCapabilityService');
 
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 Hours (Admin Absolute Max Lifetime)
 const STAFF_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 Days (Sliding Staff Session Lifetime)
@@ -170,19 +171,6 @@ async function loginAdmin({ username = 'admin', password, ipAddress = null, user
 
   const user = await repos.adminUsers.findByUsername(cleanUser);
   if (!user) {
-    if (envPass) {
-      const inBuf = Buffer.from(cleanPass);
-      const envBuf = Buffer.from(envPass);
-      if (inBuf.length === envBuf.length && crypto.timingSafeEqual(inBuf, envBuf)) {
-        const hash = hashPasswordScrypt(envPass);
-        const newAdmin = await repos.adminUsers.createAdmin({
-          username: cleanUser,
-          passwordHash: hash,
-          role: 'superadmin'
-        });
-        return issueAdminSession(newAdmin, ipAddress, userAgent, { deviceLabel, browser, os, trustedDeviceId });
-      }
-    }
     return { success: false, error: 'Invalid administrator credentials.' };
   }
 
@@ -252,7 +240,7 @@ async function loginStaff({ identifier, pin, ipAddress = null, userAgent = null,
     return { success: false, error: 'स्टाफ सदस्य नहीं मिला। कृपया सही मोबाइल नंबर या आईडी दर्ज करें।' };
   }
 
-  if (!staff.is_active) {
+  if (!staffCapabilityService.isStaffActiveRecord(staff)) {
     return {
       success: false,
       error: 'आपका स्टाफ अकाउंट निष्क्रिय (Inactive) कर दिया गया है। कृपया अपने एडमिन से संपर्क करें।',
@@ -442,8 +430,8 @@ async function logout(token, revokedBy = 'user') {
 /**
  * Revoke all sessions for a staff member (called upon deactivation or PIN change)
  */
-async function revokeAllStaffSessions(staffId, reason = 'admin_action') {
-  return repos.authSessions.revokeAllForStaff(staffId, reason);
+async function revokeAllStaffSessions(staffId, reason = 'admin_action', client = null) {
+  return repos.authSessions.revokeAllForStaff(staffId, reason, client);
 }
 
 /**
@@ -479,7 +467,7 @@ async function resetStaffPin({ staffId, staffCodeOrId, newPin, adminUser = 'admi
   const pinHash = hashPinScrypt(cleanPin);
   const salt = pinHash.split(':')[1];
 
-  await repos.staffAuth.setPin(staff.id, pinHash, salt, null, cleanPin);
+  await repos.staffAuth.setPin(staff.id, pinHash, salt, null, cleanPin.length);
   await repos.staffAuth.resetLockout(staff.id);
   // Immediately revoke all active sessions for this staff member
   await revokeAllStaffSessions(staff.id, `pin_reset_by_${adminUser}`);

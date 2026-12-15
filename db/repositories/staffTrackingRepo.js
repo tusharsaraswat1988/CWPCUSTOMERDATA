@@ -1239,6 +1239,13 @@ async function fulfillLocationPing(pingId, data, client = null) {
   }
 
   const ping = pingRes.rows[0];
+  if (data && data.expectedStaffId && String(ping.staff_id || '') !== String(data.expectedStaffId)) {
+    return {
+      success: false,
+      forbidden: true,
+      message: 'Forbidden: Ping belongs to another staff member'
+    };
+  }
   const latitude = parseFloat(data.latitude);
   const longitude = parseFloat(data.longitude);
   const accuracy = data.accuracy ? parseFloat(data.accuracy) : null;

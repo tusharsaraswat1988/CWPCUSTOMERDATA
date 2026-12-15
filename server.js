@@ -71,6 +71,8 @@ const dccService = require('./services/dccService');
 const routeService = require('./services/routeService');
 const staffCapabilityService = require('./services/staffCapabilityService');
 const adminPushService = require('./services/adminPushService');
+const securityPolicyService = require('./services/securityPolicyService');
+const mediaSecurityService = require('./services/mediaSecurityService');
 
 function isNeonConfigured() {
   return db.isConfigured();
@@ -269,11 +271,11 @@ function normalizeBookingPaymentStatus(val) {
 async function uploadToCloudinary(photoObj) {
   if (!photoObj || !photoObj.base64) return '';
 
-  let dataUri = photoObj.base64;
-  if (!dataUri.startsWith('data:')) {
-    const mimeType = photoObj.mimeType || 'image/jpeg';
-    dataUri = `data:${mimeType};base64,${photoObj.base64}`;
+  const check = mediaSecurityService.validateUploadPayload(photoObj, { allowPdf: false });
+  if (!check.valid) {
+    throw Object.assign(new Error(check.error), { statusCode: 400 });
   }
+  const dataUri = check.dataUri;
 
   if (isCloudinaryConfigured()) {
     try {
@@ -665,6 +667,7 @@ function recordStaffSession(token, sessObj) {
     staffCode: sCode,
     staffName: (sessObj && sessObj.staffName) || '',
     staffPhone: (sessObj && sessObj.staffPhone) || '',
+    deviceId: (sessObj && sessObj.deviceId) || null,
     createdAt: (sessObj && sessObj.createdAt) || Date.now(),
     expiresAt: (sessObj && sessObj.expiresAt) || (Date.now() + STAFF_SESSION_TTL_MS)
   };
@@ -850,6 +853,7 @@ async function getSessionInfo(token, { rethrowOnDbError = false } = {}) {
           recordAdminSession(token, {
             createdAt: Date.now(),
             expiresAt: Date.now() + SESSION_TTL_MS,
+            adminId: sess.adminId || null,
             username: sess.adminUsername || 'admin',
             role: sess.adminRole || 'superadmin'
           });
@@ -955,9 +959,31 @@ async function computePunchLocationMetrics(payload, { locationId = null, custome
 async function resolveStaffSession(token) {
   if (!token) return null;
   const sess = await getSessionInfo(token);
-  if (sess && sess.userType === 'staff') return sess;
+  if (sess && sess.userType === 'staff') {
+    if (!isNeonPrimaryActive() && appState && Array.isArray(appState.staffList)) {
+      const localStaff = appState.staffList.find(s =>
+        String(s.id || '').toUpperCase() === String(sess.staffId || sess.staffCode || '').toUpperCase() ||
+        String(s.staff_code || '').toUpperCase() === String(sess.staffCode || sess.staffId || '').toUpperCase()
+      );
+      if (localStaff && !staffCapabilityService.isStaffActiveRecord(localStaff)) {
+        revokeStaffSession(token);
+        return { userType: 'staff', inactive: true, valid: false };
+      }
+    }
+    return sess;
+  }
   const staffMem = getValidStaffSession(token);
   if (staffMem) {
+    if (!isNeonPrimaryActive() && appState && Array.isArray(appState.staffList)) {
+      const localStaff = appState.staffList.find(s =>
+        String(s.id || '').toUpperCase() === String(staffMem.staffId || staffMem.staffCode || '').toUpperCase() ||
+        String(s.staff_code || '').toUpperCase() === String(staffMem.staffCode || staffMem.staffId || '').toUpperCase()
+      );
+      if (localStaff && !staffCapabilityService.isStaffActiveRecord(localStaff)) {
+        revokeStaffSession(token);
+        return { userType: 'staff', inactive: true, valid: false };
+      }
+    }
     return { userType: 'staff', ...staffMem, token };
   }
   return null;
@@ -1354,25 +1380,16 @@ function sanitizeStaffForPublic(staff) {
 }
 
 /**
- * Sanitizes staff list for admin use (Provides masked/viewable PIN and hasPin indicator for Admin Portal)
+ * Sanitizes staff list for admin use (Zero plaintext PIN exposure; masked KYC only)
  */
 function sanitizeStaffForAdmin(staff) {
   const staffUuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const canonicalDbId = staff.dbId || (staffUuidRegex.test(String(staff.id || '').trim()) ? staff.id : null);
   const canonicalCode = staff.staffCode || staff.staff_code || (!staffUuidRegex.test(String(staff.id || '').trim()) ? staff.id : '');
-  let pinVal = '';
-  if (staff.displayPin && staff.displayPin !== '******' && !staff.displayPin.startsWith('scrypt:') && !staff.displayPin.startsWith('sha256:')) {
-    pinVal = staff.displayPin;
-  } else if (staff.pin && /^\d{6}$/.test(staff.pin)) {
-    pinVal = staff.pin;
-  } else if ((staff.id || '').toUpperCase() === 'STF01') {
-    pinVal = '123456';
-  } else if ((staff.id || '').toUpperCase() === 'STF02') {
-    pinVal = '654321';
-  }
   const hasPinVal = (staff.hasPin !== undefined)
     ? Boolean(staff.hasPin)
     : !!(staff.pin && isValidCredentialFormat(staff.pin));
+  const kycSummary = mediaSecurityService.buildMaskedKycSummary(staff);
   return {
     id: staff.id,
     dbId: canonicalDbId,
@@ -1384,22 +1401,19 @@ function sanitizeStaffForAdmin(staff) {
     photoUrl: staff.photoUrl || staff.photo_url || staff.photo || '',
     active: staff.active !== undefined ? staff.active : true,
     hasPin: hasPinVal,
-    pin: pinVal,
-    displayPin: pinVal,
+    aadharMasked: staff.aadharMasked || kycSummary.aadharMasked,
+    panMasked: staff.panMasked || kycSummary.panMasked,
+    drivingLicenseMasked: staff.drivingLicenseMasked || kycSummary.drivingLicenseMasked,
+    hasAadhar: staff.hasAadhar !== undefined ? Boolean(staff.hasAadhar) : kycSummary.hasAadhar,
+    hasPan: staff.hasPan !== undefined ? Boolean(staff.hasPan) : kycSummary.hasPan,
+    hasDrivingLicense: staff.hasDrivingLicense !== undefined ? Boolean(staff.hasDrivingLicense) : kycSummary.hasDrivingLicense,
+    kycFiles: staff.kycFiles || kycSummary.kycFiles,
     can_dcc: staff.can_dcc !== undefined ? Boolean(staff.can_dcc) : false,
     can_car_wash: staff.can_car_wash !== undefined ? Boolean(staff.can_car_wash) : false,
     can_solar: staff.can_solar !== undefined ? Boolean(staff.can_solar) : false,
     can_detailing: staff.can_detailing !== undefined ? Boolean(staff.can_detailing) : false,
     email: staff.email || '',
     dateOfJoining: staff.date_of_joining ? (staff.date_of_joining.toISOString ? staff.date_of_joining.toISOString().split('T')[0] : String(staff.date_of_joining).split('T')[0]) : (staff.dateOfJoining || ''),
-    aadharNumber: staff.aadhar_number || staff.aadharNumber || '',
-    aadharFrontUrl: staff.aadhar_front_url || staff.aadharFrontUrl || '',
-    aadharBackUrl: staff.aadhar_back_url || staff.aadharBackUrl || '',
-    bankPassbookUrl: staff.bank_passbook_url || staff.bankPassbookUrl || '',
-    panNumber: staff.pan_number || staff.panNumber || '',
-    panCardUrl: staff.pan_card_url || staff.panCardUrl || '',
-    drivingLicenseNumber: staff.driving_license_number || staff.drivingLicenseNumber || '',
-    drivingLicenseUrl: staff.driving_license_url || staff.drivingLicenseUrl || '',
     salary: (staff.salary !== null && staff.salary !== undefined && staff.salary !== '') ? Number(staff.salary) : '',
     weeklyOff: staff.weekly_off || staff.weeklyOff || '',
     isLocked: staff.isLocked !== undefined ? Boolean(staff.isLocked) : (staff.lockedUntil ? new Date() < new Date(staff.lockedUntil) : false),
@@ -1453,32 +1467,14 @@ function mergeStaffList(remoteList) {
 
     const loc = idx >= 0 ? appState.staffList[idx] : null;
     const existingPin = loc ? (loc.pin || '') : '';
-    const existingDisplayPin = loc ? (loc.displayPin || '') : '';
     let incomingPin = (rem.pin || '').toString().trim();
-    const incomingDisplayPin = (incomingPin && /^\d{6}$/.test(incomingPin)) ? incomingPin : (rem.displayPin || '');
 
     let finalPin = '';
-    let finalDisplayPin = existingDisplayPin;
 
     if (incomingPin && incomingPin.toUpperCase() !== '[PROTECTED]' && isValidCredentialFormat(incomingPin)) {
-      if (existingPin && isValidCredentialFormat(existingPin)) {
-        if (existingDisplayPin && incomingPin === existingDisplayPin) {
-          finalPin = existingPin;
-          finalDisplayPin = existingDisplayPin;
-        } else {
-          finalPin = /^\d{6}$/.test(incomingPin) ? hashPinScrypt(incomingPin) : incomingPin;
-          finalDisplayPin = incomingDisplayPin || incomingPin;
-        }
-      } else {
-        finalPin = /^\d{6}$/.test(incomingPin) ? hashPinScrypt(incomingPin) : incomingPin;
-        finalDisplayPin = incomingDisplayPin || incomingPin;
-      }
+      finalPin = /^\d{4,6}$/.test(incomingPin) ? hashPinScrypt(incomingPin) : incomingPin;
     } else if (existingPin && isValidCredentialFormat(existingPin)) {
       finalPin = existingPin;
-      finalDisplayPin = existingDisplayPin;
-    } else {
-      finalPin = '';
-      finalDisplayPin = '';
     }
 
     const rawStaffPhone = rem.phone || (idx >= 0 ? appState.staffList[idx].phone : '') || '';
@@ -1500,7 +1496,6 @@ function mergeStaffList(remoteList) {
         phone: cleanStaffPhone,
         photoUrl: staffPhotoUrl,
         pin: finalPin,
-        displayPin: finalDisplayPin,
         active: newActive
       };
     } else {
@@ -1511,7 +1506,6 @@ function mergeStaffList(remoteList) {
         phone: cleanStaffPhone,
         photoUrl: staffPhotoUrl,
         pin: finalPin,
-        displayPin: finalDisplayPin || incomingDisplayPin,
         active: rem.active !== undefined ? (rem.active === true || rem.active === 'Yes' || rem.active === 'Active') : true
       });
     }
@@ -2132,26 +2126,14 @@ const server = http.createServer(async (req, res) => {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   }
 
-  // Environment-Aware CORS Headers
-  const origin = req.headers.origin || '';
-  if (process.env.NODE_ENV === 'production' && origin) {
-    if (origin.endsWith('railway.app') || origin.includes('localhost') || origin.includes('127.0.0.1')) {
-      res.setHeader('Access-Control-Allow-Origin', origin);
-      res.setHeader('Access-Control-Allow-Credentials', 'true');
-    } else {
-      res.setHeader('Access-Control-Allow-Origin', `https://${DOMAIN}`);
-      res.setHeader('Access-Control-Allow-Credentials', 'true');
-    }
-  } else if (origin) {
-    res.setHeader('Access-Control-Allow-Origin', origin);
-    res.setHeader('Access-Control-Allow-Credentials', 'true');
-  } else {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-  }
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-CSRF-Token');
+  // Fail-Closed Exact-Origin CORS Enforcement (ALLOWED_ORIGINS)
+  const corsCheck = securityPolicyService.applyCorsHeaders(req, res);
 
   if (req.method === 'OPTIONS') {
+    if (corsCheck.originPresent && !corsCheck.allowed) {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: 'CORS origin not allowed' }));
+    }
     res.writeHead(204);
     return res.end();
   }
@@ -2490,10 +2472,35 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // Serve static uploads
+  // Serve static non-KYC uploads behind authentication + path traversal protection
   if (pathname.startsWith('/uploads/')) {
-    const filename = path.basename(pathname);
-    const filepath = path.join(UPLOADS_DIR, filename);
+    const auth = await securityPolicyService.authenticateRequest(
+      req,
+      { actor: 'admin_or_staff', readOnly: true },
+      null,
+      { resolveAdminSession, resolveStaffSession }
+    );
+    if (!auth.ok) {
+      res.writeHead(auth.status || 401, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: auth.error || 'Unauthorized' }));
+    }
+
+    const rawRel = decodeURIComponent(pathname.slice('/uploads/'.length));
+    if (!rawRel || rawRel.includes('..') || rawRel.includes('/') || rawRel.includes('\\') || !/^[a-zA-Z0-9._-]+$/.test(rawRel)) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: 'Invalid upload path' }));
+    }
+    if (/(kyc|aadhar|aadhaar|pan|passbook|license)/i.test(rawRel)) {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: 'Forbidden: KYC assets cannot be served from public uploads' }));
+    }
+
+    const uploadsRoot = path.resolve(UPLOADS_DIR);
+    const filepath = path.resolve(uploadsRoot, rawRel);
+    if (!filepath.startsWith(uploadsRoot + path.sep)) {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: 'Forbidden path' }));
+    }
     if (fs.existsSync(filepath)) {
       const ext = path.extname(filepath).toLowerCase();
       const mimeTypes = {
@@ -2502,7 +2509,11 @@ const server = http.createServer(async (req, res) => {
         '.png': 'image/png',
         '.webp': 'image/webp'
       };
-      res.writeHead(200, { 'Content-Type': mimeTypes[ext] || 'application/octet-stream' });
+      res.writeHead(200, {
+        'Content-Type': mimeTypes[ext] || 'application/octet-stream',
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'private, max-age=300'
+      });
       return fs.createReadStream(filepath).pipe(res);
     } else {
       res.writeHead(404);
@@ -2510,18 +2521,18 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // GET /api/admin-realtime-stream - Server-Sent Events (SSE) for Admin Live Operations & Audit Hub
+  // GET /api/admin-realtime-stream - Server-Sent Events (SSE) for Admin Live Operations & Audit Hub (No URL ?token=)
   if (req.method === 'GET' && pathname === '/api/admin-realtime-stream') {
-    const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-    const reqCookies = adminSecurityService.parseCookies(req);
-    const token =
-      (req.headers.authorization && req.headers.authorization.replace(/^Bearer\s+/i, '').trim()) ||
-      reqCookies[adminSecurityService.COOKIE_SESSION] ||
-      parsedUrl.searchParams.get('token');
-    const adminSess = await resolveAdminSession(token);
-    if (!adminSess) {
-      res.writeHead(401, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin session required for realtime stream' }));
+    const sseAuth = await securityPolicyService.authenticateRequest(
+      req,
+      { actor: 'admin', readOnly: true },
+      null,
+      { resolveAdminSession, resolveStaffSession },
+      { allowQueryToken: false }
+    );
+    if (!sseAuth.ok) {
+      res.writeHead(sseAuth.status || 401, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: sseAuth.error || 'Unauthorized: Admin session required for realtime stream' }));
     }
 
     res.writeHead(200, {
@@ -2553,15 +2564,17 @@ const server = http.createServer(async (req, res) => {
 
   // Admin Web Push (Background Phone Notifications & Announcements)
   if (pathname.startsWith('/api/admin-push/')) {
-    const reqCookies = adminSecurityService.parseCookies(req);
-    const token =
-      (req.headers.authorization && req.headers.authorization.replace(/^Bearer\s+/i, '').trim()) ||
-      reqCookies[adminSecurityService.COOKIE_SESSION];
-    const adminSess = await resolveAdminSession(token);
-    if (!adminSess) {
-      res.writeHead(401, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin session required' }));
+    const pushAuth = await securityPolicyService.authenticateRequest(
+      req,
+      { actor: 'admin', readOnly: req.method === 'GET' },
+      null,
+      { resolveAdminSession, resolveStaffSession }
+    );
+    if (!pushAuth.ok) {
+      res.writeHead(pushAuth.status || 401, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: pushAuth.error || 'Unauthorized: Admin session required' }));
     }
+    const adminSess = pushAuth.adminSess;
 
     if (req.method === 'GET' && pathname === '/api/admin-push/vapid-public-key') {
       try {
@@ -2576,9 +2589,26 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST') {
+      if (!securityPolicyService.isStrictJsonContentType(req)) {
+        res.writeHead(415, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ success: false, error: 'Unsupported Media Type: application/json required' }));
+      }
       let rawBody = '';
-      req.on('data', chunk => { rawBody += chunk; });
+      let pushReceived = 0;
+      let pushAborted = false;
+      req.on('data', chunk => {
+        if (pushAborted) return;
+        pushReceived += chunk.length;
+        if (pushReceived > 64 * 1024) {
+          pushAborted = true;
+          req.destroy();
+          res.writeHead(413, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ success: false, error: 'Payload too large' }));
+        }
+        rawBody += chunk;
+      });
       req.on('end', async () => {
+        if (pushAborted) return;
         try {
           const payload = JSON.parse(rawBody || '{}');
           if (pathname === '/api/admin-push/subscribe') {
@@ -2627,16 +2657,22 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // GET /api/staff-ping-stream - SSE stream for realtime on-demand location pings
+  // GET /api/staff-ping-stream - SSE stream (Staff cookie, Bearer, Admin cookie/Bearer, or transitional Staff ?token=)
   if (req.method === 'GET' && pathname === '/api/staff-ping-stream') {
     const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-    const token = parsedUrl.searchParams.get('token') || (req.headers.authorization && req.headers.authorization.replace(/^Bearer\s+/i, '').trim());
-    const staffSess = await resolveStaffSession(token);
-    const adminSess = await resolveAdminSession(token);
-    if (!staffSess && !adminSess) {
-      res.writeHead(401, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Staff or Admin session required' }));
+    const sseAuth = await securityPolicyService.authenticateRequest(
+      req,
+      { actor: 'admin_or_staff', readOnly: true },
+      null,
+      { resolveAdminSession, resolveStaffSession },
+      { allowQueryToken: true, queryToken: parsedUrl.searchParams.get('token') }
+    );
+    if (!sseAuth.ok) {
+      res.writeHead(sseAuth.status || 401, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: sseAuth.error || 'Unauthorized: Staff or Admin session required' }));
     }
+    const staffSess = sseAuth.staffSess;
+    const adminSess = sseAuth.adminSess;
 
     const reqStaffId = parsedUrl.searchParams.get('staffId');
     if (staffSess && !adminSess && reqStaffId && reqStaffId !== staffSess.staffId && reqStaffId !== staffSess.staffCode) {
@@ -2681,11 +2717,19 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // GET /api/staff - Sanitized (Public list has NO PIN and NO PHONE numbers)
+  // GET /api/staff - Sanitized (Public list has NO PIN and NO PHONE numbers; Admin gets masked DTO)
   if (req.method === 'GET' && pathname === '/api/staff') {
-    const token = extractAuthToken(req, null);
-    const adminSess = await resolveAdminSession(token);
-    const isAdmin = !!adminSess;
+    const staffListAuth = await securityPolicyService.authenticateRequest(
+      req,
+      { actor: 'public', readOnly: true, allowOptionalAdmin: true },
+      null,
+      { resolveAdminSession, resolveStaffSession }
+    );
+    if (!staffListAuth.ok) {
+      res.writeHead(staffListAuth.status || 401, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: staffListAuth.error || 'Unauthorized', unauthorized: true }));
+    }
+    const isAdmin = Boolean(staffListAuth.adminSess);
     if (isNeonConfigured()) {
       try {
         const staffList = await adminService.getStaffList({ isAdmin });
@@ -2705,14 +2749,17 @@ const server = http.createServer(async (req, res) => {
     return res.end(JSON.stringify(sanitized));
   }
 
-  // GET /api/customers - Return customer records (Requires Admin or Staff Session)
+  // GET /api/customers - Return customer records (Strictly Admin-only; fail closed on DB errors)
   if (req.method === 'GET' && pathname === '/api/customers') {
-    const token = extractAuthToken(req, null);
-    const adminSess = await resolveAdminSession(token);
-    const staffSess = await resolveStaffSession(token);
-    if (process.env.NODE_ENV !== 'test' && !adminSess && !staffSess) {
-      res.writeHead(401, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin or Staff session required' }));
+    const custAuth = await securityPolicyService.authenticateRequest(
+      req,
+      { actor: 'admin', readOnly: true },
+      null,
+      { resolveAdminSession, resolveStaffSession }
+    );
+    if (!custAuth.ok) {
+      res.writeHead(custAuth.status || 401, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: custAuth.error || 'Unauthorized: Admin session required' }));
     }
 
     let records = [];
@@ -2720,8 +2767,9 @@ const server = http.createServer(async (req, res) => {
       try {
         records = await adminService.getAllCustomers();
       } catch (e) {
-        console.warn('Neon getAllCustomers error:', e.message);
-        records = getCombinedCustomerRecords();
+        console.error('Neon getAllCustomers error:', e.message);
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ success: false, error: 'Database error loading customer records' }));
       }
     } else {
       records = getCombinedCustomerRecords();
@@ -2730,13 +2778,17 @@ const server = http.createServer(async (req, res) => {
     return res.end(JSON.stringify({ success: true, records }));
   }
 
-  // GET /api/leads - Return leads records (Requires Admin Session)
+  // GET /api/leads - Return leads records (Strictly Admin-only; fail closed on DB errors)
   if (req.method === 'GET' && pathname === '/api/leads') {
-    const token = extractAuthToken(req, null);
-    const adminSess = await resolveAdminSession(token);
-    if (process.env.NODE_ENV !== 'test' && !adminSess) {
-      res.writeHead(401, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin session required' }));
+    const leadsAuth = await securityPolicyService.authenticateRequest(
+      req,
+      { actor: 'admin', readOnly: true },
+      null,
+      { resolveAdminSession, resolveStaffSession }
+    );
+    if (!leadsAuth.ok) {
+      res.writeHead(leadsAuth.status || 401, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: leadsAuth.error || 'Unauthorized: Admin session required' }));
     }
 
     let leads = [];
@@ -2744,8 +2796,9 @@ const server = http.createServer(async (req, res) => {
       try {
         leads = await adminService.getLeads();
       } catch (e) {
-        console.warn('Neon getLeads error:', e.message);
-        leads = ((appState && appState.customers) || []).filter(c => Boolean(c.isLead || c.tag === 'lead'));
+        console.error('Neon getLeads error:', e.message);
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ success: false, error: 'Database error loading lead records' }));
       }
     } else {
       leads = ((appState && appState.customers) || []).filter(c => Boolean(c.isLead || c.tag === 'lead'));
@@ -2766,21 +2819,19 @@ const server = http.createServer(async (req, res) => {
 
   // PUT / POST /api/admin/homepage-config - Admin update for pricing, offers, coupons
   if ((req.method === 'PUT' || req.method === 'POST') && pathname === '/api/admin/homepage-config') {
-    const token = extractAuthToken(req, null);
-    const adminSess = await resolveAdminSession(token);
-    if (!adminSess) {
-      res.writeHead(401, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin session required' }));
+    if (!securityPolicyService.isStrictJsonContentType(req)) {
+      res.writeHead(415, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: 'Unsupported Media Type: application/json required' }));
     }
-    if (isAdminCookieAuth(req)) {
-      const reqCookies = adminSecurityService.parseCookies(req);
-      const cookieCsrf = (reqCookies[adminSecurityService.COOKIE_CSRF] || '').trim();
-      const headerCsrf = (req.headers['x-csrf-token'] || '').toString().trim();
-      if (!cookieCsrf || !headerCsrf || cookieCsrf.length !== headerCsrf.length ||
-          !crypto.timingSafeEqual(Buffer.from(cookieCsrf), Buffer.from(headerCsrf))) {
-        res.writeHead(403, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify({ success: false, error: 'CSRF verification failed' }));
-      }
+    const hpAuth = await securityPolicyService.authenticateRequest(
+      req,
+      { actor: 'admin', readOnly: false },
+      null,
+      { resolveAdminSession, resolveStaffSession }
+    );
+    if (!hpAuth.ok) {
+      res.writeHead(hpAuth.status || 401, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: hpAuth.error || 'Unauthorized: Admin session required', ...(hpAuth.unauthorized ? { unauthorized: true } : {}) }));
     }
     let body = '';
     let received = 0;
@@ -2893,6 +2944,10 @@ const server = http.createServer(async (req, res) => {
 
   // POST /api/careers/apply - Public job applicant submission
   if (req.method === 'POST' && pathname === '/api/careers/apply') {
+    if (!securityPolicyService.isStrictJsonContentType(req)) {
+      res.writeHead(415, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: 'Unsupported Media Type: application/json required' }));
+    }
     let body = '';
     let received = 0;
     let aborted = false;
@@ -2914,6 +2969,13 @@ const server = http.createServer(async (req, res) => {
       if (aborted) return;
       try {
         const payload = JSON.parse(body || '{}');
+        if (payload && payload.fileData) {
+          const resumeCheck = mediaSecurityService.validateUploadPayload(payload.fileData, { allowPdf: true });
+          if (!resumeCheck.valid) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: resumeCheck.error }));
+          }
+        }
         const application = await careerService.submitJobApplication(payload, payload.fileData);
         res.writeHead(200, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({ success: true, application }));
@@ -2925,32 +2987,140 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // GET /api/admin/job-applications - Admin view of applicants
+  // GET /api/admin/staff-kyc/:staffId/:docType - Strictly Admin-only backend KYC stream (Never returns Cloudinary URL)
+  const kycRouteMatch = req.method === 'GET' ? pathname.match(/^\/api\/admin\/staff-kyc\/([^/]+)\/([^/]+)$/) : null;
+  if (kycRouteMatch) {
+    const kycAuth = await securityPolicyService.authenticateRequest(
+      req,
+      { actor: 'admin', readOnly: true },
+      null,
+      { resolveAdminSession, resolveStaffSession }
+    );
+    if (!kycAuth.ok) {
+      res.writeHead(kycAuth.status || 401, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: kycAuth.error || 'Unauthorized: Admin session required' }));
+    }
+
+    const reqStaffRef = decodeURIComponent(kycRouteMatch[1] || '').trim();
+    const rawDocType = decodeURIComponent(kycRouteMatch[2] || '').trim();
+    const canonicalDocKey = mediaSecurityService.CANONICAL_KYC_DOC_KEY[rawDocType];
+    if (!canonicalDocKey) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: 'Invalid KYC document type requested' }));
+    }
+    if (!isCloudinaryConfigured()) {
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: 'Private KYC storage is not configured on the server' }));
+    }
+
+    try {
+      let staffRow = null;
+      if (isNeonConfigured()) {
+        staffRow = /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(reqStaffRef)
+          ? await repos.staff.findById(reqStaffRef)
+          : await repos.staff.findByStaffCode(reqStaffRef);
+      } else {
+        staffRow = (appState.staffList || []).find(s =>
+          String(s.id || '').toUpperCase() === reqStaffRef.toUpperCase() ||
+          String(s.staff_code || '').toUpperCase() === reqStaffRef.toUpperCase()
+        ) || null;
+      }
+
+      if (!staffRow) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ success: false, error: 'Staff member not found' }));
+      }
+
+      const role = String((kycAuth.adminSess && (kycAuth.adminSess.adminRole || kycAuth.adminSess.role)) || '').toLowerCase();
+      if (isNeonConfigured() && role !== 'superadmin') {
+        const buAllowed = await repos.payments.checkAdminBusinessUnitAccess(
+          kycAuth.adminSess,
+          staffRow.business_unit_id || null
+        );
+        if (!buAllowed) {
+          res.writeHead(403, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ success: false, error: 'Forbidden: Business unit access denied for KYC asset' }));
+        }
+      }
+
+      const docs = staffRow.documents && typeof staffRow.documents === 'object' ? staffRow.documents : {};
+      const docMeta = docs.files && typeof docs.files === 'object' ? docs.files[canonicalDocKey] : null;
+      if (!docMeta || !docMeta.publicId) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ success: false, error: 'KYC document not uploaded for this staff member' }));
+      }
+
+      const fileStream = await mediaSecurityService.fetchPrivateKycBytes(cloudinary, docMeta);
+      const adminActor = (kycAuth.adminSess && (kycAuth.adminSess.adminUsername || kycAuth.adminSess.username || kycAuth.adminSess.adminId)) || 'admin';
+      if (isNeonConfigured() && repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
+        repos.auditLogs.logChange({
+          entityType: 'staff_kyc',
+          entityId: staffRow.id,
+          action: 'kyc_document_viewed',
+          changedBy: adminActor,
+          afterState: { docType: canonicalDocKey }
+        }).catch(() => null);
+      }
+
+      res.writeHead(200, {
+        'Content-Type': fileStream.mimeType,
+        'Content-Disposition': 'inline',
+        'Cache-Control': 'no-store, private',
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'no-referrer'
+      });
+      return res.end(fileStream.buffer);
+    } catch (kycErr) {
+      const code = kycErr.statusCode || 500;
+      res.writeHead(code, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: kycErr.message || 'Unable to load KYC document' }));
+    }
+  }
+
+  // GET /api/admin/job-applications - Strictly Admin-only view of applicants (No NODE_ENV bypass)
   if (req.method === 'GET' && pathname === '/api/admin/job-applications') {
-    const token = extractAuthToken(req, null);
-    const adminSess = await resolveAdminSession(token);
-    if (process.env.NODE_ENV !== 'test' && !adminSess) {
-      res.writeHead(401, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin session required' }));
+    const appsAuth = await securityPolicyService.authenticateRequest(
+      req,
+      { actor: 'admin', readOnly: true },
+      null,
+      { resolveAdminSession, resolveStaffSession }
+    );
+    if (!appsAuth.ok) {
+      res.writeHead(appsAuth.status || 401, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: appsAuth.error || 'Unauthorized: Admin session required' }));
     }
     const apps = await careerService.getJobApplications();
     res.writeHead(200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({ success: true, applications: apps }));
   }
 
-  // POST /api/indic/transliterate - Real-time transliteration endpoint
+  // POST /api/indic/transliterate - Authenticated Admin or Staff transliteration endpoint (with CSRF + 64KB cap)
   if (req.method === 'POST' && pathname === '/api/indic/transliterate') {
+    if (!securityPolicyService.isStrictJsonContentType(req)) {
+      res.writeHead(415, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: 'Unsupported Media Type: application/json required' }));
+    }
+    const indicAuth = await securityPolicyService.authenticateRequest(
+      req,
+      { actor: 'admin_or_staff', readOnly: false },
+      null,
+      { resolveAdminSession, resolveStaffSession }
+    );
+    if (!indicAuth.ok) {
+      res.writeHead(indicAuth.status || 401, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: indicAuth.error || 'Unauthorized' }));
+    }
     let body = '';
     let received = 0;
     let aborted = false;
     req.on('data', chunk => {
       if (aborted) return;
       received += chunk.length;
-      if (received > 10 * 1024 * 1024) {
+      if (received > 64 * 1024) {
         aborted = true;
         req.destroy();
         res.writeHead(413, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify({ success: false, error: 'Payload too large' }));
+        return res.end(JSON.stringify({ success: false, error: 'Payload too large (max 64KB)' }));
       }
       body += chunk;
     });
@@ -2978,19 +3148,33 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // POST /api/indic/transliterate-customer - Batch transliterate customer inputs
+  // POST /api/indic/transliterate-customer - Authenticated Admin or Staff batch transliteration endpoint
   if (req.method === 'POST' && pathname === '/api/indic/transliterate-customer') {
+    if (!securityPolicyService.isStrictJsonContentType(req)) {
+      res.writeHead(415, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: 'Unsupported Media Type: application/json required' }));
+    }
+    const indicAuth = await securityPolicyService.authenticateRequest(
+      req,
+      { actor: 'admin_or_staff', readOnly: false },
+      null,
+      { resolveAdminSession, resolveStaffSession }
+    );
+    if (!indicAuth.ok) {
+      res.writeHead(indicAuth.status || 401, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: indicAuth.error || 'Unauthorized' }));
+    }
     let body = '';
     let received = 0;
     let aborted = false;
     req.on('data', chunk => {
       if (aborted) return;
       received += chunk.length;
-      if (received > 10 * 1024 * 1024) {
+      if (received > 64 * 1024) {
         aborted = true;
         req.destroy();
         res.writeHead(413, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify({ success: false, error: 'Payload too large' }));
+        return res.end(JSON.stringify({ success: false, error: 'Payload too large (max 64KB)' }));
       }
       body += chunk;
     });
@@ -3011,11 +3195,15 @@ const server = http.createServer(async (req, res) => {
 
   // GET /api/staff-sequence - Requires valid Admin Session
   if (req.method === 'GET' && pathname === '/api/staff-sequence') {
-    const token = extractAuthToken(req, null);
-    const adminSess = await resolveAdminSession(token);
-    if (!adminSess) {
-      res.writeHead(401, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin session required to view sequence management.' }));
+    const seqAuth = await securityPolicyService.authenticateRequest(
+      req,
+      { actor: 'admin', readOnly: true },
+      null,
+      { resolveAdminSession, resolveStaffSession }
+    );
+    if (!seqAuth.ok) {
+      res.writeHead(seqAuth.status || 401, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: seqAuth.error || 'Unauthorized: Admin session required to view sequence management.', ...(seqAuth.unauthorized ? { unauthorized: true } : {}) }));
     }
 
     const reqStaffId = parsedUrl.searchParams.get('staffId') || 'STF01';
@@ -3048,18 +3236,24 @@ const server = http.createServer(async (req, res) => {
 
   // GET /api/staff-data - Requires valid Staff Session or Admin Session (Query token rejected!)
   if (req.method === 'GET' && pathname === '/api/staff-data') {
-    const token = extractAuthToken(req, null);
-    const staffSess = await resolveStaffSession(token);
-    const adminSess = await resolveAdminSession(token);
-
-    if (!staffSess && !adminSess) {
-      res.writeHead(401, { 'Content-Type': 'application/json' });
+    const staffDataAuth = await securityPolicyService.authenticateRequest(
+      req,
+      { actor: 'admin_or_staff', readOnly: true },
+      null,
+      { resolveAdminSession, resolveStaffSession },
+      { allowQueryToken: false }
+    );
+    if (!staffDataAuth.ok) {
+      res.writeHead(staffDataAuth.status || 401, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({
         success: false,
-        error: 'Unauthorized: Valid staff or admin session required to view staff customer data',
-        unauthorized: true
+        error: staffDataAuth.error || 'Unauthorized: Valid staff or admin session required to view staff customer data',
+        ...(staffDataAuth.unauthorized ? { unauthorized: true } : {}),
+        ...(staffDataAuth.inactive ? { inactive: true } : {})
       }));
     }
+    const staffSess = staffDataAuth.staffSess;
+    const adminSess = staffDataAuth.adminSess;
 
     const requestedStaffId = (parsedUrl.searchParams.get('staffId') || '').toUpperCase();
     let targetStaffId = '';
@@ -3155,6 +3349,10 @@ const server = http.createServer(async (req, res) => {
   // MAIN API POST ROUTE (/api or /)
   // =========================================================================
   if (req.method === 'POST' && (pathname === '/api' || pathname === '/')) {
+    if (!securityPolicyService.isStrictJsonContentType(req)) {
+      res.writeHead(415, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: 'Unsupported Media Type: application/json required' }));
+    }
     let body = '';
     let received = 0;
     let aborted = false;
@@ -3177,7 +3375,19 @@ const server = http.createServer(async (req, res) => {
           payload = JSON.parse(body);
         }
 
-        const token = extractAuthToken(req, payload);
+        // Centralized Pre-Dispatch Security Gate (Default-Deny, Strict Bearer Precedence, CSRF & Role Enforcement)
+        const gate = await securityPolicyService.enforcePostApiPolicy(req, payload, {
+          resolveAdminSession,
+          resolveStaffSession
+        });
+        if (!gate.allowed) {
+          res.writeHead(gate.status || 403, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify(gate.body));
+        }
+
+        const centralAuth = gate.auth;
+        const token = centralAuth.token || '';
+        const getAdminActor = () => (centralAuth.adminSess && (centralAuth.adminSess.adminUsername || centralAuth.adminSess.username || centralAuth.adminSess.adminId)) || 'admin';
 
         // 0. Built-in First-Party CAPTCHA Challenge Endpoint
         if (payload.action === 'getAdminCaptcha') {
@@ -3413,31 +3623,33 @@ const server = http.createServer(async (req, res) => {
                   });
                 }
               } catch (authErr) {
-                console.warn('[AdminAuth] Neon loginAdmin error, checking local:', authErr.message);
+                console.error('[AdminAuth] Neon loginAdmin error (fail closed):', authErr.message);
               }
             }
 
-            // Fallback / local mode verification against .env ADMIN_PASSWORD
-            const isMatch = verifyAdminPasswordNode(inputPass);
-            if (isMatch) {
-              const sessionToken = 'adm_' + crypto.randomBytes(32).toString('hex');
-              recordAdminSession(sessionToken, {
-                username: 'admin',
-                role: 'superadmin',
-                createdAt: Date.now(),
-                lastActivityAt: Date.now(),
-                expiresAt: Date.now() + SESSION_TTL_MS,
-                deviceLabel: uaMeta.deviceLabel,
-                browser: uaMeta.browser,
-                os: uaMeta.os,
-                trustedDeviceId: deviceRecognition.device ? deviceRecognition.device.id : null
-              });
-              return await finalizeAdminLogin({
-                sessionToken,
-                adminId: null,
-                adminUsername: 'admin',
-                adminRole: 'superadmin'
-              });
+            // Fallback local mode verification ONLY when Neon is not configured
+            if (!neonActive) {
+              const isMatch = verifyAdminPasswordNode(inputPass);
+              if (isMatch) {
+                const sessionToken = 'adm_' + crypto.randomBytes(32).toString('hex');
+                recordAdminSession(sessionToken, {
+                  username: 'admin',
+                  role: 'superadmin',
+                  createdAt: Date.now(),
+                  lastActivityAt: Date.now(),
+                  expiresAt: Date.now() + SESSION_TTL_MS,
+                  deviceLabel: uaMeta.deviceLabel,
+                  browser: uaMeta.browser,
+                  os: uaMeta.os,
+                  trustedDeviceId: deviceRecognition.device ? deviceRecognition.device.id : null
+                });
+                return await finalizeAdminLogin({
+                  sessionToken,
+                  adminId: null,
+                  adminUsername: 'admin',
+                  adminRole: 'superadmin'
+                });
+              }
             }
 
             if (!isAuto) {
@@ -3577,10 +3789,13 @@ const server = http.createServer(async (req, res) => {
                   createdAt: Date.now(),
                   expiresAt: Date.now() + STAFF_SESSION_TTL_MS
                 });
+                const staffCsrf = crypto.randomBytes(24).toString('hex');
+                securityPolicyService.setStaffAuthCookies(req, res, authRes.token, staffCsrf);
                 res.writeHead(200, { 'Content-Type': 'application/json' });
                 return res.end(JSON.stringify({
                   success: true,
                   token: authRes.token,
+                  csrfToken: staffCsrf,
                   staffId: sDbId,
                   staffCode: sCode,
                   staffName: sName,
@@ -3594,7 +3809,9 @@ const server = http.createServer(async (req, res) => {
                 return res.end(JSON.stringify(authRes));
               }
             } catch (authErr) {
-              console.warn('[StaffAuth] Neon verifyStaffPin error, trying fallback:', authErr.message);
+              console.error('[StaffAuth] Neon verifyStaffPin error (fail closed):', authErr.message);
+              res.writeHead(503, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Authentication service temporarily unavailable.' }));
             }
           }
 
@@ -3617,8 +3834,7 @@ const server = http.createServer(async (req, res) => {
             return res.end(JSON.stringify({ success: false, error: 'यह मोबाइल नंबर या स्टाफ आईडी पंजीकृत नहीं मिला।' }));
           }
 
-          const isActive = staff.active !== undefined ? (staff.active === true || staff.active === 'Yes' || staff.active === 'yes' || staff.active === 'Active') : true;
-          if (!isActive) {
+          if (!staffCapabilityService.isStaffActiveRecord(staff)) {
             res.writeHead(403, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, inactive: true, error: 'आपका स्टाफ अकाउंट निष्क्रिय कर दिया गया है। कृपया अपने एडमिन से संपर्क करें।' }));
           }
@@ -3654,22 +3870,22 @@ const server = http.createServer(async (req, res) => {
             }
             revokeAllStaffSessionsForId(staff.id);
 
-            // Migration: Upgrade legacy plaintext or SHA-256 PIN to scrypt immediately
+            // Migration: Upgrade legacy plaintext or SHA-256 PIN to scrypt immediately (zero displayPin write)
             if (needsRehash(staff.pin)) {
               staff.pin = hashPinScrypt(pin);
-              staff.displayPin = pin;
+              delete staff.displayPin;
               saveLocalData(appState);
               console.log(`[Security] Plaintext/SHA-256 PIN for staff ${staff.id} upgraded to scrypt hash.`);
-            } else if (!staff.displayPin && pin && /^\d{6}$/.test(pin)) {
-              staff.displayPin = pin;
-              saveLocalData(appState);
             }
 
-            const staffToken = createStaffSession(staff.id, staff.name, staff.phone);
+            const staffToken = createStaffSession(staff.id, staff.name, staff.phone, deviceId || null);
+            const staffCsrf = crypto.randomBytes(24).toString('hex');
+            securityPolicyService.setStaffAuthCookies(req, res, staffToken, staffCsrf);
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({
               success: true,
               token: staffToken,
+              csrfToken: staffCsrf,
               staffId: staff.id,
               staffName: staff.name,
               phone: staff.phone || '',
@@ -3682,7 +3898,7 @@ const server = http.createServer(async (req, res) => {
           }
         }
 
-        // 4. Staff Logout / Explicit Token Revocation
+        // 4. Staff Logout / Explicit Token & Cookie Revocation
         if (payload.action === 'logoutStaff') {
           revokeStaffSession(token);
           if (isNeonPrimaryActive && isNeonPrimaryActive()) {
@@ -3692,6 +3908,7 @@ const server = http.createServer(async (req, res) => {
               console.warn('[Neon] Staff logout revocation warning:', logoutErr.message);
             }
           }
+          securityPolicyService.clearStaffAuthCookies(req, res);
           res.writeHead(200, { 'Content-Type': 'application/json' });
           return res.end(JSON.stringify({ success: true, message: 'Staff session revoked.' }));
         }
@@ -4033,7 +4250,7 @@ const server = http.createServer(async (req, res) => {
 
         // 6. Staff List Handler (Public list has no PIN or Phone; Admin gets sanitized list with hasPin)
         if (payload.action === 'getStaffList') {
-          const adminSess = await resolveAdminSession(token);
+          const adminSess = centralAuth.adminSess || await resolveAdminSession(token);
           const isAdmin = !!adminSess;
           if (isNeonConfigured()) {
             try {
@@ -4069,235 +4286,47 @@ const server = http.createServer(async (req, res) => {
           return res.end(JSON.stringify(isAdmin ? { success: true, staff: sanitized, staffList: sanitized } : sanitized));
         }
 
-        // =====================================================================
-        // PROTECTED ADMIN OPERATIONS (REQUIRE VALID ADMIN SESSION TOKEN)
-        // =====================================================================
-        const adminProtectedActions = [
-          'verifyAdminSession',
-          'getAllCustomers',
-          'getLeads',
-          'convertLead',
-          'lookupPhoneMatch',
-          'addLeadNote',
-          'saveLead',
-          'deleteLead',
-          'updateLeadStage',
-          'updateLead',
-          'saveCustomer',
-          'getCustomerProfile',
-          'saveCustomerLocation',
-          'deleteCustomerLocation',
-          'saveVehicle',
-          'deleteVehicle',
-          'saveSolarInstallation',
-          'deleteSolarInstallation',
-          'getServices',
-          'saveService',
-          'deleteService',
-          'savePackage',
-          'deletePackage',
-          'getSolarPricingTiers',
-          'saveSolarPricingTier',
-          'deleteSolarPricingTier',
-          'getAddons',
-          'saveAddon',
-          'deleteAddon',
-          'getAdminSettings',
-          'saveAdminSettings',
-          'getBookings',
-          'getAllBookings',
-          'createBooking',
-          'updateBooking',
-          'cancelBooking',
-          'getBookingCancellationPreview',
-          'cancelAndSettleBooking',
-          'createServiceJob',
-          'verifySpecialJob',
-          'createTempRouteAssignment',
-          'endTempRouteAssignment',
-          'getTempRouteAssignments',
-          'generateDccDailyJobs',
-          'getDccDailyJobs',
-          'updateCustomer',
-          'deleteCustomer',
-          'toggleCustomerActive',
-          'saveStaffMember',
-          'deleteStaffMember',
-          'toggleStaffActive',
-          'resetStaffPin',
-          'unlockStaff',
-          'cleanAndSyncStaff',
-          'getStaffSequence',
-          'saveStaffSequence',
-          'resetStaffSequence',
-          'revealStaffPin',
-          'getDailyCleanReports',
-          'getDashboardSummary',
-          'updateDailyCleanReportStatus',
-          'deleteDailyCleanReport',
-          'getSpecialJobs',
-          'assignSpecialJob',
-          'reassignSpecialJob',
-          'deleteSpecialJob',
-          'assignDailyCleanCustomer',
-          'unassignDailyCleanCustomer',
-          'getDailyCleanAssignments',
-          'assignCustomerService',
-          'stopCustomerService',
-          'getAuditLogs',
-          'sellCustomerPackage',
-          'redeemPackageEntitlement',
-          'cancelCustomerPackage',
-          'getCustomerPackages',
-          'getPackageRedemptionHistory',
-          'createServiceBooking',
-          'rescheduleServiceJob',
-          'getCustomerTimeline',
-          'getConsumablesWatchlist',
-          'getDueConsumables',
-          'bulkScheduleConsumables',
-          'getEligiblePackagesForBooking',
-          'getCustomerServiceJobs',
-          'getCustomerTimeline',
-          'getConsumablesWatchlist',
-          'getDueConsumables',
-          'getCustomerDccDetails',
-          'getCustomerDccSubscriptions',
-          'renewCustomerDccSubscription',
-          'stopCustomerDccSubscription',
-          'cancelCustomerDccSubscription',
-          'getAllRoutes',
-          'getRoutes',
-          'getRouteDetails',
-          'createRoute',
-          'updateRoute',
-          'setRouteStatus',
-          'deleteRoute',
-          'assignStaffToRoute',
-          'unassignStaffFromRoute',
-          'addStopToRoute',
-          'removeStopFromRoute',
-          'reorderRouteStops',
-          'moveStopBetweenRoutes',
-          'moveStopInRoute',
-          'getUnassignedDccVehicles',
-          'getDailyRouteReconciliation',
-          'getDesignationsList',
-          'saveDesignation',
-          'deleteDesignation',
-          'getStaffHierarchy',
-          'backfillHindi',
-          'getAdminSecurityOverview',
-          'renameAdminDevice',
-          'revokeAdminDevice',
-          'revokeOtherAdminDevices',
-          'logoutAdminSession',
-          'logoutOtherAdminSessions',
-          'logoutAllAdminSessions'
-        ];
-
-        const adminReadOnlyActions = new Set([
-          'verifyAdminSession',
-          'getAllCustomers',
-          'getCustomerProfile',
-          'getLeads',
-          'getServices',
-          'getPackages',
-          'getPackageCatalog',
-          'getSolarPricingTiers',
-          'getAddons',
-          'getAdminSettings',
-          'getBookings',
-          'getAllBookings',
-          'getTempRouteAssignments',
-          'getDccDailyJobs',
-          'getStaffSequence',
-          'getDailyCleanReports',
-          'getDashboardSummary',
-          'getSpecialJobs',
-          'getDailyCleanAssignments',
-          'getAuditLogs',
-          'getCustomerPackages',
-          'getPackageRedemptionHistory',
-          'getEligiblePackagesForBooking',
-          'getCustomerServiceJobs',
-          'getCustomerTimeline',
-          'getConsumablesWatchlist',
-          'getDueConsumables',
-          'getCustomerDccDetails',
-          'getCustomerDccSubscriptions',
-          'getAllRoutes',
-          'getRoutes',
-          'getRouteDetails',
-          'getUnassignedDccVehicles',
-          'getDailyRouteReconciliation',
-          'getDesignationsList',
-          'getStaffHierarchy',
-          'getAdminSecurityOverview'
-        ]);
-
-        if (adminProtectedActions.includes(payload.action)) {
-          const adminSess = await resolveAdminSession(token);
+        // Admin: Verify Session (Protected via central security gate)
+        if (payload.action === 'verifyAdminSession') {
+          const adminSess = centralAuth.adminSess || await resolveAdminSession(token);
           if (!adminSess) {
             res.writeHead(401, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({
-              success: false,
-              error: 'Unauthorized: Valid Admin session required for operation: ' + payload.action,
-              unauthorized: true
-            }));
+            return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Valid Admin session required', unauthorized: true }));
           }
-
-          // CSRF enforcement for cookie-authenticated state-changing admin mutations
-          if (isAdminCookieAuth(req) && !adminReadOnlyActions.has(payload.action)) {
-            const reqCookies = adminSecurityService.parseCookies(req);
-            const cookieCsrf = (reqCookies[adminSecurityService.COOKIE_CSRF] || '').trim();
-            const headerCsrf = (req.headers['x-csrf-token'] || '').toString().trim();
-            if (!cookieCsrf || !headerCsrf || cookieCsrf.length !== headerCsrf.length ||
-                !crypto.timingSafeEqual(Buffer.from(cookieCsrf), Buffer.from(headerCsrf))) {
-              res.writeHead(403, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({
-                success: false,
-                error: 'CSRF verification failed. Please refresh the page and try again.'
-              }));
-            }
-          }
-
-          if (payload.action === 'verifyAdminSession') {
-            const memSess = adminSessions.get(token) || (appState.adminSessions && appState.adminSessions[token]) || {};
-            const neonActive = isNeonPrimaryActive();
-            const reqCookies = adminSecurityService.parseCookies(req);
-            let csrfToken = (reqCookies[adminSecurityService.COOKIE_CSRF] || '').trim();
-            if (!csrfToken && isAdminCookieAuth(req)) {
-              csrfToken = crypto.randomBytes(24).toString('hex');
-              adminSecurityService.appendSetCookie(res, adminSecurityService.buildCookieHeader(
-                adminSecurityService.COOKIE_CSRF,
-                csrfToken,
-                {
-                  httpOnly: false,
-                  sameSite: 'Lax',
-                  maxAge: Math.floor(adminSecurityService.ADMIN_ABSOLUTE_TTL_MS / 1000),
-                  secure: adminSecurityService.isHttpsRequest(req)
-                }
-              ));
-            }
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({
-              success: true,
-              valid: true,
-              csrfToken: csrfToken || null,
-              capabilities: {
-                auditLogs: neonActive
-              },
-              user: {
-                username: adminSess.adminUsername || adminSess.username || memSess.username || 'admin',
-                role: adminSess.adminRole || adminSess.role || memSess.role || 'superadmin',
-                userType: 'admin',
-                expiresAt: adminSess.expiresAt || memSess.expiresAt || null,
-                lastActivityAt: adminSess.lastActivityAt || memSess.lastActivityAt || null,
-                storageMode: neonActive ? 'neon' : 'local'
+          const memSess = adminSessions.get(token) || (appState.adminSessions && appState.adminSessions[token]) || {};
+          const neonActive = isNeonPrimaryActive();
+          const reqCookies = adminSecurityService.parseCookies(req);
+          let csrfToken = (reqCookies[adminSecurityService.COOKIE_CSRF] || '').trim();
+          if (!csrfToken && isAdminCookieAuth(req)) {
+            csrfToken = crypto.randomBytes(24).toString('hex');
+            adminSecurityService.appendSetCookie(res, adminSecurityService.buildCookieHeader(
+              adminSecurityService.COOKIE_CSRF,
+              csrfToken,
+              {
+                httpOnly: false,
+                sameSite: 'Lax',
+                maxAge: Math.floor(adminSecurityService.ADMIN_ABSOLUTE_TTL_MS / 1000),
+                secure: adminSecurityService.isHttpsRequest(req)
               }
-            }));
+            ));
           }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({
+            success: true,
+            valid: true,
+            csrfToken: csrfToken || null,
+            capabilities: {
+              auditLogs: neonActive
+            },
+            user: {
+              username: adminSess.adminUsername || adminSess.username || memSess.username || 'admin',
+              role: adminSess.adminRole || adminSess.role || memSess.role || 'superadmin',
+              userType: 'admin',
+              expiresAt: adminSess.expiresAt || memSess.expiresAt || null,
+              lastActivityAt: adminSess.lastActivityAt || memSess.lastActivityAt || null,
+              storageMode: neonActive ? 'neon' : 'local'
+            }
+          }));
         }
 
         // Admin: Get Staff Sequence
@@ -4735,10 +4764,11 @@ const server = http.createServer(async (req, res) => {
               const resetRes = await authService.resetStaffPin({
                 staffCodeOrId: staffId,
                 newPin,
-                adminUser: 'admin'
+                adminUser: getAdminActor()
               });
               clearAllRateLimitsForIdentifier(staffId);
               if (resetRes && resetRes.phone) clearAllRateLimitsForIdentifier(resetRes.phone);
+              revokeAllStaffSessionsForId(staffId);
               res.writeHead(200, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify(resetRes));
             } catch (err) {
@@ -4754,7 +4784,7 @@ const server = http.createServer(async (req, res) => {
           }
 
           staff.pin = hashPinScrypt(newPin);
-          staff.displayPin = newPin;
+          delete staff.displayPin;
           delete staff.lockedUntil;
           delete staff.failedAttempts;
           saveLocalData(appState);
@@ -4766,7 +4796,6 @@ const server = http.createServer(async (req, res) => {
           return res.end(JSON.stringify({
             success: true,
             staffId: staff.id,
-            pin: newPin,
             message: `6-digit PIN for staff member (${staff.name}) reset successfully.`
           }));
         }
@@ -4783,7 +4812,7 @@ const server = http.createServer(async (req, res) => {
             try {
               const unlockRes = await authService.unlockStaff({
                 staffCodeOrId: staffId,
-                adminUser: 'admin',
+                adminUser: getAdminActor(),
                 clearSessions: true
               });
               if (unlockRes.success) {
@@ -4838,94 +4867,12 @@ const server = http.createServer(async (req, res) => {
           }));
         }
 
-        // Admin: Reveal Staff PIN (Protected Admin Operation)
+        // Plaintext Staff PIN reveal permanently disabled (Phase 1A security containment)
         if (payload.action === 'revealStaffPin') {
-          const rawStaffId = (payload.staffId || payload.staffCode || payload.id || '').toString().trim();
-          if (!rawStaffId) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: 'Staff ID is required.' }));
-          }
-          if (isNeonPrimaryActive()) {
-            try {
-              let staff = null;
-              if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawStaffId)) {
-                staff = await repos.staff.findById(rawStaffId);
-              }
-              if (!staff) {
-                staff = await repos.staff.findByStaffCode(rawStaffId.toUpperCase());
-              }
-              if (!staff && payload.staffCode) {
-                staff = await repos.staff.findByStaffCode(String(payload.staffCode).trim().toUpperCase());
-              }
-              if (!staff) {
-                staff = await repos.staff.findById(rawStaffId);
-              }
-              if (!staff) {
-                res.writeHead(404, { 'Content-Type': 'application/json' });
-                return res.end(JSON.stringify({ success: false, error: 'Staff member not found.' }));
-              }
-              const auth = await repos.staffAuth.findByStaffId(staff.id);
-              let pinVal = '';
-              if (auth && auth.display_pin) {
-                pinVal = auth.display_pin;
-              } else if (auth && auth.pin_hash && /^\d{4,6}$/.test(auth.pin_hash)) {
-                pinVal = auth.pin_hash;
-              } else if (staff.staff_code === 'STF01') {
-                pinVal = '123456';
-              } else if (staff.staff_code === 'STF02') {
-                pinVal = '654321';
-              } else {
-                const localMatch = (appState.staffList || []).find(s =>
-                  (s.id && s.id.toLowerCase() === staff.id.toLowerCase()) ||
-                  (s.staff_code && s.staff_code.toUpperCase() === (staff.staff_code || '').toUpperCase()) ||
-                  (s.id && s.id.toUpperCase() === (staff.staff_code || '').toUpperCase()) ||
-                  (s.id && s.id.toUpperCase() === rawStaffId.toUpperCase())
-                );
-                if (localMatch && (localMatch.displayPin || /^\d{4,6}$/.test(localMatch.pin))) {
-                  pinVal = localMatch.displayPin || localMatch.pin;
-                }
-              }
-
-              // Audit log the PIN reveal event
-              if (repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
-                repos.auditLogs.logChange({
-                  entityType: 'staff_auth',
-                  entityId: staff.id,
-                  action: 'reveal_pin',
-                  changedBy: 'admin',
-                  afterState: { staffCode: staff.staff_code, pinRevealed: true }
-                }).catch(aErr => console.warn('[AuditLogs] revealStaffPin log warning:', aErr.message));
-              }
-
-              res.writeHead(200, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({
-                success: true,
-                staffId: staff.staff_code || staff.id,
-                id: staff.id,
-                pin: pinVal || '[PIN Protected]'
-              }));
-            } catch (err) {
-              res.writeHead(500, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ success: false, error: err.message }));
-            }
-          }
-          const staff = (appState.staffList || []).find(s =>
-            (s.id || '').toLowerCase() === rawStaffId.toLowerCase() ||
-            (s.staff_code || '').toLowerCase() === rawStaffId.toLowerCase() ||
-            (s.id || '').toUpperCase() === rawStaffId.toUpperCase()
-          );
-          if (!staff) {
-            res.writeHead(404, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: 'Staff member not found.' }));
-          }
-          let pin = staff.displayPin || (staff.pin && /^\d{4,6}$/.test(staff.pin) ? staff.pin : '');
-          if (!pin && (staff.id || '').toUpperCase() === 'STF01') pin = '123456';
-          if (!pin && (staff.id || '').toUpperCase() === 'STF02') pin = '654321';
-          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.writeHead(410, { 'Content-Type': 'application/json' });
           return res.end(JSON.stringify({
-            success: true,
-            staffId: staff.id,
-            pin: pin || '[PIN Protected]'
+            success: false,
+            error: 'Gone: Plaintext PIN retrieval has been permanently disabled.'
           }));
         }
 
@@ -5033,10 +4980,12 @@ const server = http.createServer(async (req, res) => {
           const weeklyOff = (sData.weeklyOff || sData.weekly_off || payload.weeklyOff || payload.weekly_off || '').trim();
 
           let existingHasPin = false;
+          let existingNeonDocs = null;
           if (isNeonPrimaryActive() && id) {
             try {
               const existingNeonStaff = await repos.staff.findByStaffCode(id) || await repos.staff.findById(id);
               if (existingNeonStaff) {
+                existingNeonDocs = existingNeonStaff.documents || null;
                 const auth = await repos.staffAuth.findByStaffId(existingNeonStaff.id);
                 if (auth && auth.pin_hash) existingHasPin = true;
               }
@@ -5044,19 +4993,15 @@ const server = http.createServer(async (req, res) => {
           }
 
           let pinToStore = '';
-          let displayPinToStore = '';
           if (rawPin) {
             if (rawPin.toUpperCase() === '[PROTECTED]') {
               if (idx >= 0) {
                 pinToStore = appState.staffList[idx].pin || '';
-                displayPinToStore = appState.staffList[idx].displayPin || '';
               }
             } else if (rawPin.startsWith('scrypt:') || rawPin.startsWith('sha256:')) {
               pinToStore = rawPin;
-              displayPinToStore = idx >= 0 ? (appState.staffList[idx].displayPin || '') : '';
             } else if (/^\d{4,6}$/.test(rawPin)) {
               pinToStore = hashPinScrypt(rawPin);
-              displayPinToStore = rawPin;
             } else {
               res.writeHead(400, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Staff PIN must be 4–6 numeric digits.' }));
@@ -5064,7 +5009,6 @@ const server = http.createServer(async (req, res) => {
           } else if (existingHasPin || (idx >= 0 && appState.staffList[idx].pin)) {
             if (idx >= 0) {
               pinToStore = appState.staffList[idx].pin || '';
-              displayPinToStore = appState.staffList[idx].displayPin || '';
             }
           } else {
             // New staff member with no PIN: Require explicit 4-6 digit PIN. Never default to 123456!
@@ -5086,87 +5030,56 @@ const server = http.createServer(async (req, res) => {
               const uploaded = await uploadToCloudinary(photoObj);
               if (uploaded) photoUrl = uploaded;
             } catch (uErr) {
+              if (uErr && uErr.statusCode === 400) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: uErr.message }));
+              }
               console.error('Staff photo upload error:', uErr.message);
             }
           } else if (!photoUrl && !sData.removePhoto && !payload.removePhoto && idx >= 0 && (appState.staffList[idx].photoUrl || appState.staffList[idx].photo_url)) {
             photoUrl = appState.staffList[idx].photoUrl || appState.staffList[idx].photo_url || '';
           }
 
-          // Document photo uploads
-          let aadharFrontUrl = (sData.aadharFrontUrl || sData.aadhar_front_url || payload.aadharFrontUrl || '').trim();
-          const aadharFrontObj = sData.aadharFrontObj || payload.aadharFrontObj;
-          if (aadharFrontObj && aadharFrontObj.base64) {
-            try {
-              const uploaded = await uploadToCloudinary(aadharFrontObj);
-              if (uploaded) aadharFrontUrl = uploaded;
-            } catch (uErr) {
-              console.error('Aadhar front upload error:', uErr.message);
-            }
-          } else if (sData.removeAadharFront || payload.removeAadharFront) {
-            aadharFrontUrl = '';
-          } else if (!aadharFrontUrl && idx >= 0 && (appState.staffList[idx].aadharFrontUrl || appState.staffList[idx].aadhar_front_url)) {
-            aadharFrontUrl = appState.staffList[idx].aadharFrontUrl || appState.staffList[idx].aadhar_front_url || '';
+          // Strict Private Cloudinary KYC Document Uploads (Zero public /uploads fallback)
+          const kycInputSpecs = [
+            { docKey: 'aadhaarFront', obj: sData.aadharFrontObj || sData.aadhaarFrontObj || payload.aadharFrontObj || payload.aadhaarFrontObj },
+            { docKey: 'aadhaarBack', obj: sData.aadharBackObj || sData.aadhaarBackObj || payload.aadharBackObj || payload.aadhaarBackObj },
+            { docKey: 'bankPassbook', obj: sData.bankPassbookObj || payload.bankPassbookObj },
+            { docKey: 'panCard', obj: sData.panCardObj || payload.panCardObj },
+            { docKey: 'drivingLicense', obj: sData.drivingLicenseObj || payload.drivingLicenseObj }
+          ];
+          const kycUploadsProvided = kycInputSpecs.filter(item => item.obj && item.obj.base64);
+          if (kycUploadsProvided.length > 0 && !isCloudinaryConfigured()) {
+            res.writeHead(503, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Private KYC storage (Cloudinary) is not configured on the server.' }));
           }
 
-          let aadharBackUrl = (sData.aadharBackUrl || sData.aadhar_back_url || payload.aadharBackUrl || '').trim();
-          const aadharBackObj = sData.aadharBackObj || payload.aadharBackObj;
-          if (aadharBackObj && aadharBackObj.base64) {
-            try {
-              const uploaded = await uploadToCloudinary(aadharBackObj);
-              if (uploaded) aadharBackUrl = uploaded;
-            } catch (uErr) {
-              console.error('Aadhar back upload error:', uErr.message);
+          const uploadedKycMap = {};
+          const newlyUploadedKycAssets = [];
+          try {
+            for (const spec of kycUploadsProvided) {
+              const up = await mediaSecurityService.uploadPrivateKycAsset(cloudinary, spec.obj, {
+                staffId: sData.id || payload.id || id,
+                docType: spec.docKey,
+                adminUser: centralAuth.adminSess || { username: getAdminActor() }
+              });
+              uploadedKycMap[up.docKey] = up.meta;
+              newlyUploadedKycAssets.push(up.meta);
             }
-          } else if (sData.removeAadharBack || payload.removeAadharBack) {
-            aadharBackUrl = '';
-          } else if (!aadharBackUrl && idx >= 0 && (appState.staffList[idx].aadharBackUrl || appState.staffList[idx].aadhar_back_url)) {
-            aadharBackUrl = appState.staffList[idx].aadharBackUrl || appState.staffList[idx].aadhar_back_url || '';
+          } catch (kycUpErr) {
+            for (const orphan of newlyUploadedKycAssets) {
+              await mediaSecurityService.deletePrivateKycAsset(cloudinary, orphan);
+            }
+            const errCode = kycUpErr.statusCode || 502;
+            res.writeHead(errCode, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: kycUpErr.message || 'KYC upload failed' }));
           }
 
-          let bankPassbookUrl = (sData.bankPassbookUrl || sData.bank_passbook_url || payload.bankPassbookUrl || '').trim();
-          const bankPassbookObj = sData.bankPassbookObj || payload.bankPassbookObj;
-          if (bankPassbookObj && bankPassbookObj.base64) {
-            try {
-              const uploaded = await uploadToCloudinary(bankPassbookObj);
-              if (uploaded) bankPassbookUrl = uploaded;
-            } catch (uErr) {
-              console.error('Bank passbook upload error:', uErr.message);
-            }
-          } else if (sData.removeBankPassbook || payload.removeBankPassbook) {
-            bankPassbookUrl = '';
-          } else if (!bankPassbookUrl && idx >= 0 && (appState.staffList[idx].bankPassbookUrl || appState.staffList[idx].bank_passbook_url)) {
-            bankPassbookUrl = appState.staffList[idx].bankPassbookUrl || appState.staffList[idx].bank_passbook_url || '';
-          }
-
-          let panCardUrl = (sData.panCardUrl || sData.pan_card_url || payload.panCardUrl || '').trim();
-          const panCardObj = sData.panCardObj || payload.panCardObj;
-          if (panCardObj && panCardObj.base64) {
-            try {
-              const uploaded = await uploadToCloudinary(panCardObj);
-              if (uploaded) panCardUrl = uploaded;
-            } catch (uErr) {
-              console.error('PAN card upload error:', uErr.message);
-            }
-          } else if (sData.removePanCard || payload.removePanCard) {
-            panCardUrl = '';
-          } else if (!panCardUrl && idx >= 0 && (appState.staffList[idx].panCardUrl || appState.staffList[idx].pan_card_url)) {
-            panCardUrl = appState.staffList[idx].panCardUrl || appState.staffList[idx].pan_card_url || '';
-          }
-
-          let drivingLicenseUrl = (sData.drivingLicenseUrl || sData.driving_license_url || payload.drivingLicenseUrl || '').trim();
-          const drivingLicenseObj = sData.drivingLicenseObj || payload.drivingLicenseObj;
-          if (drivingLicenseObj && drivingLicenseObj.base64) {
-            try {
-              const uploaded = await uploadToCloudinary(drivingLicenseObj);
-              if (uploaded) drivingLicenseUrl = uploaded;
-            } catch (uErr) {
-              console.error('Driving license upload error:', uErr.message);
-            }
-          } else if (sData.removeDrivingLicense || payload.removeDrivingLicense) {
-            drivingLicenseUrl = '';
-          } else if (!drivingLicenseUrl && idx >= 0 && (appState.staffList[idx].drivingLicenseUrl || appState.staffList[idx].driving_license_url)) {
-            drivingLicenseUrl = appState.staffList[idx].drivingLicenseUrl || appState.staffList[idx].driving_license_url || '';
-          }
+          const baseDocs = existingNeonDocs || (existingStaff && existingStaff.documents) || {};
+          const { documents: mergedKycDocuments, replacedAssets: replacedKycAssets } =
+            Object.keys(uploadedKycMap).length > 0
+              ? mediaSecurityService.mergeStaffDocumentsJson(baseDocs, uploadedKycMap)
+              : { documents: baseDocs && Object.keys(baseDocs).length > 0 ? baseDocs : undefined, replacedAssets: [] };
 
           const rawWorkType = sData.workType ?? payload.workType ?? sData.work_type ?? (idx >= 0 ? (appState.staffList[idx].workType || appState.staffList[idx].work_type) : undefined);
           const rawCapsInput = sData.serviceCapabilities ?? payload.serviceCapabilities ?? sData.service_capabilities;
@@ -5191,7 +5104,7 @@ const server = http.createServer(async (req, res) => {
 
           if (isNeonPrimaryActive()) {
             try {
-              const adminUser = 'admin';
+              const adminUser = getAdminActor();
               const explicitCaps = {};
               if (rawCanDcc !== undefined) explicitCaps.can_dcc = Boolean(rawCanDcc);
               if (rawCanCarWash !== undefined) explicitCaps.can_car_wash = Boolean(rawCanCarWash);
@@ -5223,13 +5136,25 @@ const server = http.createServer(async (req, res) => {
                 dateOfJoining: sData.joining_date || dateOfJoining || null,
                 salary: sData.salary_amount !== undefined ? sData.salary_amount : salary,
                 weeklyOff: sData.weekly_off || weeklyOff,
+                documents: mergedKycDocuments,
                 ...explicitCaps,
                 ...explicitHierarchy
               }, adminUser);
 
               if (!neonStaffRes || !neonStaffRes.success) {
+                for (const orphan of newlyUploadedKycAssets) {
+                  await mediaSecurityService.deletePrivateKycAsset(cloudinary, orphan);
+                }
                 res.writeHead((neonStaffRes && neonStaffRes.statusCode) || 400, { 'Content-Type': 'application/json' });
                 return res.end(JSON.stringify({ success: false, error: neonStaffRes ? neonStaffRes.error : 'Failed to save staff member.' }));
+              }
+
+              for (const oldAsset of replacedKycAssets) {
+                await mediaSecurityService.deletePrivateKycAsset(cloudinary, oldAsset);
+              }
+              if (!active || deactivated || pinChanged || phoneChanged || neonStaffRes.sessionsRevoked) {
+                revokeAllStaffSessionsForId(neonStaffRes.staffId || id);
+                if (neonStaffRes.staffCode) revokeAllStaffSessionsForId(neonStaffRes.staffCode);
               }
 
               invalidateLiveCustomersCache();
@@ -5242,11 +5167,14 @@ const server = http.createServer(async (req, res) => {
                 staffId: neonStaffRes.staffId,
                 staffCode: neonStaffRes.staffCode,
                 staffList: sanitizedList,
-                staff: neonStaffRes.staff,
+                staff: neonStaffRes.staff ? sanitizeStaffForAdmin(neonStaffRes.staff) : null,
                 cascaded: nameChanged,
                 message: neonStaffRes.message || 'Staff member saved successfully.'
               }));
             } catch (err) {
+              for (const orphan of newlyUploadedKycAssets) {
+                await mediaSecurityService.deletePrivateKycAsset(cloudinary, orphan);
+              }
               res.writeHead(400, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: err.message }));
             }
@@ -5258,18 +5186,13 @@ const server = http.createServer(async (req, res) => {
             phone: normalizedPhone,
             photoUrl: photoUrl,
             pin: pinToStore,
-            displayPin: displayPinToStore,
             active,
             email,
             dateOfJoining,
             aadharNumber,
-            aadharFrontUrl,
-            aadharBackUrl,
-            bankPassbookUrl,
             panNumber,
-            panCardUrl,
             drivingLicenseNumber,
-            drivingLicenseUrl,
+            documents: mergedKycDocuments || {},
             salary,
             weeklyOff,
             workType: validatedCap.workType,
@@ -5308,6 +5231,10 @@ const server = http.createServer(async (req, res) => {
           saveLocalData(appState);
           invalidateLiveCustomersCache();
 
+          for (const oldAsset of replacedKycAssets) {
+            await mediaSecurityService.deletePrivateKycAsset(cloudinary, oldAsset);
+          }
+
           // Invalidate active sessions immediately if phone, PIN, or active status changed
           if (existingStaff && (phoneChanged || pinChanged || deactivated)) {
             revokeAllStaffSessionsForId(newObj.id);
@@ -5329,9 +5256,15 @@ const server = http.createServer(async (req, res) => {
 
         // Admin: Toggle Staff Active
         if (payload.action === 'toggleStaffActive') {
+          const adminActor = getAdminActor();
           if (isNeonConfigured()) {
             try {
-              const toggleRes = await adminService.toggleStaffActive(payload.staffId, payload.active, 'admin');
+              const toggleRes = await adminService.toggleStaffActive(payload.staffId, payload.active, adminActor);
+              if (!payload.active) {
+                revokeAllStaffSessionsForId(payload.staffId);
+                if (toggleRes && toggleRes.staffId) revokeAllStaffSessionsForId(toggleRes.staffId);
+                if (toggleRes && toggleRes.staffCode) revokeAllStaffSessionsForId(toggleRes.staffCode);
+              }
               const localStaff = (appState.staffList || []).find(x => (x.id || '').toLowerCase() === (payload.staffId || '').toLowerCase());
               if (localStaff) {
                 localStaff.active = !!payload.active;
@@ -5368,13 +5301,17 @@ const server = http.createServer(async (req, res) => {
         // Admin: Delete Staff Member
         if (payload.action === 'deleteStaffMember') {
           const staffId = (payload.id || payload.staffId || payload.staffCode || '').toString().trim();
+          const adminActor = getAdminActor();
           if (isNeonConfigured()) {
             try {
-              const delRes = await adminService.deleteStaffMember(staffId, 'admin');
+              const delRes = await adminService.deleteStaffMember(staffId, adminActor);
               if (!delRes.success) {
                 res.writeHead(400, { 'Content-Type': 'application/json' });
                 return res.end(JSON.stringify({ success: false, error: delRes.error }));
               }
+              revokeAllStaffSessionsForId(staffId);
+              if (delRes.staffId) revokeAllStaffSessionsForId(delRes.staffId);
+              if (delRes.staffCode) revokeAllStaffSessionsForId(delRes.staffCode);
               invalidateLiveCustomersCache();
               const allStaff = await adminService.getStaffList({ isAdmin: true });
               const sanitizedList = allStaff.map(item => sanitizeStaffForAdmin(item));
@@ -6137,27 +6074,15 @@ const server = http.createServer(async (req, res) => {
           const staffCode = (staffSess && (staffSess.staffCode || staffSess.staffId)) || payload.staffId || 'STF01';
           let uploadedPhotoUrl = payload.photoUrl || null;
 
-          // Evidence Validation: Image size and type validation
+          // Upload photo if base64 provided (validated strictly via magic bytes & 5MB cap inside uploadToCloudinary)
           const photoObj = payload.photoData || payload.photoFile || (payload.photoBase64 ? { base64: payload.photoBase64, mimeType: payload.mimeType || 'image/jpeg' } : null);
-          if (photoObj) {
-            const allowedTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
-            if (photoObj.mimeType && !allowedTypes.includes(photoObj.mimeType.toLowerCase())) {
-              res.writeHead(400, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ success: false, error: 'Invalid photo format: Only JPEG, PNG, or WebP images are allowed.' }));
-            }
-            if (photoObj.base64 && photoObj.base64.length > 20 * 1024 * 1024) {
-              res.writeHead(400, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ success: false, error: 'Photo exceeds maximum allowed upload size (15MB).' }));
-            }
-          }
-
-          // Upload photo if base64 provided
           if (photoObj && photoObj.base64) {
             try {
               uploadedPhotoUrl = await uploadToCloudinary(photoObj);
             } catch (uErr) {
               console.error('Photo upload failed:', uErr.message);
-              res.writeHead(502, { 'Content-Type': 'application/json' });
+              const errStatus = uErr && uErr.statusCode === 400 ? 400 : 502;
+              res.writeHead(errStatus, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Photo upload failed: ' + uErr.message }));
             }
           }
@@ -6225,16 +6150,17 @@ const server = http.createServer(async (req, res) => {
                 if (existingDaily && String(existingDaily.assigned_staff_id) === String(staff.id)) {
                   authorized = true;
                 } else if (activeStop) {
-                  if (String(activeStop.assigned_staff_id || '') === String(staff.id)) {
+                  const stopOwnerId = activeStop.assigned_staff_id || activeStop.staff_id || '';
+                  if (String(stopOwnerId) === String(staff.id)) {
                     authorized = true;
                   } else if (repos.routes.findActiveTempAssignments) {
-                    const covers = await repos.routes.findActiveTempAssignments(activeStop.route_id);
+                    const covers = await repos.routes.findActiveTempAssignments({ routeId: activeStop.route_id, istDate });
                     if (covers.some(c => String(c.cover_staff_id) === String(staff.id))) {
                       authorized = true;
                     }
                   }
                 }
-                if (!authorized && (existingDaily || activeStop)) {
+                if (!authorized) {
                   res.writeHead(403, { 'Content-Type': 'application/json' });
                   return res.end(JSON.stringify({ success: false, error: 'Forbidden: You are not assigned to this vehicle route or daily job.' }));
                 }
@@ -6887,6 +6813,7 @@ const server = http.createServer(async (req, res) => {
           if (isNeonConfigured()) {
             try {
               const fulfillResult = await repos.staffTracking.fulfillLocationPing(payload.pingId, {
+                expectedStaffId: (staffSess && !adminSess) ? staffSess.staffId : null,
                 latitude: payload.latitude,
                 longitude: payload.longitude,
                 accuracy: payload.accuracy,
@@ -6896,6 +6823,10 @@ const server = http.createServer(async (req, res) => {
                 isCharging: payload.isCharging
               });
 
+              if (fulfillResult && fulfillResult.forbidden) {
+                res.writeHead(403, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: fulfillResult.message }));
+              }
               res.writeHead(200, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify(fulfillResult));
             } catch (fulErr) {
@@ -6950,8 +6881,13 @@ const server = http.createServer(async (req, res) => {
           return res.end(JSON.stringify({ success: true, pings: [] }));
         }
 
-        // 7. Get Map Configuration (Zero-Overbilling Safeguard: Google Maps key for client-side lazy load)
+        // 7. Get Map Configuration (Strictly Admin-only; never exposed to unauthenticated or staff callers)
         if (payload.action === 'getMapsConfig') {
+          const adminSess = centralAuth.adminSess || await resolveAdminSession(token);
+          if (!adminSess) {
+            res.writeHead(401, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin session required' }));
+          }
           res.writeHead(200, { 'Content-Type': 'application/json' });
           return res.end(JSON.stringify({
             success: true,
@@ -7976,7 +7912,7 @@ const server = http.createServer(async (req, res) => {
             }
             let targetId = payload.assignmentId || payload.id || null;
             if (!targetId && payload.routeId) {
-              const actives = await repos.routes.findActiveTempAssignments(payload.routeId);
+              const actives = await repos.routes.findActiveTempAssignments({ routeId: payload.routeId });
               if (actives[0]) targetId = actives[0].id;
             }
             const ended = targetId ? await repos.routes.endTempAssignment(targetId) : null;
@@ -8824,10 +8760,15 @@ const server = http.createServer(async (req, res) => {
 
         if (payload.action === 'saveBusinessUnit') {
           try {
-            const adminSess = await resolveAdminSession(token);
+            const adminSess = centralAuth.adminSess || await resolveAdminSession(token);
             if (!adminSess) {
               res.writeHead(401, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
+            }
+            const adminRole = String(adminSess.adminRole || adminSess.role || '').toLowerCase();
+            if (adminRole !== 'superadmin') {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Forbidden: Superadmin role required' }));
             }
             const bu = await repos.payments.saveBusinessUnit({
               id: payload.id || null,
@@ -8851,10 +8792,14 @@ const server = http.createServer(async (req, res) => {
 
         if (payload.action === 'saveReceivingAccount') {
           try {
-            const adminSess = await resolveAdminSession(token);
+            const adminSess = centralAuth.adminSess || await resolveAdminSession(token);
             if (!adminSess) {
               res.writeHead(401, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
+            }
+            if (!(await repos.payments.checkAdminBusinessUnitAccess(adminSess, payload.businessUnitId))) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Forbidden: Business unit access denied' }));
             }
             const acct = await repos.payments.saveReceivingAccount({
               id: payload.id || null,
@@ -8934,8 +8879,8 @@ const server = http.createServer(async (req, res) => {
 
         if (payload.action === 'recordPayment') {
           try {
-            const adminSess = await resolveAdminSession(token);
-            const staffSess = adminSess ? null : await resolveStaffSession(token);
+            const adminSess = centralAuth.adminSess || await resolveAdminSession(token);
+            const staffSess = adminSess ? null : (centralAuth.staffSess || await resolveStaffSession(token));
             if (!adminSess && !staffSess) {
               res.writeHead(401, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
@@ -9008,12 +8953,26 @@ const server = http.createServer(async (req, res) => {
 
         if (payload.action === 'reversePaymentAllocation') {
           try {
-            const adminSess = await resolveAdminSession(token);
+            const adminSess = centralAuth.adminSess || await resolveAdminSession(token);
             if (!adminSess) {
               res.writeHead(401, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
             }
-            const actor = adminSess.username || adminSess.id || 'admin';
+            if (isNeonConfigured() && payload.allocationId) {
+              const allocRes = await db.query(
+                `SELECT p.business_unit_id
+                 FROM public.payment_allocations pa
+                 JOIN public.payments p ON pa.payment_id = p.id
+                 WHERE pa.id = $1 LIMIT 1`,
+                [payload.allocationId]
+              );
+              const allocBu = allocRes.rows[0]?.business_unit_id || null;
+              if (allocRes.rows.length > 0 && !(await repos.payments.checkAdminBusinessUnitAccess(adminSess, allocBu))) {
+                res.writeHead(403, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: 'Forbidden: Business unit access denied' }));
+              }
+            }
+            const actor = getAdminActor();
             const result = await paymentService.reverseAllocation(payload, actor);
             invalidateLiveCustomersCache();
             res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -9189,6 +9148,10 @@ const server = http.createServer(async (req, res) => {
                     const uUrl = await uploadToCloudinary(pObj);
                     if (uUrl) uploadedAfter.push(uUrl);
                   } catch (uErr) {
+                    if (uErr && uErr.statusCode === 400) {
+                      res.writeHead(400, { 'Content-Type': 'application/json' });
+                      return res.end(JSON.stringify({ success: false, error: uErr.message }));
+                    }
                     console.error('Manual booking after photo upload error:', uErr.message);
                   }
                 } else if (typeof pObj === 'string' && pObj.startsWith('http')) {
@@ -9935,6 +9898,10 @@ const server = http.createServer(async (req, res) => {
                 const uUrl = await uploadToCloudinary(pObj);
                 if (uUrl) beforePhotoUrls.push(uUrl);
               } catch (uErr) {
+                if (uErr && uErr.statusCode === 400) {
+                  res.writeHead(400, { 'Content-Type': 'application/json' });
+                  return res.end(JSON.stringify({ success: false, error: uErr.message }));
+                }
                 console.error('Before photo upload error:', uErr.message);
               }
             } else if (typeof pObj === 'string') {
@@ -9945,6 +9912,10 @@ const server = http.createServer(async (req, res) => {
                   const uUrl = await uploadToCloudinary({ base64: pObj, mimeType: 'image/png' });
                   if (uUrl) beforePhotoUrls.push(uUrl);
                 } catch (uErr) {
+                  if (uErr && uErr.statusCode === 400) {
+                    res.writeHead(400, { 'Content-Type': 'application/json' });
+                    return res.end(JSON.stringify({ success: false, error: uErr.message }));
+                  }
                   console.error('Before string photo upload error:', uErr.message);
                 }
               }
@@ -10074,7 +10045,8 @@ const server = http.createServer(async (req, res) => {
             return res.end(JSON.stringify({ success: true, job: updatedJob, afterPhotos: afterPhotoUrls, message: 'Completion photos uploaded; job is still in progress.' }));
           } catch (err) {
             console.error('Special job proof upload error:', err.message);
-            res.writeHead(502, { 'Content-Type': 'application/json' });
+            const errStatus = err && err.statusCode === 400 ? 400 : 502;
+            res.writeHead(errStatus, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: err.message || 'Completion photo upload failed.' }));
           }
         }
@@ -10128,6 +10100,10 @@ const server = http.createServer(async (req, res) => {
                 const uUrl = await uploadToCloudinary(pObj);
                 if (uUrl) afterPhotoUrls.push(uUrl);
               } catch (uErr) {
+                if (uErr && uErr.statusCode === 400) {
+                  res.writeHead(400, { 'Content-Type': 'application/json' });
+                  return res.end(JSON.stringify({ success: false, error: uErr.message }));
+                }
                 console.error('After photo upload error:', uErr.message);
               }
             } else if (typeof pObj === 'string') {
@@ -10138,6 +10114,10 @@ const server = http.createServer(async (req, res) => {
                   const uUrl = await uploadToCloudinary({ base64: pObj, mimeType: 'image/png' });
                   if (uUrl) afterPhotoUrls.push(uUrl);
                 } catch (uErr) {
+                  if (uErr && uErr.statusCode === 400) {
+                    res.writeHead(400, { 'Content-Type': 'application/json' });
+                    return res.end(JSON.stringify({ success: false, error: uErr.message }));
+                  }
                   console.error('After string photo upload error:', uErr.message);
                 }
               }

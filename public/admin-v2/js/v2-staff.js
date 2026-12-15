@@ -11,7 +11,7 @@
  * - Split-view directory (36px compact rows) + dismissible Detail Panel
  * - 5 Detail Tabs: Overview, Assignments, Performance, Leave, Activity
  * - 5-Step Add Staff wizard & 4-Tab Edit Staff form with dirty-state guard
- * - Credential security: masked PIN, explicit revealStaffPin, resetStaffPin,
+ * - Credential security: masked PIN only (plaintext reveal removed), resetStaffPin,
  *   unlockStaff, zero accidental PIN reset on edit
  */
 
@@ -1002,9 +1002,8 @@
           </div>
           <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px 14px; display:flex; flex-direction:column; gap:6px; font-size:12.5px;">
             <div style="display:flex; justify-content:space-between; align-items:center;">
-              <span>Login PIN: <strong id="v2StaffMaskedPin" style="font-family:monospace;">••••••</strong></span>
+              <span>Login PIN: <strong id="v2StaffMaskedPin" style="font-family:monospace;">${s.hasPin !== false ? '•••••• (Protected)' : 'Not Set'}</strong></span>
               <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" id="v2StaffBtnRevealPin">Reveal PIN</button>
                 <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" id="v2StaffBtnQuickResetPin">Reset PIN</button>
                 <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-xs" id="v2StaffBtnResetSession" title="Revoke active device lock so staff can log in on a new device">Reset Session</button>
               </div>
@@ -1019,7 +1018,6 @@
         </div>
       `;
 
-      document.getElementById('v2StaffBtnRevealPin')?.addEventListener('click', () => revealStaffPin(s));
       document.getElementById('v2StaffBtnQuickResetPin')?.addEventListener('click', () => openResetPinModal(s));
       document.getElementById('v2StaffBtnResetSession')?.addEventListener('click', () => unlockStaffAccount(s));
 
@@ -1195,28 +1193,6 @@
   // -------------------------------------------------------------------------
   // CREDENTIAL SECURITY ACTIONS
   // -------------------------------------------------------------------------
-  async function revealStaffPin(s) {
-    const el = document.getElementById('v2StaffMaskedPin');
-    if (!el) return;
-    if (el.dataset.revealed === '1') {
-      el.textContent = '••••••';
-      el.dataset.revealed = '0';
-      return;
-    }
-    try {
-      const res = await window.CWP_ADMIN_V2.api.request('revealStaffPin', {
-        staffId: s.id,
-        staffCode: s.staffCode || s.staff_code,
-        id: s.id
-      });
-      const pin = (res && (res.pin || res.displayPin)) || s.displayPin || 'Protected';
-      el.textContent = pin;
-      el.dataset.revealed = '1';
-    } catch (err) {
-      if (window.CWP_ADMIN_V2.toast) window.CWP_ADMIN_V2.toast.error(err.message || 'Unable to reveal PIN');
-    }
-  }
-
   function openResetPinModal(s) {
     document.getElementById('v2StaffResetPinId').value = s.id;
     document.getElementById('v2StaffResetPinName').textContent = `${s.name} (${getStaffDisplayCode(s)})`;

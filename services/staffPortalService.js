@@ -9,6 +9,7 @@ const crypto = require('crypto');
 const db = require('../db/index');
 const repos = require('../db/repositories/index');
 const staffCapabilityService = require('./staffCapabilityService');
+const mediaSecurityService = require('./mediaSecurityService');
 
 function getCategoryMeta(categoryId) {
   const CAT_MAP = {
@@ -319,9 +320,9 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
     dateOfJoining: staff.date_of_joining ? (staff.date_of_joining.toISOString ? staff.date_of_joining.toISOString().split('T')[0] : String(staff.date_of_joining).split('T')[0]) : '',
     weeklyOff: staff.weekly_off || '',
     salary: (staff.salary !== null && staff.salary !== undefined) ? staff.salary : '',
-    aadharNumber: staff.aadhar_number || '',
-    panNumber: staff.pan_number || '',
-    drivingLicenseNumber: staff.driving_license_number || '',
+    aadharNumber: mediaSecurityService.maskTail(staff.aadhar_number || '', 4),
+    panNumber: mediaSecurityService.maskTail(staff.pan_number || '', 4),
+    drivingLicenseNumber: mediaSecurityService.maskTail(staff.driving_license_number || '', 4),
     workType: effCaps.workType,
     serviceCapabilities: effCaps.serviceCapabilities,
     isDccEligible: isDccAllowed,

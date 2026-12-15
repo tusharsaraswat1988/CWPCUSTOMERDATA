@@ -192,9 +192,10 @@ async function runTests() {
         headers: { 'Content-Type': 'application/json' }
       }, { action: action, customerData: { sheetName: 'Daily Clean', rowIndex: 2 } });
 
-      if (res.statusCode !== 401 || !res.body || !res.body.unauthorized) {
+      const expectedStatus = action === 'toggleCustomerActive' ? 403 : 401;
+      if (res.statusCode !== expectedStatus) {
         allBlocked = false;
-        failures.push(`${action} returned status ${res.statusCode}`);
+        failures.push(`${action} returned status ${res.statusCode} (expected ${expectedStatus})`);
       }
     }
 
@@ -467,8 +468,8 @@ async function runTests() {
     const hasPlaintextPass = parsedData.adminPassword !== undefined;
     const hasScryptHash = parsedData.adminPasswordHash && parsedData.adminPasswordHash.startsWith('scrypt:');
 
-    // In BRD v1.0, admin password is env-only; updateAdminPassword is removed (returns 400)
-    const t12Pass = resUpdatePass.statusCode === 400 && !hasPlaintextPass;
+    // In BRD v1.0, admin password is env-only; Phase 1A central default-deny rejects retired updateAdminPassword with 403
+    const t12Pass = resUpdatePass.statusCode === 403 && !hasPlaintextPass;
     recordResult('12. Plaintext Admin Password Storage Strictly Eliminated', t12Pass,
       `Admin password env-only policy respected (HTTP ${resUpdatePass.statusCode}). Plaintext present: ${hasPlaintextPass}.`);
 

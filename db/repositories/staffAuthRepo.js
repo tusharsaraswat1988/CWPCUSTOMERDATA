@@ -15,14 +15,10 @@ async function findByStaffId(staffId, client = null) {
   return res.rows[0] || null;
 }
 
-async function setPin(staffId, pinHash, salt = null, client = null, displayPin = null, pinLength = null) {
+async function setPin(staffId, pinHash, salt = null, client = null, pinLength = null) {
   const runner = client || db;
-  const rawDisplay = displayPin !== null && displayPin !== undefined ? String(displayPin).trim() : null;
-  let resolvedLength = pinLength !== null && pinLength !== undefined ? Number(pinLength) : null;
-  if (!resolvedLength && rawDisplay && /^\d{4,6}$/.test(rawDisplay)) {
-    resolvedLength = rawDisplay.length;
-  }
-  if (!resolvedLength) {
+  let resolvedLength = pinLength !== null && pinLength !== undefined ? Number(pinLength) : 6;
+  if (!Number.isFinite(resolvedLength)) {
     resolvedLength = 6;
   }
   if (resolvedLength < 4 || resolvedLength > 6) {
@@ -32,17 +28,17 @@ async function setPin(staffId, pinHash, salt = null, client = null, displayPin =
   const res = await runner.query(
     `INSERT INTO public.staff_auth (
        staff_id, pin_hash, pin_length, salt, display_pin, failed_attempts, locked_until, updated_at
-     ) VALUES ($1, $2, $3, $4, $5, 0, NULL, CURRENT_TIMESTAMP)
+     ) VALUES ($1, $2, $3, $4, NULL, 0, NULL, CURRENT_TIMESTAMP)
      ON CONFLICT (staff_id) DO UPDATE
      SET pin_hash = EXCLUDED.pin_hash,
          pin_length = EXCLUDED.pin_length,
          salt = COALESCE(EXCLUDED.salt, public.staff_auth.salt),
-         display_pin = COALESCE(EXCLUDED.display_pin, public.staff_auth.display_pin),
+         display_pin = NULL,
          failed_attempts = 0,
          locked_until = NULL,
          updated_at = CURRENT_TIMESTAMP
      RETURNING *`,
-    [staffId, pinHash, resolvedLength, salt, rawDisplay]
+    [staffId, pinHash, resolvedLength, salt]
   );
   return res.rows[0];
 }

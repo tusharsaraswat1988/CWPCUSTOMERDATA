@@ -1,0 +1,697 @@
+/**
+ * Centralized Phase 1A Security Policy, CORS, Content-Type, Auth-Precedence & CSRF Service
+ *
+ * Security Invariants:
+ * 1. Default-deny: every POST /api action key MUST be explicitly classified in ACTION_POLICY.
+ * 2. Strict Bearer precedence: explicitly supplied Authorization Bearer tokens override ambient
+ *    cookies; invalid/revoked Bearer tokens return 401 immediately with ZERO fallback to cookies.
+ * 3. Actor isolation: Admin Bearer never inherits Staff cookie privileges; Staff Bearer never
+ *    inherits Admin cookie privileges; Admin/Staff CSRF cookies are never cross-paired.
+ * 4. Double-submit CSRF using timingSafeEqual for all cookie-authenticated mutations.
+ * 5. Fail-closed exact-origin CORS via ALLOWED_ORIGINS (wildcards, substrings, missing origins rejected).
+ */
+
+const crypto = require('crypto');
+const adminSecurityService = require('./adminSecurityService');
+
+const STAFF_COOKIE_SESSION = 'cwp_stf_sess';
+const STAFF_COOKIE_CSRF = 'cwp_stf_csrf';
+const STAFF_SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days (matches STAFF_SESSION_TTL_MS)
+
+// ---------------------------------------------------------------------------
+// 1. Fail-Closed Exact-Origin CORS Allowlist
+// ---------------------------------------------------------------------------
+function getAllowedOrigins() {
+  const raw = String(process.env.ALLOWED_ORIGINS || '').trim();
+  if (!raw) return new Set();
+
+  const allowed = new Set();
+  for (const part of raw.split(',')) {
+    const entry = part.trim().replace(/\/+$/, '');
+    if (!entry || entry.includes('*')) continue;
+    try {
+      const u = new URL(entry);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') continue;
+      if (u.username || u.password || u.pathname !== '/' || u.search || u.hash) continue;
+      allowed.add(u.origin);
+    } catch (_) {
+      // Malformed origin entries are ignored (never relaxed)
+    }
+  }
+  return allowed;
+}
+
+function isOriginAllowed(originHeader) {
+  if (!originHeader || typeof originHeader !== 'string') return false;
+  const trimmed = originHeader.trim().replace(/\/+$/, '');
+  if (!trimmed || trimmed.includes('*')) return false;
+  return getAllowedOrigins().has(trimmed);
+}
+
+function applyCorsHeaders(req, res) {
+  const originHeader = req.headers && req.headers.origin ? String(req.headers.origin).trim() : '';
+  res.setHeader('Vary', 'Origin');
+
+  if (!originHeader) {
+    return { originPresent: false, allowed: true, origin: null };
+  }
+
+  if (isOriginAllowed(originHeader)) {
+    res.setHeader('Access-Control-Allow-Origin', originHeader);
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-CSRF-Token');
+    return { originPresent: true, allowed: true, origin: originHeader };
+  }
+
+  // Disallowed origin: never emit wildcard or credentialed ACAO headers
+  return { originPresent: true, allowed: false, origin: originHeader };
+}
+
+// ---------------------------------------------------------------------------
+// 2. Content-Type & Constant-Time Comparison Helpers
+// ---------------------------------------------------------------------------
+function isStrictJsonContentType(req) {
+  const raw = String((req.headers && req.headers['content-type']) || '').trim().toLowerCase();
+  if (!raw) return false;
+  const mime = raw.split(';')[0].trim();
+  return mime === 'application/json';
+}
+
+function timingSafeEqualStrings(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const left = a.trim();
+  const right = b.trim();
+  if (!left || !right) return false;
+  const bufA = Buffer.from(left, 'utf8');
+  const bufB = Buffer.from(right, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+// ---------------------------------------------------------------------------
+// 3. Authoritative POST /api Action Policy Registry (100% Dispatcher Coverage)
+// ---------------------------------------------------------------------------
+function buildActionPolicyMap() {
+  const policies = Object.create(null);
+
+  const register = (actions, cfg) => {
+    for (const action of actions) {
+      policies[action] = Object.freeze({
+        actor: cfg.actor,
+        readOnly: Boolean(cfg.readOnly),
+        csrfExempt: Boolean(cfg.csrfExempt),
+        requiredRole: cfg.requiredRole || null,
+        buScoped: Boolean(cfg.buScoped),
+        blockedStatus: cfg.blockedStatus || null,
+        blockedError: cfg.blockedError || null,
+        allowOptionalAdmin: Boolean(cfg.allowOptionalAdmin),
+        idempotentLogout: Boolean(cfg.idempotentLogout)
+      });
+    }
+  };
+
+  // Pre-auth / Public POST actions
+  register(['getAdminCaptcha'], { actor: 'public', readOnly: true, csrfExempt: true });
+  register(['verifyAdminPassword', 'verifyStaffPin'], { actor: 'public', readOnly: false, csrfExempt: true });
+  register(['getStaffList'], { actor: 'public', readOnly: true, csrfExempt: true, allowOptionalAdmin: true });
+
+  // Permanently blocked endpoint (S-05 / plaintext PIN exposure)
+  register(['revealStaffPin'], {
+    actor: 'admin',
+    readOnly: false,
+    blockedStatus: 410,
+    blockedError: 'Gone: Plaintext PIN retrieval has been permanently disabled.'
+  });
+
+  // Explicit logout actions (CSRF-checked when cookie-authenticated; idempotent if unauthenticated)
+  register(['logoutAdmin'], { actor: 'admin', readOnly: false, idempotentLogout: true });
+  register(['logoutStaff'], { actor: 'staff', readOnly: false, idempotentLogout: true });
+
+  // Admin-only Read-Only actions
+  register([
+    'verifyAdminSession',
+    'getAllCustomers',
+    'getCustomerProfile',
+    'getLeads',
+    'lookupPhoneMatch',
+    'getServices',
+    'getServiceCatalog',
+    'getPackages',
+    'getPackageCatalog',
+    'getSolarPricingTiers',
+    'getAddons',
+    'getAdminSettings',
+    'getBookings',
+    'getAllBookings',
+    'getBookingCancellationPreview',
+    'getTempRouteAssignments',
+    'getDccDailyJobs',
+    'getStaffSequence',
+    'getDailyCleanReports',
+    'getDashboardSummary',
+    'getSpecialJobs',
+    'getDailyCleanAssignments',
+    'getAuditLogs',
+    'getCustomerPackages',
+    'getPackageRedemptionHistory',
+    'getEligiblePackagesForBooking',
+    'getCustomerServiceJobs',
+    'getCustomerTimeline',
+    'getConsumablesWatchlist',
+    'getDueConsumables',
+    'getCustomerDccDetails',
+    'getCustomerDccSubscriptions',
+    'getAllRoutes',
+    'getRoutes',
+    'getRouteDetails',
+    'getUnassignedDccVehicles',
+    'getDailyRouteReconciliation',
+    'getDesignationsList',
+    'getStaffHierarchy',
+    'getAdminSecurityOverview',
+    'adminGetAttendanceLocations',
+    'adminGetStaffAttendance',
+    'getStaffTrackingSummary',
+    'getStaffTrackingData',
+    'getStaffMovementHistory',
+    'getStaffTrackingEvents',
+    'getMapsConfig',
+    'getFinanceBootstrap',
+    'getPayments',
+    'getPaymentDetails'
+  ], { actor: 'admin', readOnly: true });
+
+  // Superadmin-only mutations
+  register(['saveBusinessUnit'], { actor: 'admin', readOnly: false, requiredRole: 'superadmin' });
+
+  // Admin-only Mutations (BU-scoped where marked)
+  register([
+    'saveReceivingAccount',
+    'reversePaymentAllocation'
+  ], { actor: 'admin', readOnly: false, buScoped: true });
+
+  register([
+    'saveLead',
+    'saveCustomer',
+    'convertLead',
+    'addLeadNote',
+    'updateLeadStage',
+    'updateLead',
+    'updateCustomer',
+    'deleteCustomer',
+    'deleteLead',
+    'backfillHindi',
+    'saveCustomerLocation',
+    'deleteCustomerLocation',
+    'saveVehicle',
+    'deleteVehicle',
+    'saveSolarInstallation',
+    'deleteSolarInstallation',
+    'saveService',
+    'deleteService',
+    'savePackage',
+    'deletePackage',
+    'saveSolarPricingTier',
+    'deleteSolarPricingTier',
+    'saveAddon',
+    'deleteAddon',
+    'saveAdminSettings',
+    'createBooking',
+    'updateBooking',
+    'cancelBooking',
+    'cancelAndSettleBooking',
+    'createServiceJob',
+    'createServiceBooking',
+    'rescheduleServiceJob',
+    'bulkScheduleConsumables',
+    'createTempRouteAssignment',
+    'endTempRouteAssignment',
+    'generateDccDailyJobs',
+    'assignSpecialJob',
+    'reassignSpecialJob',
+    'verifySpecialJob',
+    'deleteSpecialJob',
+    'assignDailyCleanCustomer',
+    'unassignDailyCleanCustomer',
+    'assignCustomerService',
+    'stopCustomerService',
+    'updateDailyCleanReportStatus',
+    'deleteDailyCleanReport',
+    'renewCustomerDccSubscription',
+    'stopCustomerDccSubscription',
+    'cancelCustomerDccSubscription',
+    'sellCustomerPackage',
+    'redeemPackageEntitlement',
+    'cancelCustomerPackage',
+    'createRoute',
+    'updateRoute',
+    'setRouteStatus',
+    'deleteRoute',
+    'assignStaffToRoute',
+    'unassignStaffFromRoute',
+    'addStopToRoute',
+    'removeStopFromRoute',
+    'moveStopBetweenRoutes',
+    'reorderRouteStops',
+    'moveStopInRoute',
+    'saveStaffMember',
+    'toggleStaffActive',
+    'deleteStaffMember',
+    'resetStaffPin',
+    'unlockStaff',
+    'cleanAndSyncStaff',
+    'saveStaffSequence',
+    'resetStaffSequence',
+    'saveDesignation',
+    'deleteDesignation',
+    'renameAdminDevice',
+    'revokeAdminDevice',
+    'revokeOtherAdminDevices',
+    'logoutAdminSession',
+    'logoutOtherAdminSessions',
+    'logoutAllAdminSessions',
+    'adminResolveMapsUrl',
+    'adminSaveAttendanceLocation',
+    'adminDeleteAttendanceLocation',
+    'adminUpdateAttendanceStatus',
+    'pingStaffLocation',
+    'requestStaffLocationPing',
+    'acknowledgeTrackingAlert',
+    'verifyStaffPayment',
+    'allocatePayment',
+    'correctOrReversePayment'
+  ], { actor: 'admin', readOnly: false });
+
+  // Staff-only Read-Only actions
+  register([
+    'getStaffAttendanceStatus'
+  ], { actor: 'staff', readOnly: true });
+
+  // Staff-only Mutations
+  register([
+    'submitStaffCheckIn',
+    'submitStaffCheckOut',
+    'syncCompletions',
+    'recordStaffHeartbeat',
+    'recordStaffLocationHeartbeat'
+  ], { actor: 'staff', readOnly: false });
+
+  // Dual Admin or Staff Read-Only actions (handlers enforce staff ownership)
+  register([
+    'getStaffData',
+    'getStaffServiceHistory',
+    'getPendingStaffPings',
+    'checkStaffLocationPing',
+    'getStaffRouteView',
+    'getStaffRouteWorklist'
+  ], { actor: 'admin_or_staff', readOnly: true });
+
+  // Dual Admin or Staff Mutations (handlers enforce staff ownership & capabilities / pending_verification)
+  register([
+    'recordPayment',
+    'recordDailyCleanWithPhoto',
+    'respondToLocationPing',
+    'respondStaffLocationPing',
+    'enrollSpecialJob',
+    'startSpecialJob',
+    'uploadSpecialJobProofPhotos',
+    'completeSpecialJob',
+    'completeServiceBooking',
+    'failServiceJob',
+    'failServiceBooking',
+    'failSpecialJob',
+    'cancelSpecialJob'
+  ], { actor: 'admin_or_staff', readOnly: false });
+
+  return Object.freeze(policies);
+}
+
+const ACTION_POLICY = buildActionPolicyMap();
+
+function getActionPolicy(action) {
+  if (!action || typeof action !== 'string') return null;
+  return Object.prototype.hasOwnProperty.call(ACTION_POLICY, action) ? ACTION_POLICY[action] : null;
+}
+
+// ---------------------------------------------------------------------------
+// 4. Unified Actor Authentication + Strict Precedence + Cookie/CSRF Isolation
+// ---------------------------------------------------------------------------
+function verifyActorCsrf(actor, reqCookies, headerCsrf) {
+  const csrfCookieName = actor === 'admin' ? adminSecurityService.COOKIE_CSRF : STAFF_COOKIE_CSRF;
+  const cookieCsrf = String((reqCookies && reqCookies[csrfCookieName]) || '').trim();
+  const supplied = String(headerCsrf || '').trim();
+  return timingSafeEqualStrings(cookieCsrf, supplied);
+}
+
+/**
+ * Resolves authenticated actor for HTTP requests while enforcing:
+ * - Bearer precedence with NO fallback to cookies when Bearer is supplied & invalid.
+ * - Strict isolation between Admin and Staff cookies/CSRF tokens.
+ */
+async function authenticateRequest(req, policy, payload, resolvers, options = {}) {
+  const { resolveAdminSession, resolveStaffSession } = resolvers;
+  const reqCookies = adminSecurityService.parseCookies(req);
+  const headerCsrf = String((req.headers && req.headers['x-csrf-token']) || '').trim();
+  const authHeader = String((req.headers && req.headers.authorization) || '').trim();
+  const allowedActors = policy.actor === 'admin_or_staff'
+    ? new Set(['admin', 'staff'])
+    : policy.actor === 'admin' || policy.actor === 'staff'
+      ? new Set([policy.actor])
+      : new Set();
+
+  // Optional unauthenticated endpoints (e.g. redacted vs admin getStaffList)
+  if (policy.actor === 'public') {
+    if (policy.allowOptionalAdmin) {
+      if (authHeader) {
+        const match = authHeader.match(/^Bearer\s+(.+)$/i);
+        const tok = match ? match[1].trim() : '';
+        const adminSess = tok ? await resolveAdminSession(tok) : null;
+        if (!adminSess) {
+          return { ok: false, status: 401, error: 'Unauthorized: Invalid or expired Bearer token', unauthorized: true };
+        }
+        return { ok: true, actor: 'admin', adminSess, staffSess: null, token: tok, authMethod: 'bearer' };
+      }
+      const admCookie = String(reqCookies[adminSecurityService.COOKIE_SESSION] || '').trim();
+      if (admCookie) {
+        const adminSess = await resolveAdminSession(admCookie);
+        return { ok: true, actor: adminSess ? 'admin' : 'public', adminSess, staffSess: null, token: adminSess ? admCookie : '', authMethod: adminSess ? 'cookie' : 'none' };
+      }
+      const bodyTok = payload && typeof payload === 'object' ? String(payload.token || payload.adminToken || '').trim() : '';
+      if (bodyTok) {
+        const adminSess = await resolveAdminSession(bodyTok);
+        return { ok: true, actor: adminSess ? 'admin' : 'public', adminSess, staffSess: null, token: adminSess ? bodyTok : '', authMethod: adminSess ? 'body_token' : 'none' };
+      }
+    }
+    return { ok: true, actor: 'public', adminSess: null, staffSess: null, token: '', authMethod: 'none' };
+  }
+
+  // Rule 1 & 2: Explicit Authorization header ALWAYS takes strict precedence; NEVER falls back to cookies
+  if (authHeader) {
+    const match = authHeader.match(/^Bearer\s+(.+)$/i);
+    if (!match || !match[1].trim()) {
+      return { ok: false, status: 401, error: 'Unauthorized: Malformed Bearer token' };
+    }
+    const bearerToken = match[1].trim();
+    const adminSess = allowedActors.has('admin') || policy.actor === 'staff'
+      ? await resolveAdminSession(bearerToken)
+      : null;
+    if (adminSess) {
+      if (!allowedActors.has('admin')) {
+        return { ok: false, status: 403, error: 'Forbidden: Staff credentials required for this operation' };
+      }
+      return { ok: true, actor: 'admin', adminSess, staffSess: null, token: bearerToken, authMethod: 'bearer' };
+    }
+
+    const staffSess = await resolveStaffSession(bearerToken);
+    if (staffSess) {
+      if (staffSess.inactive) {
+        return { ok: false, status: 403, error: 'Forbidden: Staff account is inactive', inactive: true };
+      }
+      if (!allowedActors.has('staff')) {
+        return { ok: false, status: 403, error: 'Forbidden: Admin authorization required' };
+      }
+      return { ok: true, actor: 'staff', adminSess: null, staffSess, token: bearerToken, authMethod: 'bearer' };
+    }
+
+    return { ok: false, status: 401, error: 'Unauthorized: Invalid, expired, or revoked Bearer token', unauthorized: true };
+  }
+
+  // Rule 2b: Query-string token (STRICTLY limited to Staff SSE compatibility until Phase 1D)
+  if (options.allowQueryToken && options.queryToken) {
+    const qTok = String(options.queryToken).trim();
+    const staffSess = await resolveStaffSession(qTok);
+    if (!staffSess) {
+      return { ok: false, status: 401, error: 'Unauthorized: Invalid or expired stream token', unauthorized: true };
+    }
+    if (staffSess.inactive) {
+      return { ok: false, status: 403, error: 'Forbidden: Staff account is inactive', inactive: true };
+    }
+    if (!allowedActors.has('staff')) {
+      return { ok: false, status: 403, error: 'Forbidden: Staff token cannot access this resource' };
+    }
+    return { ok: true, actor: 'staff', adminSess: null, staffSess, token: qTok, authMethod: 'query_token' };
+  }
+
+  // Rule 3: Explicit transitional body token (without cookies overriding it)
+  if (payload && typeof payload === 'object') {
+    const staffBodyTok = String(payload.staffToken || '').trim();
+    const adminBodyTok = String(payload.adminToken || '').trim();
+    const genericBodyTok = String(payload.token || '').trim();
+
+    if (staffBodyTok) {
+      if (!allowedActors.has('staff')) {
+        return { ok: false, status: 403, error: 'Forbidden: Admin authorization required' };
+      }
+      const staffSess = await resolveStaffSession(staffBodyTok);
+      if (!staffSess) {
+        return { ok: false, status: 401, error: 'Unauthorized: Invalid or expired staffToken', unauthorized: true };
+      }
+      if (staffSess.inactive) {
+        return { ok: false, status: 403, error: 'Forbidden: Staff account is inactive', inactive: true };
+      }
+      return { ok: true, actor: 'staff', adminSess: null, staffSess, token: staffBodyTok, authMethod: 'body_token' };
+    }
+
+    if (adminBodyTok) {
+      if (!allowedActors.has('admin')) {
+        return { ok: false, status: 403, error: 'Forbidden: Staff credentials required' };
+      }
+      const adminSess = await resolveAdminSession(adminBodyTok);
+      if (!adminSess) {
+        return { ok: false, status: 401, error: 'Unauthorized: Invalid or expired adminToken', unauthorized: true };
+      }
+      return { ok: true, actor: 'admin', adminSess, staffSess: null, token: adminBodyTok, authMethod: 'body_token' };
+    }
+
+    if (genericBodyTok && !reqCookies[adminSecurityService.COOKIE_SESSION] && !reqCookies[STAFF_COOKIE_SESSION]) {
+      const adminSess = await resolveAdminSession(genericBodyTok);
+      if (adminSess) {
+        if (!allowedActors.has('admin')) {
+          return { ok: false, status: 403, error: 'Forbidden: Staff credentials required' };
+        }
+        return { ok: true, actor: 'admin', adminSess, staffSess: null, token: genericBodyTok, authMethod: 'body_token' };
+      }
+      const staffSess = await resolveStaffSession(genericBodyTok);
+      if (staffSess) {
+        if (staffSess.inactive) {
+          return { ok: false, status: 403, error: 'Forbidden: Staff account is inactive', inactive: true };
+        }
+        if (!allowedActors.has('staff')) {
+          return { ok: false, status: 403, error: 'Forbidden: Admin authorization required' };
+        }
+        return { ok: true, actor: 'staff', adminSess: null, staffSess, token: genericBodyTok, authMethod: 'body_token' };
+      }
+      if (!policy.idempotentLogout) {
+        return { ok: false, status: 401, error: 'Unauthorized: Invalid or expired session token', unauthorized: true };
+      }
+    }
+  }
+
+  // Rule 4: Cookie-based authentication (STRICTLY isolated per actor & per CSRF cookie)
+  const adminCookieToken = String(reqCookies[adminSecurityService.COOKIE_SESSION] || '').trim();
+  const staffCookieToken = String(reqCookies[STAFF_COOKIE_SESSION] || '').trim();
+
+  if (policy.actor === 'admin') {
+    if (!adminCookieToken) {
+      if (policy.idempotentLogout) {
+        return { ok: true, actor: 'admin', adminSess: null, staffSess: null, token: '', authMethod: 'none' };
+      }
+      return { ok: false, status: 401, error: 'Unauthorized: Valid Admin session required', unauthorized: true };
+    }
+    const adminSess = await resolveAdminSession(adminCookieToken);
+    if (!adminSess) {
+      if (policy.idempotentLogout) {
+        return { ok: true, actor: 'admin', adminSess: null, staffSess: null, token: adminCookieToken, authMethod: 'cookie_stale' };
+      }
+      return { ok: false, status: 401, error: 'Unauthorized: Admin session expired or invalid', unauthorized: true };
+    }
+    if (!policy.readOnly && !policy.csrfExempt && !verifyActorCsrf('admin', reqCookies, headerCsrf)) {
+      return { ok: false, status: 403, error: 'CSRF verification failed. Please refresh the page and try again.' };
+    }
+    return { ok: true, actor: 'admin', adminSess, staffSess: null, token: adminCookieToken, authMethod: 'cookie' };
+  }
+
+  if (policy.actor === 'staff') {
+    if (!staffCookieToken) {
+      if (policy.idempotentLogout) {
+        return { ok: true, actor: 'staff', adminSess: null, staffSess: null, token: '', authMethod: 'none' };
+      }
+      return { ok: false, status: 401, error: 'Unauthorized: Valid Staff session required', unauthorized: true };
+    }
+    const staffSess = await resolveStaffSession(staffCookieToken);
+    if (!staffSess) {
+      if (policy.idempotentLogout) {
+        return { ok: true, actor: 'staff', adminSess: null, staffSess: null, token: staffCookieToken, authMethod: 'cookie_stale' };
+      }
+      return { ok: false, status: 401, error: 'Unauthorized: Staff session expired or invalid', unauthorized: true };
+    }
+    if (staffSess.inactive) {
+      return { ok: false, status: 403, error: 'Forbidden: Staff account is inactive', inactive: true };
+    }
+    if (!policy.readOnly && !policy.csrfExempt && !verifyActorCsrf('staff', reqCookies, headerCsrf)) {
+      return { ok: false, status: 403, error: 'CSRF verification failed for Staff cookie session.' };
+    }
+    return { ok: true, actor: 'staff', adminSess: null, staffSess, token: staffCookieToken, authMethod: 'cookie' };
+  }
+
+  // Dual actor cookie path: evaluate each actor independently with its own CSRF cookie
+  if (policy.actor === 'admin_or_staff') {
+    if (!adminCookieToken && !staffCookieToken) {
+      return { ok: false, status: 401, error: 'Unauthorized: Valid Staff or Admin session required', unauthorized: true };
+    }
+
+    if (policy.readOnly || policy.csrfExempt) {
+      if (adminCookieToken) {
+        const adminSess = await resolveAdminSession(adminCookieToken);
+        if (adminSess) return { ok: true, actor: 'admin', adminSess, staffSess: null, token: adminCookieToken, authMethod: 'cookie' };
+      }
+      if (staffCookieToken) {
+        const staffSess = await resolveStaffSession(staffCookieToken);
+        if (staffSess && staffSess.inactive) return { ok: false, status: 403, error: 'Forbidden: Staff account is inactive', inactive: true };
+        if (staffSess) return { ok: true, actor: 'staff', adminSess: null, staffSess, token: staffCookieToken, authMethod: 'cookie' };
+      }
+      return { ok: false, status: 401, error: 'Unauthorized: Valid Staff or Admin session required', unauthorized: true };
+    }
+
+    // Dual-actor cookie mutation: match header CSRF strictly to its owning actor cookie
+    const adminSess = adminCookieToken ? await resolveAdminSession(adminCookieToken) : null;
+    const staffSess = staffCookieToken ? await resolveStaffSession(staffCookieToken) : null;
+
+    if (adminSess && verifyActorCsrf('admin', reqCookies, headerCsrf)) {
+      return { ok: true, actor: 'admin', adminSess, staffSess: null, token: adminCookieToken, authMethod: 'cookie' };
+    }
+    if (staffSess) {
+      if (staffSess.inactive) {
+        return { ok: false, status: 403, error: 'Forbidden: Staff account is inactive', inactive: true };
+      }
+      if (verifyActorCsrf('staff', reqCookies, headerCsrf)) {
+        return { ok: true, actor: 'staff', adminSess: null, staffSess, token: staffCookieToken, authMethod: 'cookie' };
+      }
+    }
+
+    if (!adminSess && !staffSess) {
+      return { ok: false, status: 401, error: 'Unauthorized: Valid Staff or Admin session required', unauthorized: true };
+    }
+    return { ok: false, status: 403, error: 'CSRF verification failed. Token did not match authenticated session actor.' };
+  }
+
+  return { ok: false, status: 403, error: 'Forbidden' };
+}
+
+/**
+ * Enforces central policy before POST /api dispatch.
+ * Returns { allowed: true, auth } or { allowed: false, status, body }.
+ */
+async function enforcePostApiPolicy(req, payload, resolvers) {
+  const action = payload && typeof payload.action === 'string' ? payload.action.trim() : '';
+  const policy = getActionPolicy(action);
+  if (!policy) {
+    return {
+      allowed: false,
+      status: 403,
+      body: { success: false, error: 'Forbidden: Unknown or unclassified API action: ' + action }
+    };
+  }
+
+  const auth = await authenticateRequest(req, policy, payload, resolvers);
+  if (!auth.ok) {
+    return {
+      allowed: false,
+      status: auth.status || 401,
+      body: {
+        success: false,
+        error: auth.error || 'Unauthorized',
+        ...(auth.unauthorized ? { unauthorized: true } : {}),
+        ...(auth.inactive ? { inactive: true } : {})
+      }
+    };
+  }
+
+  if (policy.blockedStatus) {
+    return {
+      allowed: false,
+      status: policy.blockedStatus,
+      body: { success: false, error: policy.blockedError || 'This action has been disabled.' }
+    };
+  }
+
+  if (policy.requiredRole === 'superadmin') {
+    const role = String((auth.adminSess && (auth.adminSess.adminRole || auth.adminSess.role)) || '').toLowerCase();
+    if (role !== 'superadmin') {
+      return {
+        allowed: false,
+        status: 403,
+        body: { success: false, error: 'Forbidden: Superadmin role required' }
+      };
+    }
+  }
+
+  return { allowed: true, policy, auth };
+}
+
+// ---------------------------------------------------------------------------
+// 5. Staff HttpOnly Session & Double-Submit CSRF Cookie Helpers
+// ---------------------------------------------------------------------------
+function setStaffAuthCookies(req, res, sessionToken, csrfToken) {
+  const isHttps = adminSecurityService.isHttpsRequest(req);
+  adminSecurityService.appendSetCookie(
+    res,
+    adminSecurityService.buildCookieHeader(STAFF_COOKIE_SESSION, sessionToken, {
+      httpOnly: true,
+      secure: isHttps,
+      sameSite: 'Lax',
+      maxAge: STAFF_SESSION_TTL_SECONDS
+    })
+  );
+  if (csrfToken) {
+    adminSecurityService.appendSetCookie(
+      res,
+      adminSecurityService.buildCookieHeader(STAFF_COOKIE_CSRF, csrfToken, {
+        httpOnly: false,
+        secure: isHttps,
+        sameSite: 'Lax',
+        maxAge: STAFF_SESSION_TTL_SECONDS
+      })
+    );
+  }
+}
+
+function clearStaffAuthCookies(req, res) {
+  const isHttps = adminSecurityService.isHttpsRequest(req);
+  adminSecurityService.appendSetCookie(
+    res,
+    adminSecurityService.buildCookieHeader(STAFF_COOKIE_SESSION, '', {
+      httpOnly: true,
+      secure: isHttps,
+      sameSite: 'Lax',
+      maxAge: 0
+    })
+  );
+  adminSecurityService.appendSetCookie(
+    res,
+    adminSecurityService.buildCookieHeader(STAFF_COOKIE_CSRF, '', {
+      httpOnly: false,
+      secure: isHttps,
+      sameSite: 'Lax',
+      maxAge: 0
+    })
+  );
+}
+
+module.exports = {
+  STAFF_COOKIE_SESSION,
+  STAFF_COOKIE_CSRF,
+  STAFF_SESSION_TTL_SECONDS,
+  ACTION_POLICY,
+  getAllowedOrigins,
+  isOriginAllowed,
+  applyCorsHeaders,
+  isStrictJsonContentType,
+  timingSafeEqualStrings,
+  getActionPolicy,
+  authenticateRequest,
+  enforcePostApiPolicy,
+  setStaffAuthCookies,
+  clearStaffAuthCookies
+};

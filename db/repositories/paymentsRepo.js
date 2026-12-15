@@ -155,15 +155,13 @@ async function findCorrectionEventByIdempotencyKey(idempotencyKey, client = null
 
 async function checkAdminBusinessUnitAccess(adminSess, businessUnitId, client = null) {
   if (!adminSess) return false;
-  if (!businessUnitId || businessUnitId === 'all') {
-    // Only superadmin or unrestricted admins may query 'all'
-    if (!adminSess.adminUserId && !adminSess.id) return true;
-    const role = String(adminSess.role || 'superadmin').toLowerCase();
-    if (role === 'superadmin') return true;
-  }
-  const userId = adminSess.adminUserId || adminSess.id;
+  const role = String(adminSess.adminRole || adminSess.role || '').toLowerCase();
+  const userId = adminSess.adminId || adminSess.adminUserId || adminSess.id;
   if (!userId || !/^[0-9a-f]{8}-[0-9a-f]{4}/i.test(String(userId))) {
-    return true; // Env-based superadmin session
+    return false;
+  }
+  if (!businessUnitId || businessUnitId === 'all') {
+    if (role === 'superadmin') return true;
   }
   const runner = client || db;
   const accessRes = await runner.query(
@@ -171,7 +169,7 @@ async function checkAdminBusinessUnitAccess(adminSess, businessUnitId, client = 
     [userId]
   );
   if (accessRes.rows.length === 0) {
-    return String(adminSess.role || 'superadmin').toLowerCase() === 'superadmin';
+    return role === 'superadmin';
   }
   if (!businessUnitId || businessUnitId === 'all') return false;
   return accessRes.rows.some(r => r.business_unit_id === businessUnitId);

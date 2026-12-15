@@ -19,22 +19,33 @@ function toStrictBool(val) {
 
 function isStaffActiveRecord(staff) {
   if (!staff || typeof staff !== 'object') return false;
-  if (staff.deleted_at) return false;
-  if (staff.is_active !== undefined && staff.is_active !== null) {
-    return toStrictBool(staff.is_active);
+  if (staff.deleted_at || staff.deletedAt) return false;
+
+  // Conjunctive fail-closed evaluation: ANY inactive indicator rejects active status.
+  if (staff.is_active !== undefined && staff.is_active !== null && !toStrictBool(staff.is_active)) {
+    return false;
   }
-  if (staff.isActive !== undefined && staff.isActive !== null) {
-    return toStrictBool(staff.isActive);
+  if (staff.isActive !== undefined && staff.isActive !== null && !toStrictBool(staff.isActive)) {
+    return false;
   }
   if (staff.active !== undefined && staff.active !== null) {
     const actStr = String(staff.active).trim().toLowerCase();
-    if (actStr === 'no' || actStr === 'false' || actStr === 'inactive' || actStr === '0') return false;
-    return staff.active === true || actStr === 'yes' || actStr === 'true' || actStr === 'active' || actStr === '1';
+    const activeTruthy = staff.active === true || actStr === 'yes' || actStr === 'true' || actStr === 'active' || actStr === '1';
+    if (!activeTruthy) return false;
   }
   if (staff.status !== undefined && staff.status !== null) {
-    return String(staff.status).trim().toLowerCase() === 'active';
+    if (String(staff.status).trim().toLowerCase() !== 'active') {
+      return false;
+    }
   }
-  return true;
+
+  const hasExplicitIndicator =
+    (staff.is_active !== undefined && staff.is_active !== null) ||
+    (staff.isActive !== undefined && staff.isActive !== null) ||
+    (staff.active !== undefined && staff.active !== null) ||
+    (staff.status !== undefined && staff.status !== null);
+
+  return hasExplicitIndicator;
 }
 
 function normalizeCapabilityCategory(serviceCategoryId) {
