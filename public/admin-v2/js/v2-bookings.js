@@ -473,10 +473,9 @@
     const isSolar = b.asset_type === 'solar' || resolvedCat === 'solar';
     const isDcc = !isSolar && (
       resolvedCat === 'dcc' ||
-      b.frequency === 'daily' ||
-      b.frequency === 'alternate' ||
       Boolean(b.route_id || b.routeId) ||
-      /dcc|daily/i.test(b.package_name || b.service_name || '')
+      /dcc|daily car cleaning/i.test(b.package_name || b.service_name || '') ||
+      (!resolvedCat && (b.frequency === 'daily' || b.frequency === 'alternate'))
     );
 
     let staffId = isDcc ? (b.assigned_dcc_staff_id || b.assignedDccStaffId || null) : null;
@@ -2084,7 +2083,12 @@
     ) {
       return 'solar';
     }
-    if (resolved === 'dcc' || resolved === 'daily_car_cleaning' || b.frequency === 'daily' || b.frequency === 'alternate' || /dcc|daily car/.test(nameHay)) {
+    if (
+      resolved === 'dcc' ||
+      resolved === 'daily_car_cleaning' ||
+      /dcc|daily car/.test(nameHay) ||
+      (!resolved && (b.frequency === 'daily' || b.frequency === 'alternate'))
+    ) {
       return 'dcc';
     }
     if (resolved === 'detailing' || /detail|ceramic/.test(nameHay)) {
@@ -4401,7 +4405,8 @@
         if (pkg) {
           const items = Array.isArray(pkg.items) ? pkg.items : [];
           const nonDccQty = items.filter(i => i.service_category !== 'dcc').reduce((acc, i) => acc + Number(i.quantity || 1), 0);
-          const itemFreq = items[0]?.frequency || (pkg.includes_dcc ? 'daily' : 'monthly');
+          const rawItemFreq = items[0]?.frequency || (pkg.includes_dcc ? 'daily' : 'one_time');
+          const itemFreq = (!pkg.includes_dcc && (rawItemFreq === 'daily' || rawItemFreq === 'alternate')) ? 'one_time' : rawItemFreq;
           if (freqSel && itemFreq) freqSel.value = itemFreq;
           if (totalEl) totalEl.value = String(Math.max(used, nonDccQty > 0 ? nonDccQty : 30));
           if (startEl && startEl.value && endEl && pkg.validity_days) {

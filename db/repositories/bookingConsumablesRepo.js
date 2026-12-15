@@ -18,14 +18,15 @@ function getTodayIst() {
 
 function resolveCadence(category, frequency, quantity, startDate, endDate) {
   const cat = String(category || '').toLowerCase().trim();
-  const freq = String(frequency || '').toLowerCase().trim() || 'one_time';
-  if (cat === 'dcc' || freq === 'daily' || freq === 'alternate') {
+  const rawFreq = String(frequency || '').toLowerCase().trim() || 'one_time';
+  if (cat === 'dcc') {
     return {
       cadenceMode: 'dcc_recurring',
-      frequency: freq === 'alternate' ? 'alternate' : 'daily',
-      intervalDays: freq === 'alternate' ? 2 : 1
+      frequency: rawFreq === 'alternate' ? 'alternate' : 'daily',
+      intervalDays: rawFreq === 'alternate' ? 2 : 1
     };
   }
+  const freq = (rawFreq === 'daily' || rawFreq === 'alternate') ? 'one_time' : rawFreq;
   if (freq === 'weekly' || freq === 'biweekly' || freq === 'monthly') {
     const intervalDays = freq === 'weekly' ? 7 : (freq === 'biweekly' ? 14 : 30);
     return { cadenceMode: 'cadence_scheduled', frequency: freq, intervalDays };

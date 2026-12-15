@@ -246,7 +246,6 @@ async function getAllCustomers({ search = '', category = null, staffId = null, l
          AND (
            svc.category = 'dcc'
            OR svc.name ILIKE '%Daily Car Cleaning%'
-           OR b.frequency IN ('daily', 'alternate')
            OR p.name ILIKE '%DCC%'
            OR p.name ILIKE '%Daily Car Cleaning%'
            OR EXISTS (
@@ -255,6 +254,11 @@ async function getAllCustomers({ search = '', category = null, staffId = null, l
              JOIN public.services s2 ON pi.service_id = s2.id
              WHERE pi.package_id = b.package_id
                AND (s2.category = 'dcc' OR s2.name ILIKE '%Daily Car Cleaning%')
+           )
+           OR (
+             b.service_id IS NULL
+             AND b.package_id IS NULL
+             AND b.frequency IN ('daily', 'alternate')
            )
          )
        ORDER BY (rs.booking_id = b.id) DESC, rs.updated_at DESC NULLS LAST, rs.created_at DESC
@@ -303,15 +307,15 @@ async function getAllCustomers({ search = '', category = null, staffId = null, l
     const primaryLoc = locs.find(l => l.is_primary) || locs[0] || null;
     const secondaryLoc = locs.find(l => !l.is_primary) || (locs.length > 1 ? locs[1] : null);
 
-    const isDccCentralBooking = (s) => Boolean(
-      s && s.asset_type !== 'solar' && (
-        s.route_id ||
-        s.booking_category === 'dcc' ||
-        s.frequency === 'daily' ||
-        s.frequency === 'alternate' ||
-        /dcc|daily/i.test(s.package_name || '')
-      )
-    );
+    const isDccCentralBooking = (s) => {
+      if (!s || s.asset_type === 'solar') return false;
+      if (s.route_id) return true;
+      if (s.booking_category === 'dcc') return true;
+      if (/dcc|daily car cleaning/i.test(s.package_name || '')) return true;
+      // Never misclassify explicit non-DCC categories (car_wash, detailing, solar) solely by frequency
+      if (s.booking_category && s.booking_category !== 'dcc') return false;
+      return s.frequency === 'daily' || s.frequency === 'alternate';
+    };
 
     // Active / stopped subscription (daily clean) — prefer routed/DCC active booking over non-DCC central bookings
     const activeSub = subs.find(s => s.status === 'active' && isDccCentralBooking(s)) || null;
@@ -3060,7 +3064,8 @@ async function createConversionBooking({
   const itemCat = (it) => it && (it.service_category || it.category);
   const hasDcc = items.some((it) => itemCat(it) === 'dcc');
   const dccItem = items.find((it) => itemCat(it) === 'dcc');
-  const frequency = convertData.frequency || (dccItem && dccItem.frequency) || (items[0] && items[0].frequency) || null;
+  const rawFreq = convertData.frequency || (dccItem && dccItem.frequency) || (items[0] && items[0].frequency) || null;
+  const frequency = (!hasDcc && (rawFreq === 'daily' || rawFreq === 'alternate')) ? 'one_time' : rawFreq;
   const assetType = (pkg ? (pkg.includes_solar && !pkg.includes_car) : (svc.category === 'solar' || isSolar))
     ? 'solar'
     : 'vehicle';

@@ -167,7 +167,7 @@ async function testSeePackagesUiModule() {
 
 function testHtmlAndMigrationContracts() {
   const html = fs.readFileSync(path.join(root, 'public/admin-v2/index.html'), 'utf8');
-  assert.match(html, /v2-see-packages\.js\?v=2\.3\.4/, 'index.html must bump v2-see-packages.js cache-buster');
+  assert.match(html, /v2-see-packages\.js\?v=2\.3\.(?:[4-9]|\d{2,})/, 'index.html must bump v2-see-packages.js cache-buster');
 
   const migration = fs.readFileSync(path.join(root, 'migrations/038_neutralize_legacy_package_columns.sql'), 'utf8');
   assert.match(migration, /information_schema\.columns/);

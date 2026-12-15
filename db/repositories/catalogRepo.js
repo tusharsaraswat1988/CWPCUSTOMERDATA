@@ -271,7 +271,16 @@ async function savePackage({
     for (const item of items) {
       const sId = item.serviceId || item.service_id;
       const qty = Math.max(1, parseInt(item.quantity || 1, 10));
-      const freq = item.frequency || null;
+      let freq = item.frequency || null;
+      if (sId && (freq === 'daily' || freq === 'alternate')) {
+        const svcCatRes = await runner.query(
+          'SELECT category FROM public.services WHERE id = $1 LIMIT 1',
+          [sId]
+        );
+        if (svcCatRes.rows[0] && svcCatRes.rows[0].category !== 'dcc') {
+          freq = 'one_time';
+        }
+      }
       const dur = item.durationMonths || item.duration_months || null;
       await runner.query(
         `INSERT INTO public.package_items (package_id, service_id, quantity, frequency, duration_months)

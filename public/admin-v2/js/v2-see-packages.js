@@ -219,7 +219,7 @@
   function renderBenefits(items = []) {
     const list = $('v2SeePackageBenefitsList');
     if (!list) return;
-    const rows = items.length ? items : [{ serviceId: '', benefitType: 'primary', quantity: 1, frequencyId: 'daily' }];
+    const rows = items.length ? items : [{ serviceId: '', benefitType: 'primary', quantity: 1, frequencyId: 'one_time' }];
     list.innerHTML = rows.map((item, index) => {
       const serviceId = item.serviceId || item.service_id || '';
       const frequencyId = item.frequencyId || item.frequency || '';
@@ -302,7 +302,9 @@
       frequencyId: item.frequency || null
     }));
 
-    renderBenefits(benefits.length ? benefits : [{ serviceId: firstItemSvcId, quantity: 1, frequencyId: 'daily' }]);
+    const firstItemSvc = state.services.find(s => String(s.id) === String(firstItemSvcId));
+    const defaultFirstFreq = (firstItemSvc && firstItemSvc.category === 'dcc') ? 'daily' : 'one_time';
+    renderBenefits(benefits.length ? benefits : [{ serviceId: firstItemSvcId, quantity: 1, frequencyId: defaultFirstFreq }]);
     syncPricingVisibility();
     setReadOnly(readOnly);
     window.CWP_ADMIN_V2.overlay?.open('v2SeePackageModal');
@@ -452,11 +454,17 @@
                 price_5_plus_seater: targetPkg.price_5_plus_seater,
                 is_active: true,
                 status: 'active',
-                items: (targetPkg.items || []).map(it => ({
-                  serviceId: it.service_id || it.serviceId,
-                  quantity: it.quantity || 1,
-                  frequency: it.frequency || 'daily'
-                }))
+                items: (targetPkg.items || []).map(it => {
+                  const cat = String(it.service_category || it.category || '').toLowerCase();
+                  const fallbackFreq = cat === 'dcc' ? 'daily' : 'one_time';
+                  const rawFreq = it.frequency || fallbackFreq;
+                  const safeFreq = (cat && cat !== 'dcc' && (rawFreq === 'daily' || rawFreq === 'alternate')) ? 'one_time' : rawFreq;
+                  return {
+                    serviceId: it.service_id || it.serviceId,
+                    quantity: it.quantity || 1,
+                    frequency: safeFreq
+                  };
+                })
               }
             });
             notify('Package activated successfully.', 'success');

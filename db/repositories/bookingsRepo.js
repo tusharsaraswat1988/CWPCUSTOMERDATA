@@ -104,7 +104,6 @@ const BOOKING_SELECT_BASE = `
       AND (
         svc.category = 'dcc'
         OR svc.name ILIKE '%Daily Car Cleaning%'
-        OR b.frequency IN ('daily', 'alternate')
         OR p.name ILIKE '%DCC%'
         OR p.name ILIKE '%Daily Car Cleaning%'
         OR EXISTS (
@@ -113,6 +112,11 @@ const BOOKING_SELECT_BASE = `
           JOIN public.services s2 ON pi.service_id = s2.id
           WHERE pi.package_id = b.package_id
             AND (s2.category = 'dcc' OR s2.name ILIKE '%Daily Car Cleaning%')
+        )
+        OR (
+          b.service_id IS NULL
+          AND b.package_id IS NULL
+          AND b.frequency IN ('daily', 'alternate')
         )
       )
     ORDER BY (rs.booking_id = b.id) DESC, rs.updated_at DESC NULLS LAST, rs.created_at DESC
@@ -215,22 +219,21 @@ async function findActiveDccBookingsForDate(istDate, client = null) {
 }
 
 async function isDccBookingInput({ packageId = null, serviceId = null, frequency = null }, runner) {
-  if (frequency === 'daily' || frequency === 'alternate') return true;
+  // Guard: If explicit package or service exists, classify by actual catalog items/category
+  // (never misclassify a pure car_wash/detailing/solar booking as DCC solely from frequency).
   if (serviceId) {
     const svcRes = await runner.query(
-      `SELECT 1 FROM public.services
-       WHERE id = $1 AND (category = 'dcc' OR name ILIKE '%Daily Car Cleaning%')
-       LIMIT 1`,
+      `SELECT category, name FROM public.services WHERE id = $1 LIMIT 1`,
       [serviceId]
     );
-    if (svcRes.rows.length > 0) return true;
+    if (svcRes.rows.length > 0) {
+      const s = svcRes.rows[0];
+      return s.category === 'dcc' || /daily car cleaning/i.test(s.name || '');
+    }
   }
   if (packageId) {
     const pkgRes = await runner.query(
-      `SELECT 1
-       FROM public.packages p
-       WHERE p.id = $1
-         AND (
+      `SELECT (
            p.name ILIKE '%DCC%'
            OR p.name ILIKE '%Daily Car Cleaning%'
            OR EXISTS (
@@ -239,12 +242,15 @@ async function isDccBookingInput({ packageId = null, serviceId = null, frequency
              WHERE pi.package_id = p.id
                AND (s.category = 'dcc' OR s.name ILIKE '%Daily Car Cleaning%')
            )
-         )
+         ) AS is_dcc
+       FROM public.packages p
+       WHERE p.id = $1
        LIMIT 1`,
       [packageId]
     );
-    if (pkgRes.rows.length > 0) return true;
+    if (pkgRes.rows.length > 0) return Boolean(pkgRes.rows[0].is_dcc);
   }
+  if (frequency === 'daily' || frequency === 'alternate') return true;
   return false;
 }
 
@@ -264,7 +270,6 @@ async function findActiveDccByVehicleId(vehicleId, client = null) {
        AND (
          svc.category = 'dcc'
          OR svc.name ILIKE '%Daily Car Cleaning%'
-         OR b.frequency IN ('daily', 'alternate')
          OR p.name ILIKE '%DCC%'
          OR p.name ILIKE '%Daily Car Cleaning%'
          OR EXISTS (
@@ -272,6 +277,11 @@ async function findActiveDccByVehicleId(vehicleId, client = null) {
            JOIN public.services s2 ON pi.service_id = s2.id
            WHERE pi.package_id = b.package_id
              AND (s2.category = 'dcc' OR s2.name ILIKE '%Daily Car Cleaning%')
+         )
+         OR (
+           b.service_id IS NULL
+           AND b.package_id IS NULL
+           AND b.frequency IN ('daily', 'alternate')
          )
        )
      ORDER BY b.created_at ASC

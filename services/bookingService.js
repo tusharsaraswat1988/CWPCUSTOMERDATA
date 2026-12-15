@@ -1155,8 +1155,7 @@ async function getBookingCancellationPreview({ bookingId } = {}) {
 
 const ACTIVE_DCC_BOOKING_PREDICATE = `
   (
-    b2.frequency IN ('daily', 'alternate')
-    OR EXISTS (
+    EXISTS (
       SELECT 1 FROM public.services s
       WHERE s.id = b2.service_id AND (s.category = 'dcc' OR s.name ILIKE '%Daily Car Cleaning%')
     )
@@ -1168,6 +1167,11 @@ const ACTIVE_DCC_BOOKING_PREDICATE = `
       SELECT 1 FROM public.package_items pi
       JOIN public.services s2 ON pi.service_id = s2.id
       WHERE pi.package_id = b2.package_id AND (s2.category = 'dcc' OR s2.name ILIKE '%Daily Car Cleaning%')
+    )
+    OR (
+      b2.service_id IS NULL
+      AND b2.package_id IS NULL
+      AND b2.frequency IN ('daily', 'alternate')
     )
   )
 `;

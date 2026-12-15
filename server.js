@@ -8616,7 +8616,8 @@ const server = http.createServer(async (req, res) => {
             const itemCat = (it) => it && (it.service_category || it.category);
             const hasDcc = items.some((it) => itemCat(it) === 'dcc');
             const dccItem = items.find((it) => itemCat(it) === 'dcc');
-            const frequency = payload.frequency || (dccItem && dccItem.frequency) || (items[0] && items[0].frequency) || null;
+            const rawFreq = payload.frequency || (dccItem && dccItem.frequency) || (items[0] && items[0].frequency) || null;
+            const frequency = (!hasDcc && (rawFreq === 'daily' || rawFreq === 'alternate')) ? 'one_time' : rawFreq;
 
             let assignedDccStaffId = null;
             if (hasDcc) {
