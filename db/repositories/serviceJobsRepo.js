@@ -193,6 +193,7 @@ async function createJob({
   assignedStaffId = null,
   status = null,
   scheduledDate = null,
+  scheduledTime = null,
   notes = null
 }, client = null) {
   const runner = client || db;
@@ -216,8 +217,8 @@ async function createJob({
   const res = await runner.query(
     `INSERT INTO public.service_jobs (
        booking_id, customer_id, service_category, service_id, asset_type,
-       vehicle_id, solar_id, location_id, assigned_staff_id, status, scheduled_date, notes
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+       vehicle_id, solar_id, location_id, assigned_staff_id, status, scheduled_date, scheduled_time, notes
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
      RETURNING *`,
     [
       bookingId || null,
@@ -231,6 +232,7 @@ async function createJob({
       assignedStaffId || null,
       resolvedStatus,
       scheduledDate || null,
+      scheduledTime ? String(scheduledTime).trim() : null,
       notes ? String(notes).trim() : null
     ]
   );

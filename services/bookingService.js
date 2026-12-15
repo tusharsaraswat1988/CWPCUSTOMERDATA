@@ -31,6 +31,33 @@ function resolveCanonicalCategory(cat) {
   return null;
 }
 
+async function runOptionalInTx(client, label, fn) {
+  if (!client || typeof client.query !== 'function') {
+    try {
+      return await fn();
+    } catch (err) {
+      console.warn(`[BookingService] Optional op '${label}' failed:`, err.message);
+      return null;
+    }
+  }
+  const spName = `sp_${String(label || 'opt').replace(/[^a-z0-9_]/gi, '_').slice(0, 40)}`;
+  try {
+    await client.query(`SAVEPOINT ${spName}`);
+    const res = await fn();
+    await client.query(`RELEASE SAVEPOINT ${spName}`);
+    return res;
+  } catch (err) {
+    console.warn(`[BookingService] Optional in-tx op '${label}' failed (rolled back to savepoint):`, err.message);
+    try {
+      await client.query(`ROLLBACK TO SAVEPOINT ${spName}`);
+      await client.query(`RELEASE SAVEPOINT ${spName}`);
+    } catch (rbErr) {
+      console.warn(`[BookingService] Savepoint rollback '${spName}' error:`, rbErr.message);
+    }
+    return null;
+  }
+}
+
 function toServiceJobCategory(normCat) {
   if (normCat === 'car_washing') return 'car_wash';
   if (normCat === 'solar_cleaning') return 'solar';
@@ -453,9 +480,11 @@ async function createBooking(params = {}, actor = 'admin') {
         }
         linkedBookingId = decremented.id;
         if (repos.bookingConsumables && typeof repos.bookingConsumables.reserveCredit === 'function') {
-          await repos.bookingConsumables.reserveCredit(linkedBookingId, effectiveServiceId || null, client, {
-            allowAfterValidity: markCompleted
-          }).catch(() => null);
+          await runOptionalInTx(client, 'reserve_credit', () =>
+            repos.bookingConsumables.reserveCredit(linkedBookingId, effectiveServiceId || null, client, {
+              allowAfterValidity: markCompleted
+            })
+          );
         }
       }
 
@@ -479,6 +508,7 @@ async function createBooking(params = {}, actor = 'admin') {
         assignedStaffId: resolvedStaffObj ? resolvedStaffObj.id : null,
         status: initialStatus,
         scheduledDate: scheduledDate || null,
+        scheduledTime: scheduledTime || null,
         notes: specialInstructions ? String(specialInstructions).trim() : null
       }, client);
 
@@ -493,29 +523,33 @@ async function createBooking(params = {}, actor = 'admin') {
           jobRecord = completedRecord;
         }
         if (linkedBookingId && repos.bookingConsumables && typeof repos.bookingConsumables.consumeReservedCredit === 'function') {
-          await repos.bookingConsumables.consumeReservedCredit(linkedBookingId, effectiveServiceId, compAt, client).catch(() => null);
+          await runOptionalInTx(client, 'consume_credit_manual', () =>
+            repos.bookingConsumables.consumeReservedCredit(linkedBookingId, effectiveServiceId, compAt, client)
+          );
         }
       }
 
       if (repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
-        await repos.auditLogs.logChange({
-          entityType: 'service_job',
-          entityId: jobRecord.id,
-          action: markCompleted
-            ? 'BOOKING_CREATED_AND_COMPLETED_MANUAL'
-            : (resolvedStaffObj ? 'BOOKING_CREATED_AND_ASSIGNED' : 'BOOKING_CREATED'),
-          changedBy: actor || 'admin',
-          afterState: {
-            customerId: customer.id,
-            serviceCategory: jobCategory,
-            serviceType: serviceType || jobCategory,
-            scheduledDate: scheduledDate || null,
-            scheduledTime: scheduledTime || null,
-            staffId: resolvedStaffObj ? resolvedStaffObj.id : null,
-            staffName: resolvedStaffObj ? resolvedStaffObj.name : null,
-            status: jobRecord.status
-          }
-        }, client).catch(() => null);
+        await runOptionalInTx(client, 'audit_create_booking', () =>
+          repos.auditLogs.logChange({
+            entityType: 'service_job',
+            entityId: jobRecord.id,
+            action: markCompleted
+              ? 'BOOKING_CREATED_AND_COMPLETED_MANUAL'
+              : (resolvedStaffObj ? 'BOOKING_CREATED_AND_ASSIGNED' : 'BOOKING_CREATED'),
+            changedBy: actor || 'admin',
+            afterState: {
+              customerId: customer.id,
+              serviceCategory: jobCategory,
+              serviceType: serviceType || jobCategory,
+              scheduledDate: scheduledDate || null,
+              scheduledTime: scheduledTime || null,
+              staffId: resolvedStaffObj ? resolvedStaffObj.id : null,
+              staffName: resolvedStaffObj ? resolvedStaffObj.name : null,
+              status: jobRecord.status
+            }
+          }, client)
+        );
       }
 
       return {
@@ -730,7 +764,9 @@ async function completeJob(arg1, arg2 = {}) {
       }
 
       if (job.booking_id && repos.bookingConsumables && typeof repos.bookingConsumables.consumeReservedCredit === 'function') {
-        await repos.bookingConsumables.consumeReservedCredit(job.booking_id, job.service_id, compAt, client).catch(() => null);
+        await runOptionalInTx(client, 'consume_credit_complete', () =>
+          repos.bookingConsumables.consumeReservedCredit(job.booking_id, job.service_id, compAt, client)
+        );
       }
 
       return {
@@ -829,19 +865,23 @@ async function cancelBooking(arg1, arg2 = {}) {
       if (existing.booking_id) {
         await repos.bookings.restoreRemainingCount(existing.booking_id, 1, client);
         if (repos.bookingConsumables && typeof repos.bookingConsumables.releaseReservedCredit === 'function') {
-          await repos.bookingConsumables.releaseReservedCredit(existing.booking_id, existing.service_id, client).catch(() => null);
+          await runOptionalInTx(client, 'release_credit_cancel', () =>
+            repos.bookingConsumables.releaseReservedCredit(existing.booking_id, existing.service_id, client)
+          );
         }
       }
 
       if (repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
-        await repos.auditLogs.logChange({
-          entityType: 'service_job',
-          entityId: jobId,
-          action: 'JOB_CANCELLED',
-          changedBy: cBy,
-          beforeState: { customerId: existing.customer_id, status: existing.status, scheduledDate: existing.scheduled_date },
-          afterState: { customerId: existing.customer_id, status: 'cancelled', reason: cancellationReason, remarks: cancellationRemarks }
-        }, client).catch(() => null);
+        await runOptionalInTx(client, 'audit_job_cancelled', () =>
+          repos.auditLogs.logChange({
+            entityType: 'service_job',
+            entityId: jobId,
+            action: 'JOB_CANCELLED',
+            changedBy: cBy,
+            beforeState: { customerId: existing.customer_id, status: existing.status, scheduledDate: existing.scheduled_date },
+            afterState: { customerId: existing.customer_id, status: 'cancelled', reason: cancellationReason, remarks: cancellationRemarks }
+          }, client)
+        );
       }
 
       return {
@@ -935,19 +975,23 @@ async function failJob(arg1, arg2 = {}) {
       if (existing.booking_id) {
         await repos.bookings.restoreRemainingCount(existing.booking_id, 1, client);
         if (repos.bookingConsumables && typeof repos.bookingConsumables.releaseReservedCredit === 'function') {
-          await repos.bookingConsumables.releaseReservedCredit(existing.booking_id, existing.service_id, client).catch(() => null);
+          await runOptionalInTx(client, 'release_credit_fail', () =>
+            repos.bookingConsumables.releaseReservedCredit(existing.booking_id, existing.service_id, client)
+          );
         }
       }
 
       if (repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
-        await repos.auditLogs.logChange({
-          entityType: 'service_job',
-          entityId: jobId,
-          action: 'JOB_EXCEPTION_FAILED',
-          changedBy: fBy,
-          beforeState: { customerId: existing.customer_id, status: existing.status, assignedStaffId: existing.assigned_staff_id, scheduledDate: existing.scheduled_date },
-          afterState: { customerId: existing.customer_id, status: 'unable_to_complete', reason: failureReason, remarks: failureRemarks }
-        }, client).catch(() => null);
+        await runOptionalInTx(client, 'audit_job_failed', () =>
+          repos.auditLogs.logChange({
+            entityType: 'service_job',
+            entityId: jobId,
+            action: 'JOB_EXCEPTION_FAILED',
+            changedBy: fBy,
+            beforeState: { customerId: existing.customer_id, status: existing.status, assignedStaffId: existing.assigned_staff_id, scheduledDate: existing.scheduled_date },
+            afterState: { customerId: existing.customer_id, status: 'unable_to_complete', reason: failureReason, remarks: failureRemarks }
+          }, client)
+        );
       }
 
       return {
