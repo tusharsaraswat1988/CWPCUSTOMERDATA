@@ -888,6 +888,69 @@ async function resolveAdminSession(token) {
   return null;
 }
 
+/**
+ * Softly resolves punch GPS coordinates and verifies distance against the customer's
+ * service location (200m radius). Never throws or blocks job submission.
+ */
+async function computePunchLocationMetrics(payload, { locationId = null, customerId = null } = {}) {
+  const rawLat = payload && payload.punchLatitude;
+  const rawLng = payload && payload.punchLongitude;
+  const rawAcc = payload && payload.punchAccuracyMeters;
+  const clientStatus = payload && payload.punchLocationStatus
+    ? String(payload.punchLocationStatus).slice(0, 30)
+    : null;
+
+  const lat = (rawLat !== undefined && rawLat !== null && rawLat !== '') ? Number(rawLat) : NaN;
+  const lng = (rawLng !== undefined && rawLng !== null && rawLng !== '') ? Number(rawLng) : NaN;
+  const acc = (rawAcc !== undefined && rawAcc !== null && rawAcc !== '') ? Number(rawAcc) : null;
+
+  const hasValidCoords = Number.isFinite(lat) && Number.isFinite(lng) &&
+    lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180 && !(lat === 0 && lng === 0);
+
+  if (!hasValidCoords) {
+    return {
+      gpsLat: null,
+      gpsLng: null,
+      gpsAccuracy: null,
+      gpsDistanceMeters: null,
+      gpsVerified: null,
+      punchStatus: clientStatus || 'pending'
+    };
+  }
+
+  let gpsDistanceMeters = null;
+  let gpsVerified = null;
+  let punchStatus = clientStatus || 'unverified';
+
+  if (isNeonConfigured()) {
+    try {
+      const custLoc = locationId
+        ? await repos.serviceLocations.findById(locationId)
+        : (customerId ? await repos.serviceLocations.findPrimaryByCustomerId(customerId) : null);
+      if (custLoc && custLoc.latitude && custLoc.longitude) {
+        gpsDistanceMeters = repos.staffTracking.calculateHaversineDistanceMeters(
+          custLoc.latitude, custLoc.longitude, lat, lng
+        );
+        gpsVerified = gpsDistanceMeters <= 200;
+        punchStatus = gpsVerified ? 'verified' : 'out_of_range';
+      } else {
+        punchStatus = 'no_customer_coords';
+      }
+    } catch (_) {
+      punchStatus = 'unverified';
+    }
+  }
+
+  return {
+    gpsLat: lat,
+    gpsLng: lng,
+    gpsAccuracy: Number.isFinite(acc) ? acc : null,
+    gpsDistanceMeters,
+    gpsVerified,
+    punchStatus
+  };
+}
+
 async function resolveStaffSession(token) {
   if (!token) return null;
   const sess = await getSessionInfo(token);
@@ -3882,7 +3945,6 @@ const server = http.createServer(async (req, res) => {
           'resetStaffPin',
           'unlockStaff',
           'cleanAndSyncStaff',
-          'updateAdminPassword',
           'getStaffSequence',
           'saveStaffSequence',
           'resetStaffSequence',
@@ -5114,15 +5176,6 @@ const server = http.createServer(async (req, res) => {
           return res.end(JSON.stringify({ success: true, staffList: sanitizedList }));
         }
 
-        // Admin: Update Admin Password (DISABLED: Environment-only Admin Password Policy)
-        if (payload.action === 'updateAdminPassword') {
-          res.writeHead(403, { 'Content-Type': 'application/json' });
-          return res.end(JSON.stringify({
-            success: false,
-            error: 'Admin password management is disabled. The administrator password is configured exclusively via server environment variables (.env).'
-          }));
-        }
-
         // Admin Security Center: Overview (Account Security, Trusted Devices, Active Sessions, Security Activity)
         if (payload.action === 'getAdminSecurityOverview') {
           const neonActive = isNeonConfigured();
@@ -5956,29 +6009,12 @@ const server = http.createServer(async (req, res) => {
               }
 
               // Calculate in-house Haversine distance against customer location (non-blocking)
-              let punchDistMeters = null;
-              let punchVerified = null;
-              let punchStatus = payload.punchVerificationStatus || 'pending';
-
-              if (payload.punchLatitude !== undefined && payload.punchLongitude !== undefined && payload.punchLatitude !== null && payload.punchLongitude !== null) {
-                try {
-                  const custLoc = vehicle.location_id
-                    ? await repos.serviceLocations.findById(vehicle.location_id)
-                    : await repos.serviceLocations.findPrimaryByCustomerId(vehicle.customer_id);
-                  if (custLoc && custLoc.latitude && custLoc.longitude) {
-                    punchDistMeters = repos.staffTracking.calculateHaversineDistanceMeters(
-                      custLoc.latitude, custLoc.longitude,
-                      payload.punchLatitude, payload.punchLongitude
-                    );
-                    punchVerified = (punchDistMeters <= 200);
-                    punchStatus = punchVerified ? 'verified' : 'out_of_range';
-                  } else {
-                    punchStatus = 'no_customer_coords';
-                  }
-                } catch (cErr) {
-                  punchStatus = 'unverified';
-                }
-              }
+              const punchLoc = await computePunchLocationMetrics(payload, {
+                locationId: vehicle.location_id,
+                customerId: vehicle.customer_id
+              });
+              const punchDistMeters = punchLoc.gpsDistanceMeters;
+              const punchVerified = punchLoc.gpsVerified;
 
               const outcome = await db.withTransaction(async (client) => {
                 const existingByMut = await repos.dccDailyJobs.findByClientMutationId(mutationId, client);
@@ -6012,9 +6048,9 @@ const server = http.createServer(async (req, res) => {
                   frequency: existingDaily?.frequency || 'daily',
                   status: mappedDccStatus,
                   photoUrl: uploadedPhotoUrl,
-                  gpsLat: payload.punchLatitude !== undefined ? payload.punchLatitude : null,
-                  gpsLng: payload.punchLongitude !== undefined ? payload.punchLongitude : null,
-                  gpsAccuracy: payload.punchAccuracyMeters !== undefined ? payload.punchAccuracyMeters : null,
+                  gpsLat: punchLoc.gpsLat,
+                  gpsLng: punchLoc.gpsLng,
+                  gpsAccuracy: punchLoc.gpsAccuracy,
                   gpsDistanceMeters: punchDistMeters,
                   gpsVerified: punchVerified,
                   clientMutationId: mutationId,
@@ -9081,7 +9117,14 @@ const server = http.createServer(async (req, res) => {
                 return res.end(JSON.stringify({ success: false, error: 'Forbidden: You are not assigned to this job' }));
               }
               const failNote = payload.failureReason || payload.reason || payload.failureRemarks || payload.remarks || 'Unable to complete';
-              const updatedJob = await repos.serviceJobs.cancelJob(jobId, { notes: failNote });
+              const failPunchLoc = await computePunchLocationMetrics(payload, {
+                locationId: existing.location_id,
+                customerId: existing.customer_id
+              });
+              const updatedJob = await repos.serviceJobs.cancelJob(jobId, {
+                notes: failNote,
+                punchLocationStatus: failPunchLoc.punchStatus
+              });
               if (!updatedJob) {
                 res.writeHead(409, { 'Content-Type': 'application/json' });
                 return res.end(JSON.stringify({ success: false, error: `Cannot fail job in status '${existing.status}'` }));
@@ -9656,8 +9699,21 @@ const server = http.createServer(async (req, res) => {
 
           try {
             const startActor = (staffSess && (staffSess.staffCode || staffSess.name)) || (adminSess && adminSess.username) || 'staff';
+            const startPunchLoc = await computePunchLocationMetrics(payload, {
+              locationId: existingJob.location_id,
+              customerId: existingJob.customer_id
+            });
             const startedJob = isNeonConfigured()
-              ? await repos.serviceJobs.startJob(jobId, { beforePhotos: beforePhotoUrls, startedAt })
+              ? await repos.serviceJobs.startJob(jobId, {
+                  beforePhotos: beforePhotoUrls,
+                  startedAt,
+                  gpsLat: startPunchLoc.gpsLat,
+                  gpsLng: startPunchLoc.gpsLng,
+                  gpsAccuracy: startPunchLoc.gpsAccuracy,
+                  gpsDistanceMeters: startPunchLoc.gpsDistanceMeters,
+                  gpsVerified: startPunchLoc.gpsVerified,
+                  punchLocationStatus: startPunchLoc.punchStatus
+                })
               : existingJob;
 
             if (!startedJob) {
@@ -9872,6 +9928,10 @@ const server = http.createServer(async (req, res) => {
             }
             const rawSetting = isNeonConfigured() ? await repos.settings.get('auto_verify_hours') : 24;
             const autoVerifyHours = Number((rawSetting && typeof rawSetting === 'object') ? (rawSetting.value ?? rawSetting.hours ?? 24) : (rawSetting ?? 24)) || 24;
+            const completePunchLoc = await computePunchLocationMetrics(payload, {
+              locationId: existingJob.location_id,
+              customerId: existingJob.customer_id
+            });
             let updatedJob = isNeonConfigured()
               ? await repos.serviceJobs.completeJob(jobId, {
                   afterPhotos: afterPhotoUrls,
@@ -9879,7 +9939,13 @@ const server = http.createServer(async (req, res) => {
                   notes: notes || null,
                   autoVerifyHours,
                   allowAdminOverride: isAdminManual,
-                  assignedStaffId: resolvedManualStaffUuid
+                  assignedStaffId: resolvedManualStaffUuid,
+                  gpsLat: completePunchLoc.gpsLat,
+                  gpsLng: completePunchLoc.gpsLng,
+                  gpsAccuracy: completePunchLoc.gpsAccuracy,
+                  gpsDistanceMeters: completePunchLoc.gpsDistanceMeters,
+                  gpsVerified: completePunchLoc.gpsVerified,
+                  punchLocationStatus: completePunchLoc.punchStatus
                 })
               : (() => {
                   const localJob = (appState.serviceJobs || []).find((item) => String(item.id || item.job_id) === String(jobId));
@@ -10249,7 +10315,7 @@ const server = http.createServer(async (req, res) => {
     content = content.replace(/<\?=\s*typeof\s+webAppUrl\s*!==\s*'undefined'\s*\?\s*webAppUrl\s*:[^?]*\?>/g, '');
 
     // Force latest asset version cache-buster across ALL routes
-    const ACTIVE_ASSET_REV = '3.7.3';
+    const ACTIVE_ASSET_REV = '3.7.4';
     content = content.replace(/\/js\/staff-portal\.js(?:\?v=[^"'\s>]+)?/g, `/js/staff-portal.js?v=${ACTIVE_ASSET_REV}`);
     content = content.replace(/\/css\/style\.css(?:\?v=[^"'\s>]+)?/g, `/css/style.css?v=${ACTIVE_ASSET_REV}`);
 

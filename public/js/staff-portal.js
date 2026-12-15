@@ -48,7 +48,9 @@
     waShareCaption: '',
     waShareJob: null,
     isSubmitting: false,
-    lastHeartbeat: null
+    lastHeartbeat: null,
+    lastKnownGps: null,
+    gpsPrewarmPromise: null
   };
 
   window.CWP_STAFF = { state };
@@ -72,6 +74,8 @@
     }
     return json;
   }
+  window.cwpStaffApiCall = apiCall;
+  window.cwpGetStaffLang = () => (state && state.lang) || 'hi';
 
   // 4. Toast notifications
   function showToast(message, type = 'info') {
@@ -240,6 +244,7 @@
       bottomNav.style.display = 'flex';
     }
     updateSettingsPrefButtons();
+    try { window.dispatchEvent(new CustomEvent('cwp:staff-portal-shown', { detail: { staffId: state.activeStaffId } })); } catch (_) {}
   }
 
   function hideStaffPortal() {
@@ -261,6 +266,7 @@
       bottomNav.style.display = 'none';
     }
     stopTelemetryLoop();
+    try { window.dispatchEvent(new CustomEvent('cwp:staff-portal-hidden')); } catch (_) {}
   }
 
   // 9. Staff Logout
@@ -1215,6 +1221,7 @@
   function openStartJobModal(jobId) {
     state.photoDraft.before = [];
     resetJobPhotoPicker('start');
+    prewarmSoftPunchGps();
     state.currentJobAction = { jobId, type: 'start' };
     const summaryEl = document.getElementById('startJobCustomerSummary');
     if (summaryEl) summaryEl.textContent = formatSpecialJobSummary(findSpecialJobById(jobId));
@@ -1247,11 +1254,12 @@
 
   async function submitStartSpecialJobDirect(jobId) {
     try {
-      const res = await apiCall('startSpecialJob', {
+      const punchLoc = await captureSoftPunchLocation();
+      const res = await apiCall('startSpecialJob', Object.assign({
         jobId,
         staffId: state.activeStaffId,
         photos: state.photoDraft.before
-      });
+      }, punchLoc));
       if (res && res.success) {
         showToast('काम शुरू हो गया (In Progress)', 'success');
         await loadStaffJobs();
@@ -1269,6 +1277,7 @@
   function openCompleteJobModal(jobId) {
     state.photoDraft.after = [];
     resetJobPhotoPicker('complete');
+    prewarmSoftPunchGps();
     const summaryEl = document.getElementById('completeJobCustomerSummary');
     if (summaryEl) summaryEl.textContent = formatSpecialJobSummary(findSpecialJobById(jobId));
     const notesInp = document.getElementById('completeJobNotes');
@@ -1327,13 +1336,14 @@
 
   async function confirmCompleteSpecialJobDirect(jobId) {
     try {
-      const res = await apiCall('completeSpecialJob', {
+      const punchLoc = await captureSoftPunchLocation();
+      const res = await apiCall('completeSpecialJob', Object.assign({
         jobId,
         staffId: state.activeStaffId,
         outcome: 'completed',
         photos: state.photoDraft.after.map(({ base64, mimeType }) => ({ base64, mimeType })),
         notes: document.getElementById('completeJobNotes')?.value.trim() || ''
-      });
+      }, punchLoc));
       if (res && res.success) {
         showToast('काम सफलता से पूरा हुआ! ✓', 'success');
         const confirm = document.getElementById('completeJobConfirmStage');
@@ -1354,6 +1364,7 @@
 
   function openCancelJobModal(jobId) {
     state.currentJobAction = { jobId, type: 'cancel' };
+    prewarmSoftPunchGps();
     const summaryEl = document.getElementById('cancelJobCustomerSummary');
     if (summaryEl) summaryEl.textContent = formatSpecialJobSummary(findSpecialJobById(jobId));
     const reasonSel = document.getElementById('cancelJobReasonSelect');
@@ -1401,14 +1412,15 @@
     const submitBtn = document.getElementById('btnSubmitCancelJob');
     if (submitBtn) submitBtn.disabled = true;
     try {
-      const res = await apiCall('failServiceJob', {
+      const punchLoc = await captureSoftPunchLocation();
+      const res = await apiCall('failServiceJob', Object.assign({
         jobId,
         staffId: state.activeStaffId,
         reason,
         failureReason: reason,
         remarks,
         failureRemarks: remarks
-      });
+      }, punchLoc));
       if (res && res.success) {
         showToast('अपवाद रिपोर्ट दर्ज हो गई ✓', 'info');
         closeCancelSpecialJobModal();
@@ -1464,6 +1476,7 @@
       modal.classList.add('is-active');
       modal.style.display = 'flex';
     }
+    prewarmSoftPunchGps();
     startCleaningCamera();
   }
   window.openCleaningCamera = openCleaningCamera;
@@ -1646,7 +1659,8 @@
     try {
       const jobForShare = state.currentJobAction.job;
       const completedAtDevice = new Date().toISOString();
-      const res = await apiCall('recordDailyCleanWithPhoto', {
+      const punchLoc = await captureSoftPunchLocation();
+      const res = await apiCall('recordDailyCleanWithPhoto', Object.assign({
         vehicleId,
         customerId,
         staffId: state.activeStaffId,
@@ -1657,7 +1671,7 @@
         tag: carNotPresent ? 'car_not_present' : null,
         status: carNotPresent ? 'car_not_present' : 'completed',
         notes: [carNotPresent ? reason : '', notes].filter(Boolean).join(': ')
-      });
+      }, punchLoc));
       if (res && res.success) {
         showToast(carNotPresent
           ? 'खाली पार्किंग का फोटो और कारण दर्ज हुआ।'
@@ -1903,6 +1917,7 @@
     state.theme = theme;
     localStorage.setItem('cwp_theme', theme);
     updateSettingsPrefButtons();
+    try { window.dispatchEvent(new CustomEvent('cwp:staff-portal-shown', { detail: { staffId: state.activeStaffId } })); } catch (_) {}
   }
   window.setAppThemeMode = setAppThemeMode;
 
@@ -1921,6 +1936,106 @@
   let pingEventSource = null;
   let visibilityListenerAttached = false;
   const inFlightPingIds = new Set();
+
+  function cacheGpsCoords(coords) {
+    if (!coords || !Number.isFinite(coords.latitude) || !Number.isFinite(coords.longitude)) return null;
+    const entry = {
+      latitude: coords.latitude,
+      longitude: coords.longitude,
+      accuracy: Number.isFinite(coords.accuracy) ? coords.accuracy : null,
+      capturedAt: Date.now()
+    };
+    state.lastKnownGps = entry;
+    return entry;
+  }
+
+  function prewarmSoftPunchGps() {
+    if (!navigator.geolocation) return;
+    if (state.lastKnownGps && (Date.now() - state.lastKnownGps.capturedAt) < 60000) return;
+    if (state.gpsPrewarmPromise) return;
+
+    state.gpsPrewarmPromise = new Promise((resolve) => {
+      try {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => resolve({ ok: true, entry: cacheGpsCoords(pos && pos.coords) }),
+          (err) => resolve({ ok: false, err }),
+          { enableHighAccuracy: true, timeout: 6000, maximumAge: 30000 }
+        );
+      } catch (err) {
+        resolve({ ok: false, err });
+      }
+    }).finally(() => {
+      state.gpsPrewarmPromise = null;
+    });
+  }
+
+  async function captureSoftPunchLocation(maxWaitMs = 2000) {
+    const now = Date.now();
+    if (state.lastKnownGps && (now - state.lastKnownGps.capturedAt) < 90000) {
+      return {
+        punchLatitude: state.lastKnownGps.latitude,
+        punchLongitude: state.lastKnownGps.longitude,
+        punchAccuracyMeters: state.lastKnownGps.accuracy,
+        punchLocationStatus: 'captured'
+      };
+    }
+
+    if (!navigator.geolocation) {
+      return {
+        punchLatitude: null,
+        punchLongitude: null,
+        punchAccuracyMeters: null,
+        punchLocationStatus: 'gps_unsupported'
+      };
+    }
+
+    const probePromise = state.gpsPrewarmPromise || new Promise((resolve) => {
+      try {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => resolve({ ok: true, entry: cacheGpsCoords(pos && pos.coords) }),
+          (err) => resolve({ ok: false, err }),
+          { enableHighAccuracy: true, timeout: maxWaitMs, maximumAge: 60000 }
+        );
+      } catch (err) {
+        resolve({ ok: false, err });
+      }
+    });
+
+    const timeoutPromise = new Promise((resolve) => {
+      window.setTimeout(() => resolve({ ok: false, timedOut: true }), maxWaitMs);
+    });
+
+    const result = await Promise.race([probePromise, timeoutPromise]);
+    if (result && result.ok && result.entry) {
+      return {
+        punchLatitude: result.entry.latitude,
+        punchLongitude: result.entry.longitude,
+        punchAccuracyMeters: result.entry.accuracy,
+        punchLocationStatus: 'captured'
+      };
+    }
+
+    if (state.lastKnownGps && (Date.now() - state.lastKnownGps.capturedAt) < 300000) {
+      return {
+        punchLatitude: state.lastKnownGps.latitude,
+        punchLongitude: state.lastKnownGps.longitude,
+        punchAccuracyMeters: state.lastKnownGps.accuracy,
+        punchLocationStatus: 'cached_fallback'
+      };
+    }
+
+    let status = 'gps_unavailable';
+    if (result && result.timedOut) status = 'gps_timeout';
+    else if (result && result.err && result.err.code === 1) status = 'gps_denied';
+    else if (result && result.err && result.err.code === 3) status = 'gps_timeout';
+
+    return {
+      punchLatitude: null,
+      punchLongitude: null,
+      punchAccuracyMeters: null,
+      punchLocationStatus: status
+    };
+  }
 
   function getCurrentGpsPosition() {
     return new Promise((resolve, reject) => {
@@ -2009,6 +2124,7 @@
     try {
       const pos = await getCurrentGpsPosition();
       hideGpsPromptBanner();
+      cacheGpsCoords(pos.coords);
       const { latitude, longitude, accuracy, speed, heading } = pos.coords;
 
       let responded = false;
@@ -2052,6 +2168,7 @@
     try {
       const pos = await getCurrentGpsPosition();
       hideGpsPromptBanner();
+      cacheGpsCoords(pos.coords);
       const { latitude, longitude, accuracy, speed, heading } = pos.coords;
       state.lastHeartbeat = Date.now();
       await apiCall('recordStaffHeartbeat', {

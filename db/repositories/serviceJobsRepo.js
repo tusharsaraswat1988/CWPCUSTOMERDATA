@@ -278,16 +278,38 @@ async function startJob(id, opts = {}, client = null) {
   const beforePhotos = Array.isArray(opts) ? opts : (opts?.beforePhotos || []);
   const startedAt = Array.isArray(opts) ? null : (opts?.startedAt || null);
   const stAt = startedAt || new Date().toISOString();
+  const gpsLat = !Array.isArray(opts) && opts?.gpsLat !== undefined && opts?.gpsLat !== null ? Number(opts.gpsLat) : null;
+  const gpsLng = !Array.isArray(opts) && opts?.gpsLng !== undefined && opts?.gpsLng !== null ? Number(opts.gpsLng) : null;
+  const gpsAccuracy = !Array.isArray(opts) && opts?.gpsAccuracy !== undefined && opts?.gpsAccuracy !== null ? Number(opts.gpsAccuracy) : null;
+  const gpsDistanceMeters = !Array.isArray(opts) && opts?.gpsDistanceMeters !== undefined && opts?.gpsDistanceMeters !== null ? Number(opts.gpsDistanceMeters) : null;
+  const gpsVerified = !Array.isArray(opts) && typeof opts?.gpsVerified === 'boolean' ? opts.gpsVerified : null;
+  const punchLocationStatus = !Array.isArray(opts) && opts?.punchLocationStatus ? String(opts.punchLocationStatus).slice(0, 30) : null;
 
   const res = await runner.query(
     `UPDATE public.service_jobs
      SET status = 'in_progress',
          started_at = $2,
          before_photos = $3::jsonb,
+         start_gps_lat = COALESCE($4, start_gps_lat),
+         start_gps_lng = COALESCE($5, start_gps_lng),
+         start_gps_accuracy = COALESCE($6, start_gps_accuracy),
+         start_gps_distance_meters = COALESCE($7, start_gps_distance_meters),
+         start_gps_verified = COALESCE($8, start_gps_verified),
+         punch_location_status = COALESCE($9, punch_location_status),
          updated_at = CURRENT_TIMESTAMP
      WHERE id = $1 AND status = 'enrolled'
      RETURNING *`,
-    [id, stAt, JSON.stringify(beforePhotos || [])]
+    [
+      id,
+      stAt,
+      JSON.stringify(beforePhotos || []),
+      Number.isFinite(gpsLat) ? gpsLat : null,
+      Number.isFinite(gpsLng) ? gpsLng : null,
+      Number.isFinite(gpsAccuracy) ? gpsAccuracy : null,
+      Number.isFinite(gpsDistanceMeters) ? gpsDistanceMeters : null,
+      gpsVerified,
+      punchLocationStatus
+    ]
   );
   return res.rows[0] || null;
 }
@@ -325,6 +347,12 @@ async function completeJob(id, opts = {}, client = null) {
   const autoVerifyAt = new Date(completedAt.getTime() + autoVerifyHours * 3600 * 1000);
   const allowAdminOverride = !Array.isArray(opts) && Boolean(opts?.allowAdminOverride);
   const assignedStaffId = (!Array.isArray(opts) && opts?.assignedStaffId) ? opts.assignedStaffId : null;
+  const gpsLat = !Array.isArray(opts) && opts?.gpsLat !== undefined && opts?.gpsLat !== null ? Number(opts.gpsLat) : null;
+  const gpsLng = !Array.isArray(opts) && opts?.gpsLng !== undefined && opts?.gpsLng !== null ? Number(opts.gpsLng) : null;
+  const gpsAccuracy = !Array.isArray(opts) && opts?.gpsAccuracy !== undefined && opts?.gpsAccuracy !== null ? Number(opts.gpsAccuracy) : null;
+  const gpsDistanceMeters = !Array.isArray(opts) && opts?.gpsDistanceMeters !== undefined && opts?.gpsDistanceMeters !== null ? Number(opts.gpsDistanceMeters) : null;
+  const gpsVerified = !Array.isArray(opts) && typeof opts?.gpsVerified === 'boolean' ? opts.gpsVerified : null;
+  const punchLocationStatus = !Array.isArray(opts) && opts?.punchLocationStatus ? String(opts.punchLocationStatus).slice(0, 30) : null;
 
   const statusGuard = allowAdminOverride
     ? `status NOT IN ('completed', 'verified', 'cancelled')`
@@ -339,6 +367,12 @@ async function completeJob(id, opts = {}, client = null) {
          notes = COALESCE($5, notes),
          auto_verify_at = $6,
          assigned_staff_id = COALESCE($7, assigned_staff_id),
+         complete_gps_lat = COALESCE($8, complete_gps_lat),
+         complete_gps_lng = COALESCE($9, complete_gps_lng),
+         complete_gps_accuracy = COALESCE($10, complete_gps_accuracy),
+         complete_gps_distance_meters = COALESCE($11, complete_gps_distance_meters),
+         complete_gps_verified = COALESCE($12, complete_gps_verified),
+         punch_location_status = COALESCE($13, punch_location_status),
          updated_at = CURRENT_TIMESTAMP
      WHERE id = $1 AND ${statusGuard}
      RETURNING *`,
@@ -349,7 +383,13 @@ async function completeJob(id, opts = {}, client = null) {
       checklistResults ? JSON.stringify(checklistResults) : null,
       notes ? String(notes).trim() : null,
       autoVerifyAt.toISOString(),
-      assignedStaffId
+      assignedStaffId,
+      Number.isFinite(gpsLat) ? gpsLat : null,
+      Number.isFinite(gpsLng) ? gpsLng : null,
+      Number.isFinite(gpsAccuracy) ? gpsAccuracy : null,
+      Number.isFinite(gpsDistanceMeters) ? gpsDistanceMeters : null,
+      gpsVerified,
+      punchLocationStatus
     ]
   );
   return res.rows[0] || null;
@@ -424,16 +464,18 @@ async function rescheduleJob(id, { scheduledDate, assignedStaffId = undefined, s
   return res.rows[0] || null;
 }
 
-async function cancelJob(id, { notes = null } = {}, client = null) {
+async function cancelJob(id, { notes = null, punchLocationStatus = null } = {}, client = null) {
   const runner = client || db;
+  const locStatus = punchLocationStatus ? String(punchLocationStatus).slice(0, 30) : null;
   const res = await runner.query(
     `UPDATE public.service_jobs
      SET status = 'cancelled',
          notes = COALESCE($2, notes),
+         punch_location_status = COALESCE($3, punch_location_status),
          updated_at = CURRENT_TIMESTAMP
      WHERE id = $1 AND status NOT IN ('verified', 'cancelled')
      RETURNING *`,
-    [id, notes ? String(notes).trim() : null]
+    [id, notes ? String(notes).trim() : null, locStatus]
   );
   return res.rows[0] || null;
 }
