@@ -153,6 +153,16 @@ async function adminDeleteAttendanceLocation(id) {
   return { success: true, deleted, locations };
 }
 
+function formatStaffDesignation(designationId) {
+  const raw = String(designationId || 'cleaner').trim().toLowerCase();
+  if (!raw) return 'Cleaner';
+  return raw
+    .split(/[_\s-]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}
+
 async function adminGetStaffAttendance({
   startDate = null,
   endDate = null,
@@ -163,7 +173,7 @@ async function adminGetStaffAttendance({
   const sDate = startDate || today;
   const eDate = endDate || today;
 
-  const [logs, locations] = await Promise.all([
+  const [rawLogs, locations] = await Promise.all([
     repos.staffAttendance.queryAttendanceLogs({
       startDate: sDate,
       endDate: eDate,
@@ -172,6 +182,11 @@ async function adminGetStaffAttendance({
     }),
     repos.staffAttendance.listLocations({ activeOnly: true })
   ]);
+
+  const logs = rawLogs.map((row) => ({
+    ...row,
+    staff_designation: row.staff_designation || formatStaffDesignation(row.staff_designation_id)
+  }));
 
   const summary = {
     totalRecords: logs.length,

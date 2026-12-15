@@ -62,4 +62,63 @@ assert.deepStrictEqual(c4, { latitude: 25.3176, longitude: 82.9739 }, 'Should pa
 const c5 = staffAttendanceService.extractCoordsFromMapsUrl('25.32007, 82.98719');
 assert.deepStrictEqual(c5, { latitude: 25.32007, longitude: 82.98719 }, 'Should parse raw lat, lng');
 
-console.log('ALL STAFF ATTENDANCE QA TESTS PASSED!');
+// 6. Regression test: queryAttendanceLogs uses s.designation_id (not non-existent s.designation)
+(async () => {
+  let capturedSql = '';
+  const mockClient = {
+    query: async (sql) => {
+      capturedSql = sql;
+      return {
+        rows: [
+          {
+            id: 1,
+            staff_id: '00000000-0000-0000-0000-000000000001',
+            staff_code: 'STF-01',
+            staff_name: 'Raju',
+            staff_designation_id: 'supervisor',
+            attendance_date: '2026-12-15',
+            status: 'present',
+            checkin_at: '2026-12-15T03:30:00Z',
+            checkout_at: null,
+            checkin_geofence_status: 'not_configured',
+            checkout_geofence_status: 'not_configured'
+          }
+        ]
+      };
+    }
+  };
+
+  const rows = await staffAttendanceRepo.queryAttendanceLogs({
+    startDate: '2026-12-15',
+    endDate: '2026-12-15',
+    client: mockClient
+  });
+  assert.ok(capturedSql.includes('s.designation_id AS staff_designation_id'), 'SQL must select s.designation_id');
+  assert.ok(!/\bs\.designation\b(?!_id)/.test(capturedSql), 'SQL must not select non-existent s.designation');
+  assert.strictEqual(rows.length, 1);
+  assert.strictEqual(rows[0].staff_designation_id, 'supervisor');
+
+  // 7. adminGetStaffAttendance enriches staff_designation from staff_designation_id
+  const repos = require('../db/repositories');
+  const origQueryLogs = repos.staffAttendance.queryAttendanceLogs;
+  const origListLocs = repos.staffAttendance.listLocations;
+  repos.staffAttendance.queryAttendanceLogs = async () => rows;
+  repos.staffAttendance.listLocations = async () => [];
+  try {
+    const res = await staffAttendanceService.adminGetStaffAttendance({
+      startDate: '2026-12-15',
+      endDate: '2026-12-15'
+    });
+    assert.strictEqual(res.success, true);
+    assert.strictEqual(res.logs[0].staff_designation, 'Supervisor');
+    assert.strictEqual(res.summary.checkedInCount, 1);
+  } finally {
+    repos.staffAttendance.queryAttendanceLogs = origQueryLogs;
+    repos.staffAttendance.listLocations = origListLocs;
+  }
+
+  console.log('ALL STAFF ATTENDANCE QA TESTS PASSED!');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

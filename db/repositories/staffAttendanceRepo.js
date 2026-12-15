@@ -370,7 +370,7 @@ async function queryAttendanceLogs({
       s.staff_code AS staff_code,
       s.name AS staff_name,
       s.phone AS staff_phone,
-      s.designation AS staff_designation,
+      s.designation_id AS staff_designation_id,
       s.primary_device_id AS staff_primary_device_id,
       s.status AS staff_active
     FROM public.staff_attendance_logs l
