@@ -869,6 +869,9 @@
           showToast('Please select an unassigned vehicle.', 'warning');
           return;
         }
+        const submitBtn = addStopForm.querySelector('button[type="submit"]');
+        if (submitBtn?.disabled) return;
+        if (submitBtn) submitBtn.disabled = true;
         try {
           await apiRequest('addStopToRoute', {
             routeId,
@@ -886,6 +889,8 @@
           render();
         } catch (err) {
           showToast(err.message || 'Failed to add stop.', 'error');
+        } finally {
+          if (submitBtn) submitBtn.disabled = false;
         }
       });
     }
@@ -902,6 +907,9 @@
           showToast('Please select a destination route.', 'warning');
           return;
         }
+        const submitBtn = transferForm.querySelector('button[type="submit"]');
+        if (submitBtn?.disabled) return;
+        if (submitBtn) submitBtn.disabled = true;
         try {
           await apiRequest('moveStopBetweenRoutes', { sourceRouteId, targetRouteId, stopId });
           showToast('Stop transferred.', 'success');
@@ -912,6 +920,8 @@
           render();
         } catch (err) {
           showToast(err.message || 'Failed to transfer stop.', 'error');
+        } finally {
+          if (submitBtn) submitBtn.disabled = false;
         }
       });
     }

@@ -114,9 +114,9 @@ function needsPinRehash(storedValue) {
 async function ensureAdminUser(envPassword = null) {
   const count = await repos.adminUsers.countAdmins();
   if (count === 0) {
-    const password = (envPassword || process.env.ADMIN_PASSWORD || (process.env.NODE_ENV === 'production' ? '' : 'admin123')).trim();
+    const password = (envPassword || process.env.ADMIN_PASSWORD || '').trim();
     if (!password) {
-      throw new Error('[Auth] Cannot bootstrap admin user: ADMIN_PASSWORD environment variable is required in production.');
+      throw new Error('[Auth] ADMIN_PASSWORD environment variable is required. Set a strong admin password before starting the server.');
     }
     const hash = hashPasswordScrypt(password);
     return repos.adminUsers.createAdmin({

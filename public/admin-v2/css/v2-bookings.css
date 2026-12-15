@@ -369,10 +369,10 @@
   gap: 8px;
 }
 
-/* 5. SPLIT-VIEW WORKSPACE */
+/* 5. FULL-WIDTH QUEUE WORKSPACE (detail opens in centered sequential modal) */
 .cwp-v2-bk-split-view {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 370px;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   align-items: stretch;
   flex: 1 1 0%;
@@ -420,11 +420,11 @@
   z-index: 2;
   background: #f8fafc;
   color: #475569;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.03em;
-  padding: 8px 10px;
+  padding: 8px 7px;
   border-bottom: 1px solid #e2e8f0;
   text-align: left;
   white-space: nowrap;
@@ -490,7 +490,7 @@
 }
 
 .cwp-v2-bk-table tbody td {
-  padding: 5px 10px;
+  padding: 5px 7px;
   color: #1e293b;
   vertical-align: middle;
 }
@@ -509,7 +509,7 @@
 }
 
 .cwp-v2-bk-cell-truncate {
-  max-width: 170px;
+  max-width: 130px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -738,6 +738,9 @@
 #v2ModalFailBooking .cwp-v2-input,
 #v2ModalRescheduleBooking .cwp-v2-input,
 #v2ModalDueConsumables .cwp-v2-input {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  -moz-appearance: none !important;
   width: 100%;
   box-sizing: border-box;
   height: 42px;
@@ -757,6 +760,9 @@
 #v2ModalFailBooking .cwp-v2-select,
 #v2ModalRescheduleBooking .cwp-v2-select,
 #v2ModalDueConsumables .cwp-v2-select {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  -moz-appearance: none !important;
   width: 100%;
   box-sizing: border-box;
   height: 42px;
@@ -1474,4 +1480,116 @@
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+}
+
+/* Sequential Visit Detail & Customer Quick-View Modal Cards */
+.cwp-v2-bk-detail-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: #f8fafc;
+}
+
+.cwp-v2-bk-seq-step {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cwp-v2-bk-seq-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #0f172a;
+  padding-bottom: 6px;
+  border-bottom: 1px solid #f1f5f9;
+}
+
+.cwp-v2-bk-seq-num {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 11px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.cwp-v2-bk-seq-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+}
+
+@media (max-width: 640px) {
+  .cwp-v2-bk-seq-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.cwp-v2-bk-seq-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cwp-v2-bk-seq-k {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #64748b;
+}
+
+.cwp-v2-bk-seq-v {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #0f172a;
+  word-break: break-word;
+}
+
+.cwp-v2-bk-detail-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cwp-v2-bk-detail-modal-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cwp-v2-bk-cust-qv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cwp-v2-bk-cust-qv-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  font-size: 12px;
+  color: #334155;
 }

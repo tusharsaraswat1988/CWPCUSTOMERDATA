@@ -14,6 +14,8 @@
 
   let loginBound = false;
   let activeCaptchaId = null;
+  let previouslyFocusedElement = null;
+  let focusTrapHandler = null;
 
   function setCaptchaChallenge(captcha) {
     const box = document.getElementById('v2LoginCaptchaBox');
@@ -36,9 +38,50 @@
     }
   }
 
+  /* Focus trap for login dialog - keeps keyboard focus inside the gate */
+  function addFocusTrap(gate) {
+    if (!gate || focusTrapHandler) return;
+
+    focusTrapHandler = (e) => {
+      if (e.key !== 'Tab') return;
+
+      const focusable = gate.querySelectorAll(
+        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+      );
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (!first || !last) return;
+
+      if (e.shiftKey) {
+        if (document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else {
+        if (document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    gate.addEventListener('keydown', focusTrapHandler);
+  }
+
+  function removeFocusTrap(gate) {
+    if (!gate || !focusTrapHandler) return;
+    gate.removeEventListener('keydown', focusTrapHandler);
+    focusTrapHandler = null;
+  }
+
   function setShellInert(locked) {
     const appContainer = document.getElementById('v2AppContainer');
     const loginGate = document.getElementById('v2LoginGate');
+
+    if (locked) {
+      // Save the element that had focus before the dialog opened
+      previouslyFocusedElement = document.activeElement || document.body;
+    }
 
     if (appContainer) {
       appContainer.hidden = !!locked;
@@ -52,6 +95,20 @@
       loginGate.hidden = !locked;
       loginGate.style.display = locked ? 'flex' : 'none';
       loginGate.setAttribute('aria-hidden', locked ? 'false' : 'true');
+
+      if (locked) {
+        // Trap keyboard focus inside the login dialog
+        addFocusTrap(loginGate);
+      } else {
+        // Release focus trap and restore focus to the previous element
+        removeFocusTrap(loginGate);
+        if (previouslyFocusedElement && typeof previouslyFocusedElement.focus === 'function') {
+          setTimeout(() => {
+            try { previouslyFocusedElement.focus(); } catch (e) {}
+          }, 20);
+        }
+        previouslyFocusedElement = null;
+      }
     }
   }
 
@@ -91,6 +148,7 @@
     }
     setShellInert(true);
     bindLoginGate();
+    bindDetailModalDismiss();
     showLoginAlert(reasonMessage || '');
     focusPasswordInput();
   }
@@ -280,6 +338,7 @@
     }
 
     bindLoginGate();
+    bindDetailModalDismiss();
 
     if (window.CWP_ADMIN_V2.auth) {
       const session = await window.CWP_ADMIN_V2.auth.checkSession();
@@ -299,6 +358,42 @@
     document.addEventListener('DOMContentLoaded', start);
   } else {
     start();
+  }
+
+  function closeOpenDetailPopup() {
+    const selectors = [
+      { sel: '.cwp-v2-cust-split-view:not(.is-detail-closed)', btn: '#v2BtnCloseDetailPanel', fn: () => window.CWP_ADMIN_V2.customers?.closeDetailPanel?.() },
+      { sel: '.cwp-v2-ld-split-view:not(.is-detail-closed)', btn: '#v2LeadsDetailCloseBtn', fn: () => window.CWP_ADMIN_V2.leads?.closeDetailPanel?.() },
+      { sel: '.cwp-v2-cr-split-view:not(.is-detail-closed)', btn: '#v2CrDetailCloseBtn', fn: () => window.CWP_ADMIN_V2.cleanReports?.closeDetail?.() },
+      { sel: '.cwp-v2-sj-split-view:not(.is-detail-closed)', btn: '#v2SjDetailCloseBtn', fn: () => window.CWP_ADMIN_V2.specialJobs?.closeDetail?.() },
+      { sel: '.cwp-v2-staff-split-view:not(.is-detail-closed)', btn: '#v2StaffBtnCloseDetail', fn: () => window.CWP_ADMIN_V2.staff?.closeDetailPanel?.() }
+    ];
+    for (const item of selectors) {
+      const el = document.querySelector(item.sel);
+      if (el) {
+        const btn = document.querySelector(item.btn);
+        if (btn) btn.click();
+        else item.fn();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function bindDetailModalDismiss() {
+    document.addEventListener('click', (e) => {
+      const t = e.target;
+      if (!t || typeof t.matches !== 'function') return;
+      if (t.matches('.cwp-v2-cust-split-view:not(.is-detail-closed), .cwp-v2-ld-split-view:not(.is-detail-closed), .cwp-v2-cr-split-view:not(.is-detail-closed), .cwp-v2-sj-split-view:not(.is-detail-closed), .cwp-v2-staff-split-view:not(.is-detail-closed)')) {
+        closeOpenDetailPopup();
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        const hasOverlay = document.querySelector('.cwp-v2-overlay-backdrop.is-open');
+        if (!hasOverlay) closeOpenDetailPopup();
+      }
+    });
   }
 
   window.CWP_ADMIN_V2.app = {

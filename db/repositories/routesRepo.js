@@ -274,6 +274,15 @@ async function findActiveStopByVehicleId(vehicleId, client = null) {
   return res.rows[0] || null;
 }
 
+async function getSafeTempOffset(routeId, runner) {
+  const maxRes = await runner.query(
+    'SELECT COALESCE(MAX(sequence_order), 0) AS max_seq FROM public.route_stops WHERE route_id = $1',
+    [routeId]
+  );
+  const maxSeq = parseInt(maxRes.rows[0]?.max_seq, 10) || 0;
+  return Math.max(1000000, maxSeq + 1000);
+}
+
 async function recompactRouteStops(routeId, runner) {
   const stopsRes = await runner.query(
     `SELECT id FROM public.route_stops
@@ -282,10 +291,13 @@ async function recompactRouteStops(routeId, runner) {
     [routeId]
   );
   const ids = stopsRes.rows.map(r => r.id);
+  if (ids.length === 0) return;
+
+  const offset = await getSafeTempOffset(routeId, runner);
   for (let i = 0; i < ids.length; i++) {
     await runner.query(
       'UPDATE public.route_stops SET sequence_order = $1 WHERE id = $2',
-      [1000000 + i + 1, ids[i]]
+      [offset + i + 1, ids[i]]
     );
   }
   for (let i = 0; i < ids.length; i++) {
@@ -305,24 +317,44 @@ async function addStopToRoute({
   if (!routeId || !vehicleId) {
     throw new Error('routeId and vehicleId are required.');
   }
-  const runner = client || db;
-
-  let seq = sequenceOrder;
-  if (seq == null || isNaN(seq) || Number(seq) <= 0) {
+  const execute = async (runner) => {
     const maxRes = await runner.query(
       'SELECT COALESCE(MAX(sequence_order), 0) AS max_seq FROM public.route_stops WHERE route_id = $1 AND is_active = TRUE',
       [routeId]
     );
-    seq = (parseInt(maxRes.rows[0]?.max_seq, 10) || 0) + 1;
-  }
+    const maxActiveSeq = parseInt(maxRes.rows[0]?.max_seq, 10) || 0;
+    const requestedSeq = sequenceOrder != null && !isNaN(sequenceOrder) && Number(sequenceOrder) > 0
+      ? Number(sequenceOrder)
+      : null;
 
-  const res = await runner.query(
-    `INSERT INTO public.route_stops (route_id, vehicle_id, booking_id, sequence_order, is_active)
-     VALUES ($1, $2, $3, $4, TRUE)
-     RETURNING *`,
-    [routeId, vehicleId, bookingId || null, Number(seq)]
-  );
-  return res.rows[0];
+    // Insert at maxActiveSeq + 1 first so an explicit sequenceOrder never collides with an occupied slot
+    const insertSeq = requestedSeq && requestedSeq > maxActiveSeq ? requestedSeq : maxActiveSeq + 1;
+    const res = await runner.query(
+      `INSERT INTO public.route_stops (route_id, vehicle_id, booking_id, sequence_order, is_active)
+       VALUES ($1, $2, $3, $4, TRUE)
+       RETURNING *`,
+      [routeId, vehicleId, bookingId || null, insertSeq]
+    );
+    const inserted = res.rows[0];
+
+    if (requestedSeq && requestedSeq <= maxActiveSeq) {
+      const stopsRes = await runner.query(
+        `SELECT id FROM public.route_stops
+         WHERE route_id = $1 AND is_active = TRUE AND id <> $2
+         ORDER BY sequence_order ASC, created_at ASC`,
+        [routeId, inserted.id]
+      );
+      const orderedIds = stopsRes.rows.map(r => r.id);
+      const insertIdx = Math.min(Math.max(0, requestedSeq - 1), orderedIds.length);
+      orderedIds.splice(insertIdx, 0, inserted.id);
+      await reorderStops(routeId, orderedIds, runner);
+      const refreshed = await runner.query('SELECT * FROM public.route_stops WHERE id = $1 LIMIT 1', [inserted.id]);
+      return refreshed.rows[0] || inserted;
+    }
+
+    return inserted;
+  };
+  return client ? execute(client) : db.withTransaction(execute);
 }
 
 async function removeStopFromRoute(stopId, client = null) {
@@ -353,11 +385,7 @@ async function moveStopBetweenRoutes(stopId, targetRouteId, sequenceOrder = null
 
     // Move stop to a guaranteed collision-free positive temporary sequence_order first
     // so uq_route_stops_active_seq never fires when moving to an occupied target position.
-    const maxRes = await runner.query(
-      'SELECT COALESCE(MAX(sequence_order), 0) AS max_seq FROM public.route_stops WHERE route_id = $1 AND is_active = TRUE',
-      [targetRouteId]
-    );
-    const tempSeq = (parseInt(maxRes.rows[0]?.max_seq, 10) || 0) + 1000000;
+    const tempSeq = await getSafeTempOffset(targetRouteId, runner);
 
     await runner.query(
       `UPDATE public.route_stops
@@ -384,10 +412,11 @@ async function moveStopBetweenRoutes(stopId, targetRouteId, sequenceOrder = null
       const insertIdx = Math.min(Math.max(0, requestedPos), orderedIds.length);
       orderedIds.splice(insertIdx, 0, stopId);
 
+      const offset = await getSafeTempOffset(targetRouteId, runner);
       for (let i = 0; i < orderedIds.length; i++) {
         await runner.query(
           'UPDATE public.route_stops SET sequence_order = $1 WHERE id = $2',
-          [1000000 + i + 1, orderedIds[i]]
+          [offset + i + 1, orderedIds[i]]
         );
       }
       for (let i = 0; i < orderedIds.length; i++) {
@@ -412,21 +441,46 @@ async function reorderStops(routeId, orderedStopIds = [], client = null) {
   if (!Array.isArray(orderedStopIds) || orderedStopIds.length === 0) return [];
 
   const execute = async (runner) => {
+    const activeRes = await runner.query(
+      `SELECT id FROM public.route_stops
+       WHERE route_id = $1 AND is_active = TRUE
+       ORDER BY sequence_order ASC, created_at ASC`,
+      [routeId]
+    );
+    const activeSet = new Set(activeRes.rows.map(r => r.id));
+    const seen = new Set();
+    const finalOrder = [];
+
+    for (const id of orderedStopIds) {
+      if (activeSet.has(id) && !seen.has(id)) {
+        seen.add(id);
+        finalOrder.push(id);
+      }
+    }
+    for (const row of activeRes.rows) {
+      if (!seen.has(row.id)) {
+        seen.add(row.id);
+        finalOrder.push(row.id);
+      }
+    }
+    if (finalOrder.length === 0) return [];
+
     // Use high positive offset because CHECK (sequence_order > 0) forbids negatives
-    for (let i = 0; i < orderedStopIds.length; i++) {
+    const offset = await getSafeTempOffset(routeId, runner);
+    for (let i = 0; i < finalOrder.length; i++) {
       await runner.query(
         'UPDATE public.route_stops SET sequence_order = $1 WHERE id = $2 AND route_id = $3 AND is_active = TRUE',
-        [1000000 + i + 1, orderedStopIds[i], routeId]
+        [offset + i + 1, finalOrder[i], routeId]
       );
     }
     const updated = [];
-    for (let i = 0; i < orderedStopIds.length; i++) {
+    for (let i = 0; i < finalOrder.length; i++) {
       const res = await runner.query(
         `UPDATE public.route_stops
          SET sequence_order = $1, updated_at = CURRENT_TIMESTAMP
          WHERE id = $2 AND route_id = $3 AND is_active = TRUE
          RETURNING *`,
-        [i + 1, orderedStopIds[i], routeId]
+        [i + 1, finalOrder[i], routeId]
       );
       if (res.rows[0]) updated.push(res.rows[0]);
     }

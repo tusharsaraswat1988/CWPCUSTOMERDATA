@@ -4275,3 +4275,71 @@ body.cwp-v2-modal-open {
     grid-template-columns: 1fr;
   }
 }
+
+/* =========================================================================
+   PHASE 2: UNIFIED CENTERED POPUP DIALOGS FOR ALL DETAIL PANELS
+   Replaces right-side split-view drawers across Customers, Leads,
+   Daily Cleaning Status, Other Cleaning Status, and Staff.
+   ========================================================================= */
+.cwp-v2-view .cwp-v2-cust-split-view,
+.cwp-v2-view .cwp-v2-ld-split-view,
+.cwp-v2-view .cwp-v2-cr-split-view,
+.cwp-v2-view .cwp-v2-sj-split-view,
+.cwp-v2-view .cwp-v2-staff-split-view {
+  grid-template-columns: minmax(0, 1fr) !important;
+}
+
+.cwp-v2-view .cwp-v2-staff-detail-backdrop {
+  display: none !important;
+}
+
+.cwp-v2-view .cwp-v2-cust-split-view:not(.is-detail-closed)::before,
+.cwp-v2-view .cwp-v2-ld-split-view:not(.is-detail-closed)::before,
+.cwp-v2-view .cwp-v2-cr-split-view:not(.is-detail-closed)::before,
+.cwp-v2-view .cwp-v2-sj-split-view:not(.is-detail-closed)::before,
+.cwp-v2-view .cwp-v2-staff-split-view:not(.is-detail-closed)::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.5);
+  backdrop-filter: blur(2px);
+  z-index: 1190;
+}
+
+.cwp-v2-view .cwp-v2-cust-split-view:not(.is-detail-closed) > .cwp-v2-cust-detail-panel,
+.cwp-v2-view .cwp-v2-ld-split-view:not(.is-detail-closed) > .cwp-v2-ld-detail-panel,
+.cwp-v2-view .cwp-v2-cr-split-view:not(.is-detail-closed) > .cwp-v2-cr-detail-panel,
+.cwp-v2-view .cwp-v2-sj-split-view:not(.is-detail-closed) > .cwp-v2-sj-detail-panel,
+.cwp-v2-view .cwp-v2-staff-split-view:not(.is-detail-closed) > .cwp-v2-staff-detail-panel {
+  position: fixed !important;
+  top: 50% !important;
+  left: 50% !important;
+  right: auto !important;
+  bottom: auto !important;
+  transform: translate(-50%, -50%) !important;
+  width: min(820px, calc(100vw - 32px)) !important;
+  max-width: none !important;
+  max-height: 86vh !important;
+  height: auto !important;
+  min-height: 220px;
+  z-index: 1200 !important;
+  margin: 0 !important;
+  border: 1px solid #cbd5e1 !important;
+  border-radius: 14px !important;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.28) !important;
+  background: #ffffff !important;
+  display: flex !important;
+  flex-direction: column !important;
+  overflow: hidden !important;
+}
+
+.cwp-v2-view .cwp-v2-cust-split-view:not(.is-detail-closed) > .cwp-v2-cust-detail-panel > .cwp-v2-cust-detail-scroll,
+.cwp-v2-view .cwp-v2-ld-split-view:not(.is-detail-closed) > .cwp-v2-ld-detail-panel > .cwp-v2-ld-detail-scroll,
+.cwp-v2-view .cwp-v2-cr-split-view:not(.is-detail-closed) > .cwp-v2-cr-detail-panel > .cwp-v2-cr-detail-scroll,
+.cwp-v2-view .cwp-v2-sj-split-view:not(.is-detail-closed) > .cwp-v2-sj-detail-panel > .cwp-v2-sj-detail-scroll,
+.cwp-v2-view .cwp-v2-staff-split-view:not(.is-detail-closed) > .cwp-v2-staff-detail-panel > .cwp-v2-staff-detail-scroll,
+.cwp-v2-view .cwp-v2-cust-split-view:not(.is-detail-closed) > .cwp-v2-cust-detail-panel > #v2CustDetailContent {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+}

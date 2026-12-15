@@ -770,7 +770,7 @@
   function updateKpis() {
     const list = state.allBookings.filter(b =>
       matchesServiceFilter(b, state.filters.services) &&
-      matchesDateFilter(b.scheduledDate)
+      matchesDateFilter(b.scheduledDate, b)
     );
     const total = list.length;
     const unassigned = list.filter(isUnassignedBooking).length;
@@ -804,6 +804,7 @@
   }
 
   function applyFiltersAndRender() {
+    updateKpis();
     const q = state.searchQuery.trim().toLowerCase();
     const { status, services, staffs, route } = state.filters;
 
@@ -1122,11 +1123,12 @@
               </div>`
             : '';
 
+          const displayServiceTitle = String(entry.serviceType || catBadge.label).replace(/\s+(?:p|pkg)-mx0[a-z0-9-]+$/i, '').trim() || catBadge.label;
           return `
             <div class="cwp-v2-bk-cw-row" style="flex-wrap:wrap;">
               <div class="cwp-v2-bk-cw-row-main">
-                <div class="cwp-v2-bk-cw-row-title">
-                  <span>${escapeHtml(entry.serviceType || catBadge.label)}</span>
+                <div class="cwp-v2-bk-cw-row-title" title="${escapeHtml(entry.serviceType || '')}">
+                  <span>${escapeHtml(displayServiceTitle)}</span>
                   <span style="font-size:10px; font-weight:600; padding:1px 7px; border-radius:999px; background:${catBadge.bg}; color:${catBadge.color};">${escapeHtml(catBadge.label)}</span>
                   <span class="cwp-v2-bk-status ${statusCls}">${escapeHtml(isCentral && entry.status === 'completed' ? 'completed' : rawSt)}</span>
                 </div>
@@ -1142,9 +1144,8 @@
         <div class="cwp-v2-bk-cw-card">
           <div class="cwp-v2-bk-cw-head">
             <div class="cwp-v2-bk-cw-cust-info">
-              <div class="cwp-v2-bk-cw-cust-name">
+              <div class="cwp-v2-bk-cw-cust-name" title="${escapeHtml(g.customerCode || g.customerId || '')}">
                 <span>${escapeHtml(g.customerName)}</span>
-                ${g.customerCode ? `<span class="cwp-v2-badge is-neutral" style="font-size:10.5px;">${escapeHtml(g.customerCode)}</span>` : ''}
                 <span class="cwp-v2-badge is-info" style="font-size:10.5px;">${g.entries.length} Booking${g.entries.length === 1 ? '' : 's'}${activeCount ? ` (${activeCount} active)` : ''}</span>
               </div>
               <div class="cwp-v2-bk-cw-cust-meta">${escapeHtml([g.customerPhone, g.address].filter(Boolean).join(' · ') || '—')}</div>
@@ -1348,14 +1349,20 @@
   }
 
   // -------------------------------------------------------------------------
-  // DISMISSIBLE DETAIL PANEL
+  // SEQUENTIAL VISIT / JOB DETAIL MODAL
   // -------------------------------------------------------------------------
   function openDetail(jobId) {
-    state.selectedBookingId = jobId;
-    const split = document.getElementById('v2BkSplitView');
-    if (split) split.classList.remove('is-detail-closed');
+    const b = state.allBookings.find(item => String(item.id || item.jobId) === String(jobId));
+    if (!b) {
+      showToast('Visit details could not be loaded for this booking.', 'warning');
+      return;
+    }
+    state.selectedBookingId = b.id || b.jobId;
     renderDetailPanel();
     renderTable();
+    if (window.CWP_ADMIN_V2.overlay) {
+      window.CWP_ADMIN_V2.overlay.open('v2ModalBkDetail');
+    }
   }
 
   function consumePendingNavigation() {
@@ -1429,8 +1436,9 @@
 
   function closeDetail() {
     state.selectedBookingId = null;
-    const split = document.getElementById('v2BkSplitView');
-    if (split) split.classList.add('is-detail-closed');
+    if (window.CWP_ADMIN_V2.overlay) {
+      window.CWP_ADMIN_V2.overlay.close('v2ModalBkDetail');
+    }
     renderTable();
   }
 
@@ -1455,17 +1463,17 @@
 
     headerEl.innerHTML = `
       <div style="min-width:0;">
-        <div style="font-size:14.5px; font-weight:700; color:#0f172a; display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+        <h2 id="v2BkDetailModalTitle" class="cwp-v2-modal-title" style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
           <span>${escapeHtml(b.customerName || 'Customer')}</span>
-          ${hasPaymentDeniedHistory ? '<span class="cwp-v2-bk-payment-denied-badge" title="Customer has a prior payment denial record"><span class="material-symbols-outlined" style="font-size:13px;" aria-hidden="true">warning</span>Payment Denied History</span>' : ''}
-        </div>
-        <div style="font-size:11.5px; color:#64748b; margin-top:2px;">
-          ${b.customerPhone || b.phone ? `${escapeHtml(b.customerPhone || b.phone)} &bull; ` : ''}
           <span class="cwp-v2-bk-status ${stMeta.cls}">${escapeHtml(stMeta.label)}</span>
+          ${hasPaymentDeniedHistory ? '<span class="cwp-v2-bk-payment-denied-badge" title="Customer has a prior payment denial record"><span class="material-symbols-outlined" style="font-size:13px;" aria-hidden="true">warning</span>Payment Denied History</span>' : ''}
+        </h2>
+        <div style="font-size:12px; color:#64748b; margin-top:2px;">
+          ${escapeHtml(b.serviceType || b.serviceCategory || 'Service Visit')}${b.customerPhone || b.phone ? ` &bull; ${escapeHtml(b.customerPhone || b.phone)}` : ''}
         </div>
       </div>
-      <button type="button" id="v2BkDetailCloseBtn" class="cwp-v2-btn cwp-v2-btn-ghost cwp-v2-btn-sm" aria-label="Close booking details" title="Close detail panel">
-        <span class="material-symbols-outlined" style="font-size:18px;">close</span>
+      <button type="button" id="v2BkDetailCloseBtn" class="cwp-v2-modal-close-btn" data-overlay-close aria-label="Close visit detail modal">
+        <span class="material-symbols-outlined" aria-hidden="true">close</span>
       </button>
     `;
 
@@ -1477,40 +1485,48 @@
       : '—';
 
     scrollEl.innerHTML = `
-      <div class="cwp-v2-bk-detail-section">
-        <div class="cwp-v2-bk-detail-section-title">Customer &amp; Asset</div>
-        <div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Phone</span><span class="cwp-v2-bk-detail-v">${escapeHtml(b.customerPhone || '—')}</span></div>
-        <div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Asset</span><span class="cwp-v2-bk-detail-v">${escapeHtml(b.panelCount ? `${b.panelCount} Solar Panels` : (b.assetType === 'solar' || b.serviceCategoryId === 'solar_cleaning' ? 'Solar Installation' : (b.vehicle || '—')))}</span></div>
-        ${b.seaterType ? `<div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Seater</span><span class="cwp-v2-bk-detail-v">${escapeHtml(b.seaterType === '5_plus_seater' ? '5+ Seater' : '5 Seater')}</span></div>` : ''}
+      <div class="cwp-v2-bk-seq-step">
+        <div class="cwp-v2-bk-seq-head">
+          <span class="cwp-v2-bk-seq-num">1</span>
+          <span>Customer &amp; Asset</span>
+        </div>
+        <div class="cwp-v2-bk-seq-grid">
+          <div class="cwp-v2-bk-seq-kv"><span class="cwp-v2-bk-seq-k">Customer</span><span class="cwp-v2-bk-seq-v">${escapeHtml(b.customerName || '—')}</span></div>
+          <div class="cwp-v2-bk-seq-kv"><span class="cwp-v2-bk-seq-k">Phone</span><span class="cwp-v2-bk-seq-v">${escapeHtml(b.customerPhone || '—')}</span></div>
+          <div class="cwp-v2-bk-seq-kv"><span class="cwp-v2-bk-seq-k">Asset</span><span class="cwp-v2-bk-seq-v">${escapeHtml(b.panelCount ? `${b.panelCount} Solar Panels` : (b.assetType === 'solar' || b.serviceCategoryId === 'solar_cleaning' ? 'Solar Installation' : (b.vehicle || '—')))}</span></div>
+          ${b.seaterType ? `<div class="cwp-v2-bk-seq-kv"><span class="cwp-v2-bk-seq-k">Seater</span><span class="cwp-v2-bk-seq-v">${escapeHtml(b.seaterType === '5_plus_seater' ? '5+ Seater' : '5 Seater')}</span></div>` : ''}
+        </div>
       </div>
 
-      <div class="cwp-v2-bk-detail-section">
-        <div class="cwp-v2-bk-detail-section-title">Service &amp; Schedule</div>
-        <div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Category</span><span class="cwp-v2-bk-detail-v">${escapeHtml(b.serviceCategory || '—')}</span></div>
-        <div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Service</span><span class="cwp-v2-bk-detail-v">${escapeHtml(b.serviceType || '—')}</span></div>
-        ${b.packageCode ? `<div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Package</span><span class="cwp-v2-bk-detail-v">${escapeHtml(b.packageCode)}</span></div>` : ''}
-        <div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Date</span><span class="cwp-v2-bk-detail-v">${escapeHtml(formatDateDisplay(b.scheduledDate))}</span></div>
-        <div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Time Slot</span><span class="cwp-v2-bk-detail-v">${escapeHtml(b.scheduledTime || 'Not specified')}</span></div>
+      <div class="cwp-v2-bk-seq-step">
+        <div class="cwp-v2-bk-seq-head">
+          <span class="cwp-v2-bk-seq-num">2</span>
+          <span>Service, Schedule &amp; Location</span>
+        </div>
+        <div class="cwp-v2-bk-seq-grid">
+          <div class="cwp-v2-bk-seq-kv"><span class="cwp-v2-bk-seq-k">Service</span><span class="cwp-v2-bk-seq-v">${escapeHtml(b.serviceType || '—')}${b.serviceCategory ? ` (${escapeHtml(b.serviceCategory)})` : ''}</span></div>
+          <div class="cwp-v2-bk-seq-kv"><span class="cwp-v2-bk-seq-k">Date &amp; Slot</span><span class="cwp-v2-bk-seq-v">${escapeHtml(formatDateDisplay(b.scheduledDate))} &bull; ${escapeHtml(b.scheduledTime || 'Not specified')}</span></div>
+          ${b.packageCode ? `<div class="cwp-v2-bk-seq-kv"><span class="cwp-v2-bk-seq-k">Package</span><span class="cwp-v2-bk-seq-v">${escapeHtml(b.packageCode)}</span></div>` : ''}
+          <div class="cwp-v2-bk-seq-kv"><span class="cwp-v2-bk-seq-k">Area / Route</span><span class="cwp-v2-bk-seq-v">${escapeHtml(b.routeName || '—')}</span></div>
+          <div class="cwp-v2-bk-seq-kv" style="grid-column: 1 / -1;"><span class="cwp-v2-bk-seq-k">Address &amp; Map</span><span class="cwp-v2-bk-seq-v">${escapeHtml(b.address || '—')}${b.parkingDetails ? ` · Parking: ${escapeHtml(b.parkingDetails)}` : ''}${b.googleMapsUrl ? ` · ${mapsHtml}` : ''}</span></div>
+        </div>
       </div>
 
-      <div class="cwp-v2-bk-detail-section">
-        <div class="cwp-v2-bk-detail-section-title">Location &amp; Route</div>
-        <div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Address</span><span class="cwp-v2-bk-detail-v">${escapeHtml(b.address || '—')}</span></div>
-        <div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Route</span><span class="cwp-v2-bk-detail-v">${escapeHtml(b.routeName || '—')}</span></div>
-        ${b.parkingDetails ? `<div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Parking</span><span class="cwp-v2-bk-detail-v">${escapeHtml(b.parkingDetails)}</span></div>` : ''}
-        <div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Map</span><span class="cwp-v2-bk-detail-v">${mapsHtml}</span></div>
-      </div>
-
-      <div class="cwp-v2-bk-detail-section">
-        <div class="cwp-v2-bk-detail-section-title">Assignment &amp; Timeline</div>
-        <div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Staff</span><span class="cwp-v2-bk-detail-v">${escapeHtml(unassigned ? 'Unassigned' : (b.staffName || b.staffId))}</span></div>
-        <div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Assigned At</span><span class="cwp-v2-bk-detail-v">${escapeHtml(formatDateTimeDisplay(b.assignedAt))}</span></div>
-        ${b.enrolledAt ? `<div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Accepted At</span><span class="cwp-v2-bk-detail-v">${escapeHtml(formatDateTimeDisplay(b.enrolledAt))}</span></div>` : ''}
-        <div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Started At</span><span class="cwp-v2-bk-detail-v">${escapeHtml(formatDateTimeDisplay(b.startedAt))}</span></div>
-        <div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Completed At</span><span class="cwp-v2-bk-detail-v">${escapeHtml(formatDateTimeDisplay(b.completedAt))}</span></div>
-        ${b.verifiedAt ? `<div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Verified At</span><span class="cwp-v2-bk-detail-v">${escapeHtml(formatDateTimeDisplay(b.verifiedAt))}</span></div>` : ''}
-        ${b.specialInstructions ? `<div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Instructions</span><span class="cwp-v2-bk-detail-v">${escapeHtml(b.specialInstructions)}</span></div>` : ''}
-        ${b.completionNotes ? `<div class="cwp-v2-bk-detail-kv"><span class="cwp-v2-bk-detail-k">Notes</span><span class="cwp-v2-bk-detail-v">${escapeHtml(b.completionNotes)}</span></div>` : ''}
+      <div class="cwp-v2-bk-seq-step">
+        <div class="cwp-v2-bk-seq-head">
+          <span class="cwp-v2-bk-seq-num">3</span>
+          <span>Staff Assignment &amp; Timeline</span>
+        </div>
+        <div class="cwp-v2-bk-seq-grid">
+          <div class="cwp-v2-bk-seq-kv"><span class="cwp-v2-bk-seq-k">Assigned Staff</span><span class="cwp-v2-bk-seq-v">${escapeHtml(unassigned ? 'Unassigned' : (b.staffName || b.staffId))}</span></div>
+          <div class="cwp-v2-bk-seq-kv"><span class="cwp-v2-bk-seq-k">Assigned At</span><span class="cwp-v2-bk-seq-v">${escapeHtml(formatDateTimeDisplay(b.assignedAt))}</span></div>
+          ${b.enrolledAt ? `<div class="cwp-v2-bk-seq-kv"><span class="cwp-v2-bk-seq-k">Accepted At</span><span class="cwp-v2-bk-seq-v">${escapeHtml(formatDateTimeDisplay(b.enrolledAt))}</span></div>` : ''}
+          ${b.startedAt ? `<div class="cwp-v2-bk-seq-kv"><span class="cwp-v2-bk-seq-k">Started At</span><span class="cwp-v2-bk-seq-v">${escapeHtml(formatDateTimeDisplay(b.startedAt))}</span></div>` : ''}
+          ${b.completedAt ? `<div class="cwp-v2-bk-seq-kv"><span class="cwp-v2-bk-seq-k">Completed At</span><span class="cwp-v2-bk-seq-v">${escapeHtml(formatDateTimeDisplay(b.completedAt))}</span></div>` : ''}
+          ${b.verifiedAt ? `<div class="cwp-v2-bk-seq-kv"><span class="cwp-v2-bk-seq-k">Verified At</span><span class="cwp-v2-bk-seq-v">${escapeHtml(formatDateTimeDisplay(b.verifiedAt))}</span></div>` : ''}
+          ${b.specialInstructions ? `<div class="cwp-v2-bk-seq-kv" style="grid-column: 1 / -1;"><span class="cwp-v2-bk-seq-k">Instructions</span><span class="cwp-v2-bk-seq-v">${escapeHtml(b.specialInstructions)}</span></div>` : ''}
+          ${b.completionNotes ? `<div class="cwp-v2-bk-seq-kv" style="grid-column: 1 / -1;"><span class="cwp-v2-bk-seq-k">Completion Notes</span><span class="cwp-v2-bk-seq-v">${escapeHtml(b.completionNotes)}</span></div>` : ''}
+        </div>
       </div>
       ${(() => {
         const bPhotos = Array.isArray(b.beforePhotos) ? b.beforePhotos : [];
@@ -1526,8 +1542,11 @@
           </a>`;
         };
         return `
-          <div class="cwp-v2-bk-detail-section">
-            <div class="cwp-v2-bk-detail-section-title">Photo Proof (${bPhotos.length} Before &bull; ${aPhotos.length} After)</div>
+          <div class="cwp-v2-bk-seq-step">
+            <div class="cwp-v2-bk-seq-head">
+              <span class="cwp-v2-bk-seq-num">4</span>
+              <span>Photo Proof (${bPhotos.length} Before &bull; ${aPhotos.length} After)</span>
+            </div>
             <div style="display:flex; flex-wrap:wrap; gap:8px;">
               ${bPhotos.map((u, i) => renderThumb(u, `Before ${i + 1}`)).join('')}
               ${aPhotos.map((u, i) => renderThumb(u, `After ${i + 1}`)).join('')}
@@ -1640,7 +1659,12 @@
         </button>
       `;
     }
-    actionsEl.innerHTML = btns || '<span style="font-size:12px; color:#64748b;">Terminal state — no further actions</span>';
+    actionsEl.innerHTML = `
+      <button type="button" class="cwp-v2-btn cwp-v2-btn-secondary cwp-v2-btn-sm" data-detail-act="close" data-overlay-close>Close</button>
+      <div class="cwp-v2-bk-detail-modal-footer-actions">
+        ${btns || '<span style="font-size:12px; color:#64748b;">Terminal state — no further actions</span>'}
+      </div>
+    `;
   }
 
   // -------------------------------------------------------------------------
@@ -2178,6 +2202,10 @@
     state.customerSolarInstallations = [];
     const form = document.getElementById('v2BkCreateForm');
     if (form) form.reset();
+    const createTitleEl = document.getElementById('v2BkCreateModalTitle');
+    const createSubEl = document.getElementById('v2BkCreateModalSubtitle');
+    if (createTitleEl) createTitleEl.textContent = 'New Service Booking';
+    if (createSubEl) createSubEl.textContent = 'Schedule on-demand Car Wash, Detailing, or Solar Cleaning';
 
     const searchInp = document.getElementById('v2BkCreateCustomerSearch');
     if (searchInp) searchInp.value = '';
@@ -2247,6 +2275,10 @@
     }
     await openCreateModal(customerId || '');
     if (bookingId) {
+      const createTitleEl = document.getElementById('v2BkCreateModalTitle');
+      const createSubEl = document.getElementById('v2BkCreateModalSubtitle');
+      if (createTitleEl) createTitleEl.textContent = 'Schedule Package Visit';
+      if (createSubEl) createSubEl.textContent = 'Redeem an included visit from the active package';
       applyPackageEntitlement(bookingId);
       setCreateWizardStep(3);
     }
@@ -3149,6 +3181,10 @@
 
     const form = document.getElementById('v2BkCancelForm');
     if (form) form.reset();
+    const createTitleEl = document.getElementById('v2BkCreateModalTitle');
+    const createSubEl = document.getElementById('v2BkCreateModalSubtitle');
+    if (createTitleEl) createTitleEl.textContent = 'New Service Booking';
+    if (createSubEl) createSubEl.textContent = 'Schedule on-demand Car Wash, Detailing, or Solar Cleaning';
 
     document.querySelectorAll('#v2BkCancelReasonChips .cwp-v2-bk-reason-chip').forEach(chip => {
       chip.classList.remove('is-active');
@@ -3255,6 +3291,10 @@
     state.failModal.jobId = jobId;
     const form = document.getElementById('v2BkFailForm');
     if (form) form.reset();
+    const createTitleEl = document.getElementById('v2BkCreateModalTitle');
+    const createSubEl = document.getElementById('v2BkCreateModalSubtitle');
+    if (createTitleEl) createTitleEl.textContent = 'New Service Booking';
+    if (createSubEl) createSubEl.textContent = 'Schedule on-demand Car Wash, Detailing, or Solar Cleaning';
     if (window.CWP_ADMIN_V2.overlay) {
       window.CWP_ADMIN_V2.overlay.open('v2ModalFailBooking');
     }
@@ -3336,22 +3376,12 @@
       const profileBtn = e.target.closest('[data-bk-cw-profile]');
       if (profileBtn) {
         const cid = profileBtn.getAttribute('data-bk-cw-profile');
-        if (window.CWP_ADMIN_V2.shell && typeof window.CWP_ADMIN_V2.shell.navigateTo === 'function') {
-          window.CWP_ADMIN_V2.shell.navigateTo('records');
-        }
-        if (window.CWP_ADMIN_V2.customers && typeof window.CWP_ADMIN_V2.customers.selectCustomer === 'function') {
-          window.CWP_ADMIN_V2.customers.selectCustomer(cid);
-        }
+        openCustomerQuickViewModal(cid);
         return;
       }
       const openJobBtn = e.target.closest('[data-bk-cw-open-job]');
       if (openJobBtn) {
         const jid = openJobBtn.getAttribute('data-bk-cw-open-job');
-        setViewMode('queue');
-        state.filters.datePreset = 'all';
-        state.filters.status = 'all';
-        syncDateFilterUi();
-        applyFiltersAndRender();
         openDetail(jid);
       }
     });
@@ -3718,6 +3748,7 @@
       if (!btn) return;
       const act = btn.getAttribute('data-detail-act');
       const jobId = btn.getAttribute('data-job-id');
+      if (act === 'close') { closeDetail(); return; }
       if (act === 'assign') openAssignModal([jobId]);
       else if (act === 'manage-route') openRoutePlanForBooking(btn.getAttribute('data-route-id'));
       else if (act === 'edit-booking') openEditBookingModal(jobId);
@@ -4162,12 +4193,14 @@
       }
 
       let locations = [];
-      try {
-        const profRes = await window.CWP_ADMIN_V2.api.request('getCustomerProfile', { customerId: b.customer_id });
-        const profile = (profRes && profRes.profile) ? profRes.profile : (profRes || {});
-        locations = (profile.addresses || profile.locations || []).filter(l => l.is_active !== false);
-      } catch (_e) {
-        locations = [];
+      if (b.customer_id && state.customerMap[b.customer_id]) {
+        try {
+          const profRes = await window.CWP_ADMIN_V2.api.request('getCustomerProfile', { customerId: b.customer_id });
+          const profile = (profRes && profRes.profile) ? profRes.profile : (profRes || {});
+          locations = (profile.addresses || profile.locations || []).filter(l => l.is_active !== false);
+        } catch (_e) {
+          locations = [];
+        }
       }
 
       const usedCount = Math.max(0, Number(b.total_count ?? 0) - Number(b.remaining_count ?? 0));
@@ -4213,12 +4246,18 @@
       const resolvedCat = String(b.resolved_category || b.service_category || '').toLowerCase();
       const pkgSel = document.getElementById('v2BkEditPackageId');
       if (pkgSel) {
-        const compatPkgs = (state.seePackages || []).filter(p => {
+        let compatPkgs = (state.seePackages || []).filter(p => {
           if (!p) return false;
           if (String(p.id) === String(b.package_id)) return true;
           if (p.is_active === false) return false;
           return isSolar ? Boolean(p.includes_solar) : Boolean(p.includes_car && !p.includes_solar);
         });
+        if (compatPkgs.length === 0) {
+          compatPkgs = (state.seePackages || []).filter(p => p && p.is_active !== false);
+        }
+        if (b.package_id && !compatPkgs.some(p => String(p.id) === String(b.package_id))) {
+          compatPkgs = [{ id: b.package_id, name: b.package_name || b.package_id, validity_days: b.validity_days || 30 }, ...compatPkgs];
+        }
         pkgSel.innerHTML = '<option value="">Select package…</option>' + compatPkgs.map(p =>
           `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)} (${p.validity_days || 30}d)</option>`
         ).join('');
@@ -4483,12 +4522,139 @@
     });
   }
 
+  async function openCustomerQuickViewModal(customerId) {
+    const cid = String(customerId || '').trim();
+    if (!cid) return;
+
+    const titleEl = document.getElementById('v2BkCustQuickTitle');
+    const subEl = document.getElementById('v2BkCustQuickSubtitle');
+    const bodyEl = document.getElementById('v2BkCustQuickBody');
+    const createBtn = document.getElementById('v2BkCustQuickCreateBtn');
+    const openFullBtn = document.getElementById('v2BkCustQuickOpenFullBtn');
+    if (!bodyEl) return;
+
+    const cached = state.customerMap[cid] || null;
+    const custCentralBookings = (state.rawCentralBookings || []).filter(b => String(b.customer_id) === cid);
+    const custOneOffJobs = (state.allBookings || []).filter(b => String(b.customerId) === cid && !b.isCentralBooking && !b.bookingId);
+    const custBookings = [
+      ...custCentralBookings.map(b => ({
+        title: b.package_name || b.service_name || 'Booking',
+        date: b.start_date,
+        usage: b.total_count > 0 ? `${Number(b.remaining_count ?? 0)}/${Number(b.total_count)} left` : '',
+        status: b.status || 'active'
+      })),
+      ...custOneOffJobs.map(j => ({
+        title: j.serviceType || j.serviceCategory || 'Service Visit',
+        date: j.scheduledDate,
+        usage: j.scheduledTime || '',
+        status: normalizeStatus(j.status, j.staffId, j.staffName)
+      }))
+    ];
+    const firstBk = custCentralBookings[0] || (state.allBookings || []).find(b => String(b.customerId) === cid) || null;
+    const fallbackName = cached?.name || cached?.customerName || firstBk?.customer_name || firstBk?.customerName || 'Customer';
+    const fallbackPhone = cached?.phone || cached?.customerPhone || firstBk?.customer_phone || firstBk?.customerPhone || '';
+
+    if (titleEl) titleEl.textContent = fallbackName;
+    if (subEl) subEl.textContent = [cached?.customer_code || cached?.customerCode || cid, fallbackPhone].filter(Boolean).join(' • ') || 'Customer Overview';
+    bodyEl.innerHTML = '<div style="padding:24px; text-align:center; color:#64748b; font-size:13px;">Loading customer details…</div>';
+
+    if (createBtn) {
+      createBtn.onclick = () => {
+        if (window.CWP_ADMIN_V2.overlay) window.CWP_ADMIN_V2.overlay.close('v2ModalBkCustomerQuickView');
+        openCreateModal(cid);
+      };
+    }
+    if (openFullBtn) {
+      openFullBtn.onclick = () => {
+        if (window.CWP_ADMIN_V2.overlay) window.CWP_ADMIN_V2.overlay.close('v2ModalBkCustomerQuickView');
+        if (window.CWP_ADMIN_V2.shell && typeof window.CWP_ADMIN_V2.shell.navigateTo === 'function') {
+          window.CWP_ADMIN_V2.shell.navigateTo('records');
+        }
+        if (window.CWP_ADMIN_V2.customers && typeof window.CWP_ADMIN_V2.customers.selectCustomer === 'function') {
+          window.CWP_ADMIN_V2.customers.selectCustomer(cid);
+        }
+      };
+    }
+
+    if (window.CWP_ADMIN_V2.overlay) {
+      window.CWP_ADMIN_V2.overlay.open('v2ModalBkCustomerQuickView');
+    }
+
+    let profile = null;
+    if (cached) {
+      try {
+        const res = await window.CWP_ADMIN_V2.api.request('getCustomerProfile', { customerId: cid });
+        profile = (res && res.profile) ? res.profile : (res || null);
+      } catch (_e) {
+        profile = null;
+      }
+    }
+
+    const cust = profile?.customer || cached || {};
+    const name = cust.name || cust.customerName || fallbackName;
+    const phone = cust.phone || cust.customerPhone || fallbackPhone || '—';
+    const code = cust.customer_code || cust.customerCode || cid;
+    const email = cust.email || '—';
+    const status = cust.status || 'active';
+    const notes = cust.notes || '';
+    const vehicles = Array.isArray(profile?.vehicles) ? profile.vehicles.filter(v => v.is_active !== false) : [];
+    const solars = Array.isArray(profile?.solarInstallations || profile?.solar) ? (profile.solarInstallations || profile.solar).filter(s => s.is_active !== false) : [];
+    const addresses = Array.isArray(profile?.addresses || profile?.locations) ? (profile.addresses || profile.locations).filter(l => l.is_active !== false) : [];
+
+    if (titleEl) titleEl.textContent = name;
+    if (subEl) subEl.textContent = `${code}${phone !== '—' ? ` • ${phone}` : ''}`;
+
+    const assetsHtml = [
+      ...vehicles.map(v => `<div class="cwp-v2-bk-cust-qv-item"><span><strong>${escapeHtml(v.registration_no || v.car_name || 'Vehicle')}</strong>${v.model ? ` · ${escapeHtml(v.model)}` : ''}</span><span class="cwp-v2-badge is-neutral">${escapeHtml(v.seater_type === '5_plus_seater' ? '5+ Seater' : '5 Seater')}</span></div>`),
+      ...solars.map(s => `<div class="cwp-v2-bk-cust-qv-item"><span><strong>${escapeHtml(s.panel_count ? `${s.panel_count} Solar Panels` : 'Solar Installation')}</strong>${s.system_kw ? ` · ${escapeHtml(String(s.system_kw))} kW` : ''}</span><span class="cwp-v2-badge is-info">Solar</span></div>`)
+    ].join('') || '<div style="font-size:12px; color:#64748b;">No registered vehicles or solar installations found.</div>';
+
+    const addressesHtml = addresses.length > 0
+      ? addresses.map(a => {
+          const mapLink = a.google_maps_url
+            ? `<a href="${escapeHtml(a.google_maps_url)}" target="_blank" rel="noopener" style="color:#1e40af; font-weight:600; text-decoration:none;">Map</a>`
+            : '';
+          return `<div class="cwp-v2-bk-cust-qv-item"><span><strong>${escapeHtml(a.label || 'Address')}</strong>: ${escapeHtml(a.address_text || a.area || '—')}</span>${mapLink}</div>`;
+        }).join('')
+      : `<div style="font-size:12px; color:#64748b;">${escapeHtml(cust.address || firstBk?.address || 'No saved addresses.')}</div>`;
+
+    const bookingsHtml = custBookings.length > 0
+      ? custBookings.map(b => `<div class="cwp-v2-bk-cust-qv-item"><span><strong>${escapeHtml(b.title)}</strong> · ${escapeHtml(formatDateDisplay(b.date))}${b.usage ? ` · ${escapeHtml(b.usage)}` : ''}</span><span class="cwp-v2-bk-status ${b.status === 'active' || b.status === 'completed' || b.status === 'verified' ? 'is-completed' : 'is-assigned'}">${escapeHtml(b.status)}</span></div>`).join('')
+      : '<div style="font-size:12px; color:#64748b;">No active plans or bookings recorded.</div>';
+
+    bodyEl.innerHTML = `
+      <div class="cwp-v2-bk-seq-step">
+        <div class="cwp-v2-bk-seq-head"><span class="cwp-v2-bk-seq-num">1</span><span>Contact &amp; Account</span></div>
+        <div class="cwp-v2-bk-seq-grid">
+          <div class="cwp-v2-bk-seq-kv"><span class="cwp-v2-bk-seq-k">Phone</span><span class="cwp-v2-bk-seq-v">${escapeHtml(phone)}</span></div>
+          <div class="cwp-v2-bk-seq-kv"><span class="cwp-v2-bk-seq-k">Status</span><span class="cwp-v2-bk-seq-v">${escapeHtml(status)}</span></div>
+          <div class="cwp-v2-bk-seq-kv"><span class="cwp-v2-bk-seq-k">Customer Code</span><span class="cwp-v2-bk-seq-v">${escapeHtml(code)}</span></div>
+          <div class="cwp-v2-bk-seq-kv"><span class="cwp-v2-bk-seq-k">Email</span><span class="cwp-v2-bk-seq-v">${escapeHtml(email)}</span></div>
+          ${notes ? `<div class="cwp-v2-bk-seq-kv" style="grid-column:1/-1;"><span class="cwp-v2-bk-seq-k">Notes</span><span class="cwp-v2-bk-seq-v">${escapeHtml(notes)}</span></div>` : ''}
+        </div>
+      </div>
+      <div class="cwp-v2-bk-seq-step">
+        <div class="cwp-v2-bk-seq-head"><span class="cwp-v2-bk-seq-num">2</span><span>Vehicles &amp; Solar Assets</span></div>
+        <div class="cwp-v2-bk-cust-qv-list">${assetsHtml}</div>
+      </div>
+      <div class="cwp-v2-bk-seq-step">
+        <div class="cwp-v2-bk-seq-head"><span class="cwp-v2-bk-seq-num">3</span><span>Saved Addresses</span></div>
+        <div class="cwp-v2-bk-cust-qv-list">${addressesHtml}</div>
+      </div>
+      <div class="cwp-v2-bk-seq-step">
+        <div class="cwp-v2-bk-seq-head"><span class="cwp-v2-bk-seq-num">4</span><span>Bookings &amp; Plans (${custBookings.length})</span></div>
+        <div class="cwp-v2-bk-cust-qv-list">${bookingsHtml}</div>
+      </div>
+    `;
+  }
+
   window.CWP_ADMIN_V2.bookings = {
     init,
     loadData,
     setViewMode,
     openDetail,
     closeDetail,
+    openCustomerQuickViewModal,
     openAssignModal,
     openCreateModal,
     openCreateForCustomer,
