@@ -373,8 +373,20 @@
     }
   }
 
-  async function loadData() {
-    if (!hasAuthToken() || state.isLoading) return;
+  let activeLoadPromise = null;
+  let queuedForceReload = false;
+
+  async function loadData(opts = {}) {
+    if (!hasAuthToken()) return;
+    if (activeLoadPromise) {
+      if (opts && opts.force) queuedForceReload = true;
+      await activeLoadPromise;
+      if (queuedForceReload && opts && opts.force) {
+        queuedForceReload = false;
+        return loadData({ force: false });
+      }
+      return;
+    }
     const api = window.CWP_ADMIN_V2.api;
     if (!api) return;
 
@@ -384,6 +396,7 @@
       tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; padding:28px; color:#64748b;">Loading bookings...</td></tr>';
     }
 
+    activeLoadPromise = (async () => {
     try {
       const [jobsRes, dccRes, custRes, staffRes, routesRes, catalogRes] = await Promise.allSettled([
         api.request('getSpecialJobs', {}),
@@ -464,6 +477,14 @@
       showToast(err.message || 'Failed to load bookings.', 'error');
     } finally {
       state.isLoading = false;
+      activeLoadPromise = null;
+    }
+    })();
+
+    await activeLoadPromise;
+    if (queuedForceReload) {
+      queuedForceReload = false;
+      return loadData({ force: false });
     }
   }
 
@@ -3163,7 +3184,7 @@
         syncDateFilterUi();
 
         const createdId = res?.booking?.id || res?.booking?.jobId || res?.job?.id || null;
-        await loadData();
+        await loadData({ force: true });
         if (createdId && state.viewMode !== 'customerWise') {
           openDetail(createdId);
         }
