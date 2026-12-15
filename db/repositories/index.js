@@ -23,6 +23,7 @@ module.exports = {
   dccDailyJobs: require('./dccDailyJobsRepo'),
   serviceJobs: require('./serviceJobsRepo'),
   staffTracking: require('./staffTrackingRepo'),
+  staffAttendance: require('./staffAttendanceRepo'),
   jobApplications: require('./jobApplicationsRepo'),
   settings: require('./settingsRepo')
 };

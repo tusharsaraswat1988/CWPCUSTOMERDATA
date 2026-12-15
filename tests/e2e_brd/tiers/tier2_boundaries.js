@@ -130,11 +130,11 @@ function registerTier2Tests(registry) {
     id: 'T2-F1-05',
     tier: 2,
     feature: 'E2E-F1',
-    title: 'updateAdminPassword returns 403 (env-only) and saveAdminSettings rejects non-positive auto_verify_hours',
+    title: 'updateAdminPassword is removed (400) and saveAdminSettings rejects non-positive auto_verify_hours',
     async fn(ctx) {
       const admin = await ctx.getAdminClient();
       const pwdRes = await admin.apiAction('updateAdminPassword', { newPassword: 'hacked' });
-      assert.equal(pwdRes.status, 403);
+      assert.equal(pwdRes.status, 400);
 
       for (const badHours of [0, -5, 'abc', 9999]) {
         const setRes = await admin.apiAction('saveAdminSettings', { auto_verify_hours: badHours });

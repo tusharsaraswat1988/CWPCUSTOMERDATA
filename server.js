@@ -59,6 +59,7 @@ const repos = require('./db/repositories/index');
 const authService = require('./services/authService');
 const adminService = require('./services/adminService');
 const staffPortalService = require('./services/staffPortalService');
+const staffAttendanceService = require('./services/staffAttendanceService');
 const offlineSyncService = require('./services/offlineSyncService');
 const indicService = require('./services/indicTransliterateService');
 const homepageConfigService = require('./services/homepageConfigService');
@@ -3846,6 +3847,170 @@ const server = http.createServer(async (req, res) => {
             return res.end(JSON.stringify({ success: true, ...result }));
           } catch (err) {
             res.writeHead(500, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        // 5B. Staff Attendance (Check-In / Check-Out & Admin Attendance / Locations)
+        if (payload.action === 'getStaffAttendanceStatus') {
+          const staffSess = await resolveStaffSession(token);
+          if (!staffSess) {
+            res.writeHead(401, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Valid staff session required' }));
+          }
+          try {
+            const staffId = staffSess.staffCode || staffSess.staffId;
+            const result = await staffAttendanceService.getStaffAttendanceStatus(staffId);
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify(result));
+          } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'submitStaffCheckIn') {
+          const staffSess = await resolveStaffSession(token);
+          if (!staffSess) {
+            res.writeHead(401, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Valid staff session required' }));
+          }
+          try {
+            const staffId = staffSess.staffCode || staffSess.staffId;
+            const result = await staffAttendanceService.submitStaffCheckIn({
+              staffId,
+              photoBase64: payload.photoBase64,
+              mimeType: payload.mimeType || 'image/jpeg',
+              latitude: payload.latitude,
+              longitude: payload.longitude,
+              accuracyMeters: payload.accuracyMeters,
+              deviceId: payload.deviceId || staffSess.deviceId || null,
+              uploadPhotoFn: uploadToCloudinary
+            });
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify(result));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'submitStaffCheckOut') {
+          const staffSess = await resolveStaffSession(token);
+          if (!staffSess) {
+            res.writeHead(401, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Valid staff session required' }));
+          }
+          try {
+            const staffId = staffSess.staffCode || staffSess.staffId;
+            const result = await staffAttendanceService.submitStaffCheckOut({
+              staffId,
+              photoBase64: payload.photoBase64,
+              mimeType: payload.mimeType || 'image/jpeg',
+              latitude: payload.latitude,
+              longitude: payload.longitude,
+              accuracyMeters: payload.accuracyMeters,
+              deviceId: payload.deviceId || staffSess.deviceId || null,
+              outsideConfirmed: Boolean(payload.outsideConfirmed),
+              uploadPhotoFn: uploadToCloudinary
+            });
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify(result));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'adminGetAttendanceLocations') {
+          const adminSess = await resolveAdminSession(token);
+          if (!adminSess) {
+            res.writeHead(401, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin session required' }));
+          }
+          try {
+            const result = await staffAttendanceService.adminGetAttendanceLocations();
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify(result));
+          } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'adminSaveAttendanceLocation') {
+          const adminSess = await resolveAdminSession(token);
+          if (!adminSess) {
+            res.writeHead(401, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin session required' }));
+          }
+          try {
+            const adminUser = adminSess.username || adminSess.adminName || 'admin';
+            const result = await staffAttendanceService.adminSaveAttendanceLocation(payload, adminUser);
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify(result));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'adminDeleteAttendanceLocation') {
+          const adminSess = await resolveAdminSession(token);
+          if (!adminSess) {
+            res.writeHead(401, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin session required' }));
+          }
+          try {
+            const result = await staffAttendanceService.adminDeleteAttendanceLocation(payload.id);
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify(result));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'adminGetStaffAttendance') {
+          const adminSess = await resolveAdminSession(token);
+          if (!adminSess) {
+            res.writeHead(401, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin session required' }));
+          }
+          try {
+            const result = await staffAttendanceService.adminGetStaffAttendance({
+              startDate: payload.startDate || null,
+              endDate: payload.endDate || null,
+              staffId: payload.staffId || 'all',
+              geofenceFilter: payload.geofenceFilter || 'all'
+            });
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify(result));
+          } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        if (payload.action === 'adminUpdateAttendanceStatus') {
+          const adminSess = await resolveAdminSession(token);
+          if (!adminSess) {
+            res.writeHead(401, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin session required' }));
+          }
+          try {
+            const adminUser = adminSess.username || adminSess.adminName || 'admin';
+            const result = await staffAttendanceService.adminUpdateAttendanceStatus({
+              staffId: payload.staffId,
+              attendanceDate: payload.attendanceDate,
+              status: payload.status,
+              adminNote: payload.adminNote || null,
+              updatedBy: adminUser
+            });
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify(result));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: err.message }));
           }
         }

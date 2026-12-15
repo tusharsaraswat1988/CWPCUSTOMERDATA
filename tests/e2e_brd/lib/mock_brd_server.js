@@ -1162,10 +1162,6 @@ function createMockBrdServer(options = {}) {
       );
     }
 
-    if (action === 'updateAdminPassword') {
-      return sendJson(res, 403, { success: false, error: 'Admin password can only be changed via environment configuration' });
-    }
-
     if (action === 'getAdminSecurityOverview') {
       const trustedDevices = Array.from(state.adminDevices.values())
         .filter((d) => !d.revoked)

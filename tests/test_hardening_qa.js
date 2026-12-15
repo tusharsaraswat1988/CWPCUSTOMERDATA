@@ -111,9 +111,6 @@ const mockGasServer = http.createServer((req, res) => {
     if (payload.action === 'saveCustomer' || payload.action === 'updateCustomer') {
       return res.end(JSON.stringify({ success: true, message: 'Saved in mock GAS' }));
     }
-    if (payload.action === 'updateAdminPassword') {
-      return res.end(JSON.stringify({ success: true, message: 'Password updated in mock GAS' }));
-    }
     if (payload.action === 'verifyStaffPin') {
       return res.end(JSON.stringify({ success: false, error: 'Wrong PIN' }));
     }
@@ -180,8 +177,7 @@ async function runTests() {
       'saveStaffMember',
       'deleteStaffMember',
       'toggleStaffActive',
-      'resetStaffPin',
-      'updateAdminPassword'
+      'resetStaffPin'
     ];
 
     let allBlocked = true;
@@ -471,8 +467,8 @@ async function runTests() {
     const hasPlaintextPass = parsedData.adminPassword !== undefined;
     const hasScryptHash = parsedData.adminPasswordHash && parsedData.adminPasswordHash.startsWith('scrypt:');
 
-    // In BRD v1.0, admin password is env-only; updateAdminPassword returns 403 (or 200 legacy)
-    const t12Pass = (resUpdatePass.statusCode === 403 || resUpdatePass.statusCode === 200) && !hasPlaintextPass;
+    // In BRD v1.0, admin password is env-only; updateAdminPassword is removed (returns 400)
+    const t12Pass = resUpdatePass.statusCode === 400 && !hasPlaintextPass;
     recordResult('12. Plaintext Admin Password Storage Strictly Eliminated', t12Pass,
       `Admin password env-only policy respected (HTTP ${resUpdatePass.statusCode}). Plaintext present: ${hasPlaintextPass}.`);
 

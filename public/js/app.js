@@ -2457,24 +2457,6 @@ var state = {
       }
     }
 
-    function handleUpdateAdminPassword(e) {
-      e.preventDefault();
-      var input = document.getElementById('newAdminPasswordInput');
-      var newPass = (input.value || '').trim();
-      if (!newPass) return;
-
-      apiCall('updateAdminPassword', { newPassword: newPass }, function(res) {
-        if (res && res.success) {
-          showToast(res.message || 'Password updated successfully!', '✓');
-          input.value = '';
-        } else {
-          showToast('Error: ' + (res ? res.error : 'Could not change password'), '❌');
-        }
-      }, function(err) {
-        showToast('Error: ' + err.message, '❌');
-      });
-    }
-
     /* Switch Admin Sub Tabs with URL & LocalStorage State Persistence */
     function switchAdminTab(tabName, updateUrl) {
       if (tabName === 'washSolar') {

@@ -138,13 +138,13 @@ async function runTests() {
     check(setCookies1.some(c => c.startsWith('cwp_adm_dev=') && c.includes('HttpOnly')), 'cwp_adm_dev has HttpOnly flag');
     check(!JSON.stringify(login1.json).includes(jar1.cwp_adm_dev), 'Raw device token is NOT exposed in API JSON response');
 
-    // 3. Disabled updateAdminPassword
+    // 3. Removed updateAdminPassword action
     console.log('\n--- 3. Environment-Only Password Enforcement ---');
     const pwRes = await makeRequest('/api', 'POST', {
       'Cookie': formatCookieHeader(jar1),
       'X-CSRF-Token': jar1.cwp_csrf
     }, { action: 'updateAdminPassword', newPassword: 'NewHackPassword123' });
-    check(pwRes.statusCode === 403 && pwRes.json && pwRes.json.success === false, 'updateAdminPassword is strictly disabled (403)');
+    check(pwRes.statusCode === 400 && pwRes.json && pwRes.json.success === false, 'updateAdminPassword is removed (400 unsupported action)');
 
     // 4. CSRF Protection & API Authorization
     console.log('\n--- 4. CSRF Protection & API Authorization ---');

@@ -940,3 +940,160 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* =========================================================
+   Staff Attendance & Locations Sub-Tabs (Admin V2)
+   ========================================================= */
+.cwp-v2-staff-subtabs {
+  display: flex;
+  gap: 8px;
+  border-bottom: 1px solid #e2e8f0;
+  margin-bottom: 14px;
+  padding-bottom: 8px;
+}
+.cwp-v2-staff-subtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #475569;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.cwp-v2-staff-subtab.is-active {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border-color: #bfdbfe;
+}
+.cwp-v2-att-punch-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.cwp-v2-att-thumb {
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1px solid #cbd5e1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.cwp-v2-att-no-photo {
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
+  background: #f1f5f9;
+  color: #94a3b8;
+  font-size: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+.cwp-v2-att-time {
+  font-weight: 700;
+  font-size: 12.5px;
+  color: #0f172a;
+}
+.cwp-v2-att-coords {
+  display: block;
+  font-size: 11px;
+  color: #2563eb;
+  text-decoration: none;
+}
+.cwp-v2-att-dev {
+  font-size: 10.5px;
+  color: #64748b;
+}
+.cwp-v2-att-dev.is-mismatch {
+  color: #b45309;
+  font-weight: 700;
+}
+.cwp-v2-att-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.cwp-v2-att-badge.is-green {
+  background: #dcfce7;
+  color: #15803d;
+}
+.cwp-v2-att-badge.is-neutral {
+  background: #f1f5f9;
+  color: #475569;
+}
+.cwp-v2-att-alert-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #fef3c7;
+  color: #b45309;
+  border: 1px solid #fcd34d;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.cwp-v2-att-alert-btn:hover {
+  background: #fde68a;
+}
+.cwp-v2-att-loc-layout {
+  display: grid;
+  grid-template-columns: 360px 1fr;
+  gap: 16px;
+  align-items: start;
+}
+@media (max-width: 900px) {
+  .cwp-v2-att-loc-layout { grid-template-columns: 1fr; }
+}
+.cwp-v2-att-loc-form-card, .cwp-v2-att-loc-list-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 16px;
+}
+.cwp-v2-att-field {
+  margin-bottom: 10px;
+}
+.cwp-v2-att-field label {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+  margin-bottom: 4px;
+}
+.cwp-v2-att-loc-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  margin-bottom: 8px;
+}
+.cwp-v2-att-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 10090;
+}
+.cwp-v2-att-modal-box {
+  background: #ffffff;
+  border-radius: 16px;
+  padding: 20px;
+  width: min(92vw, 440px);
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.28);
+}

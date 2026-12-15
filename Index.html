@@ -147,7 +147,60 @@
     <span>सुरक्षित स्टाफ पोर्टल</span>
     </div></div></div></div>
     <div id="staffContent" style="display: none;">
+    <!-- Daily Morning Check-In Gate -->
+    <div id="staffAttendanceGate" class="staff-attendance-gate" style="display: none;" role="region" aria-label="Morning Attendance Check-In">
+      <div class="staff-attendance-gate-card">
+        <div class="staff-attendance-gate-badge">
+          <span class="material-symbols-outlined" aria-hidden="true">wb_sunny</span>
+          <span id="attGateBadgeText">सुबह की हाजिरी (Morning Check-In)</span>
+        </div>
+        <h2 id="attGateTitle" class="staff-attendance-gate-title">आज का काम शुरू करने से पहले Check-In करें</h2>
+        <p id="attGateSubtitle" class="staff-attendance-gate-sub">लाइव सेल्फी फोटो, वर्तमान लोकेशन और समय दर्ज होगा।</p>
+        <div class="staff-attendance-meta-grid">
+          <div class="staff-attendance-meta-item">
+            <span class="material-symbols-outlined" aria-hidden="true">calendar_today</span>
+            <div>
+              <small id="attGateDateLabel">तारीख</small>
+              <strong id="attGateDateVal">—</strong>
+            </div>
+          </div>
+          <div class="staff-attendance-meta-item">
+            <span class="material-symbols-outlined" aria-hidden="true">schedule</span>
+            <div>
+              <small id="attGateTimeLabel">समय</small>
+              <strong id="attGateTimeVal">—</strong>
+            </div>
+          </div>
+          <div class="staff-attendance-meta-item">
+            <span class="material-symbols-outlined" aria-hidden="true">smartphone</span>
+            <div>
+              <small id="attGateDevLabel">डिवाइस</small>
+              <strong id="attGateDevVal">—</strong>
+            </div>
+          </div>
+        </div>
+        <button type="button" id="btnStartCheckIn" class="staff-attendance-primary-btn" onclick="openAttendanceCamera('checkin')">
+          <span class="material-symbols-outlined" aria-hidden="true">photo_camera</span>
+          <span id="btnStartCheckInText">Check-In फोटो लें और शुरू करें</span>
+        </button>
+      </div>
+    </div>
+
     <div id="staffJobsPanel" class="staff-jobs-panel">
+      <!-- Compact Attendance Status & Check-Out Bar -->
+      <div id="staffAttendanceStatusBar" class="staff-attendance-bar" style="display: none;">
+        <div class="staff-attendance-bar-info">
+          <span class="material-symbols-outlined staff-att-in-icon" aria-hidden="true">verified</span>
+          <div>
+            <div class="staff-att-bar-title" id="attBarTitle">Check-In: —</div>
+            <div class="staff-att-bar-sub" id="attBarSub">ड्यूटी चालू है</div>
+          </div>
+        </div>
+        <button type="button" id="btnStartCheckOut" class="staff-att-checkout-btn" onclick="openAttendanceCamera('checkout')">
+          <span class="material-symbols-outlined" aria-hidden="true">logout</span>
+          <span id="btnStartCheckOutText">Check-Out</span>
+        </button>
+      </div>
     <div class="staff-search-row">
     <div class="search-bar-wrapper">
     <span class="material-symbols-outlined search-icon" aria-hidden="true">search</span>
@@ -831,12 +884,67 @@
     <span class="material-symbols-outlined" style="font-size: 18px;" aria-hidden="true">block</span><span id="btnSubmitCancelJobText">रद्द दर्ज करें</span>
     </button>
     </div></div></div></div>
+  <!-- Live Attendance Camera Modal (Check-In / Check-Out) -->
+  <div id="attendanceCameraModal" class="modal-overlay" style="display: none; z-index: 10050;" role="dialog" aria-modal="true" aria-labelledby="attModalTitle">
+    <div class="modal-card staff-att-modal-card">
+      <div class="staff-att-modal-header">
+        <div>
+          <h3 id="attModalTitle" style="margin:0; font-size:17px; font-weight:700;">Check-In फोटो</h3>
+          <p id="attModalSub" style="margin:2px 0 0; font-size:12px; color:#64748b;">लाइव कैमरा से फोटो लें (गैलरी की अनुमति नहीं है)</p>
+        </div>
+        <button type="button" class="staff-att-close-btn" onclick="closeAttendanceCamera()" aria-label="Close">
+          <span class="material-symbols-outlined">close</span>
+        </button>
+      </div>
+
+      <div id="attGpsStatusPill" class="staff-att-gps-pill is-loading">
+        <span class="material-symbols-outlined" aria-hidden="true">my_location</span>
+        <span id="attGpsStatusText">लोकेशन प्राप्त की जा रही है...</span>
+      </div>
+
+      <div id="attCameraCaptureView" class="staff-att-cam-view">
+        <video id="attCameraVideo" autoplay playsinline muted class="staff-att-video"></video>
+        <div class="staff-att-cam-controls">
+          <button type="button" id="btnAttSwitchCam" class="staff-att-secondary-btn" onclick="switchAttendanceCameraFacing()">
+            <span class="material-symbols-outlined">cameraswitch</span>
+          </button>
+          <button type="button" id="btnAttCapture" class="staff-att-capture-btn" onclick="captureAttendancePhoto()">
+            <span class="material-symbols-outlined">camera</span>
+            <span id="btnAttCaptureText">फोटो खींचें</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="attCameraReviewView" class="staff-att-review-view" style="display: none;">
+        <img id="attPreviewImg" src="" alt="Attendance Preview" class="staff-att-preview-img" />
+        <div id="attOutsideAlertBox" class="staff-att-outside-alert" style="display: none;">
+          <span class="material-symbols-outlined" aria-hidden="true">warning</span>
+          <div>
+            <strong id="attOutsideAlertTitle">तय लोकेशन से बाहर!</strong>
+            <p id="attOutsideAlertMsg" style="margin:4px 0 0; font-size:12.5px;"></p>
+          </div>
+        </div>
+        <div class="staff-att-review-actions">
+          <button type="button" id="btnAttRetake" class="staff-att-secondary-btn" onclick="retakeAttendancePhoto()">
+            <span class="material-symbols-outlined">refresh</span>
+            <span>Retake</span>
+          </button>
+          <button type="button" id="btnAttConfirmSubmit" class="staff-attendance-primary-btn" onclick="submitAttendanceCapture()">
+            <span class="material-symbols-outlined">check_circle</span>
+            <span id="btnAttConfirmText">Confirm Check-In</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script>
   var initialStaffId = "<?= typeof initialStaffId !== 'undefined' ? initialStaffId : '' ?>";
   var initialMode = "<?= typeof initialMode !== 'undefined' ? initialMode : 'staff' ?>";
   var webAppBaseUrl = "<?= typeof webAppUrl !== 'undefined' ? webAppUrl : '' ?>";
   </script>
   <script src="/js/staff-portal.js?v=3.7.4"></script>
+  <script src="/js/staff-attendance.js?v=1.0.0"></script>
   <script src="/js/staff-redesign.js?v=1.0.6" defer></script>
 </body>
 </html>
