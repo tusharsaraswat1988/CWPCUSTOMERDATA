@@ -54,9 +54,10 @@ git status --short
 
 Expected state:
 - `git branch --show-current` -> `handoff/office-laptop-dec-2026`
-- `git log -n 3 --oneline` shows the handoff commit(s) on top of `2fc70e3` (`security(phase-1a): close independently accepted security remediation`) and `3067286` (on `origin/main`).
+- Workspace preservation commit: `a17573ad360201d02a0ad8ab17abd73adab06003` (`chore(handoff): preserve CWP development workspace for office laptop`, `321` files)
+- `git log -n 3 --oneline` shows the handoff commits on top of `2fc70e3` (`security(phase-1a): close independently accepted security remediation`) and `3067286` (on `origin/main`).
 - `git status --short` -> empty (clean working tree).
-- Exact commit hashes are recorded in [`CWP_GIT_HANDOFF_TIMELINE.md`](file:///d:/cwp%20customer%20data%20app/docs/roadmap/CWP_GIT_HANDOFF_TIMELINE.md).
+- Exact timeline and commit hashes are recorded in [`CWP_GIT_HANDOFF_TIMELINE.md`](file:///d:/cwp%20customer%20data%20app/docs/roadmap/CWP_GIT_HANDOFF_TIMELINE.md).
 
 ---
 
