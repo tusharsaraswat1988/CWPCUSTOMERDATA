@@ -2003,10 +2003,13 @@ body.keyboard-open .staff-bottom-nav,
   pointer-events: none !important;
 }
 
-/* Hide when staff auth gate is visible */
+/* Hide when staff auth gate or attendance gate is visible */
 #staffAuthGate:not([hidden]):not(.is-hidden) ~ #staffBottomNav,
 #staffContent.is-hidden ~ #staffBottomNav,
-#staffContent[style*="display: none"] ~ #staffBottomNav {
+#staffContent[style*="display: none"] ~ #staffBottomNav,
+.staff-bottom-nav.is-hidden,
+.staff-bottom-nav[hidden],
+.staff-bottom-nav[style*="display: none"] {
   display: none !important;
 }
 

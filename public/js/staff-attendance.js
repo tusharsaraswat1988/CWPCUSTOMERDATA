@@ -150,8 +150,28 @@
     if (!checkedIn) {
       if (gate) gate.style.display = 'block';
       if (jobsPanel) jobsPanel.style.display = 'none';
-      if (bottomNav) bottomNav.style.display = 'none';
+      if (bottomNav) {
+        bottomNav.hidden = true;
+        bottomNav.classList.add('is-hidden');
+        bottomNav.style.display = 'none';
+      }
       if (bar) bar.style.display = 'none';
+
+      const en = isEn();
+      const badgeEl = document.getElementById('attGateBadgeText');
+      const titleEl = document.getElementById('attGateTitle');
+      const subEl = document.getElementById('attGateSubtitle');
+      const dateLbl = document.getElementById('attGateDateLabel');
+      const timeLbl = document.getElementById('attGateTimeLabel');
+      const devLbl = document.getElementById('attGateDevLabel');
+      const startBtnTxt = document.getElementById('btnStartCheckInText');
+      if (badgeEl) badgeEl.textContent = en ? 'Morning Check-In' : 'सुबह की हाजिरी (Morning Check-In)';
+      if (titleEl) titleEl.textContent = en ? 'Check-In before starting work today' : 'आज का काम शुरू करने से पहले Check-In करें';
+      if (subEl) subEl.textContent = en ? 'Live selfie photo, current location, and time will be recorded.' : 'लाइव सेल्फी फोटो, वर्तमान लोकेशन और समय दर्ज होगा।';
+      if (dateLbl) dateLbl.textContent = en ? 'Date' : 'तारीख';
+      if (timeLbl) timeLbl.textContent = en ? 'Time' : 'समय';
+      if (devLbl) devLbl.textContent = en ? 'Device' : 'डिवाइस';
+      if (startBtnTxt) startBtnTxt.textContent = en ? 'Take Check-In Photo & Start' : 'Check-In फोटो लें और शुरू करें';
 
       const dateEl = document.getElementById('attGateDateVal');
       const timeEl = document.getElementById('attGateTimeVal');
@@ -176,7 +196,11 @@
 
     if (gate) gate.style.display = 'none';
     if (jobsPanel) jobsPanel.style.display = '';
-    if (bottomNav) bottomNav.style.display = 'flex';
+    if (bottomNav) {
+      bottomNav.hidden = false;
+      bottomNav.classList.remove('is-hidden');
+      bottomNav.style.display = 'flex';
+    }
     if (bar) bar.style.display = 'flex';
 
     const inTime = rec && rec.checkin_at ? formatIstTime(rec.checkin_at) : (isEn() ? 'Queued (Offline)' : 'ऑफ़लाइन सेव');
@@ -238,11 +262,30 @@
     }
   }
 
+  function setCameraError(msg) {
+    const video = document.getElementById('attCameraVideo');
+    const errBox = document.getElementById('attCameraErrorBox');
+    const errText = document.getElementById('attCameraErrorText');
+    const retryText = document.getElementById('btnAttRetryCamText');
+    if (msg) {
+      if (video) video.style.display = 'none';
+      if (errBox) errBox.style.display = 'flex';
+      if (errText) errText.textContent = msg;
+      if (retryText) retryText.textContent = isEn() ? 'Retry Camera' : 'पुनः प्रयास करें';
+    } else {
+      if (video) video.style.display = 'block';
+      if (errBox) errBox.style.display = 'none';
+    }
+  }
+
   async function startCameraStream() {
     stopStream();
+    setCameraError(null);
     const video = document.getElementById('attCameraVideo');
     if (!video || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      if (window.showToast) window.showToast(isEn() ? 'Camera not supported on this device' : 'इस डिवाइस पर कैमरा उपलब्ध नहीं है', 'error');
+      const msg = isEn() ? 'Camera not supported on this device or browser' : 'इस डिवाइस या ब्राउज़र पर कैमरा उपलब्ध नहीं है';
+      setCameraError(msg);
+      if (window.showToast) window.showToast(msg, 'error');
       return;
     }
     try {
@@ -258,7 +301,9 @@
         video.srcObject = attState.stream;
         await video.play();
       } catch (e2) {
-        if (window.showToast) window.showToast((isEn() ? 'Camera permission denied: ' : 'कैमरा अनुमति नहीं मिली: ') + (e2.message || ''), 'error');
+        const msg = (isEn() ? 'Camera permission denied: ' : 'कैमरा अनुमति नहीं मिली: ') + (e2.message || '');
+        setCameraError(msg);
+        if (window.showToast) window.showToast(msg, 'error');
       }
     }
   }
@@ -307,6 +352,8 @@
 
     const modal = document.getElementById('attendanceCameraModal');
     const title = document.getElementById('attModalTitle');
+    const sub = document.getElementById('attModalSub');
+    const capBtnText = document.getElementById('btnAttCaptureText');
     const capView = document.getElementById('attCameraCaptureView');
     const revView = document.getElementById('attCameraReviewView');
     const alertBox = document.getElementById('attOutsideAlertBox');
@@ -315,6 +362,14 @@
       title.textContent = attState.mode === 'checkout'
         ? (isEn() ? 'Check-Out Live Photo' : 'Check-Out लाइव फोटो')
         : (isEn() ? 'Morning Check-In Live Photo' : 'सुबह की Check-In फोटो');
+    }
+    if (sub) {
+      sub.textContent = isEn()
+        ? 'Take a live camera photo (gallery upload not allowed)'
+        : 'लाइव कैमरा से फोटो लें (गैलरी की अनुमति नहीं है)';
+    }
+    if (capBtnText) {
+      capBtnText.textContent = isEn() ? 'Capture Photo' : 'फोटो खींचें';
     }
     if (capView) capView.style.display = 'block';
     if (revView) revView.style.display = 'none';
@@ -331,8 +386,10 @@
     if (modal) modal.style.display = 'none';
   };
 
-  window.switchAttendanceCameraFacing = function () {
-    attState.facingMode = attState.facingMode === 'user' ? 'environment' : 'user';
+  window.switchAttendanceCameraFacing = function (retryOnly) {
+    if (!retryOnly) {
+      attState.facingMode = attState.facingMode === 'user' ? 'environment' : 'user';
+    }
     startCameraStream();
   };
 

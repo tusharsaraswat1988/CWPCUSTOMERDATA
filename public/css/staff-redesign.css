@@ -975,9 +975,9 @@ body.staff-active-today #customerFeed .staff-dcc-task-card .card-status-actions-
    Staff Attendance Gate, Status Bar & Live Camera Modal
    ========================================================= */
 .staff-attendance-gate {
-  padding: 16px;
+  padding: 4px 0 16px;
   max-width: 520px;
-  margin: 12px auto;
+  margin: 0 auto;
 }
 .staff-attendance-gate-card {
   background: #ffffff;
@@ -1106,8 +1106,14 @@ body.staff-active-today #customerFeed .staff-dcc-task-card .card-status-actions-
   background: #059669;
   opacity: 0.9;
 }
+#attendanceCameraModal {
+  z-index: 10050 !important;
+  padding: 14px;
+}
 .staff-att-modal-card {
   width: min(94vw, 440px);
+  max-height: 92dvh;
+  overflow-y: auto;
   background: #ffffff;
   border-radius: 20px;
   padding: 16px;
@@ -1200,4 +1206,47 @@ body.staff-active-today #customerFeed .staff-dcc-task-card .card-status-actions-
   border-radius: 12px;
   padding: 10px 12px;
   margin-top: 10px;
+}
+.staff-att-cam-error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px 16px;
+  border-radius: 14px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+  text-align: center;
+}
+.staff-att-cam-error .material-symbols-outlined {
+  font-size: 32px;
+  color: #dc2626;
+}
+body.staff-mode-active.theme-dark .staff-attendance-gate-card,
+body.staff-mode-active.theme-dark .staff-att-modal-card {
+  background: var(--staff-surface, #1b2b37);
+  border-color: var(--staff-line, #465866);
+  color: var(--staff-ink, #f0f5f8);
+}
+body.staff-mode-active.theme-dark .staff-attendance-gate-title {
+  color: var(--staff-ink, #f0f5f8);
+}
+body.staff-mode-active.theme-dark .staff-attendance-gate-sub,
+body.staff-mode-active.theme-dark .staff-attendance-meta-item small {
+  color: var(--staff-muted, #b5c3ce);
+}
+body.staff-mode-active.theme-dark .staff-attendance-meta-item {
+  background: #14222c;
+  border-color: var(--staff-line, #465866);
+}
+body.staff-mode-active.theme-dark .staff-attendance-meta-item strong {
+  color: var(--staff-ink, #f0f5f8);
+}
+body.staff-mode-active.theme-dark .staff-att-close-btn,
+body.staff-mode-active.theme-dark .staff-att-secondary-btn {
+  background: #243746;
+  border-color: var(--staff-line, #465866);
+  color: var(--staff-ink, #f0f5f8);
 }
