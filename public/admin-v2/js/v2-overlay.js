@@ -99,6 +99,17 @@
       if (innerCard) innerCard.classList.add('is-nested');
     }
 
+    // Assign deterministic monotonically increasing z-index for stacked overlays
+    const stackDepth = overlayStack.length;
+    if (stackDepth >= 2 || isNested) {
+      const baseNestedZ = 1200 + Math.max(0, stackDepth - 2) * 10;
+      overlayEl.style.zIndex = String(baseNestedZ);
+      if (innerCard) innerCard.style.zIndex = String(baseNestedZ + 5);
+    } else {
+      overlayEl.style.zIndex = '';
+      if (innerCard) innerCard.style.zIndex = '';
+    }
+
     // Lock body scroll
     document.body.classList.add('cwp-v2-modal-open');
 
@@ -158,8 +169,12 @@
     overlayEl.style.display = 'none';
     overlayEl.setAttribute('aria-hidden', 'true');
     overlayEl.classList.remove('is-nested');
+    overlayEl.style.zIndex = '';
     const innerCard = overlayEl.querySelector('.cwp-v2-modal, .cwp-v2-drawer');
-    if (innerCard) innerCard.classList.remove('is-nested');
+    if (innerCard) {
+      innerCard.classList.remove('is-nested');
+      innerCard.style.zIndex = '';
+    }
 
     if (overlayStack.length === 0) {
       document.body.classList.remove('cwp-v2-modal-open');

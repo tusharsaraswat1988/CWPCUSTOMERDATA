@@ -4461,7 +4461,7 @@ body.cwp-v2-modal-open {
   inset: 0;
   background: rgba(15, 23, 42, 0.5);
   backdrop-filter: blur(2px);
-  z-index: 1190;
+  z-index: var(--cwp-v2-z-detail-backdrop, 1030);
 }
 
 .cwp-v2-view .cwp-v2-cust-split-view:not(.is-detail-closed) > .cwp-v2-cust-detail-panel,
@@ -4480,7 +4480,7 @@ body.cwp-v2-modal-open {
   max-height: 86vh !important;
   height: auto !important;
   min-height: 220px;
-  z-index: 1200 !important;
+  z-index: var(--cwp-v2-z-detail-panel, 1040) !important;
   margin: 0 !important;
   border: 1px solid #cbd5e1 !important;
   border-radius: 14px !important;
