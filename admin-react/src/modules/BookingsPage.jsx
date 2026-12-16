@@ -268,7 +268,9 @@ export default function BookingsPage() {
   const staffList = staffQuery.data?.staff || staffQuery.data?.staffList || [];
   const packages = packagesQuery.data?.packages || packagesQuery.data?.catalog || [];
   const services = servicesQuery.data?.services || [];
-  const customers = customersQuery.data?.customers || [];
+  const customers = Array.isArray(customersQuery.data)
+    ? customersQuery.data
+    : (customersQuery.data?.customers || []);
 
   const pendingMigrations = readinessQuery.data?.readiness?.pendingMigrations || [];
   const migration053Pending = pendingMigrations.includes('053');

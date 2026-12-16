@@ -11,6 +11,7 @@ import {
   Button,
   Card,
   DataTable,
+  Dialog,
   Drawer,
   Input,
   KpiCard,
@@ -21,9 +22,9 @@ import {
 } from '../components/ui';
 import {
   DatabaseUnavailableCard,
-  NotIntegratedNotice,
   PersistenceStatusPill,
 } from '../components/OperationalStatePanel';
+import StaffFormDialog from './StaffFormDialog';
 
 function normalizeCapabilities(staff) {
   const raw = staff?.capabilities || staff?.serviceCapabilities || staff?.skills || [];
@@ -33,7 +34,12 @@ function normalizeCapabilities(staff) {
   if (typeof raw === 'string') {
     return raw.split(',').map((c) => c.trim()).filter(Boolean);
   }
-  return [];
+  const derived = [];
+  if (staff?.can_dcc) derived.push('daily_car_cleaning');
+  if (staff?.can_car_wash) derived.push('car_washing');
+  if (staff?.can_solar) derived.push('solar_cleaning');
+  if (staff?.can_detailing) derived.push('detailing');
+  return derived;
 }
 
 function isStaffActive(staff) {
@@ -41,6 +47,12 @@ function isStaffActive(staff) {
   if (typeof val === 'boolean') return val;
   const str = String(val || '').toLowerCase().trim();
   return str === 'yes' || str === 'true' || str === 'active' || str === '1';
+}
+
+export function maskPhoneNumber(phone) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (digits.length < 4) return '—';
+  return `•••••${digits.slice(-4)}`;
 }
 
 function attendanceTone(status) {
@@ -57,21 +69,59 @@ function attendanceTone(status) {
  * PIN hashes, tokens, secrets, and raw KYC numbers are never displayed.
  */
 export function maskSensitiveStaffView(staff = {}) {
+  const kycFiles = staff.kycFiles && typeof staff.kycFiles === 'object' ? staff.kycFiles : {};
+  const hasAnyKyc = Boolean(
+    staff.hasKyc ||
+    staff.aadharMasked ||
+    staff.panMasked ||
+    staff.drivingLicenseMasked ||
+    Object.values(kycFiles).some(Boolean)
+  );
   return {
     id: staff.id || staff.staffId || staff.staffCode || '',
     dbId: staff.dbId || null,
     staffCode: staff.staffCode || staff.staff_code || '',
     name: staff.name || staff.fullName || 'Unnamed Staff',
-    role: staff.role || staff.designation || staff.designationCode || 'cleaner',
+    phone: staff.phone || '',
+    phoneMasked: maskPhoneNumber(staff.phone),
+    role: staff.role || staff.designationName || staff.designation || staff.designationId || staff.designationCode || 'cleaner',
+    designationId: staff.designationId || staff.designation_id || 'cleaner',
+    designationName: staff.designationName || 'Cleaner',
+    isSupervisory: Boolean(staff.isSupervisory),
     active: isStaffActive(staff),
     hasPin: Boolean(staff.hasPin),
+    isLocked: Boolean(staff.isLocked),
+    failedAttempts: Number(staff.failedAttempts || 0),
     capabilities: normalizeCapabilities(staff),
+    can_dcc: Boolean(staff.can_dcc),
+    can_car_wash: Boolean(staff.can_car_wash),
+    can_solar: Boolean(staff.can_solar),
+    can_detailing: Boolean(staff.can_detailing),
     businessUnitId: staff.businessUnitId || staff.business_unit_id || '',
+    businessUnitName: staff.businessUnitName || '',
     cityId: staff.cityId || staff.city_id || '',
+    cityName: staff.cityName || '',
     zoneId: staff.zoneId || staff.zone_id || '',
+    zoneName: staff.zoneName || '',
     teamId: staff.teamId || staff.team_id || '',
+    teamName: staff.teamName || staff.team_name || '',
+    reportsToId: staff.reportsToId || staff.reports_to_id || '',
+    reportsToName: staff.reportsToName || '',
+    reportsToCode: staff.reportsToCode || '',
     routeName: staff.routeName || staff.assignedRoute || '',
-    kycStatus: staff.kycSummary?.status || staff.kycStatus || (staff.hasKyc ? 'On file (masked)' : 'Not provided'),
+    dateOfJoining: staff.dateOfJoining || '',
+    weeklyOff: staff.weeklyOff || '',
+    address: staff.address || '',
+    employmentType: staff.employmentType || 'full_time',
+    employmentStatus: staff.employmentStatus || (isStaffActive(staff) ? 'active' : 'inactive'),
+    emergencyContactName: staff.emergencyContactName || '',
+    emergencyContactPhone: staff.emergencyContactPhone || '',
+    emergencyContactRelation: staff.emergencyContactRelation || '',
+    aadharMasked: staff.aadharMasked || '',
+    panMasked: staff.panMasked || '',
+    drivingLicenseMasked: staff.drivingLicenseMasked || '',
+    kycFiles,
+    kycStatus: staff.kycSummary?.status || staff.kycStatus || (hasAnyKyc ? 'On file (masked)' : 'Not provided'),
     availability: staff.availability || (isStaffActive(staff) ? 'Available' : 'Inactive'),
   };
 }
@@ -82,6 +132,8 @@ export default function StaffPage() {
   const toast = useToast();
 
   const canManageStaff = hasPermission('staff.manage');
+  const canResetPin = hasPermission('staff.pin.reset');
+  const canViewKyc = hasPermission('workforce.staff.kyc.read');
   const canVerifyAttendance = hasPermission(['workforce.attendance.verify', 'ops.attendance.manage', 'workforce.attendance.override']);
   const canApproveLeave = hasPermission('workforce.leave.approve');
 
@@ -97,9 +149,17 @@ export default function StaffPage() {
   const [attGeofence, setAttGeofence] = useState('all');
 
   const [selectedStaff, setSelectedStaff] = useState(null);
+  const [detailTab, setDetailTab] = useState('overview');
   const [overrideNote, setOverrideNote] = useState('');
   const [overrideTarget, setOverrideTarget] = useState(null);
   const [overrideStatus, setOverrideStatus] = useState('present');
+
+  // Add / Edit / Reset PIN / Confirm Deactivate dialogs
+  const [formModal, setFormModal] = useState({ open: false, mode: 'add', staff: null });
+  const [pinModalStaff, setPinModalStaff] = useState(null);
+  const [newPinInput, setNewPinInput] = useState('');
+  const [confirmPinInput, setConfirmPinInput] = useState('');
+  const [deactivateTarget, setDeactivateTarget] = useState(null);
 
   // --- Staff Directory ---
   const staffQuery = useQuery({
@@ -127,7 +187,7 @@ export default function StaffPage() {
       if (statusFilter === 'inactive' && s.active) return false;
       if (capabilityFilter !== 'all' && !s.capabilities.includes(capabilityFilter)) return false;
       if (q) {
-        const hay = `${s.name} ${s.staffCode} ${s.role} ${s.zoneId} ${s.routeName}`.toLowerCase();
+        const hay = `${s.name} ${s.staffCode} ${s.role} ${s.cityName} ${s.zoneName} ${s.routeName} ${s.teamName}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -188,6 +248,18 @@ export default function StaffPage() {
     enabled: Boolean(selectedStaff),
   });
 
+  // --- Staff Audit History ---
+  const auditQuery = useQuery({
+    queryKey: ['admin-staff-audit', selectedStaff?.dbId || selectedStaff?.id],
+    queryFn: () =>
+      postAction('getAuditLogs', {
+        entityType: 'staff',
+        entityId: selectedStaff?.dbId || selectedStaff?.id,
+        limit: 25,
+      }),
+    enabled: Boolean(selectedStaff && detailTab === 'audit'),
+  });
+
   // --- Mutations ---
   const toggleActiveMutation = useMutation({
     mutationFn: ({ staff, nextActive }) =>
@@ -198,12 +270,37 @@ export default function StaffPage() {
       }),
     onSuccess: (_res, vars) => {
       toast.success(`${vars.staff.name} marked ${vars.nextActive ? 'active' : 'inactive'}.`);
+      setDeactivateTarget(null);
       queryClient.invalidateQueries({ queryKey: ['admin-staff-list'] });
       if (selectedStaff && selectedStaff.id === vars.staff.id) {
         setSelectedStaff({ ...selectedStaff, active: vars.nextActive });
       }
     },
     onError: (err) => toast.error(err.message || 'Failed to update staff status.'),
+  });
+
+  const resetPinMutation = useMutation({
+    mutationFn: ({ staffId, newPin }) => postAction('resetStaffPin', { staffId, newPin }),
+    onSuccess: (res) => {
+      toast.success(res?.message || 'Staff PIN reset successfully. Existing sessions revoked.');
+      setPinModalStaff(null);
+      setNewPinInput('');
+      setConfirmPinInput('');
+      queryClient.invalidateQueries({ queryKey: ['admin-staff-list'] });
+    },
+    onError: (err) => toast.error(err.message || 'Failed to reset PIN.'),
+  });
+
+  const unlockMutation = useMutation({
+    mutationFn: (staff) => postAction('unlockStaff', { staffId: staff.dbId || staff.staffCode || staff.id }),
+    onSuccess: (res, staff) => {
+      toast.success(res?.message || `${staff.name}'s account unlocked.`);
+      queryClient.invalidateQueries({ queryKey: ['admin-staff-list'] });
+      if (selectedStaff && selectedStaff.id === staff.id) {
+        setSelectedStaff({ ...selectedStaff, isLocked: false, failedAttempts: 0 });
+      }
+    },
+    onError: (err) => toast.error(err.message || 'Failed to unlock staff account.'),
   });
 
   const updateAttendanceMutation = useMutation({
@@ -226,6 +323,25 @@ export default function StaffPage() {
   const activeCount = staffRows.filter((s) => s.active).length;
   const inactiveCount = staffRows.length - activeCount;
 
+  function openDetailsDrawer(staff) {
+    setSelectedStaff(staff);
+    setDetailTab('overview');
+  }
+
+  function handleSavedStaff(res) {
+    setFormModal({ open: false, mode: 'add', staff: null });
+    const updatedList = Array.isArray(res?.staffList) ? res.staffList.map(maskSensitiveStaffView) : null;
+    const savedId = res?.staffId || res?.staffCode;
+    if (updatedList && savedId) {
+      const match = updatedList.find(
+        (s) => String(s.dbId || s.id) === String(savedId) || String(s.staffCode) === String(res?.staffCode)
+      );
+      if (match) {
+        openDetailsDrawer(match);
+      }
+    }
+  }
+
   const staffColumns = [
     {
       key: 'staff',
@@ -233,14 +349,16 @@ export default function StaffPage() {
       render: (row) => (
         <div>
           <div className="font-semibold text-slate-900">{row.name}</div>
-          <div className="text-xs text-slate-500 font-mono">{row.staffCode || row.id || '—'}</div>
+          <div className="text-xs text-slate-500 font-mono">
+            {row.staffCode || row.id || '—'} · {row.phoneMasked}
+          </div>
         </div>
       ),
     },
     {
       key: 'role',
-      label: 'Role / Designation',
-      render: (row) => <StatusBadge label={row.role} tone="info" />,
+      label: 'Designation',
+      render: (row) => <StatusBadge label={row.designationName || row.role} tone="info" />,
     },
     {
       key: 'capabilities',
@@ -258,25 +376,33 @@ export default function StaffPage() {
             ) : null}
           </div>
         ) : (
-          <span className="text-xs text-slate-400">Standard</span>
+          <span className="text-xs text-slate-400">{row.isSupervisory ? 'Supervisory' : 'Standard'}</span>
         ),
     },
     {
       key: 'scope',
-      label: 'Zone / Route',
+      label: 'City / Zone / Route',
       render: (row) => (
         <div className="text-xs text-slate-700">
-          <div>{row.zoneId || 'Unassigned zone'}</div>
+          <div>{[row.cityName, row.zoneName].filter(Boolean).join(' · ') || row.businessUnitName || 'Unassigned'}</div>
           {row.routeName ? <div className="text-slate-500">{row.routeName}</div> : null}
         </div>
       ),
+    },
+    {
+      key: 'joining',
+      label: 'Joining Date',
+      render: (row) => <span className="text-xs text-slate-600 font-mono">{row.dateOfJoining || '—'}</span>,
     },
     {
       key: 'auth',
       label: 'PIN / KYC',
       render: (row) => (
         <div className="flex flex-col gap-1">
-          <StatusBadge label={row.hasPin ? 'PIN Configured' : 'No PIN'} tone={row.hasPin ? 'success' : 'warning'} dot />
+          <div className="flex items-center gap-1">
+            <StatusBadge label={row.hasPin ? 'PIN Set' : 'No PIN'} tone={row.hasPin ? 'success' : 'warning'} dot />
+            {row.isLocked ? <StatusBadge label="Locked" tone="danger" /> : null}
+          </div>
           <span className="text-[11px] text-slate-500">{row.kycStatus}</span>
         </div>
       ),
@@ -284,22 +410,39 @@ export default function StaffPage() {
     {
       key: 'status',
       label: 'Status',
-      render: (row) => <StatusBadge label={row.active ? 'Active' : 'Inactive'} tone={row.active ? 'success' : 'neutral'} dot />,
+      render: (row) => (
+        <StatusBadge label={row.active ? 'Active' : 'Inactive'} tone={row.active ? 'success' : 'neutral'} dot />
+      ),
     },
     {
       key: 'actions',
       label: 'Actions',
       render: (row) => (
-        <div className="flex items-center gap-2">
-          <Button size="sm" variant="secondary" onClick={() => setSelectedStaff(row)}>
+        <div className="flex items-center gap-1.5">
+          <Button size="sm" variant="secondary" onClick={() => openDetailsDrawer(row)}>
             Details
           </Button>
           {canManageStaff ? (
             <Button
               size="sm"
+              variant="secondary"
+              onClick={() => setFormModal({ open: true, mode: 'edit', staff: row })}
+            >
+              Edit
+            </Button>
+          ) : null}
+          {canManageStaff ? (
+            <Button
+              size="sm"
               variant="ghost"
               disabled={toggleActiveMutation.isPending}
-              onClick={() => toggleActiveMutation.mutate({ staff: row, nextActive: !row.active })}
+              onClick={() => {
+                if (row.active) {
+                  setDeactivateTarget(row);
+                } else {
+                  toggleActiveMutation.mutate({ staff: row, nextActive: true });
+                }
+              }}
             >
               {row.active ? 'Deactivate' : 'Activate'}
             </Button>
@@ -391,9 +534,20 @@ export default function StaffPage() {
           <PersistenceStatusPill persistenceMode={staffPersistenceMode} sourceLabel="POST /api" />
           <StatusBadge label="Sensitive PIN/KYC Masked" tone="info" dot />
         </div>
-        <Button size="sm" variant="secondary" onClick={() => queryClient.invalidateQueries({ queryKey: ['admin-staff-list'] })}>
-          Refresh Directory
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button size="sm" variant="secondary" onClick={() => queryClient.invalidateQueries({ queryKey: ['admin-staff-list'] })}>
+            Refresh Directory
+          </Button>
+          {canManageStaff ? (
+            <Button
+              size="sm"
+              icon="person_add"
+              onClick={() => setFormModal({ open: true, mode: 'add', staff: null })}
+            >
+              Add Staff
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       {/* KPI Strip */}
@@ -418,12 +572,12 @@ export default function StaffPage() {
       {activeTab === 'directory' ? (
         <Card
           title="Staff Directory"
-          subtitle="Role, capability, zone/route scope and active status. PIN hashes, secrets, and raw KYC numbers are never returned or rendered."
+          subtitle="Role, capability, BU/city/zone/route scope and active status. PIN hashes, secrets, and raw KYC numbers are never returned or rendered."
         >
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-4">
             <Input
               label="Search staff"
-              placeholder="Name, code, role, zone..."
+              placeholder="Name, code, role, city, zone..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
@@ -448,19 +602,15 @@ export default function StaffPage() {
             />
           </div>
 
-          {staffQuery.isError ? (
-            <div className="p-4 rounded-xl border border-rose-200 bg-rose-50 text-sm text-rose-800">
-              Failed to load staff directory: {staffQuery.error?.message || 'Unknown error'}
-            </div>
-          ) : (
-            <DataTable
-              columns={staffColumns}
-              rows={filteredStaff}
-              loading={staffQuery.isLoading}
-              emptyMessage="No staff members match the current filters."
-              rowKey={(r) => r.id || r.staffCode}
-            />
-          )}
+          <DataTable
+            columns={staffColumns}
+            rows={filteredStaff}
+            loading={staffQuery.isLoading}
+            error={staffQuery.isError ? staffQuery.error : null}
+            onRetry={() => staffQuery.refetch()}
+            emptyTitle="No staff members match the current filters"
+            keyField="id"
+          />
         </Card>
       ) : null}
 
@@ -494,19 +644,15 @@ export default function StaffPage() {
               />
             </div>
 
-            {attendanceQuery.isError ? (
-              <div className="p-4 rounded-xl border border-rose-200 bg-rose-50 text-sm text-rose-800">
-                Failed to load attendance records: {attendanceQuery.error?.message || 'Unknown error'}
-              </div>
-            ) : (
-              <DataTable
-                columns={attendanceColumns}
-                rows={attendanceRows}
-                loading={attendanceQuery.isLoading}
-                emptyMessage="No attendance records found for this date window."
-                rowKey={(r, idx) => r.id || `${r.staff_id || r.staffId}-${r.attendance_date || idx}`}
-              />
-            )}
+            <DataTable
+              columns={attendanceColumns}
+              rows={attendanceRows}
+              loading={attendanceQuery.isLoading}
+              error={attendanceQuery.isError ? attendanceQuery.error : null}
+              onRetry={() => attendanceQuery.refetch()}
+              emptyTitle="No attendance records found for this date window"
+              keyField="id"
+            />
           </Card>
 
           {overrideTarget ? (
@@ -576,24 +722,20 @@ export default function StaffPage() {
       {activeTab === 'routes' ? (
         <div className="space-y-4">
           <Card title="Route & Staff Relationships" subtitle="Active operational routes from PostgreSQL">
-            {routesQuery.isError ? (
-              <div className="p-4 rounded-xl border border-rose-200 bg-rose-50 text-sm text-rose-800">
-                Failed to load routes: {routesQuery.error?.message || 'Unknown error'}
-              </div>
-            ) : (
-              <DataTable
-                columns={[
-                  { key: 'name', label: 'Route', render: (r) => <span className="font-semibold text-slate-900">{r.name || r.route_name || r.id}</span> },
-                  { key: 'staff', label: 'Assigned Staff', render: (r) => <span>{r.assigned_staff_name || r.staffName || r.staff_code || 'Unassigned'}</span> },
-                  { key: 'stops', label: 'Stops', render: (r) => <span className="font-mono text-xs">{r.stop_count ?? r.stops?.length ?? 0}</span> },
-                  { key: 'status', label: 'Status', render: (r) => <StatusBadge label={r.is_active === false ? 'Inactive' : 'Active'} tone={r.is_active === false ? 'neutral' : 'success'} dot /> },
-                ]}
-                rows={routeRows}
-                loading={routesQuery.isLoading}
-                emptyMessage="No routes configured."
-                rowKey={(r, idx) => r.id || idx}
-              />
-            )}
+            <DataTable
+              columns={[
+                { key: 'name', label: 'Route', render: (r) => <span className="font-semibold text-slate-900">{r.name || r.route_name || r.id}</span> },
+                { key: 'staff', label: 'Assigned Staff', render: (r) => <span>{r.assigned_staff_name || r.staffName || r.staff_code || 'Unassigned'}</span> },
+                { key: 'stops', label: 'Stops', render: (r) => <span className="font-mono text-xs">{r.stop_count ?? r.stops?.length ?? 0}</span> },
+                { key: 'status', label: 'Status', render: (r) => <StatusBadge label={r.is_active === false ? 'Inactive' : 'Active'} tone={r.is_active === false ? 'neutral' : 'success'} dot /> },
+              ]}
+              rows={routeRows}
+              loading={routesQuery.isLoading}
+              error={routesQuery.isError ? routesQuery.error : null}
+              onRetry={() => routesQuery.refetch()}
+              emptyTitle="No routes configured"
+              keyField="id"
+            />
           </Card>
 
           {hierarchyQuery.data ? (
@@ -627,75 +769,346 @@ export default function StaffPage() {
         open={Boolean(selectedStaff)}
         onClose={() => setSelectedStaff(null)}
         title={selectedStaff ? selectedStaff.name : 'Staff Details'}
-        subtitle={selectedStaff ? `${selectedStaff.staffCode || selectedStaff.id} · ${selectedStaff.role}` : ''}
+        subtitle={selectedStaff ? `${selectedStaff.staffCode || selectedStaff.id} · ${selectedStaff.designationName || selectedStaff.role}` : ''}
+        footer={
+          selectedStaff ? (
+            <div className="w-full flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {canManageStaff ? (
+                  <Button
+                    size="sm"
+                    onClick={() => setFormModal({ open: true, mode: 'edit', staff: selectedStaff })}
+                  >
+                    Edit Profile
+                  </Button>
+                ) : null}
+                {canResetPin ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      setPinModalStaff(selectedStaff);
+                      setNewPinInput('');
+                      setConfirmPinInput('');
+                    }}
+                  >
+                    Reset PIN
+                  </Button>
+                ) : null}
+                {canManageStaff && selectedStaff.isLocked ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    loading={unlockMutation.isPending}
+                    onClick={() => unlockMutation.mutate(selectedStaff)}
+                  >
+                    Unlock Account
+                  </Button>
+                ) : null}
+              </div>
+              <Button size="sm" variant="ghost" onClick={() => setSelectedStaff(null)}>
+                Close
+              </Button>
+            </div>
+          ) : null
+        }
       >
         {selectedStaff ? (
           <div className="space-y-5">
-            <div className="grid grid-cols-2 gap-3 text-sm">
-              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                <div className="text-[11px] text-slate-500 uppercase font-semibold">Status</div>
-                <div className="mt-1">
-                  <StatusBadge label={selectedStaff.active ? 'Active' : 'Inactive'} tone={selectedStaff.active ? 'success' : 'neutral'} dot />
+            <Tabs
+              activeId={detailTab}
+              onChange={setDetailTab}
+              tabs={[
+                { id: 'overview', label: 'Overview & Role' },
+                { id: 'assignment', label: 'Assignment & History' },
+                { id: 'documents', label: 'Documents' },
+                { id: 'audit', label: 'Audit History' },
+              ]}
+            />
+
+            {detailTab === 'overview' ? (
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 gap-3 text-sm">
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <div className="text-[11px] text-slate-500 uppercase font-semibold">Status</div>
+                    <div className="mt-1 flex items-center gap-1.5">
+                      <StatusBadge label={selectedStaff.active ? 'Active' : 'Inactive'} tone={selectedStaff.active ? 'success' : 'neutral'} dot />
+                      <span className="text-xs text-slate-600">({selectedStaff.employmentStatus})</span>
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <div className="text-[11px] text-slate-500 uppercase font-semibold">Contact</div>
+                    <div className="mt-1 font-medium text-slate-800">{selectedStaff.phoneMasked}</div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <div className="text-[11px] text-slate-500 uppercase font-semibold">Joining Date</div>
+                    <div className="mt-1 text-slate-800">{selectedStaff.dateOfJoining || '—'}</div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <div className="text-[11px] text-slate-500 uppercase font-semibold">Employment / Weekly Off</div>
+                    <div className="mt-1 text-slate-800">
+                      {selectedStaff.employmentType} · {selectedStaff.weeklyOff || 'None'}
+                    </div>
+                  </div>
+                </div>
+
+                {selectedStaff.address ? (
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+                    <div className="text-[11px] text-slate-500 uppercase font-semibold mb-1">Address</div>
+                    <div className="text-slate-800">{selectedStaff.address}</div>
+                  </div>
+                ) : null}
+
+                {selectedStaff.emergencyContactName || selectedStaff.emergencyContactPhone ? (
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+                    <div className="text-[11px] text-slate-500 uppercase font-semibold mb-1">Emergency Contact</div>
+                    <div className="text-slate-800">
+                      {selectedStaff.emergencyContactName || '—'}
+                      {selectedStaff.emergencyContactRelation ? ` (${selectedStaff.emergencyContactRelation})` : ''}
+                      {selectedStaff.emergencyContactPhone ? ` · ${maskPhoneNumber(selectedStaff.emergencyContactPhone)}` : ''}
+                    </div>
+                  </div>
+                ) : null}
+
+                <div>
+                  <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500 mb-2">Capabilities</h4>
+                  <div className="flex flex-wrap gap-1.5">
+                    {selectedStaff.capabilities.length > 0 ? (
+                      selectedStaff.capabilities.map((cap) => (
+                        <StatusBadge key={cap} label={cap} tone="info" />
+                      ))
+                    ) : (
+                      <span className="text-xs text-slate-500">
+                        {selectedStaff.isSupervisory ? 'Supervisory role (no cleaning capabilities)' : 'No capabilities assigned'}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 text-xs text-amber-900">
+                  <strong>Security Notice:</strong> Staff PIN hashes, auth tokens, and raw KYC identifiers are strictly hidden by server sanitization and UI masking.
                 </div>
               </div>
-              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                <div className="text-[11px] text-slate-500 uppercase font-semibold">Operational Availability</div>
-                <div className="mt-1 font-medium text-slate-800">{selectedStaff.availability}</div>
-              </div>
-              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                <div className="text-[11px] text-slate-500 uppercase font-semibold">Zone / Route</div>
-                <div className="mt-1 text-slate-800">{selectedStaff.zoneId || 'Unassigned'} {selectedStaff.routeName ? `· ${selectedStaff.routeName}` : ''}</div>
-              </div>
-              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                <div className="text-[11px] text-slate-500 uppercase font-semibold">KYC Summary</div>
-                <div className="mt-1 text-slate-800">{selectedStaff.kycStatus}</div>
-              </div>
-            </div>
+            ) : null}
 
-            <div>
-              <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500 mb-2">Capabilities</h4>
-              <div className="flex flex-wrap gap-1.5">
-                {selectedStaff.capabilities.length > 0 ? (
-                  selectedStaff.capabilities.map((cap) => (
-                    <StatusBadge key={cap} label={cap} tone="info" />
-                  ))
-                ) : (
-                  <span className="text-xs text-slate-500">Standard cleaning assignment</span>
-                )}
-              </div>
-            </div>
+            {detailTab === 'assignment' ? (
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 gap-3 text-sm">
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <div className="text-[11px] text-slate-500 uppercase font-semibold">Business Unit</div>
+                    <div className="mt-1 text-slate-800">{selectedStaff.businessUnitName || 'Unassigned'}</div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <div className="text-[11px] text-slate-500 uppercase font-semibold">City / Zone</div>
+                    <div className="mt-1 text-slate-800">
+                      {[selectedStaff.cityName, selectedStaff.zoneName].filter(Boolean).join(' · ') || 'Unassigned'}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <div className="text-[11px] text-slate-500 uppercase font-semibold">Supervisor</div>
+                    <div className="mt-1 text-slate-800">
+                      {selectedStaff.reportsToName
+                        ? `${selectedStaff.reportsToName} (${selectedStaff.reportsToCode})`
+                        : selectedStaff.isSupervisory
+                        ? 'Top-level Supervisor'
+                        : 'None'}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <div className="text-[11px] text-slate-500 uppercase font-semibold">Route / Team</div>
+                    <div className="mt-1 text-slate-800">
+                      {[selectedStaff.routeName, selectedStaff.teamName].filter(Boolean).join(' · ') || 'Unassigned'}
+                    </div>
+                  </div>
+                </div>
 
-            <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 text-xs text-amber-900">
-              <strong>Security Notice:</strong> Staff PIN hashes, auth tokens, and raw KYC identifiers are strictly hidden by server sanitization and UI masking.
-            </div>
-
-            <div>
-              <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500 mb-2">Recent Service & Job History</h4>
-              {historyQuery.isLoading ? (
-                <div className="text-xs text-slate-500">Loading job history...</div>
-              ) : historyQuery.isError ? (
-                <div className="text-xs text-rose-700">Failed to load history: {historyQuery.error?.message}</div>
-              ) : (
-                <div className="space-y-2">
-                  {(historyQuery.data?.history || historyQuery.data?.records || []).length === 0 ? (
-                    <div className="text-xs text-slate-500">No recent service history recorded.</div>
+                <div>
+                  <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500 mb-2">Recent Service & Job History</h4>
+                  {historyQuery.isLoading ? (
+                    <div className="text-xs text-slate-500">Loading job history...</div>
+                  ) : historyQuery.isError ? (
+                    <div className="text-xs text-rose-700">Failed to load history: {historyQuery.error?.message}</div>
                   ) : (
-                    (historyQuery.data?.history || historyQuery.data?.records || []).slice(0, 15).map((item, idx) => (
-                      <div key={item.id || idx} className="p-2.5 rounded-xl border border-slate-200 text-xs flex justify-between items-center">
-                        <div>
-                          <div className="font-medium text-slate-800">{item.serviceName || item.service_name || item.customerName || item.customer_name || item.category || 'Service Job'}</div>
-                          <div className="text-slate-500">{extractIstDate(item.serviceDate || item.service_date || item.completed_at || item.date) || '—'}</div>
-                        </div>
-                        <StatusBadge label={item.status || 'completed'} tone={attendanceTone(item.status)} />
-                      </div>
-                    ))
+                    <div className="space-y-2">
+                      {(historyQuery.data?.history || historyQuery.data?.records || []).length === 0 ? (
+                        <div className="text-xs text-slate-500">No recent service history recorded.</div>
+                      ) : (
+                        (historyQuery.data?.history || historyQuery.data?.records || []).slice(0, 15).map((item, idx) => (
+                          <div key={item.id || idx} className="p-2.5 rounded-xl border border-slate-200 text-xs flex justify-between items-center">
+                            <div>
+                              <div className="font-medium text-slate-800">{item.serviceName || item.service_name || item.customerName || item.customer_name || item.category || 'Service Job'}</div>
+                              <div className="text-slate-500">{extractIstDate(item.serviceDate || item.service_date || item.completed_at || item.date) || '—'}</div>
+                            </div>
+                            <StatusBadge label={item.status || 'completed'} tone={attendanceTone(item.status)} />
+                          </div>
+                        ))
+                      )}
+                    </div>
                   )}
                 </div>
-              )}
-            </div>
+              </div>
+            ) : null}
+
+            {detailTab === 'documents' ? (
+              <div className="space-y-3">
+                {!canViewKyc ? (
+                  <div className="p-3 rounded-xl border border-rose-200 bg-rose-50 text-xs text-rose-800">
+                    Your role does not have permission (<code>workforce.staff.kyc.read</code>) to inspect staff KYC documents.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {[
+                      { key: 'aadhar', label: 'Aadhaar Card', masked: selectedStaff.aadharMasked, hasFile: Boolean(selectedStaff.kycFiles?.aadhar) },
+                      { key: 'pan', label: 'PAN Card', masked: selectedStaff.panMasked, hasFile: Boolean(selectedStaff.kycFiles?.pan) },
+                      { key: 'drivingLicense', label: 'Driving License', masked: selectedStaff.drivingLicenseMasked, hasFile: Boolean(selectedStaff.kycFiles?.drivingLicense) },
+                    ].map((doc) => (
+                      <div key={doc.key} className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-3 text-xs">
+                        <div>
+                          <div className="font-semibold text-slate-900">{doc.label}</div>
+                          <div className="text-slate-500">Number: {doc.masked || 'Not provided'}</div>
+                        </div>
+                        {doc.hasFile ? (
+                          <a
+                            href={`/api/admin/staff-kyc/${encodeURIComponent(selectedStaff.dbId || selectedStaff.staffCode)}/${doc.key}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 font-medium hover:bg-slate-100"
+                          >
+                            View Private File
+                          </a>
+                        ) : (
+                          <span className="text-slate-400">No file uploaded</span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : null}
+
+            {detailTab === 'audit' ? (
+              <div className="space-y-2">
+                {auditQuery.isLoading ? (
+                  <div className="text-xs text-slate-500">Loading audit history...</div>
+                ) : auditQuery.isError ? (
+                  <div className="text-xs text-rose-700">Failed to load audit logs: {auditQuery.error?.message}</div>
+                ) : (
+                  (() => {
+                    const logs = auditQuery.data?.logs || auditQuery.data?.auditLogs || [];
+                    if (!Array.isArray(logs) || logs.length === 0) {
+                      return <div className="text-xs text-slate-500">No audit history recorded for this staff member.</div>;
+                    }
+                    return logs.map((log, i) => (
+                      <div key={log.id || i} className="p-2.5 rounded-xl border border-slate-200 text-xs flex justify-between items-center">
+                        <div>
+                          <div className="font-semibold text-slate-900">{log.action || 'update'}</div>
+                          <div className="text-slate-500">By {log.changed_by || log.actor || 'admin'}</div>
+                        </div>
+                        <div className="text-slate-500 font-mono">{formatIstDateTime(log.created_at || log.timestamp)}</div>
+                      </div>
+                    ));
+                  })()
+                )}
+              </div>
+            ) : null}
           </div>
         ) : null}
       </Drawer>
+
+      {/* Add / Edit Staff Dialog */}
+      <StaffFormDialog
+        open={formModal.open}
+        mode={formModal.mode}
+        staff={formModal.staff}
+        allStaff={staffRows}
+        onClose={() => setFormModal({ open: false, mode: 'add', staff: null })}
+        onSaved={handleSavedStaff}
+      />
+
+      {/* Reset PIN Dialog */}
+      <Dialog
+        open={Boolean(pinModalStaff)}
+        onClose={() => setPinModalStaff(null)}
+        size="sm"
+        title={`Reset Staff PIN: ${pinModalStaff?.name || ''}`}
+        subtitle={`${pinModalStaff?.staffCode || ''} · Revokes all active staff sessions immediately`}
+        footer={
+          <div className="flex items-center gap-2">
+            <Button variant="ghost" onClick={() => setPinModalStaff(null)} disabled={resetPinMutation.isPending}>
+              Cancel
+            </Button>
+            <Button
+              loading={resetPinMutation.isPending}
+              onClick={() => {
+                if (!/^\d{4,6}$/.test(newPinInput.trim())) {
+                  toast.error('PIN must be 4 to 6 numeric digits.');
+                  return;
+                }
+                if (newPinInput.trim() !== confirmPinInput.trim()) {
+                  toast.error('PIN and Confirm PIN do not match.');
+                  return;
+                }
+                resetPinMutation.mutate({
+                  staffId: pinModalStaff.staffCode || pinModalStaff.dbId || pinModalStaff.id,
+                  newPin: newPinInput.trim(),
+                });
+              }}
+            >
+              Reset PIN
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          <Input
+            label="New PIN (4–6 numeric digits)"
+            type="password"
+            inputMode="numeric"
+            maxLength={6}
+            required
+            placeholder="Enter new 4–6 digit PIN"
+            value={newPinInput}
+            onChange={(e) => setNewPinInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+          />
+          <Input
+            label="Confirm New PIN"
+            type="password"
+            inputMode="numeric"
+            maxLength={6}
+            required
+            placeholder="Re-enter new PIN"
+            value={confirmPinInput}
+            onChange={(e) => setConfirmPinInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+          />
+        </div>
+      </Dialog>
+
+      {/* Confirm Deactivate Dialog */}
+      <Dialog
+        open={Boolean(deactivateTarget)}
+        onClose={() => setDeactivateTarget(null)}
+        size="sm"
+        title="Deactivate Staff Member?"
+        subtitle={deactivateTarget ? `${deactivateTarget.name} (${deactivateTarget.staffCode})` : ''}
+        footer={
+          <div className="flex items-center gap-2">
+            <Button variant="ghost" onClick={() => setDeactivateTarget(null)} disabled={toggleActiveMutation.isPending}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              loading={toggleActiveMutation.isPending}
+              onClick={() => toggleActiveMutation.mutate({ staff: deactivateTarget, nextActive: false })}
+            >
+              Deactivate &amp; Revoke Sessions
+            </Button>
+          </div>
+        }
+      >
+        <p className="text-sm text-slate-700">
+          Deactivating this staff member immediately revokes their active Staff PWA sessions and prevents new logins until reactivated.
+        </p>
+      </Dialog>
     </div>
   );
 }

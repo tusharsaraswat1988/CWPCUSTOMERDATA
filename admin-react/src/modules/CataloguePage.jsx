@@ -237,7 +237,7 @@ export default function CataloguePage() {
           icon="add"
           onClick={() => {
             if (activeTab === 'services') {
-              setSvcForm({ id: '', name: '', serviceCode: '', category: 'car_washing', basePrice: '', status: 'active', description: '' });
+              setSvcForm({ id: '', name: '', category: 'car_wash', price5Seater: '', price5PlusSeater: '', status: 'active', description: '' });
               setSvcOpen(true);
             } else {
               setAddonForm({ id: '', name: '', code: '', price: '', status: 'active', description: '' });

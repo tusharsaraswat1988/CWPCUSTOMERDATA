@@ -1507,7 +1507,20 @@ function sanitizeStaffForAdmin(staff) {
     reportsToName: staff.reportsToName || staff.reports_to_name || '',
     reportsToCode: staff.reportsToCode || staff.reports_to_code || '',
     teamName: staff.team_name || staff.teamName || '',
-    operationalScope: staff.operational_scope || staff.operationalScope || ''
+    operationalScope: staff.operational_scope || staff.operationalScope || '',
+    address: staff.address || '',
+    businessUnitId: staff.businessUnitId || staff.business_unit_id || null,
+    businessUnitName: staff.businessUnitName || '',
+    cityId: staff.cityId || staff.city_id || null,
+    cityName: staff.cityName || '',
+    zoneId: staff.zoneId || staff.zone_id || null,
+    zoneName: staff.zoneName || '',
+    routeName: staff.routeName || '',
+    employmentType: staff.employmentType || staff.employment_type || 'full_time',
+    employmentStatus: staff.employmentStatus || staff.employment_status || (staff.active === false || staff.status === 'Inactive' ? 'inactive' : 'active'),
+    emergencyContactName: staff.emergencyContactName || staff.emergency_contact_name || '',
+    emergencyContactPhone: staff.emergencyContactPhone || staff.emergency_contact_phone || '',
+    emergencyContactRelation: staff.emergencyContactRelation || staff.emergency_contact_relation || ''
   };
 }
 
@@ -3512,6 +3525,33 @@ async function handleHttpRequest(req, res) {
         const centralAuth = gate.auth;
         const token = centralAuth.token || '';
         const getAdminActor = () => (centralAuth.adminSess && (centralAuth.adminSess.adminUsername || centralAuth.adminSess.username || centralAuth.adminSess.adminId)) || 'admin';
+        const enforceStaffAdminAction = async (permission, { businessUnitId = null, cityId = null, targetStaffRef = null } = {}) => {
+          const adminScope = await resolvePostApiAdminScope(centralAuth.adminSess);
+          if (!adminScope) return { ok: false, status: 401, error: 'Admin session required.' };
+          const baseEval = orgScopeService.evaluatePermission(adminScope, permission, {
+            businessUnitId: businessUnitId || null,
+            cityId: cityId || null
+          });
+          if (!baseEval.allowed) {
+            return { ok: false, status: 403, error: baseEval.reason || `Forbidden: missing permission '${permission}'.` };
+          }
+          if (targetStaffRef && !adminScope.isSuperadmin && isNeonConfigured()) {
+            const ref = String(targetStaffRef).trim();
+            const existing = /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(ref)
+              ? await repos.staff.findById(ref)
+              : await repos.staff.findByStaffCode(ref);
+            if (existing) {
+              const targetEval = orgScopeService.evaluatePermission(adminScope, permission, {
+                businessUnitId: existing.business_unit_id || null,
+                cityId: existing.city_id || null
+              });
+              if (!targetEval.allowed) {
+                return { ok: false, status: 403, error: targetEval.reason || 'Forbidden: staff member is outside your authorized BU/City scope.' };
+              }
+            }
+          }
+          return { ok: true, scope: adminScope };
+        };
 
         // 0. Built-in First-Party CAPTCHA Challenge Endpoint
         if (payload.action === 'getAdminCaptcha') {
@@ -4868,10 +4908,15 @@ async function handleHttpRequest(req, res) {
           return res.end(JSON.stringify({ success: true, customerId: cust.id, message: 'Lead updated successfully', photoUrl: cust.photoUrl }));
         }
 
-        // Admin: Reset Staff PIN (Requires valid 6-digit numeric PIN, revokes existing sessions)
+        // Admin: Reset Staff PIN (Requires valid 4-6 digit numeric PIN, revokes existing sessions)
         if (payload.action === 'resetStaffPin') {
           const staffId = (payload.staffId || '').trim();
           const newPin = (payload.newPin || '').trim();
+          const pinAuth = await enforceStaffAdminAction('staff.pin.reset', { targetStaffRef: staffId });
+          if (!pinAuth.ok) {
+            res.writeHead(pinAuth.status || 403, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: pinAuth.error }));
+          }
 
           if (!staffId) {
             res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -4927,6 +4972,11 @@ async function handleHttpRequest(req, res) {
         // Admin: Unlock Staff Account (Clears lockout & failed attempts in DB and rate limits)
         if (payload.action === 'unlockStaff') {
           const staffId = (payload.staffId || payload.staffCode || '').trim();
+          const unlockAuth = await enforceStaffAdminAction('staff.manage', { targetStaffRef: staffId });
+          if (!unlockAuth.ok) {
+            res.writeHead(unlockAuth.status || 403, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: unlockAuth.error }));
+          }
           if (!staffId) {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: 'Staff ID is required.' }));
@@ -5003,6 +5053,18 @@ async function handleHttpRequest(req, res) {
         // Admin: Save New Staff Member (P1 Fix: No default PIN 123456)
         if (payload.action === 'saveStaffMember') {
           const sData = payload.staffData || {};
+          const reqBuId = sData.businessUnitId ?? sData.business_unit_id ?? payload.businessUnitId ?? payload.business_unit_id ?? null;
+          const reqCityId = sData.cityId ?? sData.city_id ?? payload.cityId ?? payload.city_id ?? null;
+          const reqTargetRef = (sData.id || sData.staffId || sData.staffCode || payload.id || payload.staffId || payload.staffCode || '').toString().trim();
+          const staffSaveAuth = await enforceStaffAdminAction('staff.manage', {
+            businessUnitId: reqBuId,
+            cityId: reqCityId,
+            targetStaffRef: reqTargetRef || null
+          });
+          if (!staffSaveAuth.ok) {
+            res.writeHead(staffSaveAuth.status || 403, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: staffSaveAuth.error }));
+          }
           const name = (sData.name || payload.name || '').trim();
           let id = (sData.id || sData.staffId || sData.staffCode || payload.id || payload.staffId || payload.staffCode || '').trim().toUpperCase();
           const phone = (sData.phone || payload.phone || '').trim();
@@ -5261,6 +5323,14 @@ async function handleHttpRequest(req, res) {
                 salary: sData.salary_amount !== undefined ? sData.salary_amount : salary,
                 weeklyOff: sData.weekly_off || weeklyOff,
                 documents: mergedKycDocuments,
+                businessUnitId: sData.businessUnitId ?? sData.business_unit_id ?? payload.businessUnitId ?? payload.business_unit_id,
+                cityId: sData.cityId ?? sData.city_id ?? payload.cityId ?? payload.city_id,
+                zoneId: sData.zoneId ?? sData.zone_id ?? payload.zoneId ?? payload.zone_id,
+                employmentType: sData.employmentType ?? sData.employment_type ?? payload.employmentType ?? payload.employment_type,
+                employmentStatus: sData.employmentStatus ?? sData.employment_status ?? payload.employmentStatus ?? payload.employment_status,
+                emergencyContactName: sData.emergencyContactName ?? sData.emergency_contact_name ?? payload.emergencyContactName ?? payload.emergency_contact_name,
+                emergencyContactPhone: sData.emergencyContactPhone ?? sData.emergency_contact_phone ?? payload.emergencyContactPhone ?? payload.emergency_contact_phone,
+                emergencyContactRelation: sData.emergencyContactRelation ?? sData.emergency_contact_relation ?? payload.emergencyContactRelation ?? payload.emergency_contact_relation,
                 ...explicitCaps,
                 ...explicitHierarchy
               }, adminUser);
@@ -5380,6 +5450,11 @@ async function handleHttpRequest(req, res) {
 
         // Admin: Toggle Staff Active
         if (payload.action === 'toggleStaffActive') {
+          const toggleAuth = await enforceStaffAdminAction('staff.manage', { targetStaffRef: payload.staffId || payload.staffCode });
+          if (!toggleAuth.ok) {
+            res.writeHead(toggleAuth.status || 403, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: toggleAuth.error }));
+          }
           const adminActor = getAdminActor();
           if (isNeonConfigured()) {
             try {

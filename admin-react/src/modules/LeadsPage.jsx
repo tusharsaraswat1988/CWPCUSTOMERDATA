@@ -45,7 +45,9 @@ export default function LeadsPage() {
     staleTime: 30_000,
   });
 
-  const leads = leadsQuery.data?.leads || leadsQuery.data?.data || [];
+  const leads = Array.isArray(leadsQuery.data)
+    ? leadsQuery.data
+    : (leadsQuery.data?.leads || leadsQuery.data?.data || []);
 
   const filteredLeads = useMemo(() => {
     const q = search.trim().toLowerCase();

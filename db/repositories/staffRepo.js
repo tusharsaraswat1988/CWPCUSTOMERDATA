@@ -35,6 +35,14 @@ function normalizeStaffRow(row) {
     designation_id: row.designation_id ? String(row.designation_id).trim().toLowerCase() : 'cleaner',
     reports_to_id: row.reports_to_id || null,
     team_name: row.team_name || null,
+    business_unit_id: row.business_unit_id || null,
+    city_id: row.city_id || null,
+    zone_id: row.zone_id || null,
+    employment_type: row.employment_type || 'full_time',
+    employment_status: row.employment_status || (row.status === 'Active' ? 'active' : 'inactive'),
+    emergency_contact_name: row.emergency_contact_name || null,
+    emergency_contact_phone: row.emergency_contact_phone || null,
+    emergency_contact_relation: row.emergency_contact_relation || null,
     capabilities: {
       dcc: Boolean(row.can_dcc),
       car_wash: Boolean(row.can_car_wash),
@@ -153,7 +161,23 @@ async function createStaff({
   reportsToId = null,
   reports_to_id,
   teamName = null,
-  team_name
+  team_name,
+  businessUnitId = null,
+  business_unit_id,
+  cityId = null,
+  city_id,
+  zoneId = null,
+  zone_id,
+  employmentType = 'full_time',
+  employment_type,
+  employmentStatus = null,
+  employment_status,
+  emergencyContactName = null,
+  emergency_contact_name,
+  emergencyContactPhone = null,
+  emergency_contact_phone,
+  emergencyContactRelation = null,
+  emergency_contact_relation
 }, client = null) {
   const runner = client || db;
   const code = String(staffCode || '').trim().toUpperCase();
@@ -178,13 +202,29 @@ async function createStaff({
   const effReportsToId = (reports_to_id !== undefined ? reports_to_id : reportsToId) || null;
   const rawTeam = team_name !== undefined ? team_name : teamName;
   const effTeamName = rawTeam ? String(rawTeam).trim() : null;
+  const effBuId = (business_unit_id !== undefined ? business_unit_id : businessUnitId) || null;
+  const effCityId = (city_id !== undefined ? city_id : cityId) || null;
+  const effZoneId = (zone_id !== undefined ? zone_id : zoneId) || null;
+  const effEmpType = String((employment_type !== undefined ? employment_type : employmentType) || 'full_time').trim().toLowerCase() || 'full_time';
+  const rawEmpStatus = employment_status !== undefined ? employment_status : employmentStatus;
+  const effEmpStatus = rawEmpStatus
+    ? String(rawEmpStatus).trim().toLowerCase()
+    : (effStatus === 'Active' ? 'active' : 'inactive');
+  const rawEmgName = emergency_contact_name !== undefined ? emergency_contact_name : emergencyContactName;
+  const effEmgName = rawEmgName ? String(rawEmgName).trim() : null;
+  const rawEmgPhone = emergency_contact_phone !== undefined ? emergency_contact_phone : emergencyContactPhone;
+  const effEmgPhone = rawEmgPhone ? String(rawEmgPhone).trim() : null;
+  const rawEmgRel = emergency_contact_relation !== undefined ? emergency_contact_relation : emergencyContactRelation;
+  const effEmgRel = rawEmgRel ? String(rawEmgRel).trim() : null;
 
   const res = await runner.query(
     `INSERT INTO public.staff (
        staff_code, name, phone, can_dcc, can_car_wash, can_solar, can_detailing,
        status, photo_url, weekly_off, salary_amount, joining_date, address, documents,
-       designation_id, reports_to_id, team_name
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15, $16, $17)
+       designation_id, reports_to_id, team_name,
+       business_unit_id, city_id, zone_id, employment_type, employment_status,
+       emergency_contact_name, emergency_contact_phone, emergency_contact_relation
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
      RETURNING *`,
     [
       code,
@@ -203,7 +243,15 @@ async function createStaff({
       JSON.stringify(effDocs),
       effDesignationId,
       effReportsToId,
-      effTeamName
+      effTeamName,
+      effBuId,
+      effCityId,
+      effZoneId,
+      effEmpType,
+      effEmpStatus,
+      effEmgName,
+      effEmgPhone,
+      effEmgRel
     ]
   );
   return normalizeStaffRow(res.rows[0]);
@@ -243,7 +291,23 @@ async function updateStaff(id, updateData = {}, client = null) {
     reportsToId,
     reports_to_id,
     teamName,
-    team_name
+    team_name,
+    businessUnitId,
+    business_unit_id,
+    cityId,
+    city_id,
+    zoneId,
+    zone_id,
+    employmentType,
+    employment_type,
+    employmentStatus,
+    employment_status,
+    emergencyContactName,
+    emergency_contact_name,
+    emergencyContactPhone,
+    emergency_contact_phone,
+    emergencyContactRelation,
+    emergency_contact_relation
   } = updateData;
 
   if (name !== undefined) {
@@ -320,6 +384,46 @@ async function updateStaff(id, updateData = {}, client = null) {
   if (effTeamName !== undefined) {
     params.push(effTeamName ? String(effTeamName).trim() : null);
     updates.push(`team_name = $${params.length}`);
+  }
+  const effBuId = business_unit_id !== undefined ? business_unit_id : businessUnitId;
+  if (effBuId !== undefined) {
+    params.push(effBuId || null);
+    updates.push(`business_unit_id = $${params.length}`);
+  }
+  const effCityId = city_id !== undefined ? city_id : cityId;
+  if (effCityId !== undefined) {
+    params.push(effCityId || null);
+    updates.push(`city_id = $${params.length}`);
+  }
+  const effZoneId = zone_id !== undefined ? zone_id : zoneId;
+  if (effZoneId !== undefined) {
+    params.push(effZoneId || null);
+    updates.push(`zone_id = $${params.length}`);
+  }
+  const effEmpType = employment_type !== undefined ? employment_type : employmentType;
+  if (effEmpType !== undefined) {
+    params.push(String(effEmpType || 'full_time').trim().toLowerCase() || 'full_time');
+    updates.push(`employment_type = $${params.length}`);
+  }
+  const effEmpStatus = employment_status !== undefined ? employment_status : employmentStatus;
+  if (effEmpStatus !== undefined) {
+    params.push(String(effEmpStatus || 'active').trim().toLowerCase() || 'active');
+    updates.push(`employment_status = $${params.length}`);
+  }
+  const effEmgName = emergency_contact_name !== undefined ? emergency_contact_name : emergencyContactName;
+  if (effEmgName !== undefined) {
+    params.push(effEmgName ? String(effEmgName).trim() : null);
+    updates.push(`emergency_contact_name = $${params.length}`);
+  }
+  const effEmgPhone = emergency_contact_phone !== undefined ? emergency_contact_phone : emergencyContactPhone;
+  if (effEmgPhone !== undefined) {
+    params.push(effEmgPhone ? String(effEmgPhone).trim() : null);
+    updates.push(`emergency_contact_phone = $${params.length}`);
+  }
+  const effEmgRel = emergency_contact_relation !== undefined ? emergency_contact_relation : emergencyContactRelation;
+  if (effEmgRel !== undefined) {
+    params.push(effEmgRel ? String(effEmgRel).trim() : null);
+    updates.push(`emergency_contact_relation = $${params.length}`);
   }
 
   updates.push('updated_at = CURRENT_TIMESTAMP');

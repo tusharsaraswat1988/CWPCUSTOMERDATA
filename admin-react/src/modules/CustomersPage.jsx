@@ -269,7 +269,7 @@ export default function CustomersPage() {
   }
 
   const profile = profileQuery.data?.profile || profileQuery.data || {};
-  const locations = profile.locations || [];
+  const locations = profile.addresses || profile.locations || [];
   const vehicles = profile.vehicles || [];
   const solarInstallations = profile.solarInstallations || profile.solar_installations || [];
   const serviceJobs = Array.isArray(historyQuery.data)
@@ -611,6 +611,7 @@ export default function CustomersPage() {
                         customerId: selectedCustomer.id,
                         locationId: solarForm.locationId || locations[0]?.id || undefined,
                         panelCount: panels,
+                        capacityKw: solarForm.kwLoad ? Number(solarForm.kwLoad) : null,
                         kwLoad: solarForm.kwLoad ? Number(solarForm.kwLoad) : null,
                         notes: solarForm.notes.trim() || null,
                       });
@@ -625,7 +626,7 @@ export default function CustomersPage() {
                         onChange={(e) => setSolarForm((s) => ({ ...s, locationId: e.target.value }))}
                         options={[
                           { value: '', label: locations.length ? 'Default location' : 'Primary address' },
-                          ...locations.map((l) => ({ value: l.id, label: l.label || l.address })),
+                          ...locations.map((l) => ({ value: l.id, label: l.label || l.address_type || l.address_text || l.address })),
                         ]}
                       />
                       <Input
@@ -659,7 +660,7 @@ export default function CustomersPage() {
                   <div key={loc.id} className="p-3 rounded-xl border border-slate-200 flex items-start justify-between gap-2">
                     <div>
                       <div className="text-sm font-semibold text-slate-900">{loc.label || loc.address_type || 'Location'}</div>
-                      <div className="text-xs text-slate-600 mt-0.5">{loc.address}</div>
+                      <div className="text-xs text-slate-600 mt-0.5">{loc.address_text || loc.address}</div>
                     </div>
                     <Button
                       variant="ghost"
@@ -681,6 +682,7 @@ export default function CustomersPage() {
                     addLocationMutation.mutate({
                       customerId: selectedCustomer.id,
                       label: locForm.label.trim() || 'Service Site',
+                      addressText: locForm.address.trim(),
                       address: locForm.address.trim(),
                       addressType: locForm.addressType,
                       googleMapsUrl: locForm.googleMapsUrl.trim() || null,

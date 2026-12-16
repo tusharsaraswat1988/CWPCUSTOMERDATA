@@ -1759,9 +1759,13 @@ async function getStaffList({ isAdmin = true } = {}) {
 
   const authByStaff = new Map();
   const activeSessByStaff = new Map();
+  const buNameById = new Map();
+  const cityNameById = new Map();
+  const zoneNameById = new Map();
+  const routeNameByStaffId = new Map();
   if (isAdmin && staffMembers.length > 0) {
     const ids = staffMembers.map((s) => s.id);
-    const [authRes, sessRes] = await Promise.all([
+    const [authRes, sessRes, buRes, cityRes, zoneRes, routeRes] = await Promise.all([
       db.query('SELECT * FROM public.staff_auth WHERE staff_id = ANY($1::uuid[])', [ids]),
       db.query(
         `SELECT DISTINCT ON (staff_id) staff_id, device_id, expires_at
@@ -1770,10 +1774,24 @@ async function getStaffList({ isAdmin = true } = {}) {
            AND revoked_at IS NULL AND expires_at > CURRENT_TIMESTAMP
          ORDER BY staff_id, created_at DESC`,
         [ids]
-      )
+      ),
+      db.query('SELECT id, name FROM public.business_units').catch(() => ({ rows: [] })),
+      db.query('SELECT id, name FROM public.cities').catch(() => ({ rows: [] })),
+      db.query('SELECT id, name FROM public.zones').catch(() => ({ rows: [] })),
+      db.query(
+        `SELECT staff_id, STRING_AGG(name, ', ' ORDER BY name) AS route_names
+         FROM public.routes
+         WHERE deleted_at IS NULL AND is_active = TRUE AND staff_id = ANY($1::uuid[])
+         GROUP BY staff_id`,
+        [ids]
+      ).catch(() => ({ rows: [] }))
     ]);
     for (const a of authRes.rows) authByStaff.set(String(a.staff_id), a);
     for (const sess of sessRes.rows) activeSessByStaff.set(String(sess.staff_id), sess);
+    for (const b of buRes.rows) buNameById.set(String(b.id), b.name);
+    for (const c of cityRes.rows) cityNameById.set(String(c.id), c.name);
+    for (const z of zoneRes.rows) zoneNameById.set(String(z.id), z.name);
+    for (const r of routeRes.rows) routeNameByStaffId.set(String(r.staff_id), r.route_names);
   }
 
   const staffById = new Map(staffMembers.map((m) => [String(m.id), m]));
@@ -1839,6 +1857,18 @@ async function getStaffList({ isAdmin = true } = {}) {
         salary: s.salary !== null && s.salary !== undefined ? Number(s.salary) : '',
         weeklyOff: s.weekly_off || '',
         address: s.address || '',
+        businessUnitId: s.business_unit_id || null,
+        businessUnitName: s.business_unit_id ? (buNameById.get(String(s.business_unit_id)) || '') : '',
+        cityId: s.city_id || null,
+        cityName: s.city_id ? (cityNameById.get(String(s.city_id)) || '') : '',
+        zoneId: s.zone_id || null,
+        zoneName: s.zone_id ? (zoneNameById.get(String(s.zone_id)) || '') : '',
+        routeName: routeNameByStaffId.get(String(s.id)) || '',
+        employmentType: s.employment_type || 'full_time',
+        employmentStatus: s.employment_status || (s.is_active ? 'active' : 'inactive'),
+        emergencyContactName: s.emergency_contact_name || '',
+        emergencyContactPhone: s.emergency_contact_phone || '',
+        emergencyContactRelation: s.emergency_contact_relation || '',
         workType: staffCapabilityService.getStaffEffectiveCapabilities(s).workType,
         work_type: staffCapabilityService.getStaffEffectiveCapabilities(s).workType,
         serviceCapabilities: staffCapabilityService.getStaffEffectiveCapabilities(s).serviceCapabilities,
@@ -1969,7 +1999,23 @@ async function saveStaffMember({
   reportsToId,
   reports_to_id,
   teamName,
-  team_name
+  team_name,
+  businessUnitId,
+  business_unit_id,
+  cityId,
+  city_id,
+  zoneId,
+  zone_id,
+  employmentType,
+  employment_type,
+  employmentStatus,
+  employment_status,
+  emergencyContactName,
+  emergency_contact_name,
+  emergencyContactPhone,
+  emergency_contact_phone,
+  emergencyContactRelation,
+  emergency_contact_relation
 }, adminUser = 'admin') {
   if (!name || !name.trim()) {
     return { success: false, error: 'Staff name is required.' };
@@ -2084,6 +2130,97 @@ async function saveStaffMember({
     const rawTeam = team_name !== undefined ? team_name : teamName;
     const effTeamName = hasTeamInput ? (rawTeam ? String(rawTeam).trim() : null) : (staff ? (staff.team_name || null) : null);
 
+    const hasBuInput = business_unit_id !== undefined || businessUnitId !== undefined;
+    const rawBu = business_unit_id !== undefined ? business_unit_id : businessUnitId;
+    const effBuId = hasBuInput ? (rawBu ? String(rawBu).trim() : null) : (staff ? (staff.business_unit_id || null) : null);
+
+    const hasCityInput = city_id !== undefined || cityId !== undefined;
+    const rawCity = city_id !== undefined ? city_id : cityId;
+    const effCityId = hasCityInput ? (rawCity ? String(rawCity).trim() : null) : (staff ? (staff.city_id || null) : null);
+
+    const hasZoneInput = zone_id !== undefined || zoneId !== undefined;
+    const rawZone = zone_id !== undefined ? zone_id : zoneId;
+    const effZoneId = hasZoneInput ? (rawZone ? String(rawZone).trim() : null) : (staff ? (staff.zone_id || null) : null);
+
+    if (effBuId || effCityId || effZoneId) {
+      const runner = client || require('../db');
+      if (effBuId) {
+        const buCheck = await runner.query('SELECT id FROM public.business_units WHERE id = $1 LIMIT 1', [effBuId]);
+        if (!buCheck.rows[0]) {
+          return { success: false, statusCode: 400, error: 'Selected Business Unit does not exist.' };
+        }
+      }
+      if (effCityId) {
+        const cityCheck = await runner.query('SELECT id, business_unit_id FROM public.cities WHERE id = $1 LIMIT 1', [effCityId]);
+        if (!cityCheck.rows[0]) {
+          return { success: false, statusCode: 400, error: 'Selected City does not exist.' };
+        }
+        if (effBuId && String(cityCheck.rows[0].business_unit_id) !== String(effBuId)) {
+          return { success: false, statusCode: 400, error: 'Selected City does not belong to the selected Business Unit.' };
+        }
+      }
+      if (effZoneId) {
+        const zoneCheck = await runner.query('SELECT id, city_id FROM public.zones WHERE id = $1 LIMIT 1', [effZoneId]);
+        if (!zoneCheck.rows[0]) {
+          return { success: false, statusCode: 400, error: 'Selected Zone does not exist.' };
+        }
+        if (effCityId && String(zoneCheck.rows[0].city_id) !== String(effCityId)) {
+          return { success: false, statusCode: 400, error: 'Selected Zone does not belong to the selected City.' };
+        }
+      }
+    }
+
+    const ALLOWED_EMP_TYPES = ['full_time', 'part_time', 'contract', 'trainee', 'daily_wage'];
+    const rawEmpType = employment_type !== undefined ? employment_type : employmentType;
+    let effEmpType = staff ? (staff.employment_type || 'full_time') : 'full_time';
+    if (rawEmpType !== undefined && rawEmpType !== null && String(rawEmpType).trim() !== '') {
+      const cleanEmpType = String(rawEmpType).trim().toLowerCase();
+      if (!ALLOWED_EMP_TYPES.includes(cleanEmpType)) {
+        return { success: false, statusCode: 400, error: `Invalid employment type '${rawEmpType}'.` };
+      }
+      effEmpType = cleanEmpType;
+    }
+
+    const ALLOWED_EMP_STATUSES = ['active', 'inactive', 'suspended', 'terminated', 'training'];
+    const rawEmpStatus = employment_status !== undefined ? employment_status : employmentStatus;
+    let effEmpStatus = isNowActive ? 'active' : 'inactive';
+    if (rawEmpStatus !== undefined && rawEmpStatus !== null && String(rawEmpStatus).trim() !== '') {
+      const cleanEmpStatus = String(rawEmpStatus).trim().toLowerCase();
+      if (!ALLOWED_EMP_STATUSES.includes(cleanEmpStatus)) {
+        return { success: false, statusCode: 400, error: `Invalid employment status '${rawEmpStatus}'.` };
+      }
+      effEmpStatus = cleanEmpStatus;
+    }
+
+    const hasEmgName = emergency_contact_name !== undefined || emergencyContactName !== undefined;
+    const rawEmgName = emergency_contact_name !== undefined ? emergency_contact_name : emergencyContactName;
+    const effEmgName = hasEmgName ? (rawEmgName ? String(rawEmgName).trim() : null) : undefined;
+
+    const hasEmgPhone = emergency_contact_phone !== undefined || emergencyContactPhone !== undefined;
+    const rawEmgPhone = emergency_contact_phone !== undefined ? emergency_contact_phone : emergencyContactPhone;
+    const effEmgPhone = hasEmgPhone ? (rawEmgPhone ? String(rawEmgPhone).trim() : null) : undefined;
+
+    const hasEmgRel = emergency_contact_relation !== undefined || emergencyContactRelation !== undefined;
+    const rawEmgRel = emergency_contact_relation !== undefined ? emergency_contact_relation : emergencyContactRelation;
+    const effEmgRel = hasEmgRel ? (rawEmgRel ? String(rawEmgRel).trim() : null) : undefined;
+
+    const beforeSnapshot = staff ? {
+      staffCode: staff.staff_code,
+      name: staff.name,
+      phone: staff.phone,
+      status: staff.status,
+      designationId: staff.designation_id || 'cleaner',
+      businessUnitId: staff.business_unit_id || null,
+      cityId: staff.city_id || null,
+      zoneId: staff.zone_id || null,
+      employmentType: staff.employment_type || 'full_time',
+      employmentStatus: staff.employment_status || 'active',
+      can_dcc: Boolean(staff.can_dcc),
+      can_car_wash: Boolean(staff.can_car_wash),
+      can_solar: Boolean(staff.can_solar),
+      can_detailing: Boolean(staff.can_detailing)
+    } : null;
+
     // Workload & role-separation guards on updates / promotions
     const isPromotingToSupervisor = effDesignationId === 'supervisor';
     const removingDcc = Boolean(staff && staff.can_dcc) && !canDcc;
@@ -2191,7 +2328,15 @@ async function saveStaffMember({
         documents: documents || {},
         designationId: effDesignationId,
         reportsToId: effReportsToId,
-        teamName: effTeamName
+        teamName: effTeamName,
+        businessUnitId: effBuId,
+        cityId: effCityId,
+        zoneId: effZoneId,
+        employmentType: effEmpType,
+        employmentStatus: effEmpStatus,
+        emergencyContactName: effEmgName !== undefined ? effEmgName : null,
+        emergencyContactPhone: effEmgPhone !== undefined ? effEmgPhone : null,
+        emergencyContactRelation: effEmgRel !== undefined ? effEmgRel : null
       }, client);
     } else {
       const updateData = {
@@ -2203,7 +2348,9 @@ async function saveStaffMember({
         can_detailing: canDetailing,
         status: effStatus,
         isActive: isNowActive,
-        designationId: effDesignationId
+        designationId: effDesignationId,
+        employmentType: effEmpType,
+        employmentStatus: effEmpStatus
       };
       if (photoUrl !== undefined) updateData.photoUrl = photoUrl;
       if (effJoining !== undefined) updateData.joiningDate = effJoining;
@@ -2213,6 +2360,12 @@ async function saveStaffMember({
       if (documents !== undefined) updateData.documents = documents;
       if (hasReportsToInput || isPromotingToSupervisor) updateData.reportsToId = effReportsToId;
       if (hasTeamInput) updateData.teamName = effTeamName;
+      if (hasBuInput) updateData.businessUnitId = effBuId;
+      if (hasCityInput) updateData.cityId = effCityId;
+      if (hasZoneInput) updateData.zoneId = effZoneId;
+      if (effEmgName !== undefined) updateData.emergencyContactName = effEmgName;
+      if (effEmgPhone !== undefined) updateData.emergencyContactPhone = effEmgPhone;
+      if (effEmgRel !== undefined) updateData.emergencyContactRelation = effEmgRel;
 
       staff = await repos.staff.updateStaff(staff.id, updateData, client);
     }
@@ -2247,10 +2400,18 @@ async function saveStaffMember({
       entityId: staff.id,
       action: isNew ? 'create' : 'update',
       changedBy: adminUser,
+      beforeState: beforeSnapshot,
       afterState: {
         staffCode: staff.staff_code,
         name: staff.name,
         phone: staff.phone,
+        status: staff.status,
+        designationId: staff.designation_id || 'cleaner',
+        businessUnitId: staff.business_unit_id || null,
+        cityId: staff.city_id || null,
+        zoneId: staff.zone_id || null,
+        employmentType: staff.employment_type || 'full_time',
+        employmentStatus: staff.employment_status || 'active',
         can_dcc: Boolean(staff.can_dcc),
         can_car_wash: Boolean(staff.can_car_wash),
         can_solar: Boolean(staff.can_solar),
