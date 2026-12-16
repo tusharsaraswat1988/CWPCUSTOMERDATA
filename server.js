@@ -3552,6 +3552,29 @@ async function handleHttpRequest(req, res) {
           }
           return { ok: true, scope: adminScope };
         };
+        const enforceCustomerAdminAction = async (permission, { businessUnitId = null, cityId = null, targetCustomerRef = null } = {}) => {
+          const adminScope = await resolvePostApiAdminScope(centralAuth.adminSess);
+          if (!adminScope) return { ok: false, status: 401, error: 'Admin session required.' };
+          const baseEval = orgScopeService.evaluatePermission(adminScope, permission, {
+            businessUnitId: businessUnitId || null,
+            cityId: cityId || null
+          });
+          if (!baseEval.allowed) {
+            return { ok: false, status: 403, code: baseEval.code || 'ROLE_PERMISSION_DENIED', error: baseEval.reason || `Forbidden: missing permission '${permission}'.` };
+          }
+          if (targetCustomerRef && !adminScope.isSuperadmin && isNeonConfigured()) {
+            const ref = String(targetCustomerRef).trim();
+            const existing = await repos.customers.findById(ref);
+            if (existing) {
+              const missingBu = adminScope.businessUnitIds && adminScope.businessUnitIds.size > 0 && !existing.business_unit_id;
+              const missingCity = adminScope.role === 'city_manager' && !existing.city_id;
+              if (missingBu || missingCity || isRecordOutsideAdminScope(adminScope, existing)) {
+                return { ok: false, status: 403, code: 'ORG_SCOPE_DENIED', error: 'Forbidden: Customer is outside your assigned organizational scope' };
+              }
+            }
+          }
+          return { ok: true, scope: adminScope };
+        };
 
         // 0. Built-in First-Party CAPTCHA Challenge Endpoint
         if (payload.action === 'getAdminCaptcha') {
@@ -4593,10 +4616,31 @@ async function handleHttpRequest(req, res) {
 
         // Admin: Get All Customers
         if (payload.action === 'getAllCustomers') {
+          const authz = await enforceCustomerAdminAction('crm.customers.read', {
+            businessUnitId: payload.businessUnitId || null,
+            cityId: payload.cityId || null
+          });
+          if (!authz.ok) {
+            res.writeHead(authz.status, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, code: authz.code || 'FORBIDDEN', error: authz.error }));
+          }
           const forceRefresh = !!payload.forceRefresh;
           const fetchResult = await fetchAllLiveCustomers(forceRefresh);
+          const allRecords = fetchResult.records || [];
+          const scopedRecords = filterRecordsByAdminScope(authz.scope, allRecords).filter((rec) => {
+            if (authz.scope.isSuperadmin) return true;
+            if (isNeonConfigured()) {
+              if (authz.scope.businessUnitIds && authz.scope.businessUnitIds.size > 0 && !(rec.businessUnitId || rec.business_unit_id)) {
+                return false;
+              }
+              if (authz.scope.role === 'city_manager' && !(rec.cityId || rec.city_id)) {
+                return false;
+              }
+            }
+            return true;
+          });
           res.writeHead(200, { 'Content-Type': 'application/json' });
-          return res.end(JSON.stringify(fetchResult.records || []));
+          return res.end(JSON.stringify(scopedRecords));
         }
 
         // Admin: Get Leads
@@ -4608,6 +4652,11 @@ async function handleHttpRequest(req, res) {
 
         // Admin: Cross-check mobile number against active Customers and Leads
         if (payload.action === 'lookupPhoneMatch') {
+          const authz = await enforceCustomerAdminAction('crm.customers.read');
+          if (!authz.ok) {
+            res.writeHead(authz.status, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, code: authz.code || 'FORBIDDEN', error: authz.error }));
+          }
           const rawPhone = (payload.phone || '').toString().trim();
           const excludeId = payload.excludeId || null;
           if (!rawPhone || !isValidIndianMobile(rawPhone)) {
@@ -5788,13 +5837,29 @@ async function handleHttpRequest(req, res) {
         // Admin: Save Customer / Save Lead (Task P2.4: Strict Server-Side Indian Mobile Validation & Normalization)
         if ((payload.action === 'saveCustomer' || payload.action === 'saveLead') && payload.customerData) {
           const cust = payload.customerData;
+          const isLeadSave = Boolean(payload.action === 'saveLead' || cust.isLead || cust.tag === 'lead');
+          const authz = await enforceCustomerAdminAction(isLeadSave ? 'crm.leads.write' : 'crm.customers.write', {
+            businessUnitId: cust.businessUnitId || cust.business_unit_id || null,
+            cityId: cust.cityId || cust.city_id || null
+          });
+          if (!authz.ok) {
+            res.writeHead(authz.status, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, code: authz.code || 'FORBIDDEN', error: authz.error }));
+          }
+          if (!authz.scope.isSuperadmin) {
+            if (!cust.businessUnitId && !cust.business_unit_id && authz.scope.businessUnitIds && authz.scope.businessUnitIds.size > 0) {
+              cust.businessUnitId = Array.from(authz.scope.businessUnitIds)[0];
+            }
+            if (authz.scope.role === 'city_manager' && !cust.cityId && !cust.city_id && authz.scope.cityIds && authz.scope.cityIds.size > 0) {
+              cust.cityId = Array.from(authz.scope.cityIds)[0];
+            }
+          }
           if (cust) {
             if (cust.carMake === undefined && cust.car_make !== undefined) cust.carMake = cust.car_make;
             if (cust.carColor === undefined && cust.car_color !== undefined) cust.carColor = cust.car_color;
             if (cust.car_make === undefined && cust.carMake !== undefined) cust.car_make = cust.carMake;
             if (cust.car_color === undefined && cust.carColor !== undefined) cust.car_color = cust.carColor;
           }
-          const isLeadSave = Boolean(payload.action === 'saveLead' || cust.isLead || cust.tag === 'lead');
           if (isLeadSave) {
             cust.isLead = true;
             cust.tag = 'lead';
@@ -5863,7 +5928,7 @@ async function handleHttpRequest(req, res) {
             cust.serviceType = cust.serviceType || cust.packageType || 'Detailing';
           }
 
-          if (!cust.packagesPurchased) cust.packagesPurchased = '1';
+          if (!cust.profileOnly && !cust.packagesPurchased) cust.packagesPurchased = '1';
 
           if (cust.staffName !== undefined || cust.staffId !== undefined) {
             const sNameRaw = (cust.staffName || '').toString().trim();
@@ -5887,7 +5952,7 @@ async function handleHttpRequest(req, res) {
 
           if (isNeonConfigured()) {
             try {
-              const adminUser = 'admin';
+              const adminUser = getAdminActor();
               const neonSaveRes = await adminService.saveCustomer(cust, adminUser);
               if (!neonSaveRes || neonSaveRes.success === false) {
                 res.writeHead((neonSaveRes && neonSaveRes.statusCode) || 400, { 'Content-Type': 'application/json' });
@@ -5949,15 +6014,24 @@ async function handleHttpRequest(req, res) {
         // Admin: Update Customer (Guards against duplicate/orphaned rows and cross-sheet corruption)
         if (payload.action === 'updateCustomer') {
           const cust = payload.customerData;
+          if (!cust || (!cust.id && (!cust.sheetName || !cust.rowIndex))) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Missing customer reference for update' }));
+          }
+          const authz = await enforceCustomerAdminAction('crm.customers.write', {
+            businessUnitId: cust.businessUnitId || cust.business_unit_id || null,
+            cityId: cust.cityId || cust.city_id || null,
+            targetCustomerRef: cust.id || null
+          });
+          if (!authz.ok) {
+            res.writeHead(authz.status, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, code: authz.code || 'FORBIDDEN', error: authz.error }));
+          }
           if (cust) {
             if (cust.carMake === undefined && cust.car_make !== undefined) cust.carMake = cust.car_make;
             if (cust.carColor === undefined && cust.car_color !== undefined) cust.carColor = cust.car_color;
             if (cust.car_make === undefined && cust.carMake !== undefined) cust.car_make = cust.carMake;
             if (cust.car_color === undefined && cust.carColor !== undefined) cust.car_color = cust.carColor;
-          }
-          if (!cust || (!cust.id && (!cust.sheetName || !cust.rowIndex))) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: 'Missing customer reference for update' }));
           }
 
           const rowIdx = cust.rowIndex ? parseInt(cust.rowIndex, 10) : 0;
@@ -6059,17 +6133,22 @@ async function handleHttpRequest(req, res) {
 
           if (isNeonConfigured()) {
             try {
-              const adminUser = 'admin';
+              const adminUser = getAdminActor();
               const neonUpdateRes = await adminService.updateCustomer(cust, adminUser);
               if (!neonUpdateRes || !neonUpdateRes.success) {
-                res.writeHead(400, { 'Content-Type': 'application/json' });
-                return res.end(JSON.stringify({ success: false, error: neonUpdateRes ? neonUpdateRes.error : 'Failed to update customer.' }));
+                res.writeHead((neonUpdateRes && neonUpdateRes.statusCode) || 400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({
+                  success: false,
+                  error: neonUpdateRes ? neonUpdateRes.error : 'Failed to update customer.',
+                  ...(neonUpdateRes && neonUpdateRes.code ? { code: neonUpdateRes.code } : {})
+                }));
               }
               invalidateLiveCustomersCache();
+              broadcastAdminRealtimeEvent('CUSTOMERS_CHANGED', { customerId: cust.id });
               res.writeHead(200, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify(neonUpdateRes));
             } catch (err) {
-              const statusCode = 500;
+              const statusCode = err.statusCode || 500;
               res.writeHead(statusCode, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({
                 success: false,
@@ -6147,19 +6226,28 @@ async function handleHttpRequest(req, res) {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: 'Customer ID is required.' }));
           }
+          const isLeadDelete = payload.action === 'deleteLead';
+          const authz = await enforceCustomerAdminAction(isLeadDelete ? 'crm.leads.write' : 'crm.asset.delete', {
+            targetCustomerRef: isLeadDelete ? null : custId
+          });
+          if (!authz.ok) {
+            res.writeHead(authz.status, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, code: authz.code || 'FORBIDDEN', error: authz.error }));
+          }
           if (isNeonConfigured()) {
             try {
               const delRes = await adminService.deleteCustomer(custId, {
                 reason: payload.reason || 'Administrative deletion',
-                adminUser: 'admin'
+                adminUser: getAdminActor()
               });
               invalidateLiveCustomersCache();
-              const statusCode = (delRes && delRes.success) ? 200 : 400;
+              broadcastAdminRealtimeEvent('CUSTOMERS_CHANGED', { customerId: custId });
+              const statusCode = (delRes && delRes.success) ? 200 : ((delRes && delRes.statusCode) || 400);
               res.writeHead(statusCode, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify(delRes));
             } catch (err) {
-              res.writeHead(500, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ success: false, error: err.message }));
+              res.writeHead(err.statusCode || 500, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: err.message, ...(err.code ? { code: err.code } : {}) }));
             }
           }
 
@@ -6175,6 +6263,94 @@ async function handleHttpRequest(req, res) {
           invalidateLiveCustomersCache();
           res.writeHead(200, { 'Content-Type': 'application/json' });
           return res.end(JSON.stringify({ success: true, message: 'Customer deleted successfully.' }));
+        }
+
+        // Admin: Set Customer Active Status (Soft Deactivate / Reactivate)
+        if (payload.action === 'setCustomerActiveStatus') {
+          const custId = (payload.id || payload.customerId || '').toString().trim();
+          if (!custId) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Customer ID is required.' }));
+          }
+          const authz = await enforceCustomerAdminAction('crm.customers.write', {
+            targetCustomerRef: custId
+          });
+          if (!authz.ok) {
+            res.writeHead(authz.status, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, code: authz.code || 'FORBIDDEN', error: authz.error }));
+          }
+          if (isNeonConfigured()) {
+            try {
+              const resObj = await adminService.toggleCustomerActive(custId, {
+                isActive: payload.isActive,
+                reason: payload.reason || null,
+                adminUser: getAdminActor()
+              });
+              invalidateLiveCustomersCache();
+              broadcastAdminRealtimeEvent('CUSTOMERS_CHANGED', { customerId: custId });
+              res.writeHead(resObj.success ? 200 : (resObj.statusCode || 400), { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify(resObj));
+            } catch (err) {
+              res.writeHead(err.statusCode || 500, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: err.message, ...(err.code ? { code: err.code } : {}) }));
+            }
+          }
+          if (appState && Array.isArray(appState.customers)) {
+            const idx = appState.customers.findIndex((c) => String(c.id || c.customerCode) === custId);
+            if (idx >= 0) {
+              const nextActive = payload.isActive !== undefined ? Boolean(payload.isActive) : !Boolean(appState.customers[idx].isActive !== false);
+              appState.customers[idx].isActive = nextActive;
+              appState.customers[idx].status = nextActive ? 'active' : 'inactive';
+              saveLocalData(appState);
+            }
+          }
+          invalidateLiveCustomersCache();
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ success: true, customerId: custId, isActive: Boolean(payload.isActive) }));
+        }
+
+        // Admin: Guarded Customer Archive (Refuses hard delete; checks active bookings/jobs/contracts/entitlements)
+        if (payload.action === 'archiveCustomer') {
+          const custId = (payload.id || payload.customerId || '').toString().trim();
+          if (!custId) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Customer ID is required.' }));
+          }
+          const authz = await enforceCustomerAdminAction('crm.asset.delete', {
+            targetCustomerRef: custId
+          });
+          if (!authz.ok) {
+            res.writeHead(authz.status, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, code: authz.code || 'FORBIDDEN', error: authz.error }));
+          }
+          if (isNeonConfigured()) {
+            try {
+              const resObj = await adminService.archiveCustomer(custId, {
+                reason: payload.reason || 'Archived by administrator',
+                adminUser: getAdminActor()
+              });
+              invalidateLiveCustomersCache();
+              if (resObj && resObj.success) {
+                broadcastAdminRealtimeEvent('CUSTOMERS_CHANGED', { customerId: custId });
+              }
+              res.writeHead(resObj.success ? 200 : (resObj.statusCode || 400), { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify(resObj));
+            } catch (err) {
+              res.writeHead(err.statusCode || 500, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: err.message, ...(err.code ? { code: err.code } : {}) }));
+            }
+          }
+          if (appState && Array.isArray(appState.customers)) {
+            const idx = appState.customers.findIndex((c) => String(c.id || c.customerCode) === custId);
+            if (idx >= 0) {
+              appState.customers[idx].isActive = false;
+              appState.customers[idx].status = 'inactive';
+              saveLocalData(appState);
+            }
+          }
+          invalidateLiveCustomersCache();
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ success: true, customerId: custId, archived: true }));
         }
 
         // Staff / Offline: Sync Completions Batch
@@ -6231,6 +6407,15 @@ async function handleHttpRequest(req, res) {
               error: 'Unauthorized: Admin privileges required to view audit logs',
               unauthorized: true
             }));
+          }
+          if (payload.entityType === 'customer' && payload.entityId) {
+            const authz = await enforceCustomerAdminAction('crm.customers.read', {
+              targetCustomerRef: payload.entityId
+            });
+            if (!authz.ok) {
+              res.writeHead(authz.status, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: authz.code || 'FORBIDDEN', error: authz.error }));
+            }
           }
           const logs = await repos.auditLogs.queryLogs({
             entityType: payload.entityType || null,
@@ -7777,23 +7962,48 @@ async function handleHttpRequest(req, res) {
               return res.end(JSON.stringify({ success: false, error: 'Database not configured' }));
             }
             const customerId = payload.customerId || payload.id;
+            const permAuth = await enforceCustomerAdminAction('crm.customers.read');
+            if (!permAuth.ok) {
+              res.writeHead(permAuth.status, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: permAuth.code || 'FORBIDDEN', error: permAuth.error }));
+            }
             const customer = customerId ? await repos.customers.findById(customerId) : null;
             if (!customer) {
               res.writeHead(404, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Customer not found' }));
             }
-            const adminScope = await resolvePostApiAdminScope(centralAuth && centralAuth.adminSess);
-            if (isRecordOutsideAdminScope(adminScope, customer)) {
-              res.writeHead(403, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ success: false, code: 'ORG_SCOPE_DENIED', error: 'Forbidden: Customer is outside your assigned organizational scope' }));
+            const scopeAuth = await enforceCustomerAdminAction('crm.customers.read', { targetCustomerRef: customer.id });
+            if (!scopeAuth.ok) {
+              res.writeHead(scopeAuth.status, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: scopeAuth.code || 'ORG_SCOPE_DENIED', error: scopeAuth.error }));
             }
-            const [addresses, vehicles, solarInstallations, bookings, serviceJobs, consumables] = await Promise.all([
+            const tblFlagsRes = await db.query(
+              `SELECT (to_regclass('public.entitlement_accounts') IS NOT NULL) AS ent_ready,
+                      (to_regclass('public.contracts') IS NOT NULL) AS contracts_ready`
+            ).catch(() => ({ rows: [{}] }));
+            const tblFlags = tblFlagsRes.rows[0] || {};
+            const [addresses, vehicles, solarInstallations, bookings, serviceJobs, consumables, contracts, entitlements] = await Promise.all([
               repos.serviceLocations.findByCustomerId(customer.id),
               repos.vehicles.findByCustomerId(customer.id),
               repos.solarInstallations.findByCustomerId(customer.id),
               repos.bookings.findAll({ customerId: customer.id }),
               repos.serviceJobs.findByCustomerId(customer.id),
-              repos.bookingConsumables ? repos.bookingConsumables.findByCustomerId(customer.id).catch(() => []) : Promise.resolve([])
+              repos.bookingConsumables ? repos.bookingConsumables.findByCustomerId(customer.id).catch(() => []) : Promise.resolve([]),
+              tblFlags.contracts_ready
+                ? db.query('SELECT * FROM public.contracts WHERE customer_id = $1 ORDER BY created_at DESC', [customer.id]).then((r) => r.rows).catch(() => [])
+                : Promise.resolve([]),
+              tblFlags.ent_ready
+                ? db.query(
+                    `SELECT ea.*, ps.sale_reference, ps.pricing_snapshot, p.name AS package_name, s.name AS service_name
+                     FROM public.entitlement_accounts ea
+                     LEFT JOIN public.purchase_snapshots ps ON ps.id = ea.purchase_snapshot_id
+                     LEFT JOIN public.packages p ON p.id = ps.package_id
+                     LEFT JOIN public.services s ON s.id = ea.service_id
+                     WHERE ea.customer_id = $1
+                     ORDER BY ea.created_at DESC`,
+                    [customer.id]
+                  ).then((r) => r.rows).catch(() => [])
+                : Promise.resolve([])
             ]);
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({
@@ -7807,7 +8017,9 @@ async function handleHttpRequest(req, res) {
                 solarInstallations,
                 bookings,
                 serviceJobs,
-                consumables
+                consumables,
+                contracts,
+                entitlements
               }
             }));
           } catch (err) {
@@ -7818,6 +8030,11 @@ async function handleHttpRequest(req, res) {
 
         if (payload.action === 'saveCustomerLocation') {
           try {
+            const baseAuth = await enforceCustomerAdminAction('crm.customers.write');
+            if (!baseAuth.ok) {
+              res.writeHead(baseAuth.status, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: baseAuth.code || 'FORBIDDEN', error: baseAuth.error }));
+            }
             if (!isNeonConfigured()) {
               res.writeHead(503, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Database not configured' }));
@@ -7828,6 +8045,11 @@ async function handleHttpRequest(req, res) {
             if (!cust) {
               res.writeHead(404, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Customer not found' }));
+            }
+            const scopeAuth = await enforceCustomerAdminAction('crm.customers.write', { targetCustomerRef: cust.id });
+            if (!scopeAuth.ok) {
+              res.writeHead(scopeAuth.status, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: scopeAuth.code || 'ORG_SCOPE_DENIED', error: scopeAuth.error }));
             }
             const addressText = String(d.addressText || d.address_text || '').trim();
             if (!addressText && !(d.locationId || d.id)) {
@@ -7845,6 +8067,8 @@ async function handleHttpRequest(req, res) {
                 googleMapsUrl: d.googleMapsUrl !== undefined ? d.googleMapsUrl : d.google_maps_url,
                 latitude: d.latitude,
                 longitude: d.longitude,
+                cityId: d.cityId !== undefined ? d.cityId : d.city_id,
+                zoneId: d.zoneId !== undefined ? d.zoneId : d.zone_id,
                 isPrimary: d.isPrimary ?? d.is_primary
               });
               if (!location) {
@@ -7861,9 +8085,19 @@ async function handleHttpRequest(req, res) {
                 googleMapsUrl: d.googleMapsUrl || d.google_maps_url || null,
                 latitude: d.latitude ?? null,
                 longitude: d.longitude ?? null,
+                cityId: d.cityId || d.city_id || cust.city_id || null,
+                zoneId: d.zoneId || d.zone_id || cust.zone_id || null,
                 isPrimary: Boolean(d.isPrimary ?? d.is_primary)
               });
             }
+            await repos.auditLogs.logChange({
+              entityType: 'customer',
+              entityId: cust.id,
+              action: locId ? 'LOCATION_UPDATED' : 'LOCATION_ADDED',
+              changedBy: getAdminActor(),
+              oldValues: null,
+              newValues: { locationId: location.id, label: location.label, addressText: location.address_text }
+            }).catch(() => null);
             // Sync vehicles, bookings, and upcoming daily jobs that still point to
             // a deleted or placeholder ('Location via Google Maps Link') location
             if (location && location.id) {
@@ -7897,6 +8131,11 @@ async function handleHttpRequest(req, res) {
 
         if (payload.action === 'deleteCustomerLocation') {
           try {
+            const baseAuth = await enforceCustomerAdminAction('crm.asset.delete');
+            if (!baseAuth.ok) {
+              res.writeHead(baseAuth.status, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: baseAuth.code || 'FORBIDDEN', error: baseAuth.error }));
+            }
             if (!isNeonConfigured()) {
               res.writeHead(503, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Database not configured' }));
@@ -7907,6 +8146,11 @@ async function handleHttpRequest(req, res) {
               res.writeHead(404, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Location not found' }));
             }
+            const scopeAuth = await enforceCustomerAdminAction('crm.asset.delete', { targetCustomerRef: loc.customer_id });
+            if (!scopeAuth.ok) {
+              res.writeHead(scopeAuth.status, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: scopeAuth.code || 'ORG_SCOPE_DENIED', error: scopeAuth.error }));
+            }
             const [vehicles, solars] = await Promise.all([
               repos.vehicles.findByCustomerId(loc.customer_id),
               repos.solarInstallations.findByCustomerId(loc.customer_id)
@@ -7916,6 +8160,14 @@ async function handleHttpRequest(req, res) {
               return res.end(JSON.stringify({ success: false, error: 'Cannot delete location referenced by active vehicles or solar installations' }));
             }
             await repos.serviceLocations.softDelete(loc.id);
+            await repos.auditLogs.logChange({
+              entityType: 'customer',
+              entityId: loc.customer_id,
+              action: 'LOCATION_DELETED',
+              changedBy: getAdminActor(),
+              oldValues: { locationId: loc.id, label: loc.label, addressText: loc.address_text },
+              newValues: null
+            }).catch(() => null);
             invalidateLiveCustomersCache();
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: true }));
@@ -7927,6 +8179,11 @@ async function handleHttpRequest(req, res) {
 
         if (payload.action === 'saveVehicle') {
           try {
+            const baseAuth = await enforceCustomerAdminAction('crm.customers.write');
+            if (!baseAuth.ok) {
+              res.writeHead(baseAuth.status, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: baseAuth.code || 'FORBIDDEN', error: baseAuth.error }));
+            }
             if (!isNeonConfigured()) {
               res.writeHead(503, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Database not configured' }));
@@ -7937,6 +8194,11 @@ async function handleHttpRequest(req, res) {
             if (!cust) {
               res.writeHead(404, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Customer not found' }));
+            }
+            const scopeAuth = await enforceCustomerAdminAction('crm.customers.write', { targetCustomerRef: cust.id });
+            if (!scopeAuth.ok) {
+              res.writeHead(scopeAuth.status, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: scopeAuth.code || 'ORG_SCOPE_DENIED', error: scopeAuth.error }));
             }
             const locationId = d.locationId || d.location_id || null;
             const loc = locationId ? await repos.serviceLocations.findById(locationId) : null;
@@ -7983,6 +8245,14 @@ async function handleHttpRequest(req, res) {
                 carColor: d.carColor || d.car_color || d.color || null
               });
             }
+            await repos.auditLogs.logChange({
+              entityType: 'customer',
+              entityId: cust.id,
+              action: vehicleId ? 'VEHICLE_UPDATED' : 'VEHICLE_ADDED',
+              changedBy: getAdminActor(),
+              oldValues: null,
+              newValues: { vehicleId: vehicle.id, registrationNo: vehicle.registration_no, seaterType: vehicle.seater_type }
+            }).catch(() => null);
             invalidateLiveCustomersCache();
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: true, vehicle }));
@@ -7994,13 +8264,26 @@ async function handleHttpRequest(req, res) {
 
         if (payload.action === 'deleteVehicle') {
           try {
+            const baseAuth = await enforceCustomerAdminAction('crm.asset.delete');
+            if (!baseAuth.ok) {
+              res.writeHead(baseAuth.status, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: baseAuth.code || 'FORBIDDEN', error: baseAuth.error }));
+            }
             if (!isNeonConfigured()) {
               res.writeHead(503, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Database not configured' }));
             }
             const vehicleId = payload.vehicleId || payload.id;
+            const existingVeh = vehicleId ? await repos.vehicles.findById(vehicleId) : null;
+            if (existingVeh) {
+              const scopeAuth = await enforceCustomerAdminAction('crm.asset.delete', { targetCustomerRef: existingVeh.customer_id });
+              if (!scopeAuth.ok) {
+                res.writeHead(scopeAuth.status, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, code: scopeAuth.code || 'ORG_SCOPE_DENIED', error: scopeAuth.error }));
+              }
+            }
             await crmService.deleteVehicleGuarded(vehicleId, {
-              actor: adminSess?.username || 'admin'
+              actor: getAdminActor()
             });
             invalidateLiveCustomersCache();
             res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -8013,6 +8296,11 @@ async function handleHttpRequest(req, res) {
 
         if (payload.action === 'saveSolarInstallation') {
           try {
+            const baseAuth = await enforceCustomerAdminAction('crm.customers.write');
+            if (!baseAuth.ok) {
+              res.writeHead(baseAuth.status, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: baseAuth.code || 'FORBIDDEN', error: baseAuth.error }));
+            }
             if (!isNeonConfigured()) {
               res.writeHead(503, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Database not configured' }));
@@ -8023,6 +8311,11 @@ async function handleHttpRequest(req, res) {
             if (!cust) {
               res.writeHead(404, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Customer not found' }));
+            }
+            const scopeAuth = await enforceCustomerAdminAction('crm.customers.write', { targetCustomerRef: cust.id });
+            if (!scopeAuth.ok) {
+              res.writeHead(scopeAuth.status, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: scopeAuth.code || 'ORG_SCOPE_DENIED', error: scopeAuth.error }));
             }
             const locationId = d.locationId || d.location_id || null;
             const loc = locationId ? await repos.serviceLocations.findById(locationId) : null;
@@ -8053,11 +8346,18 @@ async function handleHttpRequest(req, res) {
                 customerId: cust.id,
                 locationId: loc.id,
                 panelCount,
-                capacityKw: d.capacityKw ?? d.capacity_kw ?? null,
-                roofType: d.roofType ?? d.roof_type ?? null,
+                kwLoad: d.kwLoad ?? d.kw_load ?? d.capacityKw ?? d.capacity_kw ?? null,
                 notes: d.notes || null
               });
             }
+            await repos.auditLogs.logChange({
+              entityType: 'customer',
+              entityId: cust.id,
+              action: solarId ? 'SOLAR_UPDATED' : 'SOLAR_ADDED',
+              changedBy: getAdminActor(),
+              oldValues: null,
+              newValues: { solarId: solarInstallation.id, panelCount: solarInstallation.panel_count, kwLoad: solarInstallation.kw_load }
+            }).catch(() => null);
             invalidateLiveCustomersCache();
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: true, solarInstallation }));
@@ -8069,13 +8369,26 @@ async function handleHttpRequest(req, res) {
 
         if (payload.action === 'deleteSolarInstallation') {
           try {
+            const baseAuth = await enforceCustomerAdminAction('crm.asset.delete');
+            if (!baseAuth.ok) {
+              res.writeHead(baseAuth.status, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: baseAuth.code || 'FORBIDDEN', error: baseAuth.error }));
+            }
             if (!isNeonConfigured()) {
               res.writeHead(503, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Database not configured' }));
             }
             const solarId = payload.solarId || payload.id;
+            const existingSolar = solarId ? await repos.solarInstallations.findById(solarId) : null;
+            if (existingSolar) {
+              const scopeAuth = await enforceCustomerAdminAction('crm.asset.delete', { targetCustomerRef: existingSolar.customer_id });
+              if (!scopeAuth.ok) {
+                res.writeHead(scopeAuth.status, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, code: scopeAuth.code || 'ORG_SCOPE_DENIED', error: scopeAuth.error }));
+              }
+            }
             await crmService.deleteSolarInstallationGuarded(solarId, {
-              actor: adminSess?.username || 'admin'
+              actor: getAdminActor()
             });
             invalidateLiveCustomersCache();
             res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -9542,6 +9855,13 @@ async function handleHttpRequest(req, res) {
             if (!customerId) {
               res.writeHead(400, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Customer ID is required' }));
+            }
+            const authz = await enforceCustomerAdminAction('crm.customers.read', {
+              targetCustomerRef: customerId
+            });
+            if (!authz.ok) {
+              res.writeHead(authz.status, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: authz.code || 'FORBIDDEN', error: authz.error }));
             }
             const jobData = await bookingService.getCustomerBookingsAndHistory(customerId);
             res.writeHead(200, { 'Content-Type': 'application/json' });

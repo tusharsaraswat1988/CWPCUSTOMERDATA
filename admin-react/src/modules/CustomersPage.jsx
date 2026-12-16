@@ -1,776 +1,479 @@
-import React, { useMemo, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { postAction, formatCurrency, formatIstDate, formatIstDateTime } from '../lib/apiClient';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Button,
   Card,
   DataTable,
-  Dialog,
-  Drawer,
   Input,
+  KpiCard,
   Select,
   StatusBadge,
-  Textarea,
-  Tabs,
   statusToneFor,
   useToast,
 } from '../components/ui';
+import { restRequest as getV1, postAction as postApi } from '../lib/apiClient';
+import { useAuth } from '../lib/authContext';
+import { CustomerArchiveDialog } from './CustomerArchiveDialog';
+import { CustomerFormDialog } from './CustomerFormDialog';
+import { CustomerProfileDrawer } from './CustomerProfileDrawer';
 
-const EMPTY_FORM = {
-  id: '',
-  name: '',
-  phone: '',
-  address: '',
-  serviceCategory: 'dcc',
-  packageType: '',
-  agreedPrice: '',
-  billingCycle: 'monthly',
-  startDate: formatIstDate(),
-  status: 'active',
-  route: '',
-  staffId: '',
-  vehicleNo: '',
-  carMake: '',
-  carColor: 'White',
-  seaterType: '5_seater',
-  panelCount: '',
-  kwLoad: '',
-  notes: '',
-};
+function fmtShortDate(val) {
+  if (!val) return '—';
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return String(val).slice(0, 10);
+  return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+}
 
 export default function CustomersPage() {
-  const queryClient = useQueryClient();
   const toast = useToast();
+  const { user, hasPermission } = useAuth();
 
+  const canRead = hasPermission('crm.customers.read');
+  const canWrite = hasPermission('crm.customers.write');
+  const canDeleteAsset = hasPermission('crm.asset.delete');
+  const canViewFinance = hasPermission('finance.ar.view');
+  const canViewContracts = hasPermission('ops.contracts.read');
+
+  const [customers, setCustomers] = useState([]);
+  const [businessUnits, setBusinessUnits] = useState([]);
+  const [cities, setCities] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  // Search & Filter states
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
-  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [buFilter, setBuFilter] = useState('');
+  const [cityFilter, setCityFilter] = useState('');
+  const [relationshipFilter, setRelationshipFilter] = useState('all');
 
-  const [formOpen, setFormOpen] = useState(false);
-  const [formState, setFormState] = useState(EMPTY_FORM);
-  const [formErrors, setFormErrors] = useState({});
+  // Modals / Drawers
+  const [formDialog, setFormDialog] = useState({ open: false, mode: 'create', customer: null });
+  const [profileCustomer, setProfileCustomer] = useState(null);
+  const [archiveDialog, setArchiveDialog] = useState({ open: false, customer: null, mode: 'toggle' });
 
-  const [selectedCustomer, setSelectedCustomer] = useState(null);
-  const [drawerTab, setDrawerTab] = useState('assets');
-  const [confirmDelete, setConfirmDelete] = useState(null);
+  const loadDirectory = useCallback(async (forceRefresh = false) => {
+    if (!canRead) {
+      setLoading(false);
+      return [];
+    }
+    setLoading(true);
+    setError('');
+    try {
+      const data = await postApi('getAllCustomers', forceRefresh ? { forceRefresh: true } : {});
+      const list = Array.isArray(data) ? data : (Array.isArray(data?.customers) ? data.customers : null);
+      if (!list) {
+        throw new Error(data?.error || 'Failed to load customers.');
+      }
+      setCustomers(list);
+      return list;
+    } catch (err) {
+      setError(err.message || 'Unable to load customer directory.');
+      return [];
+    } finally {
+      setLoading(false);
+    }
+  }, [canRead]);
 
-  // Solar installation inline form state inside Drawer
-  const [solarForm, setSolarForm] = useState({ locationId: '', panelCount: '', kwLoad: '', notes: '' });
-  // Location inline form state inside Drawer
-  const [locForm, setLocForm] = useState({ label: '', address: '', addressType: 'home', googleMapsUrl: '' });
+  useEffect(() => {
+    loadDirectory();
+  }, [loadDirectory]);
 
-  const customersQuery = useQuery({
-    queryKey: ['customers'],
-    queryFn: () => postAction('getAllCustomers', {}),
-    staleTime: 30_000,
-  });
-
-  const staffQuery = useQuery({
-    queryKey: ['staff-list'],
-    queryFn: () => postAction('getStaffList', {}),
-    staleTime: 120_000,
-  });
-
-  const routesQuery = useQuery({
-    queryKey: ['routes'],
-    queryFn: () => postAction('getAllRoutes', {}),
-    staleTime: 120_000,
-  });
-
-  const packagesQuery = useQuery({
-    queryKey: ['packages'],
-    queryFn: () => postAction('getPackages', {}),
-    staleTime: 120_000,
-  });
-
-  const profileQuery = useQuery({
-    queryKey: ['customer-profile', selectedCustomer?.id],
-    queryFn: () => postAction('getCustomerProfile', { customerId: selectedCustomer.id }),
-    enabled: Boolean(selectedCustomer?.id),
-  });
-
-  const historyQuery = useQuery({
-    queryKey: ['customer-history', selectedCustomer?.id],
-    queryFn: () => postAction('getCustomerServiceJobs', { customerId: selectedCustomer.id }),
-    enabled: Boolean(selectedCustomer?.id) && drawerTab === 'history',
-  });
-
-  const customers = Array.isArray(customersQuery.data)
-    ? customersQuery.data
-    : (customersQuery.data?.customers || customersQuery.data?.data || []);
-  const staffList = Array.isArray(staffQuery.data)
-    ? staffQuery.data
-    : (staffQuery.data?.staff || staffQuery.data?.data || []);
-  const routes = Array.isArray(routesQuery.data)
-    ? routesQuery.data
-    : (routesQuery.data?.routes || routesQuery.data?.data || []);
-  const packages = Array.isArray(packagesQuery.data)
-    ? packagesQuery.data
-    : (packagesQuery.data?.packages || packagesQuery.data?.data || []);
+  // Load org filters when authorized
+  useEffect(() => {
+    if (!canRead) return;
+    let cancelled = false;
+    Promise.all([
+      getV1('/api/v1/org/business-units').catch(() => ({ businessUnits: [] })),
+      getV1('/api/v1/org/cities').catch(() => ({ cities: [] })),
+    ]).then(([buRes, cityRes]) => {
+      if (cancelled) return;
+      setBusinessUnits(Array.isArray(buRes?.businessUnits) ? buRes.businessUnits : (Array.isArray(buRes?.items) ? buRes.items : []));
+      setCities(Array.isArray(cityRes?.cities) ? cityRes.cities : (Array.isArray(cityRes?.items) ? cityRes.items : []));
+    });
+    return () => { cancelled = true; };
+  }, [canRead]);
 
   const filteredCustomers = useMemo(() => {
     const q = search.trim().toLowerCase();
     return customers.filter((c) => {
-      if (statusFilter !== 'all' && String(c.status || 'active').toLowerCase() !== statusFilter) return false;
-      if (categoryFilter !== 'all' && String(c.serviceCategory || c.service_category || '').toLowerCase() !== categoryFilter) return false;
+      const isCustActive = c.isActive !== false && String(c.status || '').toLowerCase() !== 'inactive';
+      if (statusFilter === 'active' && !isCustActive) return false;
+      if (statusFilter === 'inactive' && isCustActive) return false;
+
+      if (buFilter && String(c.businessUnitId || '') !== String(buFilter)) return false;
+      if (cityFilter && String(c.cityId || '') !== String(cityFilter)) return false;
+
+      const vCount = Number(c.vehicleCount ?? (Array.isArray(c.vehicles) ? c.vehicles.length : 0));
+      const sCount = Number(c.solarCount ?? (Array.isArray(c.solarInstallations) ? c.solarInstallations.length : 0));
+      const cCount = Number(c.activeContractsCount ?? 0);
+      if (relationshipFilter === 'with_contracts' && cCount === 0) return false;
+      if (relationshipFilter === 'with_vehicles' && vCount === 0) return false;
+      if (relationshipFilter === 'with_solar' && sCount === 0) return false;
+      if (relationshipFilter === 'no_active_services' && (cCount > 0 || Number(c.activeBookingsCount || 0) > 0)) return false;
+
       if (!q) return true;
-      const hay = `${c.name || c.customerName || ''} ${c.phone || c.customerNumber || c.mobile || ''} ${c.vehicleNo || c.carNumber || ''} ${c.vehicle || ''} ${c.address || ''}`.toLowerCase();
-      return hay.includes(q);
+      const vehRegs = Array.isArray(c.vehicles)
+        ? c.vehicles.map((v) => v.registrationNo || v.registration_no || '').join(' ')
+        : '';
+      const haystack = [
+        c.customerName,
+        c.name,
+        c.customerNumber,
+        c.phone,
+        c.customerCode,
+        c.id,
+        c.address,
+        c.cityName,
+        c.vehicle,
+        vehRegs,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(q);
     });
-  }, [customers, search, statusFilter, categoryFilter]);
+  }, [customers, search, statusFilter, buFilter, cityFilter, relationshipFilter]);
 
-  const saveMutation = useMutation({
-    mutationFn: async (data) => {
-      const cleanPhone = String(data.phone || '').replace(/\D/g, '').slice(-10);
-      const isEdit = Boolean(data.id);
-      const customerData = {
-        id: data.id || undefined,
-        name: data.name.trim(),
-        customerName: data.name.trim(),
-        phone: cleanPhone,
-        customerNumber: cleanPhone,
-        mobile: cleanPhone,
-        address: data.address.trim(),
-        serviceCategory: data.serviceCategory,
-        packageType: data.packageType || null,
-        packageName: data.packageType || null,
-        agreedPrice: data.agreedPrice !== '' ? Number(data.agreedPrice) : null,
-        billingCycle: data.billingCycle || 'monthly',
-        startDate: data.startDate || formatIstDate(),
-        status: data.status || 'active',
-        route: data.route || '',
-        staffId: data.staffId || null,
-        carMake: data.carMake.trim(),
-        carColor: data.carColor || 'White',
-        seaterType: data.seaterType || '5_seater',
-        carNumber: data.vehicleNo.trim().toUpperCase(),
-        vehicle: data.vehicleNo ? `${data.vehicleNo.trim()} ${data.carMake.trim()}`.trim() : '',
-        vehicles: data.vehicleNo.trim()
-          ? [{
-              registration_no: data.vehicleNo.trim().toUpperCase(),
-              brand_or_model: data.carMake.trim(),
-              car_make: data.carMake.trim(),
-              car_color: data.carColor || 'White',
-              seater_type: data.seaterType || '5_seater',
-            }]
-          : [],
-        panelCount: data.panelCount ? Number(data.panelCount) : null,
-        kwLoad: data.kwLoad ? Number(data.kwLoad) : null,
-        notes: data.notes.trim(),
-      };
-      return isEdit
-        ? postAction('updateCustomer', { customerData })
-        : postAction('saveCustomer', { customerData });
-    },
-    onSuccess: (_, vars) => {
-      toast.success(vars.id ? 'Customer updated successfully.' : 'Customer created successfully.');
-      setFormOpen(false);
-      queryClient.invalidateQueries({ queryKey: ['customers'] });
-      if (selectedCustomer?.id) {
-        queryClient.invalidateQueries({ queryKey: ['customer-profile', selectedCustomer.id] });
-      }
-    },
-    onError: (err) => {
-      toast.error(err.message || 'Failed to save customer.');
-    },
-  });
+  // Sync profileCustomer summary object whenever customers list reloads
+  useEffect(() => {
+    if (!profileCustomer?.id) return;
+    const latest = customers.find((c) => String(c.id) === String(profileCustomer.id));
+    if (latest && latest !== profileCustomer) {
+      setProfileCustomer(latest);
+    }
+  }, [customers, profileCustomer]);
 
-  const deleteMutation = useMutation({
-    mutationFn: (customerId) => postAction('deleteCustomer', { customerId }),
-    onSuccess: () => {
-      toast.success('Customer deleted.');
-      setConfirmDelete(null);
-      setSelectedCustomer(null);
-      queryClient.invalidateQueries({ queryKey: ['customers'] });
-    },
-    onError: (err) => toast.error(err.message || 'Could not delete customer.'),
-  });
+  const kpis = useMemo(() => {
+    const total = customers.length;
+    const activeCount = customers.filter((c) => c.isActive !== false && String(c.status || '').toLowerCase() !== 'inactive').length;
+    const totalAssets = customers.reduce((sum, c) => {
+      const count = c.assetCount ?? ((c.vehicleCount || 0) + (c.solarCount || 0));
+      return sum + Number(count || 0);
+    }, 0);
+    const activeContracts = customers.filter((c) => Number(c.activeContractsCount || 0) > 0).length;
+    return { total, activeCount, totalAssets, activeContracts };
+  }, [customers]);
 
-  const addSolarMutation = useMutation({
-    mutationFn: (payload) => postAction('saveSolarInstallation', { solarInstallation: payload }),
-    onSuccess: () => {
-      toast.success('Solar installation saved.');
-      setSolarForm({ locationId: '', panelCount: '', kwLoad: '', notes: '' });
-      queryClient.invalidateQueries({ queryKey: ['customer-profile', selectedCustomer?.id] });
-    },
-    onError: (err) => toast.error(err.message || 'Failed to save solar installation.'),
-  });
+  const handleSavedCustomer = async (savedId, { mode, customerName }) => {
+    setFormDialog({ open: false, mode: 'create', customer: null });
+    toast.success(mode === 'edit' ? `Updated ${customerName}` : `Created customer ${customerName}`);
+    const freshList = await loadDirectory(true);
+    if (savedId) {
+      const match = Array.isArray(freshList)
+        ? freshList.find((c) => String(c.id) === String(savedId))
+        : null;
+      setProfileCustomer(match || { id: savedId, customerName });
+    }
+  };
 
-  const deleteSolarMutation = useMutation({
-    mutationFn: (solarId) => postAction('deleteSolarInstallation', { solarId }),
-    onSuccess: () => {
-      toast.success('Solar installation removed.');
-      queryClient.invalidateQueries({ queryKey: ['customer-profile', selectedCustomer?.id] });
-    },
-    onError: (err) => toast.error(err.message || 'Failed to remove solar installation.'),
-  });
-
-  const addLocationMutation = useMutation({
-    mutationFn: (payload) => postAction('saveCustomerLocation', payload),
-    onSuccess: () => {
-      toast.success('Service location saved.');
-      setLocForm({ label: '', address: '', addressType: 'home', googleMapsUrl: '' });
-      queryClient.invalidateQueries({ queryKey: ['customer-profile', selectedCustomer?.id] });
-    },
-    onError: (err) => toast.error(err.message || 'Failed to save location.'),
-  });
-
-  const deleteLocationMutation = useMutation({
-    mutationFn: (locationId) => postAction('deleteCustomerLocation', { locationId, customerId: selectedCustomer?.id }),
-    onSuccess: () => {
-      toast.success('Location removed.');
-      queryClient.invalidateQueries({ queryKey: ['customer-profile', selectedCustomer?.id] });
-    },
-    onError: (err) => toast.error(err.message || 'Failed to remove location.'),
-  });
-
-  function openCreate() {
-    setFormErrors({});
-    setFormState(EMPTY_FORM);
-    setFormOpen(true);
-  }
-
-  function openEdit(cust) {
-    setFormErrors({});
-    setFormState({
-      id: cust.id,
-      name: cust.name || cust.customerName || '',
-      phone: cust.phone || cust.customerNumber || cust.mobile || '',
-      address: cust.address || '',
-      serviceCategory: cust.serviceCategory || cust.service_category || 'dcc',
-      packageType: cust.packageType || cust.packageName || '',
-      agreedPrice: cust.agreedPrice ?? '',
-      billingCycle: cust.billingCycle || 'monthly',
-      startDate: (cust.startDate || '').slice(0, 10) || formatIstDate(),
-      status: cust.status || 'active',
-      route: cust.route || '',
-      staffId: cust.staffId || '',
-      vehicleNo: cust.vehicleNo || cust.carNumber || cust.vehicles?.[0]?.registration_no || '',
-      carMake: cust.carMake || '',
-      carColor: cust.carColor || 'White',
-      seaterType: cust.seaterType || '5_seater',
-      panelCount: cust.panelCount ?? '',
-      kwLoad: cust.kwLoad ?? '',
-      notes: cust.notes || '',
-    });
-    setFormOpen(true);
-  }
-
-  function handleFormSubmit(e) {
-    e.preventDefault();
-    const errs = {};
-    if (!formState.name.trim()) errs.name = 'Customer name is required.';
-    const digits = String(formState.phone || '').replace(/\D/g, '');
-    if (digits.length < 10) errs.phone = 'Enter a valid 10-digit phone number.';
-    if (!formState.address.trim()) errs.address = 'Address is required.';
-    setFormErrors(errs);
-    if (Object.keys(errs).length > 0) return;
-    saveMutation.mutate(formState);
-  }
-
-  const profile = profileQuery.data?.profile || profileQuery.data || {};
-  const locations = profile.addresses || profile.locations || [];
-  const vehicles = profile.vehicles || [];
-  const solarInstallations = profile.solarInstallations || profile.solar_installations || [];
-  const serviceJobs = Array.isArray(historyQuery.data)
-    ? historyQuery.data
-    : (historyQuery.data?.jobs || historyQuery.data?.data || []);
+  const handleLifecycleCompleted = async ({ action }) => {
+    setArchiveDialog({ open: false, customer: null, mode: 'toggle' });
+    toast.success(
+      action === 'archive'
+        ? 'Customer archived safely'
+        : action === 'reactivate'
+          ? 'Customer reactivated'
+          : 'Customer deactivated'
+    );
+    await loadDirectory(true);
+  };
 
   const columns = [
     {
       key: 'name',
       label: 'Customer',
-      sortable: true,
-      render: (r) => (
-        <div>
-          <div className="font-semibold text-slate-900">{r.name || r.customerName || 'Unnamed'}</div>
-          <div className="text-xs text-slate-500">{r.phone || r.customerNumber || r.mobile || '—'}</div>
+      sortValue: (c) => String(c.customerName || c.name || '').toLowerCase(),
+      render: (c) => (
+        <div className="min-w-0">
+          <div className="font-semibold text-slate-900 truncate">{c.customerName || c.name}</div>
+          {c.nameHi && <div className="text-[11px] text-slate-500 truncate">{c.nameHi}</div>}
         </div>
       ),
     },
     {
-      key: 'serviceCategory',
-      label: 'Category / Plan',
-      sortable: true,
-      render: (r) => (
-        <div>
-          <div className="text-xs font-semibold uppercase text-slate-700">{r.serviceCategory || 'dcc'}</div>
-          <div className="text-xs text-slate-500">{r.packageType || r.packageName || 'Standard'}</div>
+      key: 'customerCode',
+      label: 'Customer ID',
+      sortValue: (c) => String(c.customerCode || ''),
+      render: (c) => (
+        <span className="font-mono text-xs text-slate-700">{c.customerCode || c.id?.slice(0, 8)}</span>
+      ),
+    },
+    {
+      key: 'phone',
+      label: 'Primary Mobile',
+      sortValue: (c) => String(c.customerNumber || c.phone || ''),
+      render: (c) => (
+        <span className="text-slate-800 font-medium">{c.customerNumber || c.phone || '—'}</span>
+      ),
+    },
+    {
+      key: 'location',
+      label: 'City / Location',
+      sortValue: (c) => String(c.cityName || c.address || '').toLowerCase(),
+      render: (c) => (
+        <div className="max-w-[220px]">
+          <div className="text-xs font-medium text-slate-800 truncate">
+            {c.cityName || c.businessUnitName || 'Default'}
+          </div>
+          <div className="text-[11px] text-slate-500 truncate">{c.address || 'No primary address'}</div>
         </div>
       ),
     },
     {
-      key: 'vehicle',
+      key: 'assets',
       label: 'Assets',
-      render: (r) => (
-        <div className="text-xs text-slate-600">
-          {r.vehicleNo || r.vehicle || (r.panelCount ? `${r.panelCount} Solar Panels` : '—')}
-        </div>
-      ),
+      sortValue: (c) => Number(c.assetCount ?? ((c.vehicleCount || 0) + (c.solarCount || 0))),
+      render: (c) => {
+        const v = Number(c.vehicleCount ?? (Array.isArray(c.vehicles) ? c.vehicles.length : 0));
+        const s = Number(c.solarCount ?? (Array.isArray(c.solarInstallations) ? c.solarInstallations.length : 0));
+        if (v === 0 && s === 0) return <span className="text-xs text-slate-400">None</span>;
+        return (
+          <div className="text-xs text-slate-700 space-y-0.5">
+            {v > 0 && <div>{v} {v === 1 ? 'Vehicle' : 'Vehicles'}</div>}
+            {s > 0 && <div>{s} Solar</div>}
+          </div>
+        );
+      },
     },
     {
-      key: 'agreedPrice',
-      label: 'Price',
-      sortable: true,
-      render: (r) => {
-        const amt = r.agreedPrice ?? r.agreed_price;
-        return <span className="font-medium text-slate-800">{amt != null && Number(amt) > 0 ? formatCurrency(amt) : '—'}</span>;
+      key: 'contracts',
+      label: 'Active Contracts',
+      sortValue: (c) => Number(c.activeContractsCount || 0),
+      render: (c) => {
+        const activeContracts = Number(c.activeContractsCount || 0);
+        const activeBookings = Number(c.activeBookingsCount || 0);
+        if (activeContracts > 0) {
+          return <StatusBadge label={`${activeContracts} Contract${activeContracts > 1 ? 's' : ''}`} tone="info" />;
+        }
+        if (activeBookings > 0) {
+          return <StatusBadge label={`${activeBookings} Active Booking${activeBookings > 1 ? 's' : ''}`} tone="neutral" />;
+        }
+        return <span className="text-xs text-slate-400">Profile Only</span>;
       },
     },
     {
       key: 'status',
       label: 'Status',
-      sortable: true,
-      render: (r) => {
-        const st = r.status || (r.isActive === false ? 'inactive' : 'active');
-        return <StatusBadge label={st} tone={statusToneFor(st)} dot />;
+      sortValue: (c) => (c.isActive !== false && String(c.status || '').toLowerCase() !== 'inactive' ? 'active' : 'inactive'),
+      render: (c) => {
+        const active = c.isActive !== false && String(c.status || '').toLowerCase() !== 'inactive';
+        return <StatusBadge label={active ? 'Active' : 'Inactive'} tone={active ? 'success' : 'danger'} dot />;
       },
     },
     {
+      key: 'lastServiceDate',
+      label: 'Last Service',
+      sortValue: (c) => String(c.lastServiceDate || ''),
+      render: (c) => <span className="text-xs text-slate-600">{fmtShortDate(c.lastServiceDate)}</span>,
+    },
+    {
       key: 'actions',
-      label: '',
-      render: (r) => (
-        <div className="flex items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>
-          <Button variant="ghost" size="sm" icon="edit" onClick={() => openEdit(r)} aria-label={`Edit ${r.name || r.customerName || 'customer'}`} />
-          <Button variant="ghost" size="sm" icon="delete" onClick={() => setConfirmDelete(r)} aria-label={`Delete ${r.name || r.customerName || 'customer'}`} />
+      label: 'Actions',
+      render: (c) => (
+        <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+          <Button
+            size="sm"
+            variant="ghost"
+            icon="visibility"
+            aria-label={`View profile for ${c.customerName || c.name}`}
+            onClick={() => setProfileCustomer(c)}
+          >
+            View
+          </Button>
+          {canWrite && (
+            <>
+              <Button
+                size="sm"
+                variant="secondary"
+                icon="edit"
+                aria-label={`Edit ${c.customerName || c.name}`}
+                onClick={() => setFormDialog({ open: true, mode: 'edit', customer: c })}
+              >
+                Edit
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                icon="inventory_2"
+                aria-label={`Archive or toggle status for ${c.customerName || c.name}`}
+                onClick={() => setArchiveDialog({ open: true, customer: c, mode: 'toggle' })}
+              />
+            </>
+          )}
         </div>
       ),
     },
   ];
 
-  return (
-    <div className="space-y-4">
+  if (!canRead) {
+    return (
       <Card
-        padding="p-0"
-        title="Customer Directory & Assets"
-        subtitle="Click any customer row to manage vehicles, solar installations, locations & history"
-        actions={
-          <Button variant="primary" icon="person_add" onClick={openCreate}>
-            Add Customer
-          </Button>
-        }
+        title="Customer Directory"
+        subtitle={`Role: ${user?.role || 'restricted'}`}
       >
-        {/* Filters */}
-        <div className="p-4 border-b border-slate-100 flex flex-wrap items-center gap-3">
-          <div className="flex-1 min-w-[220px]">
-            <Input
-              placeholder="Search name, phone, vehicle, address..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              leadingIcon="search"
-            />
-          </div>
+        <div className="py-10 text-center space-y-2">
+          <span className="material-symbols-outlined text-4xl text-amber-500">lock</span>
+          <h3 className="text-base font-semibold text-slate-900">Access Restricted</h3>
+          <p className="text-sm text-slate-600 max-w-md mx-auto">
+            Your D-17 role does not grant Customer Directory read access (<code>crm.customers.read</code>). Use Bookings or Field Operations instead.
+          </p>
+        </div>
+      </Card>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Customer Management</h1>
+          <p className="text-sm text-slate-500 mt-0.5">
+            Canonical customer profiles, service locations, registered assets, contracts, and SEE entitlements.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="secondary"
+            icon="refresh"
+            onClick={() => loadDirectory(true)}
+            loading={loading}
+          >
+            Refresh
+          </Button>
+          {canWrite && (
+            <Button
+              variant="primary"
+              icon="person_add"
+              onClick={() => setFormDialog({ open: true, mode: 'create', customer: null })}
+            >
+              Add Customer
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* KPI Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <KpiCard label="Total Customers" value={kpis.total} icon="groups" tone="blue" />
+        <KpiCard label="Active Profiles" value={kpis.activeCount} icon="verified_user" tone="emerald" />
+        <KpiCard label="Registered Assets" value={kpis.totalAssets} icon="directions_car" tone="cyan" hint="Vehicles & Solar sites" />
+        <KpiCard label="Customers with Contracts" value={kpis.activeContracts} icon="assignment" tone="amber" />
+      </div>
+
+      {/* Directory Filters */}
+      <Card padding="p-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <Input
+            label="Search Directory"
+            leadingIcon="search"
+            placeholder="Name, phone, ID, or vehicle reg..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="lg:col-span-2"
+          />
           <Select
-            aria-label="Filter by status"
+            label="Customer Status"
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            options={[
-              { value: 'all', label: 'All Statuses' },
-              { value: 'active', label: 'Active' },
-              { value: 'paused', label: 'Paused' },
-              { value: 'stopped', label: 'Stopped' },
-            ]}
-          />
+          >
+            <option value="all">All Statuses</option>
+            <option value="active">Active Only</option>
+            <option value="inactive">Inactive / Archived</option>
+          </Select>
           <Select
-            aria-label="Filter by category"
-            value={categoryFilter}
-            onChange={(e) => setCategoryFilter(e.target.value)}
-            options={[
-              { value: 'all', label: 'All Categories' },
-              { value: 'dcc', label: 'Daily Car Cleaning' },
-              { value: 'car_washing', label: 'Car Washing' },
-              { value: 'solar_cleaning', label: 'Solar Cleaning' },
-            ]}
-          />
+            label="Business Unit"
+            value={buFilter}
+            onChange={(e) => {
+              setBuFilter(e.target.value);
+              setCityFilter('');
+            }}
+          >
+            <option value="">All Authorized BUs</option>
+            {businessUnits.map((bu) => (
+              <option key={bu.id} value={bu.id}>{bu.name}</option>
+            ))}
+          </Select>
+          <Select
+            label="City / Relationship"
+            value={cityFilter ? `city:${cityFilter}` : `rel:${relationshipFilter}`}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v.startsWith('city:')) {
+                setCityFilter(v.slice(5));
+                setRelationshipFilter('all');
+              } else {
+                setCityFilter('');
+                setRelationshipFilter(v.slice(4));
+              }
+            }}
+          >
+            <optgroup label="Service Relationship">
+              <option value="rel:all">All Relationships</option>
+              <option value="rel:with_contracts">With Active Contracts</option>
+              <option value="rel:with_vehicles">With Registered Vehicles</option>
+              <option value="rel:with_solar">With Solar Installations</option>
+              <option value="rel:no_active_services">Profile Only (No Active Service)</option>
+            </optgroup>
+            {cities.length > 0 && (
+              <optgroup label="Filter by City">
+                {cities
+                  .filter((c) => !buFilter || String(c.business_unit_id) === String(buFilter))
+                  .map((c) => (
+                    <option key={c.id} value={`city:${c.id}`}>City: {c.name}</option>
+                  ))}
+              </optgroup>
+            )}
+          </Select>
         </div>
-
-        <DataTable
-          columns={columns}
-          rows={filteredCustomers}
-          loading={customersQuery.isLoading}
-          error={customersQuery.error}
-          onRetry={() => customersQuery.refetch()}
-          onRowClick={(row) => {
-            setSelectedCustomer(row);
-            setDrawerTab('assets');
-          }}
-          emptyTitle="No customers match your filters"
-          ariaLabel="Customers table"
-        />
       </Card>
 
-      {/* Create / Edit Customer Dialog */}
-      <Dialog
-        open={formOpen}
-        onClose={() => setFormOpen(false)}
-        title={formState.id ? 'Edit Customer' : 'New Customer'}
-        subtitle="Customer account, subscription plan & primary asset details"
-        size="lg"
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setFormOpen(false)}>Cancel</Button>
-            <Button type="submit" form="customer-form" variant="primary" loading={saveMutation.isPending}>
-              {formState.id ? 'Save Changes' : 'Create Customer'}
-            </Button>
-          </>
-        }
-      >
-        <form id="customer-form" noValidate onSubmit={handleFormSubmit} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <Input
-            label="Full Name"
-            required
-            value={formState.name}
-            error={formErrors.name}
-            onChange={(e) => setFormState((s) => ({ ...s, name: e.target.value }))}
-          />
-          <Input
-            label="Phone Number"
-            required
-            type="tel"
-            value={formState.phone}
-            error={formErrors.phone}
-            onChange={(e) => setFormState((s) => ({ ...s, phone: e.target.value }))}
-          />
-          <Input
-            label="Address"
-            required
-            className="sm:col-span-2"
-            value={formState.address}
-            error={formErrors.address}
-            onChange={(e) => setFormState((s) => ({ ...s, address: e.target.value }))}
-          />
-          <Select
-            label="Service Category"
-            value={formState.serviceCategory}
-            onChange={(e) => setFormState((s) => ({ ...s, serviceCategory: e.target.value }))}
-            options={[
-              { value: 'dcc', label: 'Daily Car Cleaning (DCC)' },
-              { value: 'car_washing', label: 'Car Washing' },
-              { value: 'solar_cleaning', label: 'Solar Panel Cleaning' },
-            ]}
-          />
-          <Select
-            label="Package"
-            value={formState.packageType}
-            onChange={(e) => setFormState((s) => ({ ...s, packageType: e.target.value }))}
-            options={[
-              { value: '', label: 'Select package...' },
-              ...packages.map((p) => ({ value: p.name || p.packageName, label: p.name || p.packageName })),
-            ]}
-          />
-          <Input
-            label="Agreed Price (INR)"
-            type="number"
-            min="0"
-            value={formState.agreedPrice}
-            onChange={(e) => setFormState((s) => ({ ...s, agreedPrice: e.target.value }))}
-          />
-          <Select
-            label="Status"
-            value={formState.status}
-            onChange={(e) => setFormState((s) => ({ ...s, status: e.target.value }))}
-            options={[
-              { value: 'active', label: 'Active' },
-              { value: 'paused', label: 'Paused' },
-              { value: 'stopped', label: 'Stopped' },
-            ]}
-          />
-          <Select
-            label="Assigned Staff"
-            value={formState.staffId}
-            onChange={(e) => setFormState((s) => ({ ...s, staffId: e.target.value }))}
-            options={[
-              { value: '', label: 'Unassigned' },
-              ...staffList.map((st) => ({ value: st.id, label: st.name })),
-            ]}
-          />
-          <Select
-            label="Route"
-            value={formState.route}
-            onChange={(e) => setFormState((s) => ({ ...s, route: e.target.value }))}
-            options={[
-              { value: '', label: 'No route' },
-              ...routes.map((rt) => ({ value: rt.name || rt.id, label: rt.name || rt.id })),
-            ]}
-          />
-          <Input
-            label="Vehicle Registration No."
-            placeholder="e.g. MH12AB1234"
-            value={formState.vehicleNo}
-            onChange={(e) => setFormState((s) => ({ ...s, vehicleNo: e.target.value }))}
-          />
-          <Input
-            label="Car Make / Model"
-            placeholder="e.g. Hyundai Creta"
-            value={formState.carMake}
-            onChange={(e) => setFormState((s) => ({ ...s, carMake: e.target.value }))}
-          />
-          <Textarea
-            label="Notes"
-            className="sm:col-span-2"
-            value={formState.notes}
-            onChange={(e) => setFormState((s) => ({ ...s, notes: e.target.value }))}
-          />
-        </form>
-      </Dialog>
+      {/* Customer Directory Table */}
+      <DataTable
+        columns={columns}
+        rows={filteredCustomers}
+        keyField="id"
+        loading={loading}
+        error={error}
+        onRetry={() => loadDirectory(true)}
+        emptyTitle="No matching customers"
+        emptyDescription="Try clearing filters or click Add Customer to register a new profile."
+        onRowClick={(row) => setProfileCustomer(row)}
+        ariaLabel="Customer Directory"
+      />
 
-      {/* Customer Detail & Assets Drawer */}
-      <Drawer
-        open={Boolean(selectedCustomer)}
-        onClose={() => setSelectedCustomer(null)}
-        title={selectedCustomer?.name || selectedCustomer?.customerName || 'Customer Profile'}
-        subtitle={[selectedCustomer?.phone, selectedCustomer?.address].filter(Boolean).join(' · ')}
-        footer={
-          selectedCustomer && (
-            <>
-              <Button variant="secondary" onClick={() => openEdit(selectedCustomer)} icon="edit">
-                Edit Account
-              </Button>
-              <Button variant="primary" onClick={() => setSelectedCustomer(null)}>
-                Done
-              </Button>
-            </>
-          )
-        }
-      >
-        {selectedCustomer && (
-          <div className="space-y-5">
-            <Tabs
-              activeId={drawerTab}
-              onChange={setDrawerTab}
-              tabs={[
-                { id: 'assets', label: 'Vehicles & Solar', icon: 'solar_power' },
-                { id: 'locations', label: 'Locations', icon: 'location_on', badge: locations.length },
-                { id: 'history', label: 'Service History', icon: 'history' },
-              ]}
-            />
+      {/* Add / Edit Customer Form */}
+      <CustomerFormDialog
+        open={formDialog.open}
+        mode={formDialog.mode}
+        initialCustomer={formDialog.customer}
+        onClose={() => setFormDialog({ open: false, mode: 'create', customer: null })}
+        onSaved={handleSavedCustomer}
+      />
 
-            {drawerTab === 'assets' && (
-              <div className="space-y-6">
-                {/* Vehicles Section */}
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900 mb-2">Registered Vehicles ({vehicles.length})</h3>
-                  {profileQuery.isLoading ? (
-                    <div className="h-14 rounded-xl bg-slate-100 animate-pulse" />
-                  ) : vehicles.length === 0 ? (
-                    <p className="text-xs text-slate-500 bg-slate-50 p-3 rounded-xl border border-slate-200">
-                      No structured vehicle records yet. Primary vehicle: {selectedCustomer.vehicleNo || selectedCustomer.vehicle || 'None'}.
-                    </p>
-                  ) : (
-                    <div className="space-y-2">
-                      {vehicles.map((v, idx) => (
-                        <div key={v.id || idx} className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 flex items-center justify-between">
-                          <div>
-                            <div className="text-sm font-semibold text-slate-900">
-                              {[v.registration_no || v.registrationNo || 'Vehicle', v.brand_or_model || v.car_make].filter(Boolean).join(' · ')}
-                            </div>
-                            <div className="text-xs text-slate-500">
-                              {v.car_color || '—'} · {v.seater_type || '5_seater'}
-                            </div>
-                          </div>
-                          <StatusBadge label="Vehicle" tone="info" />
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
+      {/* Customer 360 Profile Drawer */}
+      <CustomerProfileDrawer
+        open={Boolean(profileCustomer)}
+        customerSummary={profileCustomer}
+        canWrite={canWrite}
+        canDeleteAsset={canDeleteAsset}
+        canViewFinance={canViewFinance}
+        canViewContracts={canViewContracts}
+        onClose={() => setProfileCustomer(null)}
+        onEditCustomer={(cust) => setFormDialog({ open: true, mode: 'edit', customer: cust })}
+        onArchiveCustomer={(cust) => setArchiveDialog({ open: true, customer: cust, mode: 'toggle' })}
+        onProfileMutated={() => loadDirectory(true)}
+      />
 
-                {/* Solar Installations Section */}
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900 mb-2">Solar Installations ({solarInstallations.length})</h3>
-                  <div className="space-y-2 mb-4">
-                    {solarInstallations.map((sol) => (
-                      <div key={sol.id} className="p-3 rounded-xl border border-slate-200 flex items-center justify-between gap-2">
-                        <div>
-                          <div className="text-sm font-semibold text-slate-900">
-                            {sol.panel_count || sol.panelCount} Panels {sol.kw_load || sol.kwLoad ? `· ${sol.kw_load || sol.kwLoad} kW` : ''}
-                          </div>
-                          <div className="text-xs text-slate-500">{sol.location_label || sol.notes || 'Installed asset'}</div>
-                        </div>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          icon="delete"
-                          onClick={() => deleteSolarMutation.mutate(sol.id)}
-                          aria-label="Remove solar installation"
-                        />
-                      </div>
-                    ))}
-                  </div>
-
-                  {/* Add Solar Form */}
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      const panels = Number(solarForm.panelCount);
-                      if (!Number.isInteger(panels) || panels <= 0) {
-                        toast.warning('Panel count must be a positive whole number.');
-                        return;
-                      }
-                      addSolarMutation.mutate({
-                        customerId: selectedCustomer.id,
-                        locationId: solarForm.locationId || locations[0]?.id || undefined,
-                        panelCount: panels,
-                        capacityKw: solarForm.kwLoad ? Number(solarForm.kwLoad) : null,
-                        kwLoad: solarForm.kwLoad ? Number(solarForm.kwLoad) : null,
-                        notes: solarForm.notes.trim() || null,
-                      });
-                    }}
-                    className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3"
-                  >
-                    <div className="text-xs font-semibold text-slate-700">Add Solar Installation</div>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                      <Select
-                        label="Location"
-                        value={solarForm.locationId}
-                        onChange={(e) => setSolarForm((s) => ({ ...s, locationId: e.target.value }))}
-                        options={[
-                          { value: '', label: locations.length ? 'Default location' : 'Primary address' },
-                          ...locations.map((l) => ({ value: l.id, label: l.label || l.address_type || l.address_text || l.address })),
-                        ]}
-                      />
-                      <Input
-                        label="Panel Count"
-                        type="number"
-                        min="1"
-                        required
-                        value={solarForm.panelCount}
-                        onChange={(e) => setSolarForm((s) => ({ ...s, panelCount: e.target.value }))}
-                      />
-                      <Input
-                        label="Capacity (kW)"
-                        type="number"
-                        step="0.1"
-                        min="0.1"
-                        value={solarForm.kwLoad}
-                        onChange={(e) => setSolarForm((s) => ({ ...s, kwLoad: e.target.value }))}
-                      />
-                    </div>
-                    <Button type="submit" size="sm" variant="secondary" icon="add" loading={addSolarMutation.isPending}>
-                      Add Solar Asset
-                    </Button>
-                  </form>
-                </div>
-              </div>
-            )}
-
-            {drawerTab === 'locations' && (
-              <div className="space-y-4">
-                {locations.map((loc) => (
-                  <div key={loc.id} className="p-3 rounded-xl border border-slate-200 flex items-start justify-between gap-2">
-                    <div>
-                      <div className="text-sm font-semibold text-slate-900">{loc.label || loc.address_type || 'Location'}</div>
-                      <div className="text-xs text-slate-600 mt-0.5">{loc.address_text || loc.address}</div>
-                    </div>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      icon="delete"
-                      onClick={() => deleteLocationMutation.mutate(loc.id)}
-                      aria-label="Remove location"
-                    />
-                  </div>
-                ))}
-
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (!locForm.address.trim()) {
-                      toast.warning('Address is required.');
-                      return;
-                    }
-                    addLocationMutation.mutate({
-                      customerId: selectedCustomer.id,
-                      label: locForm.label.trim() || 'Service Site',
-                      addressText: locForm.address.trim(),
-                      address: locForm.address.trim(),
-                      addressType: locForm.addressType,
-                      googleMapsUrl: locForm.googleMapsUrl.trim() || null,
-                    });
-                  }}
-                  className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3"
-                >
-                  <div className="text-xs font-semibold text-slate-700">Add Service Location</div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <Input
-                      label="Label"
-                      placeholder="Home / Office"
-                      value={locForm.label}
-                      onChange={(e) => setLocForm((s) => ({ ...s, label: e.target.value }))}
-                    />
-                    <Select
-                      label="Type"
-                      value={locForm.addressType}
-                      onChange={(e) => setLocForm((s) => ({ ...s, addressType: e.target.value }))}
-                      options={[
-                        { value: 'home', label: 'Home' },
-                        { value: 'office', label: 'Office' },
-                        { value: 'villa', label: 'Villa / Society' },
-                      ]}
-                    />
-                    <Input
-                      label="Full Address"
-                      required
-                      className="sm:col-span-2"
-                      value={locForm.address}
-                      onChange={(e) => setLocForm((s) => ({ ...s, address: e.target.value }))}
-                    />
-                  </div>
-                  <Button type="submit" size="sm" variant="secondary" icon="add_location" loading={addLocationMutation.isPending}>
-                    Save Location
-                  </Button>
-                </form>
-              </div>
-            )}
-
-            {drawerTab === 'history' && (
-              <div className="space-y-2">
-                {historyQuery.isLoading ? (
-                  <div className="h-20 rounded-xl bg-slate-100 animate-pulse" />
-                ) : serviceJobs.length === 0 ? (
-                  <p className="text-xs text-slate-500 py-4 text-center">No service jobs recorded for this customer.</p>
-                ) : (
-                  serviceJobs.map((job) => (
-                    <div key={job.id} className="p-3 rounded-xl border border-slate-200 flex items-center justify-between gap-2">
-                      <div>
-                        <div className="text-sm font-medium text-slate-900">{job.service_name || job.serviceType || 'Service Job'}</div>
-                        <div className="text-xs text-slate-500">{formatIstDateTime(job.scheduled_date || job.created_at) || '—'}</div>
-                      </div>
-                      <StatusBadge label={job.status || 'completed'} tone={statusToneFor(job.status)} />
-                    </div>
-                  ))
-                )}
-              </div>
-            )}
-          </div>
-        )}
-      </Drawer>
-
-      {/* Delete Confirmation Dialog */}
-      <Dialog
-        open={Boolean(confirmDelete)}
-        onClose={() => setConfirmDelete(null)}
-        title="Delete Customer?"
-        size="sm"
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setConfirmDelete(null)} autoFocus>
-              Cancel
-            </Button>
-            <Button
-              variant="danger"
-              loading={deleteMutation.isPending}
-              onClick={() => deleteMutation.mutate(confirmDelete.id)}
-            >
-              Delete Customer
-            </Button>
-          </>
-        }
-      >
-        <p className="text-sm text-slate-600">
-          Are you sure you want to delete <strong>{confirmDelete?.name || confirmDelete?.customerName || 'this customer'}</strong>? This action cannot be undone.
-        </p>
-      </Dialog>
+      {/* Lifecycle / Deactivate / Archive Dialog */}
+      <CustomerArchiveDialog
+        open={archiveDialog.open}
+        customer={archiveDialog.customer}
+        mode={archiveDialog.mode}
+        canArchive={canDeleteAsset}
+        onClose={() => setArchiveDialog({ open: false, customer: null, mode: 'toggle' })}
+        onCompleted={handleLifecycleCompleted}
+      />
     </div>
   );
 }

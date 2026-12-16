@@ -387,6 +387,11 @@ async function run() {
     await page.locator('#customer-form input').nth(2).fill('Kothrud, Pune');
     await page.click('button:has-text("Create Customer")');
     await page.waitForSelector('text=Rohan Kulkarni');
+    const closeDrawerBtn = page.locator('button[aria-label="Close drawer"]');
+    await closeDrawerBtn.waitFor({ state: 'visible', timeout: 2000 }).catch(() => null);
+    if (await closeDrawerBtn.isVisible()) {
+      await closeDrawerBtn.click();
+    }
     console.log('  PASS: 2. Customers module validation & CRUD verified in browser');
 
     // 3. Navigate to Leads, Catalogue, Pricing, and Vanilla Bridge

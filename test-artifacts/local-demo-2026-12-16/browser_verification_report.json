@@ -1,0 +1,273 @@
+{
+  "admin": {
+    "routes": {
+      "dashboard": {
+        "url": "http://127.0.0.1:3199/admin/react/dashboard",
+        "heading": "Command Centre",
+        "bodyLen": 6641,
+        "shot": "admin_01_dashboard.png"
+      },
+      "customers": {
+        "url": "http://127.0.0.1:3199/admin/react/customers",
+        "heading": "Customers & Assets",
+        "bodyLen": 1101,
+        "shot": "admin_02_customers.png"
+      },
+      "leads": {
+        "url": "http://127.0.0.1:3199/admin/react/leads",
+        "heading": "Leads & Pipeline",
+        "bodyLen": 1006,
+        "shot": "admin_03_leads.png"
+      },
+      "catalogue": {
+        "url": "http://127.0.0.1:3199/admin/react/catalogue",
+        "heading": "Services & Add-ons",
+        "bodyLen": 918,
+        "shot": "admin_04_catalogue.png"
+      },
+      "pricing": {
+        "url": "http://127.0.0.1:3199/admin/react/pricing",
+        "heading": "Pricing & Packages",
+        "bodyLen": 1099,
+        "shot": "admin_05_pricing.png"
+      },
+      "contracts": {
+        "url": "http://127.0.0.1:3199/admin/react/contracts",
+        "heading": "Contracts & Entitlements",
+        "bodyLen": 2146,
+        "shot": "admin_06_contracts.png"
+      },
+      "bookings": {
+        "url": "http://127.0.0.1:3199/admin/react/bookings",
+        "heading": "Bookings & Calendar",
+        "bodyLen": 2181,
+        "shot": "admin_07_bookings.png"
+      },
+      "operations": {
+        "url": "http://127.0.0.1:3199/admin/react/operations",
+        "heading": "Operations & Execution",
+        "bodyLen": 2037,
+        "shot": "admin_08_operations.png"
+      },
+      "staff": {
+        "url": "http://127.0.0.1:3199/admin/react/staff",
+        "heading": "Staff & Attendance",
+        "bodyLen": 1414,
+        "shot": "admin_09_staff.png"
+      },
+      "finance": {
+        "url": "http://127.0.0.1:3199/admin/react/finance",
+        "heading": "Finance & Billing",
+        "bodyLen": 1578,
+        "shot": "admin_10_finance.png"
+      },
+      "payroll": {
+        "url": "http://127.0.0.1:3199/admin/react/payroll",
+        "heading": "Payroll",
+        "bodyLen": 2546,
+        "shot": "admin_11_payroll.png"
+      },
+      "security": {
+        "url": "http://127.0.0.1:3199/admin/react/security",
+        "heading": "Security & Settings",
+        "bodyLen": 2060,
+        "shot": "admin_12_security.png"
+      }
+    },
+    "consoleErrors": [
+      {
+        "url": "http://127.0.0.1:3199/admin/react",
+        "text": "Failed to load resource: the server responded with a status of 401 (Unauthorized)"
+      },
+      {
+        "url": "http://127.0.0.1:3199/admin/react/dashboard",
+        "text": "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+      },
+      {
+        "url": "http://127.0.0.1:3199/admin/react/dashboard",
+        "text": "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+      },
+      {
+        "url": "http://127.0.0.1:3199/admin/react/dashboard",
+        "text": "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+      },
+      {
+        "url": "http://127.0.0.1:3199/admin/react/dashboard",
+        "text": "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+      },
+      {
+        "url": "http://127.0.0.1:3199/admin/react/customers",
+        "text": "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+      },
+      {
+        "url": "http://127.0.0.1:3199/admin/react/customers",
+        "text": "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+      },
+      {
+        "url": "http://127.0.0.1:3199/admin/react/operations",
+        "text": "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+      },
+      {
+        "url": "http://127.0.0.1:3199/admin/react/operations",
+        "text": "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+      },
+      {
+        "url": "http://127.0.0.1:3199/admin/react/staff",
+        "text": "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+      },
+      {
+        "url": "http://127.0.0.1:3199/admin/react/staff",
+        "text": "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+      },
+      {
+        "url": "http://127.0.0.1:3199/admin/react/finance",
+        "text": "Failed to load resource: the server responded with a status of 403 (Forbidden)"
+      },
+      {
+        "url": "http://127.0.0.1:3199/admin/react/finance",
+        "text": "Failed to load resource: the server responded with a status of 403 (Forbidden)"
+      },
+      {
+        "url": "http://127.0.0.1:3199/admin/react/finance",
+        "text": "Failed to load resource: the server responded with a status of 403 (Forbidden)"
+      },
+      {
+        "url": "http://127.0.0.1:3199/admin/react/finance",
+        "text": "Failed to load resource: the server responded with a status of 403 (Forbidden)"
+      },
+      {
+        "url": "http://127.0.0.1:3199/admin/react/dashboard",
+        "text": "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+      },
+      {
+        "url": "http://127.0.0.1:3199/admin/react/dashboard",
+        "text": "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+      },
+      {
+        "url": "http://127.0.0.1:3199/admin/react/customers",
+        "text": "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+      },
+      {
+        "url": "http://127.0.0.1:3199/admin/react/customers",
+        "text": "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+      }
+    ],
+    "pageErrors": [],
+    "failedRequests": [
+      {
+        "pageUrl": "http://127.0.0.1:3199/admin/react",
+        "url": "http://127.0.0.1:3199/api",
+        "status": 401
+      },
+      {
+        "pageUrl": "http://127.0.0.1:3199/admin/react/dashboard",
+        "url": "http://127.0.0.1:3199/api/v1/org/business-units",
+        "status": 500
+      },
+      {
+        "pageUrl": "http://127.0.0.1:3199/admin/react/dashboard",
+        "url": "http://127.0.0.1:3199/api/v1/org/cities",
+        "status": 500
+      },
+      {
+        "pageUrl": "http://127.0.0.1:3199/admin/react/dashboard",
+        "url": "http://127.0.0.1:3199/api/v1/org/business-units",
+        "status": 500
+      },
+      {
+        "pageUrl": "http://127.0.0.1:3199/admin/react/dashboard",
+        "url": "http://127.0.0.1:3199/api/v1/org/cities",
+        "status": 500
+      },
+      {
+        "pageUrl": "http://127.0.0.1:3199/admin/react/customers",
+        "url": "http://127.0.0.1:3199/api",
+        "status": 500
+      },
+      {
+        "pageUrl": "http://127.0.0.1:3199/admin/react/customers",
+        "url": "http://127.0.0.1:3199/api",
+        "status": 500
+      },
+      {
+        "pageUrl": "http://127.0.0.1:3199/admin/react/operations",
+        "url": "http://127.0.0.1:3199/api",
+        "status": 500
+      },
+      {
+        "pageUrl": "http://127.0.0.1:3199/admin/react/operations",
+        "url": "http://127.0.0.1:3199/api",
+        "status": 500
+      },
+      {
+        "pageUrl": "http://127.0.0.1:3199/admin/react/staff",
+        "url": "http://127.0.0.1:3199/api",
+        "status": 500
+      },
+      {
+        "pageUrl": "http://127.0.0.1:3199/admin/react/staff",
+        "url": "http://127.0.0.1:3199/api",
+        "status": 500
+      },
+      {
+        "pageUrl": "http://127.0.0.1:3199/admin/react/finance",
+        "url": "http://127.0.0.1:3199/api",
+        "status": 403
+      },
+      {
+        "pageUrl": "http://127.0.0.1:3199/admin/react/finance",
+        "url": "http://127.0.0.1:3199/api",
+        "status": 403
+      },
+      {
+        "pageUrl": "http://127.0.0.1:3199/admin/react/finance",
+        "url": "http://127.0.0.1:3199/api",
+        "status": 403
+      },
+      {
+        "pageUrl": "http://127.0.0.1:3199/admin/react/finance",
+        "url": "http://127.0.0.1:3199/api",
+        "status": 403
+      },
+      {
+        "pageUrl": "http://127.0.0.1:3199/admin/react/dashboard",
+        "url": "http://127.0.0.1:3199/api/v1/org/business-units",
+        "status": 500
+      },
+      {
+        "pageUrl": "http://127.0.0.1:3199/admin/react/dashboard",
+        "url": "http://127.0.0.1:3199/api/v1/org/cities",
+        "status": 500
+      },
+      {
+        "pageUrl": "http://127.0.0.1:3199/admin/react/customers",
+        "url": "http://127.0.0.1:3199/api",
+        "status": 500
+      },
+      {
+        "pageUrl": "http://127.0.0.1:3199/admin/react/customers",
+        "url": "http://127.0.0.1:3199/api",
+        "status": 500
+      }
+    ],
+    "customerDialogOpened": true
+  },
+  "staff": {
+    "routes": {},
+    "consoleErrors": [
+      {
+        "url": "http://127.0.0.1:3199/staff/react",
+        "text": "Failed to load resource: the server responded with a status of 401 (Unauthorized)"
+      }
+    ],
+    "pageErrors": [],
+    "failedRequests": [
+      {
+        "pageUrl": "http://127.0.0.1:3199/staff/react",
+        "url": "http://127.0.0.1:3199/api",
+        "status": 401
+      }
+    ],
+    "loginHeading": "CWP Staff Login"
+  }
+}

@@ -30,12 +30,22 @@ function getValidatedConfig() {
   };
 }
 
+function resolveSslOption(urlStr, host) {
+  const cleanHost = String(host || '').toLowerCase();
+  const isLocal = cleanHost === 'localhost' || cleanHost === '127.0.0.1' || cleanHost === '::1';
+  const hasSslDisable = typeof urlStr === 'string' && /[?&]sslmode=disable(?:&|$)/i.test(urlStr);
+  if (isLocal || hasSslDisable) {
+    return false;
+  }
+  return { rejectUnauthorized: process.env.ALLOW_INSECURE_DB_SSL === 'true' ? false : true };
+}
+
 function getPool() {
   if (!pool) {
     const config = getValidatedConfig();
     pool = new Pool({
       connectionString: config.pooledUrl,
-      ssl: { rejectUnauthorized: process.env.ALLOW_INSECURE_DB_SSL === 'true' ? false : true },
+      ssl: resolveSslOption(config.pooledUrl, config.host),
       max: 10,
       connectionTimeoutMillis: 30000,
       idleTimeoutMillis: 30000,

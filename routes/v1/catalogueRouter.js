@@ -215,8 +215,75 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
   if (method === 'GET' && custEntMatch) {
     orgScopeService.assertPermission(scope, 'crm.customers.read');
     const customerId = decodeURIComponent(custEntMatch[1]);
+    if (usePg) {
+      const custRes = await db.query(
+        'SELECT id, business_unit_id, city_id FROM public.customers WHERE id = $1 LIMIT 1',
+        [customerId]
+      );
+      const customer = custRes.rows[0];
+      if (!customer) return sendError(res, 'Customer not found', 404, 'NOT_FOUND');
+      if (customer.business_unit_id) {
+        orgScopeService.assertBusinessUnitAccess(scope, customer.business_unit_id);
+      } else if (!scope.isSuperadmin && scope.businessUnitIds && scope.businessUnitIds.size > 0) {
+        return sendError(res, 'Forbidden: Customer is outside assigned business unit scope', 403, 'SCOPE_FORBIDDEN');
+      }
+      if (customer.city_id) {
+        orgScopeService.assertCityAccess(scope, customer.city_id, customer.business_unit_id || null);
+      }
+
+      const tblRes = await db.query(
+        `SELECT (to_regclass('public.entitlement_accounts') IS NOT NULL) AS ent_ready,
+                (to_regclass('public.booking_consumables') IS NOT NULL) AS cons_ready`
+      );
+      const { ent_ready: entReady, cons_ready: consReady } = tblRes.rows[0] || {};
+      let entitlements = [];
+      let consumables = [];
+
+      if (entReady) {
+        const entRes = await db.query(
+          `SELECT ea.*,
+                  ps.sale_reference,
+                  ps.pricing_snapshot,
+                  ps.created_at AS purchased_at,
+                  p.name AS package_name,
+                  pv.version_number,
+                  s.name AS service_name,
+                  s.service_code,
+                  v.registration_no AS vehicle_registration_no
+           FROM public.entitlement_accounts ea
+           LEFT JOIN public.purchase_snapshots ps ON ps.id = ea.purchase_snapshot_id
+           LEFT JOIN public.packages p ON p.id = ps.package_id
+           LEFT JOIN public.package_versions pv ON pv.id = ps.package_version_id
+           LEFT JOIN public.services s ON s.id = ea.service_id
+           LEFT JOIN public.vehicles v ON v.id = ea.asset_id
+           WHERE ea.customer_id = $1
+           ORDER BY ea.created_at DESC`,
+          [customerId]
+        );
+        entitlements = entRes.rows;
+      }
+
+      if (consReady) {
+        const consRes = await db.query(
+          `SELECT bc.*,
+                  b.start_date AS booking_date,
+                  b.status AS booking_status,
+                  s.name AS service_name,
+                  s.category AS service_category
+           FROM public.booking_consumables bc
+           JOIN public.bookings b ON b.id = bc.booking_id
+           LEFT JOIN public.services s ON s.id = bc.service_id
+           WHERE b.customer_id = $1
+           ORDER BY bc.created_at DESC`,
+          [customerId]
+        );
+        consumables = consRes.rows;
+      }
+
+      return sendSuccess(res, { entitlements, consumables });
+    }
     const accounts = ent.getCustomerEntitlements(customerId, { scope });
-    return sendSuccess(res, { entitlements: accounts });
+    return sendSuccess(res, { entitlements: accounts, consumables: [] });
   }
 
   // GET /api/v1/catalogue/entitlements/:accountId/ledger
@@ -224,6 +291,43 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
   if (method === 'GET' && ledgerMatch) {
     orgScopeService.assertPermission(scope, 'crm.customers.read');
     const accountId = decodeURIComponent(ledgerMatch[1]);
+    if (usePg) {
+      const tblRes = await db.query(
+        `SELECT (to_regclass('public.entitlement_accounts') IS NOT NULL AND to_regclass('public.entitlement_ledger') IS NOT NULL) AS ready`
+      );
+      if (!tblRes.rows[0]?.ready) {
+        return sendSuccess(res, { ledger: [] });
+      }
+      const accRes = await db.query(
+        `SELECT ea.id,
+                COALESCE(ps.business_unit_id, c.business_unit_id) AS business_unit_id,
+                COALESCE(ps.city_id, c.city_id) AS city_id
+         FROM public.entitlement_accounts ea
+         LEFT JOIN public.purchase_snapshots ps ON ps.id = ea.purchase_snapshot_id
+         JOIN public.customers c ON c.id = ea.customer_id
+         WHERE ea.id = $1
+         LIMIT 1`,
+        [accountId]
+      );
+      const acc = accRes.rows[0];
+      if (!acc) return sendError(res, 'Entitlement account not found', 404, 'NOT_FOUND');
+      if (acc.business_unit_id) {
+        orgScopeService.assertBusinessUnitAccess(scope, acc.business_unit_id);
+      } else if (!scope.isSuperadmin && scope.businessUnitIds && scope.businessUnitIds.size > 0) {
+        return sendError(res, 'Forbidden: Entitlement is outside assigned business unit scope', 403, 'SCOPE_FORBIDDEN');
+      }
+      if (acc.city_id) {
+        orgScopeService.assertCityAccess(scope, acc.city_id, acc.business_unit_id || null);
+      }
+      const lRes = await db.query(
+        `SELECT * FROM public.entitlement_ledger
+         WHERE entitlement_account_id = $1
+         ORDER BY created_at DESC
+         LIMIT 200`,
+        [accountId]
+      );
+      return sendSuccess(res, { ledger: lRes.rows });
+    }
     const ledger = ent.getEntitlementLedger(accountId, { scope });
     return sendSuccess(res, { ledger });
   }

@@ -237,9 +237,12 @@ async function runMigration(options = {}) {
   }
 
   const injectedClient = options.client || null;
+  const cleanHost = String(dbConfig.host || '').toLowerCase();
+  const isLocalHost = cleanHost === 'localhost' || cleanHost === '127.0.0.1' || cleanHost === '::1';
+  const hasSslDisable = typeof dbConfig.directUrl === 'string' && /[?&]sslmode=disable(?:&|$)/i.test(dbConfig.directUrl);
   const client = injectedClient || new Client({
     connectionString: dbConfig.directUrl,
-    ssl: { rejectUnauthorized: env.ALLOW_INSECURE_DB_SSL === 'true' ? false : true },
+    ssl: (isLocalHost || hasSslDisable) ? false : { rejectUnauthorized: env.ALLOW_INSECURE_DB_SSL === 'true' ? false : true },
     connectionTimeoutMillis: 15000
   });
 

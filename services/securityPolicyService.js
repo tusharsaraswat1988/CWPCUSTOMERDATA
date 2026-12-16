@@ -133,10 +133,7 @@ function buildActionPolicyMap() {
   // Admin-only Read-Only actions
   register([
     'verifyAdminSession',
-    'getAllCustomers',
-    'getCustomerProfile',
     'getLeads',
-    'lookupPhoneMatch',
     'getServices',
     'getServiceCatalog',
     'getPackages',
@@ -149,7 +146,6 @@ function buildActionPolicyMap() {
     'getCustomerPackages',
     'getPackageRedemptionHistory',
     'getEligiblePackagesForBooking',
-    'getCustomerServiceJobs',
     'getCustomerDccDetails',
     'getCustomerDccSubscriptions',
     'getDailyRouteReconciliation',
@@ -168,8 +164,8 @@ function buildActionPolicyMap() {
     'getPaymentDetails'
   ], { actor: 'admin', readOnly: true });
 
-  // D-17 Scoped Read-Only actions (Stage 10.2)
-  register(['getCustomerProfile', 'getCustomerTimeline'], {
+  // D-17 Scoped Read-Only actions (Stage 10.2 + Customer Management Audit)
+  register(['getAllCustomers', 'getCustomerProfile', 'getCustomerTimeline', 'lookupPhoneMatch', 'getCustomerServiceJobs'], {
     actor: 'admin',
     readOnly: true,
     requiredPermissions: ['crm.customers.read']
@@ -238,23 +234,39 @@ function buildActionPolicyMap() {
     requiredPermissions: ['ops.routes.manage', 'workforce.operations.substitute']
   });
 
+  // D-17 Scoped Customer, Location & Asset Mutations
+  register([
+    'saveCustomer',
+    'updateCustomer',
+    'setCustomerActiveStatus',
+    'saveCustomerLocation',
+    'saveVehicle',
+    'saveSolarInstallation'
+  ], {
+    actor: 'admin',
+    readOnly: false,
+    requiredPermissions: ['crm.customers.write']
+  });
+  register([
+    'deleteCustomer',
+    'archiveCustomer',
+    'deleteCustomerLocation',
+    'deleteVehicle',
+    'deleteSolarInstallation'
+  ], {
+    actor: 'admin',
+    readOnly: false,
+    requiredPermissions: ['crm.asset.delete']
+  });
+
   register([
     'saveLead',
-    'saveCustomer',
     'convertLead',
     'addLeadNote',
     'updateLeadStage',
     'updateLead',
-    'updateCustomer',
-    'deleteCustomer',
     'deleteLead',
     'backfillHindi',
-    'saveCustomerLocation',
-    'deleteCustomerLocation',
-    'saveVehicle',
-    'deleteVehicle',
-    'saveSolarInstallation',
-    'deleteSolarInstallation',
     'saveService',
     'deleteService',
     'savePackage',

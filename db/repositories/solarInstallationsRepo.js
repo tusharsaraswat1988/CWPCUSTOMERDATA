@@ -52,6 +52,8 @@ async function createSolarInstallation({
   locationId,
   panelCount,
   kwLoad = null,
+  capacityKw = null,
+  capacity_kw = null,
   notes = null,
   isActive = true
 }, client = null) {
@@ -63,7 +65,10 @@ async function createSolarInstallation({
   if (!Number.isInteger(panels) || panels <= 0) {
     throw new Error('panelCount must be a positive integer (> 0).');
   }
-  const kw = kwLoad !== undefined && kwLoad !== null && kwLoad !== '' ? Number(kwLoad) : null;
+  const effectiveKw = kwLoad !== null && kwLoad !== undefined && kwLoad !== ''
+    ? kwLoad
+    : (capacityKw !== null && capacityKw !== undefined && capacityKw !== '' ? capacityKw : capacity_kw);
+  const kw = effectiveKw !== undefined && effectiveKw !== null && effectiveKw !== '' ? Number(effectiveKw) : null;
   if (kw !== null && (!Number.isFinite(kw) || kw <= 0)) {
     throw new Error('kwLoad must be greater than 0 when provided.');
   }

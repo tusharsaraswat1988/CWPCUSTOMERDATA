@@ -170,7 +170,7 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
     return res.rows[0];
   }
 
-  async function listContracts({ businessUnitId = null, cityId = null, customerId = null, status = null } = {}, client = null) {
+  async function listContracts({ businessUnitId = null, cityId = null, customerId = null, status = null, contractType = null } = {}, client = null) {
     const runner = client || db;
     await assertReady(runner);
     const params = [];
@@ -179,6 +179,7 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
     if (cityId) { params.push(cityId); where.push(`city_id = $${params.length}`); }
     if (customerId) { params.push(customerId); where.push(`customer_id = $${params.length}`); }
     if (status) { params.push(status); where.push(`status = $${params.length}`); }
+    if (contractType) { params.push(contractType); where.push(`contract_type = $${params.length}`); }
     const sql = `SELECT * FROM public.contracts${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC`;
     const res = await runner.query(sql, params);
     return res.rows;

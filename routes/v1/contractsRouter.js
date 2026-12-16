@@ -75,14 +75,41 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
     const cityId = query && query.get('cityId');
     if (cityId) orgScopeService.assertCityAccess(scope, cityId, null);
     if (usePg) {
+      if (customerId) {
+        const custRes = await db.query(
+          'SELECT id, business_unit_id, city_id FROM public.customers WHERE id = $1 LIMIT 1',
+          [customerId]
+        );
+        const customer = custRes.rows[0];
+        if (!customer) return sendError(res, 'Customer not found', 404, 'NOT_FOUND');
+        if (customer.business_unit_id) {
+          orgScopeService.assertBusinessUnitAccess(scope, customer.business_unit_id);
+        } else if (!scope.isSuperadmin && scope.businessUnitIds && scope.businessUnitIds.size > 0) {
+          return sendError(res, 'Forbidden: Customer is outside assigned business unit scope', 403, 'SCOPE_FORBIDDEN');
+        }
+        if (customer.city_id) {
+          orgScopeService.assertCityAccess(scope, customer.city_id, customer.business_unit_id || null);
+        }
+      }
       const items = await contractsPg.listContracts({
         businessUnitId: (!scope.isSuperadmin && scope.businessUnitIds?.size === 1) ? Array.from(scope.businessUnitIds)[0] : null,
-        cityId,
+        cityId: cityId || ((!scope.isSuperadmin && scope.cityIds?.size === 1 && !scope.businessUnitIds?.size) ? Array.from(scope.cityIds)[0] : null),
         customerId,
         status,
         contractType
       });
-      return sendSuccess(res, { contracts: items });
+      const scopedItems = scope.isSuperadmin
+        ? items
+        : items.filter((c) => {
+            if (scope.businessUnitIds && scope.businessUnitIds.size > 0 && c.business_unit_id && !scope.businessUnitIds.has(String(c.business_unit_id))) {
+              return false;
+            }
+            if (scope.cityIds && scope.cityIds.size > 0 && c.city_id && !scope.cityIds.has(String(c.city_id))) {
+              return false;
+            }
+            return true;
+          });
+      return sendSuccess(res, { contracts: scopedItems });
     }
     const items = contracts.listContracts({ scope, status, contractType, customerId, cityId });
     return sendSuccess(res, { contracts: items });

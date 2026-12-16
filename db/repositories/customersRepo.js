@@ -6,6 +6,29 @@
 
 const db = require('../index');
 
+let cachedCustomerColumns = null;
+async function getCustomerColumns(runner) {
+  if (cachedCustomerColumns) return cachedCustomerColumns;
+  try {
+    const res = await runner.query(
+      `SELECT column_name FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'customers'`
+    );
+    if (res && Array.isArray(res.rows) && res.rows.length > 0) {
+      cachedCustomerColumns = new Set(res.rows.map((r) => r.column_name));
+      return cachedCustomerColumns;
+    }
+  } catch (_) {
+    // Fallback for mocked clients that don't handle information_schema
+  }
+  return new Set([
+    'id', 'customer_code', 'name', 'name_hi', 'phone', 'email',
+    'is_active', 'is_lead', 'lead_stage', 'lead_source', 'interested_service',
+    'notes', 'lead_notes', 'created_at', 'updated_at', 'deleted_at',
+    'deleted_by', 'deletion_reason'
+  ]);
+}
+
 function normalizeLeadNotesInput(leadNotes, existingNotes = null) {
   if (leadNotes === undefined) return undefined;
   if (leadNotes === null || leadNotes === '') return null;
@@ -116,6 +139,7 @@ async function createCustomer({
   name,
   nameHi = null,
   phone = null,
+  altPhone = null,
   email = null,
   notes = null,
   isActive = true,
@@ -124,33 +148,66 @@ async function createCustomer({
   leadStatus = null,
   leadSource = null,
   leadNotes = null,
-  interestedService = null
+  interestedService = null,
+  businessUnitId = null,
+  cityId = null,
+  zoneId = null
 }, client = null) {
   const runner = client || db;
+  const cols = await getCustomerColumns(runner);
   const code = (customerCode || (`${isLead ? 'LEAD' : 'CUST'}_${Date.now()}_${Math.floor(Math.random() * 1000)}`)).trim();
   const effectiveLeadStage = leadStage !== undefined ? leadStage : (leadStatus !== undefined ? leadStatus : (isLead ? 'open' : null));
   const normalizedLeadNotes = normalizeLeadNotesInput(leadNotes);
 
+  const insertCols = [
+    'customer_code', 'name', 'name_hi', 'phone', 'email', 'is_active',
+    'is_lead', 'lead_stage', 'lead_source', 'interested_service', 'notes', 'lead_notes'
+  ];
+  const values = [
+    code,
+    String(name || '').trim(),
+    nameHi ? String(nameHi).trim() : null,
+    phone ? String(phone).trim() : null,
+    email ? String(email).trim() : null,
+    Boolean(isActive),
+    Boolean(isLead),
+    effectiveLeadStage ? String(effectiveLeadStage).trim() : null,
+    leadSource ? String(leadSource).trim() : null,
+    interestedService ? String(interestedService).trim() : null,
+    notes ? String(notes).trim() : null,
+    normalizedLeadNotes ? JSON.stringify(normalizedLeadNotes) : null
+  ];
+  const placeholders = [
+    '$1', '$2', '$3', '$4', '$5', '$6',
+    '$7', '$8', '$9', '$10', '$11', '$12::jsonb'
+  ];
+
+  if (cols.has('business_unit_id') && businessUnitId !== undefined && businessUnitId !== null && businessUnitId !== '') {
+    insertCols.push('business_unit_id');
+    values.push(businessUnitId);
+    placeholders.push(`$${values.length}`);
+  }
+  if (cols.has('city_id') && cityId !== undefined && cityId !== null && cityId !== '') {
+    insertCols.push('city_id');
+    values.push(cityId);
+    placeholders.push(`$${values.length}`);
+  }
+  if (cols.has('zone_id') && zoneId !== undefined && zoneId !== null && zoneId !== '') {
+    insertCols.push('zone_id');
+    values.push(zoneId);
+    placeholders.push(`$${values.length}`);
+  }
+  if (cols.has('alt_phone') && altPhone !== undefined && altPhone !== null && altPhone !== '') {
+    insertCols.push('alt_phone');
+    values.push(String(altPhone).trim());
+    placeholders.push(`$${values.length}`);
+  }
+
   const res = await runner.query(
-    `INSERT INTO public.customers (
-       customer_code, name, name_hi, phone, email, is_active,
-       is_lead, lead_stage, lead_source, interested_service, notes, lead_notes
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
+    `INSERT INTO public.customers (${insertCols.join(', ')})
+     VALUES (${placeholders.join(', ')})
      RETURNING *`,
-    [
-      code,
-      String(name || '').trim(),
-      nameHi ? String(nameHi).trim() : null,
-      phone ? String(phone).trim() : null,
-      email ? String(email).trim() : null,
-      Boolean(isActive),
-      Boolean(isLead),
-      effectiveLeadStage ? String(effectiveLeadStage).trim() : null,
-      leadSource ? String(leadSource).trim() : null,
-      interestedService ? String(interestedService).trim() : null,
-      notes ? String(notes).trim() : null,
-      normalizedLeadNotes ? JSON.stringify(normalizedLeadNotes) : null
-    ]
+    values
   );
   return res.rows[0];
 }
@@ -159,6 +216,7 @@ async function updateCustomer(id, {
   name,
   nameHi,
   phone,
+  altPhone,
   email,
   notes,
   isActive,
@@ -168,10 +226,14 @@ async function updateCustomer(id, {
   leadSource,
   leadNotes,
   interestedService,
+  businessUnitId,
+  cityId,
+  zoneId,
   carMake,
   carColor
 } = {}, client = null) {
   const runner = client || db;
+  const cols = await getCustomerColumns(runner);
   const updates = [];
   const params = [id];
 
@@ -186,6 +248,10 @@ async function updateCustomer(id, {
   if (phone !== undefined) {
     params.push(phone ? String(phone).trim() : null);
     updates.push(`phone = $${params.length}`);
+  }
+  if (altPhone !== undefined && cols.has('alt_phone')) {
+    params.push(altPhone ? String(altPhone).trim() : null);
+    updates.push(`alt_phone = $${params.length}`);
   }
   if (email !== undefined) {
     params.push(email ? String(email).trim() : null);
@@ -221,11 +287,23 @@ async function updateCustomer(id, {
     params.push(interestedService ? String(interestedService).trim() : null);
     updates.push(`interested_service = $${params.length}`);
   }
-  if (carMake !== undefined) {
+  if (businessUnitId !== undefined && cols.has('business_unit_id')) {
+    params.push(businessUnitId || null);
+    updates.push(`business_unit_id = $${params.length}`);
+  }
+  if (cityId !== undefined && cols.has('city_id')) {
+    params.push(cityId || null);
+    updates.push(`city_id = $${params.length}`);
+  }
+  if (zoneId !== undefined && cols.has('zone_id')) {
+    params.push(zoneId || null);
+    updates.push(`zone_id = $${params.length}`);
+  }
+  if (carMake !== undefined && cols.has('car_make')) {
     params.push(carMake ? String(carMake).trim() : null);
     updates.push(`car_make = $${params.length}`);
   }
-  if (carColor !== undefined) {
+  if (carColor !== undefined && cols.has('car_color')) {
     params.push(carColor ? String(carColor).trim() : null);
     updates.push(`car_color = $${params.length}`);
   }

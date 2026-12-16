@@ -310,6 +310,23 @@ async function getAllCustomers({ search = '', category = null, staffId = null, l
   const hybridByCust = new Map();
   const seeByCust = new Map();
 
+  const [buRes, cityRes, zoneRes, contractRes] = await Promise.all([
+    db.query('SELECT id, name, code FROM public.business_units').catch(() => ({ rows: [] })),
+    db.query('SELECT id, name, business_unit_id FROM public.cities').catch(() => ({ rows: [] })),
+    db.query('SELECT id, name, city_id FROM public.zones').catch(() => ({ rows: [] })),
+    db.query(
+      `SELECT customer_id, COUNT(*) FILTER (WHERE status = 'active')::int AS active_count
+       FROM public.contracts
+       WHERE customer_id = ANY($1)
+       GROUP BY customer_id`,
+      [custIds]
+    ).catch(() => ({ rows: [] }))
+  ]);
+  const buById = new Map(buRes.rows.map(b => [String(b.id), b]));
+  const cityById = new Map(cityRes.rows.map(ct => [String(ct.id), ct]));
+  const zoneById = new Map(zoneRes.rows.map(zn => [String(zn.id), zn]));
+  const activeContractsByCust = new Map(contractRes.rows.map(r => [String(r.customer_id), Number(r.active_count || 0)]));
+
   // Format into rich view model compatible with frontend expectations
   const results = [];
   for (const c of customers) {
@@ -542,6 +559,26 @@ async function getAllCustomers({ search = '', category = null, staffId = null, l
       panel_count: solars[0]?.panel_count || c.panel_count || jobs[0]?.panel_count || null,
       seaterType: vehs[0]?.seater_type || c.preferred_seater_type || jobs[0]?.seater_type || '5_seater',
       seater_type: vehs[0]?.seater_type || c.preferred_seater_type || jobs[0]?.seater_type || '5_seater',
+      businessUnitId: c.business_unit_id || null,
+      business_unit_id: c.business_unit_id || null,
+      businessUnitName: c.business_unit_id ? (buById.get(String(c.business_unit_id))?.name || '') : '',
+      cityId: c.city_id || primaryLoc?.city_id || null,
+      city_id: c.city_id || primaryLoc?.city_id || null,
+      cityName: (c.city_id || primaryLoc?.city_id) ? (cityById.get(String(c.city_id || primaryLoc?.city_id))?.name || '') : '',
+      zoneId: c.zone_id || primaryLoc?.zone_id || null,
+      zone_id: c.zone_id || primaryLoc?.zone_id || null,
+      zoneName: (c.zone_id || primaryLoc?.zone_id) ? (zoneById.get(String(c.zone_id || primaryLoc?.zone_id))?.name || '') : '',
+      assetCount: normalizedVehs.length + solars.length,
+      vehicleCount: normalizedVehs.length,
+      solarCount: solars.length,
+      activeBookingsCount: subs.filter(s => s.status === 'active').length,
+      activeContractsCount: activeContractsByCust.get(String(c.id)) || 0,
+      lastServiceDate: (() => {
+        const completedJob = jobs.find(j => ['completed', 'verified'].includes(String(j.status || '').toLowerCase()));
+        const dt = completedJob ? (completedJob.verified_at || completedJob.completed_at || completedJob.scheduled_date || completedJob.created_at) : null;
+        return dt || null;
+      })(),
+      status: c.is_active ? 'active' : 'inactive',
       active: c.is_active ? 'Yes' : 'No',
       isActive: c.is_active,
       createdAt: c.created_at,
@@ -590,6 +627,14 @@ async function getCustomerById(id) {
  */
 async function saveCustomer(custData, adminUser = 'admin') {
   const isLeadRecord = Boolean(custData.isLead || custData.is_lead || custData.tag === 'lead');
+  if (!isLeadRecord && custData.agreedPrice !== undefined && custData.agreedPrice !== null && String(custData.agreedPrice).trim() !== '') {
+    return {
+      success: false,
+      statusCode: 400,
+      code: 'CLIENT_PRICE_REJECTED',
+      error: 'Free-form agreedPrice is not permitted on Customer Creation; pricing is owned by the canonical SEE catalogue.'
+    };
+  }
   const rawPhone = (custData.customerNumber || custData.phone || custData.custPhone || custData.mobile || '').toString().trim();
   let normPhone = null;
 
@@ -731,7 +776,7 @@ async function saveCustomer(custData, adminUser = 'admin') {
       notes: effectiveNotes,
       sourceSheetName: isLeadRecord ? 'Leads' : (custData.sheetName || 'Daily Clean'),
       sourceRowIndex: 0,
-      isActive: true,
+      isActive: custData.isActive !== undefined ? Boolean(custData.isActive) : true,
       nameHi,
       addressHi,
       secondaryAddressHi: secAddressHi,
@@ -739,6 +784,9 @@ async function saveCustomer(custData, adminUser = 'admin') {
       leadStatus: custData.leadStatus || 'open',
       leadNotes: leadNotes,
       interestedService: interestedService,
+      businessUnitId: custData.businessUnitId || custData.business_unit_id || null,
+      cityId: custData.cityId || custData.city_id || null,
+      zoneId: custData.zoneId || custData.zone_id || null,
       carMake,
       carColor,
       panelCount: customerPanelCount
@@ -752,7 +800,7 @@ async function saveCustomer(custData, adminUser = 'admin') {
       for (let idx = 0; idx < incomingLocations.length; idx++) {
         const item = incomingLocations[idx];
         const isPrim = hasExplicitPrimary ? Boolean(item.isPrimary || item.is_primary) : (idx === 0);
-        const lName = (item.locationName || item.name || item.addressType || (isPrim ? 'Home' : `Location ${idx + 1}`)).trim();
+        const lName = (item.label || item.locationName || item.name || item.addressType || (isPrim ? 'Home' : `Location ${idx + 1}`)).trim();
         const aType = (item.addressType || (isPrim ? 'primary' : 'other')).trim().toLowerCase();
         const aText = (item.addressText || item.address || '').trim();
         let aHi = (item.addressTextHi || item.addressHi || '').trim() || null;
@@ -773,6 +821,7 @@ async function saveCustomer(custData, adminUser = 'admin') {
 
         const createdLoc = await repos.serviceLocations.createLocation({
           customerId: customer.id,
+          label: lName,
           locationName: lName,
           addressType: aType,
           addressText: aText,
@@ -781,6 +830,8 @@ async function saveCustomer(custData, adminUser = 'admin') {
           latitude: lat,
           longitude: lng,
           parkingDetails: pDetails,
+          cityId: item.cityId || item.city_id || custData.cityId || custData.city_id || null,
+          zoneId: item.zoneId || item.zone_id || custData.zoneId || custData.zone_id || null,
           isPrimary: isPrim,
           isActive: true
         }, client);
@@ -981,106 +1032,28 @@ async function saveCustomer(custData, adminUser = 'admin') {
       };
     }
 
-    // 4. Resolve Staff Member Assignment
-    let assignedStaff = null;
-    const sName = (custData.staffName || '').trim();
-    const sId = (custData.staffId || '').trim();
+    // 4. Business Ownership Rule (Section 3.1 / 3.2 / 3.3):
+    // Customer creation MUST NOT auto-create bookings, service jobs, staff assignments,
+    // route stops, or DCC daily jobs. Bookings & dispatch belong exclusively to Assign Booking / Contracts.
 
-    if (sId && sId.toLowerCase() !== 'unassigned' && sId.toLowerCase() !== 'none') {
-      assignedStaff = await repos.staff.findByStaffCode(sId, client);
-    } else if (sName && sName.toLowerCase() !== 'unassigned' && sName.toLowerCase() !== 'none') {
-      const allStaff = await repos.staff.findAll({ client });
-      assignedStaff = allStaff.find(s => s.name.toLowerCase() === sName.toLowerCase()) || null;
-    }
-
-    // 5. BRD v1.0: Create Booking if a service is requested (subscriptions/staffAssignments repos removed)
-    if (hasService) {
-      const isDaily = rawCat === 'Daily Car Cleaning' || rawCat === 'Daily Clean' || rawCat === 'daily_car_cleaning' || rawCat === 'dcc';
-      const isSolar = rawCat === 'Solar Panel Cleaning' || rawCat === 'solar_cleaning' || rawCat === 'solar';
-      const parsedPanelCount = isSolar ? (createdSolars[0]?.panel_count || parseInt(custData.panelCount || custData.panel_count, 10) || 10) : null;
-      const parsedSeaterType = isSolar ? null : (custData.seaterType || custData.seater_type || '5_seater');
-
-      if (isDaily) {
-        let dccSvc = null;
-        try {
-          const svcs = await repos.catalog.findAllServices({ category: 'dcc', activeOnly: true, client });
-          dccSvc = svcs && svcs[0] ? svcs[0] : null;
-        } catch (e) { /* ignore */ }
-
-        let pkg = null;
-        if (custData.packageId) {
-          try { pkg = await repos.catalog.findPackageById(custData.packageId, client); } catch (e) {}
-        } else if (custData.package && custData.package !== 'DCC ONLY' && custData.package !== 'None') {
-          try {
-            const allPkgs = await repos.catalog.findAllPackages({ activeOnly: true, client });
-            pkg = allPkgs.find(p => p.name.toLowerCase() === String(custData.package).toLowerCase()) || null;
-          } catch (e) {}
-        }
-
-        if (primaryLocation && createdVehicles[0] && (dccSvc || pkg)) {
-          try {
-            await repos.bookings.createBooking({
-              customerId: customer.id,
-              packageId: pkg ? pkg.id : null,
-              serviceId: pkg ? null : (dccSvc ? dccSvc.id : null),
-              assetType: 'vehicle',
-              vehicleId: createdVehicles[0].id,
-              locationId: primaryLocation.id,
-              assignedDccStaffId: (assignedStaff && assignedStaff.can_dcc) ? assignedStaff.id : null,
-              frequency: 'daily',
-              startDate: custData.startDate || new Date().toISOString().split('T')[0],
-              status: 'active',
-              notes: custData.notes || null
-            }, [], client);
-          } catch (bErr) {
-            console.warn('[AdminService] DCC booking creation error:', bErr.message);
-          }
-        }
-      } else {
-        const catMap = {
-          'car_washing': 'car_wash',
-          'car_wash': 'car_wash',
-          'solar_cleaning': 'solar',
-          'solar': 'solar',
-          'detailing': 'detailing'
-        };
-        const rawResolved = resolveCanonicalCategory(rawCat);
-        const normJobCat = catMap[rawResolved] || (isSolar ? 'solar' : (rawCat.includes('detail') ? 'detailing' : 'car_wash'));
-        const capField = normJobCat === 'solar' ? 'can_solar' : (normJobCat === 'detailing' ? 'can_detailing' : 'can_car_wash');
-        const eligibleStaff = (assignedStaff && assignedStaff[capField] === true) ? assignedStaff : null;
-
-        const job = await repos.serviceJobs.createJob({
-          customerId: customer.id,
-          vehicleId: isSolar ? null : (createdVehicles[0]?.id || null),
-          locationId: primaryLocation?.id || null,
-          serviceCategory: normJobCat,
-          serviceId: custData.serviceId || null,
-          assetType: isSolar ? 'solar' : 'vehicle',
-          assignedStaffId: eligibleStaff?.id || null,
-          seaterType: parsedSeaterType,
-          panelCount: parsedPanelCount,
-          siteDetails: isSolar ? { panelCount: parsedPanelCount, roofType: 'RCC' } : null,
-          scheduledDate: custData.scheduledDate || null,
-          status: eligibleStaff ? 'assigned' : 'scheduled',
-          notes: custData.notes || null
-        }, client).catch(err => {
-          console.warn('[AdminService] Non-DCC job creation error:', err.message);
-          return null;
-        });
-
-        if (eligibleStaff && job && repos.serviceJobs.assignStaff) {
-          await repos.serviceJobs.assignStaff(job.id, eligibleStaff.id, adminUser, client).catch(() => null);
-        }
-      }
-    }
-
-    // 6. Audit Trail
+    // 5. Audit Trail
     await repos.auditLogs.logChange({
       entityType: 'customer',
       entityId: customer.id,
       action: 'create',
       changedBy: adminUser,
-      afterState: { customerCode, name: custName, phone: normPhone }
+      afterState: {
+        customerCode,
+        name: custName,
+        phone: normPhone,
+        email: custData.email || null,
+        businessUnitId: customer.business_unit_id || custData.businessUnitId || null,
+        cityId: customer.city_id || custData.cityId || null,
+        zoneId: customer.zone_id || custData.zoneId || null,
+        locationsCreated: primaryLocation ? (incomingLocations.length || 1) : 0,
+        vehiclesCreated: createdVehicles.length,
+        solarInstallationsCreated: createdSolars.length
+      }
     }, client);
 
     return {
@@ -1096,8 +1069,8 @@ async function saveCustomer(custData, adminUser = 'admin') {
       location: primaryLocation || null,
       vehicles: createdVehicles,
       solarInstallations: createdSolars,
-      hasService: Boolean(hasService),
-      message: hasService ? 'Customer saved successfully' : 'Customer profile saved successfully (No Service Assigned)'
+      hasService: false,
+      message: 'Customer profile saved successfully'
     };
   });
 }
@@ -1130,6 +1103,53 @@ async function updateCustomer(custData, adminUser = 'admin') {
     return saveCustomer(custData, adminUser);
   }
 
+  if (custData.agreedPrice !== undefined && custData.agreedPrice !== null && String(custData.agreedPrice).trim() !== '') {
+    return {
+      success: false,
+      statusCode: 400,
+      code: 'CLIENT_PRICE_REJECTED',
+      error: 'Free-form agreedPrice is not permitted on Customer Update; pricing is owned by the canonical SEE catalogue.'
+    };
+  }
+
+  const rawIncomingPhone = (custData.customerNumber ?? custData.phone ?? custData.custPhone ?? custData.mobile);
+  let validatedIncomingPhone = undefined;
+  if (rawIncomingPhone !== undefined && String(rawIncomingPhone).trim() !== '') {
+    if (!isValidIndianMobile(rawIncomingPhone)) {
+      return {
+        success: false,
+        statusCode: 400,
+        error: 'Please enter a valid 10-digit Indian mobile number (starting with 6, 7, 8, or 9). (Invalid Indian mobile number)'
+      };
+    }
+    validatedIncomingPhone = normalizeIndianMobile(rawIncomingPhone);
+    if (validatedIncomingPhone !== customer.phone) {
+      const existingByPhone = await repos.customers.findByPhone(validatedIncomingPhone);
+      const otherRows = (existingByPhone || []).filter((c) => !c.deleted_at && String(c.id) !== String(customer.id));
+      const dupCustomer = otherRows.find((c) => !c.is_lead);
+      const dupLead = otherRows.find((c) => c.is_lead);
+      if (dupCustomer) {
+        return {
+          success: false,
+          statusCode: 409,
+          duplicateType: 'customer',
+          match: formatPhoneMatchRecord(dupCustomer),
+          error: `Customer phone number already exists (${dupCustomer.name}${dupCustomer.customer_code ? ` • ${dupCustomer.customer_code}` : ''})`
+        };
+      }
+      if (dupLead) {
+        const stageLabel = dupLead.lead_stage || dupLead.lead_status || 'open';
+        return {
+          success: false,
+          statusCode: 409,
+          duplicateType: 'lead',
+          match: formatPhoneMatchRecord(dupLead),
+          error: `This mobile number is already present in Leads (${dupLead.name} • ${stageLabel}).`
+        };
+      }
+    }
+  }
+
   return db.withTransaction(async (client) => {
     // Hybrid packages can only be assigned through hybridPackageService.purchase.
     // Reject attempts to route a Hybrid catalogue identity through the legacy
@@ -1154,16 +1174,21 @@ async function updateCustomer(custData, adminUser = 'admin') {
 
     const rawBefore = await getCustomerById(customer.id);
 
-    // 1. Update Customer Core
-    const normPhone = custData.customerNumber ? normalizeIndianMobile(custData.customerNumber) : customer.phone;
-    const finalNotes = custData.staffNotes !== undefined ? custData.staffNotes : (custData.notes !== undefined ? custData.notes : customer.notes);
-    const finalName = custData.customerName || customer.name;
+    // 1. Update Customer Core (Strict Partial Update — never clear omitted fields)
+    const normPhone = validatedIncomingPhone !== undefined ? validatedIncomingPhone : customer.phone;
+    const hasNameInput = custData.customerName !== undefined || custData.name !== undefined;
+    const rawNameVal = custData.customerName !== undefined ? custData.customerName : custData.name;
+    const finalName = hasNameInput ? String(rawNameVal || '').trim() : customer.name;
+    if (hasNameInput && !finalName) {
+      return { success: false, statusCode: 400, error: 'Customer name cannot be empty.' };
+    }
+    const finalNotes = custData.staffNotes !== undefined ? custData.staffNotes : (custData.notes !== undefined ? custData.notes : undefined);
 
     let nameHi = custData.nameHi !== undefined ? custData.nameHi : custData.name_hi;
     let addressHi = custData.addressHi !== undefined ? custData.addressHi : custData.address_hi;
     let secAddressHi = custData.secondaryAddressHi !== undefined ? custData.secondaryAddressHi : custData.secondary_address_hi;
 
-    if (nameHi === undefined && finalName) {
+    if (nameHi === undefined && hasNameInput && finalName) {
       if (customer.name_hi && finalName === customer.name) {
         nameHi = customer.name_hi;
       } else {
@@ -1185,8 +1210,8 @@ async function updateCustomer(custData, adminUser = 'admin') {
     const carColorUpdate = custData.carColor !== undefined ? custData.carColor : custData.car_color;
 
     const reqCat = (custData.serviceCategory || custData.serviceType || custData.interestedService || '').toString().trim();
-    let normCategory = customer.interested_service || 'Daily Car Cleaning';
-    if (!custData.profileOnly) {
+    let normCategory = undefined;
+    if (!custData.profileOnly && reqCat) {
       if (/solar/i.test(reqCat)) normCategory = 'Solar Panel Cleaning';
       else if (/interior/i.test(reqCat)) normCategory = 'Interior Detailing';
       else if (/exterior/i.test(reqCat)) normCategory = 'Exterior Detailing';
@@ -1194,22 +1219,79 @@ async function updateCustomer(custData, adminUser = 'admin') {
       else if (/daily/i.test(reqCat) || /dcc/i.test(reqCat)) normCategory = 'Daily Car Cleaning';
     }
 
-    await repos.customers.updateCustomer(customer.id, {
-      name: finalName,
-      phone: normPhone,
-      altPhone: custData.altPhone,
-      email: custData.email,
-      notes: finalNotes,
-      isActive: custData.active !== undefined ? (custData.active === 'Yes' || custData.active === true) : customer.is_active,
-      nameHi,
-      addressHi,
-      secondaryAddressHi: secAddressHi,
-      carMake: carMakeUpdate,
-      carColor: carColorUpdate,
-      panelCount: custData.panelCount !== undefined ? custData.panelCount : custData.panel_count,
-      leadStatus: custData.leadStatus !== undefined ? custData.leadStatus : (custData.lead_status !== undefined ? custData.lead_status : customer.lead_status),
-      interestedService: normCategory
-    }, client);
+    let resolvedIsActive = undefined;
+    if (custData.isActive !== undefined) {
+      resolvedIsActive = Boolean(custData.isActive);
+    } else if (custData.active !== undefined) {
+      resolvedIsActive = custData.active === 'Yes' || custData.active === true;
+    } else if (custData.status !== undefined && ['active', 'inactive'].includes(String(custData.status).toLowerCase())) {
+      resolvedIsActive = String(custData.status).toLowerCase() === 'active';
+    }
+
+    const corePatch = {};
+    if (hasNameInput) corePatch.name = finalName;
+    if (validatedIncomingPhone !== undefined) corePatch.phone = validatedIncomingPhone;
+    if (custData.altPhone !== undefined) corePatch.altPhone = custData.altPhone;
+    if (custData.email !== undefined) corePatch.email = custData.email;
+    if (finalNotes !== undefined) corePatch.notes = finalNotes;
+    if (resolvedIsActive !== undefined) corePatch.isActive = resolvedIsActive;
+    if (nameHi !== undefined) corePatch.nameHi = nameHi;
+    if (custData.businessUnitId !== undefined || custData.business_unit_id !== undefined) {
+      corePatch.businessUnitId = custData.businessUnitId !== undefined ? custData.businessUnitId : custData.business_unit_id;
+    }
+    if (custData.cityId !== undefined || custData.city_id !== undefined) {
+      corePatch.cityId = custData.cityId !== undefined ? custData.cityId : custData.city_id;
+    }
+    if (custData.zoneId !== undefined || custData.zone_id !== undefined) {
+      corePatch.zoneId = custData.zoneId !== undefined ? custData.zoneId : custData.zone_id;
+    }
+    if (!custData.profileOnly) {
+      if (carMakeUpdate !== undefined) corePatch.carMake = carMakeUpdate;
+      if (carColorUpdate !== undefined) corePatch.carColor = carColorUpdate;
+      if (normCategory !== undefined) corePatch.interestedService = normCategory;
+    }
+    if (custData.leadStatus !== undefined || custData.lead_status !== undefined) {
+      corePatch.leadStatus = custData.leadStatus !== undefined ? custData.leadStatus : custData.lead_status;
+    }
+
+    await repos.customers.updateCustomer(customer.id, corePatch, client);
+
+    if (custData.profileOnly) {
+      await repos.auditLogs.logChange({
+        entityType: 'customer',
+        entityId: customer.id,
+        action: 'update',
+        changedBy: adminUser,
+        beforeState: {
+          name: rawBefore.customer.name,
+          phone: rawBefore.customer.phone,
+          email: rawBefore.customer.email || null,
+          notes: rawBefore.customer.notes || null,
+          isActive: rawBefore.customer.is_active,
+          businessUnitId: rawBefore.customer.business_unit_id || null,
+          cityId: rawBefore.customer.city_id || null,
+          zoneId: rawBefore.customer.zone_id || null
+        },
+        afterState: {
+          name: finalName,
+          phone: normPhone,
+          email: custData.email !== undefined ? (custData.email || null) : (rawBefore.customer.email || null),
+          notes: finalNotes !== undefined ? (finalNotes || null) : (rawBefore.customer.notes || null),
+          isActive: resolvedIsActive !== undefined ? resolvedIsActive : rawBefore.customer.is_active,
+          businessUnitId: corePatch.businessUnitId !== undefined ? corePatch.businessUnitId : (rawBefore.customer.business_unit_id || null),
+          cityId: corePatch.cityId !== undefined ? corePatch.cityId : (rawBefore.customer.city_id || null),
+          zoneId: corePatch.zoneId !== undefined ? corePatch.zoneId : (rawBefore.customer.zone_id || null),
+          profileOnly: true
+        }
+      }, client);
+
+      return {
+        success: true,
+        customerId: customer.id,
+        profileOnly: true,
+        message: 'Customer profile updated successfully'
+      };
+    }
 
     // 2. Synchronize Service Locations (Multi-Location System)
     let primaryLoc = null;
@@ -1781,6 +1863,128 @@ async function deleteCustomer(id, { reason = 'Administrative deletion', adminUse
     }, client);
 
     return { success: true, message: `Customer ${customer.name} deleted successfully.` };
+  });
+}
+
+/**
+ * Safely Deactivate or Reactivate a Customer without deleting or cancelling historical records
+ */
+async function toggleCustomerActive(id, { isActive, reason = null, adminUser = 'admin' } = {}) {
+  const target = (id || '').toString().trim();
+  if (!target) {
+    return { success: false, statusCode: 400, error: 'Customer ID is required.' };
+  }
+  const customer = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(target)
+    ? await repos.customers.findById(target)
+    : await repos.customers.findByCode(target);
+  if (!customer) {
+    return { success: false, statusCode: 404, error: 'Customer not found.' };
+  }
+
+  const nextActive = Boolean(isActive);
+  return db.withTransaction(async (client) => {
+    const updated = await repos.customers.toggleActive(customer.id, nextActive, client);
+    await repos.auditLogs.logChange({
+      entityType: 'customer',
+      entityId: customer.id,
+      action: nextActive ? 'reactivate' : 'deactivate',
+      changedBy: adminUser,
+      beforeState: { isActive: customer.is_active, name: customer.name },
+      afterState: { isActive: nextActive, reason: reason ? String(reason).trim() : null }
+    }, client);
+
+    return {
+      success: true,
+      customerId: customer.id,
+      customer: updated,
+      isActive: nextActive,
+      message: nextActive ? `Customer ${customer.name} reactivated.` : `Customer ${customer.name} deactivated.`
+    };
+  });
+}
+
+/**
+ * Guarded Soft-Archive for Customers:
+ * Never hard deletes; blocks archiving if customer has active bookings, active contracts,
+ * open service jobs, or unconsumed active entitlements.
+ */
+async function archiveCustomer(id, { reason = 'Administrative archival', adminUser = 'admin' } = {}) {
+  const target = (id || '').toString().trim();
+  if (!target) {
+    return { success: false, statusCode: 400, error: 'Customer ID is required.' };
+  }
+  const cleanReason = String(reason || '').trim();
+  if (!cleanReason) {
+    return { success: false, statusCode: 400, error: 'Archive reason is required.' };
+  }
+  const customer = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(target)
+    ? await repos.customers.findById(target)
+    : await repos.customers.findByCode(target);
+  if (!customer) {
+    return { success: false, statusCode: 404, error: 'Customer not found.' };
+  }
+
+  return db.withTransaction(async (client) => {
+    const [bookingsRes, jobsRes, contractsRes, entRes] = await Promise.all([
+      client.query(
+        `SELECT COUNT(*)::int AS cnt FROM public.bookings WHERE customer_id = $1 AND status = 'active'`,
+        [customer.id]
+      ),
+      client.query(
+        `SELECT COUNT(*)::int AS cnt FROM public.service_jobs WHERE customer_id = $1 AND status IN ('scheduled', 'assigned', 'enrolled', 'in_progress')`,
+        [customer.id]
+      ),
+      client.query(
+        `SELECT CASE WHEN to_regclass('public.contracts') IS NOT NULL
+           THEN (SELECT COUNT(*)::int FROM public.contracts WHERE customer_id = $1 AND status IN ('active', 'pending_confirmation', 'renewal_pending', 'suspended', 'on_hold'))
+           ELSE 0 END AS cnt`,
+        [customer.id]
+      ),
+      client.query(
+        `SELECT CASE WHEN to_regclass('public.entitlement_accounts') IS NOT NULL
+           THEN (SELECT COUNT(*)::int FROM public.entitlement_accounts WHERE customer_id = $1 AND status = 'active' AND remaining_qty > 0)
+           ELSE 0 END AS cnt`,
+        [customer.id]
+      )
+    ]);
+
+    const blockers = {
+      activeBookings: Number(bookingsRes.rows[0]?.cnt || 0),
+      openServiceJobs: Number(jobsRes.rows[0]?.cnt || 0),
+      activeContracts: Number(contractsRes.rows[0]?.cnt || 0),
+      activeEntitlements: Number(entRes.rows[0]?.cnt || 0)
+    };
+    const totalBlockers = blockers.activeBookings + blockers.openServiceJobs + blockers.activeContracts + blockers.activeEntitlements;
+    if (totalBlockers > 0) {
+      return {
+        success: false,
+        statusCode: 409,
+        code: 'CUSTOMER_HAS_ACTIVE_OBLIGATIONS',
+        blockers,
+        error: `Cannot archive customer with active obligations (${blockers.activeBookings} active bookings, ${blockers.openServiceJobs} open jobs, ${blockers.activeContracts} active contracts, ${blockers.activeEntitlements} active entitlements). Deactivate customer or settle/cancel active obligations first.`
+      };
+    }
+
+    const archived = await repos.customers.softDelete(customer.id, {
+      deletedBy: adminUser,
+      deletionReason: cleanReason
+    }, client);
+
+    await repos.auditLogs.logChange({
+      entityType: 'customer',
+      entityId: customer.id,
+      action: 'archive',
+      changedBy: adminUser,
+      beforeState: { name: customer.name, customerCode: customer.customer_code, isActive: customer.is_active },
+      afterState: { archived: true, isActive: false, reason: cleanReason }
+    }, client);
+
+    return {
+      success: true,
+      customerId: customer.id,
+      customer: archived,
+      message: `Customer ${customer.name} archived safely.`
+    };
   });
 }
 
@@ -4804,6 +5008,8 @@ module.exports = {
   saveCustomer,
   updateCustomer,
   deleteCustomer,
+  toggleCustomerActive,
+  archiveCustomer,
   getStaffList,
   saveStaffMember,
   deleteStaffMember,

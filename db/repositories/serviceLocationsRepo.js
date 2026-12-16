@@ -6,6 +6,26 @@
 
 const db = require('../index');
 
+let cachedLocationColumns = null;
+async function getLocationColumns(runner) {
+  if (cachedLocationColumns) return cachedLocationColumns;
+  try {
+    const res = await runner.query(
+      `SELECT column_name FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'service_locations'`
+    );
+    if (res && Array.isArray(res.rows) && res.rows.length > 0) {
+      cachedLocationColumns = new Set(res.rows.map((r) => r.column_name));
+      return cachedLocationColumns;
+    }
+  } catch (_) {}
+  return new Set([
+    'id', 'customer_id', 'label', 'address_text', 'address_text_hi',
+    'latitude', 'longitude', 'google_maps_url', 'parking_details',
+    'is_primary', 'is_active', 'created_at', 'updated_at', 'deleted_at'
+  ]);
+}
+
 async function findByCustomerId(customerId, { includeDeleted = false, client = null } = {}) {
   const runner = client || db;
   let sql = 'SELECT * FROM public.service_locations WHERE customer_id = $1';
@@ -46,10 +66,13 @@ async function createLocation({
   latitude = null,
   longitude = null,
   parkingDetails = null,
+  cityId = null,
+  zoneId = null,
   isPrimary = false,
   isActive = true
 }, client = null) {
   const execute = async (runner) => {
+    const cols = await getLocationColumns(runner);
     const cleanAddr = String(addressText || '').trim();
     if (!cleanAddr) {
       throw new Error('addressText is required for service_locations.');
@@ -72,25 +95,38 @@ async function createLocation({
       );
     }
 
+    const insertCols = [
+      'customer_id', 'label', 'address_text', 'address_text_hi',
+      'latitude', 'longitude', 'google_maps_url', 'parking_details',
+      'is_primary', 'is_active'
+    ];
+    const values = [
+      customerId,
+      resolvedLabel,
+      cleanAddr,
+      addressTextHi ? String(addressTextHi).trim() : null,
+      latitude !== undefined && latitude !== null && latitude !== '' ? Number(latitude) : null,
+      longitude !== undefined && longitude !== null && longitude !== '' ? Number(longitude) : null,
+      googleMapsUrl ? String(googleMapsUrl).trim() : null,
+      parkingDetails ? String(parkingDetails).trim() : null,
+      shouldBePrimary,
+      Boolean(isActive)
+    ];
+    if (cols.has('city_id') && cityId !== undefined && cityId !== null && cityId !== '') {
+      insertCols.push('city_id');
+      values.push(cityId);
+    }
+    if (cols.has('zone_id') && zoneId !== undefined && zoneId !== null && zoneId !== '') {
+      insertCols.push('zone_id');
+      values.push(zoneId);
+    }
+    const placeholders = values.map((_, i) => `$${i + 1}`);
+
     const res = await runner.query(
-      `INSERT INTO public.service_locations (
-         customer_id, label, address_text, address_text_hi,
-         latitude, longitude, google_maps_url, parking_details,
-         is_primary, is_active
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      `INSERT INTO public.service_locations (${insertCols.join(', ')})
+       VALUES (${placeholders.join(', ')})
        RETURNING *`,
-      [
-        customerId,
-        resolvedLabel,
-        cleanAddr,
-        addressTextHi ? String(addressTextHi).trim() : null,
-        latitude !== undefined && latitude !== null && latitude !== '' ? Number(latitude) : null,
-        longitude !== undefined && longitude !== null && longitude !== '' ? Number(longitude) : null,
-        googleMapsUrl ? String(googleMapsUrl).trim() : null,
-        parkingDetails ? String(parkingDetails).trim() : null,
-        shouldBePrimary,
-        Boolean(isActive)
-      ]
+      values
     );
     return res.rows[0];
   };
@@ -107,10 +143,13 @@ async function updateLocation(id, {
   latitude,
   longitude,
   parkingDetails,
+  cityId,
+  zoneId,
   isPrimary,
   isActive
 } = {}, client = null) {
   const execute = async (runner) => {
+    const cols = await getLocationColumns(runner);
     if (isPrimary === true) {
       const cur = await findById(id, runner);
       if (!cur) return null;
@@ -153,6 +192,14 @@ async function updateLocation(id, {
     if (parkingDetails !== undefined) {
       params.push(parkingDetails ? String(parkingDetails).trim() : null);
       updates.push(`parking_details = $${params.length}`);
+    }
+    if (cityId !== undefined && cols.has('city_id')) {
+      params.push(cityId || null);
+      updates.push(`city_id = $${params.length}`);
+    }
+    if (zoneId !== undefined && cols.has('zone_id')) {
+      params.push(zoneId || null);
+      updates.push(`zone_id = $${params.length}`);
     }
     if (isPrimary !== undefined) {
       params.push(Boolean(isPrimary));

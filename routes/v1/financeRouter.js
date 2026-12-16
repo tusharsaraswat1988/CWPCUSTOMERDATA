@@ -349,6 +349,102 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     return sendSuccess(res, resData, 201);
   }
 
+  // GET /api/v1/finance/customer/:customerId/summary
+  const custFinMatch = subPath.match(/^\/customer\/([^/]+)\/summary$/);
+  if (method === 'GET' && custFinMatch) {
+    orgScopeService.assertPermission(scope, 'finance.ar.view');
+    const customerId = decodeURIComponent(custFinMatch[1]);
+    if (usePg) {
+      const custRes = await db.query(
+        'SELECT id, business_unit_id, city_id FROM public.customers WHERE id = $1 LIMIT 1',
+        [customerId]
+      );
+      const customer = custRes.rows[0];
+      if (!customer) return sendError(res, 'Customer not found', 404, 'NOT_FOUND');
+      if (customer.business_unit_id) {
+        orgScopeService.assertBusinessUnitAccess(scope, customer.business_unit_id);
+      } else if (!scope.isSuperadmin && scope.businessUnitIds && scope.businessUnitIds.size > 0) {
+        return sendError(res, 'Forbidden: Customer is outside assigned business unit scope', 403, 'SCOPE_FORBIDDEN');
+      }
+      if (customer.city_id) {
+        orgScopeService.assertCityAccess(scope, customer.city_id, customer.business_unit_id || null);
+      }
+
+      const tblRes = await db.query(
+        `SELECT (to_regclass('public.invoices') IS NOT NULL) AS inv_ready,
+                (to_regclass('public.financial_ledger_entries') IS NOT NULL) AS led_ready,
+                (to_regclass('public.refund_requests') IS NOT NULL) AS ref_ready`
+      );
+      const flags = tblRes.rows[0] || {};
+      const round2 = (n) => Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
+
+      const payRes = await db.query(
+        'SELECT * FROM public.payments WHERE customer_id = $1 ORDER BY recorded_at DESC LIMIT 100',
+        [customerId]
+      );
+      const payments = payRes.rows;
+      let invoices = [];
+      let ledgerEntries = [];
+      let refunds = [];
+
+      if (flags.inv_ready) {
+        const invRes = await db.query(
+          'SELECT * FROM public.invoices WHERE customer_id = $1 ORDER BY created_at DESC LIMIT 100',
+          [customerId]
+        );
+        invoices = invRes.rows;
+      }
+      if (flags.led_ready) {
+        const ledRes = await db.query(
+          'SELECT * FROM public.financial_ledger_entries WHERE customer_id = $1 ORDER BY recorded_at DESC LIMIT 100',
+          [customerId]
+        );
+        ledgerEntries = ledRes.rows;
+      }
+      if (flags.ref_ready) {
+        const refRes = await db.query(
+          'SELECT id, refund_number, amount, status, reason, created_at FROM public.refund_requests WHERE customer_id = $1 ORDER BY created_at DESC LIMIT 50',
+          [customerId]
+        );
+        refunds = refRes.rows;
+      }
+
+      const confirmedStatuses = new Set(['confirmed', 'verified', 'approved']);
+      const confirmedPaymentsTotal = round2(
+        payments
+          .filter((p) => confirmedStatuses.has(String(p.verification_status || '').toLowerCase()))
+          .reduce((s, p) => s + Number(p.amount || 0), 0)
+      );
+      const pendingPaymentsTotal = round2(
+        payments
+          .filter((p) => String(p.verification_status || '').toLowerCase() === 'pending_verification')
+          .reduce((s, p) => s + Number(p.amount || 0), 0)
+      );
+      const rejectedPaymentsTotal = round2(
+        payments
+          .filter((p) => String(p.verification_status || '').toLowerCase() === 'rejected')
+          .reduce((s, p) => s + Number(p.amount || 0), 0)
+      );
+      const totalInvoiced = round2(invoices.reduce((s, i) => s + Number(i.total_amount || 0), 0));
+      const totalOutstanding = round2(invoices.reduce((s, i) => s + Number(i.outstanding_balance || 0), 0));
+
+      return sendSuccess(res, {
+        customerId,
+        confirmedPaymentsTotal,
+        pendingPaymentsTotal,
+        rejectedPaymentsTotal,
+        totalInvoiced,
+        totalOutstanding,
+        payments,
+        invoices,
+        ledgerEntries,
+        refunds
+      });
+    }
+    const summary = receivables.getReceivablesSummary({ scope, customerId });
+    return sendSuccess(res, { customerId, ...summary });
+  }
+
   // GET /api/v1/finance/payments
   if (method === 'GET' && subPath === '/payments') {
     orgScopeService.assertPermission(scope, 'finance.ar.view');
