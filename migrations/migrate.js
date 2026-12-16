@@ -66,7 +66,9 @@ function computeChecksums(sqlContent) {
   const rawChecksum = crypto.createHash('sha256').update(sqlContent, 'utf8').digest('hex');
   const normalizedSql = sqlContent.replace(/\r\n/g, '\n');
   const normalizedChecksum = crypto.createHash('sha256').update(normalizedSql, 'utf8').digest('hex');
-  return { rawChecksum, normalizedChecksum };
+  const crlfSql = normalizedSql.replace(/\n/g, '\r\n');
+  const crlfChecksum = crypto.createHash('sha256').update(crlfSql, 'utf8').digest('hex');
+  return { rawChecksum, normalizedChecksum, crlfChecksum };
 }
 
 function discoverMigrations(migrationsDir = __dirname) {
@@ -95,7 +97,7 @@ function discoverMigrations(migrationsDir = __dirname) {
 
     const filePath = path.join(migrationsDir, file);
     const sqlContent = fs.readFileSync(filePath, 'utf8');
-    const { rawChecksum, normalizedChecksum } = computeChecksums(sqlContent);
+    const { rawChecksum, normalizedChecksum, crlfChecksum } = computeChecksums(sqlContent);
 
     migrations.push({
       version,
@@ -104,7 +106,8 @@ function discoverMigrations(migrationsDir = __dirname) {
       filePath,
       sqlContent,
       rawChecksum,
-      normalizedChecksum
+      normalizedChecksum,
+      crlfChecksum
     });
   }
 
@@ -117,7 +120,7 @@ function verifyAppliedMigrationChecksum(migration, appliedRow, { allowHistorical
   if (recorded === migration.rawChecksum) {
     return { status: 'exact_match', warning: null };
   }
-  if (recorded === migration.normalizedChecksum) {
+  if (recorded === migration.normalizedChecksum || (migration.crlfChecksum && recorded === migration.crlfChecksum)) {
     const warning = `[Migration Drift Warning] ${migration.file} (${migration.version}) has CRLF/LF line-ending difference only; normalized SHA-256 matches recorded checksum (${recorded.slice(0, 12)}). Historical checksum preserved.`;
     return { status: 'normalized_match', warning };
   }

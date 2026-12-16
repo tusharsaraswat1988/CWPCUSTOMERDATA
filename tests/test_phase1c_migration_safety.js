@@ -91,10 +91,17 @@ async function run() {
       const [mig] = migrate.discoverMigrations(dir);
 
       const lfHash = migrate.computeChecksums(lfSql).rawChecksum;
+      const crlfHash = migrate.computeChecksums(crlfSql).rawChecksum;
       assert.strictEqual(migrate.verifyAppliedMigrationChecksum(mig, { checksum: mig.rawChecksum }).status, 'exact_match');
       const normRes = migrate.verifyAppliedMigrationChecksum(mig, { checksum: lfHash });
       assert.strictEqual(normRes.status, 'normalized_match');
       assert.ok(normRes.warning && /CRLF\/LF/i.test(normRes.warning));
+
+      // Also verify reverse: LF file on Linux container matching CRLF checksum recorded on Windows
+      fs.writeFileSync(path.join(dir, '049_lf.sql'), lfSql);
+      const lfMig = migrate.discoverMigrations(dir).find(m => m.version === '049');
+      const revNormRes = migrate.verifyAppliedMigrationChecksum(lfMig, { checksum: crlfHash });
+      assert.strictEqual(revNormRes.status, 'normalized_match');
 
       assert.throws(
         () => migrate.verifyAppliedMigrationChecksum(mig, { checksum: 'deadbeef'.repeat(8) }),
