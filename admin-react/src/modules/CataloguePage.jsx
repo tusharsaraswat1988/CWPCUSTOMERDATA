@@ -24,7 +24,7 @@ export default function CataloguePage() {
 
   // Service dialog state
   const [svcOpen, setSvcOpen] = useState(false);
-  const [svcForm, setSvcForm] = useState({ id: '', name: '', serviceCode: '', category: 'car_washing', basePrice: '', status: 'active', description: '' });
+  const [svcForm, setSvcForm] = useState({ id: '', name: '', category: 'car_wash', price5Seater: '', price5PlusSeater: '', status: 'active', description: '' });
 
   // Addon dialog state
   const [addonOpen, setAddonOpen] = useState(false);
@@ -110,18 +110,31 @@ export default function CataloguePage() {
     {
       key: 'service_category_id',
       label: 'Category',
-      render: (r) => <span className="text-xs uppercase font-medium text-slate-700">{r.service_category_id || r.category || '—'}</span>,
+      render: (r) => <span className="text-xs uppercase font-medium text-slate-700">{r.category || r.service_category_id || '—'}</span>,
     },
     {
-      key: 'base_price',
-      label: 'Base Price',
+      key: 'price_5_seater',
+      label: 'Rates (5 / 5+ Seater)',
       sortable: true,
-      render: (r) => formatCurrency(r.base_price ?? r.price ?? 0),
+      render: (r) => {
+        const p5 = r.price_5_seater ?? r.base_price ?? r.price;
+        const p5p = r.price_5_plus_seater;
+        if (p5 == null && p5p == null) return <span className="text-xs text-slate-400">—</span>;
+        return (
+          <div className="text-xs font-medium text-slate-800">
+            <span>{p5 != null ? formatCurrency(p5) : '—'}</span>
+            {p5p != null ? <span className="text-slate-500"> · 5+: {formatCurrency(p5p)}</span> : null}
+          </div>
+        );
+      },
     },
     {
       key: 'status',
       label: 'Status',
-      render: (r) => <StatusBadge label={r.status || 'active'} tone={statusToneFor(r.status || 'active')} dot />,
+      render: (r) => {
+        const st = r.is_active === false ? 'inactive' : (r.status || 'active');
+        return <StatusBadge label={st} tone={statusToneFor(st)} dot />;
+      },
     },
     {
       key: 'actions',
@@ -132,20 +145,27 @@ export default function CataloguePage() {
             variant="ghost"
             size="sm"
             icon="edit"
+            aria-label={`Edit ${r.name}`}
             onClick={() => {
               setSvcForm({
                 id: r.id,
                 name: r.name || '',
-                serviceCode: r.service_code || r.code || '',
-                category: r.service_category_id || r.category || 'car_washing',
-                basePrice: r.base_price ?? r.price ?? '',
-                status: r.status || 'active',
+                category: r.category || r.service_category_id || 'car_wash',
+                price5Seater: r.price_5_seater ?? r.base_price ?? r.price ?? '',
+                price5PlusSeater: r.price_5_plus_seater ?? '',
+                status: r.is_active === false ? 'inactive' : (r.status || 'active'),
                 description: r.description || '',
               });
               setSvcOpen(true);
             }}
           />
-          <Button variant="ghost" size="sm" icon="delete" onClick={() => retireServiceMutation.mutate(r.id)} />
+          <Button
+            variant="ghost"
+            size="sm"
+            icon="delete"
+            aria-label={`Retire ${r.name}`}
+            onClick={() => retireServiceMutation.mutate(r.id)}
+          />
         </div>
       ),
     },
@@ -282,10 +302,10 @@ export default function CataloguePage() {
             saveServiceMutation.mutate({
               id: svcForm.id || undefined,
               name: svcForm.name.trim(),
-              service_code: svcForm.serviceCode.trim(),
-              service_category_id: svcForm.category,
-              base_price: Number(svcForm.basePrice || 0),
-              status: svcForm.status,
+              category: svcForm.category,
+              price_5_seater: svcForm.price5Seater !== '' ? Number(svcForm.price5Seater) : null,
+              price_5_plus_seater: svcForm.price5PlusSeater !== '' ? Number(svcForm.price5PlusSeater) : null,
+              is_active: svcForm.status === 'active',
               description: svcForm.description.trim(),
             });
           }}
@@ -297,30 +317,30 @@ export default function CataloguePage() {
             value={svcForm.name}
             onChange={(e) => setSvcForm((s) => ({ ...s, name: e.target.value }))}
           />
-          <Input
-            label="Service Code"
-            required
-            value={svcForm.serviceCode}
-            onChange={(e) => setSvcForm((s) => ({ ...s, serviceCode: e.target.value }))}
-          />
           <Select
             label="Category"
             value={svcForm.category}
             onChange={(e) => setSvcForm((s) => ({ ...s, category: e.target.value }))}
             options={[
-              { value: 'car_washing', label: 'Car Washing' },
-              { value: 'dcc', label: 'Daily Car Cleaning' },
-              { value: 'solar_cleaning', label: 'Solar Cleaning' },
-              { value: 'detailing', label: 'Detailing' },
+              { value: 'car_wash', label: 'Car Washing (car_wash)' },
+              { value: 'dcc', label: 'Daily Car Cleaning (dcc)' },
+              { value: 'solar', label: 'Solar Cleaning (solar)' },
+              { value: 'detailing', label: 'Detailing (detailing)' },
             ]}
           />
           <Input
-            label="Base Price (INR)"
+            label="5-Seater / Standard Price (INR)"
             type="number"
             min="0"
-            required
-            value={svcForm.basePrice}
-            onChange={(e) => setSvcForm((s) => ({ ...s, basePrice: e.target.value }))}
+            value={svcForm.price5Seater}
+            onChange={(e) => setSvcForm((s) => ({ ...s, price5Seater: e.target.value }))}
+          />
+          <Input
+            label="5+ Seater Price (INR)"
+            type="number"
+            min="0"
+            value={svcForm.price5PlusSeater}
+            onChange={(e) => setSvcForm((s) => ({ ...s, price5PlusSeater: e.target.value }))}
           />
           <Select
             label="Status"

@@ -64,7 +64,10 @@ async function parseJson(res) {
 }
 
 export async function postStaffAction(action, payload = {}, opts = {}) {
-  const headers = { 'Content-Type': 'application/json' };
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-CWP-Portal': 'staff',
+  };
   if (memoryBearerToken) {
     headers['Authorization'] = `Bearer ${memoryBearerToken}`;
   } else if (!opts.skipCsrf) {
@@ -128,7 +131,9 @@ export async function postStaffAction(action, payload = {}, opts = {}) {
 }
 
 export async function restStaffRequest(path, { method = 'GET', body, signal, skipAuthRevokedHandler = false } = {}) {
-  const headers = {};
+  const headers = {
+    'X-CWP-Portal': 'staff',
+  };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (memoryBearerToken) {
     headers['Authorization'] = `Bearer ${memoryBearerToken}`;

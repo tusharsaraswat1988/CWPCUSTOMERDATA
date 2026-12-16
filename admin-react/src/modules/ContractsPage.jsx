@@ -161,8 +161,8 @@ export default function ContractsPage() {
   const dueConsumables = dueConsumablesQuery.data?.items || [];
 
   const pendingMigrations = readinessQuery.data?.readiness?.pendingMigrations || [];
-  const migration052Pending = pendingMigrations.includes('052') || pendingMigrations.length === 0;
-  const migration054Pending = pendingMigrations.includes('054') || pendingMigrations.length === 0;
+  const migration052Pending = pendingMigrations.includes('052');
+  const migration054Pending = pendingMigrations.includes('054');
 
   // Count how many active contracts each customer holds (SOT v1.2 multi-package / multi-asset rule)
   const activeCountByCustomer = useMemo(() => {
@@ -262,7 +262,7 @@ export default function ContractsPage() {
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <div className="flex items-center gap-2.5 flex-wrap">
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900">Contracts & Entitlements</h1>
+            <h2 className="text-xl font-bold tracking-tight text-slate-900">Contracts Overview</h2>
             <PersistenceStatusPill persistenceMode={persistenceMode} sourceLabel="bookings + booking_consumables" />
           </div>
           <p className="text-sm text-slate-600 mt-1">
@@ -320,7 +320,7 @@ export default function ContractsPage() {
         tabs={[
           { id: 'contracts', label: 'Contracts & Balances', icon: 'assignment', badge: filteredContracts.length },
           { id: 'watchlist', label: 'Due Credits & Renewals', icon: 'notifications_active', badge: watchlistItems.length + dueConsumables.length },
-          { id: 'not_integrated', label: 'Entitlement Ledger & Solar AMC (052/054)', icon: 'database_off' },
+          { id: 'not_integrated', label: 'Entitlement Ledger & Solar AMC', icon: 'account_balance_wallet' },
         ]}
       />
 
@@ -489,8 +489,10 @@ export default function ContractsPage() {
                   label: 'Customer & Plan',
                   render: (w) => (
                     <div>
-                      <p className="font-semibold text-slate-900">{w.customer_name}</p>
-                      <p className="text-xs text-slate-500">{w.plan_name} · {w.registration_no || (w.panel_count ? `${w.panel_count} panels` : '')}</p>
+                      <p className="font-semibold text-slate-900">{w.customerName || w.customer_name || '—'}</p>
+                      <p className="text-xs text-slate-500">
+                        {[w.planName || w.plan_name, w.assetLabel || w.registration_no || (w.panel_count ? `${w.panel_count} panels` : '')].filter(Boolean).join(' · ')}
+                      </p>
                     </div>
                   ),
                 },
@@ -499,8 +501,8 @@ export default function ContractsPage() {
                   label: 'Validity End & Balance',
                   render: (w) => (
                     <div className="text-xs">
-                      <p>End: <strong>{extractIstDate(w.end_date) || 'Open'}</strong></p>
-                      <p className="text-slate-500">Remaining: {w.remaining_count ?? 0} / {w.total_count ?? 0}</p>
+                      <p>End: <strong>{extractIstDate(w.endDate || w.end_date) || 'Open'}</strong></p>
+                      <p className="text-slate-500">Remaining: {w.remainingCount ?? w.remaining_count ?? 0} / {w.totalCount ?? w.total_count ?? 0}</p>
                     </div>
                   ),
                 },
@@ -576,18 +578,41 @@ export default function ContractsPage() {
 
       {activeTab === 'not_integrated' ? (
         <div className="space-y-4">
-          <NotIntegratedNotice
-            title="Canonical Entitlement Accounts & Ledger Not Yet PostgreSQL-Integrated"
-            migrationId={migration052Pending ? 'Migration 052 Pending' : '052'}
-            description="Unified package entitlement accounts and redemption ledger entries (`entitlement_accounts`, `entitlement_ledgers` in catalogueRouter.js) currently run against an in-memory store. While awaiting migration 052, all persisted contract credits are read cleanly from PostgreSQL `public.booking_consumables` and `public.bookings`."
-            endpoints={['/api/v1/catalogue/entitlements/balances', '/api/v1/catalogue/entitlements/redeem']}
-          />
-          <NotIntegratedNotice
-            title="Dedicated Solar AMC Planned-Visit Engine & DCC Carry-Forwards Not Yet PostgreSQL-Integrated"
-            migrationId={migration054Pending ? 'Migration 054 Pending' : '054'}
-            description="Phase 5 scheduled Solar AMC visit trees and DCC anniversary carry-forward ledgers (`solar_amc_schedules`, `dcc_carry_forwards` in contractsRouter.js) currently use an in-memory store until migration 054 runs. Active solar bookings and historical visits continue operating cleanly in `public.bookings` and `public.service_jobs`."
-            endpoints={['/api/v1/contracts', '/api/v1/contracts/solar-amc', '/api/v1/contracts/carry-forwards']}
-          />
+          {migration052Pending || migration054Pending ? (
+            <>
+              {migration052Pending ? (
+                <NotIntegratedNotice
+                  title="Canonical Entitlement Accounts & Ledger Migration Pending"
+                  migrationId="Migration 052 Pending"
+                  description="Package entitlement accounts and redemption ledgers await Migration 052 execution. Active credits read from booking_consumables."
+                  endpoints={['/api/v1/catalogue/entitlements/balances']}
+                />
+              ) : null}
+              {migration054Pending ? (
+                <NotIntegratedNotice
+                  title="Solar AMC Planned Visits & DCC Carry-Forward Migration Pending"
+                  migrationId="Migration 054 Pending"
+                  description="Solar AMC planned visit schedules and DCC carry-forwards await Migration 054 execution."
+                  endpoints={['/api/v1/contracts', '/api/v1/contracts/solar-amc', '/api/v1/contracts/carry-forwards']}
+                />
+              ) : null}
+            </>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <Card title="Entitlement Accounts & Ledger (PostgreSQL Live)" subtitle="Migrations 052 & 054 Active">
+                <p className="text-xs text-slate-700 leading-relaxed">
+                  Canonical package entitlement balances (<code className="bg-slate-100 px-1 py-0.5 rounded">public.entitlement_accounts</code>) and immutable redemption ledgers are backed by PostgreSQL alongside{' '}
+                  <code className="bg-slate-100 px-1 py-0.5 rounded">public.booking_consumables</code>.
+                </p>
+              </Card>
+              <Card title="Solar AMC & DCC Carry-Forward Engine (PostgreSQL Live)" subtitle="Backed by public.contracts & public.solar_amc_schedules">
+                <p className="text-xs text-slate-700 leading-relaxed">
+                  Contract lifecycle records, Solar AMC visit schedules, and anniversary carry-forwards persist to PostgreSQL via{' '}
+                  <code className="bg-slate-100 px-1 py-0.5 rounded">/api/v1/contracts/*</code>.
+                </p>
+              </Card>
+            </div>
+          )}
         </div>
       ) : null}
 

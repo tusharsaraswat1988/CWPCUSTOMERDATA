@@ -10,7 +10,7 @@ const fs = require('node:fs');
 const { chromium } = require('playwright');
 
 const PORT = 4174;
-const BASE_URL = `http://localhost:${PORT}/admin/react`;
+const BASE_URL = `http://localhost:${PORT}/admin`;
 const DIST_DIR = path.resolve(__dirname, '..', 'public', 'admin-react');
 
 function startStaticServer() {
@@ -24,6 +24,11 @@ function startStaticServer() {
   const server = http.createServer((req, res) => {
     const pathname = (req.url || '/').split('?')[0];
     if (pathname === '/admin/react' || pathname.startsWith('/admin/react/')) {
+      const suffix = pathname.replace(/^\/admin\/react/, '');
+      res.writeHead(302, { Location: `/admin${suffix}` });
+      return res.end();
+    }
+    if (pathname === '/admin' || pathname.startsWith('/admin/')) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       return fs.createReadStream(path.join(DIST_DIR, 'index.html')).pipe(res);
     }
@@ -357,7 +362,7 @@ async function run() {
 
     // 1. LoginGate renders & handles invalid/valid login
     await page.goto(BASE_URL, { waitUntil: 'networkidle' });
-    await page.waitForSelector('text=CWP Admin (React V2)');
+    await page.waitForSelector('text=CWP Admin Portal');
     await page.fill('input[type="password"]', 'wrong');
     await page.click('button[type="submit"]');
     await page.waitForSelector('text=Invalid password');
@@ -396,8 +401,8 @@ async function run() {
 
     await page.click('a:has-text("Finance & Billing")');
     await page.waitForSelector('text=Manual Payment Modes Only');
-    await page.waitForSelector('a:has-text("Classic Admin V2")');
-    console.log('  PASS: 3. Lazy-loaded Leads, Catalogue, Pricing, Finance & Coexistence Link verified');
+    assert.strictEqual(await page.locator('a:has-text("Classic Admin V2")').count(), 0, 'Legacy Classic Admin V2 link must be removed');
+    console.log('  PASS: 3. Lazy-loaded Leads, Catalogue, Pricing, Finance & Legacy Link Removal verified');
 
     // 4. Responsive mobile viewport drawer
     await page.setViewportSize({ width: 390, height: 844 });
@@ -432,26 +437,32 @@ async function run() {
     await page.goto(`${BASE_URL}/dashboard`, { waitUntil: 'networkidle' });
     await page.waitForSelector("text=Today's DCC Expected Work");
     await page.click('a:has-text("Open Daily Cleaning Status")');
-    await page.waitForSelector('h1:has-text("Operations & DCC")');
+    await page.waitForSelector('h1:has-text("Operations & Execution")');
     await page.waitForSelector('table >> text=Work Completed');
     await page.waitForSelector('table >> text=Customer Unavailable');
     await page.waitForSelector('table >> text=Company Missed Work');
     await page.click('button:has-text("Exceptions & Overdue")');
-    await page.waitForSelector('text=Not Integrated (Migration 054 Pending)');
+    await page.waitForSelector('text=Migration 054 Pending');
 
     await page.goto(`${BASE_URL}/bookings?tab=slots`, { waitUntil: 'networkidle' });
     await page.waitForSelector('h1:has-text("Bookings & Calendar")');
-    await page.waitForSelector('text=Not Integrated (Migration 053 Pending)');
+    await page.waitForSelector('text=Migration 053 Pending');
     await page.click('button:has-text("Bookings List")');
     await page.waitForSelector('text=Monthly DCC Gold');
 
     await page.goto(`${BASE_URL}/contracts?tab=not_integrated`, { waitUntil: 'networkidle' });
     await page.waitForSelector('h1:has-text("Contracts & Entitlements")');
-    await page.waitForSelector('text=Not Integrated (Migration 052 Pending)');
-    await page.waitForSelector('text=Not Integrated (Migration 054 Pending)');
+    await page.waitForSelector('text=Migration 052 Pending');
+    await page.waitForSelector('text=Migration 054 Pending');
     await page.click('button:has-text("Contracts & Balances")');
     await page.waitForSelector('text=Solar Visit 4-Pack');
-    console.log('  PASS: 6. Stage 10.2 Bookings, Operations, Contracts & Command Centre drill-downs verified in browser');
+
+    // Compatibility redirect & explicit 404 check
+    await page.goto(`http://localhost:${PORT}/admin/react/customers`, { waitUntil: 'networkidle' });
+    assert.ok(page.url().endsWith('/admin/customers'), `Expected /admin/react/customers redirect to /admin/customers, got ${page.url()}`);
+    await page.goto(`${BASE_URL}/non-existent-route`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('text=404 — Admin Page Not Found');
+    console.log('  PASS: 6. Bookings, Operations, Contracts, Drill-Downs, /admin/react redirect & 404 verified in browser');
 
     console.log('\nPhase 8 Browser E2E Suite Summary: 6 passed, 0 failed.\n');
   } finally {

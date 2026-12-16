@@ -1050,9 +1050,20 @@ async function getOverview({
       );
       const row = (res.rows && res.rows[0]) || {};
       const has052054 = Boolean(capabilities.tables.entitlement_accounts && capabilities.tables.contracts);
+      let lowCreditEntitlements = null;
+      if (capabilities.tables.entitlement_accounts) {
+        const entRes = await dbClient.query(
+          `SELECT COUNT(*)::int AS low_cnt
+           FROM public.entitlement_accounts
+           WHERE status = 'active' AND remaining_qty <= 1`
+        );
+        lowCreditEntitlements = Number((entRes.rows && entRes.rows[0] && entRes.rows[0].low_cnt) || 0);
+      }
       widgets.push({
         ...w10Meta,
-        actualSource: 'postgresql:public.bookings',
+        actualSource: has052054
+          ? 'postgresql:public.bookings + public.entitlement_accounts + public.contracts'
+          : 'postgresql:public.bookings',
         visibility: 'visible',
         status: has052054 ? 'available' : 'partial',
         unavailableReason: has052054
@@ -1063,7 +1074,7 @@ async function getOverview({
           activeBookings: Number(row.active_bookings || 0),
           expiringRenewals7d: Number(row.expiring_7d || 0),
           expiredStillActive: Number(row.expired_still_active || 0),
-          lowCreditEntitlements: null,
+          lowCreditEntitlements,
           entitlementsStatus: capabilities.tables.entitlement_accounts ? 'available' : 'unavailable',
           contractsStatus: capabilities.tables.contracts ? 'available' : 'unavailable'
         }
@@ -1119,9 +1130,24 @@ async function getOverview({
           legacyUnverifiedAmount: 0,
           legacyUnverifiedCount: 0
         });
+        let overdueInvoicesCount = null;
+        if (capabilities.tables.invoices) {
+          const invRes = await dbClient.query(
+            `SELECT COUNT(*)::int AS overdue_cnt
+             FROM public.invoices
+             WHERE business_unit_id = ANY($2::uuid[])
+               AND status = 'issued'
+               AND outstanding_balance > 0
+               AND due_date < $1::date`,
+            [operationalDate, filters.buIds]
+          );
+          overdueInvoicesCount = Number((invRes.rows && invRes.rows[0] && invRes.rows[0].overdue_cnt) || 0);
+        }
         widgets.push({
           ...w11Meta,
-          actualSource: 'postgresql:public.v_payments_effective + public.bookings',
+          actualSource: capabilities.tables.invoices
+            ? 'postgresql:public.v_payments_effective + public.bookings + public.invoices'
+            : 'postgresql:public.v_payments_effective + public.bookings',
           visibility: 'visible',
           status: capabilities.tables.invoices ? 'available' : 'partial',
           unavailableReason: capabilities.tables.invoices
@@ -1130,7 +1156,7 @@ async function getOverview({
           missingDependencies: capabilities.tables.invoices ? [] : ['055_phase6_financial_gst_receivables.sql'],
           metrics: {
             ...agg,
-            overdueInvoicesCount: null,
+            overdueInvoicesCount,
             gstInvoicesStatus: capabilities.tables.invoices ? 'available' : 'unavailable'
           }
         });
@@ -1144,9 +1170,33 @@ async function getOverview({
     } else {
       const buArg = filters.buIds.length === 1 ? filters.buIds[0] : null;
       const k = await paymentsRepo.getFinanceKpis({ businessUnitId: buArg });
+      let overdueInvoicesCount = null;
+      if (capabilities.tables.invoices) {
+        const invRes = buArg
+          ? await dbClient.query(
+              `SELECT COUNT(*)::int AS overdue_cnt
+               FROM public.invoices
+               WHERE business_unit_id = $2
+                 AND status = 'issued'
+                 AND outstanding_balance > 0
+                 AND due_date < $1::date`,
+              [operationalDate, buArg]
+            )
+          : await dbClient.query(
+              `SELECT COUNT(*)::int AS overdue_cnt
+               FROM public.invoices
+               WHERE status = 'issued'
+                 AND outstanding_balance > 0
+                 AND due_date < $1::date`,
+              [operationalDate]
+            );
+        overdueInvoicesCount = Number((invRes.rows && invRes.rows[0] && invRes.rows[0].overdue_cnt) || 0);
+      }
       widgets.push({
         ...w11Meta,
-        actualSource: 'postgresql:public.v_payments_effective + public.bookings',
+        actualSource: capabilities.tables.invoices
+          ? 'postgresql:public.v_payments_effective + public.bookings + public.invoices'
+          : 'postgresql:public.v_payments_effective + public.bookings',
         visibility: 'visible',
         status: capabilities.tables.invoices ? 'available' : 'partial',
         unavailableReason: capabilities.tables.invoices
@@ -1163,7 +1213,7 @@ async function getOverview({
           activeDuesCount: Number(k.active_dues_count || 0),
           legacyUnverifiedAmount: Number(k.legacy_unverified_amount || 0),
           legacyUnverifiedCount: Number(k.legacy_unverified_count || 0),
-          overdueInvoicesCount: null,
+          overdueInvoicesCount,
           gstInvoicesStatus: capabilities.tables.invoices ? 'available' : 'unavailable'
         }
       });

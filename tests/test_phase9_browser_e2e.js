@@ -14,7 +14,7 @@ const fs = require('node:fs');
 const { chromium } = require('playwright');
 
 const PORT = 4175;
-const BASE_URL = `http://localhost:${PORT}/staff/react`;
+const BASE_URL = `http://localhost:${PORT}/staff`;
 const DIST_DIR = path.resolve(__dirname, '..', 'public', 'staff-react');
 
 function startStaticServer() {
@@ -28,15 +28,20 @@ function startStaticServer() {
   };
   const server = http.createServer((req, res) => {
     const pathname = (req.url || '/').split('?')[0];
-    if (pathname === '/staff/react/manifest.json') {
+    if (pathname === '/staff/manifest.json') {
       res.writeHead(200, { 'Content-Type': 'application/manifest+json; charset=utf-8' });
       return fs.createReadStream(path.join(DIST_DIR, 'manifest.json')).pipe(res);
     }
-    if (pathname === '/staff/react/sw.js') {
-      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Service-Worker-Allowed': '/staff/react' });
+    if (pathname === '/staff/sw.js') {
+      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Service-Worker-Allowed': '/staff' });
       return fs.createReadStream(path.join(DIST_DIR, 'sw.js')).pipe(res);
     }
     if (pathname === '/staff/react' || pathname.startsWith('/staff/react/')) {
+      const suffix = pathname.replace(/^\/staff\/react/, '');
+      res.writeHead(302, { Location: `/staff${suffix}` });
+      return res.end();
+    }
+    if (pathname === '/staff' || pathname.startsWith('/staff/')) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       return fs.createReadStream(path.join(DIST_DIR, 'index.html')).pipe(res);
     }

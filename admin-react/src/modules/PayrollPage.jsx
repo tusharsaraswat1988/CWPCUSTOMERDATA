@@ -160,14 +160,14 @@ export default function PayrollPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <PersistenceStatusPill
-            persistenceMode={rulesQuery.data?.data?.persistenceMode === 'postgresql' || runsQuery.data?.data?.persistenceMode === 'postgresql' ? 'postgresql' : 'pending'}
+            persistenceMode={rulesQuery.data?.persistenceMode === 'postgresql' || runsQuery.data?.persistenceMode === 'postgresql' ? 'postgresql' : 'pending'}
             sourceLabel="PostgreSQL /api/v1/payroll"
           />
           <StatusBadge label="D-09 Live · D-10 Policy Pending" tone="info" dot />
         </div>
       </div>
 
-      <Card title="Payroll Engine (PostgreSQL Live — Migration 056)" subtitle="Backed by staff_compensation_configs, payroll_runs & payroll_audit_events">
+      <Card title="Payroll Engine (PostgreSQL Live — Migrations 056–058)" subtitle="Backed by staff_compensation_configs, payroll_runs & payroll_audit_events">
         <p className="text-xs text-slate-700 leading-relaxed">
           Compensation structures, payroll runs, approvals, finalization, and audit events persist to PostgreSQL via <code>/api/v1/payroll/*</code>. D-09 training stipend policy is live; D-10 fuel allowance rates and unapproved proration/incentive formulas remain intentionally unfabricated pending owner decision.
         </p>
@@ -205,7 +205,7 @@ export default function PayrollPage() {
               <li><strong>Fuel allowance calculation:</strong> Marked <code>Not Integrated</code> until approved formula is finalized.</li>
               <li><strong>Attendance proration formula:</strong> Marked <code>Not Integrated</code> — no silent assumption.</li>
               <li><strong>Incentive tier policy:</strong> Marked <code>Not Integrated</code> — awaiting owner approval.</li>
-              <li><strong>PostgreSQL persistence:</strong> Live on Migration <code>056</code> (<code>staff_compensation_configs</code>, <code>payroll_runs</code>, <code>payroll_audit_events</code>).</li>
+              <li><strong>PostgreSQL persistence:</strong> Live on Migrations <code>056–058</code> (<code>staff_compensation_configs</code>, <code>payroll_runs</code>, <code>payroll_audit_events</code>).</li>
             </ul>
           </Card>
         </div>
@@ -265,14 +265,14 @@ export default function PayrollPage() {
                 ) : null}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   <Input
-                    label="Business Unit ID *"
+                    label="Business Unit ID"
                     value={tpBuId}
                     onChange={(e) => setTpBuId(e.target.value)}
                     placeholder="e.g. VNS-HQ"
                     required
                   />
                   <Select
-                    label="Staff Category *"
+                    label="Staff Category"
                     value={tpCategory}
                     onChange={(e) => {
                       const cat = e.target.value;
@@ -289,7 +289,7 @@ export default function PayrollPage() {
                     ]}
                   />
                   <Select
-                    label="Training Pay Mode *"
+                    label="Training Pay Mode"
                     value={tpMode}
                     onChange={(e) => setTpMode(e.target.value)}
                     options={[
@@ -300,7 +300,7 @@ export default function PayrollPage() {
                   />
                   {tpMode === 'fixed_stipend' ? (
                     <Input
-                      label="Training Stipend Rate (₹/day) *"
+                      label="Training Stipend Rate (₹/day)"
                       type="number"
                       min="1"
                       step="0.01"
@@ -335,7 +335,7 @@ export default function PayrollPage() {
                     placeholder="Optional staffId"
                   />
                   <Input
-                    label="Effective From *"
+                    label="Effective From"
                     type="date"
                     value={tpEffectiveFrom}
                     onChange={(e) => setTpEffectiveFrom(e.target.value)}

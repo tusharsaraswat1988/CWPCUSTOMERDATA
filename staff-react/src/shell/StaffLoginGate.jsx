@@ -81,7 +81,7 @@ export function StaffLoginGate() {
               type="button"
               onClick={() => setShowPin((v) => !v)}
               aria-label={showPin ? 'Hide PIN' : 'Show PIN'}
-              className="absolute right-2.5 top-[30px] p-1.5 rounded-lg text-slate-500 hover:text-slate-900"
+              className="absolute right-1 top-[24px] min-w-11 min-h-11 inline-flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900"
             >
               <span className="material-symbols-outlined text-[19px]">
                 {showPin ? 'visibility_off' : 'visibility'}
@@ -95,9 +95,9 @@ export function StaffLoginGate() {
         </form>
 
         <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-          <span>Cookie-Secured Session</span>
-          <a href="/staff" className="text-blue-600 font-semibold hover:underline">
-            Classic Staff App
+          <span>CWP Detailers &amp; Motors</span>
+          <a href="/" className="text-slate-600 font-medium hover:underline">
+            Public Website
           </a>
         </div>
       </div>

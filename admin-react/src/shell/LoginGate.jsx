@@ -52,7 +52,7 @@ export function LoginGate() {
             alt="CWP Detailers"
             className="w-14 h-14 mx-auto rounded-2xl object-contain bg-[#0E141B] p-1.5 mb-3"
           />
-          <h1 className="text-xl font-bold text-slate-900 tracking-tight">CWP Admin (React V2)</h1>
+          <h1 className="text-xl font-bold text-slate-900 tracking-tight">CWP Admin Portal</h1>
           <p className="text-xs text-slate-500 mt-1">Sign in with your administrator credentials</p>
         </div>
 
@@ -121,9 +121,9 @@ export function LoginGate() {
         </form>
 
         <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-          <span>Shared Session with Classic V2</span>
-          <a href="/admin" className="text-blue-600 hover:underline font-medium">
-            Open Classic Admin V2
+          <span>CWP Detailers &amp; Motors</span>
+          <a href="/" className="text-slate-600 hover:text-slate-900 hover:underline font-medium">
+            Public Website
           </a>
         </div>
       </div>

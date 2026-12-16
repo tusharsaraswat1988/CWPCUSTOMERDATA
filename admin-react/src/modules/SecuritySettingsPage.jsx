@@ -215,8 +215,8 @@ export default function SecuritySettingsPage() {
                 ]}
                 rows={activeSessions}
                 loading={securityQuery.isLoading}
-                emptyMessage="No active sessions reported."
-                rowKey={(s, idx) => s.sessionRef || idx}
+                emptyTitle="No active sessions reported."
+                keyField="sessionRef"
               />
             )}
           </Card>
@@ -226,7 +226,7 @@ export default function SecuritySettingsPage() {
               columns={[
                 { key: 'label', label: 'Device', render: (d) => <span className="font-medium text-slate-900">{d.deviceLabel || d.label || 'Trusted Device'}</span> },
                 { key: 'ref', label: 'Opaque Ref', render: (d) => <span className="font-mono text-xs">{d.deviceRef || d.id || '—'}</span> },
-                { key: 'seen', label: 'Last Seen (IST)', render: (d) => <span className="text-xs font-mono">{formatIstDateTime(d.lastSeenAt || d.updatedAt)}</span> },
+                { key: 'seen', label: 'Last Seen (IST)', render: (d) => <span className="text-xs font-mono">{formatIstDateTime(d.lastUsedAt || d.lastSeenAt || d.updatedAt)}</span> },
                 { key: 'current', label: 'Status', render: (d) => <StatusBadge label={d.isCurrent ? 'This Device' : 'Trusted'} tone={d.isCurrent ? 'success' : 'neutral'} dot /> },
                 {
                   key: 'actions',
@@ -245,8 +245,8 @@ export default function SecuritySettingsPage() {
               ]}
               rows={trustedDevices}
               loading={securityQuery.isLoading}
-              emptyMessage="No trusted devices registered."
-              rowKey={(d, idx) => d.deviceRef || idx}
+              emptyTitle="No trusted devices registered."
+              keyField="deviceRef"
             />
           </Card>
         </div>
@@ -266,16 +266,15 @@ export default function SecuritySettingsPage() {
                 { key: 'summary', label: 'Approved Responsibility', render: (r) => <span className="text-xs text-slate-700">{r.summary}</span> },
               ]}
               rows={D17_APPROVED_ROLE_SUMMARY}
-              emptyMessage="No roles defined."
-              rowKey={(r) => r.role}
+              emptyTitle="No roles defined."
+              keyField="role"
             />
           </Card>
-          <NotIntegratedNotice
-            title="Multi-Admin User Provisioning UI (Track B)"
-            migrationId="050"
-            description="Dynamic admin user creation and role assignment APIs await Track B organizational tables (Migration 050). Current primary admin credentials remain strictly environment-managed (.env)."
-            endpoints={['GET /api/v1/auth/session', 'GET /api/v1/org/business-units']}
-          />
+          <Card title="Admin Authentication & Scoped Provisioning" subtitle="Environment-managed credentials · PostgreSQL org scope">
+            <p className="text-xs text-slate-700 leading-relaxed">
+              Primary admin authentication remains strictly environment-managed (<code>.env</code>) with session &amp; device locks persisted via <code>GET /api/v1/auth/session</code>. Organizational scopes resolve from PostgreSQL via <code>GET /api/v1/org/business-units</code>.
+            </p>
+          </Card>
         </div>
       ) : null}
 
@@ -284,7 +283,7 @@ export default function SecuritySettingsPage() {
           <Card title="Business Unit & Geographic Scope" subtitle="Strict 6-tier containment: Business Unit -> City -> Zone -> Team -> Route -> Work Occurrence">
             {buQuery.isError ? (
               <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
-                Organizational hierarchy API (<code>/api/v1/org/business-units</code>) is unavailable or awaiting Migration 050 tables: {buQuery.error?.message}
+                Organizational hierarchy API (<code>/api/v1/org/business-units</code>) is currently unavailable: {buQuery.error?.message}
               </div>
             ) : (
               <DataTable
@@ -295,8 +294,8 @@ export default function SecuritySettingsPage() {
                 ]}
                 rows={buQuery.data?.businessUnits || []}
                 loading={buQuery.isLoading}
-                emptyMessage="No business units returned."
-                rowKey={(b) => b.id}
+                emptyTitle="No business units returned."
+                keyField="id"
               />
             )}
           </Card>
@@ -314,8 +313,8 @@ export default function SecuritySettingsPage() {
               ]}
               rows={securityEvents}
               loading={securityQuery.isLoading}
-              emptyMessage="No recent security events recorded."
-              rowKey={(e, idx) => e.id || idx}
+              emptyTitle="No recent security events recorded."
+              keyField="id"
             />
           </Card>
 
@@ -330,12 +329,12 @@ export default function SecuritySettingsPage() {
                   { key: 'time', label: 'Time (IST)', render: (l) => <span className="text-xs font-mono">{formatIstDateTime(l.created_at || l.createdAt)}</span> },
                   { key: 'entity', label: 'Entity', render: (l) => <span className="text-xs font-mono">{l.entity_type || l.entityType || '—'}</span> },
                   { key: 'action', label: 'Action', render: (l) => <StatusBadge label={l.action || l.event_type || 'action'} tone="neutral" /> },
-                  { key: 'actor', label: 'Actor', render: (l) => <span className="text-xs font-medium">{l.actor || l.performed_by || '—'}</span> },
+                  { key: 'actor', label: 'Actor', render: (l) => <span className="text-xs font-medium">{l.changed_by || l.actor || l.performed_by || '—'}</span> },
                 ]}
                 rows={auditQuery.data?.logs || []}
                 loading={auditQuery.isLoading}
-                emptyMessage="No audit logs found."
-                rowKey={(l, idx) => l.id || idx}
+                emptyTitle="No audit logs found."
+                keyField="id"
               />
             )}
           </Card>

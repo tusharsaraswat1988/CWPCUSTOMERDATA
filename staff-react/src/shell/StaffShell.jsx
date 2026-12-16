@@ -68,7 +68,7 @@ export function StaffShell({ children }) {
               onClick={logout}
               aria-label="Sign out"
               title="Sign out"
-              className="p-2 rounded-xl text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+              className="min-w-11 min-h-11 inline-flex items-center justify-center rounded-xl text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
             >
               <span className="material-symbols-outlined text-[20px]">logout</span>
             </button>

@@ -153,7 +153,7 @@ export default function TodayPage() {
               </div>
               {nextDccStop.address && <p className="text-xs text-slate-600 mt-1">{nextDccStop.address}</p>}
             </div>
-            <Link href="/jobs">
+            <Link href="/jobs" className="block w-full">
               <Button variant="primary" size="lg" icon="photo_camera" className="w-full">
                 Open Stop &amp; Capture Proof
               </Button>
@@ -167,7 +167,7 @@ export default function TodayPage() {
                 {nextSpecialJob.serviceType || 'Service Job'} · {nextSpecialJob.status}
               </div>
             </div>
-            <Link href="/jobs">
+            <Link href="/jobs" className="block w-full">
               <Button variant="primary" size="lg" icon="play_arrow" className="w-full">
                 Open Assigned Job
               </Button>

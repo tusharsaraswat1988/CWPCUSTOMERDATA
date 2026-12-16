@@ -253,7 +253,7 @@ export default function JobsPage() {
           <button
             type="button"
             onClick={() => setSegment('dcc')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer ${
+            className={`min-h-11 px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer ${
               segment === 'dcc' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-700'
             }`}
           >
@@ -263,7 +263,7 @@ export default function JobsPage() {
             <button
               type="button"
               onClick={() => setSegment('special')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer ${
+              className={`min-h-11 px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer ${
                 segment === 'special' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-700'
               }`}
             >
@@ -470,7 +470,15 @@ export default function JobsPage() {
       >
         <form id="dcc-proof-form" onSubmit={submitDccCompletion} className="space-y-4">
           <label className="flex flex-col items-center justify-center p-4 rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 cursor-pointer text-center">
-            <span className="material-symbols-outlined text-3xl text-slate-500">add_a_photo</span>
+            {dccPhotoBase64 ? (
+              <img
+                src={`data:${dccMimeType || 'image/jpeg'};base64,${dccPhotoBase64}`}
+                alt="Cleaning proof preview"
+                className="w-full max-h-40 object-cover rounded-xl mb-2 border border-slate-200"
+              />
+            ) : (
+              <span className="material-symbols-outlined text-3xl text-slate-500">add_a_photo</span>
+            )}
             <span className="text-xs font-semibold text-slate-700 mt-1">
               {dccPhotoBase64 ? 'Photo Attached — Tap to Change' : 'Take / Select Cleaning Photo'}
             </span>
@@ -540,7 +548,15 @@ export default function JobsPage() {
       >
         <form id="special-complete-form" onSubmit={submitSpecialCompletion} className="space-y-4">
           <label className="flex flex-col items-center justify-center p-4 rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 cursor-pointer text-center">
-            <span className="material-symbols-outlined text-3xl text-slate-500">add_a_photo</span>
+            {specialPhotoBase64 ? (
+              <img
+                src={`data:${specialMimeType || 'image/jpeg'};base64,${specialPhotoBase64}`}
+                alt="After-service photo preview"
+                className="w-full max-h-40 object-cover rounded-xl mb-2 border border-slate-200"
+              />
+            ) : (
+              <span className="material-symbols-outlined text-3xl text-slate-500">add_a_photo</span>
+            )}
             <span className="text-xs font-semibold text-slate-700 mt-1">
               {specialPhotoBase64 ? 'After Photo Attached' : 'Capture / Select After-Service Photo'}
             </span>

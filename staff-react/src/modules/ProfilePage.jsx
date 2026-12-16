@@ -134,14 +134,9 @@ export default function ProfilePage() {
         )}
       </Card>
 
-      {/* Coexistence & Account Actions */}
+      {/* Account Actions */}
       <Card title="App Controls">
         <div className="flex flex-col gap-2.5">
-          <a href="/staff">
-            <Button variant="secondary" icon="swap_horiz" className="w-full">
-              Switch to Classic Staff App
-            </Button>
-          </a>
           <Button variant="danger" icon="logout" className="w-full" onClick={logout}>
             Sign Out
           </Button>

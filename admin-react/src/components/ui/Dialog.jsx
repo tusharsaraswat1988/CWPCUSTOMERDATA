@@ -28,9 +28,17 @@ export function Dialog({ open, onClose, title, subtitle, size = 'md', children, 
       el.returnValue = '';
       onClose?.();
     };
+    const handleCancel = (e) => {
+      e.preventDefault();
+      onClose?.();
+    };
     el.addEventListener('close', handleClose);
-    return () => el.removeEventListener('close', handleClose);
-  }, [onClose]);
+    el.addEventListener('cancel', handleCancel);
+    return () => {
+      el.removeEventListener('close', handleClose);
+      el.removeEventListener('cancel', handleCancel);
+    };
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -90,9 +98,17 @@ export function Drawer({ open, onClose, title, subtitle, children, footer, width
       el.returnValue = '';
       onClose?.();
     };
+    const handleCancel = (e) => {
+      e.preventDefault();
+      onClose?.();
+    };
     el.addEventListener('close', handleClose);
-    return () => el.removeEventListener('close', handleClose);
-  }, [onClose]);
+    el.addEventListener('cancel', handleCancel);
+    return () => {
+      el.removeEventListener('close', handleClose);
+      el.removeEventListener('cancel', handleCancel);
+    };
+  }, [open, onClose]);
 
   if (!open) return null;
 

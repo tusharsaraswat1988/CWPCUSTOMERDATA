@@ -15,7 +15,7 @@
 | **D-17** | 7-role RBAC & org scope matrix | Active in `services/orgScopeService.js` |
 | **D-18** | Zero salary/payroll exposure in Staff PWA | Active in `staff-react/` & `workforceRouter.js` |
 | **Case A & B** | `0f1fa1c3` (`₹1,900` waiver) & `1b38c473` (`₹1,600` cash `VNS/RCPT/26-27/0001`) | Applied & reconciled on New Neon (`₹0` variance) |
-| **VNS-HQ Backfill** | Assign `49` legacy bookings to `VNS-HQ` (`820ad6c1-a465-48b8-91ff-1cb879deb576`) | Approved; queued for cutover window (`null_bu = 49` currently) |
+| **VNS-HQ Backfill** | Assign `49` legacy bookings to `VNS-HQ` (`820ad6c1-a465-48b8-91ff-1cb879deb576`) | Executed & verified live (`null_bu = 0` across all `49` bookings) |
 
 ---
 

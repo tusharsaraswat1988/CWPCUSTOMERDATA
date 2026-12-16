@@ -77,8 +77,8 @@ export class ErrorBoundary extends React.Component {
             <Button size="sm" onClick={() => this.setState({ hasError: false, error: null })}>
               Retry
             </Button>
-            <a href="/staff">
-              <Button size="sm" variant="secondary">Open Classic Staff App</Button>
+            <a href="/staff/today">
+              <Button size="sm" variant="secondary">Return to Today</Button>
             </a>
           </div>
         </div>
@@ -99,7 +99,7 @@ export function Button({ children, variant = 'primary', size = 'md', loading = f
     ghost: 'bg-transparent text-slate-700 hover:bg-slate-100 border-transparent',
   };
   const sizes = {
-    sm: 'min-h-10 px-3 text-xs rounded-xl gap-1.5',
+    sm: 'min-h-11 px-3.5 text-xs rounded-xl gap-1.5',
     md: 'min-h-11 px-4 text-sm rounded-xl gap-2',
     lg: 'min-h-12 px-5 text-base rounded-2xl gap-2',
   };
@@ -225,9 +225,17 @@ export function Dialog({ open, onClose, title, subtitle, children, footer }) {
       el.returnValue = '';
       onClose?.();
     };
+    const onCancelEvt = (e) => {
+      e.preventDefault();
+      onClose?.();
+    };
     el.addEventListener('close', onCloseEvt);
-    return () => el.removeEventListener('close', onCloseEvt);
-  }, [onClose]);
+    el.addEventListener('cancel', onCancelEvt);
+    return () => {
+      el.removeEventListener('close', onCloseEvt);
+      el.removeEventListener('cancel', onCancelEvt);
+    };
+  }, [open, onClose]);
 
   if (!open) return null;
 

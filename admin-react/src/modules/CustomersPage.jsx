@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { postAction, formatCurrency, formatIstDate } from '../lib/apiClient';
+import { postAction, formatCurrency, formatIstDate, formatIstDateTime } from '../lib/apiClient';
 import {
   Button,
   Card,
@@ -312,21 +312,27 @@ export default function CustomersPage() {
       key: 'agreedPrice',
       label: 'Price',
       sortable: true,
-      render: (r) => <span className="font-medium text-slate-800">{r.agreedPrice ? formatCurrency(r.agreedPrice) : '—'}</span>,
+      render: (r) => {
+        const amt = r.agreedPrice ?? r.agreed_price;
+        return <span className="font-medium text-slate-800">{amt != null && Number(amt) > 0 ? formatCurrency(amt) : '—'}</span>;
+      },
     },
     {
       key: 'status',
       label: 'Status',
       sortable: true,
-      render: (r) => <StatusBadge label={r.status || 'active'} tone={statusToneFor(r.status || 'active')} dot />,
+      render: (r) => {
+        const st = r.status || (r.isActive === false ? 'inactive' : 'active');
+        return <StatusBadge label={st} tone={statusToneFor(st)} dot />;
+      },
     },
     {
       key: 'actions',
       label: '',
       render: (r) => (
         <div className="flex items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>
-          <Button variant="ghost" size="sm" icon="edit" onClick={() => openEdit(r)} aria-label={`Edit ${r.name}`} />
-          <Button variant="ghost" size="sm" icon="delete" onClick={() => setConfirmDelete(r)} aria-label={`Delete ${r.name}`} />
+          <Button variant="ghost" size="sm" icon="edit" onClick={() => openEdit(r)} aria-label={`Edit ${r.name || r.customerName || 'customer'}`} />
+          <Button variant="ghost" size="sm" icon="delete" onClick={() => setConfirmDelete(r)} aria-label={`Delete ${r.name || r.customerName || 'customer'}`} />
         </div>
       ),
     },
@@ -512,8 +518,8 @@ export default function CustomersPage() {
       <Drawer
         open={Boolean(selectedCustomer)}
         onClose={() => setSelectedCustomer(null)}
-        title={selectedCustomer?.name || 'Customer Profile'}
-        subtitle={`${selectedCustomer?.phone || ''} · ${selectedCustomer?.address || ''}`}
+        title={selectedCustomer?.name || selectedCustomer?.customerName || 'Customer Profile'}
+        subtitle={[selectedCustomer?.phone, selectedCustomer?.address].filter(Boolean).join(' · ')}
         footer={
           selectedCustomer && (
             <>
@@ -556,7 +562,7 @@ export default function CustomersPage() {
                         <div key={v.id || idx} className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 flex items-center justify-between">
                           <div>
                             <div className="text-sm font-semibold text-slate-900">
-                              {v.registration_no || v.registrationNo || 'Vehicle'} · {v.brand_or_model || v.car_make || ''}
+                              {[v.registration_no || v.registrationNo || 'Vehicle', v.brand_or_model || v.car_make].filter(Boolean).join(' · ')}
                             </div>
                             <div className="text-xs text-slate-500">
                               {v.car_color || '—'} · {v.seater_type || '5_seater'}
@@ -726,7 +732,7 @@ export default function CustomersPage() {
                     <div key={job.id} className="p-3 rounded-xl border border-slate-200 flex items-center justify-between gap-2">
                       <div>
                         <div className="text-sm font-medium text-slate-900">{job.service_name || job.serviceType || 'Service Job'}</div>
-                        <div className="text-xs text-slate-500">{job.scheduled_date || job.created_at || '—'}</div>
+                        <div className="text-xs text-slate-500">{formatIstDateTime(job.scheduled_date || job.created_at) || '—'}</div>
                       </div>
                       <StatusBadge label={job.status || 'completed'} tone={statusToneFor(job.status)} />
                     </div>
@@ -760,7 +766,7 @@ export default function CustomersPage() {
         }
       >
         <p className="text-sm text-slate-600">
-          Are you sure you want to delete <strong>{confirmDelete?.name}</strong>? This action cannot be undone.
+          Are you sure you want to delete <strong>{confirmDelete?.name || confirmDelete?.customerName || 'this customer'}</strong>? This action cannot be undone.
         </p>
       </Dialog>
     </div>

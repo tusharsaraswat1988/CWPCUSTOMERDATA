@@ -89,8 +89,9 @@ function normalizeCategory(raw) {
 
 function getBookingCategory(b) {
   if (!b) return 'unknown';
-  if (b.resolved_category) return normalizeCategory(b.resolved_category);
-  if (b.service_category) return normalizeCategory(b.service_category);
+  const explicit = normalizeCategory(b.resolved_category || b.service_category);
+  if (['dcc', 'car_wash', 'solar', 'detailing'].includes(explicit)) return explicit;
+  if (/daily car cleaning|\bdcc\b/i.test(`${b.service_name || ''} ${b.package_name || ''}`)) return 'dcc';
   if (b.frequency === 'daily' || b.frequency === 'alternate') return 'dcc';
   if (b.asset_type === 'solar') return 'solar';
   return normalizeCategory(b.service_name || b.package_name);
@@ -270,7 +271,7 @@ export default function BookingsPage() {
   const customers = customersQuery.data?.customers || [];
 
   const pendingMigrations = readinessQuery.data?.readiness?.pendingMigrations || [];
-  const migration053Pending = pendingMigrations.includes('053') || pendingMigrations.length === 0;
+  const migration053Pending = pendingMigrations.includes('053');
 
   // Derived Filtered Bookings
   const filteredBookings = useMemo(() => {
@@ -660,7 +661,7 @@ export default function BookingsPage() {
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <div className="flex items-center gap-2.5 flex-wrap">
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900">Bookings & Calendar</h1>
+            <h2 className="text-xl font-bold tracking-tight text-slate-900">Bookings Overview</h2>
             <PersistenceStatusPill persistenceMode={bookingsPersistence} sourceLabel="bookings" />
           </div>
           <p className="text-sm text-slate-600 mt-1">
@@ -728,7 +729,7 @@ export default function BookingsPage() {
           { id: 'list', label: 'Bookings List', icon: 'list_alt', badge: filteredBookings.length },
           { id: 'calendar', label: 'IST Calendar & Schedule', icon: 'calendar_month', badge: jobsForCalendarDate.length },
           { id: 'unassigned', label: 'Unassigned Queue', icon: 'pending_actions', badge: kpis.unassignedQueue },
-          { id: 'slots', label: '15-Min Slots & Closures (053)', icon: 'schedule' },
+          { id: 'slots', label: '15-Min Slots & Closures', icon: 'schedule' },
         ]}
       />
 
@@ -740,7 +741,7 @@ export default function BookingsPage() {
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3 mb-4">
             <Input
               label="Search"
-              placeholder="Customer, phone, reg no, route…"
+              placeholder="Customer, phone, reg no..."
               value={search}
               leadingIcon="search"
               onChange={(e) => {
@@ -1068,16 +1069,26 @@ export default function BookingsPage() {
 
       {activeTab === 'slots' ? (
         <div className="space-y-4">
-          <NotIntegratedNotice
-            title="15-Minute Slots, Travel Time & Slot Closures Not Yet PostgreSQL-Integrated"
-            migrationId={migration053Pending ? 'Migration 053 Pending' : '053'}
-            description="Phase 4 slot generation, holiday closures, and buffer overrides currently operate only against the in-memory store inside routes/v1/bookingsRouter.js. Until migration 053 (service_slots, booking_slot_locks, holiday_closures) is executed and wired, this screen refuses to display fabricated or ephemeral slot availability."
-            endpoints={['/api/v1/bookings/slots', '/api/v1/bookings/closures']}
-          />
-          <Card title="Current Persistence Strategy" subtitle="Safe non-DCC scheduling continues via central service_jobs">
+          {migration053Pending ? (
+            <NotIntegratedNotice
+              title="15-Minute Slots & Closures Migration Pending"
+              migrationId="Migration 053 Pending"
+              description="Phase 4 slot generation and holiday closures require migration 053 (service_slots, booking_slot_locks, operational_closures) before PostgreSQL persistence is active."
+              endpoints={['/api/v1/bookings/slots', '/api/v1/bookings/closures']}
+            />
+          ) : (
+            <Card title="15-Minute Slot & Closure Engine (PostgreSQL Live)" subtitle="Backed by public.operational_closures & public.service_jobs">
+              <p className="text-sm text-slate-700 leading-relaxed">
+                15-minute slot availability and holiday closure checks are enforced via{' '}
+                <code className="px-1.5 py-0.5 rounded bg-slate-100 text-xs">/api/v1/bookings/slots</code> and{' '}
+                <code className="px-1.5 py-0.5 rounded bg-slate-100 text-xs">/api/v1/bookings/closures</code> during booking creation and non-DCC scheduling.
+              </p>
+            </Card>
+          )}
+          <Card title="Visit Scheduling Workflow" subtitle="Non-DCC scheduling via central service_jobs">
             <p className="text-sm text-slate-700 leading-relaxed">
-              Use the <strong>IST Calendar & Schedule</strong> tab or the <strong>Schedule Visit</strong> drawer action to create and reschedule persisted{' '}
-              <code className="px-1.5 py-0.5 rounded bg-slate-100 text-xs">service_jobs</code> rows in PostgreSQL today.
+              Use the <strong>IST Calendar &amp; Schedule</strong> tab or the <strong>Schedule Visit</strong> drawer action to create and reschedule persisted{' '}
+              <code className="px-1.5 py-0.5 rounded bg-slate-100 text-xs">service_jobs</code> rows in PostgreSQL.
             </p>
           </Card>
         </div>

@@ -51,11 +51,13 @@ export function AdminShell({ activeRoute, children }) {
       if (canGlobalSearch && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setSearchOpen(true);
+      } else if (e.key === 'Escape' && sidebarOpen) {
+        setSidebarOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [canGlobalSearch]);
+  }, [canGlobalSearch, sidebarOpen]);
 
   async function runGlobalSearch(q) {
     setSearchTerm(q);
@@ -111,8 +113,6 @@ export function AdminShell({ activeRoute, children }) {
     return map;
   }, [hasPermission]);
 
-  const classicUrl = `/admin?tab=${encodeURIComponent(activeRoute?.vanillaTab || 'records')}`;
-
   return (
     <div className="min-h-dvh flex bg-[#F5F7FB] text-slate-900">
       {/* Mobile backdrop */}
@@ -138,11 +138,8 @@ export function AdminShell({ activeRoute, children }) {
             {!sidebarCollapsed && (
               <div className="min-w-0">
                 <div className="text-sm font-bold text-white truncate leading-tight">CWP Detailers</div>
-                <div className="flex items-center gap-1.5 mt-0.5">
-                  <span className="text-[10px] font-medium text-slate-400">Admin V2</span>
-                  <span className="px-1.5 py-0.2 rounded bg-[#05EAF5]/15 text-[#05EAF5] text-[9px] font-bold tracking-wider">
-                    REACT
-                  </span>
+                <div className="text-[11px] font-medium text-[#05EAF5]/90 mt-0.5 truncate">
+                  Operations Portal
                 </div>
               </div>
             )}
@@ -161,7 +158,7 @@ export function AdminShell({ activeRoute, children }) {
             type="button"
             onClick={() => setSidebarOpen(false)}
             aria-label="Close navigation menu"
-            className="lg:hidden p-1.5 rounded-lg text-slate-400 hover:text-white cursor-pointer"
+            className="lg:hidden min-w-11 min-h-11 inline-flex items-center justify-center rounded-xl text-slate-400 hover:text-white cursor-pointer"
           >
             <span className="material-symbols-outlined text-[20px]">close</span>
           </button>
@@ -198,14 +195,7 @@ export function AdminShell({ activeRoute, children }) {
                           {item.icon}
                         </span>
                         {!sidebarCollapsed && (
-                          <>
-                            <span className="truncate flex-1">{item.title}</span>
-                            {item.engine === 'vanilla' && (
-                              <span className="text-[9px] uppercase px-1.5 py-0.5 rounded bg-white/10 text-slate-300">
-                                V2
-                              </span>
-                            )}
-                          </>
+                          <span className="truncate flex-1">{item.title}</span>
                         )}
                       </Link>
                     );
@@ -216,16 +206,19 @@ export function AdminShell({ activeRoute, children }) {
           })}
         </nav>
 
-        {/* Footer Coexistence Switch */}
+        {/* Footer Status & Public Site Link */}
         <div className="p-3 border-t border-white/10 shrink-0">
-          <a
-            href={classicUrl}
-            className="flex items-center justify-center gap-2 w-full px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-medium text-slate-200 transition-colors"
-            title="Switch to Classic Vanilla Admin V2"
-          >
-            <span className="material-symbols-outlined text-[16px]">swap_horiz</span>
-            {!sidebarCollapsed && <span>Classic Admin V2</span>}
-          </a>
+          <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-white/5 text-[11px] text-slate-300">
+            <span className="inline-flex items-center gap-1.5 truncate">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#05EAF5] shrink-0" />
+              {!sidebarCollapsed && <span className="truncate">Admin V2 · IST</span>}
+            </span>
+            {!sidebarCollapsed && (
+              <a href="/" className="text-[#05EAF5] hover:underline shrink-0">
+                Site
+              </a>
+            )}
+          </div>
         </div>
       </aside>
 
@@ -238,29 +231,35 @@ export function AdminShell({ activeRoute, children }) {
               type="button"
               onClick={() => setSidebarOpen(true)}
               aria-label="Open navigation menu"
-              className="lg:hidden p-1.5 rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer"
+              className="lg:hidden min-w-11 min-h-11 inline-flex items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 cursor-pointer shrink-0"
             >
               <span className="material-symbols-outlined">menu</span>
             </button>
             <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs text-slate-500 truncate">
               <span className="hidden sm:inline">Admin</span>
               <span className="hidden sm:inline">/</span>
-              <span className="hidden sm:inline">{activeRoute?.group || 'Portal'}</span>
-              <span className="hidden sm:inline">/</span>
+              {activeRoute?.group && activeRoute.group !== activeRoute.title && (
+                <>
+                  <span className="hidden md:inline truncate">{activeRoute.group}</span>
+                  <span className="hidden md:inline">/</span>
+                </>
+              )}
               <span className="font-semibold text-slate-900 truncate">{activeRoute?.title || 'Overview'}</span>
             </nav>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             {canGlobalSearch && (
               <button
                 type="button"
                 onClick={() => setSearchOpen(true)}
-                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs text-slate-600 cursor-pointer"
+                aria-label="Open global search"
+                className="inline-flex items-center gap-2 px-3 py-2 min-h-10 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs text-slate-600 cursor-pointer whitespace-nowrap shrink-0"
               >
                 <span className="material-symbols-outlined text-[16px]">search</span>
-                <span className="hidden sm:inline">Search customers, leads...</span>
-                <kbd className="hidden md:inline px-1.5 py-0.5 text-[10px] bg-white border border-slate-200 rounded">
+                <span className="hidden sm:inline lg:hidden">Search</span>
+                <span className="hidden lg:inline">Search customers, leads...</span>
+                <kbd className="hidden xl:inline px-1.5 py-0.5 text-[10px] bg-white border border-slate-200 rounded">
                   Ctrl K
                 </kbd>
               </button>
@@ -286,7 +285,7 @@ export function AdminShell({ activeRoute, children }) {
                 onClick={logout}
                 title="Sign out"
                 aria-label="Sign out"
-                className="p-1.5 rounded-xl text-slate-600 hover:bg-rose-50 hover:text-rose-700 cursor-pointer"
+                className="min-w-11 min-h-11 inline-flex items-center justify-center rounded-xl text-slate-600 hover:bg-rose-50 hover:text-rose-700 cursor-pointer"
               >
                 <span className="material-symbols-outlined text-[19px]">logout</span>
               </button>
@@ -303,8 +302,8 @@ export function AdminShell({ activeRoute, children }) {
                 <p className="text-xs text-slate-500 mt-0.5">{activeRoute.subtitle}</p>
               </div>
               <StatusBadge
-                label={activeRoute.engine === 'react' ? 'React Admin V2' : 'Classic V2 Bridge'}
-                tone={activeRoute.engine === 'react' ? 'cyan' : 'info'}
+                label={activeRoute.id === 'not-found' ? '404 Not Found' : 'Live Operations'}
+                tone={activeRoute.id === 'not-found' ? 'warning' : 'cyan'}
               />
             </div>
           )}

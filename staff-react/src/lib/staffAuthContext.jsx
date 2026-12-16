@@ -20,6 +20,8 @@ export function StaffAuthProvider({ children }) {
   const checkSession = useCallback(async () => {
     setStatus('checking');
     try {
+      // Gate first on a strictly staff-scoped endpoint so an admin cookie in the same browser never causes false staff session hits
+      await postStaffAction('getStaffAttendanceStatus', {}, { skipAuthRevokedHandler: true });
       const data = await postStaffAction(
         'getStaffData',
         { date: getTodayIst() },
@@ -124,10 +126,35 @@ export function StaffAuthProvider({ children }) {
           staffId: sId,
           staffName: res.staffName || 'Field Staff',
           staffPhone: res.staffPhone || cleanPhone,
+          designationName: res.designationName || 'Field Staff',
+          isDccEligible: Boolean(res.isDccEligible),
+          serviceCapabilities: res.serviceCapabilities || [],
+          weeklyOff: res.weeklyOff || '',
         });
         setLockReason('');
         setInactiveNotice(false);
         setStatus('authenticated');
+        // Hydrate full non-sensitive profile & offline roster cache immediately after PIN login
+        postStaffAction('getStaffData', { date: getTodayIst() }, { skipAuthRevokedHandler: true })
+          .then(async (profileData) => {
+            if (profileData && profileData.staffId) {
+              await saveAuthorizedRoster(profileData.staffId, profileData);
+              setStaff({
+                staffId: profileData.staffId,
+                staffName: profileData.staffName || res.staffName || 'Field Staff',
+                staffPhone: profileData.staffPhone || res.staffPhone || cleanPhone,
+                workType: profileData.workType || '',
+                designationName: profileData.designationName || 'Field Staff',
+                isDccEligible: Boolean(profileData.isDccEligible),
+                serviceCapabilities: profileData.serviceCapabilities || [],
+                weeklyOff: profileData.weeklyOff || '',
+                dateOfJoining: profileData.dateOfJoining || '',
+                email: profileData.email || '',
+                photoUrl: profileData.photoUrl || '',
+              });
+            }
+          })
+          .catch(() => {});
         return { success: true };
       }
       return { success: false, error: res?.error || 'Invalid mobile number or PIN.' };

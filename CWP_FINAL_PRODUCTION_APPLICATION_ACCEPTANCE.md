@@ -1,8 +1,8 @@
 # CWP Final Production Application Acceptance Report
 
 **Document ID:** `CWP_FINAL_PRODUCTION_APPLICATION_ACCEPTANCE`  
-**Verified At (`Asia/Kolkata`):** `2026-12-16 18:14 +05:30`  
-**Workspace:** `E:\CWP DATA APP\cwp customer data app` (`handoff/office-laptop-dec-2026` @ `3855f7e` + verified pre-cutover security/migration hardening)  
+**Verified At (`Asia/Kolkata`):** `2026-12-16 18:35 +05:30`  
+**Deployed Source:** `main` @ `2cab795` (`E:\CWP DATA APP\cwp customer data app`, verified post-edit via `npm test`, migration/boot/finance suites, and live smoke test)  
 **Overall Verdict:** **`PASS_WITH_KNOWN_DEVICE_UAT_LIMITATION`**
 
 ---

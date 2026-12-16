@@ -20,11 +20,21 @@ export default function PricingPackagesPage() {
 
   const [search, setSearch] = useState('');
   const [pkgOpen, setPkgOpen] = useState(false);
-  const [pkgForm, setPkgForm] = useState({ id: '', name: '', category: 'dcc', price: '', billingCycle: 'monthly', status: 'active', description: '' });
+  const [pkgForm, setPkgForm] = useState({
+    id: '',
+    name: '',
+    validityDays: '30',
+    price5Seater: '',
+    price5PlusSeater: '',
+    serviceId: '',
+    items: [],
+    status: 'active',
+    description: '',
+  });
 
   // Live Pricing Quote Simulator (delegates all math to backend /api/v1/catalogue/pricing/quote)
   const [quotePkgId, setQuotePkgId] = useState('');
-  const [quoteSegment, setQuoteSegment] = useState('Sedan');
+  const [quoteSegment, setQuoteSegment] = useState('5_seater');
   const [quoteResult, setQuoteResult] = useState(null);
 
   const packagesQuery = useQuery({
@@ -33,12 +43,29 @@ export default function PricingPackagesPage() {
     staleTime: 60_000,
   });
 
+  const servicesQuery = useQuery({
+    queryKey: ['services'],
+    queryFn: () => postAction('getServices', {}),
+    staleTime: 60_000,
+  });
+
   const packages = packagesQuery.data?.packages || packagesQuery.data?.data || [];
+  const services = servicesQuery.data?.services || servicesQuery.data?.data || [];
+
+  function derivePkgCategory(p) {
+    if (p.category || p.service_category_id) return p.category || p.service_category_id;
+    const parts = [];
+    if (p.includes_dcc) parts.push('DCC');
+    if (p.includes_car && !p.includes_dcc) parts.push('Car Care');
+    if (p.includes_solar) parts.push('Solar');
+    if (parts.length > 0) return parts.join(' + ');
+    return 'Combo';
+  }
 
   const filteredPackages = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return packages;
-    return packages.filter((p) => `${p.name || p.packageName || ''} ${p.category || ''}`.toLowerCase().includes(q));
+    return packages.filter((p) => `${p.name || p.packageName || ''} ${derivePkgCategory(p)}`.toLowerCase().includes(q));
   }, [packages, search]);
 
   const savePkgMutation = useMutation({
@@ -65,25 +92,41 @@ export default function PricingPackagesPage() {
       render: (r) => (
         <div>
           <div className="font-semibold text-slate-900">{r.name || r.packageName}</div>
-          <div className="text-xs text-slate-500">{r.description || 'Canonical package'}</div>
+          <div className="text-xs text-slate-500">
+            {r.validity_days ? `${r.validity_days} days validity` : 'Canonical package'}
+            {r.description ? ` · ${r.description}` : ''}
+          </div>
         </div>
       ),
     },
     {
       key: 'category',
       label: 'Category',
-      render: (r) => <span className="text-xs font-semibold uppercase text-slate-700">{r.category || r.service_category_id || 'dcc'}</span>,
+      render: (r) => <span className="text-xs font-semibold uppercase text-slate-700">{derivePkgCategory(r)}</span>,
     },
     {
-      key: 'price',
-      label: 'Base Price',
+      key: 'price_5_seater',
+      label: 'Rates (5 / 5+ Seater)',
       sortable: true,
-      render: (r) => formatCurrency(r.price ?? r.base_price ?? 0),
+      render: (r) => {
+        const p5 = r.price_5_seater ?? r.price ?? r.base_price;
+        const p5p = r.price_5_plus_seater;
+        if (p5 == null && p5p == null) return <span className="text-xs text-slate-400">—</span>;
+        return (
+          <div className="text-xs font-medium text-slate-800">
+            <span>{p5 != null ? formatCurrency(p5) : '—'}</span>
+            {p5p != null ? <span className="text-slate-500"> · 5+: {formatCurrency(p5p)}</span> : null}
+          </div>
+        );
+      },
     },
     {
       key: 'status',
       label: 'Status',
-      render: (r) => <StatusBadge label={r.status || 'active'} tone={statusToneFor(r.status || 'active')} dot />,
+      render: (r) => {
+        const st = r.status || (r.is_active === false ? 'retired' : 'active');
+        return <StatusBadge label={st} tone={statusToneFor(st)} dot />;
+      },
     },
     {
       key: 'actions',
@@ -94,14 +137,17 @@ export default function PricingPackagesPage() {
             variant="ghost"
             size="sm"
             icon="edit"
+            aria-label={`Edit ${r.name || r.packageName || 'package'}`}
             onClick={() => {
               setPkgForm({
                 id: r.id,
                 name: r.name || r.packageName || '',
-                category: r.category || r.service_category_id || 'dcc',
-                price: r.price ?? r.base_price ?? '',
-                billingCycle: r.billing_cycle || r.billingCycle || 'monthly',
-                status: r.status || 'active',
+                validityDays: String(r.validity_days || 30),
+                price5Seater: r.price_5_seater ?? r.price ?? r.base_price ?? '',
+                price5PlusSeater: r.price_5_plus_seater ?? '',
+                serviceId: r.items?.[0]?.service_id || services[0]?.id || '',
+                items: Array.isArray(r.items) ? r.items : [],
+                status: r.status || (r.is_active === false ? 'retired' : 'active'),
                 description: r.description || '',
               });
               setPkgOpen(true);
@@ -125,7 +171,17 @@ export default function PricingPackagesPage() {
               variant="primary"
               icon="add"
               onClick={() => {
-                setPkgForm({ id: '', name: '', category: 'dcc', price: '', billingCycle: 'monthly', status: 'active', description: '' });
+                setPkgForm({
+                  id: '',
+                  name: '',
+                  validityDays: '30',
+                  price5Seater: '',
+                  price5PlusSeater: '',
+                  serviceId: services[0]?.id || '',
+                  items: [],
+                  status: 'active',
+                  description: '',
+                });
                 setPkgOpen(true);
               }}
             >
@@ -160,7 +216,17 @@ export default function PricingPackagesPage() {
                 toast.warning('Select a package first.');
                 return;
               }
-              quoteMutation.mutate({ packageId: quotePkgId, vehicleSegment: quoteSegment });
+              const selectedPkg = packages.find((p) => String(p.id) === String(quotePkgId));
+              const resolvedRate = selectedPkg
+                ? (quoteSegment === '5_plus_seater'
+                    ? (selectedPkg.price_5_plus_seater ?? selectedPkg.price_5_seater ?? selectedPkg.price)
+                    : (selectedPkg.price_5_seater ?? selectedPkg.price))
+                : undefined;
+              quoteMutation.mutate({
+                packageVersionId: quotePkgId,
+                vehicleSegment: quoteSegment,
+                unitPrice: resolvedRate != null ? Number(resolvedRate) : undefined,
+              });
             }}
             className="space-y-4"
           >
@@ -178,10 +244,8 @@ export default function PricingPackagesPage() {
               value={quoteSegment}
               onChange={(e) => setQuoteSegment(e.target.value)}
               options={[
-                { value: 'Hatchback', label: 'Hatchback' },
-                { value: 'Sedan', label: 'Sedan' },
-                { value: 'SUV', label: 'SUV' },
-                { value: 'Luxury', label: 'Luxury' },
+                { value: '5_seater', label: '5-Seater (Hatchback / Sedan)' },
+                { value: '5_plus_seater', label: '5+ Seater (SUV / MUV)' },
               ]}
             />
             <Button type="submit" variant="tonal" className="w-full" loading={quoteMutation.isPending}>
@@ -193,11 +257,11 @@ export default function PricingPackagesPage() {
             <div className="mt-4 p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1 text-xs">
               <div className="flex justify-between">
                 <span className="text-slate-500">Base Amount</span>
-                <span className="font-semibold">{formatCurrency(quoteResult.baseAmount ?? quoteResult.subtotal ?? 0)}</span>
+                <span className="font-semibold">{formatCurrency(quoteResult.quote?.subtotal ?? quoteResult.quote?.baseAmount ?? quoteResult.baseAmount ?? quoteResult.subtotal ?? 0)}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">Total Payable</span>
-                <span className="font-bold text-slate-900">{formatCurrency(quoteResult.totalAmount ?? quoteResult.total ?? 0)}</span>
+                <span className="font-bold text-slate-900">{formatCurrency(quoteResult.quote?.totalAmount ?? quoteResult.quote?.total ?? quoteResult.totalAmount ?? quoteResult.total ?? 0)}</span>
               </div>
             </div>
           )}
@@ -222,13 +286,22 @@ export default function PricingPackagesPage() {
           id="pkg-form"
           onSubmit={(e) => {
             e.preventDefault();
+            const itemsPayload = pkgForm.items?.length
+              ? pkgForm.items.map((it) => ({
+                  service_id: it.service_id,
+                  quantity: it.quantity || 1,
+                }))
+              : pkgForm.serviceId
+                ? [{ service_id: pkgForm.serviceId, quantity: 1 }]
+                : [];
             savePkgMutation.mutate({
               id: pkgForm.id || undefined,
               name: pkgForm.name.trim(),
-              category: pkgForm.category,
-              price: Number(pkgForm.price || 0),
-              billingCycle: pkgForm.billingCycle,
-              status: pkgForm.status,
+              validity_days: Number(pkgForm.validityDays || 30),
+              price_5_seater: pkgForm.price5Seater !== '' ? Number(pkgForm.price5Seater) : null,
+              price_5_plus_seater: pkgForm.price5PlusSeater !== '' ? Number(pkgForm.price5PlusSeater) : null,
+              items: itemsPayload,
+              is_active: pkgForm.status === 'active',
               description: pkgForm.description.trim(),
             });
           }}
@@ -240,33 +313,46 @@ export default function PricingPackagesPage() {
             value={pkgForm.name}
             onChange={(e) => setPkgForm((s) => ({ ...s, name: e.target.value }))}
           />
-          <Select
-            label="Category"
-            value={pkgForm.category}
-            onChange={(e) => setPkgForm((s) => ({ ...s, category: e.target.value }))}
-            options={[
-              { value: 'dcc', label: 'Daily Car Cleaning' },
-              { value: 'car_washing', label: 'Car Washing' },
-              { value: 'solar_cleaning', label: 'Solar Cleaning' },
-            ]}
+          <Input
+            label="Validity (Days)"
+            type="number"
+            min="1"
+            required
+            value={pkgForm.validityDays}
+            onChange={(e) => setPkgForm((s) => ({ ...s, validityDays: e.target.value }))}
           />
           <Input
-            label="Price (INR)"
+            label="5-Seater Price (INR)"
             type="number"
             min="0"
-            required
-            value={pkgForm.price}
-            onChange={(e) => setPkgForm((s) => ({ ...s, price: e.target.value }))}
+            value={pkgForm.price5Seater}
+            onChange={(e) => setPkgForm((s) => ({ ...s, price5Seater: e.target.value }))}
           />
+          <Input
+            label="5+ Seater Price (INR)"
+            type="number"
+            min="0"
+            value={pkgForm.price5PlusSeater}
+            onChange={(e) => setPkgForm((s) => ({ ...s, price5PlusSeater: e.target.value }))}
+          />
+          {!pkgForm.id && (
+            <Select
+              label="Primary Included Service"
+              value={pkgForm.serviceId}
+              onChange={(e) => setPkgForm((s) => ({ ...s, serviceId: e.target.value }))}
+              options={[
+                { value: '', label: 'Select service...' },
+                ...services.map((svc) => ({ value: svc.id, label: `${svc.name} (${svc.category})` })),
+              ]}
+            />
+          )}
           <Select
-            label="Billing Cycle"
-            value={pkgForm.billingCycle}
-            onChange={(e) => setPkgForm((s) => ({ ...s, billingCycle: e.target.value }))}
+            label="Status"
+            value={pkgForm.status}
+            onChange={(e) => setPkgForm((s) => ({ ...s, status: e.target.value }))}
             options={[
-              { value: 'monthly', label: 'Monthly' },
-              { value: 'quarterly', label: 'Quarterly' },
-              { value: 'annual', label: 'Annual' },
-              { value: 'one_time', label: 'One-time' },
+              { value: 'active', label: 'Active' },
+              { value: 'retired', label: 'Retired' },
             ]}
           />
           <Textarea

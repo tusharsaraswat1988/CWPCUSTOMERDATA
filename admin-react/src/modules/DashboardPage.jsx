@@ -113,6 +113,7 @@ function renderWidgetMetrics(widget, { selectedDate, scopeParams, hasPermission 
   const canOp = hasPermission('ops.work.verify') || hasPermission('ops.routes.manage');
   const canBookings = hasPermission('ops.bookings.manage');
   const canContracts = hasPermission('ops.contracts.read');
+  const canFinance = hasPermission('finance.ar.view');
   const scope = {
     ...(scopeParams.businessUnitId ? { businessUnitId: scopeParams.businessUnitId } : {}),
     ...(scopeParams.cityId ? { cityId: scopeParams.cityId } : {}),
@@ -201,7 +202,7 @@ function renderWidgetMetrics(widget, { selectedDate, scopeParams, hasPermission 
           <MetricTile
             label="DCC Carry-Forward"
             value={m.carryForwardPending !== null ? m.carryForwardPending : 'Unavailable'}
-            sub={m.carryForwardStatus === 'unavailable' ? '054 pending' : null}
+            sub={m.carryForwardStatus === 'unavailable' ? 'Unavailable' : null}
             href={canOp ? buildDrillDownHref('/operations', { tab: 'exceptions', ...scope }) : null}
           />
         </div>
@@ -248,7 +249,47 @@ function renderWidgetMetrics(widget, { selectedDate, scopeParams, hasPermission 
           <MetricTile
             label="Customer Skipped"
             value={m.customerSkippedToday !== null ? m.customerSkippedToday : 'Unavailable'}
-            sub={m.customerSkippedStatus === 'unavailable' ? '054 pending' : null}
+            sub={m.customerSkippedStatus === 'unavailable' ? 'Unavailable' : null}
+          />
+        </div>
+      );
+    case 'closures_and_schedule_conflicts':
+      return (
+        <div className="grid grid-cols-2 gap-2">
+          <MetricTile
+            label="Active Closures"
+            value={m.activeClosuresToday ?? 0}
+            href={canBookings ? buildDrillDownHref('/bookings', { tab: 'slots', date: selectedDate, ...scope }) : null}
+          />
+          <MetricTile
+            label="Special Working Days"
+            value={m.specialWorkingDaysToday ?? 0}
+            href={canBookings ? buildDrillDownHref('/bookings', { tab: 'slots', date: selectedDate, ...scope }) : null}
+          />
+          <MetricTile
+            label="Reserved Slots"
+            value={m.reservedSlotsToday ?? 0}
+            href={canBookings ? buildDrillDownHref('/bookings', { tab: 'calendar', date: selectedDate, ...scope }) : null}
+          />
+        </div>
+      );
+    case 'upcoming_solar_amc_visits':
+      return (
+        <div className="grid grid-cols-2 gap-2">
+          <MetricTile
+            label="Active Solar Contracts"
+            value={m.activeSolarContracts ?? 0}
+            href={canContracts ? buildDrillDownHref('/contracts', { category: 'solar', ...scope }) : null}
+          />
+          <MetricTile
+            label="Upcoming Visits (30d)"
+            value={m.upcoming30dVisits ?? 0}
+            href={canOp ? buildDrillDownHref('/operations', { tab: 'jobs', category: 'solar', ...scope }) : null}
+          />
+          <MetricTile
+            label="Recent Inspections (30d)"
+            value={m.recentInspections30d ?? 0}
+            href={canOp ? buildDrillDownHref('/operations', { tab: 'jobs', category: 'solar', ...scope }) : null}
           />
         </div>
       );
@@ -280,10 +321,10 @@ function renderWidgetMetrics(widget, { selectedDate, scopeParams, hasPermission 
             href={canContracts ? buildDrillDownHref('/contracts', { tab: 'contracts', filter: 'expired', status: 'active', ...scope }) : null}
           />
           <MetricTile
-            label="Entitlements (052)"
-            value={m.lowCreditEntitlements !== null ? m.lowCreditEntitlements : 'Unavailable'}
-            sub="052/054 pending"
-            href={canContracts ? buildDrillDownHref('/contracts', { tab: 'not_integrated', ...scope }) : null}
+            label="Low-Credit Entitlements"
+            value={m.lowCreditEntitlements !== null && m.lowCreditEntitlements !== undefined ? m.lowCreditEntitlements : 'Unavailable'}
+            sub={m.entitlementsStatus === 'available' ? 'Active (<=1 credit)' : 'Unavailable'}
+            href={canContracts ? buildDrillDownHref('/contracts', { tab: 'contracts', ...scope }) : null}
           />
         </div>
       );
@@ -294,6 +335,7 @@ function renderWidgetMetrics(widget, { selectedDate, scopeParams, hasPermission 
             label="Pending Verification"
             value={formatCurrency(m.pendingVerificationAmount)}
             sub={`${m.pendingVerificationCount} payment(s)`}
+            href={canFinance ? buildDrillDownHref('/finance', { tab: 'verification', ...scope }) : null}
           />
           <MetricTile
             label="Active Booking Dues"
@@ -305,11 +347,13 @@ function renderWidgetMetrics(widget, { selectedDate, scopeParams, hasPermission 
             label="Confirmed Collections"
             value={formatCurrency(m.confirmedCollections)}
             sub={`Credit: ${formatCurrency(m.unallocatedCreditAmount)}`}
+            href={canFinance ? buildDrillDownHref('/finance', { ...scope }) : null}
           />
           <MetricTile
-            label="GST Invoices (055)"
-            value={m.overdueInvoicesCount !== null ? m.overdueInvoicesCount : 'Unavailable'}
-            sub="055 pending"
+            label="Overdue GST Invoices"
+            value={m.overdueInvoicesCount !== null && m.overdueInvoicesCount !== undefined ? m.overdueInvoicesCount : 'Unavailable'}
+            sub={m.gstInvoicesStatus === 'available' ? 'Past due open balance' : 'Unavailable'}
+            href={canFinance ? buildDrillDownHref('/finance', { tab: 'billing', ...scope }) : null}
           />
         </div>
       );
@@ -488,13 +532,15 @@ export default function DashboardPage() {
           <div className="flex flex-wrap items-center gap-2">
             <StatusBadge
               label={
-                readiness?.pgConfigured
-                  ? 'Stage 10.2 · Partial PostgreSQL + Drill-Downs Active'
-                  : readiness
-                    ? 'Database Disconnected / Unavailable'
-                    : 'Checking Readiness...'
+                readiness?.productionReady
+                  ? 'Production Live · PostgreSQL Active (Migrations 001–058)'
+                  : readiness?.pgConfigured
+                    ? 'PostgreSQL Connected · Partial Telemetry'
+                    : readiness
+                      ? 'Database Disconnected / Unavailable'
+                      : 'Checking Readiness...'
               }
-              tone={readiness?.pgConfigured ? 'warning' : 'neutral'}
+              tone={readiness?.productionReady ? 'success' : readiness?.pgConfigured ? 'warning' : 'neutral'}
               dot
             />
             {readiness && (
@@ -527,10 +573,10 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        {readiness && !readiness.productionReady && (
+        {readiness && !readiness.productionReady && (readiness.pendingMigrations || []).length > 0 && (
           <p className="mt-3 text-xs text-amber-800 bg-amber-50 border border-amber-200/80 rounded-xl px-3 py-2">
             <strong>Foundation Notice:</strong> Widgets backed by unexecuted migrations (
-            {(readiness.pendingMigrations || []).join(', ') || '050–056'}
+            {readiness.pendingMigrations.join(', ')}
             ) explicitly show <em>Not Integrated</em> instead of synthetic zeroes until PostgreSQL persistence adapters are wired.
           </p>
         )}

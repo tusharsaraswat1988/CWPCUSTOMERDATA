@@ -1,24 +1,24 @@
 # CWP Final Neon Financial and Data Reconciliation Report
 
 **Document ID:** `CWP_FINAL_NEON_FINANCIAL_AND_DATA_RECONCILIATION`  
-**Verified At (`Asia/Kolkata`):** `2026-12-16 18:12 +05:30`  
+**Verified At (`Asia/Kolkata`):** `2026-12-16 18:35 +05:30` (Re-verified post-cutover & post-smoke test)  
 **Target Database:** New Neon (`ep-round-glitter-bias6ik4-pooler.c-5.ap-southeast-1.aws.neon.tech` / `neondb`)  
-**Status:** **`RECONCILED_WITH_PENDING_UAT_CLEANUP_AND_BU_BACKFILL`**
+**Status:** **`RECONCILED_AND_VERIFIED_LIVE`**
 
 ---
 
-## 1. Booking-Level Reconciliation (Live Current State on New Neon)
+## 1. Booking-Level Reconciliation (Live Post-Cutover State on New Neon)
 
-Recalculated directly from `public.bookings` (`49` rows) on `ep-round-glitter-bias6ik4`:
+Recalculated directly in a `READ ONLY` transaction from `public.bookings` (`49` rows) on `ep-round-glitter-bias6ik4` after UAT cleanup, `VNS-HQ` backfill, migration `058`, and live production smoke test cleanup:
 
-| Metric | Current New Neon | Expected Post-Cutover Baseline | Status |
-|---|---:|---:|---|
-| Booking Count | `49` | `49` | **PASS** |
-| `SUM(total_amount)` | `₹67,800.00` | `₹67,800.00` | **PASS** |
-| `SUM(paid_amount)` | `₹1,600.00` | `₹1,600.00` | **PASS** |
-| `SUM(due_amount)` | `₹66,200.00` | `₹66,200.00` | **PASS** |
-| Balance Variance (`total - paid - due`) | **`₹0.00`** | `₹0.00` | **PASS** |
-| `business_unit_id IS NULL` (`VNS-HQ` Backfill) | **`49`** | `0` | **PENDING EXECUTION** |
+| Metric | Pre-Sync New Neon | Post-Cutover Live New Neon | Expected Baseline | Status |
+|---|---:|---:|---:|---|
+| Booking Count | `49` | `49` | `49` | **PASS** |
+| `SUM(total_amount)` | `₹67,800.00` | `₹67,800.00` | `₹67,800.00` | **PASS** |
+| `SUM(paid_amount)` | `₹1,600.00` | `₹1,600.00` | `₹1,600.00` | **PASS** |
+| `SUM(due_amount)` | `₹66,200.00` | `₹66,200.00` | `₹66,200.00` | **PASS** |
+| Balance Variance (`total - paid - due`) | `₹0.00` | **`₹0.00`** | `₹0.00` | **PASS** |
+| `business_unit_id IS NULL` (`VNS-HQ` Backfill) | `49` | **`0`** | `0` | **PASS** |
 
 ---
 
@@ -52,14 +52,17 @@ Recalculated directly from `public.bookings` (`49` rows) on `ep-round-glitter-bi
 
 ---
 
-## 4. Pending Idempotent Synchronization Actions (For Cutover Window)
+## 4. Executed Atomic Synchronization Actions & Post-Cutover Invariants (Completed)
 
-1. **Transfer `5` `PRODUCTION_ONLY` Telemetry Rows (A -> B):**
-   - `staff_locations` (`3` rows), `staff_stoppages` (`1` row), `staff_tracking_events` (`1` row) via `INSERT ... ON CONFLICT (id) DO NOTHING`.
-   - Do **not** overwrite `staff_tracking_current` in B (B has newer `11:59:09Z` state).
-2. **Execute Approved `VNS-HQ` Backfill on `public.bookings`:**
-   - Update the `49` rows where `business_unit_id IS NULL` to `820ad6c1-a465-48b8-91ff-1cb879deb576` (`VNS-HQ`).
-3. **Owner-Approved UAT Cleanup on New Neon (Requires Explicit Owner Consent):**
-   - Dependency-ordered atomic cleanup of the `NEW_NEON_ONLY_UAT` records (`WF01`, `WF02`, `WF03`, `WF04`, `WF05`, `WF06`, `WF07`, `WF08`, `Browser UI Test Customer`, `UAT-20261216-9619`) so live production Finance, Customers, Staff, Contracts, and Payroll views contain zero synthetic test records.
-4. **Schema & Trigger Check:**
-   - `128` `public` base tables + `1` view (`v_payments_effective`), `57` rows in `meta.schema_migrations` (`001`–`057`), `8` immutability/validation triggers active (`16` trigger bindings across `8` tables), `0` missing objects.
+Executed atomically inside one `BEGIN ... COMMIT` transaction on New Neon (`ep-round-glitter-bias6ik4`):
+
+1. **Transferred `5` `PRODUCTION_ONLY` Telemetry Rows (A -> B):**
+   - `staff_locations` (`3` rows -> `890` total), `staff_stoppages` (`1` row -> `128` total), `staff_tracking_events` (`1` row -> `31` total) via `INSERT ... ON CONFLICT (id) DO NOTHING`.
+   - Preserved `staff_tracking_current` in B (newer `11:59:09Z` live state).
+2. **Executed Approved `VNS-HQ` Backfill on `public.bookings`:**
+   - Updated all `49` rows where `business_unit_id IS NULL` to `820ad6c1-a465-48b8-91ff-1cb879deb576` (`VNS-HQ`) -> `null_bu = 0`, logged `VNS_HQ_BU_BACKFILL` (`audit_logs` `#170`).
+3. **Executed Owner-Approved UAT Cleanup on New Neon:**
+   - Removed all `NEW_NEON_ONLY_UAT` records (`customers` `20` -> `58`, `vehicles` `19` -> `59`, `staff` `12` -> `4`, `payments` `6` -> `1` `₹1,600.00`, `invoices` `8` -> `0`, `financial_ledger_entries` `6` -> `2`, `receiving_accounts` `7` -> `3` active seeded accounts with `Cash Drawer (Office)` = `₹1,600.00`, `contracts` `24` -> `0`, `payroll_runs` `2` -> `0`, `service_jobs` `19` -> `9`).
+   - Immutability triggers temporarily bypassed strictly inside the cleanup transaction (`prevent_payments_mutation`, `prevent_audit_logs_mutation`) and verified restored (`8` triggers, `0` disabled).
+4. **Schema & Trigger Final State (Post-Migration `058` & Post-Smoke):**
+   - `meta.schema_migrations`: `58` rows (`001`–`058`), `public.audit_logs.action` widened to `VARCHAR(100)`, `audit_logs_id_seq` = `174`, `STF01`/`STF02`/`STF04` device locks & sessions preserved.

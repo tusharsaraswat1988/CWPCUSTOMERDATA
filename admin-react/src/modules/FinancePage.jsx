@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   postAction,
+  restRequest,
   formatCurrency,
   formatIstDateTime,
   extractIstDate,
@@ -155,6 +156,25 @@ export default function FinancePage() {
     enabled: activeTab === 'audit',
   });
 
+  // --- GST Invoices & Reconciliation (Phase 6 REST) ---
+  const invoicesQuery = useQuery({
+    queryKey: ['admin-finance-invoices', businessUnitId],
+    queryFn: () =>
+      restRequest(
+        `/api/v1/finance/invoices${businessUnitId !== 'all' ? `?businessUnitId=${encodeURIComponent(businessUnitId)}` : ''}`
+      ),
+    enabled: activeTab === 'billing',
+  });
+
+  const reconcileQuery = useQuery({
+    queryKey: ['admin-finance-reconcile', businessUnitId],
+    queryFn: () =>
+      restRequest(
+        `/api/v1/finance/reconcile${businessUnitId !== 'all' ? `?businessUnitId=${encodeURIComponent(businessUnitId)}` : ''}`
+      ),
+    enabled: activeTab === 'audit',
+  });
+
   // --- Mutations ---
   const recordPaymentMutation = useMutation({
     mutationFn: () =>
@@ -240,8 +260,8 @@ export default function FinancePage() {
       label: 'Receipt / Date',
       render: (p) => (
         <div>
-          <div className="font-mono text-xs font-semibold text-slate-900">{p.receipt_number || p.receiptNumber || p.id}</div>
-          <div className="text-[11px] text-slate-500">{extractIstDate(p.payment_date || p.created_at || p.createdAt) || '—'}</div>
+          <div className="text-xs font-mono font-semibold text-slate-900">{p.receipt_number || p.receiptNumber || p.id}</div>
+          <div className="text-[11px] text-slate-500">{extractIstDate(p.recorded_at || p.payment_date || p.created_at || p.createdAt) || '—'}</div>
         </div>
       ),
     },
@@ -321,27 +341,31 @@ export default function FinancePage() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <KpiCard
           label="Confirmed Collections"
-          value={formatCurrency(kpis.confirmedTotal ?? summary.confirmedTotal)}
+          value={formatCurrency(kpis.confirmed_collections ?? kpis.confirmedTotal ?? summary.confirmedTotal)}
           hint="Verified payments only"
           icon="verified"
           tone="success"
         />
         <KpiCard
           label="Pending Verification"
-          value={formatCurrency(kpis.pendingTotal ?? summary.pendingTotal)}
+          value={formatCurrency(kpis.pending_verification_amount ?? kpis.pendingTotal ?? summary.pendingTotal)}
           hint={`${pendingQueue.length} item(s) — NOT applied to receivables`}
           icon="pending_actions"
           tone={pendingQueue.length > 0 ? 'warning' : 'neutral'}
         />
         <KpiCard
           label="Unallocated Confirmed"
-          value={formatCurrency(kpis.unallocatedConfirmed ?? summary.unallocatedConfirmed)}
+          value={formatCurrency(kpis.unallocated_credit_amount ?? kpis.unallocatedConfirmed ?? summary.unallocatedConfirmed)}
           hint="Available for booking allocation"
           icon="account_balance_wallet"
         />
         <KpiCard
           label="Outstanding Receivables"
-          value={kpis.outstandingReceivables !== undefined ? formatCurrency(kpis.outstandingReceivables) : '—'}
+          value={
+            (kpis.active_dues_amount ?? kpis.outstandingReceivables) !== undefined
+              ? formatCurrency(kpis.active_dues_amount ?? kpis.outstandingReceivables)
+              : '—'
+          }
           hint="Reduced only by confirmed payments"
           icon="receipt_long"
         />
@@ -390,8 +414,8 @@ export default function FinancePage() {
               columns={paymentColumns}
               rows={payments}
               loading={paymentsQuery.isLoading}
-              emptyMessage="No payments recorded for the current filter."
-              rowKey={(p) => p.id}
+              emptyTitle="No payments recorded for the current filter."
+              keyField="id"
             />
           )}
         </Card>
@@ -442,8 +466,8 @@ export default function FinancePage() {
             ]}
             rows={pendingQueue}
             loading={paymentsQuery.isLoading}
-            emptyMessage="Verification queue is clear — no pending payments."
-            rowKey={(p) => p.id}
+            emptyTitle="Verification queue is clear — no pending payments."
+            keyField="id"
           />
         </Card>
       ) : null}
@@ -529,10 +553,29 @@ export default function FinancePage() {
 
       {activeTab === 'billing' ? (
         <div className="space-y-4">
-          <Card title="GST Invoices, Contract Billing, Refunds & Tax Policy (PostgreSQL Live)" subtitle="Live /api/v1/finance/* backed by Migration 055">
-            <p className="text-xs text-slate-700 leading-relaxed">
-              The Phase 6 finance engine (<code>/api/v1/finance/*</code>) is persisted in PostgreSQL (<code>invoices</code>, <code>gst_tax_policies</code>, <code>financial_ledger_entries</code>, <code>refund_requests</code>). Contract billing defaults to <code>advance</code> (D-08 approved) with explicit <code>periodic_contract</code> supported. Unconfigured GST rates (D-12) and non-superadmin refund thresholds (D-13) continue to fail closed.
+          <Card title="GST Invoices, Contract Billing, Refunds & Tax Policy (PostgreSQL Live)" subtitle="Live /api/v1/finance/invoices backed by Migration 055+">
+            <p className="text-xs text-slate-700 leading-relaxed mb-4">
+              The Phase 6 finance engine (<code>/api/v1/finance/*</code>) is persisted in PostgreSQL (<code>invoices</code>, <code>gst_tax_policies</code>, <code>financial_ledger_entries</code>, <code>refund_requests</code>). Contract billing defaults to <code>advance</code> (D-08) with explicit <code>periodic_contract</code> supported. Unconfigured GST rates (D-12) and non-superadmin refund thresholds (D-13) remain strictly fail-closed.
             </p>
+            {invoicesQuery.isError ? (
+              <div className="p-4 rounded-xl border border-rose-200 bg-rose-50 text-sm text-rose-800">
+                Failed to load invoices: {invoicesQuery.error?.message}
+              </div>
+            ) : (
+              <DataTable
+                columns={[
+                  { key: 'invoice_number', label: 'Invoice #', render: (inv) => <span className="font-mono text-xs font-semibold text-slate-900">{inv.invoice_number || inv.id}</span> },
+                  { key: 'doc_type', label: 'Document Type', render: (inv) => <StatusBadge label={String(inv.doc_type || 'invoice').replace(/_/g, ' ')} tone="info" /> },
+                  { key: 'total_amount', label: 'Total', render: (inv) => <span className="font-semibold">{formatCurrency(inv.total_amount)}</span> },
+                  { key: 'outstanding_balance', label: 'Outstanding', render: (inv) => <span className="font-semibold text-rose-700">{formatCurrency(inv.outstanding_balance)}</span> },
+                  { key: 'status', label: 'Status', render: (inv) => <StatusBadge label={inv.status || 'draft'} tone={paymentVerificationTone(inv.status)} dot /> },
+                ]}
+                rows={invoicesQuery.data?.invoices || []}
+                loading={invoicesQuery.isLoading}
+                emptyTitle="No GST invoices or credit notes issued yet (D-12 fail-closed while GST policy is incomplete)"
+                keyField="id"
+              />
+            )}
           </Card>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <Card title="Contract Billing Modes" subtitle="Preserved Domain Contract">
@@ -564,10 +607,41 @@ export default function FinancePage() {
 
       {activeTab === 'audit' ? (
         <div className="space-y-4">
-          <Card title="Full Ledger Reconciliation Engine (PostgreSQL Live)" subtitle="Live /api/v1/finance/reconcile & /api/v1/finance/ledger">
-            <p className="text-xs text-slate-700 leading-relaxed">
-              Cross-ledger reconciliation queries <code>public.bookings</code>, <code>public.invoices</code>, <code>public.payments</code>, and <code>public.financial_ledger_entries</code> directly from PostgreSQL. Historical booking variances remain preserved untouched pending owner decision.
-            </p>
+          <Card title="Cross-Ledger Reconciliation Engine (PostgreSQL Live)" subtitle="Live /api/v1/finance/reconcile">
+            {reconcileQuery.isLoading ? (
+              <div className="h-20 rounded-xl bg-slate-100 animate-pulse" />
+            ) : reconcileQuery.isError ? (
+              <div className="p-4 rounded-xl border border-rose-200 bg-rose-50 text-sm text-rose-800">
+                Failed to load reconciliation summary: {reconcileQuery.error?.message}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <div className="text-slate-500">Bookings ({reconcileQuery.data?.bookings?.count ?? 0})</div>
+                    <div className="text-base font-bold text-slate-900 mt-0.5">{formatCurrency(reconcileQuery.data?.bookings?.total_amount || 0)}</div>
+                    <div className="text-[11px] text-slate-500">Paid {formatCurrency(reconcileQuery.data?.bookings?.paid_amount || 0)} · Due {formatCurrency(reconcileQuery.data?.bookings?.due_amount || 0)}</div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <div className="text-slate-500">Booking Balance Variance</div>
+                    <div className={`text-base font-bold mt-0.5 ${Number(reconcileQuery.data?.bookingBalanceVariance || 0) === 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                      {formatCurrency(reconcileQuery.data?.bookingBalanceVariance || 0)}
+                    </div>
+                    <div className="text-[11px] text-slate-500">total - paid - due</div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <div className="text-slate-500">Confirmed Payments ({reconcileQuery.data?.confirmedPayments?.count ?? 0})</div>
+                    <div className="text-base font-bold text-slate-900 mt-0.5">{formatCurrency(reconcileQuery.data?.confirmedPayments?.total_amount || 0)}</div>
+                    <div className="text-[11px] text-slate-500">v_payments_effective</div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <div className="text-slate-500">Invoices &amp; Ledger</div>
+                    <div className="text-base font-bold text-slate-900 mt-0.5">{reconcileQuery.data?.invoices?.count ?? 0} inv / {reconcileQuery.data?.ledgerEntriesCount ?? 0} led</div>
+                    <div className="text-[11px] text-slate-500">PostgreSQL subledger</div>
+                  </div>
+                </div>
+              </div>
+            )}
           </Card>
           <Card title="Payment Audit Logs" subtitle="PostgreSQL immutable payment audit trail">
             {auditQuery.isError ? (
@@ -579,13 +653,13 @@ export default function FinancePage() {
                 columns={[
                   { key: 'time', label: 'Time (IST)', render: (l) => <span className="text-xs font-mono">{formatIstDateTime(l.created_at || l.createdAt)}</span> },
                   { key: 'action', label: 'Event', render: (l) => <StatusBadge label={l.action || l.event_type || 'event'} tone="info" /> },
-                  { key: 'actor', label: 'Actor', render: (l) => <span className="text-xs font-medium">{l.actor || l.performed_by || '—'}</span> },
+                  { key: 'actor', label: 'Actor', render: (l) => <span className="text-xs font-medium">{l.changed_by || l.actor || l.performed_by || '—'}</span> },
                   { key: 'entity', label: 'Entity ID', render: (l) => <span className="text-xs font-mono">{l.entity_id || l.entityId || '—'}</span> },
                 ]}
                 rows={auditQuery.data?.logs || []}
                 loading={auditQuery.isLoading}
-                emptyMessage="No payment audit events recorded."
-                rowKey={(l, idx) => l.id || idx}
+                emptyTitle="No payment audit events recorded."
+                keyField="id"
               />
             )}
           </Card>
@@ -658,9 +732,9 @@ export default function FinancePage() {
                     <div key={a.id} className="p-2.5 rounded-xl border border-slate-200 text-xs space-y-1.5">
                       <div className="flex justify-between">
                         <span className="font-mono">{a.booking_id || a.bookingId}</span>
-                        <span className="font-semibold">{formatCurrency(a.amount)}</span>
+                        <span className="font-semibold">{formatCurrency(a.allocated_amount ?? a.amount)}</span>
                       </div>
-                      {a.is_reversed ? (
+                      {a.status === 'reversed' || a.is_reversed ? (
                         <StatusBadge label="Reversed" tone="danger" />
                       ) : canReverseAllocation ? (
                         <div className="flex items-center gap-2">

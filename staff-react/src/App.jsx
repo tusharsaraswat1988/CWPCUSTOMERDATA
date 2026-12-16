@@ -1,9 +1,9 @@
 import React, { Suspense } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Redirect, Route, Router, Switch, useLocation } from 'wouter';
+import { Link, Route, Router, Switch, useLocation } from 'wouter';
 import { StaffAuthProvider, useStaffAuth } from './lib/staffAuthContext';
 import { SyncProvider } from './lib/syncEngine';
-import { ErrorBoundary, ToastProvider } from './components/ui';
+import { Button, Card, ErrorBoundary, ToastProvider } from './components/ui';
 import { StaffLoginGate } from './shell/StaffLoginGate';
 import { StaffShell } from './shell/StaffShell';
 
@@ -27,6 +27,21 @@ function ScreenLoading() {
       <div className="h-24 rounded-2xl bg-slate-200 animate-pulse" />
       <div className="h-32 rounded-2xl bg-slate-100 animate-pulse" />
     </div>
+  );
+}
+
+function StaffNotFound() {
+  return (
+    <Card title="404 — Screen Not Found" subtitle="This staff route does not exist">
+      <div className="space-y-3">
+        <p className="text-xs text-slate-600">Return to your daily route overview.</p>
+        <Link href="/today" className="block w-full">
+          <Button variant="primary" size="md" icon="today" className="w-full">
+            Go to Today
+          </Button>
+        </Link>
+      </div>
+    </Card>
   );
 }
 
@@ -58,7 +73,7 @@ function StaffAuthGate() {
             <Route path="/attendance" component={AttendancePage} />
             <Route path="/profile" component={ProfilePage} />
             <Route>
-              <Redirect to="/today" />
+              {() => <StaffNotFound />}
             </Route>
           </Switch>
         </Suspense>
@@ -73,7 +88,7 @@ export default function App() {
       <ToastProvider>
         <StaffAuthProvider>
           <SyncProvider>
-            <Router base="/staff/react">
+            <Router base="/staff">
               <StaffAuthGate />
             </Router>
           </SyncProvider>

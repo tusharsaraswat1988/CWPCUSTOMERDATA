@@ -240,7 +240,7 @@ export default function OperationsPage() {
   const staffList = staffQuery.data?.staff || staffQuery.data?.staffList || [];
 
   const pendingMigrations = readinessQuery.data?.readiness?.pendingMigrations || [];
-  const migration054Pending = pendingMigrations.includes('054') || pendingMigrations.length === 0;
+  const migration054Pending = pendingMigrations.includes('054');
 
   // Filtered DCC Records (preserving strict status distinctions)
   const filteredDcc = useMemo(() => {
@@ -448,9 +448,15 @@ export default function OperationsPage() {
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <div className="flex items-center gap-2.5 flex-wrap">
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900">Operations & DCC</h1>
+            <h2 className="text-xl font-bold tracking-tight text-slate-900">Execution Queues</h2>
             <PersistenceStatusPill
-              persistenceMode={dccPersistence === 'unavailable' || jobsPersistence === 'unavailable' ? 'unavailable' : dccPersistence}
+              persistenceMode={
+                dccPersistence === 'unavailable' || jobsPersistence === 'unavailable'
+                  ? 'unavailable'
+                  : (dccQuery.isLoading || jobsQuery.isLoading)
+                    ? 'postgresql'
+                    : dccPersistence
+              }
               sourceLabel="dcc_daily_jobs + service_jobs"
             />
           </div>
@@ -651,9 +657,19 @@ export default function OperationsPage() {
                 key: 'proof',
                 label: 'Proof / Punch',
                 render: (r) => (
-                  <div className="text-xs text-slate-600">
-                    <span>{r.photo_url ? 'Photo attached' : 'No photo'}</span>
-                    {r.completed_at ? <p className="text-[11px] text-slate-500">{formatIstDateTime(r.completed_at)}</p> : null}
+                  <div className="flex items-center gap-2 text-xs text-slate-600">
+                    {r.photo_url ? (
+                      <img
+                        src={r.photo_url}
+                        alt="Cleaning proof"
+                        className="w-10 h-10 rounded-lg object-cover border border-slate-200 shrink-0"
+                        loading="lazy"
+                      />
+                    ) : null}
+                    <div>
+                      <span>{r.photo_url ? 'Photo attached' : 'No photo'}</span>
+                      {r.completed_at ? <p className="text-[11px] text-slate-500">{formatIstDateTime(r.completed_at)}</p> : null}
+                    </div>
                   </div>
                 ),
               },
@@ -792,12 +808,14 @@ export default function OperationsPage() {
 
       {activeTab === 'exceptions' ? (
         <div className="space-y-6">
-          <NotIntegratedNotice
-            title="DCC Automated Carry-Forward & Reschedule Ledger Not Yet PostgreSQL-Integrated"
-            migrationId={migration054Pending ? 'Migration 054 Pending' : '054'}
-            description="Automated carry-forward tracking (`dcc_carry_forwards` & `solar_amc_schedules`) inside routes/v1/contractsRouter.js is currently backed by an in-memory store until migration 054 is executed. Below, overdue non-DCC jobs and live DCC exceptions are queried directly from PostgreSQL `dcc_daily_jobs` and `service_jobs`."
-            endpoints={['/api/v1/contracts/carry-forwards']}
-          />
+          {migration054Pending ? (
+            <NotIntegratedNotice
+              title="DCC Automated Carry-Forward Migration Pending"
+              migrationId="Migration 054 Pending"
+              description="Automated carry-forward tracking requires migration 054. Live DCC exceptions and overdue non-DCC jobs are queried from PostgreSQL."
+              endpoints={['/api/v1/contracts/carry-forwards']}
+            />
+          ) : null}
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <Card title="Company Missed DCC Work" subtitle="Jobs marked `missed` — company responsibility for SLA recovery.">

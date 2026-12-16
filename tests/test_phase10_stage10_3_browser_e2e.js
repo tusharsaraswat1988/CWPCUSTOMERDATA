@@ -14,7 +14,6 @@ const { chromium } = require('@playwright/test');
 
 const ROOT = path.resolve(__dirname, '..');
 const REACT_DIST = path.join(ROOT, 'public', 'admin-react');
-const VANILLA_INDEX = path.join(ROOT, 'public', 'admin-v2', 'index.html');
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -144,13 +143,21 @@ function startMockServer(getSessionRole) {
         }));
       }
 
+      if (url.pathname === '/api/v1/finance/invoices') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ success: true, data: { invoices: [] } }));
+      }
+      if (url.pathname === '/api/v1/finance/reconcile') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ success: true, data: { persistenceMode: 'postgresql', bookings: { count: 1, total_amount: 1000, paid_amount: 1000, due_amount: 0 }, bookingBalanceVariance: 0, invoices: { count: 0 }, confirmedPayments: { count: 1, total_amount: 1000 }, ledgerEntriesCount: 1 } }));
+      }
       if (url.pathname === '/api/v1/payroll/compensation-rules') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify({ success: true, data: { rules: [] } }));
+        return res.end(JSON.stringify({ success: true, data: { persistenceMode: 'postgresql', rules: [] } }));
       }
       if (url.pathname === '/api/v1/payroll/runs') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify({ success: true, data: { runs: [] } }));
+        return res.end(JSON.stringify({ success: true, data: { persistenceMode: 'postgresql', runs: [] } }));
       }
       if (url.pathname === '/api/v1/org/business-units') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -166,9 +173,10 @@ function startMockServer(getSessionRole) {
         res.end();
         return;
       }
-      if (url.pathname === '/admin') {
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        return res.end(fs.readFileSync(VANILLA_INDEX));
+      if (url.pathname === '/admin/react' || url.pathname.startsWith('/admin/react/')) {
+        const suffix = url.pathname.replace(/^\/admin\/react/, '');
+        res.writeHead(302, { Location: `/admin${suffix}` });
+        return res.end();
       }
 
       if (url.pathname.startsWith('/admin-react/')) {
@@ -181,14 +189,7 @@ function startMockServer(getSessionRole) {
         }
       }
 
-      if (url.pathname.startsWith('/admin/react')) {
-        const rel = url.pathname.slice('/admin/react'.length) || '/';
-        const filePath = path.join(REACT_DIST, rel === '/' ? 'index.html' : rel);
-        if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
-          const ext = path.extname(filePath);
-          res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
-          return res.end(fs.readFileSync(filePath));
-        }
+      if (url.pathname === '/admin' || url.pathname.startsWith('/admin/')) {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         return res.end(fs.readFileSync(path.join(REACT_DIST, 'index.html')));
       }
@@ -219,58 +220,58 @@ async function run() {
     page.on('response', (res) => { if (res.status() >= 400) console.log('HTTP', res.status(), res.url()); });
 
     // 1. Staff & Attendance
-    await page.goto(`${baseUrl}/admin/react/staff`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${baseUrl}/admin/staff`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=Ramesh Kumar', { timeout: 10000 });
     const staffText = await page.textContent('body');
     assert(!staffText.includes('SHOULD_NEVER_RENDER'), 'PIN hash must never render');
     assert(!staffText.includes('SECRET_AADHAAR_1234'), 'Raw KYC number must never render');
     await page.getByRole('tab', { name: /Leave Requests/i }).click();
-    await page.waitForSelector('text=056', { timeout: 5000 });
-    console.log('  PASS  1. /staff renders directory, masks PIN/KYC, shows Leave Not Integrated (056)');
+    await page.waitForSelector('text=workforce.leave.approve', { timeout: 5000 });
+    console.log('  PASS  1. /admin/staff renders directory, masks PIN/KYC, shows D-17 Leave Approval status');
 
     // 2. Finance & Billing
-    await page.goto(`${baseUrl}/admin/react/finance`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${baseUrl}/admin/finance`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=RCPT-001', { timeout: 10000 });
     const financeText = await page.textContent('body');
     assert(financeText.includes('No Payment Gateway'), 'Finance must display No Payment Gateway badge');
     assert(financeText.includes('pending_verification'), 'Finance must distinguish pending_verification');
     assert(financeText.includes('RCPT-002'), 'Finance ledger must show pending receipt');
-    console.log('  PASS  2. /finance separates confirmed vs pending_verification, manual modes only');
+    console.log('  PASS  2. /admin/finance separates confirmed vs pending_verification, manual modes only');
 
-    // 3. Payroll (superadmin allowed, honest Not Integrated)
-    await page.goto(`${baseUrl}/admin/react/payroll`, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('text=Not Integrated', { timeout: 10000 });
-    const payrollText = await page.textContent('body');
-    assert(payrollText.includes('056'), 'Payroll must cite Migration 056');
-    console.log('  PASS  3. /payroll renders honest Not Integrated (056) for superadmin');
+    // 3. Payroll (superadmin allowed)
+    await page.goto(`${baseUrl}/admin/payroll`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=Migrations 056–058', { timeout: 10000 });
+    await page.waitForSelector('text=PostgreSQL Live', { timeout: 10000 });
+    console.log('  PASS  3. /admin/payroll renders Migrations 056–058 live status for superadmin');
 
     // 4. Security & Settings (superadmin allowed)
-    await page.goto(`${baseUrl}/admin/react/security`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${baseUrl}/admin/security`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=sess_opaque_001', { timeout: 10000 });
     await page.getByRole('tab', { name: /D-17 Role Matrix/i }).click();
     await page.waitForSelector('text=team_lead', { timeout: 5000 });
     const roleText = await page.textContent('body');
     assert(roleText.includes('finance_admin'), 'Security must display D-17 7-role matrix');
-    console.log('  PASS  4. /security shows opaque session refs and D-17 7-role matrix');
+    console.log('  PASS  4. /admin/security shows opaque session refs and D-17 7-role matrix');
 
     // 5. RBAC Denial: supervisor (team_lead) cannot view /payroll or /security
     activeRole = 'supervisor';
-    await page.goto(`${baseUrl}/admin/react/payroll`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${baseUrl}/admin/payroll`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=Access Restricted', { timeout: 10000 });
-    await page.goto(`${baseUrl}/admin/react/security`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${baseUrl}/admin/security`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=Access Restricted', { timeout: 10000 });
     console.log('  PASS  5. D-17 RBAC denies supervisor (team_lead) from /payroll and /security');
 
     // 6. RBAC Denial: finance_admin can view /finance & /payroll but NOT /security
     activeRole = 'finance_admin';
-    await page.goto(`${baseUrl}/admin/react/security`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${baseUrl}/admin/security`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('text=Access Restricted', { timeout: 10000 });
     console.log('  PASS  6. D-17 RBAC denies finance_admin from /security');
 
-    // 7. Vanilla coexistence
-    const vanillaRes = await page.goto(`${baseUrl}/admin`, { waitUntil: 'domcontentloaded' });
-    assert.strictEqual(vanillaRes.status(), 200, 'Vanilla /admin must still respond 200');
-    console.log('  PASS  7. Vanilla Admin V2 coexistence (/admin) intact');
+    // 7. Root /admin & /admin/react redirect verification
+    activeRole = 'superadmin';
+    await page.goto(`${baseUrl}/admin/react/finance`, { waitUntil: 'domcontentloaded' });
+    assert.ok(page.url().endsWith('/admin/finance'), 'Expected /admin/react/finance to redirect to /admin/finance');
+    console.log('  PASS  7. Root /admin React serving & /admin/react/* redirect verified');
 
     assert.strictEqual(pageErrors.length, 0, `Unexpected browser page errors: ${pageErrors.join(' | ')}`);
     console.log('\nStage 10.3 Browser E2E Suite: 7 passed, 0 failed (0 page errors)\n');

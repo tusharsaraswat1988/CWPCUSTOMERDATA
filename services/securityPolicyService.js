@@ -61,7 +61,7 @@ function applyCorsHeaders(req, res) {
     res.setHeader('Access-Control-Allow-Origin', originHeader);
     res.setHeader('Access-Control-Allow-Credentials', 'true');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-CSRF-Token');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-CSRF-Token, X-CWP-Portal');
     return { originPresent: true, allowed: true, origin: originHeader };
   }
 
@@ -573,7 +573,15 @@ async function authenticateRequest(req, policy, payload, resolvers, options = {}
       return { ok: false, status: 401, error: 'Unauthorized: Valid Staff or Admin session required', unauthorized: true };
     }
 
+    const portalHint = String((req.headers && req.headers['x-cwp-portal']) || '').toLowerCase().trim();
+    const preferStaff = portalHint === 'staff' && Boolean(staffCookieToken);
+
     if (policy.readOnly || policy.csrfExempt) {
+      if (preferStaff) {
+        const staffSess = await resolveStaffSession(staffCookieToken);
+        if (staffSess && staffSess.inactive) return { ok: false, status: 403, error: 'Forbidden: Staff account is inactive', inactive: true };
+        if (staffSess) return { ok: true, actor: 'staff', adminSess: null, staffSess, token: staffCookieToken, authMethod: 'cookie' };
+      }
       if (adminCookieToken) {
         const adminSess = await resolveAdminSession(adminCookieToken);
         if (adminSess) return { ok: true, actor: 'admin', adminSess, staffSess: null, token: adminCookieToken, authMethod: 'cookie' };
@@ -590,6 +598,14 @@ async function authenticateRequest(req, policy, payload, resolvers, options = {}
     const adminSess = adminCookieToken ? await resolveAdminSession(adminCookieToken) : null;
     const staffSess = staffCookieToken ? await resolveStaffSession(staffCookieToken) : null;
 
+    if (preferStaff && staffSess) {
+      if (staffSess.inactive) {
+        return { ok: false, status: 403, error: 'Forbidden: Staff account is inactive', inactive: true };
+      }
+      if (verifyActorCsrf('staff', reqCookies, headerCsrf)) {
+        return { ok: true, actor: 'staff', adminSess: null, staffSess, token: staffCookieToken, authMethod: 'cookie' };
+      }
+    }
     if (adminSess && verifyActorCsrf('admin', reqCookies, headerCsrf)) {
       return { ok: true, actor: 'admin', adminSess, staffSess: null, token: adminCookieToken, authMethod: 'cookie' };
     }

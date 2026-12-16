@@ -1,10 +1,10 @@
 {
-  "id": "/staff/react",
+  "id": "/staff",
   "name": "CWP Detailers — Staff Field App",
   "short_name": "CWP Staff",
   "description": "CWP Detailers & Motors field staff daily operations, route stops, attendance and offline job sync",
-  "start_url": "/staff/react",
-  "scope": "/staff/react",
+  "start_url": "/staff",
+  "scope": "/staff",
   "display": "standalone",
   "background_color": "#0E141B",
   "theme_color": "#0E141B",

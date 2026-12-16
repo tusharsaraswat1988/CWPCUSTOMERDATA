@@ -59,7 +59,7 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     if (usePg) {
       const [oh, closures, resv] = await Promise.all([
         bookingPg.getOperatingHours({ businessUnitId, cityId, zoneId }),
-        bookingPg.listClosures({ businessUnitId, cityId, fromDate: dateStr, toDate: dateStr }),
+        bookingPg.listClosures({ businessUnitId, cityId, startDate: dateStr, endDate: dateStr }),
         db.query(`SELECT slot_time, COUNT(*)::int AS booked FROM public.slot_reservations WHERE slot_date = $1::date AND status IN ('reserved','confirmed') GROUP BY slot_time`, [dateStr])
       ]);
       return sendSuccess(res, { date: dateStr, operatingHours: oh, closures, reservations: resv.rows, durationMinutes, persistenceMode: 'postgresql' });

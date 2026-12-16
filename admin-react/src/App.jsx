@@ -1,11 +1,10 @@
 import React, { Suspense } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Redirect, Route, Router, Switch, useLocation } from 'wouter';
+import { Redirect, Route, Router, Switch, useLocation, Link } from 'wouter';
 import { AuthProvider, useAuth } from './lib/authContext';
 import { ToastProvider, ErrorBoundary, Card } from './components/ui';
 import { AdminShell } from './shell/AdminShell';
 import { LoginGate } from './shell/LoginGate';
-import { VanillaBridgePage } from './shell/VanillaBridgePage';
 import { ROUTE_REGISTRY } from './shell/routeRegistry';
 
 const queryClient = new QueryClient({
@@ -36,12 +35,39 @@ function AccessDenied({ route }) {
   );
 }
 
+function NotFoundPage() {
+  return (
+    <Card title="404 — Admin Page Not Found" subtitle="The requested admin route does not exist">
+      <div className="space-y-4">
+        <p className="text-sm text-slate-600">
+          Please check the URL or choose an authorized workspace from the sidebar.
+        </p>
+        <Link
+          href="/dashboard"
+          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#0E141B] text-white text-sm font-medium hover:bg-slate-800"
+        >
+          <span className="material-symbols-outlined text-[18px]">dashboard</span>
+          Go to Command Centre
+        </Link>
+      </div>
+    </Card>
+  );
+}
+
 function AuthenticatedWorkspace() {
   const [location] = useLocation();
   const { hasPermission } = useAuth();
 
-  const activeRoute =
-    ROUTE_REGISTRY.find((r) => location === r.path || location.startsWith(`${r.path}/`)) || ROUTE_REGISTRY[0];
+  const isAliasHome = location === '/' || location === '' || location === '/command-centre';
+  const activeRoute = isAliasHome
+    ? ROUTE_REGISTRY[0]
+    : ROUTE_REGISTRY.find((r) => location === r.path || location.startsWith(`${r.path}/`)) || {
+        id: 'not-found',
+        path: location,
+        group: 'Admin',
+        title: 'Page Not Found',
+        subtitle: 'No admin workspace matches this URL',
+      };
 
   return (
     <AdminShell activeRoute={activeRoute}>
@@ -62,8 +88,8 @@ function AuthenticatedWorkspace() {
                     if (!hasPermission(route.permission)) {
                       return <AccessDenied route={route} />;
                     }
-                    if (route.engine === 'vanilla' || !PageComponent) {
-                      return <VanillaBridgePage route={route} />;
+                    if (!PageComponent) {
+                      return <NotFoundPage />;
                     }
                     return <PageComponent />;
                   }}
@@ -71,7 +97,7 @@ function AuthenticatedWorkspace() {
               );
             })}
             <Route>
-              <Redirect to="/dashboard" />
+              {() => <NotFoundPage />}
             </Route>
           </Switch>
         </Suspense>
@@ -104,7 +130,7 @@ export default function App() {
     <QueryClientProvider client={queryClient}>
       <ToastProvider>
         <AuthProvider>
-          <Router base="/admin/react">
+          <Router base="/admin">
             <AuthGate />
           </Router>
         </AuthProvider>

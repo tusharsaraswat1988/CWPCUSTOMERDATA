@@ -330,8 +330,8 @@ export default function StaffPage() {
       label: 'Check-In / Out',
       render: (row) => (
         <div className="text-xs text-slate-700">
-          <div>In: {row.check_in_at || row.checkInAt ? formatIstDateTime(row.check_in_at || row.checkInAt) : '—'}</div>
-          <div>Out: {row.check_out_at || row.checkOutAt ? formatIstDateTime(row.check_out_at || row.checkOutAt) : '—'}</div>
+          <div>In: {row.checkin_at || row.check_in_at || row.checkInAt ? formatIstDateTime(row.checkin_at || row.check_in_at || row.checkInAt) : '—'}</div>
+          <div>Out: {row.checkout_at || row.check_out_at || row.checkOutAt ? formatIstDateTime(row.checkout_at || row.check_out_at || row.checkOutAt) : '—'}</div>
         </div>
       ),
     },
@@ -339,7 +339,7 @@ export default function StaffPage() {
       key: 'geofence',
       label: 'Geofence',
       render: (row) => {
-        const gf = String(row.geofence_status || row.geofenceStatus || 'unknown').toLowerCase();
+        const gf = String(row.checkin_geofence_status || row.geofence_status || row.geofenceStatus || 'unknown').toLowerCase();
         return <StatusBadge label={gf} tone={gf === 'inside' ? 'success' : gf === 'outside' ? 'danger' : 'neutral'} />;
       },
     },
@@ -559,23 +559,14 @@ export default function StaffPage() {
 
       {activeTab === 'leave' ? (
         <div className="space-y-4">
-          <NotIntegratedNotice
-            title="Leave Request & Approval Workflow (In-Memory Only)"
-            migrationId="056"
-            description="Backend endpoints for leave requests and approvals exist in the Phase 7 in-memory workforce router and await Track B Migration 056 PostgreSQL persistence. Approval actions remain gated by D-17 permission workforce.leave.approve."
-            endpoints={[
-              'POST /api/v1/workforce/leave-requests',
-              'POST /api/v1/workforce/leave-requests/:id/review',
-            ]}
-          />
-          <Card title="Leave Approval Capability Status" subtitle="D-17 Authorization Check">
+          <Card title="Leave Request & Approval Workflow" subtitle="PostgreSQL /api/v1/workforce/leave-requests · D-17 Approval Gating">
             <div className="text-sm text-slate-700 space-y-2">
               <p>
                 Your role permission for leave approval (<code>workforce.leave.approve</code>):{' '}
                 <StatusBadge label={canApproveLeave ? 'Authorized' : 'Restricted'} tone={canApproveLeave ? 'success' : 'danger'} dot />
               </p>
               <p className="text-xs text-slate-500">
-                No fabricated leave records are displayed while PostgreSQL persistence (Migration 056) is pending.
+                Leave submissions and supervisor reviews run through <code>POST /api/v1/workforce/leave-requests</code> and <code>POST /api/v1/workforce/leave-requests/:id/review</code> with zero fabricated placeholder rows.
               </p>
             </div>
           </Card>
@@ -607,9 +598,25 @@ export default function StaffPage() {
 
           {hierarchyQuery.data ? (
             <Card title="Staff Team Hierarchy" subtitle="Reporting relationships within authorized scope">
-              <pre className="text-xs bg-slate-50 border border-slate-200 rounded-xl p-3 overflow-auto max-h-60">
-                {JSON.stringify(hierarchyQuery.data.hierarchy || hierarchyQuery.data.teams || [], null, 2)}
-              </pre>
+              {(() => {
+                const items = hierarchyQuery.data.hierarchy || hierarchyQuery.data.teams || [];
+                if (!Array.isArray(items) || items.length === 0) {
+                  return <p className="text-xs text-slate-500">No team hierarchies configured for your current scope.</p>;
+                }
+                return (
+                  <div className="space-y-2">
+                    {items.map((t, i) => (
+                      <div key={t.id || i} className="p-3 rounded-xl border border-slate-200 bg-slate-50 text-xs flex items-center justify-between">
+                        <div>
+                          <div className="font-semibold text-slate-900">{t.name || t.teamName || `Team ${i + 1}`}</div>
+                          <div className="text-slate-500">{t.leadName || t.supervisorName || t.zoneName || 'Assigned operational group'}</div>
+                        </div>
+                        <StatusBadge label={t.memberCount != null ? `${t.memberCount} members` : 'Active'} tone="info" />
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
             </Card>
           ) : null}
         </div>
@@ -676,8 +683,8 @@ export default function StaffPage() {
                     (historyQuery.data?.history || historyQuery.data?.records || []).slice(0, 15).map((item, idx) => (
                       <div key={item.id || idx} className="p-2.5 rounded-xl border border-slate-200 text-xs flex justify-between items-center">
                         <div>
-                          <div className="font-medium text-slate-800">{item.service_name || item.customer_name || item.category || 'Service Job'}</div>
-                          <div className="text-slate-500">{extractIstDate(item.service_date || item.completed_at || item.date) || '—'}</div>
+                          <div className="font-medium text-slate-800">{item.serviceName || item.service_name || item.customerName || item.customer_name || item.category || 'Service Job'}</div>
+                          <div className="text-slate-500">{extractIstDate(item.serviceDate || item.service_date || item.completed_at || item.date) || '—'}</div>
                         </div>
                         <StatusBadge label={item.status || 'completed'} tone={attendanceTone(item.status)} />
                       </div>

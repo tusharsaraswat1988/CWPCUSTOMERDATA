@@ -2322,8 +2322,8 @@ async function handleHttpRequest(req, res) {
     }
   }
 
-  // Serve React Staff PWA Web App Manifest
-  if (pathname === '/staff/react/manifest.json') {
+  // Serve React Staff PWA Web App Manifest (/staff/manifest.json & compat /staff/react/manifest.json)
+  if (pathname === '/staff/manifest.json' || pathname === '/staff/react/manifest.json') {
     const reactStaffManifest = path.join(__dirname, 'public', 'staff-react', 'manifest.json');
     if (fs.existsSync(reactStaffManifest)) {
       res.writeHead(200, {
@@ -2334,7 +2334,22 @@ async function handleHttpRequest(req, res) {
     }
   }
 
-  // Serve React Staff PWA Scoped Service Worker
+  // Serve React Staff PWA Scoped Service Worker (/staff/sw.js)
+  if (pathname === '/staff/sw.js') {
+    const reactStaffSw = path.join(__dirname, 'public', 'staff-react', 'sw.js');
+    if (fs.existsSync(reactStaffSw)) {
+      res.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0',
+        'Pragma': 'no-cache',
+        'Expires': '0',
+        'Service-Worker-Allowed': '/staff'
+      });
+      return fs.createReadStream(reactStaffSw).pipe(res);
+    }
+  }
+
+  // Legacy compat Service Worker path for already-installed /staff/react clients
   if (pathname === '/staff/react/sw.js') {
     const reactStaffSw = path.join(__dirname, 'public', 'staff-react', 'sw.js');
     if (fs.existsSync(reactStaffSw)) {
@@ -2349,8 +2364,8 @@ async function handleHttpRequest(req, res) {
     }
   }
 
-  // Serve PWA Web App Manifest
-  if (pathname === '/manifest.json' || pathname === '/manifest.webmanifest' || pathname === '/staff/manifest.json') {
+  // Serve Root PWA Web App Manifest (Customer / Legacy)
+  if (pathname === '/manifest.json' || pathname === '/manifest.webmanifest') {
     const manifestPath = path.join(__dirname, 'manifest.json');
     if (fs.existsSync(manifestPath)) {
       res.writeHead(200, {
@@ -2361,8 +2376,8 @@ async function handleHttpRequest(req, res) {
     }
   }
 
-  // Serve Service Worker (must NEVER be aggressively cached by browser HTTP cache)
-  if (pathname === '/sw.js' || pathname === '/service-worker.js' || pathname === '/staff/sw.js') {
+  // Serve Root Service Worker (must NEVER be aggressively cached by browser HTTP cache)
+  if (pathname === '/sw.js' || pathname === '/service-worker.js') {
     const swPath = path.join(__dirname, 'sw.js');
     if (fs.existsSync(swPath)) {
       res.writeHead(200, {
@@ -2472,37 +2487,36 @@ async function handleHttpRequest(req, res) {
   // =========================================================================
   // MODULAR STATIC ASSETS (CSS & JS & FONTS) - CACHED & OPTIMIZED FOR SCALE
   // =========================================================================
+  const isBlockedLegacyStatic = pathname.startsWith('/admin-v2/') || pathname.startsWith('/admin/v2/');
   if (
-    pathname.startsWith('/css/') ||
-    pathname.startsWith('/js/') ||
-    pathname.startsWith('/fonts/') ||
-    pathname.startsWith('/images/') ||
-    pathname.startsWith('/public/') ||
-    pathname.startsWith('/videos/') ||
-    pathname.startsWith('/staff/css/') ||
-    pathname.startsWith('/staff/js/') ||
-    pathname.startsWith('/admin/css/') ||
-    pathname.startsWith('/admin/js/') ||
-    pathname.startsWith('/admin-v2/') ||
-    pathname.startsWith('/admin/v2/') ||
-    pathname.startsWith('/admin-react/') ||
-    pathname.startsWith('/staff-react/') ||
-    pathname.endsWith('.css') ||
-    pathname.endsWith('.js') ||
-    pathname.endsWith('.svg') ||
-    pathname.endsWith('.png') ||
-    pathname.endsWith('.jpg') ||
-    pathname.endsWith('.webp') ||
-    pathname.endsWith('.mp4') ||
-    pathname.endsWith('.webm') ||
-    pathname.endsWith('.woff2') ||
-    pathname.endsWith('.woff') ||
-    pathname.endsWith('.ttf')
+    !isBlockedLegacyStatic && (
+      pathname.startsWith('/css/') ||
+      pathname.startsWith('/js/') ||
+      pathname.startsWith('/fonts/') ||
+      pathname.startsWith('/images/') ||
+      pathname.startsWith('/public/') ||
+      pathname.startsWith('/videos/') ||
+      pathname.startsWith('/staff/css/') ||
+      pathname.startsWith('/staff/js/') ||
+      pathname.startsWith('/admin/css/') ||
+      pathname.startsWith('/admin/js/') ||
+      pathname.startsWith('/admin-react/') ||
+      pathname.startsWith('/staff-react/') ||
+      pathname.endsWith('.css') ||
+      pathname.endsWith('.js') ||
+      pathname.endsWith('.svg') ||
+      pathname.endsWith('.png') ||
+      pathname.endsWith('.jpg') ||
+      pathname.endsWith('.webp') ||
+      pathname.endsWith('.mp4') ||
+      pathname.endsWith('.webm') ||
+      pathname.endsWith('.woff2') ||
+      pathname.endsWith('.woff') ||
+      pathname.endsWith('.ttf')
+    )
   ) {
     let cleanPath = pathname;
-    if (cleanPath.startsWith('/admin/v2/')) {
-      cleanPath = '/admin-v2/' + cleanPath.substring(10);
-    } else if (cleanPath.startsWith('/staff/')) {
+    if (cleanPath.startsWith('/staff/')) {
       cleanPath = cleanPath.substring(6);
     } else if (cleanPath.startsWith('/admin/')) {
       cleanPath = cleanPath.substring(6);
@@ -10742,12 +10756,12 @@ async function handleHttpRequest(req, res) {
             if (repos.auditLogs && repos.auditLogs.logChange) {
               try {
                 await repos.auditLogs.logChange({
-                  tableName: 'service_jobs',
-                  recordId: jobId,
+                  user: cancelledBy,
+                  entityType: 'service_jobs',
+                  entityId: jobId,
                   action: 'CANCEL',
-                  oldData: { status: 'prior' },
-                  newData: { status: 'cancelled', cancellation_reason: reason, cancellation_remarks: remarks },
-                  changedBy: cancelledBy
+                  oldValues: { status: 'prior' },
+                  newValues: { status: 'cancelled', cancellation_reason: reason, cancellation_remarks: remarks }
                 });
               } catch (aErr) {
                 console.warn('Audit log write error:', aErr.message);
@@ -10900,8 +10914,7 @@ async function handleHttpRequest(req, res) {
     const redirectParams = new URLSearchParams(parsedUrl.searchParams || '');
     redirectParams.delete('admin');
     const qs = redirectParams.toString();
-    const isUiLabSubpath = normPath === '/admin-v2/ui-lab' || normPath.startsWith('/admin-v2/ui-lab/') || normPath === '/admin/v2/ui-lab' || normPath.startsWith('/admin/v2/ui-lab/');
-    const targetBase = isUiLabSubpath ? '/admin/ui-lab' : '/admin';
+    const targetBase = '/admin';
     const targetUrl = qs ? `${targetBase}?${qs}` : targetBase;
     res.writeHead(302, {
       'Location': targetUrl,
@@ -10910,8 +10923,34 @@ async function handleHttpRequest(req, res) {
     return res.end();
   }
 
-  // 1c-react. React Admin V2 Portal Route (/admin/react and /admin/react/*)
+  // 1b-react-admin. Compatibility Redirect (/admin/react and /admin/react/* -> /admin and /admin/*)
   if (isReactAdminRoute) {
+    const suffix = (parsedUrl.pathname || '').replace(/^\/admin\/react(?=\/|$)/i, '').replace(/\/+$/, '');
+    const qs = (parsedUrl.searchParams || '').toString();
+    const targetUrl = `/admin${suffix || ''}${qs ? `?${qs}` : ''}`;
+    res.writeHead(302, {
+      'Location': targetUrl,
+      'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0'
+    });
+    return res.end();
+  }
+
+  // 1b-react-staff. Compatibility Redirect (/staff/react and /staff/react/* -> /staff and /staff/*; ?staff= -> /staff)
+  if (isReactStaffRoute || (normPath === '' && staffParam)) {
+    const suffix = isReactStaffRoute
+      ? (parsedUrl.pathname || '').replace(/^\/staff\/react(?=\/|$)/i, '').replace(/\/+$/, '')
+      : '';
+    const qs = (parsedUrl.searchParams || '').toString();
+    const targetUrl = `/staff${suffix || ''}${qs ? `?${qs}` : ''}`;
+    res.writeHead(302, {
+      'Location': targetUrl,
+      'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0'
+    });
+    return res.end();
+  }
+
+  // 1c. Canonical Admin Portal Route (/admin and /admin/* -> React Admin V2)
+  if (isAdminRoute) {
     const reactAdminPath = path.join(__dirname, 'public', 'admin-react', 'index.html');
     if (fs.existsSync(reactAdminPath)) {
       res.writeHead(200, {
@@ -10924,8 +10963,8 @@ async function handleHttpRequest(req, res) {
     }
   }
 
-  // 1c-react-staff. React Staff PWA Portal Route (/staff/react and /staff/react/*)
-  if (isReactStaffRoute) {
+  // 1d. Canonical Staff PWA Portal Route (/staff and /staff/* -> React Staff PWA)
+  if (isStaffRoute) {
     const reactStaffPath = path.join(__dirname, 'public', 'staff-react', 'index.html');
     if (fs.existsSync(reactStaffPath)) {
       res.writeHead(200, {
@@ -10935,20 +10974,6 @@ async function handleHttpRequest(req, res) {
         'Expires': '0'
       });
       return fs.createReadStream(reactStaffPath).pipe(res);
-    }
-  }
-
-  // 1c. Canonical Admin Portal Route (/admin serves Admin V2 directly)
-  if (isAdminRoute) {
-    const adminV2Path = path.join(__dirname, 'public', 'admin-v2', 'index.html');
-    if (fs.existsSync(adminV2Path)) {
-      res.writeHead(200, {
-        'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0',
-        'Pragma': 'no-cache',
-        'Expires': '0'
-      });
-      return fs.createReadStream(adminV2Path).pipe(res);
     }
   }
 
@@ -10970,32 +10995,12 @@ async function handleHttpRequest(req, res) {
     }
   }
 
-  // 3. Staff Portal (Index.html â€” Admin V1 retired)
-  const indexPath = path.join(__dirname, 'Index.html');
-  if (fs.existsSync(indexPath)) {
-    let content = getCachedIndexTemplate(indexPath);
-    const initialMode = 'staff';
-
-    content = content.replace(/<\?=\s*typeof\s+initialStaffId\s*!==\s*'undefined'\s*\?\s*initialStaffId\s*:\s*''\s*\?>/g, () => staffParam);
-    content = content.replace(/<\?=\s*typeof\s+initialMode\s*!==\s*'undefined'\s*\?\s*initialMode\s*:\s*'[a-zA-Z]+'\s*\?>/g, () => initialMode);
-    content = content.replace(/<\?=\s*typeof\s+webAppUrl\s*!==\s*'undefined'\s*\?\s*webAppUrl\s*:[^?]*\?>/g, '');
-
-    // Force latest asset version cache-buster across ALL routes
-    const ACTIVE_ASSET_REV = '3.7.5';
-    content = content.replace(/\/js\/staff-portal\.js(?:\?v=[^"'\s>]+)?/g, `/js/staff-portal.js?v=${ACTIVE_ASSET_REV}`);
-    content = content.replace(/\/css\/style\.css(?:\?v=[^"'\s>]+)?/g, `/css/style.css?v=${ACTIVE_ASSET_REV}`);
-
-    res.writeHead(200, {
-      'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0',
-      'Pragma': 'no-cache',
-      'Expires': '0'
-    });
-    return res.end(content);
-  }
-
-  res.writeHead(404, { 'Content-Type': 'text/plain' });
-  res.end('Index.html not found');
+  // 3. Unknown routes return explicit 404 (Legacy Admin V2 & Index.html retired from public routing)
+  res.writeHead(404, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0'
+  });
+  return res.end('<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>404 — Page Not Found | CWP Detailers</title><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="font-family:system-ui,sans-serif;background:#F5F7FB;color:#0E141B;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px"><main style="max-width:460px;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:28px;text-align:center"><h1 style="margin:0 0 8px;font-size:20px">404 — Page Not Found</h1><p style="margin:0 0 20px;color:#475569;font-size:14px">The requested page does not exist on CWP Detailers.</p><div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap"><a href="/" style="padding:10px 16px;border-radius:10px;background:#0E141B;color:#fff;text-decoration:none;font-size:13px;font-weight:600">Home</a><a href="/admin" style="padding:10px 16px;border-radius:10px;border:1px solid #cbd5e1;color:#0E141B;text-decoration:none;font-size:13px;font-weight:600">Admin Portal</a><a href="/staff" style="padding:10px 16px;border-radius:10px;border:1px solid #cbd5e1;color:#0E141B;text-decoration:none;font-size:13px;font-weight:600">Staff PWA</a></div></main></body></html>');
   } catch (err) {
     const safePath = (req && req.url ? req.url.split('?')[0] : '/');
     console.error(`[Server] Unhandled request error (${req && req.method ? req.method : 'UNKNOWN'} ${safePath}):`, err && err.message ? err.message : err);

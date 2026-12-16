@@ -1,19 +1,19 @@
 /**
  * CWP React Staff PWA — Scoped Service Worker
- * Scope: /staff/react (isolated from Vanilla /sw.js and /admin/*)
- * Cache Versioning: cwp-staff-react-v1.0.0
+ * Scope: /staff (isolated from /admin/*)
+ * Cache Versioning: cwp-staff-react-v1.1.0
  *
  * Security & Offline Invariants:
  * - Never caches /api or /api/v1/* responses, auth secrets, PINs, or KYC data.
  * - Never clears IndexedDB (cwp_staff_react_offline_v1) on activate/update.
- * - Provides offline app-shell launch for /staff/react and /staff/react/*.
+ * - Provides offline app-shell launch for /staff and /staff/*.
  */
 
-const CACHE_NAME = 'cwp-staff-react-v1.0.0';
+const CACHE_NAME = 'cwp-staff-react-v1.1.0';
 
 const SHELL_PRECACHE = [
-  '/staff/react',
-  '/staff/react/manifest.json',
+  '/staff',
+  '/staff/manifest.json',
   '/fonts/material-symbols-outlined.woff2',
   '/cwp-logo.png',
   '/icons/icon-192x192.png',
@@ -55,31 +55,30 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // NEVER cache API requests, auth endpoints, or Admin/Vanilla routes
+  // NEVER cache API requests, auth endpoints, or Admin routes
   if (
     url.pathname.startsWith('/api') ||
     url.pathname.startsWith('/admin') ||
-    url.pathname === '/staff' ||
     url.pathname === '/sw.js'
   ) {
     return;
   }
 
-  // Navigation requests under /staff/react -> Network-first with cached shell fallback
+  // Navigation requests under /staff -> Network-first with cached shell fallback
   if (req.mode === 'navigate' || (req.headers.get('accept') || '').includes('text/html')) {
-    if (!url.pathname.startsWith('/staff/react')) return;
+    if (url.pathname !== '/staff' && !url.pathname.startsWith('/staff/')) return;
     event.respondWith(
       fetch(req)
         .then((res) => {
           if (res && res.status === 200) {
             const copy = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put('/staff/react', copy)).catch(() => {});
+            caches.open(CACHE_NAME).then((cache) => cache.put('/staff', copy)).catch(() => {});
           }
           return res;
         })
         .catch(async () => {
           const cache = await caches.open(CACHE_NAME);
-          return (await cache.match(req)) || (await cache.match('/staff/react')) || Response.error();
+          return (await cache.match(req)) || (await cache.match('/staff')) || Response.error();
         })
     );
     return;
