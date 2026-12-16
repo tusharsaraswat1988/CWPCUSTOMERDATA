@@ -16,6 +16,25 @@ import {
 
 const STAGES = ['new', 'contacted', 'quoted', 'followup', 'won', 'lost'];
 
+function normalizeLeadCategory(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s || s === 'none' || s === 'no service') return 'dcc';
+  if (s.includes('solar')) return 'solar_cleaning';
+  if (s.includes('wash')) return 'car_washing';
+  if (s.includes('detail')) return 'detailing';
+  return 'dcc';
+}
+
+function parseSolarPanelCount(raw) {
+  const str = String(raw || '').trim();
+  const match = str.match(/(\d+)\s*(?:panel|panels|p\b)/i)
+    || str.match(/(?:panel|panels)\s*[:=-]?\s*(\d+)/i)
+    || str.match(/^(\d+)$/);
+  if (!match) return null;
+  const n = parseInt(match[1], 10);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
 const EMPTY_LEAD = {
   id: '',
   name: '',
@@ -64,6 +83,8 @@ export default function LeadsPage() {
   const saveLeadMutation = useMutation({
     mutationFn: async (data) => {
       const cleanPhone = String(data.phone || '').replace(/\D/g, '').slice(-10);
+      const isSolar = data.serviceCategory === 'solar_cleaning';
+      const parsedPanelCount = isSolar ? parseSolarPanelCount(data.vehicle) : null;
       const leadData = {
         id: data.id || undefined,
         customerName: data.name.trim(),
@@ -72,6 +93,7 @@ export default function LeadsPage() {
         phone: cleanPhone,
         address: data.address.trim(),
         vehicle: data.vehicle.trim(),
+        ...(parsedPanelCount ? { panelCount: parsedPanelCount } : {}),
         serviceCategory: data.serviceCategory,
         isLead: true,
         tag: 'lead',
@@ -129,14 +151,15 @@ export default function LeadsPage() {
 
   function openEdit(l) {
     setFormErrors({});
+    const rawStage = String(l.stage || l.leadStatus || 'new').toLowerCase();
     setFormState({
       id: l.id,
       name: l.name || l.customerName || '',
       phone: l.phone || l.customerNumber || '',
       address: l.address || '',
-      vehicle: l.vehicle || l.vehicleDetails || '',
-      serviceCategory: l.serviceCategory || 'dcc',
-      stage: String(l.stage || l.leadStatus || 'new').toLowerCase(),
+      vehicle: l.vehicle || l.vehicleDetails || (l.panelCount ? `${l.panelCount} panels` : ''),
+      serviceCategory: normalizeLeadCategory(l.serviceCategory || l.interestedService),
+      stage: rawStage === 'open' ? 'new' : (STAGES.includes(rawStage) ? rawStage : 'new'),
       notes: l.notes || l.leadNotes || '',
     });
     setFormOpen(true);
@@ -170,7 +193,9 @@ export default function LeadsPage() {
       render: (r) => (
         <div>
           <div className="text-xs font-semibold uppercase text-slate-700">{r.serviceCategory || 'dcc'}</div>
-          <div className="text-xs text-slate-500 truncate max-w-[180px]">{r.vehicle || r.address || '—'}</div>
+          <div className="text-xs text-slate-500 truncate max-w-[180px]">
+            {r.vehicle || (r.panelCount ? `${r.panelCount} panels` : '') || r.address || '—'}
+          </div>
         </div>
       ),
     },
@@ -314,6 +339,7 @@ export default function LeadsPage() {
               { value: 'dcc', label: 'Daily Car Cleaning' },
               { value: 'car_washing', label: 'Car Washing' },
               { value: 'solar_cleaning', label: 'Solar Cleaning' },
+              { value: 'detailing', label: 'Detailing' },
             ]}
           />
           <Select
@@ -324,6 +350,7 @@ export default function LeadsPage() {
           />
           <Input
             label="Vehicle / Asset Info"
+            placeholder={formState.serviceCategory === 'solar_cleaning' ? 'e.g. 8 panels' : 'e.g. UP 65 AB 1234 (Swift)'}
             className="sm:col-span-2"
             value={formState.vehicle}
             onChange={(e) => setFormState((s) => ({ ...s, vehicle: e.target.value }))}

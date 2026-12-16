@@ -113,6 +113,22 @@ function parseVehicleString(str) {
 }
 
 /**
+ * Extracts a positive integer solar panel count from freeform asset text
+ * such as "8 panel", "12 panels", or "10".
+ */
+function parseSolarPanelCount(raw) {
+  if (raw == null || raw === '') return null;
+  if (typeof raw === 'number') return Number.isInteger(raw) && raw > 0 ? raw : null;
+  const str = String(raw).trim();
+  const match = str.match(/(\d+)\s*(?:panel|panels|p\b)/i)
+    || str.match(/(?:panel|panels)\s*[:=-]?\s*(\d+)/i)
+    || str.match(/^(\d+)$/);
+  if (!match) return null;
+  const n = parseInt(match[1], 10);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+/**
  * Validates an Indian MoRTH vehicle registration number (Standard or BH series).
  * Returns formatted string (e.g. "UP 65 AP 5055" or "22 BH 1234 AA") or null if invalid.
  */
@@ -674,17 +690,36 @@ async function saveCustomer(custData, adminUser = 'admin') {
       try { secAddressHi = await indicService.transliterateAddress(secAddr); } catch (e) { secAddressHi = secAddr; }
     }
 
-    const leadNotes = custData.leadNotes || custData.lead_notes || custData.notes || null;
+    const rawLeadNotes = custData.leadNotes || custData.lead_notes || custData.notes || null;
     const rawCat = (custData.serviceCategory || custData.serviceType || custData.interestedService || '').trim();
     const hasService = Boolean(rawCat && rawCat.toLowerCase() !== 'none' && !custData.noService && rawCat !== 'No Service');
     const interestedService = hasService ? rawCat : 'None';
     const isSolarCustomer = hasService && /solar/i.test(interestedService);
+    const rawAssetText = (custData.vehicle || custData.vehicleDetails || '').toString().trim();
     const incomingSolarsRaw = Array.isArray(custData.solarInstallations) ? custData.solarInstallations.filter(s => s && Number(s.panelCount ?? s.panel_count) > 0) : [];
     const firstSolarPanels = incomingSolarsRaw[0] ? parseInt(incomingSolarsRaw[0].panelCount ?? incomingSolarsRaw[0].panel_count, 10) : null;
-    const customerPanelCount = firstSolarPanels || (isSolarCustomer ? (parseInt(custData.panelCount || custData.panel_count, 10) || null) : null);
+    const customerPanelCount = firstSolarPanels || (isSolarCustomer ? (parseInt(custData.panelCount || custData.panel_count, 10) || parseSolarPanelCount(rawAssetText) || null) : null);
     const customerSeaterType = isSolarCustomer ? null : (custData.seaterType || custData.seater_type || '5_seater');
     const carMake = (custData.carMake || custData.car_make || '').trim() || null;
     const carColor = (custData.carColor || custData.car_color || '').trim() || null;
+
+    const incomingLocations = Array.isArray(custData.locations) ? custData.locations.filter(l => l && (l.addressText || l.address)) : [];
+    const willHaveLocation = incomingLocations.length > 0 || Boolean(addr);
+    const assetStoredInSolar = isSolarCustomer && willHaveLocation && (incomingSolarsRaw.length > 0 || (customerPanelCount && customerPanelCount > 0));
+    const assetStoredInVehicle = !isSolarCustomer && willHaveLocation && Boolean(rawAssetText || (Array.isArray(custData.vehicles) && custData.vehicles.length > 0));
+    let effectiveNotes = custData.notes || null;
+    let leadNotes = rawLeadNotes;
+    if (isLeadRecord && rawAssetText && !assetStoredInSolar && !assetStoredInVehicle) {
+      const assetTag = `[Asset: ${rawAssetText}]`;
+      const baseNote = (effectiveNotes || '').trim();
+      effectiveNotes = baseNote ? (baseNote.includes(rawAssetText) ? baseNote : `${baseNote}\n${assetTag}`) : assetTag;
+      if (typeof leadNotes === 'string') {
+        const ln = leadNotes.trim();
+        leadNotes = ln ? (ln.includes(rawAssetText) ? ln : `${ln}\n${assetTag}`) : assetTag;
+      } else if (!leadNotes) {
+        leadNotes = assetTag;
+      }
+    }
 
     // 1. Create Customer Master
     const customer = await repos.customers.createCustomer({
@@ -693,7 +728,7 @@ async function saveCustomer(custData, adminUser = 'admin') {
       phone: normPhone,
       altPhone: custData.altPhone || null,
       email: custData.email || null,
-      notes: custData.notes || null,
+      notes: effectiveNotes,
       sourceSheetName: isLeadRecord ? 'Leads' : (custData.sheetName || 'Daily Clean'),
       sourceRowIndex: 0,
       isActive: true,
@@ -711,7 +746,6 @@ async function saveCustomer(custData, adminUser = 'admin') {
 
     // 2. Create Service Locations (Multi-Location System)
     let primaryLocation = null;
-    const incomingLocations = Array.isArray(custData.locations) ? custData.locations.filter(l => l && (l.addressText || l.address)) : [];
 
     if (incomingLocations.length > 0) {
       const hasExplicitPrimary = incomingLocations.some(l => l.isPrimary || l.is_primary);
@@ -858,7 +892,7 @@ async function saveCustomer(custData, adminUser = 'admin') {
         }, client);
         createdVehicles.push(veh);
       }
-    } else {
+    } else if (!isSolarCustomer) {
       const rawVehicles = [];
       if (custData.vehicle || custData.vehicleDetails) {
         rawVehicles.push({
@@ -882,7 +916,7 @@ async function saveCustomer(custData, adminUser = 'admin') {
       for (let i = 0; i < rawVehicles.length; i++) {
         const vItem = rawVehicles[i];
         const parsed = parseVehicleString(vItem.raw);
-        if (parsed.reg) {
+        if (parsed.reg && (primaryLocation || !isLeadRecord)) {
           const veh = await repos.vehicles.createVehicle({
             customerId: customer.id,
             defaultLocationId: primaryLocation?.id || null,
@@ -893,7 +927,7 @@ async function saveCustomer(custData, adminUser = 'admin') {
             isActive: true,
             carMake,
             carColor,
-            seaterType: customerSeaterType
+            seaterType: customerSeaterType || '5_seater'
           }, client);
           createdVehicles.push(veh);
         }
@@ -906,7 +940,7 @@ async function saveCustomer(custData, adminUser = 'admin') {
       const solarItemsToCreate = incomingSolarsRaw.length > 0
         ? incomingSolarsRaw
         : ((isSolarCustomer && customerPanelCount && customerPanelCount > 0)
-            ? [{ panelCount: customerPanelCount, kwLoad: custData.kwLoad ?? custData.kw_load ?? null, notes: custData.solarNotes || null }]
+            ? [{ panelCount: customerPanelCount, kwLoad: custData.kwLoad ?? custData.kw_load ?? null, notes: custData.solarNotes || rawAssetText || null }]
             : []);
 
       for (const sItem of solarItemsToCreate) {
@@ -3119,7 +3153,11 @@ async function updateLead(leadData, adminUser = 'admin') {
     const finalNotes = leadData.leadNotes !== undefined ? leadData.leadNotes : (leadData.notes !== undefined ? leadData.notes : customer.lead_notes || customer.notes);
     const carMakeVal = leadData.carMake !== undefined ? leadData.carMake : leadData.car_make;
     const carColorVal = leadData.carColor !== undefined ? leadData.carColor : leadData.car_color;
-    const interestedService = leadData.serviceCategory || leadData.interestedService || leadData.serviceType || customer.interested_service || 'Daily Car Cleaning';
+    const rawCat = (leadData.serviceCategory || leadData.interestedService || leadData.serviceType || customer.interested_service || 'Daily Car Cleaning').toString().trim();
+    const interestedService = rawCat && rawCat.toLowerCase() !== 'none' && rawCat !== 'No Service'
+      ? (CANONICAL_CATEGORIES[resolveCanonicalCategory(rawCat)]?.name || rawCat)
+      : 'None';
+    const isSolarLead = /solar/i.test(interestedService);
     const leadStage = (leadData.leadStatus || leadData.stage || customer.lead_status || 'open').toString().trim().toLowerCase();
 
     // 1. Update customer record
@@ -3158,9 +3196,28 @@ async function updateLead(leadData, adminUser = 'admin') {
       }
     }
 
-    // 3. Update / Upsert Vehicle
+    // 3. Update / Upsert Vehicle or Solar Installation
     const rawVeh = (leadData.vehicle || leadData.vehicleDetails || '').toString().trim();
-    if (rawVeh || carMakeVal || carColorVal) {
+    if (isSolarLead) {
+      const parsedPanelCount = parseInt(leadData.panelCount || leadData.panel_count, 10) || parseSolarPanelCount(rawVeh) || null;
+      if (parsedPanelCount && parsedPanelCount > 0 && primaryLoc) {
+        const existingSolars = await repos.solarInstallations.findByCustomerId(customer.id, { client });
+        if (existingSolars.length > 0) {
+          await repos.solarInstallations.updateSolarInstallation(existingSolars[0].id, {
+            locationId: primaryLoc.id,
+            panelCount: parsedPanelCount,
+            notes: rawVeh || existingSolars[0].notes
+          }, client);
+        } else {
+          await repos.solarInstallations.createSolarInstallation({
+            customerId: customer.id,
+            locationId: primaryLoc.id,
+            panelCount: parsedPanelCount,
+            notes: rawVeh || null
+          }, client);
+        }
+      }
+    } else if (rawVeh || carMakeVal || carColorVal) {
       const parsed = parseVehicleString(rawVeh);
       const existingVehs = await repos.vehicles.findByCustomerId(customer.id, { client });
       if (existingVehs.length > 0) {
