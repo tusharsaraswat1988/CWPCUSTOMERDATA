@@ -35,6 +35,9 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
   if (subPath === '/me/today' && method === 'GET') {
     orgScopeService.assertPermission(scope, 'ops.attendance.self');
     const staffId = scope.staffId || authContext.actor.staffId;
+    if (!staffId) {
+      return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    }
     const today = (query && query.get('date')) || operationalCalendarService.formatIstDate();
     const profile = wf.store.staff.has(staffId) ? wf.getStaffProfile({ staffId, scope }) : null;
     const myAttendance = att.listAttendance({ staffId, startDate: today, endDate: today, scope });
@@ -57,6 +60,9 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
   if (subPath === '/me/assignments' && method === 'GET') {
     orgScopeService.assertPermission(scope, 'ops.attendance.self');
     const staffId = scope.staffId || authContext.actor.staffId;
+    if (!staffId) {
+      return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    }
     const assignments = ops.listMyAssignments({ staffId, date: query && query.get('date') });
     return sendSuccess(res, { assignments });
   }
@@ -64,14 +70,21 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
   if (method === 'POST' && subPath.startsWith('/me/assignments/') && subPath.endsWith('/accept')) {
     orgScopeService.assertPermission(scope, 'workforce.operations.self');
     const staffId = scope.staffId || authContext.actor.staffId;
+    if (!staffId) {
+      return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    }
     const assignmentId = subPath.slice('/me/assignments/'.length, -'/accept'.length);
     const updated = ops.acceptAssignment({ assignmentId, staffId, scope });
     return sendSuccess(res, { assignment: updated });
   }
 
   if (method === 'POST' && subPath === '/me/attendance/checkin') {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
     const body = await readJsonBody(req);
     const staffId = scope.staffId || authContext.actor.staffId;
+    if (!staffId) {
+      return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    }
     const record = att.checkIn({
       staffId,
       attendanceDate: body.attendanceDate || operationalCalendarService.formatIstDate(),
@@ -86,8 +99,12 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
   }
 
   if (method === 'POST' && subPath === '/me/attendance/checkout') {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
     const body = await readJsonBody(req);
     const staffId = scope.staffId || authContext.actor.staffId;
+    if (!staffId) {
+      return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    }
     const record = att.checkOut({
       staffId,
       attendanceDate: body.attendanceDate || operationalCalendarService.formatIstDate(),
@@ -178,6 +195,31 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     const body = await readJsonBody(req);
     const record = att.verifyAttendance({ ...body, actor: actorName, scope });
     return sendSuccess(res, { attendance: record });
+  }
+
+  if (method === 'GET' && subPath === '/training-sessions') {
+    orgScopeService.assertPermission(scope, 'ops.attendance.manage');
+    const businessUnitId = query && query.get('businessUnitId');
+    if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
+    const sessions = att.listTrainingSessions({
+      staffId: query && query.get('staffId'),
+      businessUnitId,
+      scope
+    });
+    return sendSuccess(res, { sessions });
+  }
+
+  if (method === 'POST' && subPath === '/training-sessions') {
+    const body = await readJsonBody(req);
+    const session = att.createTrainingSession({ ...body, actor: actorName, scope });
+    return sendSuccess(res, { session }, 201);
+  }
+
+  if (method === 'POST' && subPath.startsWith('/training-sessions/') && subPath.endsWith('/cancel')) {
+    const sessionId = subPath.slice('/training-sessions/'.length, -'/cancel'.length);
+    const body = await readJsonBody(req);
+    const session = att.cancelTrainingSession({ ...body, sessionId, actor: actorName, scope });
+    return sendSuccess(res, { session });
   }
 
   if (method === 'POST' && subPath === '/leave-requests') {

@@ -8,6 +8,10 @@ export const PricingPackagesPage = React.lazy(() => import('../modules/PricingPa
 export const BookingsPage = React.lazy(() => import('../modules/BookingsPage'));
 export const OperationsPage = React.lazy(() => import('../modules/OperationsPage'));
 export const ContractsPage = React.lazy(() => import('../modules/ContractsPage'));
+export const StaffPage = React.lazy(() => import('../modules/StaffPage'));
+export const FinancePage = React.lazy(() => import('../modules/FinancePage'));
+export const PayrollPage = React.lazy(() => import('../modules/PayrollPage'));
+export const SecuritySettingsPage = React.lazy(() => import('../modules/SecuritySettingsPage'));
 
 /**
  * Approved Information Architecture (SOT §11.2 / Stage 10.1):
@@ -137,7 +141,7 @@ export const ROUTE_REGISTRY = [
     title: 'Staff & Attendance',
     subtitle: 'Staff roster, designations, shifts & workforce attendance',
     icon: 'badge',
-    engine: 'vanilla',
+    engine: 'react',
     vanillaTab: 'staff',
     permission: [
       'workforce.staff.read',
@@ -146,6 +150,7 @@ export const ROUTE_REGISTRY = [
       'workforce.attendance.verify',
       'workforce.leave.approve',
     ],
+    component: StaffPage,
     quickLinks: [
       { label: 'Staff Roster', tab: 'staff' },
       { label: 'Workforce & Attendance', tab: 'workforcePayroll' },
@@ -158,7 +163,7 @@ export const ROUTE_REGISTRY = [
     title: 'Finance & Billing',
     subtitle: 'Payments, verification queue, GST invoices, receivables & reconciliation',
     icon: 'receipt_long',
-    engine: 'vanilla',
+    engine: 'react',
     vanillaTab: 'financeSuite',
     permission: [
       'finance.ar.view',
@@ -167,6 +172,7 @@ export const ROUTE_REGISTRY = [
       'finance.refund.approve',
       'finance.gst.policy.manage',
     ],
+    component: FinancePage,
     quickLinks: [
       { label: 'Payments & Credit', tab: 'payments' },
       { label: 'GST Invoices & AR', tab: 'financeSuite' },
@@ -179,9 +185,10 @@ export const ROUTE_REGISTRY = [
     title: 'Payroll',
     subtitle: 'Compensation rules, payroll runs & salary settlement',
     icon: 'engineering',
-    engine: 'vanilla',
+    engine: 'react',
     vanillaTab: 'workforcePayroll',
     permission: 'workforce.payroll.view',
+    component: PayrollPage,
     quickLinks: [{ label: 'Open Workforce & Payroll', tab: 'workforcePayroll' }],
   },
   {
@@ -191,9 +198,10 @@ export const ROUTE_REGISTRY = [
     title: 'Security & Settings',
     subtitle: 'Admin security center, trusted devices, active sessions & org settings',
     icon: 'shield',
-    engine: 'vanilla',
+    engine: 'react',
     vanillaTab: 'security',
     permission: ['admin.users.manage', 'org.bu.manage'],
+    component: SecuritySettingsPage,
     quickLinks: [{ label: 'Security & Devices', tab: 'security' }],
   },
 ];

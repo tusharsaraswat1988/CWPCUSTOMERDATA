@@ -14,6 +14,7 @@ export default function AttendancePage() {
   const [photoBase64, setPhotoBase64] = useState('');
   const [mimeType, setMimeType] = useState('image/jpeg');
   const [submitting, setSubmitting] = useState(false);
+  const [gpsStatusMsg, setGpsStatusMsg] = useState('');
 
   const attQuery = useQuery({
     queryKey: ['staff-attendance', staff?.staffId],
@@ -44,16 +45,29 @@ export default function AttendancePage() {
   }
 
   async function captureGps() {
-    if (typeof navigator === 'undefined' || !navigator.geolocation) return { latitude: null, longitude: null, accuracyMeters: null };
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setGpsStatusMsg('GPS unavailable on this browser — punch recorded without coordinates.');
+      return { latitude: null, longitude: null, accuracyMeters: null };
+    }
     return new Promise((resolve) => {
       navigator.geolocation.getCurrentPosition(
-        (pos) =>
+        (pos) => {
+          const acc = Math.round(pos.coords.accuracy || 0);
+          setGpsStatusMsg(acc > 0 ? `GPS captured (±${acc}m)` : 'GPS captured');
           resolve({
             latitude: pos.coords.latitude,
             longitude: pos.coords.longitude,
-            accuracyMeters: Math.round(pos.coords.accuracy || 0),
-          }),
-        () => resolve({ latitude: null, longitude: null, accuracyMeters: null }),
+            accuracyMeters: acc,
+          });
+        },
+        (err) => {
+          if (err && err.code === 1) {
+            setGpsStatusMsg('Location permission denied — punch recorded without GPS coordinates.');
+          } else {
+            setGpsStatusMsg('GPS signal unavailable — punch recorded without coordinates.');
+          }
+          resolve({ latitude: null, longitude: null, accuracyMeters: null });
+        },
         { enableHighAccuracy: true, timeout: 4000, maximumAge: 60000 }
       );
     });
@@ -148,6 +162,11 @@ export default function AttendancePage() {
         {staff?.weeklyOff && (
           <p className="text-xs text-slate-600 mt-3">
             Weekly Off: <strong className="text-slate-900">{staff.weeklyOff}</strong>
+          </p>
+        )}
+        {gpsStatusMsg && (
+          <p className="text-xs text-slate-600 mt-2" role="status">
+            {gpsStatusMsg}
           </p>
         )}
       </Card>

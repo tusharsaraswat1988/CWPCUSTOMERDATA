@@ -7,7 +7,8 @@
         "node": ">=18.0.0"
     },
     "scripts": {
-        "start": "node migrations/migrate.js && node server.js",
+        "start": "node server.js",
+        "migrate": "node migrations/migrate.js",
         "predev": "node scripts/clean-port.js",
         "dev": "node server.js",
         "dev:admin": "npx vite --config vite.config.js",

@@ -110,8 +110,10 @@ async function runTests() {
 
     // 1. Security Headers & Static Admin V2 HTML check
     console.log('\n--- 1. Security Headers & Environment-Only Password UI Check ---');
-    const htmlRes = await makeRequest('/admin-v2', 'GET');
-    check(htmlRes.statusCode === 200, 'GET /admin-v2 returns 200');
+    const redirectRes = await makeRequest('/admin-v2', 'GET');
+    check(redirectRes.statusCode === 302 && redirectRes.headers['location'] === '/admin', 'GET /admin-v2 redirects (302) to canonical /admin');
+    const htmlRes = await makeRequest('/admin', 'GET');
+    check(htmlRes.statusCode === 200, 'GET /admin returns 200');
     check(htmlRes.headers['x-content-type-options'] === 'nosniff', 'X-Content-Type-Options: nosniff present');
     check(htmlRes.headers['x-frame-options'] === 'SAMEORIGIN', 'X-Frame-Options: SAMEORIGIN present');
     check(!!htmlRes.headers['referrer-policy'], 'Referrer-Policy header present');
@@ -138,13 +140,13 @@ async function runTests() {
     check(setCookies1.some(c => c.startsWith('cwp_adm_dev=') && c.includes('HttpOnly')), 'cwp_adm_dev has HttpOnly flag');
     check(!JSON.stringify(login1.json).includes(jar1.cwp_adm_dev), 'Raw device token is NOT exposed in API JSON response');
 
-    // 3. Removed updateAdminPassword action
+    // 3. Removed updateAdminPassword action (blocked by default-deny policy gate)
     console.log('\n--- 3. Environment-Only Password Enforcement ---');
     const pwRes = await makeRequest('/api', 'POST', {
       'Cookie': formatCookieHeader(jar1),
       'X-CSRF-Token': jar1.cwp_csrf
     }, { action: 'updateAdminPassword', newPassword: 'NewHackPassword123' });
-    check(pwRes.statusCode === 400 && pwRes.json && pwRes.json.success === false, 'updateAdminPassword is removed (400 unsupported action)');
+    check(pwRes.statusCode === 403 && pwRes.json && pwRes.json.success === false, 'updateAdminPassword is blocked by default-deny policy gate (403)');
 
     // 4. CSRF Protection & API Authorization
     console.log('\n--- 4. CSRF Protection & API Authorization ---');
@@ -154,11 +156,14 @@ async function runTests() {
     const backfillUnauth = await makeRequest('/api', 'POST', {}, { action: 'backfillHindi' });
     check(backfillUnauth.statusCode === 401, 'Unauthenticated backfillHindi rejected (401)');
 
+    const unauthOverview = await makeRequest('/api', 'POST', {}, { action: 'getAdminSecurityOverview' });
+    check(unauthOverview.statusCode === 401, 'Unauthenticated getAdminSecurityOverview rejected (401)');
+
     const staffTok = serverModule.createStaffSession('STF99', 'Staff Test', '9999999999');
     const staffAdminRes = await makeRequest('/api', 'POST', {
       'Authorization': `Bearer ${staffTok}`
     }, { action: 'getAdminSecurityOverview' });
-    check(staffAdminRes.statusCode === 401, 'Staff token rejected on admin-only getAdminSecurityOverview (401)');
+    check(staffAdminRes.statusCode === 403 && staffAdminRes.json && staffAdminRes.json.success === false, 'Staff token rejected on admin-only getAdminSecurityOverview (403 Forbidden)');
 
     const noCsrfMutation = await makeRequest('/api', 'POST', {
       'Cookie': formatCookieHeader(jar1)

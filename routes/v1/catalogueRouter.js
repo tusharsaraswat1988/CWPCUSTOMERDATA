@@ -8,6 +8,8 @@ const orgScopeService = require('../../services/orgScopeService');
 const catalogueService = require('../../services/catalogueService');
 const pricingService = require('../../services/pricingService');
 const entitlementService = require('../../services/entitlementService');
+const defaultDb = require('../../db');
+const { createCatalogueEntitlementsPgRepo } = require('../../db/repositories/catalogueEntitlementsPgRepo');
 
 const defaultCatalogueEngine = catalogueService.createCatalogueEngine();
 const defaultEntitlementEngine = entitlementService.createEntitlementEngine();
@@ -22,6 +24,9 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
 
   const scope = authContext.scope || orgScopeService.buildActorScope(authContext.actor);
   const actorName = scope.username || 'admin';
+  const db = deps.db || defaultDb;
+  const usePg = !deps.catalogueEngine && !deps.entitlementEngine && db && typeof db.isConfigured === 'function' && db.isConfigured();
+  const catPg = usePg ? createCatalogueEntitlementsPgRepo({ db }) : null;
   const cat = deps.catalogueEngine || defaultCatalogueEngine;
   const ent = deps.entitlementEngine || defaultEntitlementEngine;
 
@@ -30,6 +35,17 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
     orgScopeService.assertPermission(scope, 'org.read');
     const cityId = query && query.get('cityId');
     if (cityId) orgScopeService.assertCityAccess(scope, cityId, query.get('businessUnitId') || null);
+    if (usePg) {
+      const r = await db.query(
+        `SELECT s.*, COALESCE(json_agg(sv.*) FILTER (WHERE sv.id IS NOT NULL), '[]') AS versions
+         FROM public.services s
+         LEFT JOIN public.service_versions sv ON sv.service_id = s.id
+         WHERE s.is_active = TRUE
+         GROUP BY s.id
+         ORDER BY s.sort_order ASC, s.name ASC`
+      );
+      return sendSuccess(res, { services: r.rows, persistenceMode: 'postgresql' });
+    }
     const items = cat.listPublishedServices({ cityId: cityId || null });
     return sendSuccess(res, { services: items });
   }
@@ -38,6 +54,10 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
   if (method === 'POST' && subPath === '/services') {
     orgScopeService.assertPermission(scope, 'ops.bookings.manage');
     const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    if (usePg) {
+      const version = await catPg.createServiceVersion(body);
+      return sendSuccess(res, { version }, 201);
+    }
     const version = cat.createServiceDraft({ ...body, actor: actorName });
     return sendSuccess(res, { version }, 201);
   }
@@ -50,6 +70,14 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
     }
     const versionId = decodeURIComponent(pubSvcMatch[1]);
     const body = await readJsonBody(req);
+    if (usePg) {
+      const r = await db.query(
+        `UPDATE public.service_versions SET status = 'published', published_at = CURRENT_TIMESTAMP, published_by = $1 WHERE id = $2 RETURNING *`,
+        [actorName, versionId]
+      );
+      if (!r.rows[0]) return sendError(res, 'Service version not found', 404, 'NOT_FOUND');
+      return sendSuccess(res, { version: r.rows[0] });
+    }
     const version = cat.publishServiceVersion(versionId, { actor: actorName, supersedeOverlapping: !!body.supersedeOverlapping });
     return sendSuccess(res, { version });
   }
@@ -59,6 +87,17 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
     orgScopeService.assertPermission(scope, 'org.read');
     const cityId = query && query.get('cityId');
     if (cityId) orgScopeService.assertCityAccess(scope, cityId, query.get('businessUnitId') || null);
+    if (usePg) {
+      const r = await db.query(
+        `SELECT p.*, COALESCE(json_agg(pv.*) FILTER (WHERE pv.id IS NOT NULL), '[]') AS versions
+         FROM public.packages p
+         LEFT JOIN public.package_versions pv ON pv.package_id = p.id
+         WHERE p.is_active = TRUE
+         GROUP BY p.id
+         ORDER BY p.name ASC`
+      );
+      return sendSuccess(res, { packages: r.rows, persistenceMode: 'postgresql' });
+    }
     const items = cat.listPublishedPackages({ cityId: cityId || null });
     return sendSuccess(res, { packages: items });
   }
@@ -67,6 +106,10 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
   if (method === 'POST' && subPath === '/packages') {
     orgScopeService.assertPermission(scope, 'ops.bookings.manage');
     const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    if (usePg) {
+      const version = await catPg.createPackageVersion(body);
+      return sendSuccess(res, { version }, 201);
+    }
     const version = cat.createPackageDraft({ ...body, actor: actorName });
     return sendSuccess(res, { version }, 201);
   }
@@ -79,6 +122,14 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
     }
     const versionId = decodeURIComponent(pubPkgMatch[1]);
     const body = await readJsonBody(req);
+    if (usePg) {
+      const r = await db.query(
+        `UPDATE public.package_versions SET status = 'published', published_at = CURRENT_TIMESTAMP, published_by = $1 WHERE id = $2 RETURNING *`,
+        [actorName, versionId]
+      );
+      if (!r.rows[0]) return sendError(res, 'Package version not found', 404, 'NOT_FOUND');
+      return sendSuccess(res, { version: r.rows[0] });
+    }
     const version = cat.publishPackageVersion(versionId, { actor: actorName, supersedeOverlapping: !!body.supersedeOverlapping });
     return sendSuccess(res, { version });
   }
@@ -88,6 +139,16 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
     orgScopeService.assertPermission(scope, 'org.read');
     const cityId = query && query.get('cityId');
     if (cityId) orgScopeService.assertCityAccess(scope, cityId, query.get('businessUnitId') || null);
+    if (usePg) {
+      const r = await db.query(
+        `SELECT a.*, COALESCE(json_agg(av.*) FILTER (WHERE av.id IS NOT NULL), '[]') AS versions
+         FROM public.addons a
+         LEFT JOIN public.addon_versions av ON av.addon_id = a.id
+         GROUP BY a.id
+         ORDER BY a.name ASC`
+      );
+      return sendSuccess(res, { addons: r.rows, persistenceMode: 'postgresql' });
+    }
     const items = cat.listPublishedAddons({ cityId: cityId || null });
     return sendSuccess(res, { addons: items });
   }
@@ -96,6 +157,10 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
   if (method === 'POST' && subPath === '/addons') {
     orgScopeService.assertPermission(scope, 'ops.bookings.manage');
     const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    if (usePg) {
+      const version = await catPg.createAddonVersion(body);
+      return sendSuccess(res, { version }, 201);
+    }
     const version = cat.createAddonDraft({ ...body, actor: actorName });
     return sendSuccess(res, { version }, 201);
   }

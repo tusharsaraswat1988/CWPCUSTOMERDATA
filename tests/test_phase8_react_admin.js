@@ -58,7 +58,9 @@ function run() {
   assert.ok(!registrySrc.includes('ui-lab'), 'UI Playground (ui-lab) must be removed from production React navigation');
   assert.ok(!/crm\.customers\.view|crm\.leads\.view|catalogue\.view|bookings\.view|contracts\.view|ops\.execution\.view|workforce\.staff\.view|finance\.ledger\.view/.test(registrySrc),
     'Route registry must not use obsolete .view permission keys');
-  assert.ok(registrySrc.includes("engine: 'vanilla'"), 'Non-migrated modules must bridge cleanly to vanilla');
+  assert.strictEqual((registrySrc.match(/engine:\s*'react'/g) || []).length, 12, 'All 12 Admin React routes must execute natively in React (Stage 10.3 complete)');
+  assert.ok(registrySrc.includes("vanillaTab: 'staff'") && registrySrc.includes("vanillaTab: 'financeSuite'") && registrySrc.includes("vanillaTab: 'workforcePayroll'") && registrySrc.includes("vanillaTab: 'security'"),
+    'All migrated routes must preserve vanillaTab coexistence metadata');
   console.log('  PASS: 4. Route registry, lazy loaders, IA groups & D-17 permission guards verified');
 
   // 5. Auth & CSRF integration (zero localStorage token storage)

@@ -35,7 +35,7 @@ export function StaffLoginGate() {
             className="w-14 h-14 mx-auto rounded-2xl bg-[#0E141B] p-1.5 object-contain mb-3"
           />
           <h1 className="text-xl font-bold text-slate-900">CWP Staff Login</h1>
-          <p className="text-xs text-slate-500 mt-1">Sign in with your registered mobile &amp; 6-digit PIN</p>
+          <p className="text-xs text-slate-500 mt-1">Sign in with your registered mobile &amp; 4–6 digit PIN</p>
         </div>
 
         {(inactiveNotice || lockReason || error) && (

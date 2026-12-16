@@ -1,1 +1,1 @@
-web: node migrations/migrate.js && node server.js
+web: node server.js

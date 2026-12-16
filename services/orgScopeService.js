@@ -234,13 +234,17 @@ function assertContainmentChain({ businessUnit = null, city = null, zone = null,
  * Never infers sibling city access from Business Unit alone for city_manager.
  */
 function buildActorScope(actor = {}) {
-  const role = normalizeRole(actor.role || actor.adminRole);
+  const isStaffActor = actor.userType === 'staff' || actor.actorType === 'staff' || Boolean(actor.staffId && !actor.adminId && !actor.adminRole);
+  const rawRole = actor.role || actor.adminRole || (isStaffActor ? 'staff' : '');
+  const role = normalizeRole(rawRole);
   const isSuperadmin = role === 'superadmin';
   const toSet = (arr) => new Set((Array.isArray(arr) ? arr : []).filter(Boolean).map(String));
+  const resolvedStaffId = actor.staffId || (isStaffActor ? (actor.staffCode || actor.id) : null) || null;
 
   return {
-    actorType: actor.actorType || (actor.staffId ? 'staff' : 'admin'),
-    actorId: actor.id || actor.adminId || actor.staffId || null,
+    actorType: actor.actorType || (isStaffActor ? 'staff' : 'admin'),
+    actorId: actor.id || actor.adminId || resolvedStaffId || null,
+    staffId: resolvedStaffId ? String(resolvedStaffId) : null,
     username: actor.username || actor.name || null,
     role,
     isSuperadmin,

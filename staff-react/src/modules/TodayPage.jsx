@@ -30,17 +30,26 @@ export default function TodayPage() {
     if (item.payload?.jobId) queuedByJob.set(String(item.payload.jobId), item);
   }
 
-  const completedDcc = dccJobs.filter((j) => {
+  const isDccHandled = (j) => {
     const st = String(j.status || '').toLowerCase();
-    return st === 'completed' || st === 'verified' || j.completedToday || queuedByVehicle.has(String(j.vehicleId));
-  }).length;
+    return (
+      st === 'completed' ||
+      st === 'verified' ||
+      st === 'car_not_available' ||
+      st === 'car_not_present' ||
+      st === 'customer_skipped' ||
+      st === 'missed' ||
+      Boolean(j.completedToday) ||
+      Boolean(j.carNotAvailable) ||
+      queuedByVehicle.has(String(j.vehicleId))
+    );
+  };
+
+  const completedDcc = dccJobs.filter(isDccHandled).length;
   const totalDcc = dccJobs.length;
   const pct = totalDcc > 0 ? Math.round((completedDcc / totalDcc) * 100) : 0;
 
-  const nextDccStop = dccJobs.find((j) => {
-    const st = String(j.status || '').toLowerCase();
-    return st !== 'completed' && st !== 'verified' && !j.completedToday && !queuedByVehicle.has(String(j.vehicleId));
-  });
+  const nextDccStop = dccJobs.find((j) => !isDccHandled(j));
   const nextSpecialJob = otherJobs.find((j) => {
     const st = String(j.status || '').toLowerCase();
     return st !== 'completed' && st !== 'verified' && st !== 'cancelled' && !queuedByJob.has(String(j.jobId || j.id));

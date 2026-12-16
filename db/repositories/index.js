@@ -30,5 +30,10 @@ module.exports = {
   authRateLimits: require('./authRateLimitsRepo'),
   jobExecutionLogs: require('./jobExecutionLogsRepo'),
   outbox: require('./outboxRepo'),
-  entitlements: require('./entitlementsRepo')
+  entitlements: require('./entitlementsRepo'),
+  catalogueEntitlementsPg: require('./catalogueEntitlementsPgRepo'),
+  bookingCalendarPg: require('./bookingCalendarPgRepo'),
+  contractsPg: require('./contractsPgRepo'),
+  financeGstPg: require('./financeGstPgRepo'),
+  workforcePayrollPg: require('./workforcePayrollPgRepo')
 };

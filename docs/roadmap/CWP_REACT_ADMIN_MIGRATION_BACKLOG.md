@@ -5,6 +5,8 @@
 **Scope:** Reconcile Phase 8 React Admin implementation (`admin-react/` -> `/admin/react`) against Vanilla Admin V2 (`public/admin-v2/` -> `/admin`) and Source of Truth Phase 10 requirements.  
 **Constraint:** Do **not** remove or disable Vanilla Admin V2 until full functional parity and verification are complete.
 
+> **Stage 10.3 Update (`2026-12-16`):** All **12/12 routes** in `admin-react/src/shell/routeRegistry.js` now execute natively in React (`engine: 'react'`), including the four Stage 10.3 modules (`StaffPage.jsx`, `FinancePage.jsx`, `PayrollPage.jsx`, `SecuritySettingsPage.jsx`) with preserved `vanillaTab` coexistence. Production build: **116 modules** (`public/admin-react/`). In-memory Phase 3–7 capabilities (`050`, `052`–`056`) remain honestly badged `Not Integrated` pending Track B PostgreSQL repository adapters.
+
 ---
 
 ## 1. Current React Admin Baseline (Verified)

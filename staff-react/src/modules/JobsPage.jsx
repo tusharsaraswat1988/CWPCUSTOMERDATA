@@ -158,6 +158,10 @@ export default function JobsPage() {
     e.preventDefault();
     if (!specialCompleteTarget || busyJobId) return;
     const jId = String(specialCompleteTarget.jobId || specialCompleteTarget.id);
+    if (queueByJob.has(jId)) {
+      toast.warning('This job completion is already queued for sync.');
+      return;
+    }
     if (!specialPhotoBase64) {
       toast.warning('Add at least one after-service photo.');
       return;
@@ -204,6 +208,10 @@ export default function JobsPage() {
     e.preventDefault();
     if (!exceptionTarget || busyJobId) return;
     const jId = String(exceptionTarget.jobId || exceptionTarget.id);
+    if (queueByJob.has(jId)) {
+      toast.warning('An exception for this job is already queued for sync.');
+      return;
+    }
     setBusyJobId(jId);
     try {
       const payload = {
@@ -392,6 +400,7 @@ export default function JobsPage() {
                         variant="secondary"
                         size="md"
                         loading={busyJobId === jId}
+                        disabled={!isOnline}
                         onClick={() => transitionSpecialJob(job, 'enrollSpecialJob', 'Job accepted!')}
                       >
                         Accept

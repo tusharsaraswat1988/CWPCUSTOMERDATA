@@ -45,7 +45,7 @@ function AuthenticatedWorkspace() {
 
   return (
     <AdminShell activeRoute={activeRoute}>
-      <ErrorBoundary>
+      <ErrorBoundary key={activeRoute.id}>
         <Suspense fallback={<ModuleFallback />}>
           <Switch>
             <Route path="/">

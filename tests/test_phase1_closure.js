@@ -449,13 +449,23 @@ async function main() {
       const rAdminGet = await postApi({ action: 'getBookings' }, { Authorization: `Bearer ${adminTok}` });
       assert.strictEqual(rAdminGet.status, 200);
 
-      // Test updateBooking validation & missing-booking 404 (mocking repos.bookings & db.isConfigured if needed)
+      // Test updateBooking validation & missing-booking 404 (mocking repos.bookings, db & bookingService)
       const origFindById = repos.bookings.findById;
       const origUpdateBooking = repos.bookings.updateBooking;
       const origDbConfigured = db.isConfigured;
+      const origWithTransaction = db.withTransaction;
+      const origDeallocate = bookingService.deallocateBookingOperationalState;
       let lastUpdateArgs = null;
       try {
         db.isConfigured = () => true;
+        db.withTransaction = async (cb) => cb({ query: async () => ({ rows: [], rowCount: 0 }) });
+        bookingService.deallocateBookingOperationalState = async () => ({
+          cancelledJobs: 0,
+          stoppedSubscriptions: 0,
+          cancelledDccDailyJobs: 0,
+          removedRouteStops: 0,
+          relinkedToBookingId: null
+        });
         repos.bookings.findById = async (id) => {
           if (id === '77777777-7777-4777-8777-777777777777') {
             return { id, status: 'active', payment_status: 'unpaid', total_amount: 500 };
@@ -498,6 +508,8 @@ async function main() {
         repos.bookings.findById = origFindById;
         repos.bookings.updateBooking = origUpdateBooking;
         db.isConfigured = origDbConfigured;
+        db.withTransaction = origWithTransaction;
+        bookingService.deallocateBookingOperationalState = origDeallocate;
       }
 
       // Test getStaffServiceHistory cross-staff isolation

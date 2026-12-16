@@ -38,6 +38,7 @@ function createInMemoryAttendanceStore() {
     ]),
     leaveRequests: new Map(),
     correctionRequests: new Map(),
+    trainingSessions: new Map(),
     auditEvents: []
   };
 }
@@ -530,28 +531,94 @@ function createAttendanceShiftService({ store = createInMemoryAttendanceStore(),
     return { ...corr };
   }
 
-  function verifyAttendance({ staffId, attendanceDate, actor = 'supervisor', scope = null }) {
+  function createTrainingSession({ staffId, plannedDays, startDate, endDate = null, title = 'Field Training', actor = 'admin', scope = null }) {
+    const staff = getStaffOrThrow(staffId);
+    if (scope) {
+      orgScopeService.assertPermission(scope, 'ops.attendance.manage');
+      if (staff.businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, staff.businessUnitId);
+    }
+    const days = Number(plannedDays);
+    if (!Number.isInteger(days) || days <= 0) {
+      throw createAttendanceError('plannedDays must be a positive integer', 400, 'INVALID_PLANNED_DAYS');
+    }
+    if (!startDate) {
+      throw createAttendanceError('startDate is required', 400, 'INVALID_TRAINING_DATES');
+    }
+    if (endDate && endDate < startDate) {
+      throw createAttendanceError('endDate must be >= startDate', 400, 'INVALID_TRAINING_DATES');
+    }
+    const session = {
+      id: crypto.randomUUID(),
+      staffId,
+      businessUnitId: staff.businessUnitId,
+      cityId: staff.cityId,
+      title: String(title || 'Field Training').trim(),
+      plannedDays: days,
+      startDate,
+      endDate: endDate || operationalCalendarService.addDaysIst(startDate, days - 1),
+      status: 'planned',
+      createdBy: actor,
+      createdAt: new Date().toISOString()
+    };
+    store.trainingSessions.set(session.id, session);
+    return { ...session };
+  }
+
+  function cancelTrainingSession({ sessionId, reason = null, actor = 'admin', scope = null }) {
+    const session = store.trainingSessions.get(sessionId);
+    if (!session) throw createAttendanceError('Training session not found', 404, 'TRAINING_SESSION_NOT_FOUND');
+    if (scope) {
+      orgScopeService.assertPermission(scope, 'ops.attendance.manage');
+      if (session.businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, session.businessUnitId);
+    }
+    session.status = 'cancelled';
+    session.cancelledBy = actor;
+    session.cancelledAt = new Date().toISOString();
+    session.cancelReason = reason;
+    return { ...session };
+  }
+
+  function listTrainingSessions({ staffId = null, businessUnitId = null, scope = null } = {}) {
+    return Array.from(store.trainingSessions.values())
+      .filter((s) => (!staffId || String(s.staffId) === String(staffId)))
+      .filter((s) => (!businessUnitId || String(s.businessUnitId) === String(businessUnitId)))
+      .filter((s) => {
+        if (!scope || scope.isSuperadmin) return true;
+        return !s.businessUnitId || scope.businessUnitIds.has(String(s.businessUnitId));
+      })
+      .map((s) => ({ ...s }));
+  }
+
+  function verifyAttendance({ staffId, attendanceDate, decision = 'verified', reason = null, actor = 'supervisor', scope = null }) {
     const staff = getStaffOrThrow(staffId);
     if (scope) {
       orgScopeService.assertPermission(scope, 'workforce.attendance.verify');
       if (staff.businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, staff.businessUnitId);
       if (scope.role === 'supervisor' && staff.zoneId) orgScopeService.assertZoneAccess(scope, staff.zoneId);
     }
+    if (!['verified', 'rejected'].includes(decision)) {
+      throw createAttendanceError('Verification decision must be verified or rejected', 400, 'INVALID_VERIFICATION_DECISION');
+    }
     const key = `${staffId}:${attendanceDate}`;
     const record = store.attendance.get(key);
     if (!record) throw createAttendanceError('Attendance record not found', 404, 'ATTENDANCE_NOT_FOUND');
+    if (record.verificationStatus === decision) {
+      return { ...record };
+    }
     const before = { ...record };
-    record.verificationStatus = 'verified';
+    record.verificationStatus = decision;
     record.verifiedBy = actor;
     record.verifiedAt = new Date().toISOString();
+    record.verificationReason = reason;
     recordAudit({
       attendanceId: record.id,
       staffId,
       attendanceDate,
-      action: 'supervisor_verified',
+      action: decision === 'verified' ? 'supervisor_verified' : 'supervisor_rejected',
       beforeState: { verificationStatus: before.verificationStatus },
-      afterState: { verificationStatus: 'verified' },
-      actor
+      afterState: { verificationStatus: decision },
+      actor,
+      reason
     });
     return { ...record };
   }
@@ -633,7 +700,10 @@ function createAttendanceShiftService({ store = createInMemoryAttendanceStore(),
     reviewCorrection,
     verifyAttendance,
     overrideAttendance,
-    listAttendance
+    listAttendance,
+    createTrainingSession,
+    cancelTrainingSession,
+    listTrainingSessions
   };
 }
 

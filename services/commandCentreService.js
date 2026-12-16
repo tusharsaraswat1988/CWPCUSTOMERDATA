@@ -31,14 +31,16 @@ const CANONICAL_V1_TABLES = [
   'cities',
   'zones',
   'operational_closures',
-  'slot_capacity_policies',
+  'operating_hours',
+  'slot_reservations',
   'work_occurrences',
   'contracts',
-  'contract_visits',
-  'dcc_carry_forwards',
+  'solar_inspection_records',
+  'carry_forward_obligations',
   'entitlement_accounts',
   'invoices',
-  'staff_leave_requests'
+  'leave_requests',
+  'shift_definitions'
 ];
 
 function createCommandCentreError(message, statusCode = 400, code = 'COMMAND_CENTRE_ERROR') {
@@ -641,25 +643,25 @@ async function getOverview({
         [operationalDate, ...sjScope.params]
       );
       const overdueSpecialJobs = Number((res.rows && res.rows[0] && res.rows[0].overdue_special_jobs) || 0);
-      const hasCarryForward = Boolean(capabilities.tables.dcc_carry_forwards);
+      const hasCarryForward = Boolean(capabilities.tables.carry_forward_obligations);
       let carryForwardPending = null;
       if (hasCarryForward) {
         const cfRes = await dbClient.query(
-          `SELECT COUNT(*)::int AS pending_cf FROM public.dcc_carry_forwards WHERE status = 'pending'`
+          `SELECT COUNT(*)::int AS pending_cf FROM public.carry_forward_obligations WHERE status = 'pending'`
         );
         carryForwardPending = Number((cfRes.rows && cfRes.rows[0] && cfRes.rows[0].pending_cf) || 0);
       }
       widgets.push({
         ...w4Meta,
         actualSource: hasCarryForward
-          ? 'postgresql:public.service_jobs + public.dcc_carry_forwards'
-          : 'postgresql:public.service_jobs (dcc_carry_forwards not yet integrated)',
+          ? 'postgresql:public.service_jobs + public.carry_forward_obligations'
+          : 'postgresql:public.service_jobs (carry_forward_obligations not yet integrated)',
         visibility: 'visible',
         status: hasCarryForward ? 'available' : 'partial',
         unavailableReason: hasCarryForward
           ? null
-          : 'Overdue special jobs come from PostgreSQL service_jobs; DCC carry-forward ledger (054 dcc_carry_forwards) is not yet migrated to PostgreSQL.',
-        missingDependencies: hasCarryForward ? [] : ['054_phase5_contract_management.sql'],
+          : 'Overdue special jobs come from PostgreSQL service_jobs; carry-forward ledger (053 carry_forward_obligations) is not yet migrated to PostgreSQL.',
+        missingDependencies: hasCarryForward ? [] : ['053_phase4_booking_calendar_slots.sql'],
         metrics: {
           overdueSpecialJobs,
           carryForwardPending,
@@ -799,10 +801,18 @@ async function getOverview({
       ]);
       const tRow = (todayRes.rows && todayRes.rows[0]) || {};
       const sRow = (streakRes.rows && streakRes.rows[0]) || {};
-      const has054 = Boolean(capabilities.tables.contracts && capabilities.tables.dcc_carry_forwards);
+      const has054 = Boolean(capabilities.tables.contracts && capabilities.tables.work_occurrences);
+      let customerSkippedToday = null;
+      if (has054) {
+        const skRes = await dbClient.query(
+          `SELECT COUNT(*)::int AS skipped_today FROM public.work_occurrences WHERE scheduled_date = $1::date AND work_status = 'customer_unavailable'`,
+          [operationalDate]
+        );
+        customerSkippedToday = Number((skRes.rows && skRes.rows[0] && skRes.rows[0].skipped_today) || 0);
+      }
       widgets.push({
         ...w6Meta,
-        actualSource: 'postgresql:public.dcc_daily_jobs',
+        actualSource: has054 ? 'postgresql:public.dcc_daily_jobs + public.work_occurrences' : 'postgresql:public.dcc_daily_jobs',
         visibility: 'visible',
         status: has054 ? 'available' : 'partial',
         unavailableReason: has054
@@ -813,7 +823,7 @@ async function getOverview({
           customerUnavailableToday: Number(tRow.cna_today || 0),
           customerUnavailable7d: Number(tRow.cna_7d || 0),
           repeatUnavailableVehicles: Number(sRow.repeat_cna_vehicles || 0),
-          customerSkippedToday: null,
+          customerSkippedToday,
           customerSkippedStatus: has054 ? 'available' : 'unavailable'
         }
       });
@@ -863,10 +873,22 @@ async function getOverview({
         [operationalDate, ...stScope.params]
       );
       const row = (res.rows && res.rows[0]) || {};
-      const has056 = Boolean(capabilities.tables.staff_leave_requests);
+      const has056 = Boolean(capabilities.tables.leave_requests && capabilities.tables.shift_definitions);
+      let trainingCount = null;
+      let lateCount = null;
+      if (has056) {
+        const extraRes = await dbClient.query(
+          `SELECT
+             (SELECT COUNT(*)::int FROM public.staff WHERE deleted_at IS NULL AND employment_status = 'training') AS training_cnt,
+             (SELECT COUNT(*)::int FROM public.staff_attendance_logs WHERE attendance_date = $1::date AND is_late = TRUE) AS late_cnt`,
+          [operationalDate]
+        );
+        trainingCount = Number(extraRes.rows[0]?.training_cnt || 0);
+        lateCount = Number(extraRes.rows[0]?.late_cnt || 0);
+      }
       widgets.push({
         ...w7Meta,
-        actualSource: 'postgresql:public.staff + public.staff_attendance_logs',
+        actualSource: has056 ? 'postgresql:public.staff + public.staff_attendance_logs + public.leave_requests' : 'postgresql:public.staff + public.staff_attendance_logs',
         visibility: 'visible',
         status: has056 ? 'available' : 'partial',
         unavailableReason: has056
@@ -883,8 +905,8 @@ async function getOverview({
           openPunches: Number(row.open_punch_count || 0),
           outsideGeofence: Number(row.outside_geofence_count || 0),
           unloggedStaff: Number(row.unlogged_count || 0),
-          trainingCount: null,
-          lateCount: null
+          trainingCount,
+          lateCount
         }
       });
     }
@@ -903,33 +925,84 @@ async function getOverview({
   };
   if (!checkWidgetVisibility(8, scope)) {
     widgets.push(buildRestrictedWidget(w8Meta));
-  } else {
+  } else if (!capabilities.pgConfigured || !capabilities.tables.operational_closures || !capabilities.tables.operating_hours) {
     widgets.push(buildScopeErrorWidget({
       ...w8Meta,
       reason: 'Operational closures and slot capacity tables (053_phase4_booking_calendar_slots.sql) are not yet migrated/wired to PostgreSQL; in-memory store excluded.',
       missingDependencies: ['053_phase4_booking_calendar_slots.sql']
     }));
+  } else {
+    const [clRes, slotRes] = await Promise.all([
+      dbClient.query(
+        `SELECT COUNT(*)::int AS active_closures,
+                COUNT(*) FILTER (WHERE is_special_working_day = TRUE)::int AS special_working_days
+         FROM public.operational_closures
+         WHERE start_date <= $1::date AND end_date >= $1::date`,
+        [operationalDate]
+      ),
+      dbClient.query(
+        `SELECT COUNT(*)::int AS reserved_slots
+         FROM public.slot_reservations
+         WHERE slot_date = $1::date AND status IN ('reserved', 'confirmed')`,
+        [operationalDate]
+      )
+    ]);
+    widgets.push({
+      ...w8Meta,
+      actualSource: 'postgresql:public.operational_closures + public.operating_hours + public.slot_reservations',
+      visibility: 'visible',
+      status: 'available',
+      unavailableReason: null,
+      missingDependencies: [],
+      metrics: {
+        activeClosuresToday: Number(clRes.rows[0]?.active_closures || 0),
+        specialWorkingDaysToday: Number(clRes.rows[0]?.special_working_days || 0),
+        reservedSlotsToday: Number(slotRes.rows[0]?.reserved_slots || 0)
+      }
+    });
   }
 
   // -------------------------------------------------------------------------
-  // WIDGET 9: Upcoming Solar AMC Visits (054 not yet PG-backed)
+  // WIDGET 9: Upcoming Solar AMC Visits
   // -------------------------------------------------------------------------
   const w9Meta = {
     number: 9,
     key: 'upcoming_solar_amc_visits',
     title: 'Upcoming Solar AMC Visits',
     description: 'Planned & due Solar Half-Yearly / Annual AMC contract visits (7/14/30d)',
-    canonicalSource: 'solarAmcService / contracts + contract_visits (054)',
+    canonicalSource: 'solarAmcService / contracts + work_occurrences (054)',
     drillDown: { label: 'Open Contracts Suite', route: '/contracts', vanillaTab: 'contracts' }
   };
   if (!checkWidgetVisibility(9, scope)) {
     widgets.push(buildRestrictedWidget(w9Meta));
-  } else {
+  } else if (!capabilities.pgConfigured || !capabilities.tables.contracts || !capabilities.tables.solar_inspection_records) {
     widgets.push(buildScopeErrorWidget({
       ...w9Meta,
-      reason: 'Solar AMC contracts and contract_visits tables (054_phase5_contract_management.sql) are not yet migrated/wired to PostgreSQL; in-memory store excluded.',
+      reason: 'Solar AMC contracts and solar_inspection_records tables (054_phase5_contract_management.sql) are not yet migrated/wired to PostgreSQL; in-memory store excluded.',
       missingDependencies: ['054_phase5_contract_management.sql']
     }));
+  } else {
+    const solRes = await dbClient.query(
+      `SELECT
+         (SELECT COUNT(*)::int FROM public.contracts WHERE contract_type = 'solar_amc' AND status = 'active') AS active_solar_contracts,
+         (SELECT COUNT(*)::int FROM public.work_occurrences wo JOIN public.contracts c ON c.id = wo.contract_id WHERE c.contract_type = 'solar_amc' AND wo.scheduled_date >= $1::date AND wo.scheduled_date <= ($1::date + INTERVAL '30 days') AND wo.work_status NOT IN ('completed', 'cancelled')) AS upcoming_30d_visits,
+         (SELECT COUNT(*)::int FROM public.solar_inspection_records WHERE inspected_at >= ($1::date - INTERVAL '30 days')) AS recent_inspections_30d`,
+      [operationalDate]
+    );
+    const sr = solRes.rows[0] || {};
+    widgets.push({
+      ...w9Meta,
+      actualSource: 'postgresql:public.contracts + public.work_occurrences + public.solar_inspection_records',
+      visibility: 'visible',
+      status: 'available',
+      unavailableReason: null,
+      missingDependencies: [],
+      metrics: {
+        activeSolarContracts: Number(sr.active_solar_contracts || 0),
+        upcoming30dVisits: Number(sr.upcoming_30d_visits || 0),
+        recentInspections30d: Number(sr.recent_inspections_30d || 0)
+      }
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -1113,15 +1186,18 @@ async function getOverview({
     widgets.push(buildRestrictedWidget(w12Meta));
   } else {
     const anySourceReady = widgets.some((w) => w.status === 'available' || w.status === 'partial');
+    const allReady = widgets.every((w) => w.status === 'available' || w.status === 'restricted');
     widgets.push({
       ...w12Meta,
       actualSource: anySourceReady ? 'postgresql:derived_from_widgets_1_to_11' : null,
       visibility: 'visible',
-      status: anySourceReady ? 'partial' : 'unavailable',
-      unavailableReason: anySourceReady
-        ? 'Alerts reflect only PostgreSQL-backed domains; unintegrated domains (052–056) do not emit alerts yet.'
-        : noDbReason,
-      missingDependencies: ['052_phase3_catalogue_pricing_entitlements.sql', '053_phase4_booking_calendar_slots.sql', '054_phase5_contract_management.sql', '055_phase6_financial_gst_receivables.sql', '056_phase7_workforce_attendance_payroll.sql'],
+      status: allReady ? 'available' : (anySourceReady ? 'partial' : 'unavailable'),
+      unavailableReason: allReady
+        ? null
+        : (anySourceReady
+            ? 'Alerts reflect only PostgreSQL-backed domains; unintegrated domains (052–056) do not emit alerts yet.'
+            : noDbReason),
+      missingDependencies: allReady ? [] : ['052_phase3_catalogue_pricing_entitlements.sql', '053_phase4_booking_calendar_slots.sql', '054_phase5_contract_management.sql', '055_phase6_financial_gst_receivables.sql', '056_phase7_workforce_attendance_payroll.sql'],
       metrics: anySourceReady
         ? {
             totalAlerts: alertsPayload.alerts.length,
@@ -1136,6 +1212,16 @@ async function getOverview({
   const partialWidgets = widgets.filter((w) => w.status === 'partial').length;
   const unavailableWidgets = widgets.filter((w) => w.status === 'unavailable').length;
   const restrictedWidgets = widgets.filter((w) => w.status === 'restricted').length;
+  const pendingMigrations = ['050', '051', '052', '053', '054', '055', '056'].filter((m) => {
+    if (m === '050') return !capabilities.tables.cities;
+    if (m === '051') return !capabilities.tables.cities;
+    if (m === '052') return !capabilities.tables.entitlement_accounts;
+    if (m === '053') return !capabilities.tables.operational_closures;
+    if (m === '054') return !capabilities.tables.contracts;
+    if (m === '055') return !capabilities.tables.invoices;
+    if (m === '056') return !capabilities.tables.leave_requests;
+    return true;
+  });
 
   return {
     operationalDate,
@@ -1152,24 +1238,17 @@ async function getOverview({
       routeIds: filters.routeIds
     },
     readiness: {
-      overallStatus: capabilities.pgConfigured ? 'foundation_partial' : 'database_unavailable',
-      productionReady: false,
+      overallStatus: !capabilities.pgConfigured
+        ? 'database_unavailable'
+        : (unavailableWidgets === 0 && partialWidgets === 0 && pendingMigrations.length === 0 ? 'live' : 'foundation_partial'),
+      productionReady: capabilities.pgConfigured && unavailableWidgets === 0 && partialWidgets === 0 && pendingMigrations.length === 0,
       pgConfigured: capabilities.pgConfigured,
       totalWidgets: widgets.length,
       availableWidgets,
       partialWidgets,
       unavailableWidgets,
       restrictedWidgets,
-      pendingMigrations: ['050', '051', '052', '053', '054', '055', '056'].filter((m) => {
-        if (m === '050') return !capabilities.tables.cities;
-        if (m === '051') return !capabilities.tables.cities;
-        if (m === '052') return !capabilities.tables.entitlement_accounts;
-        if (m === '053') return !capabilities.tables.operational_closures;
-        if (m === '054') return !capabilities.tables.contracts;
-        if (m === '055') return !capabilities.tables.invoices;
-        if (m === '056') return !capabilities.tables.staff_leave_requests;
-        return true;
-      })
+      pendingMigrations
     },
     widgets
   };

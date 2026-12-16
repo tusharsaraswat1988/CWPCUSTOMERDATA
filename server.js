@@ -10820,12 +10820,23 @@ async function handleHttpRequest(req, res) {
     const handledV1 = await handleApiV1Request(req, res, parsedUrl, {
       resolveAuthContext: async (request) => {
         const isReadOnly = request.method === 'GET' || request.method === 'HEAD' || request.method === 'OPTIONS';
-        const auth = await securityPolicyService.authenticateRequest(
-          request,
-          { actor: 'admin_or_staff', readOnly: isReadOnly },
-          null,
-          { resolveAdminSession, resolveStaffSession }
-        );
+        const isStaffSelfRoute = pathname.startsWith('/api/v1/workforce/me');
+        let auth = isStaffSelfRoute
+          ? await securityPolicyService.authenticateRequest(
+              request,
+              { actor: 'staff', readOnly: isReadOnly },
+              null,
+              { resolveAdminSession, resolveStaffSession }
+            )
+          : null;
+        if (!auth || !auth.ok) {
+          auth = await securityPolicyService.authenticateRequest(
+            request,
+            { actor: isStaffSelfRoute ? 'admin' : 'admin_or_staff', readOnly: isReadOnly },
+            null,
+            { resolveAdminSession, resolveStaffSession }
+          );
+        }
         if (!auth.ok) {
           const err = new Error(auth.error || 'Unauthorized');
           err.statusCode = auth.status || 401;
@@ -11039,6 +11050,16 @@ if (require.main === module) {
       env: process.env,
       dbConfig
     });
+
+    const configValidation = startupSafety.validateStartupConfig(process.env);
+    for (const w of configValidation.warnings) {
+      console.warn(`[Config] ${w}`);
+    }
+    if (!configValidation.ok) {
+      for (const errMsg of configValidation.errors) {
+        console.error(`[Config] ${errMsg}`);
+      }
+    }
 
     if (isNeonConfigured()) {
       const policy = startupSummary.migrationPolicy;

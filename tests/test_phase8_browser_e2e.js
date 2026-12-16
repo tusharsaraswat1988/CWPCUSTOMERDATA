@@ -395,8 +395,9 @@ async function run() {
     await page.waitForSelector('text=Monthly DCC Gold');
 
     await page.click('a:has-text("Finance & Billing")');
-    await page.waitForSelector('text=Vanilla Coexistence');
-    console.log('  PASS: 3. Lazy-loaded Leads, Catalogue, Pricing & Vanilla Coexistence Bridge verified');
+    await page.waitForSelector('text=Manual Payment Modes Only');
+    await page.waitForSelector('a:has-text("Classic Admin V2")');
+    console.log('  PASS: 3. Lazy-loaded Leads, Catalogue, Pricing, Finance & Coexistence Link verified');
 
     // 4. Responsive mobile viewport drawer
     await page.setViewportSize({ width: 390, height: 844 });

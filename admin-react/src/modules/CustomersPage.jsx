@@ -95,10 +95,18 @@ export default function CustomersPage() {
     enabled: Boolean(selectedCustomer?.id) && drawerTab === 'history',
   });
 
-  const customers = customersQuery.data?.customers || customersQuery.data?.data || [];
-  const staffList = staffQuery.data?.staff || staffQuery.data?.data || [];
-  const routes = routesQuery.data?.routes || routesQuery.data?.data || [];
-  const packages = packagesQuery.data?.packages || packagesQuery.data?.data || [];
+  const customers = Array.isArray(customersQuery.data)
+    ? customersQuery.data
+    : (customersQuery.data?.customers || customersQuery.data?.data || []);
+  const staffList = Array.isArray(staffQuery.data)
+    ? staffQuery.data
+    : (staffQuery.data?.staff || staffQuery.data?.data || []);
+  const routes = Array.isArray(routesQuery.data)
+    ? routesQuery.data
+    : (routesQuery.data?.routes || routesQuery.data?.data || []);
+  const packages = Array.isArray(packagesQuery.data)
+    ? packagesQuery.data
+    : (packagesQuery.data?.packages || packagesQuery.data?.data || []);
 
   const filteredCustomers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -106,7 +114,7 @@ export default function CustomersPage() {
       if (statusFilter !== 'all' && String(c.status || 'active').toLowerCase() !== statusFilter) return false;
       if (categoryFilter !== 'all' && String(c.serviceCategory || c.service_category || '').toLowerCase() !== categoryFilter) return false;
       if (!q) return true;
-      const hay = `${c.name || ''} ${c.phone || ''} ${c.vehicleNo || ''} ${c.vehicle || ''} ${c.address || ''}`.toLowerCase();
+      const hay = `${c.name || c.customerName || ''} ${c.phone || c.customerNumber || c.mobile || ''} ${c.vehicleNo || c.carNumber || ''} ${c.vehicle || ''} ${c.address || ''}`.toLowerCase();
       return hay.includes(q);
     });
   }, [customers, search, statusFilter, categoryFilter]);
@@ -118,7 +126,10 @@ export default function CustomersPage() {
       const customerData = {
         id: data.id || undefined,
         name: data.name.trim(),
+        customerName: data.name.trim(),
         phone: cleanPhone,
+        customerNumber: cleanPhone,
+        mobile: cleanPhone,
         address: data.address.trim(),
         serviceCategory: data.serviceCategory,
         packageType: data.packageType || null,
@@ -132,6 +143,7 @@ export default function CustomersPage() {
         carMake: data.carMake.trim(),
         carColor: data.carColor || 'White',
         seaterType: data.seaterType || '5_seater',
+        carNumber: data.vehicleNo.trim().toUpperCase(),
         vehicle: data.vehicleNo ? `${data.vehicleNo.trim()} ${data.carMake.trim()}`.trim() : '',
         vehicles: data.vehicleNo.trim()
           ? [{
@@ -222,8 +234,8 @@ export default function CustomersPage() {
     setFormErrors({});
     setFormState({
       id: cust.id,
-      name: cust.name || '',
-      phone: cust.phone || '',
+      name: cust.name || cust.customerName || '',
+      phone: cust.phone || cust.customerNumber || cust.mobile || '',
       address: cust.address || '',
       serviceCategory: cust.serviceCategory || cust.service_category || 'dcc',
       packageType: cust.packageType || cust.packageName || '',
@@ -233,7 +245,7 @@ export default function CustomersPage() {
       status: cust.status || 'active',
       route: cust.route || '',
       staffId: cust.staffId || '',
-      vehicleNo: cust.vehicleNo || '',
+      vehicleNo: cust.vehicleNo || cust.carNumber || cust.vehicles?.[0]?.registration_no || '',
       carMake: cust.carMake || '',
       carColor: cust.carColor || 'White',
       seaterType: cust.seaterType || '5_seater',
@@ -260,7 +272,9 @@ export default function CustomersPage() {
   const locations = profile.locations || [];
   const vehicles = profile.vehicles || [];
   const solarInstallations = profile.solarInstallations || profile.solar_installations || [];
-  const serviceJobs = historyQuery.data?.jobs || historyQuery.data?.data || [];
+  const serviceJobs = Array.isArray(historyQuery.data)
+    ? historyQuery.data
+    : (historyQuery.data?.jobs || historyQuery.data?.data || []);
 
   const columns = [
     {
@@ -269,8 +283,8 @@ export default function CustomersPage() {
       sortable: true,
       render: (r) => (
         <div>
-          <div className="font-semibold text-slate-900">{r.name || 'Unnamed'}</div>
-          <div className="text-xs text-slate-500">{r.phone || '—'}</div>
+          <div className="font-semibold text-slate-900">{r.name || r.customerName || 'Unnamed'}</div>
+          <div className="text-xs text-slate-500">{r.phone || r.customerNumber || r.mobile || '—'}</div>
         </div>
       ),
     },

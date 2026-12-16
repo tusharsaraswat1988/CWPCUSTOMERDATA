@@ -18,8 +18,6 @@ CREATE TABLE IF NOT EXISTS public.cities (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX IF NOT EXISTS idx_cities_bu ON public.cities (business_unit_id) WHERE is_active = TRUE;
-
 -- Reconcile dormant prod public.cities columns if table pre-existed untracked
 ALTER TABLE public.cities
     ADD COLUMN IF NOT EXISTS business_unit_id UUID NULL REFERENCES public.business_units(id) ON DELETE RESTRICT,
@@ -27,6 +25,8 @@ ALTER TABLE public.cities
     ADD COLUMN IF NOT EXISTS state_name VARCHAR(80) NOT NULL DEFAULT 'Uttar Pradesh',
     ADD COLUMN IF NOT EXISTS state_code CHAR(2) NOT NULL DEFAULT '09',
     ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE;
+
+CREATE INDEX IF NOT EXISTS idx_cities_bu ON public.cities (business_unit_id) WHERE is_active = TRUE;
 
 -- 2. Zones (City -> Zone)
 CREATE TABLE IF NOT EXISTS public.zones (

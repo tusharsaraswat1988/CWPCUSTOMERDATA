@@ -1,6 +1,6 @@
 import React, { Suspense } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Redirect, Route, Router, Switch } from 'wouter';
+import { Redirect, Route, Router, Switch, useLocation } from 'wouter';
 import { StaffAuthProvider, useStaffAuth } from './lib/staffAuthContext';
 import { SyncProvider } from './lib/syncEngine';
 import { ErrorBoundary, ToastProvider } from './components/ui';
@@ -32,6 +32,7 @@ function ScreenLoading() {
 
 function StaffAuthGate() {
   const { status } = useStaffAuth();
+  const [location] = useLocation();
 
   if (status === 'checking') {
     return (
@@ -48,7 +49,7 @@ function StaffAuthGate() {
 
   return (
     <StaffShell>
-      <ErrorBoundary>
+      <ErrorBoundary key={location}>
         <Suspense fallback={<ScreenLoading />}>
           <Switch>
             <Route path="/" component={TodayPage} />

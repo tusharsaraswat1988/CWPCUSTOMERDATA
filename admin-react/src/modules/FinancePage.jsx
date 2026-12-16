@@ -1,0 +1,708 @@
+import React, { useMemo, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  postAction,
+  formatCurrency,
+  formatIstDateTime,
+  extractIstDate,
+} from '../lib/apiClient';
+import { useAuth } from '../lib/authContext';
+import {
+  Button,
+  Card,
+  DataTable,
+  Drawer,
+  Input,
+  KpiCard,
+  Select,
+  StatusBadge,
+  Tabs,
+  useToast,
+} from '../components/ui';
+import {
+  DatabaseUnavailableCard,
+  NotIntegratedNotice,
+  PersistenceStatusPill,
+} from '../components/OperationalStatePanel';
+
+export function isPaymentConfirmed(payment) {
+  const vs = String(payment?.verification_status || payment?.verificationStatus || payment?.status || '')
+    .toLowerCase()
+    .trim();
+  return vs === 'confirmed' || vs === 'verified' || vs === 'approved';
+}
+
+export function isPaymentPendingVerification(payment) {
+  const vs = String(payment?.verification_status || payment?.verificationStatus || payment?.status || '')
+    .toLowerCase()
+    .trim();
+  return vs === 'pending_verification' || vs === 'pending';
+}
+
+export function paymentVerificationTone(status) {
+  const s = String(status || '').toLowerCase().trim();
+  if (s === 'confirmed' || s === 'verified' || s === 'approved') return 'success';
+  if (s === 'pending_verification' || s === 'pending') return 'warning';
+  if (s === 'rejected' || s === 'reversed' || s === 'cancelled') return 'danger';
+  return 'neutral';
+}
+
+/**
+ * Computes separated confirmed vs pending totals so unverified payments
+ * never reduce confirmed receivables or inflate confirmed collections.
+ */
+export function summarizePaymentsByVerification(payments = []) {
+  let confirmedTotal = 0;
+  let pendingTotal = 0;
+  let pendingCount = 0;
+  let rejectedTotal = 0;
+  let unallocatedConfirmed = 0;
+
+  for (const p of payments) {
+    const amt = Number(p?.amount || 0);
+    if (!Number.isFinite(amt)) continue;
+    const vs = String(p?.verification_status || p?.verificationStatus || p?.status || '').toLowerCase().trim();
+    if (vs === 'confirmed' || vs === 'verified' || vs === 'approved') {
+      confirmedTotal += amt;
+      const unalloc = Number(p?.unallocated_amount ?? p?.unallocatedAmount ?? 0);
+      if (Number.isFinite(unalloc) && unalloc > 0) unallocatedConfirmed += unalloc;
+    } else if (vs === 'pending_verification' || vs === 'pending') {
+      pendingTotal += amt;
+      pendingCount += 1;
+    } else if (vs === 'rejected' || vs === 'reversed') {
+      rejectedTotal += amt;
+    }
+  }
+
+  return {
+    confirmedTotal: Math.round(confirmedTotal * 100) / 100,
+    pendingTotal: Math.round(pendingTotal * 100) / 100,
+    pendingCount,
+    rejectedTotal: Math.round(rejectedTotal * 100) / 100,
+    unallocatedConfirmed: Math.round(unallocatedConfirmed * 100) / 100,
+  };
+}
+
+export default function FinancePage() {
+  const { hasPermission } = useAuth();
+  const queryClient = useQueryClient();
+  const toast = useToast();
+
+  const canRecordPayment = hasPermission('finance.payment.record');
+  const canReverseAllocation = hasPermission('finance.allocation.reverse');
+  const canApproveRefund = hasPermission('finance.refund.approve');
+  const canManageGst = hasPermission('finance.gst.policy.manage');
+
+  const [activeTab, setActiveTab] = useState('ledger');
+  const [businessUnitId, setBusinessUnitId] = useState('all');
+  const [verificationFilter, setVerificationFilter] = useState('all');
+  const [search, setSearch] = useState('');
+  const [selectedPaymentId, setSelectedPaymentId] = useState(null);
+
+  // Manual payment form state (no payment gateway)
+  const [recordForm, setRecordForm] = useState({
+    customerId: '',
+    businessUnitId: '',
+    amount: '',
+    paymentMode: 'upi',
+    receivingAccountId: '',
+    referenceNumber: '',
+    notes: '',
+  });
+  const [verifyNote, setVerifyNote] = useState('');
+  const [allocBookingId, setAllocBookingId] = useState('');
+  const [allocAmount, setAllocAmount] = useState('');
+  const [reverseReason, setReverseReason] = useState('');
+
+  // --- Bootstrap (BUs, Receiving Accounts, KPIs) ---
+  const bootstrapQuery = useQuery({
+    queryKey: ['admin-finance-bootstrap', businessUnitId],
+    queryFn: () => postAction('getFinanceBootstrap', { businessUnitId }),
+  });
+
+  const persistenceMode = bootstrapQuery.data?.persistenceMode || (bootstrapQuery.isError ? 'unavailable' : 'postgresql');
+  const businessUnits = useMemo(() => bootstrapQuery.data?.businessUnits || [], [bootstrapQuery.data]);
+  const receivingAccounts = useMemo(() => bootstrapQuery.data?.receivingAccounts || [], [bootstrapQuery.data]);
+  const kpis = bootstrapQuery.data?.kpis || {};
+
+  // --- Payments Ledger ---
+  const paymentsQuery = useQuery({
+    queryKey: ['admin-finance-payments', businessUnitId, verificationFilter, search],
+    queryFn: () =>
+      postAction('getPayments', {
+        businessUnitId: businessUnitId === 'all' ? null : businessUnitId,
+        verificationStatus: verificationFilter === 'all' ? null : verificationFilter,
+        search: search.trim() || null,
+        limit: 200,
+      }),
+  });
+
+  const payments = useMemo(() => paymentsQuery.data?.payments || [], [paymentsQuery.data]);
+  const pendingQueue = useMemo(() => payments.filter(isPaymentPendingVerification), [payments]);
+  const summary = useMemo(() => summarizePaymentsByVerification(payments), [payments]);
+
+  // --- Payment Details Drawer ---
+  const detailQuery = useQuery({
+    queryKey: ['admin-finance-payment-detail', selectedPaymentId],
+    queryFn: () => postAction('getPaymentDetails', { paymentId: selectedPaymentId }),
+    enabled: Boolean(selectedPaymentId),
+  });
+
+  // --- Payment Audit History ---
+  const auditQuery = useQuery({
+    queryKey: ['admin-finance-audit-logs'],
+    queryFn: () => postAction('getAuditLogs', { entityType: 'payment', limit: 60 }),
+    enabled: activeTab === 'audit',
+  });
+
+  // --- Mutations ---
+  const recordPaymentMutation = useMutation({
+    mutationFn: () =>
+      postAction('recordPayment', {
+        customerId: recordForm.customerId.trim(),
+        businessUnitId: recordForm.businessUnitId || (businessUnitId !== 'all' ? businessUnitId : ''),
+        amount: Number(recordForm.amount),
+        paymentMode: recordForm.paymentMode,
+        receivingAccountId: recordForm.receivingAccountId || null,
+        referenceNumber: recordForm.referenceNumber.trim() || null,
+        notes: recordForm.notes.trim() || null,
+      }),
+    onSuccess: () => {
+      toast.success('Manual payment recorded.');
+      setRecordForm({
+        customerId: '',
+        businessUnitId: '',
+        amount: '',
+        paymentMode: 'upi',
+        receivingAccountId: '',
+        referenceNumber: '',
+        notes: '',
+      });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-payments'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-bootstrap'] });
+    },
+    onError: (err) => toast.error(err.message || 'Failed to record payment.'),
+  });
+
+  const verifyMutation = useMutation({
+    mutationFn: ({ paymentId, decision, note }) =>
+      postAction('verifyStaffPayment', { paymentId, decision, note }),
+    onSuccess: (_res, vars) => {
+      toast.success(`Payment ${vars.decision === 'confirm' ? 'confirmed' : 'rejected'}.`);
+      setVerifyNote('');
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-payments'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-bootstrap'] });
+      if (selectedPaymentId) {
+        queryClient.invalidateQueries({ queryKey: ['admin-finance-payment-detail', selectedPaymentId] });
+      }
+    },
+    onError: (err) => toast.error(err.message || 'Payment verification failed.'),
+  });
+
+  const allocateMutation = useMutation({
+    mutationFn: ({ payment, bookingId, amount }) => {
+      if (!isPaymentConfirmed(payment)) {
+        return Promise.reject(new Error('Unconfirmed payments cannot be allocated. Confirm verification first.'));
+      }
+      return postAction('allocatePayment', {
+        paymentId: payment.id,
+        bookingId,
+        amount: Number(amount),
+      });
+    },
+    onSuccess: () => {
+      toast.success('Payment allocated.');
+      setAllocBookingId('');
+      setAllocAmount('');
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-payments'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-payment-detail', selectedPaymentId] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-bootstrap'] });
+    },
+    onError: (err) => toast.error(err.message || 'Allocation failed.'),
+  });
+
+  const reverseAllocationMutation = useMutation({
+    mutationFn: ({ allocationId, reason }) =>
+      postAction('reversePaymentAllocation', { allocationId, reason }),
+    onSuccess: () => {
+      toast.success('Allocation reversed with audit trail.');
+      setReverseReason('');
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-payments'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-payment-detail', selectedPaymentId] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-bootstrap'] });
+    },
+    onError: (err) => toast.error(err.message || 'Allocation reversal failed.'),
+  });
+
+  const paymentColumns = [
+    {
+      key: 'receipt',
+      label: 'Receipt / Date',
+      render: (p) => (
+        <div>
+          <div className="font-mono text-xs font-semibold text-slate-900">{p.receipt_number || p.receiptNumber || p.id}</div>
+          <div className="text-[11px] text-slate-500">{extractIstDate(p.payment_date || p.created_at || p.createdAt) || '—'}</div>
+        </div>
+      ),
+    },
+    {
+      key: 'customer',
+      label: 'Customer',
+      render: (p) => (
+        <div>
+          <div className="font-medium text-slate-900">{p.customer_name || p.customerName || p.customer_id || '—'}</div>
+          <div className="text-[11px] text-slate-500">{p.payment_mode || p.paymentMode || 'manual'} {p.reference_number ? `· ${p.reference_number}` : ''}</div>
+        </div>
+      ),
+    },
+    {
+      key: 'amount',
+      label: 'Amount',
+      render: (p) => <span className="font-semibold text-slate-900">{formatCurrency(p.amount)}</span>,
+    },
+    {
+      key: 'verification',
+      label: 'Verification Status',
+      render: (p) => {
+        const vs = p.verification_status || p.verificationStatus || p.status || 'unknown';
+        return <StatusBadge label={vs} tone={paymentVerificationTone(vs)} dot />;
+      },
+    },
+    {
+      key: 'allocation',
+      label: 'Unallocated',
+      render: (p) =>
+        isPaymentConfirmed(p) ? (
+          <span className="text-xs font-medium text-slate-700">
+            {formatCurrency(p.unallocated_amount ?? p.unallocatedAmount ?? 0)}
+          </span>
+        ) : (
+          <span className="text-xs text-amber-700 font-medium">Blocked (unverified)</span>
+        ),
+    },
+    {
+      key: 'actions',
+      label: 'Actions',
+      render: (p) => (
+        <Button size="sm" variant="secondary" onClick={() => setSelectedPaymentId(p.id)}>
+          Inspect
+        </Button>
+      ),
+    },
+  ];
+
+  if (bootstrapQuery.isError && bootstrapQuery.error?.status === 503) {
+    return <DatabaseUnavailableCard title="Finance & Billing Unavailable" onRetry={() => bootstrapQuery.refetch()} />;
+  }
+
+  const activePayment = detailQuery.data?.payment || null;
+  const activeAllocations = detailQuery.data?.allocations || [];
+  const activeEvents = detailQuery.data?.events || [];
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <PersistenceStatusPill persistenceMode={persistenceMode} sourceLabel="POST /api" />
+          <StatusBadge label="Manual Payment Modes Only" tone="info" dot />
+          <StatusBadge label="No Payment Gateway" tone="neutral" />
+        </div>
+        <Select
+          value={businessUnitId}
+          onChange={(e) => setBusinessUnitId(e.target.value)}
+          options={[
+            { value: 'all', label: 'All Authorized BUs' },
+            ...businessUnits.map((bu) => ({ value: bu.id, label: bu.name || bu.code || bu.id })),
+          ]}
+        />
+      </div>
+
+      {/* KPI Strip — Confirmed strictly separated from Pending Verification */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <KpiCard
+          label="Confirmed Collections"
+          value={formatCurrency(kpis.confirmedTotal ?? summary.confirmedTotal)}
+          hint="Verified payments only"
+          icon="verified"
+          tone="success"
+        />
+        <KpiCard
+          label="Pending Verification"
+          value={formatCurrency(kpis.pendingTotal ?? summary.pendingTotal)}
+          hint={`${pendingQueue.length} item(s) — NOT applied to receivables`}
+          icon="pending_actions"
+          tone={pendingQueue.length > 0 ? 'warning' : 'neutral'}
+        />
+        <KpiCard
+          label="Unallocated Confirmed"
+          value={formatCurrency(kpis.unallocatedConfirmed ?? summary.unallocatedConfirmed)}
+          hint="Available for booking allocation"
+          icon="account_balance_wallet"
+        />
+        <KpiCard
+          label="Outstanding Receivables"
+          value={kpis.outstandingReceivables !== undefined ? formatCurrency(kpis.outstandingReceivables) : '—'}
+          hint="Reduced only by confirmed payments"
+          icon="receipt_long"
+        />
+      </div>
+
+      <Tabs
+        activeId={activeTab}
+        onChange={setActiveTab}
+        tabs={[
+          { id: 'ledger', label: 'Payment Ledger', badge: payments.length },
+          { id: 'verification', label: 'Verification Queue', badge: pendingQueue.length || null },
+          { id: 'record', label: 'Record Manual Payment' },
+          { id: 'billing', label: 'Invoices, GST & Refunds' },
+          { id: 'audit', label: 'Audit & Reconciliation' },
+        ]}
+      />
+
+      {activeTab === 'ledger' ? (
+        <Card title="Payment Ledger" subtitle="pending_verification records remain strictly distinct from confirmed payments and do not reduce confirmed receivables.">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-4">
+            <Input
+              label="Search"
+              placeholder="Receipt, customer, reference..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            <Select
+              label="Verification Filter"
+              value={verificationFilter}
+              onChange={(e) => setVerificationFilter(e.target.value)}
+              options={[
+                { value: 'all', label: 'All statuses' },
+                { value: 'confirmed', label: 'Confirmed only' },
+                { value: 'pending_verification', label: 'Pending verification' },
+                { value: 'rejected', label: 'Rejected / Reversed' },
+              ]}
+            />
+          </div>
+
+          {paymentsQuery.isError ? (
+            <div className="p-4 rounded-xl border border-rose-200 bg-rose-50 text-sm text-rose-800">
+              Failed to load payment ledger: {paymentsQuery.error?.message || 'Unknown error'}
+            </div>
+          ) : (
+            <DataTable
+              columns={paymentColumns}
+              rows={payments}
+              loading={paymentsQuery.isLoading}
+              emptyMessage="No payments recorded for the current filter."
+              rowKey={(p) => p.id}
+            />
+          )}
+        </Card>
+      ) : null}
+
+      {activeTab === 'verification' ? (
+        <Card
+          title="Payment Verification Queue"
+          subtitle="Review staff-collected and unverified manual payments. Confirming unlocks allocation; rejecting excludes them from receivables."
+        >
+          <div className="mb-3">
+            <Input
+              label="Verification Note (applied on confirm/reject)"
+              placeholder="e.g. Verified in bank statement / Cash handed over..."
+              value={verifyNote}
+              onChange={(e) => setVerifyNote(e.target.value)}
+            />
+          </div>
+          <DataTable
+            columns={[
+              ...paymentColumns.slice(0, 4),
+              {
+                key: 'decision',
+                label: 'Decision',
+                render: (p) =>
+                  canRecordPayment ? (
+                    <div className="flex items-center gap-2">
+                      <Button
+                        size="sm"
+                        disabled={verifyMutation.isPending}
+                        onClick={() => verifyMutation.mutate({ paymentId: p.id, decision: 'confirm', note: verifyNote })}
+                      >
+                        Confirm
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        disabled={verifyMutation.isPending}
+                        onClick={() => verifyMutation.mutate({ paymentId: p.id, decision: 'reject', note: verifyNote })}
+                      >
+                        Reject
+                      </Button>
+                    </div>
+                  ) : (
+                    <span className="text-xs text-slate-400">Restricted</span>
+                  ),
+              },
+            ]}
+            rows={pendingQueue}
+            loading={paymentsQuery.isLoading}
+            emptyMessage="Verification queue is clear — no pending payments."
+            rowKey={(p) => p.id}
+          />
+        </Card>
+      ) : null}
+
+      {activeTab === 'record' ? (
+        <Card
+          title="Record Manual Payment"
+          subtitle="Manual modes only (Cash, UPI, Bank Transfer, Cheque). Client-side pricing overrides are disallowed; server validates amounts."
+        >
+          {!canRecordPayment ? (
+            <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-sm text-amber-900">
+              Restricted: Your role does not have <code>finance.payment.record</code> permission.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <Input
+                label="Customer ID"
+                placeholder="Customer UUID or ID"
+                value={recordForm.customerId}
+                onChange={(e) => setRecordForm({ ...recordForm, customerId: e.target.value })}
+              />
+              <Select
+                label="Business Unit"
+                value={recordForm.businessUnitId}
+                onChange={(e) => setRecordForm({ ...recordForm, businessUnitId: e.target.value })}
+                options={[
+                  { value: '', label: 'Select Business Unit...' },
+                  ...businessUnits.map((bu) => ({ value: bu.id, label: bu.name || bu.code || bu.id })),
+                ]}
+              />
+              <Input
+                label="Amount (INR)"
+                type="number"
+                min="1"
+                step="0.01"
+                value={recordForm.amount}
+                onChange={(e) => setRecordForm({ ...recordForm, amount: e.target.value })}
+              />
+              <Select
+                label="Manual Payment Mode"
+                value={recordForm.paymentMode}
+                onChange={(e) => setRecordForm({ ...recordForm, paymentMode: e.target.value })}
+                options={[
+                  { value: 'upi', label: 'UPI (Manual)' },
+                  { value: 'cash', label: 'Cash' },
+                  { value: 'bank_transfer', label: 'Bank Transfer / NEFT / IMPS' },
+                  { value: 'cheque', label: 'Cheque' },
+                ]}
+              />
+              <Select
+                label="Receiving Account"
+                value={recordForm.receivingAccountId}
+                onChange={(e) => setRecordForm({ ...recordForm, receivingAccountId: e.target.value })}
+                options={[
+                  { value: '', label: 'Default / Unspecified' },
+                  ...receivingAccounts.map((a) => ({ value: a.id, label: `${a.name} (${a.account_type || a.accountType || 'acct'})` })),
+                ]}
+              />
+              <Input
+                label="Reference / UTR / Cheque No."
+                value={recordForm.referenceNumber}
+                onChange={(e) => setRecordForm({ ...recordForm, referenceNumber: e.target.value })}
+              />
+              <div className="md:col-span-2">
+                <Input
+                  label="Notes"
+                  value={recordForm.notes}
+                  onChange={(e) => setRecordForm({ ...recordForm, notes: e.target.value })}
+                />
+              </div>
+              <div className="md:col-span-2">
+                <Button
+                  disabled={recordPaymentMutation.isPending || !recordForm.customerId.trim() || !recordForm.amount}
+                  onClick={() => recordPaymentMutation.mutate()}
+                >
+                  {recordPaymentMutation.isPending ? 'Recording...' : 'Record Manual Payment'}
+                </Button>
+              </div>
+            </div>
+          )}
+        </Card>
+      ) : null}
+
+      {activeTab === 'billing' ? (
+        <div className="space-y-4">
+          <Card title="GST Invoices, Contract Billing, Refunds & Tax Policy (PostgreSQL Live)" subtitle="Live /api/v1/finance/* backed by Migration 055">
+            <p className="text-xs text-slate-700 leading-relaxed">
+              The Phase 6 finance engine (<code>/api/v1/finance/*</code>) is persisted in PostgreSQL (<code>invoices</code>, <code>gst_tax_policies</code>, <code>financial_ledger_entries</code>, <code>refund_requests</code>). Contract billing defaults to <code>advance</code> (D-08 approved) with explicit <code>periodic_contract</code> supported. Unconfigured GST rates (D-12) and non-superadmin refund thresholds (D-13) continue to fail closed.
+            </p>
+          </Card>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <Card title="Contract Billing Modes" subtitle="Preserved Domain Contract">
+              <ul className="text-xs text-slate-700 space-y-2 list-disc list-inside">
+                <li><strong>Default mode:</strong> <code>advance</code> (<code>billContract</code> default).</li>
+                <li><strong>Explicit mode:</strong> <code>periodic_contract</code> (post-completion / scheduled periodic billing).</li>
+                <li><strong>No payment gateway:</strong> Manual settlement recording only.</li>
+              </ul>
+            </Card>
+            <Card title="Authorization Gates" subtitle="D-17 Finance Permissions">
+              <div className="space-y-2 text-xs text-slate-700">
+                <div className="flex justify-between">
+                  <span>Refund approval (<code>finance.refund.approve</code>)</span>
+                  <StatusBadge label={canApproveRefund ? 'Authorized (threshold-gated)' : 'Restricted'} tone={canApproveRefund ? 'warning' : 'danger'} />
+                </div>
+                <div className="flex justify-between">
+                  <span>GST policy config (<code>finance.gst.policy.manage</code>)</span>
+                  <StatusBadge label={canManageGst ? 'Authorized' : 'Restricted'} tone={canManageGst ? 'success' : 'danger'} />
+                </div>
+                <div className="flex justify-between">
+                  <span>Allocation reversal (<code>finance.allocation.reverse</code>)</span>
+                  <StatusBadge label={canReverseAllocation ? 'Authorized' : 'Restricted'} tone={canReverseAllocation ? 'success' : 'danger'} />
+                </div>
+              </div>
+            </Card>
+          </div>
+        </div>
+      ) : null}
+
+      {activeTab === 'audit' ? (
+        <div className="space-y-4">
+          <Card title="Full Ledger Reconciliation Engine (PostgreSQL Live)" subtitle="Live /api/v1/finance/reconcile & /api/v1/finance/ledger">
+            <p className="text-xs text-slate-700 leading-relaxed">
+              Cross-ledger reconciliation queries <code>public.bookings</code>, <code>public.invoices</code>, <code>public.payments</code>, and <code>public.financial_ledger_entries</code> directly from PostgreSQL. Historical booking variances remain preserved untouched pending owner decision.
+            </p>
+          </Card>
+          <Card title="Payment Audit Logs" subtitle="PostgreSQL immutable payment audit trail">
+            {auditQuery.isError ? (
+              <div className="p-4 rounded-xl border border-rose-200 bg-rose-50 text-sm text-rose-800">
+                Failed to load audit logs: {auditQuery.error?.message}
+              </div>
+            ) : (
+              <DataTable
+                columns={[
+                  { key: 'time', label: 'Time (IST)', render: (l) => <span className="text-xs font-mono">{formatIstDateTime(l.created_at || l.createdAt)}</span> },
+                  { key: 'action', label: 'Event', render: (l) => <StatusBadge label={l.action || l.event_type || 'event'} tone="info" /> },
+                  { key: 'actor', label: 'Actor', render: (l) => <span className="text-xs font-medium">{l.actor || l.performed_by || '—'}</span> },
+                  { key: 'entity', label: 'Entity ID', render: (l) => <span className="text-xs font-mono">{l.entity_id || l.entityId || '—'}</span> },
+                ]}
+                rows={auditQuery.data?.logs || []}
+                loading={auditQuery.isLoading}
+                emptyMessage="No payment audit events recorded."
+                rowKey={(l, idx) => l.id || idx}
+              />
+            )}
+          </Card>
+        </div>
+      ) : null}
+
+      {/* Payment Inspection Drawer */}
+      <Drawer
+        open={Boolean(selectedPaymentId)}
+        onClose={() => setSelectedPaymentId(null)}
+        title={activePayment ? `Payment ${activePayment.receipt_number || activePayment.id}` : 'Payment Details'}
+        subtitle={activePayment ? formatCurrency(activePayment.amount) : ''}
+      >
+        {detailQuery.isLoading ? (
+          <div className="text-xs text-slate-500">Loading payment details...</div>
+        ) : detailQuery.isError ? (
+          <div className="text-xs text-rose-700">Failed to load payment details: {detailQuery.error?.message}</div>
+        ) : activePayment ? (
+          <div className="space-y-5">
+            <div className="flex items-center gap-2">
+              <StatusBadge
+                label={activePayment.verification_status || activePayment.status || 'unknown'}
+                tone={paymentVerificationTone(activePayment.verification_status || activePayment.status)}
+                dot
+              />
+              {!isPaymentConfirmed(activePayment) ? (
+                <StatusBadge label="Allocation & Refund Blocked" tone="warning" />
+              ) : null}
+            </div>
+
+            {canRecordPayment && isPaymentConfirmed(activePayment) ? (
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                <h4 className="text-xs font-semibold uppercase text-slate-600">Allocate Confirmed Payment</h4>
+                <div className="grid grid-cols-2 gap-2">
+                  <Input
+                    label="Booking ID"
+                    placeholder="Booking ID"
+                    value={allocBookingId}
+                    onChange={(e) => setAllocBookingId(e.target.value)}
+                  />
+                  <Input
+                    label="Amount (INR)"
+                    type="number"
+                    min="1"
+                    value={allocAmount}
+                    onChange={(e) => setAllocAmount(e.target.value)}
+                  />
+                </div>
+                <Button
+                  size="sm"
+                  disabled={allocateMutation.isPending || !allocBookingId.trim() || !allocAmount}
+                  onClick={() => allocateMutation.mutate({ payment: activePayment, bookingId: allocBookingId.trim(), amount: allocAmount })}
+                >
+                  Allocate
+                </Button>
+              </div>
+            ) : !isPaymentConfirmed(activePayment) ? (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                This payment is not confirmed. Allocation and refund actions are strictly rejected until verification is confirmed.
+              </div>
+            ) : null}
+
+            <div>
+              <h4 className="text-xs font-semibold uppercase text-slate-500 mb-2">Allocations ({activeAllocations.length})</h4>
+              {activeAllocations.length === 0 ? (
+                <div className="text-xs text-slate-500">No allocations yet.</div>
+              ) : (
+                <div className="space-y-2">
+                  {activeAllocations.map((a) => (
+                    <div key={a.id} className="p-2.5 rounded-xl border border-slate-200 text-xs space-y-1.5">
+                      <div className="flex justify-between">
+                        <span className="font-mono">{a.booking_id || a.bookingId}</span>
+                        <span className="font-semibold">{formatCurrency(a.amount)}</span>
+                      </div>
+                      {a.is_reversed ? (
+                        <StatusBadge label="Reversed" tone="danger" />
+                      ) : canReverseAllocation ? (
+                        <div className="flex items-center gap-2">
+                          <Input
+                            placeholder="Reversal reason..."
+                            value={reverseReason}
+                            onChange={(e) => setReverseReason(e.target.value)}
+                          />
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            disabled={reverseAllocationMutation.isPending}
+                            onClick={() => reverseAllocationMutation.mutate({ allocationId: a.id, reason: reverseReason })}
+                          >
+                            Reverse
+                          </Button>
+                        </div>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <h4 className="text-xs font-semibold uppercase text-slate-500 mb-2">Event History ({activeEvents.length})</h4>
+              {activeEvents.length === 0 ? (
+                <div className="text-xs text-slate-500">No payment events recorded.</div>
+              ) : (
+                <div className="space-y-1.5">
+                  {activeEvents.map((ev, idx) => (
+                    <div key={ev.id || idx} className="text-xs p-2 rounded-lg bg-slate-50 border border-slate-100 flex justify-between">
+                      <span>{ev.event_type || ev.action || 'update'}</span>
+                      <span className="text-slate-500">{formatIstDateTime(ev.created_at || ev.createdAt)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : null}
+      </Drawer>
+    </div>
+  );
+}

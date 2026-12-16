@@ -6,6 +6,7 @@
  * GST invoices, receivables ageing, manual payments, allocations, refunds,
  * credit notes, write-offs, and reconciliation.
  */
+const crypto = require('crypto');
 const { sendSuccess, sendError, readJsonBody } = require('./apiResponse');
 const orgScopeService = require('../../services/orgScopeService');
 const financialLedgerService = require('../../services/financialLedgerService');
@@ -13,6 +14,8 @@ const gstInvoiceService = require('../../services/gstInvoiceService');
 const receivablesService = require('../../services/receivablesService');
 const billingIntegrationService = require('../../services/billingIntegrationService');
 const reconciliationService = require('../../services/reconciliationService');
+const defaultDb = require('../../db');
+const { createFinanceGstPgRepo } = require('../../db/repositories/financeGstPgRepo');
 
 const defaultLedger = financialLedgerService.createFinancialLedgerEngine();
 const defaultInvoices = gstInvoiceService.createGstInvoiceEngine({ ledgerEngine: defaultLedger });
@@ -33,11 +36,34 @@ function sanitizeReceivingAccount(acc, scope) {
   if (scope.isSuperadmin || scope.role === 'finance_admin') return acc;
   return {
     id: acc.id,
-    businessUnitId: acc.businessUnitId,
+    businessUnitId: acc.businessUnitId || acc.business_unit_id,
     name: acc.name,
-    accountType: acc.accountType,
-    isActive: acc.isActive
+    accountType: acc.accountType || acc.account_type,
+    isActive: acc.isActive !== undefined ? acc.isActive : acc.is_active
   };
+}
+
+function mapPgReceivingAccount(row) {
+  return {
+    id: row.id,
+    businessUnitId: row.business_unit_id,
+    name: row.name,
+    accountType: row.account_type,
+    accountIdentifier: row.account_identifier || null,
+    ifscCode: row.ifsc_code || null,
+    upiId: row.upi_id || null,
+    isDefault: Boolean(row.is_default),
+    isActive: Boolean(row.is_active),
+    createdAt: row.created_at
+  };
+}
+
+function toUuidIdempotencyKey(raw) {
+  if (!raw) return null;
+  const s = String(raw).trim();
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s)) return s;
+  const hex = crypto.createHash('sha256').update(s).digest('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
 async function handleFinanceRoute({ method, subPath, query, req, res, authContext, deps = {} }) {
@@ -47,6 +73,9 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
 
   const scope = authContext.scope || orgScopeService.buildActorScope(authContext.actor);
   const actorName = scope.username || scope.customerId || 'admin';
+  const db = deps.db || defaultDb;
+  const usePg = !deps.receivablesEngine && !deps.invoiceEngine && !deps.ledgerEngine && db && typeof db.isConfigured === 'function' && db.isConfigured();
+  const financePg = usePg ? createFinanceGstPgRepo({ db }) : null;
   const ledger = deps.ledgerEngine || defaultLedger;
   const invoices = deps.invoiceEngine || defaultInvoices;
   const receivables = deps.receivablesEngine || defaultReceivables;
@@ -56,6 +85,21 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
   // GET /api/v1/finance/my (Customer self-scope: invoices, payments, outstanding, advances, refunds)
   if (method === 'GET' && subPath === '/my') {
     orgScopeService.assertPermission(scope, 'portal.self.read');
+    if (usePg) {
+      const [invRes, payRes, refRes] = await Promise.all([
+        db.query('SELECT * FROM public.invoices WHERE customer_id = $1 ORDER BY created_at DESC LIMIT 200', [scope.customerId]),
+        db.query('SELECT * FROM public.payments WHERE customer_id = $1 ORDER BY recorded_at DESC LIMIT 200', [scope.customerId]),
+        db.query('SELECT id, refund_number, amount, status, reason, created_at FROM public.refund_requests WHERE customer_id = $1 ORDER BY created_at DESC LIMIT 100', [scope.customerId])
+      ]);
+      const totalOutstanding = invRes.rows.reduce((s, i) => s + Number(i.outstanding_balance || 0), 0);
+      return sendSuccess(res, {
+        customerId: scope.customerId,
+        invoices: invRes.rows,
+        payments: payRes.rows,
+        totalOutstanding: Math.round((totalOutstanding + Number.EPSILON) * 100) / 100,
+        refunds: refRes.rows
+      });
+    }
     const summary = receivables.getReceivablesSummary({ scope });
     const myRefunds = Array.from(receivables.store.refunds.values()).filter(
       (r) => scope.customerId && String(r.customerId) === String(scope.customerId)
@@ -78,6 +122,24 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     orgScopeService.assertPermission(scope, 'finance.ar.view');
     const businessUnitId = query && query.get('businessUnitId');
     if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
+    if (usePg) {
+      const conds = ['1=1'];
+      const params = [];
+      if (businessUnitId) {
+        params.push(businessUnitId);
+        conds.push(`business_unit_id = $${params.length}`);
+      } else if (!scope.isSuperadmin && scope.businessUnitIds && scope.businessUnitIds.size > 0) {
+        params.push(Array.from(scope.businessUnitIds));
+        conds.push(`business_unit_id = ANY($${params.length}::uuid[])`);
+      }
+      const customerId = query && query.get('customerId');
+      if (customerId) {
+        params.push(customerId);
+        conds.push(`customer_id = $${params.length}`);
+      }
+      const r = await db.query(`SELECT * FROM public.financial_ledger_entries WHERE ${conds.join(' AND ')} ORDER BY recorded_at DESC LIMIT 250`, params);
+      return sendSuccess(res, { entries: r.rows });
+    }
     const entries = ledger.listEntries({
       scope,
       businessUnitId,
@@ -94,6 +156,19 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     orgScopeService.assertPermission(scope, 'finance.ar.view');
     const businessUnitId = query && query.get('businessUnitId');
     if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
+    if (usePg) {
+      const conds = ['is_active = TRUE'];
+      const params = [];
+      if (businessUnitId) {
+        params.push(businessUnitId);
+        conds.push(`business_unit_id = $${params.length}`);
+      } else if (!scope.isSuperadmin && scope.businessUnitIds && scope.businessUnitIds.size > 0) {
+        params.push(Array.from(scope.businessUnitIds));
+        conds.push(`business_unit_id = ANY($${params.length}::uuid[])`);
+      }
+      const r = await db.query(`SELECT * FROM public.receiving_accounts WHERE ${conds.join(' AND ')} ORDER BY is_default DESC, name ASC`, params);
+      return sendSuccess(res, { receivingAccounts: r.rows.map(mapPgReceivingAccount).map((a) => sanitizeReceivingAccount(a, scope)) });
+    }
     const list = Array.from(receivables.store.receivingAccounts.values())
       .filter((a) => (!businessUnitId || String(a.businessUnitId) === String(businessUnitId)))
       .filter((a) => scope.isSuperadmin || scope.businessUnitIds.has(String(a.businessUnitId)))
@@ -101,10 +176,79 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     return sendSuccess(res, { receivingAccounts: list });
   }
 
+  // POST /api/v1/finance/receiving-accounts (DEF-WF07-01)
+  if (method === 'POST' && subPath === '/receiving-accounts') {
+    orgScopeService.assertPermission(scope, 'finance.gst.policy.manage');
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const name = String(body.name || '').trim();
+    const accountType = String(body.accountType || body.account_type || 'bank').trim().toLowerCase();
+    const businessUnitId = body.businessUnitId || body.business_unit_id || (scope.businessUnitIds && Array.from(scope.businessUnitIds)[0]) || null;
+    if (!name) return sendError(res, 'Receiving account name is required', 400, 'VALIDATION_ERROR');
+    if (!['cash', 'bank', 'upi', 'card', 'wallet', 'other'].includes(accountType)) {
+      return sendError(res, 'Invalid accountType (expected cash, bank, upi, card, wallet, other)', 400, 'VALIDATION_ERROR');
+    }
+    if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
+
+    if (usePg) {
+      let resolvedBuId = businessUnitId;
+      if (!resolvedBuId) {
+        const buRes = await db.query('SELECT id FROM public.business_units WHERE is_active = TRUE ORDER BY created_at ASC LIMIT 1');
+        resolvedBuId = buRes.rows[0]?.id || null;
+      }
+      if (!resolvedBuId) return sendError(res, 'businessUnitId is required', 400, 'VALIDATION_ERROR');
+      const r = await db.query(
+        `INSERT INTO public.receiving_accounts (
+           business_unit_id, name, account_type, account_identifier, ifsc_code, upi_id, is_default, is_active
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE)
+         RETURNING *`,
+        [resolvedBuId, name, accountType, body.accountIdentifier || body.upiId || name, body.ifscCode || null, body.upiId || null, Boolean(body.isDefault)]
+      );
+      return sendSuccess(res, { receivingAccount: mapPgReceivingAccount(r.rows[0]) }, 201);
+    }
+
+    const id = body.id || crypto.randomUUID();
+    const acc = {
+      id,
+      businessUnitId: businessUnitId || 'default-bu',
+      name,
+      accountType,
+      accountIdentifier: body.accountIdentifier || null,
+      ifscCode: body.ifscCode || null,
+      upiId: body.upiId || null,
+      isDefault: Boolean(body.isDefault),
+      isActive: true
+    };
+    receivables.store.receivingAccounts.set(id, acc);
+    return sendSuccess(res, { receivingAccount: acc }, 201);
+  }
+
   // POST /api/v1/finance/gst-policy
   if (method === 'POST' && subPath === '/gst-policy') {
     orgScopeService.assertPermission(scope, 'finance.gst.policy.manage');
     const body = await readJsonBody(req);
+    if (usePg) {
+      const buId = body.businessUnitId || (await db.query('SELECT id FROM public.business_units WHERE is_active = TRUE LIMIT 1')).rows[0]?.id;
+      if (!buId) return sendError(res, 'businessUnitId is required', 400, 'VALIDATION_ERROR');
+      orgScopeService.assertBusinessUnitAccess(scope, buId);
+      const r = await db.query(
+        `INSERT INTO public.gst_tax_policies (
+           business_unit_id, service_code, tax_enabled, rate_pct, sac_code, hsn_code, tax_mode, rounding_mode, is_active, updated_by
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE, $9)
+         RETURNING *`,
+        [
+          buId,
+          body.serviceCode || null,
+          Boolean(body.taxEnabled),
+          body.ratePct != null ? Number(body.ratePct) : null,
+          body.sacCode || null,
+          body.hsnCode || null,
+          body.taxMode || 'exclusive',
+          body.roundingMode || 'paise',
+          actorName
+        ]
+      );
+      return sendSuccess(res, { policy: r.rows[0] });
+    }
     const policy = invoices.setTaxPolicy(body.businessUnitId, body);
     return sendSuccess(res, { policy });
   }
@@ -114,6 +258,20 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     orgScopeService.assertPermission(scope, 'finance.ar.view');
     const businessUnitId = query && query.get('businessUnitId');
     if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
+    if (usePg) {
+      const conds = ['1=1'];
+      const params = [];
+      if (businessUnitId) { params.push(businessUnitId); conds.push(`business_unit_id = $${params.length}`); }
+      else if (!scope.isSuperadmin && scope.businessUnitIds?.size > 0) { params.push(Array.from(scope.businessUnitIds)); conds.push(`business_unit_id = ANY($${params.length}::uuid[])`); }
+      const customerId = query && query.get('customerId');
+      if (customerId) { params.push(customerId); conds.push(`customer_id = $${params.length}`); }
+      const docType = query && query.get('docType');
+      if (docType) { params.push(docType); conds.push(`doc_type = $${params.length}`); }
+      const status = query && query.get('status');
+      if (status) { params.push(status); conds.push(`status = $${params.length}`); }
+      const r = await db.query(`SELECT * FROM public.invoices WHERE ${conds.join(' AND ')} ORDER BY created_at DESC LIMIT 250`, params);
+      return sendSuccess(res, { invoices: r.rows });
+    }
     const list = invoices.listInvoices({
       scope,
       businessUnitId,
@@ -129,6 +287,42 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     orgScopeService.assertPermission(scope, 'finance.payment.record');
     const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
+    if (usePg) {
+      const buId = body.businessUnitId || (await db.query('SELECT id FROM public.business_units WHERE is_active = TRUE LIMIT 1')).rows[0]?.id;
+      if (buId) orgScopeService.assertBusinessUnitAccess(scope, buId);
+      const docType = body.docType || 'tax_invoice';
+      if (docType === 'tax_invoice') {
+        const policy = await financePg.getGstPolicy({ businessUnitId: buId, serviceCode: body.serviceCode || null });
+        const buRes = await db.query('SELECT gstin, state_code FROM public.business_units WHERE id = $1 LIMIT 1', [buId]);
+        const bu = buRes.rows[0] || {};
+        const sellerGstin = body.sellerGstin || bu.gstin || null;
+        const sellerStateCode = body.sellerStateCode || bu.state_code || null;
+        const hasTaxRate = policy && policy.rate_pct !== null && policy.rate_pct !== undefined && Number.isFinite(Number(policy.rate_pct));
+        const hasCode = policy && Boolean(policy.sac_code || policy.hsn_code);
+        if (!policy || (policy.tax_enabled && (!hasTaxRate || !hasCode || !sellerGstin || !sellerStateCode))) {
+          return sendError(
+            res,
+            'GST tax policy is incomplete (requires owner/CA-verified GST rate, SAC/HSN code, and seller GSTIN/state code); taxable invoice issuance is blocked.',
+            409,
+            'TAX_POLICY_INCOMPLETE'
+          );
+        }
+      }
+      const resData = await financePg.issueInvoice({
+        header: {
+          ...body,
+          businessUnitId: buId,
+          invoiceNumber: body.invoiceNumber || `INV-${Date.now()}`,
+          financialYear: body.financialYear || '2026-27',
+          issueDate: body.issueDate || new Date().toISOString().slice(0, 10),
+          dueDate: body.dueDate || new Date().toISOString().slice(0, 10),
+          idempotencyKey,
+          issuedBy: actorName
+        },
+        lines: Array.isArray(body.lines) ? body.lines : []
+      });
+      return sendSuccess(res, resData, 201);
+    }
     const resData = invoices.issueInvoice({ ...body, idempotencyKey, actor: actorName, scope });
     return sendSuccess(res, resData, 201);
   }
@@ -160,6 +354,18 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     orgScopeService.assertPermission(scope, 'finance.ar.view');
     const businessUnitId = query && query.get('businessUnitId');
     if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
+    if (usePg) {
+      const conds = ['1=1'];
+      const params = [];
+      if (businessUnitId) { params.push(businessUnitId); conds.push(`business_unit_id = $${params.length}`); }
+      else if (!scope.isSuperadmin && scope.businessUnitIds?.size > 0) { params.push(Array.from(scope.businessUnitIds)); conds.push(`business_unit_id = ANY($${params.length}::uuid[])`); }
+      const customerId = query && query.get('customerId');
+      if (customerId) { params.push(customerId); conds.push(`customer_id = $${params.length}`); }
+      const vs = query && query.get('verificationStatus');
+      if (vs) { params.push(vs); conds.push(`verification_status = $${params.length}`); }
+      const r = await db.query(`SELECT * FROM public.payments WHERE ${conds.join(' AND ')} ORDER BY recorded_at DESC LIMIT 250`, params);
+      return sendSuccess(res, { payments: r.rows });
+    }
     const list = receivables.listPayments({
       businessUnitId,
       customerId: query && query.get('customerId'),
@@ -174,6 +380,20 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     orgScopeService.assertPermission(scope, 'finance.ar.view');
     const businessUnitId = query && query.get('businessUnitId');
     if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
+    if (usePg) {
+      const conds = [`verification_status = 'pending_verification'`];
+      const params = [];
+      if (businessUnitId) { params.push(businessUnitId); conds.push(`business_unit_id = $${params.length}`); }
+      const customerId = query && query.get('customerId');
+      if (customerId) { params.push(customerId); conds.push(`customer_id = $${params.length}`); }
+      const r = await db.query(`SELECT * FROM public.payments WHERE ${conds.join(' AND ')} ORDER BY recorded_at DESC LIMIT 250`, params);
+      const totalAmount = r.rows.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+      return sendSuccess(res, {
+        payments: r.rows,
+        count: r.rows.length,
+        totalAmount: Math.round((totalAmount + Number.EPSILON) * 100) / 100
+      });
+    }
     const pending = receivables.listPendingPayments({
       businessUnitId,
       customerId: query && query.get('customerId'),
@@ -192,6 +412,53 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     orgScopeService.assertPermission(scope, 'finance.payment.record');
     const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
+    if (usePg) {
+      const amount = Number(body.amount);
+      if (!Number.isFinite(amount) || amount <= 0) return sendError(res, 'amount must be > 0', 400, 'VALIDATION_ERROR');
+      if (!body.customerId) return sendError(res, 'customerId is required', 400, 'VALIDATION_ERROR');
+      if (!body.receivingAccountId) return sendError(res, 'receivingAccountId is required', 400, 'VALIDATION_ERROR');
+      const pgIdempKey = toUuidIdempotencyKey(idempotencyKey);
+      const result = await db.withTransaction(async (client) => {
+        if (pgIdempKey) {
+          const dup = await client.query('SELECT * FROM public.payments WHERE idempotency_key = $1 LIMIT 1', [pgIdempKey]);
+          if (dup.rows[0]) return { payment: dup.rows[0], idempotentReplay: true };
+        }
+        const raRes = await client.query('SELECT * FROM public.receiving_accounts WHERE id = $1 AND is_active = TRUE LIMIT 1', [body.receivingAccountId]);
+        if (!raRes.rows[0]) {
+          const err = new Error('Receiving account not found or inactive');
+          err.statusCode = 404;
+          err.code = 'RECEIVING_ACCOUNT_NOT_FOUND';
+          throw err;
+        }
+        const buId = body.businessUnitId || raRes.rows[0].business_unit_id;
+        orgScopeService.assertBusinessUnitAccess(scope, buId);
+        const receiptNumber = body.receiptNumber || `RCPT-${Date.now()}`;
+        const payRes = await client.query(
+          `INSERT INTO public.payments (
+             business_unit_id, receipt_number, customer_id, booking_id, currency_code,
+             amount, payment_mode, receiving_account_id, payment_date, reference_no,
+             verification_status, recorded_by, notes, idempotency_key
+           ) VALUES ($1, $2, $3, $4, 'INR', $5, $6, $7, $8::date, $9, 'pending_verification', $10, $11, $12)
+           RETURNING *`,
+          [
+            buId,
+            receiptNumber,
+            body.customerId,
+            body.bookingId || null,
+            amount,
+            body.paymentMode || raRes.rows[0].account_type || 'upi',
+            body.receivingAccountId,
+            body.paymentDate || new Date().toISOString().slice(0, 10),
+            body.referenceNo || null,
+            actorName,
+            body.notes || null,
+            pgIdempKey
+          ]
+        );
+        return { payment: payRes.rows[0], idempotentReplay: false };
+      });
+      return sendSuccess(res, result, 201);
+    }
     const resData = receivables.recordManualPayment({ ...body, idempotencyKey, actor: actorName, scope });
     return sendSuccess(res, resData, 201);
   }
@@ -203,6 +470,44 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     const paymentId = decodeURIComponent(verifyMatch[1]);
     const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
+    if (usePg) {
+      const targetStatus = body.status === 'rejected' ? 'rejected' : 'confirmed';
+      const result = await db.withTransaction(async (client) => {
+        const pRes = await client.query('SELECT * FROM public.payments WHERE id = $1 FOR UPDATE', [paymentId]);
+        const payment = pRes.rows[0];
+        if (!payment) {
+          const err = new Error('Payment not found');
+          err.statusCode = 404;
+          err.code = 'NOT_FOUND';
+          throw err;
+        }
+        orgScopeService.assertBusinessUnitAccess(scope, payment.business_unit_id);
+        if (payment.verification_status !== 'pending_verification') {
+          return { payment, idempotentReplay: true };
+        }
+        const upd = await client.query(
+          `UPDATE public.payments SET verification_status = $1 WHERE id = $2 RETURNING *`,
+          [targetStatus, paymentId]
+        );
+        if (targetStatus === 'confirmed') {
+          await financePg.appendLedgerEntry({
+            transactionRef: `PAY-VER-${paymentId.slice(0, 8)}-${Date.now()}`,
+            businessUnitId: payment.business_unit_id,
+            customerId: payment.customer_id,
+            sourceDocumentType: 'payment',
+            sourceDocumentId: paymentId,
+            entryType: 'manual_payment',
+            direction: 'credit',
+            amount: Number(payment.amount),
+            effectiveDate: payment.payment_date || new Date().toISOString().slice(0, 10),
+            actor: actorName,
+            idempotencyKey: idempotencyKey ? `${idempotencyKey}:ledger` : `pay-verify-${paymentId}`
+          }, client);
+        }
+        return { payment: upd.rows[0], idempotentReplay: false };
+      });
+      return sendSuccess(res, result);
+    }
     const resData = receivables.verifyManualPayment(paymentId, { ...body, idempotencyKey, actor: actorName, scope });
     return sendSuccess(res, resData);
   }
@@ -214,6 +519,56 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     const paymentId = decodeURIComponent(allocMatch[1]);
     const body = await readJsonBody(req);
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
+    if (usePg) {
+      const allocations = Array.isArray(body.allocations) ? body.allocations : [];
+      if (allocations.length === 0) return sendError(res, 'allocations array is required', 400, 'VALIDATION_ERROR');
+      const result = await db.withTransaction(async (client) => {
+        const pRes = await client.query('SELECT * FROM public.payments WHERE id = $1 FOR UPDATE', [paymentId]);
+        const payment = pRes.rows[0];
+        if (!payment) { const e = new Error('Payment not found'); e.statusCode = 404; throw e; }
+        if (!financePg.isConfirmedVerificationStatus(payment.verification_status)) {
+          const e = new Error('Cannot allocate unverified payment');
+          e.statusCode = 409;
+          e.code = 'PAYMENT_NOT_VERIFIED';
+          throw e;
+        }
+        const created = [];
+        for (const alloc of allocations) {
+          const amt = Number(alloc.amount);
+          if (!Number.isFinite(amt) || amt <= 0) continue;
+          if (alloc.invoiceId) {
+            const invRes = await client.query('SELECT * FROM public.invoices WHERE id = $1 FOR UPDATE', [alloc.invoiceId]);
+            const inv = invRes.rows[0];
+            if (!inv) { const e = new Error('Invoice not found'); e.statusCode = 404; throw e; }
+            if (amt > Number(inv.outstanding_balance)) {
+              const e = new Error('Allocation exceeds invoice outstanding balance');
+              e.statusCode = 409;
+              throw e;
+            }
+            await client.query(
+              `UPDATE public.invoices
+               SET allocated_amount = allocated_amount + $1,
+                   outstanding_balance = outstanding_balance - $1
+               WHERE id = $2`,
+              [amt, inv.id]
+            );
+          }
+          const bookingId = alloc.bookingId || payment.booking_id;
+          if (bookingId) {
+            const paRes = await client.query(
+              `INSERT INTO public.payment_allocations (
+                 payment_id, booking_id, invoice_id, contract_id, allocated_amount, status, allocated_by, idempotency_key
+               ) VALUES ($1, $2, $3, $4, $5, 'active', $6, $7)
+               RETURNING *`,
+              [paymentId, bookingId, alloc.invoiceId || null, alloc.contractId || null, amt, actorName, idempotencyKey || null]
+            );
+            created.push(paRes.rows[0]);
+          }
+        }
+        return { paymentId, allocations: created };
+      });
+      return sendSuccess(res, result);
+    }
     const resData = receivables.allocatePayment({ paymentId, allocations: body.allocations || [], idempotencyKey, actor: actorName, scope });
     return sendSuccess(res, resData);
   }
@@ -233,6 +588,22 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     orgScopeService.assertPermission(scope, 'finance.ar.view');
     const businessUnitId = query && query.get('businessUnitId');
     if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
+    if (usePg) {
+      const [invAgg, bAgg] = await Promise.all([
+        db.query(`SELECT COUNT(*)::int AS cnt, COALESCE(SUM(outstanding_balance),0)::numeric AS outstanding FROM public.invoices WHERE status = 'issued'`),
+        db.query(`SELECT COUNT(*)::int AS cnt, COALESCE(SUM(due_amount),0)::numeric AS due_total FROM public.bookings WHERE due_amount > 0`)
+      ]);
+      const invOut = Number(invAgg.rows[0]?.outstanding || 0);
+      const bookDue = Number(bAgg.rows[0]?.due_total || 0);
+      return sendSuccess(res, {
+        persistenceMode: 'postgresql',
+        invoiceOutstandingCount: invAgg.rows[0]?.cnt || 0,
+        invoiceOutstandingTotal: invOut,
+        bookingDueCount: bAgg.rows[0]?.cnt || 0,
+        bookingDueTotal: bookDue,
+        totalOutstanding: Math.round(((invOut + bookDue) + Number.EPSILON) * 100) / 100
+      });
+    }
     const resData = receivables.getReceivablesSummary({
       businessUnitId,
       customerId: query && query.get('customerId'),
@@ -247,6 +618,18 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     orgScopeService.assertPermission(scope, 'finance.ar.view');
     const body = await readJsonBody(req);
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
+    if (usePg) {
+      const buId = body.businessUnitId || (await db.query('SELECT id FROM public.business_units WHERE is_active = TRUE LIMIT 1')).rows[0]?.id;
+      if (buId) orgScopeService.assertBusinessUnitAccess(scope, buId);
+      const resData = await financePg.createRefundRequest({
+        ...body,
+        businessUnitId: buId,
+        refundNumber: body.refundNumber || `REF-${Date.now()}`,
+        idempotencyKey,
+        actor: actorName
+      });
+      return sendSuccess(res, resData, 201);
+    }
     const resData = receivables.requestRefund({ ...body, idempotencyKey, actor: actorName, scope });
     return sendSuccess(res, resData, 201);
   }
@@ -254,6 +637,10 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
   // POST /api/v1/finance/refunds/:id/approve
   const appRefMatch = subPath.match(/^\/refunds\/([^/]+)\/approve$/);
   if (method === 'POST' && appRefMatch) {
+    orgScopeService.assertPermission(scope, 'finance.refund.approve', {
+      refundThresholdConfigured: false,
+      maxRefundThreshold: 0
+    });
     const refundId = decodeURIComponent(appRefMatch[1]);
     const resData = receivables.approveRefund(refundId, { actor: actorName, scope });
     return sendSuccess(res, resData);
@@ -282,6 +669,24 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     orgScopeService.assertPermission(scope, 'finance.ar.view');
     const businessUnitId = query && query.get('businessUnitId');
     if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
+    if (usePg) {
+      const [bRes, iRes, pRes, lRes] = await Promise.all([
+        db.query(`SELECT COUNT(*)::int AS count, COALESCE(SUM(total_amount),0)::numeric AS total_amount, COALESCE(SUM(paid_amount),0)::numeric AS paid_amount, COALESCE(SUM(due_amount),0)::numeric AS due_amount FROM public.bookings`),
+        db.query(`SELECT COUNT(*)::int AS count, COALESCE(SUM(total_amount),0)::numeric AS total_amount, COALESCE(SUM(outstanding_balance),0)::numeric AS outstanding_balance FROM public.invoices`),
+        db.query(`SELECT COUNT(*)::int AS count, COALESCE(SUM(amount),0)::numeric AS total_amount FROM public.payments WHERE verification_status IN ('confirmed','verified','approved')`),
+        db.query(`SELECT COUNT(*)::int AS count FROM public.financial_ledger_entries`)
+      ]);
+      const b = bRes.rows[0];
+      const bookingVariance = Math.round(((Number(b.total_amount) - Number(b.paid_amount) - Number(b.due_amount)) + Number.EPSILON) * 100) / 100;
+      return sendSuccess(res, {
+        persistenceMode: 'postgresql',
+        bookings: b,
+        bookingBalanceVariance: bookingVariance,
+        invoices: iRes.rows[0],
+        confirmedPayments: pRes.rows[0],
+        ledgerEntriesCount: lRes.rows[0]?.count || 0
+      });
+    }
     const resData = recon.runFullReconciliation({ businessUnitId });
     return sendSuccess(res, resData);
   }

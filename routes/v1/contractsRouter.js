@@ -13,6 +13,8 @@ const solarAmcService = require('../../services/solarAmcService');
 const operationalCalendarService = require('../../services/operationalCalendarService');
 const dccRecurrenceService = require('../../services/dccRecurrenceService');
 const entitlementService = require('../../services/entitlementService');
+const defaultDb = require('../../db');
+const { createContractsPgRepo } = require('../../db/repositories/contractsPgRepo');
 
 const defaultEntitlementEngine = entitlementService.createEntitlementEngine();
 const defaultCalendarEngine = operationalCalendarService.createCalendarEngine();
@@ -36,6 +38,9 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
 
   const scope = authContext.scope || orgScopeService.buildActorScope(authContext.actor);
   const actorName = scope.username || scope.customerId || 'admin';
+  const db = deps.db || defaultDb;
+  const usePg = !deps.contractEngine && !deps.dccContractService && !deps.solarAmcService && db && typeof db.isConfigured === 'function' && db.isConfigured();
+  const contractsPg = usePg ? createContractsPgRepo({ db }) : null;
   const contracts = deps.contractEngine || defaultContractEngine;
   const dccSvc = deps.dccContractService || defaultDccContractService;
   const solarSvc = deps.solarAmcService || defaultSolarAmcService;
@@ -43,6 +48,10 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
   // GET /api/v1/contracts/my (Customer self-scope portal view)
   if (method === 'GET' && subPath === '/my') {
     orgScopeService.assertPermission(scope, 'portal.self.read');
+    if (usePg) {
+      const list = await contractsPg.listContracts({ customerId: scope.customerId });
+      return sendSuccess(res, { contracts: list });
+    }
     const list = contracts.listContracts({ scope });
     const enriched = list.map((c) => {
       const accounts = (c.entitlementAccountIds || [])
@@ -65,6 +74,16 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
     const customerId = query && query.get('customerId');
     const cityId = query && query.get('cityId');
     if (cityId) orgScopeService.assertCityAccess(scope, cityId, null);
+    if (usePg) {
+      const items = await contractsPg.listContracts({
+        businessUnitId: (!scope.isSuperadmin && scope.businessUnitIds?.size === 1) ? Array.from(scope.businessUnitIds)[0] : null,
+        cityId,
+        customerId,
+        status,
+        contractType
+      });
+      return sendSuccess(res, { contracts: items });
+    }
     const items = contracts.listContracts({ scope, status, contractType, customerId, cityId });
     return sendSuccess(res, { contracts: items });
   }
@@ -78,6 +97,15 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
     } else {
       orgScopeService.assertPermission(scope, 'ops.contracts.read');
     }
+    if (usePg) {
+      const cRes = await db.query('SELECT * FROM public.contracts WHERE id = $1 LIMIT 1', [contractId]);
+      if (!cRes.rows[0]) return sendError(res, 'Contract not found', 404, 'NOT_FOUND');
+      const [evRes, insRes] = await Promise.all([
+        db.query('SELECT * FROM public.contract_events WHERE contract_id = $1 ORDER BY created_at DESC LIMIT 50', [contractId]),
+        db.query('SELECT * FROM public.solar_inspection_records WHERE contract_id = $1 ORDER BY inspected_at DESC LIMIT 50', [contractId])
+      ]);
+      return sendSuccess(res, { contract: cRes.rows[0], events: evRes.rows, solarInspections: insRes.rows });
+    }
     const contract = contracts.getContract(contractId, { scope });
     const reconciliation = contracts.reconcileContractEntitlements(contractId, { scope });
     return sendSuccess(res, { contract, reconciliation });
@@ -88,6 +116,25 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
     orgScopeService.assertPermission(scope, 'ops.contracts.manage');
     const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
+    if (usePg) {
+      if (!body.customerId) return sendError(res, 'customerId is required', 400, 'VALIDATION_ERROR');
+      const buId = body.businessUnitId || (await db.query('SELECT id FROM public.business_units WHERE is_active = TRUE LIMIT 1')).rows[0]?.id || null;
+      if (buId) orgScopeService.assertBusinessUnitAccess(scope, buId);
+      const startDate = body.startDate || new Date().toISOString().slice(0, 10);
+      const endDate = body.endDate || startDate;
+      const resData = await contractsPg.createContract({
+        ...body,
+        businessUnitId: buId,
+        contractNumber: body.contractNumber || `CNT-${Date.now()}`,
+        contractType: body.contractType || 'dcc',
+        status: body.autoActivate ? 'active' : (body.status || 'draft'),
+        startDate,
+        endDate,
+        idempotencyKey,
+        actor: actorName
+      });
+      return sendSuccess(res, resData, 201);
+    }
     const clientSuppliedFields = {
       unitPrice: body.unitPrice,
       totalAmount: body.totalAmount,
@@ -167,6 +214,16 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
     const contractId = decodeURIComponent(cancelMatch[1]);
     const body = await readJsonBody(req);
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
+    if (usePg) {
+      const cRes = await db.withTransaction(async (client) => {
+        const cur = await client.query('SELECT * FROM public.contracts WHERE id = $1 FOR UPDATE', [contractId]);
+        if (!cur.rows[0]) { const e = new Error('Contract not found'); e.statusCode = 404; throw e; }
+        const upd = await client.query(`UPDATE public.contracts SET status = 'cancelled', updated_by = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 RETURNING *`, [actorName, contractId]);
+        await client.query(`INSERT INTO public.contract_events (contract_id, event_type, from_status, to_status, actor, reason) VALUES ($1, 'cancelled', $2, 'cancelled', $3, $4)`, [contractId, cur.rows[0].status, actorName, body.reason || null]);
+        return { contract: upd.rows[0] };
+      });
+      return sendSuccess(res, cRes);
+    }
     const result = contracts.cancelContract(contractId, { reason: body.reason, idempotencyKey, actor: actorName, scope });
     return sendSuccess(res, result);
   }
@@ -210,6 +267,10 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
     const contractId = decodeURIComponent(amendMatch[1]);
     const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
+    if (usePg) {
+      const result = await contractsPg.appendAmendment({ ...body, contractId, idempotencyKey, actor: actorName });
+      return sendSuccess(res, result);
+    }
     const result = contracts.amendContract(contractId, { ...body, idempotencyKey, actor: actorName, scope });
     return sendSuccess(res, result);
   }
@@ -231,6 +292,10 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
     const contractId = decodeURIComponent(inspMatch[1]);
     const body = await readJsonBody(req);
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
+    if (usePg) {
+      const result = await contractsPg.recordSolarInspection({ ...body, contractId, actor: actorName });
+      return sendSuccess(res, result, 201);
+    }
     const result = solarSvc.recordInspectionAndService(contractId, { ...body, idempotencyKey, actor: actorName, scope });
     return sendSuccess(res, result, 201);
   }

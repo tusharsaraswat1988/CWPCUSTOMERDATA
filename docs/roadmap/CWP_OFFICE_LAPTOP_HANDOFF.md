@@ -125,3 +125,34 @@ node tests/test_phase9_browser_e2e.js
   - [`docs/roadmap/CWP_MASTER_ROADMAP_RECONCILIATION.md`](docs/roadmap/CWP_MASTER_ROADMAP_RECONCILIATION.md)
   - [`docs/roadmap/CWP_PHASE_10_STAGE_10_2_IMPLEMENTATION_REPORT.md`](docs/roadmap/CWP_PHASE_10_STAGE_10_2_IMPLEMENTATION_REPORT.md)
   - [`docs/roadmap/CWP_PHASE_10_STAGE_10_2_TEST_REPORT.md`](docs/roadmap/CWP_PHASE_10_STAGE_10_2_TEST_REPORT.md)
+  - [`docs/roadmap/CWP_OFFICE_LAPTOP_REGRESSION_DIAGNOSIS_TIMELINE.md`](docs/roadmap/CWP_OFFICE_LAPTOP_REGRESSION_DIAGNOSIS_TIMELINE.md)
+
+---
+
+## 8. Office Laptop Baseline Closure (`2026-12-16 12:49:11 +05:30`)
+
+### Recovered Baseline
+- **Authoritative Workspace:** `E:\CWP DATA APP\cwp customer data app`
+- **Repository:** `https://github.com/tusharsaraswat1988/CWPCUSTOMERDATA.git`
+- **Branch:** `handoff/office-laptop-dec-2026`
+- **HEAD:** `3855f7eab9837dea5dad1d6f4ac11b257083c71a`
+- **Dependencies:** `npm ci` completed cleanly.
+- **Builds:**
+  - `npm run build:admin` — PASS (112 modules).
+  - `npm run build:staff` — PASS (98 modules).
+- **Verified Offline Test Results (`NODE_ENV=test`):**
+  - `node tests/test_phase1_closure.js` — **10/10 PASS** (after mocking `db.withTransaction` and `bookingService.deallocateBookingOperationalState` in `7.1`).
+  - `node tests/test_dcc_cancellation_cascade_qa.js` — **PASS**.
+  - `node tests/test_leads_convert_catalog_qa.js` — **PASS**.
+  - `npm test` — **ALL 19 STEPS PASSED** (exit code `0`).
+  - **Live-database suites:** Not run under the no-database-connection restriction.
+
+### Admin Security Test Exceptions (`tests/test_admin_security_basic_01_qa.js` — 42 PASSED, 3 FAILED)
+Marked as **pending contract review** (not confirmed application defects; no code or test changes made):
+1. `GET /admin-v2` returns an intentional `302` redirect to `/admin` instead of expected `200`.
+2. `updateAdminPassword` unsupported action expectation (`400 unsupported action`).
+3. Staff token rejected on admin-only `getAdminSecurityOverview` (`401`).
+
+### Workspace Separation
+- `E:\CWP DATA APP` (`main` @ `306728666dd46929739b6e2e4cd4b58aa3c7b0d5`) was the earlier wrong workspace and has been left untouched; do not merge the two workspaces.
+- `E:\CWP DATA APP\cwp customer data app` (`handoff/office-laptop-dec-2026` @ `3855f7eab9837dea5dad1d6f4ac11b257083c71a`) is the sole authoritative development workspace.

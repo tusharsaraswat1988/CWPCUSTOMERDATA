@@ -41,6 +41,26 @@ const startupSafety = require('../lib/startupSafety');
 const MIGRATION_FILENAME_RE = /^(\d{3,})_[a-z0-9_]+\.sql$/i;
 const ADVISORY_LOCK_KEY_1 = 742190;
 const ADVISORY_LOCK_KEY_2 = 1001;
+const MAX_HISTORICAL_MIGRATION_VERSION = 48;
+
+// Explicitly documented pre-consolidation historical checksum allowlist (001..048 only).
+// Only exact SHA-256 matches to recorded legacy checksums are permitted; never add >= 049.
+const KNOWN_HISTORICAL_CHECKSUM_EXCEPTIONS = Object.freeze({
+  '001': Object.freeze({
+    expectedRecordedChecksums: Object.freeze([
+      '32887c02ef0706223d0f631e010b99438cd8192fa4254c3902b512956854c727'
+    ]),
+    recordedName: '001_initial_cwp_customer_db_schema.sql',
+    reason: 'Pre-consolidation initial schema checksum recorded by clone_dev_to_prod_script (2026-11-22) before consolidation into 001_brd_schema.sql.'
+  }),
+  '033': Object.freeze({
+    expectedRecordedChecksums: Object.freeze([
+      '5098e6593840aac82396b7d534a2d11420a629d29899f84605d8b3a2f9aa11b5'
+    ]),
+    recordedName: '033_upgrade_legacy_to_brd_v1.sql',
+    reason: 'Historical 033_upgrade_legacy_to_brd_v1.sql checksum recorded on 2026-11-28 prior to header/line normalization.'
+  })
+});
 
 function computeChecksums(sqlContent) {
   const rawChecksum = crypto.createHash('sha256').update(sqlContent, 'utf8').digest('hex');
@@ -101,13 +121,23 @@ function verifyAppliedMigrationChecksum(migration, appliedRow, { allowHistorical
     const warning = `[Migration Drift Warning] ${migration.file} (${migration.version}) has CRLF/LF line-ending difference only; normalized SHA-256 matches recorded checksum (${recorded.slice(0, 12)}). Historical checksum preserved.`;
     return { status: 'normalized_match', warning };
   }
-  const msg = `[Migration Drift] Checksum mismatch for already-applied migration ${migration.file} (${migration.version}): recorded=${recorded}, local_raw=${migration.rawChecksum}, local_norm=${migration.normalizedChecksum}. Refusing to overwrite or ignore historical drift.`;
-  if (!allowHistoricalDrift) {
+  const numericVersion = Number.isFinite(migration.numericVersion)
+    ? migration.numericVersion
+    : parseInt(String(migration.version || '0'), 10);
+  if (numericVersion <= MAX_HISTORICAL_MIGRATION_VERSION) {
+    const exception = KNOWN_HISTORICAL_CHECKSUM_EXCEPTIONS[String(migration.version)];
+    if (exception && exception.expectedRecordedChecksums.includes(recorded)) {
+      const warning = `[Migration Historical Exception] ${migration.file} (${migration.version}) matched documented historical checksum (${recorded.slice(0, 12)}): ${exception.reason}`;
+      return { status: 'known_historical_exception', warning, reason: exception.reason };
+    }
+  }
+  const msg = `[Migration Drift] Checksum mismatch for already-applied migration ${migration.file} (${migration.version}): recorded=${recorded}, local_raw=${migration.rawChecksum}, local_norm=${migration.normalizedChecksum}. Refusing to overwrite or ignore unknown drift.`;
+  if (!allowHistoricalDrift || numericVersion > MAX_HISTORICAL_MIGRATION_VERSION) {
     const err = new Error(msg);
     err.code = 'MIGRATION_CHECKSUM_MISMATCH';
     throw err;
   }
-  return { status: 'drift_allowed', warning: `${msg} (Continued due to explicit allowHistoricalDrift=true)` };
+  return { status: 'drift_allowed', warning: `${msg} (Continued due to explicit allowHistoricalDrift=true for <= 048)` };
 }
 
 async function acquireAdvisoryLock(client, {
@@ -222,7 +252,35 @@ async function runMigration(options = {}) {
 
     const dbIdentity = await client.query('SELECT current_database(), current_user, version()');
     const activeDb = dbIdentity.rows[0]?.current_database || dbConfig.databaseName;
+    const activeUser = dbIdentity.rows[0]?.current_user || 'unknown';
     console.log(`[Connected Database]: ${activeDb}`);
+    console.log(JSON.stringify({
+      event: 'migration_db_identity_verified',
+      source,
+      activeDb,
+      activeUser,
+      sanitizedHost: policy.dbTarget?.sanitizedHost,
+      mode: policy.mode
+    }));
+
+    const expectedDbName = String(env.EXPECTED_DB_NAME || '').trim();
+    if (expectedDbName && activeDb !== expectedDbName) {
+      const err = new Error(`[Migration Identity Guard] Connected database '${activeDb}' does not match EXPECTED_DB_NAME='${expectedDbName}'.`);
+      err.code = 'MIGRATION_DB_IDENTITY_MISMATCH';
+      throw err;
+    }
+    const expectedDbHost = String(env.EXPECTED_DB_HOST || '').trim();
+    if (expectedDbHost) {
+      const resolvedHost = String(dbConfig.host || '').trim();
+      const directHost = (() => {
+        try { return new URL(dbConfig.directUrl).hostname; } catch (_) { return ''; }
+      })();
+      if (resolvedHost !== expectedDbHost && directHost !== expectedDbHost) {
+        const err = new Error(`[Migration Identity Guard] Resolved host (${policy.dbTarget?.sanitizedHost}) does not match EXPECTED_DB_HOST.`);
+        err.code = 'MIGRATION_DB_IDENTITY_MISMATCH';
+        throw err;
+      }
+    }
 
     await client.query('CREATE SCHEMA IF NOT EXISTS meta;');
     await client.query(`
@@ -247,6 +305,15 @@ async function runMigration(options = {}) {
         if (check.warning) {
           console.warn(check.warning);
           driftWarnings.push({ version: mig.version, file: mig.file, status: check.status, message: check.warning });
+          if (check.status === 'known_historical_exception') {
+            console.log(JSON.stringify({
+              event: 'migration_historical_exception_accepted',
+              version: mig.version,
+              file: mig.file,
+              recordedChecksumPrefix: String(existing.rows[0].checksum || '').slice(0, 12),
+              reason: check.reason
+            }));
+          }
         } else {
           console.log(`[Status]: Migration ${mig.file} (${mig.version}) verified (${mig.rawChecksum.slice(0, 12)}).`);
         }
@@ -296,6 +363,17 @@ async function runMigration(options = {}) {
       console.log('[Sequences]: Skipped sequence synchronization (no new migrations applied).');
     }
 
+    console.log(JSON.stringify({
+      event: 'migration_run_summary',
+      source,
+      activeDb,
+      sanitizedHost: policy.dbTarget?.sanitizedHost,
+      mode: policy.mode,
+      appliedCount,
+      verifiedCount,
+      historicalExceptionCount: driftWarnings.filter((w) => w.status === 'known_historical_exception').length,
+      sequencesSynced
+    }));
     console.log('\n================================================================');
     console.log('ALL MIGRATIONS COMPLETED SUCCESSFULLY');
     console.log('================================================================');
@@ -358,6 +436,8 @@ module.exports = {
   MIGRATION_FILENAME_RE,
   ADVISORY_LOCK_KEY_1,
   ADVISORY_LOCK_KEY_2,
+  MAX_HISTORICAL_MIGRATION_VERSION,
+  KNOWN_HISTORICAL_CHECKSUM_EXCEPTIONS,
   computeChecksums,
   discoverMigrations,
   verifyAppliedMigrationChecksum,
@@ -368,8 +448,14 @@ module.exports = {
 };
 
 if (require.main === module) {
-  runMigration().catch((err) => {
-    console.error('Fatal Migration Error:', err);
-    process.exit(1);
-  });
+  runMigration()
+    .then((result) => {
+      if (result && result.skipped && String(result.mode || '').startsWith('BLOCKED_')) {
+        process.exit(1);
+      }
+    })
+    .catch((err) => {
+      console.error('Fatal Migration Error:', err);
+      process.exit(1);
+    });
 }

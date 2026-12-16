@@ -1,0 +1,542 @@
+import React, { useMemo, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  restRequest,
+  formatCurrency,
+  formatIstDateTime,
+  extractIstDate,
+} from '../lib/apiClient';
+import { useAuth } from '../lib/authContext';
+import {
+  Button,
+  Card,
+  DataTable,
+  Drawer,
+  Input,
+  KpiCard,
+  Select,
+  StatusBadge,
+  Tabs,
+  useToast,
+} from '../components/ui';
+import {
+  NotIntegratedNotice,
+  PersistenceStatusPill,
+} from '../components/OperationalStatePanel';
+
+function runTone(status) {
+  const s = String(status || '').toLowerCase();
+  if (s === 'settled' || s === 'finalized' || s === 'approved') return 'success';
+  if (s === 'calculated' || s === 'pending_approval' || s === 'submitted') return 'warning';
+  if (s === 'reversed' || s === 'rejected') return 'danger';
+  return 'info';
+}
+
+export default function PayrollPage() {
+  const { hasPermission } = useAuth();
+  const queryClient = useQueryClient();
+  const toast = useToast();
+
+  const canViewPayroll = hasPermission('workforce.payroll.view');
+  const canManageComp = hasPermission('workforce.compensation.manage');
+  const canCalculate = hasPermission('workforce.payroll.calculate');
+  const canApprove = hasPermission('workforce.payroll.approve');
+  const canFinalize = hasPermission('workforce.payroll.finalize');
+  const canSettle = hasPermission('workforce.payroll.settle');
+  const canReverse = hasPermission('workforce.payroll.reverse');
+
+  const [activeTab, setActiveTab] = useState('overview');
+  const [selectedRunId, setSelectedRunId] = useState(null);
+
+  // D-09 Training Pay Configuration form state
+  const [tpBuId, setTpBuId] = useState('VNS-HQ');
+  const [tpCityId, setTpCityId] = useState('');
+  const [tpStaffId, setTpStaffId] = useState('');
+  const [tpCategory, setTpCategory] = useState('cleaner');
+  const [tpModelType, setTpModelType] = useState('per_cleaning');
+  const [tpMode, setTpMode] = useState('fixed_stipend');
+  const [tpRate, setTpRate] = useState('');
+  const [tpEffectiveFrom, setTpEffectiveFrom] = useState(() => new Date().toISOString().slice(0, 10));
+  const [tpEffectiveTo, setTpEffectiveTo] = useState('');
+  const [tpFormError, setTpFormError] = useState('');
+
+  // Strict frontend defense-in-depth (backend also enforces assertPermission)
+  const rulesQuery = useQuery({
+    queryKey: ['admin-payroll-rules'],
+    queryFn: () => restRequest('/api/v1/payroll/compensation-rules'),
+    enabled: canViewPayroll,
+    retry: false,
+  });
+
+  const compAuditQuery = useQuery({
+    queryKey: ['admin-payroll-comp-audit'],
+    queryFn: () => restRequest('/api/v1/payroll/compensation-rules/audit'),
+    enabled: canViewPayroll && activeTab === 'compensation',
+    retry: false,
+  });
+
+  const effectiveRuleQuery = useQuery({
+    queryKey: ['admin-payroll-effective-rule', tpBuId, tpCityId, tpStaffId, tpCategory, tpEffectiveFrom],
+    queryFn: () => {
+      const qs = new URLSearchParams({
+        businessUnitId: tpBuId.trim(),
+        designationCode: tpCategory,
+        ...(tpCityId.trim() ? { cityId: tpCityId.trim() } : {}),
+        ...(tpStaffId.trim() ? { staffId: tpStaffId.trim() } : {}),
+        ...(tpEffectiveFrom ? { asOfDate: tpEffectiveFrom } : {}),
+      });
+      return restRequest(`/api/v1/payroll/compensation-rules/effective?${qs.toString()}`);
+    },
+    enabled: canViewPayroll && activeTab === 'compensation' && Boolean(tpBuId.trim()),
+    retry: false,
+  });
+
+  const createTrainingRuleMutation = useMutation({
+    mutationFn: (body) =>
+      restRequest('/api/v1/payroll/compensation-rules', {
+        method: 'POST',
+        body,
+      }),
+    onSuccess: () => {
+      toast.success('Training pay configuration saved.');
+      setTpFormError('');
+      queryClient.invalidateQueries({ queryKey: ['admin-payroll-rules'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-payroll-comp-audit'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-payroll-effective-rule'] });
+    },
+    onError: (err) => {
+      setTpFormError(err.message || 'Failed to save training pay configuration.');
+      toast.error(err.message || 'Failed to save training pay configuration.');
+    },
+  });
+
+  const runsQuery = useQuery({
+    queryKey: ['admin-payroll-runs'],
+    queryFn: () => restRequest('/api/v1/payroll/runs'),
+    enabled: canViewPayroll,
+    retry: false,
+  });
+
+  const auditQuery = useQuery({
+    queryKey: ['admin-payroll-run-audit', selectedRunId],
+    queryFn: () => restRequest(`/api/v1/payroll/runs/${encodeURIComponent(selectedRunId)}/audit`),
+    enabled: canViewPayroll && Boolean(selectedRunId),
+    retry: false,
+  });
+
+  const runActionMutation = useMutation({
+    mutationFn: ({ runId, action }) =>
+      restRequest(`/api/v1/payroll/runs/${encodeURIComponent(runId)}/${action}`, {
+        method: 'POST',
+        body: {},
+      }),
+    onSuccess: (_res, vars) => {
+      toast.success(`Payroll run ${vars.action} succeeded.`);
+      queryClient.invalidateQueries({ queryKey: ['admin-payroll-runs'] });
+      if (selectedRunId) {
+        queryClient.invalidateQueries({ queryKey: ['admin-payroll-run-audit', selectedRunId] });
+      }
+    },
+    onError: (err) => toast.error(err.message || 'Payroll action failed.'),
+  });
+
+  const rules = useMemo(() => rulesQuery.data?.rules || [], [rulesQuery.data]);
+  const runs = useMemo(() => runsQuery.data?.runs || [], [runsQuery.data]);
+  const selectedRun = useMemo(() => runs.find((r) => r.id === selectedRunId) || null, [runs, selectedRunId]);
+
+  if (!canViewPayroll) {
+    return (
+      <Card title="Payroll Access Restricted" subtitle="D-17 Confidentiality Enforcement">
+        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-900">
+          Your role does not have permission (<code>workforce.payroll.view</code>) to view compensation or payroll amounts.
+          Backend endpoints under <code>/api/v1/payroll/*</code> strictly enforce this boundary.
+        </div>
+      </Card>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <PersistenceStatusPill
+            persistenceMode={rulesQuery.data?.data?.persistenceMode === 'postgresql' || runsQuery.data?.data?.persistenceMode === 'postgresql' ? 'postgresql' : 'pending'}
+            sourceLabel="PostgreSQL /api/v1/payroll"
+          />
+          <StatusBadge label="D-09 Live · D-10 Policy Pending" tone="info" dot />
+        </div>
+      </div>
+
+      <Card title="Payroll Engine (PostgreSQL Live — Migration 056)" subtitle="Backed by staff_compensation_configs, payroll_runs & payroll_audit_events">
+        <p className="text-xs text-slate-700 leading-relaxed">
+          Compensation structures, payroll runs, approvals, finalization, and audit events persist to PostgreSQL via <code>/api/v1/payroll/*</code>. D-09 training stipend policy is live; D-10 fuel allowance rates and unapproved proration/incentive formulas remain intentionally unfabricated pending owner decision.
+        </p>
+      </Card>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <KpiCard label="Compensation Rules" value={rulesQuery.isError ? '—' : rules.length} hint="Fixed monthly & per-job" icon="payments" />
+        <KpiCard label="Payroll Runs" value={runsQuery.isError ? '—' : runs.length} hint="PostgreSQL persisted" icon="event_note" />
+        <KpiCard label="Fuel Allowance Policy" value="Not Integrated" hint="Pending owner policy decision" icon="local_gas_station" tone="warning" />
+        <KpiCard label="Proration & Incentives" value="Not Integrated" hint="No formulas assumed" icon="calculate" tone="warning" />
+      </div>
+
+      <Tabs
+        activeId={activeTab}
+        onChange={setActiveTab}
+        tabs={[
+          { id: 'overview', label: 'Payroll Overview & Policies' },
+          { id: 'compensation', label: 'Compensation Structures', badge: rules.length || null },
+          { id: 'runs', label: 'Payroll Runs & Settlement', badge: runs.length || null },
+          { id: 'permissions', label: 'Role & Approval Matrix' },
+        ]}
+      />
+
+      {activeTab === 'overview' ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <Card title="Supported Compensation Structures" subtitle="Read from /api/v1/payroll/compensation-rules">
+            <ul className="text-xs text-slate-700 space-y-2 list-disc list-inside">
+              <li><strong>Fixed Monthly Salary:</strong> Base monthly rule visibility where configured.</li>
+              <li><strong>Per-Job Compensation:</strong> Rate-per-job visibility where configured.</li>
+              <li><strong>Incentives, Deductions & Advances:</strong> Displayed strictly as returned by backend rules; no client-side formulas.</li>
+            </ul>
+          </Card>
+          <Card title="Intentionally Unresolved / Not Integrated" subtitle="Preserved Governance Decisions">
+            <ul className="text-xs text-slate-700 space-y-2 list-disc list-inside">
+              <li><strong>Fuel allowance calculation:</strong> Marked <code>Not Integrated</code> until approved formula is finalized.</li>
+              <li><strong>Attendance proration formula:</strong> Marked <code>Not Integrated</code> — no silent assumption.</li>
+              <li><strong>Incentive tier policy:</strong> Marked <code>Not Integrated</code> — awaiting owner approval.</li>
+              <li><strong>PostgreSQL persistence:</strong> Live on Migration <code>056</code> (<code>staff_compensation_configs</code>, <code>payroll_runs</code>, <code>payroll_audit_events</code>).</li>
+            </ul>
+          </Card>
+        </div>
+      ) : null}
+
+      {activeTab === 'compensation' ? (
+        <div className="space-y-4">
+          <Card
+            title="D-09 Training Pay Configuration"
+            subtitle={
+              canManageComp
+                ? 'Configure per-category training pay mode and INR/day stipend with effective dates.'
+                : 'Read-only view (requires workforce.compensation.manage to modify).'
+            }
+          >
+            {canManageComp ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setTpFormError('');
+                  if (!tpBuId.trim()) {
+                    setTpFormError('Business Unit ID is required.');
+                    return;
+                  }
+                  if (tpEffectiveTo && tpEffectiveFrom && tpEffectiveTo < tpEffectiveFrom) {
+                    setTpFormError('Effective To date must be on or after Effective From date.');
+                    return;
+                  }
+                  let parsedRate = 0;
+                  if (tpMode === 'fixed_stipend') {
+                    parsedRate = Number(tpRate);
+                    if (!tpRate || !Number.isFinite(parsedRate) || parsedRate <= 0) {
+                      setTpFormError('Enter a valid positive stipend amount in ₹/day.');
+                      return;
+                    }
+                  }
+                  createTrainingRuleMutation.mutate({
+                    businessUnitId: tpBuId.trim(),
+                    cityId: tpCityId.trim() || null,
+                    staffId: tpStaffId.trim() || null,
+                    designationCode: tpCategory,
+                    ruleName: `D-09 ${tpCategory} (${tpMode})`,
+                    modelType: tpModelType,
+                    trainingPayMode: tpMode,
+                    trainingStipendRate: tpMode === 'fixed_stipend' ? parsedRate : 0,
+                    replaceBasePayOnTrainingDays: true,
+                    effectiveFrom: tpEffectiveFrom || undefined,
+                    effectiveTo: tpEffectiveTo || null,
+                  });
+                }}
+                className="space-y-4"
+              >
+                {tpFormError ? (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800" role="alert">
+                    {tpFormError}
+                  </div>
+                ) : null}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  <Input
+                    label="Business Unit ID *"
+                    value={tpBuId}
+                    onChange={(e) => setTpBuId(e.target.value)}
+                    placeholder="e.g. VNS-HQ"
+                    required
+                  />
+                  <Select
+                    label="Staff Category *"
+                    value={tpCategory}
+                    onChange={(e) => {
+                      const cat = e.target.value;
+                      setTpCategory(cat);
+                      if (cat === 'cleaner') setTpMode('fixed_stipend');
+                      else setTpMode('paid');
+                    }}
+                    options={[
+                      { value: 'cleaner', label: 'Cleaner / Field Executive (cleaner)' },
+                      { value: 'supervisor', label: 'Zone Supervisor (supervisor)' },
+                      { value: 'city_manager', label: 'City Manager (city_manager)' },
+                      { value: 'business_unit_admin', label: 'Business Unit Admin' },
+                      { value: 'finance_admin', label: 'Finance Admin' },
+                    ]}
+                  />
+                  <Select
+                    label="Training Pay Mode *"
+                    value={tpMode}
+                    onChange={(e) => setTpMode(e.target.value)}
+                    options={[
+                      { value: 'fixed_stipend', label: 'Fixed Stipend (₹/day)' },
+                      { value: 'paid', label: 'Paid (Normal Compensation)' },
+                      { value: 'unpaid', label: 'Unpaid (₹0)' },
+                    ]}
+                  />
+                  {tpMode === 'fixed_stipend' ? (
+                    <Input
+                      label="Training Stipend Rate (₹/day) *"
+                      type="number"
+                      min="1"
+                      step="0.01"
+                      value={tpRate}
+                      onChange={(e) => setTpRate(e.target.value)}
+                      placeholder="Enter INR per training day"
+                      required
+                    />
+                  ) : null}
+                  <Select
+                    label="Base Compensation Model"
+                    value={tpModelType}
+                    onChange={(e) => setTpModelType(e.target.value)}
+                    options={[
+                      { value: 'per_cleaning', label: 'Per Cleaning (Piece-Rate)' },
+                      { value: 'per_job', label: 'Per Job (Piece-Rate)' },
+                      { value: 'fixed_monthly', label: 'Fixed Monthly' },
+                      { value: 'hybrid_fixed_variable', label: 'Hybrid Fixed + Variable' },
+                      { value: 'per_day', label: 'Per Day' },
+                    ]}
+                  />
+                  <Input
+                    label="City Override (Optional)"
+                    value={tpCityId}
+                    onChange={(e) => setTpCityId(e.target.value)}
+                    placeholder="Optional cityId"
+                  />
+                  <Input
+                    label="Staff Override (Optional)"
+                    value={tpStaffId}
+                    onChange={(e) => setTpStaffId(e.target.value)}
+                    placeholder="Optional staffId"
+                  />
+                  <Input
+                    label="Effective From *"
+                    type="date"
+                    value={tpEffectiveFrom}
+                    onChange={(e) => setTpEffectiveFrom(e.target.value)}
+                    required
+                  />
+                  <Input
+                    label="Effective To (Optional)"
+                    type="date"
+                    value={tpEffectiveTo}
+                    onChange={(e) => setTpEffectiveTo(e.target.value)}
+                  />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-xs text-slate-600">
+                    Effective Rule Preview:{' '}
+                    {effectiveRuleQuery.data?.rule ? (
+                      <strong>
+                        {effectiveRuleQuery.data.rule.trainingPayMode || 'default'}
+                        {effectiveRuleQuery.data.rule.trainingPayMode === 'fixed_stipend'
+                          ? ` (${formatCurrency(effectiveRuleQuery.data.rule.trainingStipendRate)}/day)`
+                          : ''}{' '}
+                        · v{effectiveRuleQuery.data.rule.versionNumber}
+                      </strong>
+                    ) : (
+                      <span>No explicit rule configured for this selection</span>
+                    )}
+                  </div>
+                  <Button type="submit" variant="primary" loading={createTrainingRuleMutation.isPending}>
+                    Save Training Pay Rule
+                  </Button>
+                </div>
+              </form>
+            ) : (
+              <p className="text-xs text-slate-600">
+                Your role has read-only access. Only <code>superadmin</code> and <code>business_unit_admin</code> (with{' '}
+                <code>workforce.compensation.manage</code>) can configure training stipend rates.
+              </p>
+            )}
+          </Card>
+
+          <Card
+            title="Staff Compensation Rules (Active & Historical)"
+            subtitle="Rate changes create a new version without altering finalized historical payroll."
+          >
+            {rulesQuery.isError ? (
+              <div className="p-4 rounded-xl border border-rose-200 bg-rose-50 text-sm text-rose-800">
+                Unable to load compensation rules: {rulesQuery.error?.message || 'Unavailable'}
+              </div>
+            ) : (
+              <DataTable
+                columns={[
+                  { key: 'scope', label: 'Scope / Category', render: (r) => <span className="font-mono text-xs">{r.businessUnitId} · {r.staffId || r.designationCode || 'Default'}</span> },
+                  { key: 'type', label: 'Model', render: (r) => <StatusBadge label={r.modelType || r.compensationType || 'rule'} tone="info" /> },
+                  {
+                    key: 'training',
+                    label: 'Training Pay (D-09)',
+                    render: (r) =>
+                      r.trainingPayMode === 'fixed_stipend' ? (
+                        <span className="font-semibold text-emerald-700">{formatCurrency(r.trainingStipendRate)} / day</span>
+                      ) : (
+                        <StatusBadge label={r.trainingPayMode || 'unpaid'} tone={r.trainingPayMode === 'paid' ? 'success' : 'neutral'} />
+                      ),
+                  },
+                  { key: 'ver', label: 'Version', render: (r) => <span className="font-mono text-xs">v{r.versionNumber || 1}</span> },
+                  { key: 'effective', label: 'Effective Window', render: (r) => <span className="font-mono text-xs">{r.effectiveFrom || '—'} → {r.effectiveTo || 'Open'}</span> },
+                ]}
+                rows={rules}
+                loading={rulesQuery.isLoading}
+                emptyMessage="No compensation rules recorded in PostgreSQL yet."
+                rowKey={(r, idx) => r.id || idx}
+              />
+            )}
+          </Card>
+
+          <Card title="Compensation Configuration Audit History" subtitle="Append-only rule version history">
+            <DataTable
+              columns={[
+                { key: 'time', label: 'Timestamp', render: (e) => <span className="font-mono text-xs">{formatIstDateTime(e.createdAt)}</span> },
+                { key: 'actor', label: 'Actor', render: (e) => <span className="text-xs font-medium">{e.actor}</span> },
+                { key: 'target', label: 'BU / Category', render: (e) => <span className="font-mono text-xs">{e.businessUnitId} · {e.staffId || e.designationCode || '—'}</span> },
+                { key: 'mode', label: 'Training Mode / Rate', render: (e) => <span className="text-xs">{e.trainingPayMode || '—'} {e.trainingPayMode === 'fixed_stipend' ? `(${formatCurrency(e.trainingStipendRate)}/day)` : ''}</span> },
+                { key: 'ver', label: 'Version', render: (e) => <span className="font-mono text-xs">v{e.versionNumber}</span> },
+              ]}
+              rows={compAuditQuery.data?.events || []}
+              loading={compAuditQuery.isLoading}
+              emptyMessage="No configuration audit events recorded yet."
+              rowKey={(e) => e.id}
+            />
+          </Card>
+        </div>
+      ) : null}
+
+      {activeTab === 'runs' ? (
+        <Card title="Payroll Runs & Settlement Workflow" subtitle="Server-enforced lifecycle: Draft -> Calculate -> Submit -> Approve -> Finalize -> Settle">
+          {runsQuery.isError ? (
+            <div className="p-4 rounded-xl border border-rose-200 bg-rose-50 text-sm text-rose-800">
+              Unable to load payroll runs: {runsQuery.error?.message || 'Unavailable'}
+            </div>
+          ) : (
+            <DataTable
+              columns={[
+                { key: 'period', label: 'Period', render: (r) => <span className="font-mono text-xs font-semibold">{r.periodLabel || r.period || r.id}</span> },
+                { key: 'bu', label: 'Business Unit', render: (r) => <span className="text-xs">{r.businessUnitId || r.business_unit_id || '—'}</span> },
+                { key: 'status', label: 'Status', render: (r) => <StatusBadge label={r.status || 'draft'} tone={runTone(r.status)} dot /> },
+                { key: 'net', label: 'Total Net Payable', render: (r) => <span className="font-semibold">{r.totalNetPayable !== undefined ? formatCurrency(r.totalNetPayable) : '—'}</span> },
+                {
+                  key: 'actions',
+                  label: 'Actions',
+                  render: (r) => (
+                    <div className="flex flex-wrap gap-1.5">
+                      <Button size="sm" variant="secondary" onClick={() => setSelectedRunId(r.id)}>
+                        Audit & Details
+                      </Button>
+                      {canCalculate ? (
+                        <Button size="sm" variant="ghost" onClick={() => runActionMutation.mutate({ runId: r.id, action: 'calculate' })}>
+                          Calculate
+                        </Button>
+                      ) : null}
+                      {canApprove ? (
+                        <Button size="sm" variant="ghost" onClick={() => runActionMutation.mutate({ runId: r.id, action: 'approve' })}>
+                          Approve
+                        </Button>
+                      ) : null}
+                      {canFinalize ? (
+                        <Button size="sm" variant="ghost" onClick={() => runActionMutation.mutate({ runId: r.id, action: 'finalize' })}>
+                          Finalize
+                        </Button>
+                      ) : null}
+                      {canSettle ? (
+                        <Button size="sm" variant="ghost" onClick={() => runActionMutation.mutate({ runId: r.id, action: 'settle' })}>
+                          Settle
+                        </Button>
+                      ) : null}
+                      {canReverse ? (
+                        <Button size="sm" variant="danger" onClick={() => runActionMutation.mutate({ runId: r.id, action: 'reverse' })}>
+                          Reverse
+                        </Button>
+                      ) : null}
+                    </div>
+                  ),
+                },
+              ]}
+              rows={runs}
+              loading={runsQuery.isLoading}
+              emptyMessage="No payroll runs recorded in PostgreSQL yet."
+              rowKey={(r) => r.id}
+            />
+          )}
+        </Card>
+      ) : null}
+
+      {activeTab === 'permissions' ? (
+        <Card title="D-17 Payroll Permission Visibility" subtitle="Enforced at backend router and React layer">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+            {[
+              ['workforce.payroll.view', canViewPayroll],
+              ['workforce.compensation.manage', canManageComp],
+              ['workforce.payroll.calculate', canCalculate],
+              ['workforce.payroll.approve', canApprove],
+              ['workforce.payroll.finalize', canFinalize],
+              ['workforce.payroll.settle', canSettle],
+              ['workforce.payroll.reverse', canReverse],
+            ].map(([perm, allowed]) => (
+              <div key={perm} className="p-3 rounded-xl border border-slate-200 flex items-center justify-between">
+                <code className="text-[11px]">{perm}</code>
+                <StatusBadge label={allowed ? 'Granted' : 'Denied'} tone={allowed ? 'success' : 'danger'} />
+              </div>
+            ))}
+          </div>
+        </Card>
+      ) : null}
+
+      <Drawer
+        open={Boolean(selectedRunId)}
+        onClose={() => setSelectedRunId(null)}
+        title={selectedRun ? `Payroll Run ${selectedRun.periodLabel || selectedRun.id}` : 'Payroll Audit'}
+        subtitle={selectedRun ? `Status: ${selectedRun.status || 'draft'}` : ''}
+      >
+        <div className="space-y-4">
+          <h4 className="text-xs font-semibold uppercase text-slate-500">Audit Events</h4>
+          {auditQuery.isLoading ? (
+            <div className="text-xs text-slate-500">Loading audit events...</div>
+          ) : auditQuery.isError ? (
+            <div className="text-xs text-rose-700">Failed to load audit events: {auditQuery.error?.message}</div>
+          ) : (auditQuery.data?.events || []).length === 0 ? (
+            <div className="text-xs text-slate-500">No audit events recorded for this run.</div>
+          ) : (
+            <div className="space-y-2">
+              {(auditQuery.data?.events || []).map((ev, idx) => (
+                <div key={ev.id || idx} className="p-2.5 rounded-xl border border-slate-200 text-xs flex justify-between">
+                  <div>
+                    <div className="font-semibold text-slate-800">{ev.eventType || ev.action || 'event'}</div>
+                    <div className="text-slate-500">{ev.actor || 'system'}</div>
+                  </div>
+                  <div className="text-slate-500 font-mono">{formatIstDateTime(ev.createdAt || ev.timestamp)}</div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </Drawer>
+    </div>
+  );
+}

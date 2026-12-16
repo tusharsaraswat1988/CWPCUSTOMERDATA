@@ -44,6 +44,8 @@ function createInMemoryPayrollStore() {
     runs: new Map(), // id -> run
     items: new Map(), // id -> item
     advances: new Map(), // id -> advance
+    fuelClaims: new Map(), // id -> fuel claim
+    byFuelClaimIdempotency: new Map(),
     settlements: new Map(), // id -> settlement
     bySettlementIdempotency: new Map(),
     auditEvents: [],
@@ -161,6 +163,8 @@ function createPayrollEngineService({
     amount,
     isDeduction = false,
     allowPostFinalization = false,
+    businessUnitId = null,
+    metadata = null,
     actor = 'system'
   }) {
     const run = store.runs.get(payrollRunId);
@@ -215,6 +219,8 @@ function createPayrollEngineService({
       rate: round2(rate),
       amount: round2(amount),
       isDeduction: Boolean(isDeduction),
+      businessUnitId,
+      metadata: metadata || null,
       status: 'active',
       createdBy: actor,
       createdAt: new Date().toISOString()
@@ -313,7 +319,13 @@ function createPayrollEngineService({
 
         let payableDays = 0;
         let overtimeMinutes = 0;
+        const seenAttDates = new Set();
+        const trainingStipendBuckets = new Map();
+
         for (const a of attRecords) {
+          if (a.attendanceDate && seenAttDates.has(a.attendanceDate)) continue;
+          if (a.attendanceDate) seenAttDates.add(a.attendanceDate);
+
           if (['present', 'late', 'early_departure', 'weekly_off', 'holiday'].includes(a.status)) {
             payableDays += 1;
           } else if (a.status === 'on_leave' && a.isPaidLeave) {
@@ -321,19 +333,109 @@ function createPayrollEngineService({
           } else if (a.status === 'half_day') {
             payableDays += 0.5;
           } else if (a.status === 'training') {
-            // D-09: training days only paid if rule explicitly allows
-            if (rule && rule.attendanceAdjustmentRules && rule.attendanceAdjustmentRules.payTrainingDays) {
+            // D-09: Only verified training days are payable (pending/rejected/cancelled excluded)
+            if (a.verificationStatus !== 'verified') {
+              continue;
+            }
+            const tRule = compensationService.resolveEffectiveRule({
+              businessUnitId: run.businessUnitId,
+              cityId: staff.cityId,
+              staffId: staff.id,
+              designationCode: staff.designationCode,
+              asOfDate: a.attendanceDate || run.endDate
+            }) || rule;
+
+            let mode = tRule && tRule.trainingPayMode ? tRule.trainingPayMode : null;
+            if (!mode && tRule && tRule.attendanceAdjustmentRules && tRule.attendanceAdjustmentRules.payTrainingDays) {
+              mode = 'paid';
+            }
+            if (!mode) {
+              if (['supervisor', 'city_manager', 'business_unit_admin', 'finance_admin'].includes(staff.designationCode)) {
+                mode = 'paid';
+              } else {
+                mode = 'unpaid';
+              }
+            }
+
+            if (mode === 'paid') {
               payableDays += 1;
+            } else if (mode === 'fixed_stipend') {
+              const stipendRate = Number((tRule && tRule.trainingStipendRate) || 0);
+              if (stipendRate > 0) {
+                if (tRule && tRule.replaceBasePayOnTrainingDays === false) {
+                  payableDays += 1;
+                }
+                const bKey = `${tRule.id}:${tRule.versionNumber}:${stipendRate}`;
+                if (!trainingStipendBuckets.has(bKey)) {
+                  trainingStipendBuckets.set(bKey, {
+                    ruleId: tRule.id,
+                    versionNumber: tRule.versionNumber,
+                    rate: stipendRate,
+                    effectiveFrom: tRule.effectiveFrom,
+                    attendanceIds: [],
+                    dates: []
+                  });
+                }
+                const bucket = trainingStipendBuckets.get(bKey);
+                bucket.attendanceIds.push(a.id);
+                bucket.dates.push(a.attendanceDate);
+              }
             }
           }
           overtimeMinutes += Number(a.overtimeMinutes || 0);
         }
 
+        for (const bucket of trainingStipendBuckets.values()) {
+          const daysCount = bucket.dates.length;
+          const stipendAmount = round2(daysCount * bucket.rate);
+          if (stipendAmount > 0) {
+            addPayrollItem({
+              payrollRunId,
+              staffId: staff.id,
+              businessUnitId: run.businessUnitId,
+              compensationConfigId: bucket.ruleId,
+              compensationVersion: bucket.versionNumber,
+              earningComponentCode: 'TRAINING_STIPEND',
+              earningComponentType: 'training_stipend',
+              description: `Training Stipend (${daysCount} verified day(s) @ ₹${bucket.rate}/day)`,
+              quantity: daysCount,
+              rate: bucket.rate,
+              amount: stipendAmount,
+              metadata: {
+                attendanceIds: bucket.attendanceIds,
+                trainingDates: bucket.dates,
+                effectiveFrom: bucket.effectiveFrom,
+                idempotencyKey: `trn:${payrollRunId}:${staff.id}:${bucket.ruleId}:v${bucket.versionNumber}`
+              },
+              actor
+            });
+          }
+        }
+
         if (rule) {
-          if (rule.modelType === 'fixed_monthly' || rule.modelType === 'hybrid_fixed_variable') {
-            const basePay = rule.attendanceAdjustmentRules && rule.attendanceAdjustmentRules.prorateByAttendance
-              ? round2((rule.baseAmount / periodDays) * payableDays)
-              : round2(rule.baseAmount);
+          // Mid-period joining-date proration
+          const doj = staff.joiningDate || staff.dateOfJoining || null;
+          const joinedAfterPeriod = Boolean(doj && doj > run.endDate);
+          const joinedMidPeriod = Boolean(doj && doj > run.startDate && doj <= run.endDate);
+          const allowDojProration = !rule.attendanceAdjustmentRules || rule.attendanceAdjustmentRules.prorateByJoiningDate !== false;
+
+          let activePeriodDays = periodDays;
+          if (joinedAfterPeriod) {
+            activePeriodDays = 0;
+          } else if (joinedMidPeriod && allowDojProration) {
+            const msDay = 24 * 60 * 60 * 1000;
+            activePeriodDays = Math.max(0, Math.round((new Date(`${run.endDate}T00:00:00Z`) - new Date(`${doj}T00:00:00Z`)) / msDay) + 1);
+          }
+
+          if ((rule.modelType === 'fixed_monthly' || rule.modelType === 'hybrid_fixed_variable') && activePeriodDays > 0) {
+            const prorateByAtt = Boolean(rule.attendanceAdjustmentRules && rule.attendanceAdjustmentRules.prorateByAttendance);
+            let basePay = round2(rule.baseAmount);
+            if (prorateByAtt) {
+              const effectiveDays = Math.min(payableDays, activePeriodDays);
+              basePay = round2((rule.baseAmount / periodDays) * effectiveDays);
+            } else if (joinedMidPeriod && allowDojProration) {
+              basePay = round2((rule.baseAmount / periodDays) * activePeriodDays);
+            }
             if (basePay > 0) {
               addPayrollItem({
                 payrollRunId,
@@ -342,14 +444,22 @@ function createPayrollEngineService({
                 compensationVersion: rule.versionNumber,
                 earningComponentCode: 'BASE_SALARY',
                 earningComponentType: 'base_salary',
-                description: `${rule.ruleName} (Base)`,
-                quantity: payableDays,
+                description: joinedMidPeriod && allowDojProration
+                  ? `${rule.ruleName} (Base, prorated ${activePeriodDays}/${periodDays} days from ${doj})`
+                  : `${rule.ruleName} (Base)`,
+                quantity: prorateByAtt ? Math.min(payableDays, activePeriodDays) : activePeriodDays,
                 rate: rule.baseAmount,
                 amount: basePay,
+                metadata: {
+                  joinedMidPeriod,
+                  dateOfJoining: doj,
+                  activePeriodDays,
+                  periodDays
+                },
                 actor
               });
             }
-          } else if (rule.modelType === 'per_day') {
+          } else if (rule.modelType === 'per_day' && activePeriodDays > 0) {
             const dayPay = round2(payableDays * rule.perUnitRate);
             if (dayPay > 0) {
               addPayrollItem({
@@ -368,7 +478,7 @@ function createPayrollEngineService({
             }
           }
 
-          if (rule.overtimeHourlyRate > 0 && overtimeMinutes > 0) {
+          if (rule.overtimeHourlyRate > 0 && overtimeMinutes > 0 && activePeriodDays > 0) {
             const otHours = round2(overtimeMinutes / 60);
             const otAmount = round2(otHours * rule.overtimeHourlyRate);
             if (otAmount > 0) {
@@ -383,6 +493,39 @@ function createPayrollEngineService({
                 quantity: otHours,
                 rate: rule.overtimeHourlyRate,
                 amount: otAmount,
+                actor
+              });
+            }
+          }
+
+          // D-10: Fixed fuel allowance (only when explicitly configured on rule)
+          const fp = rule.fuelPolicy || { mode: 'none', fixedAmount: null, fixedBasis: 'per_period' };
+          if ((fp.mode === 'fixed' || fp.mode === 'hybrid') && Number(fp.fixedAmount) > 0 && activePeriodDays > 0) {
+            let fixedFuel = 0;
+            let fuelQty = 1;
+            if (fp.fixedBasis === 'per_day') {
+              fuelQty = Math.min(payableDays, activePeriodDays);
+              fixedFuel = round2(fuelQty * fp.fixedAmount);
+            } else {
+              fixedFuel = joinedMidPeriod && allowDojProration
+                ? round2((fp.fixedAmount / periodDays) * activePeriodDays)
+                : round2(fp.fixedAmount);
+            }
+            if (fixedFuel > 0) {
+              addPayrollItem({
+                payrollRunId,
+                staffId: staff.id,
+                compensationConfigId: rule.id,
+                compensationVersion: rule.versionNumber,
+                earningComponentCode: 'FUEL_FIXED_ALLOWANCE',
+                earningComponentType: 'fuel_allowance',
+                description: `Fixed Fuel Allowance (${fp.fixedBasis})`,
+                quantity: fuelQty,
+                rate: fp.fixedAmount,
+                amount: fixedFuel,
+                metadata: {
+                  idempotencyKey: `fuel_fixed:${payrollRunId}:${staff.id}:${rule.id}:v${rule.versionNumber}`
+                },
                 actor
               });
             }
@@ -410,6 +553,64 @@ function createPayrollEngineService({
             amount: ws.amount,
             actor
           });
+        }
+
+        // Incentive tier calculations from verified work units
+        if (rule && Array.isArray(rule.incentiveRules) && rule.incentiveRules.length > 0 && workSnaps.length > 0) {
+          const verifiedUnits = workSnaps.length;
+          const sortedTiers = [...rule.incentiveRules].sort((a, b) => a.minUnits - b.minUnits);
+          const matchedTier = sortedTiers
+            .filter((t) => verifiedUnits >= t.minUnits && (t.maxUnits === null || t.maxUnits === undefined || verifiedUnits <= t.maxUnits))
+            .pop();
+          if (matchedTier) {
+            const bonusAmt = matchedTier.bonusType === 'per_unit'
+              ? round2(verifiedUnits * matchedTier.amount)
+              : round2(matchedTier.amount);
+            if (bonusAmt > 0) {
+              addPayrollItem({
+                payrollRunId,
+                staffId: staff.id,
+                compensationConfigId: rule.id,
+                compensationVersion: rule.versionNumber,
+                earningComponentCode: matchedTier.code || 'INCENTIVE_TIER_BONUS',
+                earningComponentType: 'incentive_bonus',
+                description: matchedTier.description || `Incentive tier (${verifiedUnits} verified units)`,
+                quantity: matchedTier.bonusType === 'per_unit' ? verifiedUnits : 1,
+                rate: matchedTier.amount,
+                amount: bonusAmt,
+                metadata: { verifiedUnits, tier: matchedTier },
+                actor
+              });
+            }
+          }
+        }
+
+        // Approved km-based fuel claims within period (not finalized in another run)
+        const eligibleFuelClaims = Array.from(store.fuelClaims.values())
+          .filter((fc) => String(fc.staffId) === String(staff.id) && fc.status === 'approved')
+          .filter((fc) => fc.claimDate >= run.startDate && fc.claimDate <= run.endDate)
+          .filter((fc) => !fc.finalizedPayrollRunId || fc.finalizedPayrollRunId === payrollRunId);
+
+        if (eligibleFuelClaims.length > 0) {
+          const totalKm = round2(eligibleFuelClaims.reduce((s, c) => s + Number(c.approvedKilometers || 0), 0));
+          const totalFuelAmt = round2(eligibleFuelClaims.reduce((s, c) => s + Number(c.approvedAmount || 0), 0));
+          if (totalFuelAmt > 0) {
+            addPayrollItem({
+              payrollRunId,
+              staffId: staff.id,
+              earningComponentCode: 'FUEL_KM_ALLOWANCE',
+              earningComponentType: 'fuel_allowance',
+              description: `Approved Fuel Claims (${eligibleFuelClaims.length} claim(s), ${totalKm} km)`,
+              quantity: totalKm > 0 ? totalKm : eligibleFuelClaims.length,
+              rate: totalKm > 0 ? round2(totalFuelAmt / totalKm) : totalFuelAmt,
+              amount: totalFuelAmt,
+              metadata: {
+                claimIds: eligibleFuelClaims.map((c) => c.id),
+                idempotencyKey: `fuel_km:${payrollRunId}:${staff.id}`
+              },
+              actor
+            });
+          }
         }
 
         // Advance recoveries
@@ -573,6 +774,18 @@ function createPayrollEngineService({
       run.finalizedBy = actor;
       run.finalizedAt = new Date().toISOString();
       run.updatedAt = new Date().toISOString();
+      // Lock included fuel claims so they cannot be paid again in future runs
+      for (const item of store.items.values()) {
+        if (item.payrollRunId === payrollRunId && item.status === 'active' && item.earningComponentCode === 'FUEL_KM_ALLOWANCE') {
+          const claimIds = (item.metadata && Array.isArray(item.metadata.claimIds)) ? item.metadata.claimIds : [];
+          for (const cid of claimIds) {
+            const fc = store.fuelClaims.get(cid);
+            if (fc && !fc.finalizedPayrollRunId) {
+              fc.finalizedPayrollRunId = payrollRunId;
+            }
+          }
+        }
+      }
       recordAudit({ payrollRunId, action: 'payroll_finalized', afterState: { status: 'finalized' }, actor });
       return { ...run };
     });
@@ -781,11 +994,200 @@ function createPayrollEngineService({
       .map((r) => ({ ...r, outstanding: round2(Math.max(0, r.totalNetPayable - r.totalSettled)) }));
   }
 
+  function submitFuelClaim({
+    businessUnitId,
+    staffId,
+    claimDate = operationalCalendarService.formatIstDate(),
+    claimType = 'km',
+    kilometers = 0,
+    ratePerKm = null,
+    evidenceRef = null,
+    evidenceSource = 'manual_claim',
+    idempotencyKey = null,
+    notes = '',
+    actor = 'staff',
+    scope = null
+  }) {
+    if (scope) {
+      if (scope.role === 'cleaner') {
+        orgScopeService.assertPermission(scope, 'workforce.fuel.request');
+        if (String(staffId) !== String(scope.staffId || scope.actorId)) {
+          throw createPayrollError('Staff can only submit fuel claims for themselves', 403, 'SELF_SCOPE_DENIED');
+        }
+      } else {
+        orgScopeService.assertPermission(scope, 'workforce.payroll.calculate');
+        orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
+      }
+    }
+    if (!businessUnitId) throw createPayrollError('businessUnitId is required', 400, 'BU_REQUIRED');
+    if (!staffId) throw createPayrollError('staffId is required', 400, 'STAFF_REQUIRED');
+    if (!['km', 'fixed'].includes(claimType)) {
+      throw createPayrollError(`Invalid fuel claimType: ${claimType}`, 400, 'INVALID_CLAIM_TYPE');
+    }
+
+    if (idempotencyKey) {
+      const existingId = store.byFuelClaimIdempotency.get(String(idempotencyKey));
+      if (existingId && store.fuelClaims.has(existingId)) {
+        return { ...store.fuelClaims.get(existingId), idempotentHit: true };
+      }
+    }
+
+    const parsedKm = Number(kilometers || 0);
+    if (claimType === 'km' && (!Number.isFinite(parsedKm) || parsedKm <= 0)) {
+      throw createPayrollError('kilometers must be a positive number for km fuel claims', 400, 'INVALID_KILOMETERS');
+    }
+
+    // Prevent duplicate claim for same staff + date + type when an active claim already exists
+    for (const existing of store.fuelClaims.values()) {
+      if (
+        String(existing.staffId) === String(staffId) &&
+        existing.claimDate === claimDate &&
+        existing.claimType === claimType &&
+        ['pending', 'approved'].includes(existing.status)
+      ) {
+        throw createPayrollError(
+          `Duplicate fuel claim for staff ${staffId} on ${claimDate} (${claimType})`,
+          409,
+          'DUPLICATE_FUEL_CLAIM'
+        );
+      }
+    }
+
+    const staff = workforceMaster ? workforceMaster.store.staff.get(staffId) : null;
+    const rule = compensationService ? compensationService.resolveEffectiveRule({
+      businessUnitId,
+      cityId: staff ? staff.cityId : null,
+      staffId,
+      designationCode: staff ? staff.designationCode : null,
+      asOfDate: claimDate
+    }) : null;
+
+    let resolvedRate = ratePerKm !== null && ratePerKm !== undefined ? Number(ratePerKm) : null;
+    if (resolvedRate === null && rule && rule.fuelPolicy && rule.fuelPolicy.ratePerKm !== null) {
+      resolvedRate = Number(rule.fuelPolicy.ratePerKm);
+    }
+
+    if (claimType === 'km') {
+      if (resolvedRate === null || !Number.isFinite(resolvedRate) || resolvedRate <= 0) {
+        throw createPayrollError(
+          'Fuel rate per km is not configured for this staff/policy (D-10 policy rate required)',
+          400,
+          'FUEL_RATE_NOT_CONFIGURED'
+        );
+      }
+    }
+
+    const estimatedAmount = claimType === 'km'
+      ? round2(parsedKm * resolvedRate)
+      : round2(Number((rule && rule.fuelPolicy && rule.fuelPolicy.fixedAmount) || 0));
+
+    if (claimType === 'fixed' && estimatedAmount <= 0) {
+      throw createPayrollError('Fixed fuel allowance amount is not configured for this policy', 400, 'FUEL_RATE_NOT_CONFIGURED');
+    }
+
+    const claim = {
+      id: crypto.randomUUID(),
+      businessUnitId,
+      staffId,
+      claimDate,
+      claimType,
+      claimedKilometers: claimType === 'km' ? round2(parsedKm) : 0,
+      approvedKilometers: null,
+      ratePerKm: resolvedRate !== null ? round2(resolvedRate) : null,
+      estimatedAmount,
+      approvedAmount: null,
+      evidenceRef,
+      evidenceSource,
+      notes: String(notes || '').trim(),
+      status: 'pending',
+      finalizedPayrollRunId: null,
+      idempotencyKey: idempotencyKey || null,
+      createdBy: actor,
+      createdAt: new Date().toISOString(),
+      approvedBy: null,
+      approvedAt: null,
+      rejectedBy: null,
+      rejectedAt: null,
+      rejectionReason: null
+    };
+    store.fuelClaims.set(claim.id, claim);
+    if (idempotencyKey) {
+      store.byFuelClaimIdempotency.set(String(idempotencyKey), claim.id);
+    }
+    return { ...claim };
+  }
+
+  function approveFuelClaim({ claimId, approvedKilometers = null, actor = 'finance_admin', scope = null }) {
+    const claim = store.fuelClaims.get(claimId);
+    if (!claim) throw createPayrollError('Fuel claim not found', 404, 'FUEL_CLAIM_NOT_FOUND');
+    if (scope) {
+      orgScopeService.assertPermission(scope, 'workforce.payroll.approve');
+      orgScopeService.assertBusinessUnitAccess(scope, claim.businessUnitId);
+    }
+    if (claim.status !== 'pending') {
+      throw createPayrollError(`Cannot approve fuel claim in status '${claim.status}'`, 409, 'INVALID_TRANSITION');
+    }
+    const km = approvedKilometers !== null && approvedKilometers !== undefined
+      ? Number(approvedKilometers)
+      : claim.claimedKilometers;
+    if (claim.claimType === 'km' && (!Number.isFinite(km) || km <= 0)) {
+      throw createPayrollError('approvedKilometers must be > 0', 400, 'INVALID_KILOMETERS');
+    }
+    claim.approvedKilometers = claim.claimType === 'km' ? round2(km) : 0;
+    claim.approvedAmount = claim.claimType === 'km'
+      ? round2(claim.approvedKilometers * Number(claim.ratePerKm))
+      : claim.estimatedAmount;
+    claim.status = 'approved';
+    claim.approvedBy = actor;
+    claim.approvedAt = new Date().toISOString();
+    return { ...claim };
+  }
+
+  function rejectFuelClaim({ claimId, reason, actor = 'finance_admin', scope = null }) {
+    const claim = store.fuelClaims.get(claimId);
+    if (!claim) throw createPayrollError('Fuel claim not found', 404, 'FUEL_CLAIM_NOT_FOUND');
+    if (scope) {
+      orgScopeService.assertPermission(scope, 'workforce.payroll.approve');
+      orgScopeService.assertBusinessUnitAccess(scope, claim.businessUnitId);
+    }
+    if (claim.status !== 'pending') {
+      throw createPayrollError(`Cannot reject fuel claim in status '${claim.status}'`, 409, 'INVALID_TRANSITION');
+    }
+    if (!reason || !String(reason).trim()) {
+      throw createPayrollError('Rejection reason is required', 400, 'REJECTION_REASON_REQUIRED');
+    }
+    claim.status = 'rejected';
+    claim.rejectedBy = actor;
+    claim.rejectedAt = new Date().toISOString();
+    claim.rejectionReason = String(reason).trim();
+    return { ...claim };
+  }
+
+  function listFuelClaims({ businessUnitId = null, staffId = null, status = null, scope = null } = {}) {
+    if (scope) {
+      if (scope.role === 'cleaner') {
+        staffId = scope.staffId || scope.actorId;
+      } else {
+        orgScopeService.assertPermission(scope, 'workforce.payroll.view');
+      }
+    }
+    return Array.from(store.fuelClaims.values())
+      .filter((c) => (!businessUnitId || String(c.businessUnitId) === String(businessUnitId)))
+      .filter((c) => (!staffId || String(c.staffId) === String(staffId)))
+      .filter((c) => (!status || c.status === status))
+      .filter((c) => (!scope || scope.isSuperadmin || scope.role === 'cleaner' || scope.businessUnitIds.has(String(c.businessUnitId))))
+      .map((c) => ({ ...c }));
+  }
+
   return {
     store,
     createPeriod,
     addPayrollItem,
     issueAdvance,
+    submitFuelClaim,
+    approveFuelClaim,
+    rejectFuelClaim,
+    listFuelClaims,
     calculatePayroll,
     submitForApproval,
     approvePayroll,

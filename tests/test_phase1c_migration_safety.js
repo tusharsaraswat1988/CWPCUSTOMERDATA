@@ -330,6 +330,70 @@ async function run() {
     assert.ok(repoExtracted.tables.get('service_jobs').has('is_billable'));
   });
 
+  // -------------------------------------------------------------------------
+  // TEST 10: Controlled historical checksum allowlist (001/033) & >= 049 fail-closed
+  // -------------------------------------------------------------------------
+  await test('Known historical checksum exceptions (001/033) pass while unknown drift and >= 049 fail closed', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cwp-ph1c-hist-'));
+    try {
+      fs.writeFileSync(path.join(dir, '001_brd_schema.sql'), 'SELECT 1;');
+      fs.writeFileSync(path.join(dir, '049_reconcile.sql'), 'SELECT 49;');
+      const migs = migrate.discoverMigrations(dir);
+      const m001 = migs.find(m => m.version === '001');
+      const m049 = migs.find(m => m.version === '049');
+
+      const known001Hash = migrate.KNOWN_HISTORICAL_CHECKSUM_EXCEPTIONS['001'].expectedRecordedChecksums[0];
+      const ok001 = migrate.verifyAppliedMigrationChecksum(m001, { checksum: known001Hash });
+      assert.strictEqual(ok001.status, 'known_historical_exception');
+
+      assert.throws(
+        () => migrate.verifyAppliedMigrationChecksum(m001, { checksum: 'deadbeef'.repeat(8) }),
+        (err) => err.code === 'MIGRATION_CHECKSUM_MISMATCH'
+      );
+
+      assert.throws(
+        () => migrate.verifyAppliedMigrationChecksum(m049, { checksum: known001Hash }, { allowHistoricalDrift: true }),
+        (err) => err.code === 'MIGRATION_CHECKSUM_MISMATCH',
+        'Migrations >= 049 must NEVER accept historical drift even with allowHistoricalDrift=true'
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // TEST 11: Database identity guard (EXPECTED_DB_NAME / EXPECTED_DB_HOST)
+  // -------------------------------------------------------------------------
+  await test('runMigration rejects unintended database identity when EXPECTED_DB_NAME or EXPECTED_DB_HOST mismatches', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cwp-ph1c-ident-'));
+    try {
+      fs.writeFileSync(path.join(dir, '001_init.sql'), 'SELECT 1;');
+      let unlocked = false;
+      const mockClient = {
+        query: async (sql) => {
+          if (/pg_try_advisory_lock/.test(sql)) return { rows: [{ acquired: true }] };
+          if (/pg_advisory_unlock/.test(sql)) { unlocked = true; return { rows: [{ released: true }] }; }
+          if (/SELECT current_database/.test(sql)) return { rows: [{ current_database: 'wrong_db', current_user: 'tester' }] };
+          return { rows: [] };
+        }
+      };
+
+      await assert.rejects(
+        () => migrate.runMigration({
+          source: 'cli_migrate',
+          env: { NODE_ENV: 'development', EXPECTED_DB_NAME: 'cwp_test_db' },
+          dbConfig: resolveDatabaseConfig('postgresql://u:p@localhost:5432/wrong_db'),
+          migrationsDir: dir,
+          client: mockClient
+        }),
+        (err) => err.code === 'MIGRATION_DB_IDENTITY_MISMATCH'
+      );
+      assert.strictEqual(unlocked, true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   console.log(`\nPhase 1C Migration Safety Suite Summary: ${passed} passed, ${failed} failed.`);
   if (failed > 0) process.exit(1);
 }

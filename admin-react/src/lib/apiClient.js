@@ -90,7 +90,7 @@ export async function postAction(action, payload = {}, opts = {}) {
 
     const data = await parseResponse(res);
 
-    if (res.status === 401 || res.status === 403 || data?.unauthorized === true) {
+    if (res.status === 401 || data?.unauthorized === true) {
       if (!opts.skipUnauthorizedHandler) {
         notifyUnauthorized(data?.error || 'Admin session expired. Please sign in again.');
       }
@@ -99,6 +99,15 @@ export async function postAction(action, payload = {}, opts = {}) {
         code: data?.code || 'UNAUTHORIZED',
         data,
         unauthorized: true,
+      });
+    }
+
+    if (res.status === 403) {
+      throw new ApiError(data?.error || `Forbidden (${res.status})`, {
+        status: res.status,
+        code: data?.code || 'FORBIDDEN',
+        data,
+        unauthorized: false,
       });
     }
 

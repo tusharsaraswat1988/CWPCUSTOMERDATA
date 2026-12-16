@@ -117,7 +117,7 @@ export function AuthProvider({ children }) {
       return {
         success: false,
         error: data?.error || `Sign in failed (${res.status})`,
-        requiresCaptcha: Boolean(data?.requiresCaptcha),
+        requiresCaptcha: Boolean(data?.captchaRequired || data?.requiresCaptcha),
         captcha: data?.captcha || null,
         retryAfterSeconds: data?.retryAfterSeconds || null,
       };
