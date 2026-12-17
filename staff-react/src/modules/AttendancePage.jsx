@@ -3,18 +3,19 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { postStaffAction, formatIstTime, getOrCreateDeviceId, getTodayIst } from '../lib/apiClient';
 import { useStaffAuth } from '../lib/staffAuthContext';
 import { useSync } from '../lib/syncEngine';
-import { Button, Card, StatusBadge, useToast } from '../components/ui';
+import { Button, Card, PhotoCaptureField, StatusBadge, useToast } from '../components/ui';
 
 export default function AttendancePage() {
   const { staff } = useStaffAuth();
-  const { executeOrQueue, queue, isOnline } = useSync();
+  const { executeOrQueue, queue, retryItem, dismissFailedItem, syncing, isOnline } = useSync();
   const queryClient = useQueryClient();
   const toast = useToast();
 
-  const [photoBase64, setPhotoBase64] = useState('');
-  const [mimeType, setMimeType] = useState('image/jpeg');
+  const [photo, setPhoto] = useState(null);
+  const [photoProcessing, setPhotoProcessing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [gpsStatusMsg, setGpsStatusMsg] = useState('');
+  const [formError, setFormError] = useState('');
 
   const attQuery = useQuery({
     queryKey: ['staff-attendance', staff?.staffId],
@@ -25,24 +26,17 @@ export default function AttendancePage() {
 
   const record = attQuery.data?.record || null;
   const todayDate = attQuery.data?.todayDate || getTodayIst();
-  const pendingCheckin = queue.some((q) => q.kind === 'attendance_checkin');
-  const pendingCheckout = queue.some((q) => q.kind === 'attendance_checkout');
+  const queuedCheckin = queue.find((q) => q.kind === 'attendance_checkin') || null;
+  const queuedCheckout = queue.find((q) => q.kind === 'attendance_checkout') || null;
+  const pendingCheckin = Boolean(queuedCheckin && queuedCheckin.syncStatus !== 'sync_failed');
+  const pendingCheckout = Boolean(queuedCheckout && queuedCheckout.syncStatus !== 'sync_failed');
+  const failedPunchItem =
+    (queuedCheckin?.syncStatus === 'sync_failed' && queuedCheckin) ||
+    (queuedCheckout?.syncStatus === 'sync_failed' && queuedCheckout) ||
+    null;
 
   const isCheckedIn = Boolean(record?.checkin_at || pendingCheckin);
   const isCheckedOut = Boolean(record?.checkout_at || pendingCheckout);
-
-  function handlePhotoPick(e) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = String(reader.result || '');
-      const b64 = dataUrl.split(',')[1] || '';
-      setPhotoBase64(b64);
-      setMimeType(file.type || 'image/jpeg');
-    };
-    reader.readAsDataURL(file);
-  }
 
   async function captureGps() {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
@@ -75,16 +69,21 @@ export default function AttendancePage() {
 
   async function handlePunch(mode) {
     if (submitting) return;
+    setFormError('');
     if (mode === 'checkin' && isCheckedIn) {
-      toast.warning('Check-in already recorded for today.');
+      setFormError('Check-in already recorded for today.');
       return;
     }
     if (mode === 'checkout' && isCheckedOut) {
-      toast.warning('Check-out already recorded for today.');
+      setFormError('Check-out already recorded for today.');
       return;
     }
-    if (!photoBase64) {
-      toast.warning('Please capture or select a live selfie photo before punching.');
+    if (photoProcessing) {
+      setFormError('Please wait while your selfie photo finishes optimizing.');
+      return;
+    }
+    if (!photo?.base64) {
+      setFormError('Please capture or select a live selfie photo before punching.');
       return;
     }
 
@@ -94,8 +93,8 @@ export default function AttendancePage() {
       const action = mode === 'checkin' ? 'submitStaffCheckIn' : 'submitStaffCheckOut';
       const kind = mode === 'checkin' ? 'attendance_checkin' : 'attendance_checkout';
       const payload = {
-        photoBase64,
-        mimeType,
+        photoBase64: photo.base64,
+        mimeType: photo.mimeType || 'image/jpeg',
         ...gps,
         deviceId: getOrCreateDeviceId(),
         outsideConfirmed: mode === 'checkout' ? true : undefined,
@@ -108,7 +107,13 @@ export default function AttendancePage() {
         onlineExecutor: () => postStaffAction(action, payload),
       });
 
-      setPhotoBase64('');
+      const previousFailed = mode === 'checkin' ? queuedCheckin : queuedCheckout;
+      if (previousFailed?.syncStatus === 'sync_failed') {
+        await dismissFailedItem(previousFailed.clientMutationId);
+      }
+
+      setPhoto(null);
+      setFormError('');
       if (outcome.syncState === 'server_confirmed') {
         toast.success(mode === 'checkin' ? 'Check-in confirmed by server!' : 'Check-out confirmed by server!');
         queryClient.invalidateQueries({ queryKey: ['staff-attendance'] });
@@ -116,7 +121,7 @@ export default function AttendancePage() {
         toast.info('Offline: Attendance punch saved locally and queued for sync.');
       }
     } catch (err) {
-      toast.error(err.message || 'Attendance punch failed.');
+      setFormError(err?.message || 'Attendance punch failed. Photo or network error — please retry.');
     } finally {
       setSubmitting(false);
     }
@@ -169,6 +174,21 @@ export default function AttendancePage() {
             {gpsStatusMsg}
           </p>
         )}
+        {failedPunchItem && (
+          <div role="alert" className="mt-3 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-2">
+            <div className="font-semibold">
+              Previous {failedPunchItem.label} failed to sync: {failedPunchItem.lastError || 'Rejected by server.'}
+            </div>
+            <div className="flex gap-2">
+              <Button size="sm" variant="secondary" loading={syncing} disabled={!isOnline} onClick={() => retryItem(failedPunchItem.clientMutationId)}>
+                Retry Sync
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => dismissFailedItem(failedPunchItem.clientMutationId)}>
+                Dismiss
+              </Button>
+            </div>
+          </div>
+        )}
       </Card>
 
       {(!isCheckedIn || !isCheckedOut) && (
@@ -177,33 +197,32 @@ export default function AttendancePage() {
           subtitle="Attendance is independent of job completion. Selfie photo required."
         >
           <div className="space-y-3">
-            <label className="flex flex-col items-center justify-center p-4 rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 cursor-pointer text-center">
-              <span className="material-symbols-outlined text-3xl text-slate-500 mb-1">photo_camera</span>
-              <span className="text-xs font-semibold text-slate-700">
-                {photoBase64 ? 'Photo Ready — Tap to Retake' : 'Capture / Select Selfie Photo'}
-              </span>
-              <input
-                type="file"
-                accept="image/*"
-                capture="user"
-                onChange={handlePhotoPick}
-                className="sr-only"
-              />
-            </label>
-
-            {photoBase64 && (
-              <img
-                src={`data:${mimeType};base64,${photoBase64}`}
-                alt="Attendance selfie preview"
-                className="w-24 h-24 rounded-2xl object-cover border border-slate-200 mx-auto"
-              />
+            {formError && (
+              <div role="alert" className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs font-medium text-rose-800">
+                <span className="material-symbols-outlined text-[18px] text-rose-600 shrink-0" aria-hidden="true">error</span>
+                <span>{formError}</span>
+              </div>
             )}
+
+            <PhotoCaptureField
+              label={!isCheckedIn ? 'Check-In Selfie Photo' : 'Check-Out Selfie Photo'}
+              required
+              captureMode="user"
+              photo={photo}
+              onChange={(next) => {
+                setPhoto(next);
+                if (next) setFormError('');
+              }}
+              onProcessingChange={setPhotoProcessing}
+              emptyHint="Take a live selfie or select photo"
+            />
 
             <Button
               variant={!isCheckedIn ? 'success' : 'primary'}
               size="lg"
               className="w-full"
               loading={submitting}
+              disabled={photoProcessing}
               onClick={() => handlePunch(!isCheckedIn ? 'checkin' : 'checkout')}
             >
               {!isCheckedIn

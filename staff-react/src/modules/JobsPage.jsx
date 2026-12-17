@@ -4,12 +4,12 @@ import { postStaffAction } from '../lib/apiClient';
 import { useStaffAuth } from '../lib/staffAuthContext';
 import { useSync } from '../lib/syncEngine';
 import { useStaffRoster } from '../hooks/useStaffRoster';
-import { Button, Card, Dialog, Input, Select, StatusBadge, useToast } from '../components/ui';
+import { Button, Card, Dialog, Input, PhotoCaptureField, Select, StatusBadge, useToast } from '../components/ui';
 
 export default function JobsPage() {
   const { staff } = useStaffAuth();
   const { roster, isLoading, refetch } = useStaffRoster();
-  const { executeOrQueue, queue, isOnline } = useSync();
+  const { executeOrQueue, queue, retryItem, dismissFailedItem, syncing, isOnline } = useSync();
   const queryClient = useQueryClient();
   const toast = useToast();
 
@@ -19,22 +19,31 @@ export default function JobsPage() {
 
   // DCC proof modal state
   const [dccTarget, setDccTarget] = useState(null);
-  const [dccPhotoBase64, setDccPhotoBase64] = useState('');
-  const [dccMimeType, setDccMimeType] = useState('image/jpeg');
+  const [dccPhoto, setDccPhoto] = useState(null);
+  const [dccPhotoProcessing, setDccPhotoProcessing] = useState(false);
   const [carNotPresent, setCarNotPresent] = useState(false);
   const [dccReason, setDccReason] = useState('car_not_present');
   const [dccNotes, setDccNotes] = useState('');
+  const [dccFormError, setDccFormError] = useState('');
+
+  // Special job start modal state (optional before photo)
+  const [specialStartTarget, setSpecialStartTarget] = useState(null);
+  const [specialBeforePhoto, setSpecialBeforePhoto] = useState(null);
+  const [specialBeforeProcessing, setSpecialBeforeProcessing] = useState(false);
+  const [specialStartError, setSpecialStartError] = useState('');
 
   // Special job complete modal state
   const [specialCompleteTarget, setSpecialCompleteTarget] = useState(null);
-  const [specialPhotoBase64, setSpecialPhotoBase64] = useState('');
-  const [specialMimeType, setSpecialMimeType] = useState('image/jpeg');
+  const [specialPhoto, setSpecialPhoto] = useState(null);
+  const [specialPhotoProcessing, setSpecialPhotoProcessing] = useState(false);
   const [specialNotes, setSpecialNotes] = useState('');
+  const [specialFormError, setSpecialFormError] = useState('');
 
   // Exception / Customer Unavailable / Reschedule request modal state
   const [exceptionTarget, setExceptionTarget] = useState(null);
   const [excReason, setExcReason] = useState('customer_unavailable');
   const [excRemarks, setExcRemarks] = useState('');
+  const [exceptionError, setExceptionError] = useState('');
 
   const dccJobs = roster?.dailyCarCleaning || [];
   const otherJobs = roster?.otherJobs || [];
@@ -74,26 +83,66 @@ export default function JobsPage() {
     );
   }, [otherJobs, search]);
 
-  function handleFileRead(file, onDone) {
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = String(reader.result || '');
-      onDone(dataUrl.split(',')[1] || '', file.type || 'image/jpeg');
-    };
-    reader.readAsDataURL(file);
+  function openDccModal(job) {
+    setDccTarget(job);
+    setDccPhoto(null);
+    setDccPhotoProcessing(false);
+    setCarNotPresent(false);
+    setDccReason('car_not_present');
+    setDccNotes('');
+    setDccFormError('');
+  }
+
+  function closeDccModal() {
+    if (busyJobId) return;
+    setDccTarget(null);
+    setDccFormError('');
+  }
+
+  function openSpecialStartModal(job) {
+    setSpecialStartTarget(job);
+    setSpecialBeforePhoto(null);
+    setSpecialBeforeProcessing(false);
+    setSpecialStartError('');
+  }
+
+  function closeSpecialStartModal() {
+    if (busyJobId) return;
+    setSpecialStartTarget(null);
+    setSpecialStartError('');
+  }
+
+  function openSpecialCompleteModal(job) {
+    setSpecialCompleteTarget(job);
+    setSpecialPhoto(null);
+    setSpecialPhotoProcessing(false);
+    setSpecialNotes('');
+    setSpecialFormError('');
+  }
+
+  function closeSpecialCompleteModal() {
+    if (busyJobId) return;
+    setSpecialCompleteTarget(null);
+    setSpecialFormError('');
   }
 
   async function submitDccCompletion(e) {
     e.preventDefault();
     if (!dccTarget || busyJobId) return;
+    setDccFormError('');
+
     const vehKey = String(dccTarget.vehicleId || dccTarget.id || '');
-    if (queueByVehicle.has(vehKey)) {
-      toast.warning('This stop is already queued for sync.');
+    const existingQueued = queueByVehicle.get(vehKey);
+    if (existingQueued && existingQueued.syncStatus !== 'sync_failed') {
+      setDccFormError('This stop is already queued for sync.');
       return;
     }
-    if (!dccPhotoBase64) {
-      toast.warning('Please capture or select a photo first.');
+    if (dccPhotoProcessing) {
+      setDccFormError('Please wait while your photo finishes optimizing.');
+      return;
+    }
+    if (!dccPhoto?.base64) {
+      setDccFormError('Please capture or select a photo first.');
       return;
     }
 
@@ -105,8 +154,9 @@ export default function JobsPage() {
         vehicleId: dccTarget.vehicleId,
         customerId: dccTarget.customerId,
         staffId: staff.staffId,
-        photoBase64: dccPhotoBase64,
-        mimeType: dccMimeType,
+        photoBase64: dccPhoto.base64,
+        mimeType: dccPhoto.mimeType || 'image/jpeg',
+        requirePhoto: true,
         completedAtDevice,
         carNotPresent,
         tag: carNotPresent ? 'car_not_present' : null,
@@ -122,10 +172,15 @@ export default function JobsPage() {
           postStaffAction('recordDailyCleanWithPhoto', { ...payload, clientMutationId }),
       });
 
+      if (existingQueued && existingQueued.syncStatus === 'sync_failed') {
+        await dismissFailedItem(existingQueued.clientMutationId);
+      }
+
       setDccTarget(null);
-      setDccPhotoBase64('');
+      setDccPhoto(null);
       setCarNotPresent(false);
       setDccNotes('');
+      setDccFormError('');
       if (outcome.syncState === 'server_confirmed') {
         toast.success(carNotPresent ? 'Exception confirmed by server.' : 'Daily clean confirmed by server!');
         queryClient.invalidateQueries({ queryKey: ['staff-data'] });
@@ -133,7 +188,8 @@ export default function JobsPage() {
         toast.info('Saved locally — waiting for sync when online.');
       }
     } catch (err) {
-      toast.error(err.message || 'Could not save stop.');
+      // Never close the dialog or advance the job when photo upload / save fails
+      setDccFormError(err?.message || 'Photo upload failed. Job was not completed — please retry.');
     } finally {
       setBusyJobId(null);
     }
@@ -148,7 +204,39 @@ export default function JobsPage() {
       toast.success(successMsg);
       queryClient.invalidateQueries({ queryKey: ['staff-data'] });
     } catch (err) {
-      toast.error(err.message || 'Action failed.');
+      toast.error(err?.message || 'Action failed.');
+    } finally {
+      setBusyJobId(null);
+    }
+  }
+
+  async function submitSpecialStart(e) {
+    e.preventDefault();
+    if (!specialStartTarget || busyJobId) return;
+    setSpecialStartError('');
+    if (specialBeforeProcessing) {
+      setSpecialStartError('Please wait while your photo finishes optimizing.');
+      return;
+    }
+
+    const jId = String(specialStartTarget.jobId || specialStartTarget.id);
+    setBusyJobId(jId);
+    try {
+      const payload = {
+        jobId: jId,
+        staffId: staff.staffId,
+        startedAtDevice: new Date().toISOString(),
+      };
+      if (specialBeforePhoto?.base64) {
+        payload.photos = [{ base64: specialBeforePhoto.base64, mimeType: specialBeforePhoto.mimeType || 'image/jpeg' }];
+      }
+      await postStaffAction('startSpecialJob', payload);
+      setSpecialStartTarget(null);
+      setSpecialBeforePhoto(null);
+      toast.success('Job started!');
+      queryClient.invalidateQueries({ queryKey: ['staff-data'] });
+    } catch (err) {
+      setSpecialStartError(err?.message || 'Could not start job. Please try again.');
     } finally {
       setBusyJobId(null);
     }
@@ -157,40 +245,79 @@ export default function JobsPage() {
   async function submitSpecialCompletion(e) {
     e.preventDefault();
     if (!specialCompleteTarget || busyJobId) return;
+    setSpecialFormError('');
+
     const jId = String(specialCompleteTarget.jobId || specialCompleteTarget.id);
-    if (queueByJob.has(jId)) {
-      toast.warning('This job completion is already queued for sync.');
+    const existingQueued = queueByJob.get(jId);
+    if (existingQueued && existingQueued.syncStatus !== 'sync_failed') {
+      setSpecialFormError('This job completion is already queued for sync.');
       return;
     }
-    if (!specialPhotoBase64) {
-      toast.warning('Add at least one after-service photo.');
+    if (specialPhotoProcessing) {
+      setSpecialFormError('Please wait while your photo finishes optimizing.');
       return;
     }
+    if (!specialPhoto?.base64) {
+      setSpecialFormError('Add an after-service photo before completing the job.');
+      return;
+    }
+
     setBusyJobId(jId);
     try {
       const completedAtDevice = new Date().toISOString();
-      const payload = {
+      const notes = specialNotes.trim();
+      const photoPayload = {
+        base64: specialPhoto.base64,
+        mimeType: specialPhoto.mimeType || 'image/jpeg',
+      };
+      const offlinePayload = {
         jobId: jId,
         staffId: staff.staffId,
         outcome: 'completed',
-        photoBase64: specialPhotoBase64,
-        mimeType: specialMimeType,
-        photos: [{ base64: specialPhotoBase64, mimeType: specialMimeType }],
-        notes: specialNotes.trim(),
+        photoBase64: photoPayload.base64,
+        mimeType: photoPayload.mimeType,
+        photos: [photoPayload],
+        requirePhoto: true,
+        notes,
         completedAtDevice,
       };
 
       const outcome = await executeOrQueue({
         kind: 'special_complete',
         label: `${specialCompleteTarget.customerName} (${specialCompleteTarget.serviceType || 'Job'})`,
-        payload,
-        onlineExecutor: (clientMutationId) =>
-          postStaffAction('completeSpecialJob', { ...payload, clientMutationId }),
+        payload: offlinePayload,
+        onlineExecutor: async (clientMutationId) => {
+          // Step 1: Upload and verify proof photo while job remains in_progress.
+          // If upload fails, completeSpecialJob is never invoked.
+          const proofRes = await postStaffAction('uploadSpecialJobProofPhotos', {
+            jobId: jId,
+            photos: [photoPayload],
+          });
+          const uploadedUrls = Array.isArray(proofRes?.afterPhotos) ? proofRes.afterPhotos : [];
+          if (uploadedUrls.length === 0) {
+            throw new Error('Photo upload did not return a confirmed image URL.');
+          }
+          // Step 2: Complete job using the confirmed uploaded URL(s).
+          return postStaffAction('completeSpecialJob', {
+            jobId: jId,
+            staffId: staff.staffId,
+            outcome: 'completed',
+            afterPhotoUrls: uploadedUrls,
+            notes,
+            completedAtDevice,
+            clientMutationId,
+          });
+        },
       });
 
+      if (existingQueued && existingQueued.syncStatus === 'sync_failed') {
+        await dismissFailedItem(existingQueued.clientMutationId);
+      }
+
       setSpecialCompleteTarget(null);
-      setSpecialPhotoBase64('');
+      setSpecialPhoto(null);
       setSpecialNotes('');
+      setSpecialFormError('');
       if (outcome.syncState === 'server_confirmed') {
         toast.success('Job completed and confirmed by server!');
         queryClient.invalidateQueries({ queryKey: ['staff-data'] });
@@ -198,7 +325,8 @@ export default function JobsPage() {
         toast.info('Completion saved locally — waiting for sync.');
       }
     } catch (err) {
-      toast.error(err.message || 'Could not complete job.');
+      // Fail closed: keep modal open & job in_progress so staff can fix/retry photo
+      setSpecialFormError(err?.message || 'Photo upload failed. Job was not completed — please retry.');
     } finally {
       setBusyJobId(null);
     }
@@ -207,9 +335,11 @@ export default function JobsPage() {
   async function submitException(e) {
     e.preventDefault();
     if (!exceptionTarget || busyJobId) return;
+    setExceptionError('');
     const jId = String(exceptionTarget.jobId || exceptionTarget.id);
-    if (queueByJob.has(jId)) {
-      toast.warning('An exception for this job is already queued for sync.');
+    const existingQueued = queueByJob.get(jId);
+    if (existingQueued && existingQueued.syncStatus !== 'sync_failed') {
+      setExceptionError('An exception for this job is already queued for sync.');
       return;
     }
     setBusyJobId(jId);
@@ -232,6 +362,7 @@ export default function JobsPage() {
 
       setExceptionTarget(null);
       setExcRemarks('');
+      setExceptionError('');
       if (outcome.syncState === 'server_confirmed') {
         toast.info('Exception reported to server.');
         queryClient.invalidateQueries({ queryKey: ['staff-data'] });
@@ -239,7 +370,7 @@ export default function JobsPage() {
         toast.info('Exception saved locally — waiting for sync.');
       }
     } catch (err) {
-      toast.error(err.message || 'Could not report exception.');
+      setExceptionError(err?.message || 'Could not report exception.');
     } finally {
       setBusyJobId(null);
     }
@@ -294,24 +425,26 @@ export default function JobsPage() {
             {filteredDcc.map((job, idx) => {
               const vehKey = String(job.vehicleId || job.id || idx);
               const queued = queueByVehicle.get(vehKey);
+              const syncFailed = queued?.syncStatus === 'sync_failed';
+              const syncWaiting = Boolean(queued && !syncFailed);
               const st = String(job.status || '').toLowerCase();
               const isDone = st === 'completed' || st === 'verified' || job.completedToday;
               const isCarMissing = st === 'car_not_available' || job.carNotAvailable;
 
-              const badgeLabel = queued
-                ? queued.syncStatus === 'sync_failed'
-                  ? 'Sync failed'
-                  : 'Waiting for sync'
+              const badgeLabel = syncFailed
+                ? 'Sync failed'
+                : syncWaiting
+                ? 'Waiting for sync'
                 : isCarMissing
                 ? 'Car Not Present'
                 : isDone
                 ? 'Server confirmed'
                 : 'Pending';
 
-              const badgeTone = queued
-                ? queued.syncStatus === 'sync_failed'
-                  ? 'danger'
-                  : 'warning'
+              const badgeTone = syncFailed
+                ? 'danger'
+                : syncWaiting
+                ? 'warning'
                 : isCarMissing
                 ? 'warning'
                 : isDone
@@ -338,21 +471,43 @@ export default function JobsPage() {
                     </p>
                   )}
 
+                  {syncFailed && (
+                    <div role="alert" className="mt-2.5 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-2">
+                      <div className="font-semibold">
+                        Photo/job sync failed: {queued.lastError || 'Server rejected this submission.'}
+                      </div>
+                      <div className="flex gap-2">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          loading={syncing}
+                          disabled={!isOnline}
+                          onClick={() => retryItem(queued.clientMutationId)}
+                        >
+                          Retry Sync
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          icon="photo_camera"
+                          onClick={() => openDccModal(job)}
+                        >
+                          Retake Photo
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="mt-3 flex flex-wrap gap-2">
                     <Button
-                      variant={isDone || queued ? 'secondary' : 'primary'}
+                      variant={isDone || syncWaiting ? 'secondary' : 'primary'}
                       size="md"
                       icon="photo_camera"
                       className="flex-1"
-                      disabled={Boolean(queued || isDone)}
-                      onClick={() => {
-                        setDccTarget(job);
-                        setDccPhotoBase64('');
-                        setCarNotPresent(false);
-                        setDccNotes('');
-                      }}
+                      disabled={Boolean(syncWaiting || isDone)}
+                      onClick={() => openDccModal(job)}
                     >
-                      {queued ? 'Queued for Sync' : isDone ? 'Completed' : 'Capture Proof'}
+                      {syncWaiting ? 'Queued for Sync' : isDone ? 'Completed' : syncFailed ? 'Retake & Save Proof' : 'Capture Proof'}
                     </Button>
                     {job.googleMapsUrl && /^https?:\/\//i.test(job.googleMapsUrl) && (
                       <a href={job.googleMapsUrl} target="_blank" rel="noopener noreferrer">
@@ -372,6 +527,8 @@ export default function JobsPage() {
           {filteredOther.map((job) => {
             const jId = String(job.jobId || job.id);
             const queued = queueByJob.get(jId);
+            const syncFailed = queued?.syncStatus === 'sync_failed';
+            const syncWaiting = Boolean(queued && !syncFailed);
             const st = String(job.status || 'assigned').toLowerCase();
             const isFinal = st === 'completed' || st === 'verified' || st === 'cancelled' || st === 'failed';
 
@@ -386,34 +543,73 @@ export default function JobsPage() {
                     </div>
                   </div>
                   <StatusBadge
-                    label={queued ? 'Waiting for sync' : st}
-                    tone={queued ? 'warning' : st === 'completed' || st === 'verified' ? 'success' : st === 'in_progress' ? 'info' : 'neutral'}
+                    label={syncFailed ? 'Sync failed' : syncWaiting ? 'Waiting for sync' : st}
+                    tone={
+                      syncFailed
+                        ? 'danger'
+                        : syncWaiting
+                        ? 'warning'
+                        : st === 'completed' || st === 'verified'
+                        ? 'success'
+                        : st === 'in_progress'
+                        ? 'info'
+                        : 'neutral'
+                    }
                   />
                 </div>
 
                 {job.address && <p className="text-xs text-slate-600 mt-2">{job.address}</p>}
 
-                {!isFinal && !queued && (
+                {syncFailed && (
+                  <div role="alert" className="mt-2.5 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-2">
+                    <div className="font-semibold">
+                      Sync failed: {queued.lastError || 'Server rejected this completion.'}
+                    </div>
+                    <div className="flex gap-2">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        loading={syncing}
+                        disabled={!isOnline}
+                        onClick={() => retryItem(queued.clientMutationId)}
+                      >
+                        Retry Sync
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        icon="photo_camera"
+                        onClick={() => openSpecialCompleteModal(job)}
+                      >
+                        Retake Photo
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                {!isFinal && !syncWaiting && (
                   <div className="mt-3 flex flex-wrap gap-2">
                     {(st === 'assigned' || st === 'pending' || st === 'scheduled') && (
                       <Button
-                        variant="secondary"
+                        variant="action"
                         size="md"
+                        className="flex-1"
                         loading={busyJobId === jId}
                         disabled={!isOnline}
-                        onClick={() => transitionSpecialJob(job, 'enrollSpecialJob', 'Job accepted!')}
+                        onClick={() => transitionSpecialJob(job, 'enrollSpecialJob', 'Job accepted! Tap Start Job when ready.')}
                       >
-                        Accept
+                        Accept Job
                       </Button>
                     )}
-                    {(st === 'assigned' || st === 'enrolled' || st === 'pending' || st === 'scheduled') && (
+                    {st === 'enrolled' && (
                       <Button
                         variant="action"
                         size="md"
                         icon="play_arrow"
+                        className="flex-1"
                         loading={busyJobId === jId}
                         disabled={!isOnline}
-                        onClick={() => transitionSpecialJob(job, 'startSpecialJob', 'Job started!')}
+                        onClick={() => openSpecialStartModal(job)}
                       >
                         Start Job
                       </Button>
@@ -424,13 +620,9 @@ export default function JobsPage() {
                         size="md"
                         icon="check_circle"
                         className="flex-1"
-                        onClick={() => {
-                          setSpecialCompleteTarget(job);
-                          setSpecialPhotoBase64('');
-                          setSpecialNotes('');
-                        }}
+                        onClick={() => openSpecialCompleteModal(job)}
                       >
-                        Complete
+                        {syncFailed ? 'Retake & Complete' : 'Complete'}
                       </Button>
                     )}
                     <Button
@@ -441,6 +633,7 @@ export default function JobsPage() {
                         setExceptionTarget(job);
                         setExcReason('customer_unavailable');
                         setExcRemarks('');
+                        setExceptionError('');
                       }}
                     >
                       Exception
@@ -456,45 +649,39 @@ export default function JobsPage() {
       {/* DCC Proof Capture / Car Not Present Dialog */}
       <Dialog
         open={Boolean(dccTarget)}
-        onClose={() => setDccTarget(null)}
+        onClose={closeDccModal}
+        busy={Boolean(busyJobId)}
+        error={dccFormError}
         title={dccTarget?.customerName || 'Capture Proof'}
         subtitle={dccTarget?.vehicle || 'Daily Car Cleaning'}
         footer={
           <>
-            <Button variant="secondary" onClick={() => setDccTarget(null)}>Cancel</Button>
-            <Button type="submit" form="dcc-proof-form" variant="primary" loading={Boolean(busyJobId)}>
+            <Button variant="secondary" disabled={Boolean(busyJobId)} onClick={closeDccModal}>Cancel</Button>
+            <Button
+              type="submit"
+              form="dcc-proof-form"
+              variant="primary"
+              loading={Boolean(busyJobId)}
+              disabled={dccPhotoProcessing}
+            >
               {isOnline ? 'Confirm & Save' : 'Save Offline'}
             </Button>
           </>
         }
       >
         <form id="dcc-proof-form" onSubmit={submitDccCompletion} className="space-y-4">
-          <label className="flex flex-col items-center justify-center p-4 rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 cursor-pointer text-center">
-            {dccPhotoBase64 ? (
-              <img
-                src={`data:${dccMimeType || 'image/jpeg'};base64,${dccPhotoBase64}`}
-                alt="Cleaning proof preview"
-                className="w-full max-h-40 object-cover rounded-xl mb-2 border border-slate-200"
-              />
-            ) : (
-              <span className="material-symbols-outlined text-3xl text-slate-500">add_a_photo</span>
-            )}
-            <span className="text-xs font-semibold text-slate-700 mt-1">
-              {dccPhotoBase64 ? 'Photo Attached — Tap to Change' : 'Take / Select Cleaning Photo'}
-            </span>
-            <input
-              type="file"
-              accept="image/*"
-              capture="environment"
-              onChange={(e) =>
-                handleFileRead(e.target.files?.[0], (b64, mime) => {
-                  setDccPhotoBase64(b64);
-                  setDccMimeType(mime);
-                })
-              }
-              className="sr-only"
-            />
-          </label>
+          <PhotoCaptureField
+            label={carNotPresent ? 'Empty Parking Proof Photo' : 'Cleaning Proof Photo'}
+            required
+            captureMode="environment"
+            photo={dccPhoto}
+            onChange={(next) => {
+              setDccPhoto(next);
+              if (next) setDccFormError('');
+            }}
+            onProcessingChange={setDccPhotoProcessing}
+            emptyHint={carNotPresent ? 'Capture empty parking spot photo' : 'Take or select cleaning photo'}
+          />
 
           <label className="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer">
             <input
@@ -531,48 +718,81 @@ export default function JobsPage() {
         </form>
       </Dialog>
 
+      {/* Special Job Start Dialog (Optional Before Photo) */}
+      <Dialog
+        open={Boolean(specialStartTarget)}
+        onClose={closeSpecialStartModal}
+        busy={Boolean(busyJobId)}
+        error={specialStartError}
+        title="Start Service Job"
+        subtitle={specialStartTarget?.customerName}
+        footer={
+          <>
+            <Button variant="secondary" disabled={Boolean(busyJobId)} onClick={closeSpecialStartModal}>Cancel</Button>
+            <Button
+              type="submit"
+              form="special-start-form"
+              variant="action"
+              icon="play_arrow"
+              loading={Boolean(busyJobId)}
+              disabled={specialBeforeProcessing}
+            >
+              Start Job Now
+            </Button>
+          </>
+        }
+      >
+        <form id="special-start-form" onSubmit={submitSpecialStart} className="space-y-4">
+          <PhotoCaptureField
+            label="Before-Service Photo (Optional)"
+            captureMode="environment"
+            photo={specialBeforePhoto}
+            onChange={(next) => {
+              setSpecialBeforePhoto(next);
+              if (next) setSpecialStartError('');
+            }}
+            onProcessingChange={setSpecialBeforeProcessing}
+            emptyHint="Optionally capture condition before starting"
+          />
+        </form>
+      </Dialog>
+
       {/* Special Job Complete Dialog */}
       <Dialog
         open={Boolean(specialCompleteTarget)}
-        onClose={() => setSpecialCompleteTarget(null)}
+        onClose={closeSpecialCompleteModal}
+        busy={Boolean(busyJobId)}
+        error={specialFormError}
         title="Complete Service Job"
         subtitle={specialCompleteTarget?.customerName}
         footer={
           <>
-            <Button variant="secondary" onClick={() => setSpecialCompleteTarget(null)}>Cancel</Button>
-            <Button type="submit" form="special-complete-form" variant="success" loading={Boolean(busyJobId)}>
-              {isOnline ? 'Confirm Completion' : 'Queue Offline'}
+            <Button variant="secondary" disabled={Boolean(busyJobId)} onClick={closeSpecialCompleteModal}>Cancel</Button>
+            <Button
+              type="submit"
+              form="special-complete-form"
+              variant="success"
+              loading={Boolean(busyJobId)}
+              disabled={specialPhotoProcessing}
+            >
+              {isOnline ? 'Upload & Complete' : 'Queue Offline'}
             </Button>
           </>
         }
       >
         <form id="special-complete-form" onSubmit={submitSpecialCompletion} className="space-y-4">
-          <label className="flex flex-col items-center justify-center p-4 rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 cursor-pointer text-center">
-            {specialPhotoBase64 ? (
-              <img
-                src={`data:${specialMimeType || 'image/jpeg'};base64,${specialPhotoBase64}`}
-                alt="After-service photo preview"
-                className="w-full max-h-40 object-cover rounded-xl mb-2 border border-slate-200"
-              />
-            ) : (
-              <span className="material-symbols-outlined text-3xl text-slate-500">add_a_photo</span>
-            )}
-            <span className="text-xs font-semibold text-slate-700 mt-1">
-              {specialPhotoBase64 ? 'After Photo Attached' : 'Capture / Select After-Service Photo'}
-            </span>
-            <input
-              type="file"
-              accept="image/*"
-              capture="environment"
-              onChange={(e) =>
-                handleFileRead(e.target.files?.[0], (b64, mime) => {
-                  setSpecialPhotoBase64(b64);
-                  setSpecialMimeType(mime);
-                })
-              }
-              className="sr-only"
-            />
-          </label>
+          <PhotoCaptureField
+            label="After-Service Proof Photo"
+            required
+            captureMode="environment"
+            photo={specialPhoto}
+            onChange={(next) => {
+              setSpecialPhoto(next);
+              if (next) setSpecialFormError('');
+            }}
+            onProcessingChange={setSpecialPhotoProcessing}
+            emptyHint="Take or select after-service photo"
+          />
           <Input
             label="Completion Notes"
             value={specialNotes}
@@ -585,12 +805,14 @@ export default function JobsPage() {
       {/* Exception / Reschedule Request Dialog */}
       <Dialog
         open={Boolean(exceptionTarget)}
-        onClose={() => setExceptionTarget(null)}
+        onClose={() => !busyJobId && setExceptionTarget(null)}
+        busy={Boolean(busyJobId)}
+        error={exceptionError}
         title="Report Job Exception"
         subtitle={exceptionTarget?.customerName}
         footer={
           <>
-            <Button variant="secondary" onClick={() => setExceptionTarget(null)}>Cancel</Button>
+            <Button variant="secondary" disabled={Boolean(busyJobId)} onClick={() => setExceptionTarget(null)}>Cancel</Button>
             <Button type="submit" form="exception-form" variant="danger" loading={Boolean(busyJobId)}>
               Submit Exception
             </Button>

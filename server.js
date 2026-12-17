@@ -293,8 +293,11 @@ async function uploadToCloudinary(photoObj) {
           { quality: 'auto', fetch_format: 'auto' }
         ]
       });
-      console.log('Cloudinary upload successful:', uploadResult.secure_url);
-      return uploadResult.secure_url;
+      if (uploadResult && uploadResult.secure_url) {
+        console.log('Cloudinary upload successful:', uploadResult.secure_url);
+        return uploadResult.secure_url;
+      }
+      throw new Error('Cloudinary upload returned empty URL');
     } catch (err) {
       console.error('Cloudinary primary upload error:', err.message);
       try {
@@ -303,29 +306,72 @@ async function uploadToCloudinary(photoObj) {
           resource_type: 'image',
           timeout: 30000
         });
-        console.log('Cloudinary retry upload successful:', retryResult.secure_url);
-        return retryResult.secure_url;
+        if (retryResult && retryResult.secure_url) {
+          console.log('Cloudinary retry upload successful:', retryResult.secure_url);
+          return retryResult.secure_url;
+        }
+        throw new Error('Cloudinary retry upload returned empty URL');
       } catch (retryErr) {
         console.error('Cloudinary retry upload error:', retryErr.message);
-        return saveLocalUpload(photoObj);
+        return saveLocalUpload(photoObj, check);
       }
     }
   }
 
-  return saveLocalUpload(photoObj);
+  return saveLocalUpload(photoObj, check);
 }
 
-function saveLocalUpload(photoObj) {
+function saveLocalUpload(photoObj, validatedCheck = null) {
   if (!fs.existsSync(UPLOADS_DIR)) {
     fs.mkdirSync(UPLOADS_DIR, { recursive: true });
   }
-  const mimeType = photoObj.mimeType || 'image/jpeg';
-  const ext = mimeType === 'image/png' ? '.png' : '.jpg';
+  const mimeType = (validatedCheck && validatedCheck.mimeType) || photoObj.mimeType || 'image/jpeg';
+  const ext = validatedCheck && validatedCheck.format
+    ? `.${validatedCheck.format}`
+    : (mimeType === 'image/png' ? '.png' : (mimeType === 'image/webp' ? '.webp' : '.jpg'));
   const filename = 'cwp_' + Date.now() + '_' + Math.random().toString(36).substring(2, 8) + ext;
   const filepath = path.join(UPLOADS_DIR, filename);
-  const rawBase64 = photoObj.base64.replace(/^data:[^;]+;base64,/, '');
-  fs.writeFileSync(filepath, Buffer.from(rawBase64, 'base64'));
+  const buffer = validatedCheck && validatedCheck.buffer
+    ? validatedCheck.buffer
+    : Buffer.from(photoObj.base64.replace(/^data:[^;]+;base64,/, ''), 'base64');
+  fs.writeFileSync(filepath, buffer);
   return `/uploads/${filename}`;
+}
+
+/**
+ * Validates and uploads up to maxPhotos proof images, failing closed if any supplied upload fails.
+ */
+async function uploadJobProofPhotoList(payload, existingUrls = [], maxPhotos = 2) {
+  const urls = Array.isArray(existingUrls)
+    ? existingUrls.filter((u) => typeof u === 'string' && (u.startsWith('http') || u.startsWith('/uploads/'))).slice(0, maxPhotos)
+    : [];
+  const rawPhotos = Array.isArray(payload.photos)
+    ? payload.photos
+    : (payload.photoBase64
+        ? [{ base64: payload.photoBase64, mimeType: payload.mimeType || 'image/jpeg' }]
+        : (payload.photoFile ? [payload.photoFile] : []));
+
+  for (let i = 0; i < Math.min(rawPhotos.length, maxPhotos); i++) {
+    const pObj = rawPhotos[i];
+    if (pObj && typeof pObj === 'object' && pObj.base64) {
+      const uUrl = await uploadToCloudinary(pObj);
+      if (!uUrl) {
+        throw Object.assign(new Error('Photo upload failed: empty storage response.'), { statusCode: 502 });
+      }
+      urls.push(uUrl);
+    } else if (typeof pObj === 'string' && pObj.trim()) {
+      if (pObj.startsWith('http') || pObj.startsWith('/uploads/')) {
+        urls.push(pObj);
+      } else {
+        const uUrl = await uploadToCloudinary({ base64: pObj });
+        if (!uUrl) {
+          throw Object.assign(new Error('Photo upload failed: empty storage response.'), { statusCode: 502 });
+        }
+        urls.push(uUrl);
+      }
+    }
+  }
+  return urls.slice(0, maxPhotos);
 }
 
 async function processVehiclePhotos(vehicles) {
@@ -6365,7 +6411,8 @@ async function handleHttpRequest(req, res) {
           const batchRes = await offlineSyncService.processCompletionBatch({
             staffCodeOrId: staffCode,
             completions: payload.completions || [],
-            clientIp: getClientIp(req)
+            clientIp: getClientIp(req),
+            uploadPhotoFn: uploadToCloudinary
           });
 
           // Broadcast authoritative realtime events for every newly committed offline completion
@@ -10603,41 +10650,16 @@ async function handleHttpRequest(req, res) {
             return res.end(JSON.stringify({ success: false, error: `Job must be enrolled before starting (current status: '${existingJob.status}')` }));
           }
 
-          // Upload before photos (up to 2)
-          let beforePhotoUrls = Array.isArray(payload.beforePhotoUrls) ? payload.beforePhotoUrls.slice(0, 2) : [];
-          const rawPhotos = Array.isArray(payload.photos) ? payload.photos : (payload.photoBase64 ? [{ base64: payload.photoBase64 }] : (payload.photoFile ? [payload.photoFile] : []));
-
-          for (let i = 0; i < Math.min(rawPhotos.length, 2); i++) {
-            const pObj = rawPhotos[i];
-            if (pObj && pObj.base64) {
-              try {
-                const uUrl = await uploadToCloudinary(pObj);
-                if (uUrl) beforePhotoUrls.push(uUrl);
-              } catch (uErr) {
-                if (uErr && uErr.statusCode === 400) {
-                  res.writeHead(400, { 'Content-Type': 'application/json' });
-                  return res.end(JSON.stringify({ success: false, error: uErr.message }));
-                }
-                console.error('Before photo upload error:', uErr.message);
-              }
-            } else if (typeof pObj === 'string') {
-              if (pObj.startsWith('http')) {
-                beforePhotoUrls.push(pObj);
-              } else {
-                try {
-                  const uUrl = await uploadToCloudinary({ base64: pObj, mimeType: 'image/png' });
-                  if (uUrl) beforePhotoUrls.push(uUrl);
-                } catch (uErr) {
-                  if (uErr && uErr.statusCode === 400) {
-                    res.writeHead(400, { 'Content-Type': 'application/json' });
-                    return res.end(JSON.stringify({ success: false, error: uErr.message }));
-                  }
-                  console.error('Before string photo upload error:', uErr.message);
-                }
-              }
-            }
+          // Upload before photos (up to 2) — fail closed on any supplied photo upload error
+          let beforePhotoUrls = [];
+          try {
+            beforePhotoUrls = await uploadJobProofPhotoList(payload, payload.beforePhotoUrls, 2);
+          } catch (uErr) {
+            console.error('Before photo upload error:', uErr.message);
+            const errStatus = uErr && uErr.statusCode === 400 ? 400 : 502;
+            res.writeHead(errStatus, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Photo upload failed: ' + uErr.message }));
           }
-          beforePhotoUrls = beforePhotoUrls.slice(0, 2);
           const startedAt = payload.startedAtDevice || new Date().toISOString();
 
           try {
@@ -10745,10 +10767,10 @@ async function handleHttpRequest(req, res) {
           try {
             const afterPhotoUrls = [];
             for (const photo of rawPhotos) {
-              if (typeof photo === 'string' && photo.startsWith('http')) {
+              if (typeof photo === 'string' && (photo.startsWith('http') || photo.startsWith('/uploads/'))) {
                 afterPhotoUrls.push(photo);
               } else {
-                const norm = typeof photo === 'string' ? { base64: photo, mimeType: 'image/png' } : photo;
+                const norm = typeof photo === 'string' ? { base64: photo } : photo;
                 const url = await uploadToCloudinary(norm);
                 if (!url) throw new Error('Photo storage did not return a URL.');
                 afterPhotoUrls.push(url);
@@ -10817,41 +10839,16 @@ async function handleHttpRequest(req, res) {
             return res.end(JSON.stringify({ success: false, error: `Only an in-progress job can be completed (current status: '${existingJob.status}')` }));
           }
 
-          // Upload after photos (up to 2)
-          let afterPhotoUrls = Array.isArray(payload.afterPhotoUrls) ? payload.afterPhotoUrls.slice(0, 2) : [];
-          const rawPhotos = Array.isArray(payload.photos) ? payload.photos : (payload.photoBase64 ? [{ base64: payload.photoBase64 }] : (payload.photoFile ? [payload.photoFile] : []));
-
-          for (let i = 0; i < Math.min(rawPhotos.length, 2); i++) {
-            const pObj = rawPhotos[i];
-            if (pObj && pObj.base64) {
-              try {
-                const uUrl = await uploadToCloudinary(pObj);
-                if (uUrl) afterPhotoUrls.push(uUrl);
-              } catch (uErr) {
-                if (uErr && uErr.statusCode === 400) {
-                  res.writeHead(400, { 'Content-Type': 'application/json' });
-                  return res.end(JSON.stringify({ success: false, error: uErr.message }));
-                }
-                console.error('After photo upload error:', uErr.message);
-              }
-            } else if (typeof pObj === 'string') {
-              if (pObj.startsWith('http')) {
-                afterPhotoUrls.push(pObj);
-              } else {
-                try {
-                  const uUrl = await uploadToCloudinary({ base64: pObj, mimeType: 'image/png' });
-                  if (uUrl) afterPhotoUrls.push(uUrl);
-                } catch (uErr) {
-                  if (uErr && uErr.statusCode === 400) {
-                    res.writeHead(400, { 'Content-Type': 'application/json' });
-                    return res.end(JSON.stringify({ success: false, error: uErr.message }));
-                  }
-                  console.error('After string photo upload error:', uErr.message);
-                }
-              }
-            }
+          // Upload after photos (up to 2) — fail closed on any photo upload error so job never completes without proof
+          let afterPhotoUrls = [];
+          try {
+            afterPhotoUrls = await uploadJobProofPhotoList(payload, payload.afterPhotoUrls, 2);
+          } catch (uErr) {
+            console.error('After photo upload error:', uErr.message);
+            const errStatus = uErr && uErr.statusCode === 400 ? 400 : 502;
+            res.writeHead(errStatus, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Photo upload failed: ' + uErr.message }));
           }
-          afterPhotoUrls = afterPhotoUrls.slice(0, 2);
           if (afterPhotoUrls.length === 0 && Array.isArray(existingJob.after_photos) && existingJob.after_photos.length > 0) {
             afterPhotoUrls = existingJob.after_photos.slice(0, 2);
           }

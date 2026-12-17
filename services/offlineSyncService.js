@@ -13,7 +13,7 @@ const repos = require('../db/repositories/index');
 const staffCapabilityService = require('./staffCapabilityService');
 const mediaSecurityService = require('./mediaSecurityService');
 
-async function processCompletionBatch({ staffCodeOrId, completions = [], clientIp = null }) {
+async function processCompletionBatch({ staffCodeOrId, completions = [], clientIp = null, uploadPhotoFn = null }) {
   if (!Array.isArray(completions) || completions.length === 0) {
     return { success: true, processed: 0, syncedCount: 0, results: [] };
   }
@@ -41,14 +41,60 @@ async function processCompletionBatch({ staffCodeOrId, completions = [], clientI
     const targetStatus = isCarNotPresent ? 'car_not_available' : (item.status === 'car_not_present' ? 'car_not_available' : (item.status || 'completed'));
 
     try {
-      if (item.photoBase64 || item.photoData || item.photoFile) {
-        const photoCheck = mediaSecurityService.validateUploadPayload(
-          item.photoData || item.photoFile || { base64: item.photoBase64, mimeType: item.mimeType || 'image/jpeg' },
-          { allowPdf: false }
+      const uploadedPhotoUrls = [];
+      if (Array.isArray(item.afterPhotoUrls)) {
+        for (const u of item.afterPhotoUrls) {
+          if (typeof u === 'string' && (u.startsWith('http') || u.startsWith('/uploads/'))) {
+            uploadedPhotoUrls.push(u);
+          }
+        }
+      }
+      if (typeof item.photoUrl === 'string' && (item.photoUrl.startsWith('http') || item.photoUrl.startsWith('/uploads/'))) {
+        if (!uploadedPhotoUrls.includes(item.photoUrl)) {
+          uploadedPhotoUrls.push(item.photoUrl);
+        }
+      }
+
+      const rawPhotoObjects = [];
+      if (Array.isArray(item.photos) && item.photos.length > 0) {
+        for (const p of item.photos.slice(0, 2)) {
+          if (typeof p === 'string') {
+            if (p.startsWith('http') || p.startsWith('/uploads/')) {
+              if (!uploadedPhotoUrls.includes(p)) uploadedPhotoUrls.push(p);
+            } else if (p.trim()) {
+              rawPhotoObjects.push({ base64: p });
+            }
+          } else if (p && typeof p === 'object' && p.base64) {
+            rawPhotoObjects.push(p);
+          }
+        }
+      } else if (item.photoData || item.photoFile || item.photoBase64) {
+        rawPhotoObjects.push(
+          item.photoData ||
+          item.photoFile ||
+          { base64: item.photoBase64, mimeType: item.mimeType || 'image/jpeg' }
         );
+      }
+
+      for (const pObj of rawPhotoObjects) {
+        const photoCheck = mediaSecurityService.validateUploadPayload(pObj, { allowPdf: false });
         if (!photoCheck.valid) {
           throw new Error(photoCheck.error);
         }
+        if (typeof uploadPhotoFn === 'function') {
+          const uploadedUrl = await uploadPhotoFn({
+            base64: photoCheck.dataUri,
+            mimeType: photoCheck.mimeType
+          });
+          if (!uploadedUrl) {
+            throw new Error('Photo upload failed: storage did not return a valid URL.');
+          }
+          uploadedPhotoUrls.push(uploadedUrl);
+        }
+      }
+
+      if (item.requirePhoto && uploadedPhotoUrls.length === 0) {
+        throw new Error('Photo proof is strictly required before completing this job.');
       }
 
       if (item.jobId) {
@@ -70,8 +116,11 @@ async function processCompletionBatch({ staffCodeOrId, completions = [], clientI
           if (curStatus !== 'in_progress') {
             throw new Error(`Invalid state: Job '${item.jobId}' must be in_progress to complete (current: '${job.status}').`);
           }
+          const finalAfterPhotos = uploadedPhotoUrls.length > 0
+            ? uploadedPhotoUrls.slice(0, 2)
+            : (Array.isArray(job.after_photos) && job.after_photos.length > 0 ? job.after_photos.slice(0, 2) : []);
           const completed = await repos.serviceJobs.completeJob(item.jobId, {
-            afterPhotos: item.photoUrl ? [item.photoUrl] : [],
+            afterPhotos: finalAfterPhotos,
             notes: item.notes || null,
             completedAt: completedAtDevice
           }, client);
@@ -91,6 +140,7 @@ async function processCompletionBatch({ staffCodeOrId, completions = [], clientI
                 customerId: job.customer_id || null,
                 status: 'completed',
                 mutationId,
+                afterPhotosCount: finalAfterPhotos.length,
                 completedAt: completedAtDevice
               }
             }, client);
@@ -170,7 +220,7 @@ async function processCompletionBatch({ staffCodeOrId, completions = [], clientI
         assignedStaffId: staff.id,
         actualStaffId: staff.id,
         status: targetStatus,
-        photoUrl: item.photoUrl || null,
+        photoUrl: uploadedPhotoUrls[0] || item.photoUrl || null,
         clientMutationId: mutationId,
         notes: item.notes || null,
         completedAt: completedAtDevice

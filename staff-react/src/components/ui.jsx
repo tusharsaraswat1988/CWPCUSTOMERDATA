@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { formatFileSize, prepareUploadPhoto } from '../lib/imageUpload';
 
 /* ---------------- Toast Context ---------------- */
 const ToastContext = createContext(null);
@@ -207,9 +208,10 @@ export function Select({ label, error, required, options = [], className = '', i
 }
 
 /* ---------------- Native <dialog> Modal (Mobile Sheet / Dialog) ---------------- */
-export function Dialog({ open, onClose, title, subtitle, children, footer }) {
+export function Dialog({ open, onClose, title, subtitle, error = '', busy = false, children, footer }) {
   const ref = useRef(null);
   const titleId = useId();
+  const pressedOutsideRef = useRef(false);
 
   useEffect(() => {
     const el = ref.current;
@@ -227,7 +229,7 @@ export function Dialog({ open, onClose, title, subtitle, children, footer }) {
     };
     const onCancelEvt = (e) => {
       e.preventDefault();
-      onClose?.();
+      if (!busy) onClose?.();
     };
     el.addEventListener('close', onCloseEvt);
     el.addEventListener('cancel', onCancelEvt);
@@ -235,17 +237,30 @@ export function Dialog({ open, onClose, title, subtitle, children, footer }) {
       el.removeEventListener('close', onCloseEvt);
       el.removeEventListener('cancel', onCancelEvt);
     };
-  }, [open, onClose]);
+  }, [open, busy, onClose]);
 
   if (!open) return null;
+
+  const isOutsideDialog = (e) => {
+    const el = ref.current;
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
 
   return (
     <dialog
       ref={ref}
       aria-labelledby={titleId}
       className="m-auto w-[calc(100%-1.5rem)] max-w-md rounded-3xl bg-white p-0 shadow-2xl border border-slate-200 text-slate-900 overflow-hidden"
-      onClick={(e) => {
-        if (e.target === ref.current) onClose?.();
+      onPointerDown={(e) => {
+        pressedOutsideRef.current = isOutsideDialog(e);
+      }}
+      onPointerUp={(e) => {
+        if (!busy && pressedOutsideRef.current && isOutsideDialog(e)) {
+          onClose?.();
+        }
+        pressedOutsideRef.current = false;
       }}
     >
       <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-slate-100 bg-[#0E141B] text-white">
@@ -253,16 +268,211 @@ export function Dialog({ open, onClose, title, subtitle, children, footer }) {
           <h2 id={titleId} className="text-base font-bold">{title}</h2>
           {subtitle && <p className="text-xs text-slate-300 mt-0.5">{subtitle}</p>}
         </div>
-        <button type="button" onClick={() => onClose?.()} aria-label="Close" className="p-1 rounded-full text-slate-300 hover:text-white cursor-pointer">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => !busy && onClose?.()}
+          aria-label="Close"
+          className="p-1 rounded-full text-slate-300 hover:text-white cursor-pointer disabled:opacity-40"
+        >
           <span className="material-symbols-outlined">close</span>
         </button>
       </div>
-      <div className="px-5 py-4 max-h-[70vh] overflow-y-auto">{children}</div>
+      <div className="px-5 py-4 max-h-[70vh] overflow-y-auto space-y-3">
+        {error && (
+          <div
+            role="alert"
+            aria-live="assertive"
+            className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs font-medium text-rose-800"
+          >
+            <span className="material-symbols-outlined text-[18px] text-rose-600 shrink-0" aria-hidden="true">error</span>
+            <span className="flex-1">{error}</span>
+          </div>
+        )}
+        {children}
+      </div>
       {footer && (
         <div className="px-5 py-3 border-t border-slate-100 bg-slate-50 flex items-center justify-end gap-2">
           {footer}
         </div>
       )}
     </dialog>
+  );
+}
+
+/* ---------------- Accessible Mobile Photo Capture & Optimizer Field ---------------- */
+export function PhotoCaptureField({
+  label = 'Proof Photo',
+  required = false,
+  captureMode = 'environment',
+  photo = null,
+  onChange,
+  onProcessingChange,
+  externalError = '',
+  emptyHint = 'Take a live photo or select from gallery',
+}) {
+  const inputRef = useRef(null);
+  const inputId = useId();
+  const [processing, setProcessing] = useState(false);
+  const [localError, setLocalError] = useState('');
+
+  const activeError = externalError || localError;
+
+  const triggerPicker = (useCamera) => {
+    const el = inputRef.current;
+    if (!el || processing) return;
+    if (useCamera && captureMode) {
+      el.setAttribute('capture', captureMode);
+    } else {
+      el.removeAttribute('capture');
+    }
+    el.click();
+  };
+
+  const handleFileChange = async (e) => {
+    const el = e.target;
+    const file = el.files?.[0];
+    // Reset immediately so picking the same file after an error/retake still triggers onChange
+    el.value = '';
+    if (!file) return;
+
+    setLocalError('');
+    setProcessing(true);
+    onProcessingChange?.(true);
+    try {
+      const result = await prepareUploadPhoto(file);
+      if (!result.ok) {
+        setLocalError(result.error || 'Could not process the selected photo.');
+        onChange?.(null);
+        return;
+      }
+      onChange?.(result);
+    } catch (err) {
+      setLocalError(err?.message || 'Could not read photo file.');
+      onChange?.(null);
+    } finally {
+      setProcessing(false);
+      onProcessingChange?.(false);
+    }
+  };
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between">
+        <label htmlFor={inputId} className="text-xs font-semibold text-slate-700">
+          {label}
+          {required && <span className="text-rose-600 ml-0.5">*</span>}
+        </label>
+        {photo?.compressedBytes ? (
+          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+            <span className="material-symbols-outlined text-[13px]" aria-hidden="true">check_circle</span>
+            Ready · {formatFileSize(photo.compressedBytes)}
+          </span>
+        ) : null}
+      </div>
+
+      {/* Single hidden file input preserved for accessibility and automated testing */}
+      <input
+        id={inputId}
+        ref={inputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleFileChange}
+        className="sr-only"
+      />
+
+      <div
+        className={`rounded-2xl border-2 border-dashed p-3.5 text-center transition-colors ${
+          activeError
+            ? 'border-rose-300 bg-rose-50/50'
+            : photo?.previewUrl
+            ? 'border-emerald-300 bg-emerald-50/30'
+            : 'border-slate-300 bg-slate-50'
+        }`}
+      >
+        {processing ? (
+          <div className="py-5 flex flex-col items-center justify-center gap-2 text-slate-600" role="status">
+            <span className="material-symbols-outlined animate-spin text-2xl text-[#0E141B]" aria-hidden="true">progress_activity</span>
+            <span className="text-xs font-semibold">Optimizing photo for upload...</span>
+          </div>
+        ) : photo?.previewUrl ? (
+          <div className="space-y-2.5">
+            <img
+              src={photo.previewUrl}
+              alt={`${label} preview`}
+              className="w-full max-h-44 object-cover rounded-xl border border-slate-200 bg-white"
+            />
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                icon="photo_camera"
+                className="flex-1"
+                onClick={() => triggerPicker(true)}
+              >
+                Retake
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                icon="photo_library"
+                className="flex-1"
+                onClick={() => triggerPicker(false)}
+              >
+                Gallery
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                icon="delete"
+                aria-label="Remove photo"
+                onClick={() => {
+                  setLocalError('');
+                  onChange?.(null);
+                }}
+              />
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-3 py-1">
+            <div className="flex flex-col items-center">
+              <span className="material-symbols-outlined text-3xl text-slate-500" aria-hidden="true">add_a_photo</span>
+              <span className="text-xs font-semibold text-slate-700 mt-1">{emptyHint}</span>
+              <span className="text-[11px] text-slate-500 mt-0.5">Auto-optimized · JPG, PNG, WebP</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="primary"
+                icon="photo_camera"
+                onClick={() => triggerPicker(true)}
+              >
+                Take Photo
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                icon="photo_library"
+                onClick={() => triggerPicker(false)}
+              >
+                Gallery
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {activeError && (
+        <p role="alert" className="text-xs font-medium text-rose-700 flex items-center gap-1">
+          <span className="material-symbols-outlined text-[15px]" aria-hidden="true">error</span>
+          <span>{activeError}</span>
+        </p>
+      )}
+    </div>
   );
 }

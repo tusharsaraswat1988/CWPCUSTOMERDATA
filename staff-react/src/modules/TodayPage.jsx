@@ -32,6 +32,7 @@ export default function TodayPage() {
 
   const isDccHandled = (j) => {
     const st = String(j.status || '').toLowerCase();
+    const qItem = queuedByVehicle.get(String(j.vehicleId));
     return (
       st === 'completed' ||
       st === 'verified' ||
@@ -41,7 +42,7 @@ export default function TodayPage() {
       st === 'missed' ||
       Boolean(j.completedToday) ||
       Boolean(j.carNotAvailable) ||
-      queuedByVehicle.has(String(j.vehicleId))
+      Boolean(qItem && qItem.syncStatus !== 'sync_failed')
     );
   };
 
@@ -52,11 +53,12 @@ export default function TodayPage() {
   const nextDccStop = dccJobs.find((j) => !isDccHandled(j));
   const nextSpecialJob = otherJobs.find((j) => {
     const st = String(j.status || '').toLowerCase();
-    return st !== 'completed' && st !== 'verified' && st !== 'cancelled' && !queuedByJob.has(String(j.jobId || j.id));
+    const qItem = queuedByJob.get(String(j.jobId || j.id));
+    return st !== 'completed' && st !== 'verified' && st !== 'cancelled' && !(qItem && qItem.syncStatus !== 'sync_failed');
   });
 
   const attRec = attQuery.data?.record || meToday?.attendance || null;
-  const pendingCheckin = queue.some((q) => q.kind === 'attendance_checkin');
+  const pendingCheckin = queue.some((q) => q.kind === 'attendance_checkin' && q.syncStatus !== 'sync_failed');
   const checkedIn = Boolean(attRec?.checkin_at || pendingCheckin);
 
   if (isLoading) {
