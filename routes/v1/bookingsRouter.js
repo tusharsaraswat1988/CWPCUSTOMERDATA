@@ -67,16 +67,20 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     const dateStr = (query && query.get('date')) || operationalCalendarService.formatIstDate();
     const cityId = query && query.get('cityId');
     const zoneId = query && query.get('zoneId');
-    const businessUnitId = query && query.get('businessUnitId');
+    let businessUnitId = query && query.get('businessUnitId');
     const durationMinutes = Number((query && query.get('durationMinutes')) || 30);
+    if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
     if (cityId) orgScopeService.assertCityAccess(scope, cityId, businessUnitId || null);
+    if (!businessUnitId && !scope.isSuperadmin && scope.businessUnitIds?.size === 1) {
+      businessUnitId = Array.from(scope.businessUnitIds)[0];
+    }
     if (usePg) {
-      const [oh, closures, resv] = await Promise.all([
+      const [oh, closures, reservations] = await Promise.all([
         bookingPg.getOperatingHours({ businessUnitId, cityId, zoneId }),
         bookingPg.listClosures({ businessUnitId, cityId, startDate: dateStr, endDate: dateStr }),
-        db.query(`SELECT slot_time, COUNT(*)::int AS booked FROM public.slot_reservations WHERE slot_date = $1::date AND status IN ('reserved','confirmed') GROUP BY slot_time`, [dateStr])
+        bookingPg.listSlotReservations({ businessUnitId, cityId, zoneId, slotDate: dateStr })
       ]);
-      return sendSuccess(res, { date: dateStr, operatingHours: oh, closures, reservations: resv.rows, durationMinutes, persistenceMode: 'postgresql' });
+      return sendSuccess(res, { date: dateStr, operatingHours: oh, closures, reservations, durationMinutes, persistenceMode: 'postgresql' });
     }
     const result = slots.getAvailableSlots({ businessUnitId, cityId, zoneId, dateStr, durationMinutes });
     return sendSuccess(res, result);
@@ -89,6 +93,16 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     if (body.businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, body.businessUnitId);
     if (body.cityId) orgScopeService.assertCityAccess(scope, body.cityId, body.businessUnitId || null);
     if (usePg) {
+      await bookingPg.assertReady();
+      await db.query(
+        `UPDATE public.operating_hours
+         SET is_active = FALSE, updated_at = CURRENT_TIMESTAMP
+         WHERE is_active = TRUE
+           AND business_unit_id IS NOT DISTINCT FROM $1::uuid
+           AND city_id IS NOT DISTINCT FROM $2::uuid
+           AND zone_id IS NOT DISTINCT FROM $3::uuid`,
+        [body.businessUnitId || null, body.cityId || null, body.zoneId || null]
+      );
       const r = await db.query(
         `INSERT INTO public.operating_hours (
            business_unit_id, city_id, zone_id, open_time, close_time, slot_step_minutes, hourly_capacity, is_active

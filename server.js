@@ -10812,6 +10812,17 @@ async function handleHttpRequest(req, res) {
               return res.end(JSON.stringify({ success: false, code: 'ORG_SCOPE_DENIED', error: 'Forbidden: Job is outside your assigned organizational scope' }));
             }
           }
+          if (existingJob.status === 'in_progress' && payload.clientMutationId) {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({
+              success: true,
+              idempotent: true,
+              job: existingJob,
+              beforePhotos: existingJob.before_photos || [],
+              startedAt: existingJob.started_at || payload.startedAtDevice || null,
+              message: 'Job already started (idempotent replay)'
+            }));
+          }
           if (existingJob.status !== 'enrolled') {
             res.writeHead(409, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: `Job must be enrolled before starting (current status: '${existingJob.status}')` }));

@@ -330,6 +330,27 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     return sendSuccess(res, { session });
   }
 
+  if (method === 'GET' && subPath === '/leave-requests') {
+    const params = {
+      businessUnitId: query && query.get('businessUnitId'),
+      cityId: query && query.get('cityId'),
+      status: query && query.get('status'),
+      staffId: query && query.get('staffId'),
+      limit: query && query.get('limit') ? Number(query.get('limit')) : 100,
+      offset: query && query.get('offset') ? Number(query.get('offset')) : 0,
+      scope
+    };
+    if (usePg) {
+      const result = await wfPg.listLeaveRequests(params);
+      return sendSuccess(res, { ...result, persistenceMode: 'postgresql' });
+    }
+    if (typeof att.listLeaveRequests === 'function') {
+      const leaveRequests = att.listLeaveRequests(params);
+      return sendSuccess(res, { leaveRequests });
+    }
+    return sendSuccess(res, { leaveRequests: [] });
+  }
+
   if (method === 'POST' && subPath === '/leave-requests') {
     const body = await readJsonBody(req);
     if (usePg) {

@@ -50,7 +50,45 @@ export function SyncProvider({ children }) {
       const items = await getSyncQueue(staffId);
       const pending = items.filter((i) => i.syncStatus !== 'server_confirmed');
       if (!pending.length) return { synced: 0, failed: 0 };
-      // 1. Batch daily_clean and special_complete via offlineSyncService (/api syncCompletions)
+      // 1. Non-batch actions first (attendance, special_start, failServiceJob) so starts precede completions
+      const otherItems = pending.filter((i) => i.kind !== 'daily_clean' && i.kind !== 'special_complete');
+      const actionMap = {
+        attendance_checkin: 'submitStaffCheckIn',
+        attendance_checkout: 'submitStaffCheckOut',
+        special_start: 'startSpecialJob',
+        special_fail: 'failServiceJob',
+      };
+      for (const item of otherItems) {
+        const action = actionMap[item.kind];
+        if (!action) {
+          failedCount++;
+          await updateSyncItem(item.clientMutationId, {
+            syncStatus: 'sync_failed',
+            attempts: (item.attempts || 0) + 1,
+            lastError: `Unsupported offline action: ${item.kind || 'unknown'}`,
+          });
+          continue;
+        }
+        try {
+          await postStaffAction(action, { ...item.payload, clientMutationId: item.clientMutationId });
+          await removeSyncItem(item.clientMutationId);
+          syncedCount++;
+          setRecentConfirmed((prev) => [
+            { id: item.clientMutationId, label: item.label, confirmedAt: new Date().toISOString() },
+            ...prev.slice(0, 9),
+          ]);
+        } catch (err) {
+          if (isNetworkOfflineError(err)) break;
+          failedCount++;
+          await updateSyncItem(item.clientMutationId, {
+            syncStatus: 'sync_failed',
+            attempts: (item.attempts || 0) + 1,
+            lastError: err.message || 'Sync error.',
+          });
+        }
+      }
+
+      // 2. Batch daily_clean and special_complete via offlineSyncService (/api syncCompletions)
       const batchItems = pending.filter((i) => i.kind === 'daily_clean' || i.kind === 'special_complete');
       if (batchItems.length > 0) {
         try {
@@ -89,35 +127,6 @@ export function SyncProvider({ children }) {
               });
             }
           }
-        }
-      }
-
-      // 2. Non-batch actions (attendance & failServiceJob)
-      const otherItems = pending.filter((i) => i.kind !== 'daily_clean' && i.kind !== 'special_complete');
-      for (const item of otherItems) {
-        const actionMap = {
-          attendance_checkin: 'submitStaffCheckIn',
-          attendance_checkout: 'submitStaffCheckOut',
-          special_fail: 'failServiceJob',
-        };
-        const action = actionMap[item.kind];
-        if (!action) continue;
-        try {
-          await postStaffAction(action, { ...item.payload, clientMutationId: item.clientMutationId });
-          await removeSyncItem(item.clientMutationId);
-          syncedCount++;
-          setRecentConfirmed((prev) => [
-            { id: item.clientMutationId, label: item.label, confirmedAt: new Date().toISOString() },
-            ...prev.slice(0, 9),
-          ]);
-        } catch (err) {
-          if (isNetworkOfflineError(err)) break;
-          failedCount++;
-          await updateSyncItem(item.clientMutationId, {
-            syncStatus: 'sync_failed',
-            attempts: (item.attempts || 0) + 1,
-            lastError: err.message || 'Sync error.',
-          });
         }
       }
 

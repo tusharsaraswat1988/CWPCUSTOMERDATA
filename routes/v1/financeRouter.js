@@ -66,6 +66,18 @@ function toUuidIdempotencyKey(raw) {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
+function assertRecordBuAccess(scope, record, entityLabel = 'Record') {
+  if (!record || scope.isSuperadmin) return;
+  if (record.business_unit_id) {
+    orgScopeService.assertBusinessUnitAccess(scope, record.business_unit_id);
+  } else if (scope.businessUnitIds && scope.businessUnitIds.size > 0) {
+    const err = new Error(`Forbidden: ${entityLabel} is outside assigned business unit scope`);
+    err.statusCode = 403;
+    err.code = 'SCOPE_FORBIDDEN';
+    throw err;
+  }
+}
+
 async function handleFinanceRoute({ method, subPath, query, req, res, authContext, deps = {} }) {
   if (!authContext || !authContext.actor) {
     return sendError(res, 'Authentication required', 401, 'UNAUTHORIZED');
@@ -335,6 +347,10 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     const body = await readJsonBody(req);
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
     if (usePg) {
+      const invRes = await db.query('SELECT id, business_unit_id FROM public.invoices WHERE id = $1 LIMIT 1', [invoiceId]);
+      const inv = invRes.rows[0];
+      if (!inv) return sendError(res, 'Invoice not found', 404, 'NOT_FOUND');
+      assertRecordBuAccess(scope, inv, 'Invoice');
       const resData = await financePg.issueCreditNotePg({
         parentInvoiceId: invoiceId,
         amount: body.amount,
@@ -356,6 +372,10 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     const body = await readJsonBody(req);
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
     if (usePg) {
+      const invRes = await db.query('SELECT id, business_unit_id FROM public.invoices WHERE id = $1 LIMIT 1', [invoiceId]);
+      const inv = invRes.rows[0];
+      if (!inv) return sendError(res, 'Invoice not found', 404, 'NOT_FOUND');
+      assertRecordBuAccess(scope, inv, 'Invoice');
       const resData = await financePg.writeOffInvoicePg({
         invoiceId,
         amount: body.amount ?? null,
@@ -739,7 +759,30 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     const body = await readJsonBody(req);
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
     if (usePg) {
-      const buId = body.businessUnitId || (await db.query('SELECT id FROM public.business_units WHERE is_active = TRUE LIMIT 1')).rows[0]?.id;
+      let resolvedBuId = body.businessUnitId || null;
+      if (body.customerId) {
+        const custRes = await db.query('SELECT id, business_unit_id, city_id FROM public.customers WHERE id = $1 LIMIT 1', [body.customerId]);
+        const cust = custRes.rows[0];
+        if (!cust) return sendError(res, 'Customer not found', 404, 'NOT_FOUND');
+        assertRecordBuAccess(scope, cust, 'Customer');
+        if (cust.city_id) orgScopeService.assertCityAccess(scope, cust.city_id, cust.business_unit_id || null);
+        if (cust.business_unit_id) resolvedBuId = cust.business_unit_id;
+      }
+      if (body.invoiceId) {
+        const invRes = await db.query('SELECT id, business_unit_id FROM public.invoices WHERE id = $1 LIMIT 1', [body.invoiceId]);
+        const inv = invRes.rows[0];
+        if (!inv) return sendError(res, 'Invoice not found', 404, 'NOT_FOUND');
+        assertRecordBuAccess(scope, inv, 'Invoice');
+        if (inv.business_unit_id) resolvedBuId = inv.business_unit_id;
+      }
+      if (body.paymentId) {
+        const payRes = await db.query('SELECT id, business_unit_id FROM public.payments WHERE id = $1 LIMIT 1', [body.paymentId]);
+        const pay = payRes.rows[0];
+        if (!pay) return sendError(res, 'Payment not found', 404, 'NOT_FOUND');
+        assertRecordBuAccess(scope, pay, 'Payment');
+        if (pay.business_unit_id) resolvedBuId = pay.business_unit_id;
+      }
+      const buId = resolvedBuId || (await db.query('SELECT id FROM public.business_units WHERE is_active = TRUE LIMIT 1')).rows[0]?.id;
       if (buId) orgScopeService.assertBusinessUnitAccess(scope, buId);
       const resData = await financePg.createRefundRequest({
         ...body,
@@ -764,6 +807,10 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     const refundId = decodeURIComponent(appRefMatch[1]);
     const body = await readJsonBody(req);
     if (usePg) {
+      const refRes = await db.query('SELECT id, business_unit_id FROM public.refund_requests WHERE id = $1 LIMIT 1', [refundId]);
+      const refRow = refRes.rows[0];
+      if (!refRow) return sendError(res, 'Refund request not found', 404, 'NOT_FOUND');
+      assertRecordBuAccess(scope, refRow, 'Refund request');
       const resData = await financePg.approveRefundPg({
         refundId,
         approved: body.approved !== false,
@@ -783,6 +830,10 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     const refundId = decodeURIComponent(procRefMatch[1]);
     const body = await readJsonBody(req);
     if (usePg) {
+      const refRes = await db.query('SELECT id, business_unit_id FROM public.refund_requests WHERE id = $1 LIMIT 1', [refundId]);
+      const refRow = refRes.rows[0];
+      if (!refRow) return sendError(res, 'Refund request not found', 404, 'NOT_FOUND');
+      assertRecordBuAccess(scope, refRow, 'Refund request');
       const resData = await financePg.processRefundPg({
         refundId,
         status: body.status || 'completed',
@@ -802,6 +853,11 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     const body = await readJsonBody(req);
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
     if (usePg) {
+      const ctrRes = await db.query('SELECT id, business_unit_id, city_id FROM public.contracts WHERE id = $1 LIMIT 1', [body.contractId]);
+      const ctr = ctrRes.rows[0];
+      if (!ctr) return sendError(res, 'Contract not found', 404, 'NOT_FOUND');
+      assertRecordBuAccess(scope, ctr, 'Contract');
+      if (ctr.city_id) orgScopeService.assertCityAccess(scope, ctr.city_id, ctr.business_unit_id || null);
       const resData = await financePg.billContractPg({
         contractId: body.contractId,
         billingTrigger: body.billingTrigger || null,
@@ -822,16 +878,35 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     const businessUnitId = query && query.get('businessUnitId');
     if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
     if (usePg) {
+      let buWhere = '';
+      let buParams = [];
+      if (businessUnitId) {
+        buWhere = 'business_unit_id = $1';
+        buParams = [businessUnitId];
+      } else if (!scope.isSuperadmin) {
+        const allowedBus = Array.from(scope.businessUnitIds || []);
+        if (allowedBus.length === 0) {
+          return sendError(res, 'Forbidden: No business unit scope assigned', 403, 'CROSS_BU_DENIED');
+        }
+        buWhere = 'business_unit_id = ANY($1::uuid[])';
+        buParams = [allowedBus];
+      }
+      const whereClause = buWhere ? `WHERE ${buWhere}` : '';
+      const payWhere = buWhere
+        ? `WHERE verification_status IN ('confirmed','verified','approved') AND ${buWhere}`
+        : `WHERE verification_status IN ('confirmed','verified','approved')`;
+
       const [bRes, iRes, pRes, lRes] = await Promise.all([
-        db.query(`SELECT COUNT(*)::int AS count, COALESCE(SUM(total_amount),0)::numeric AS total_amount, COALESCE(SUM(paid_amount),0)::numeric AS paid_amount, COALESCE(SUM(due_amount),0)::numeric AS due_amount FROM public.bookings`),
-        db.query(`SELECT COUNT(*)::int AS count, COALESCE(SUM(total_amount),0)::numeric AS total_amount, COALESCE(SUM(outstanding_balance),0)::numeric AS outstanding_balance FROM public.invoices`),
-        db.query(`SELECT COUNT(*)::int AS count, COALESCE(SUM(amount),0)::numeric AS total_amount FROM public.payments WHERE verification_status IN ('confirmed','verified','approved')`),
-        db.query(`SELECT COUNT(*)::int AS count FROM public.financial_ledger_entries`)
+        db.query(`SELECT COUNT(*)::int AS count, COALESCE(SUM(total_amount),0)::numeric AS total_amount, COALESCE(SUM(paid_amount),0)::numeric AS paid_amount, COALESCE(SUM(due_amount),0)::numeric AS due_amount FROM public.bookings ${whereClause}`, buParams),
+        db.query(`SELECT COUNT(*)::int AS count, COALESCE(SUM(total_amount),0)::numeric AS total_amount, COALESCE(SUM(outstanding_balance),0)::numeric AS outstanding_balance FROM public.invoices ${whereClause}`, buParams),
+        db.query(`SELECT COUNT(*)::int AS count, COALESCE(SUM(amount),0)::numeric AS total_amount FROM public.payments ${payWhere}`, buParams),
+        db.query(`SELECT COUNT(*)::int AS count FROM public.financial_ledger_entries ${whereClause}`, buParams)
       ]);
       const b = bRes.rows[0];
       const bookingVariance = Math.round(((Number(b.total_amount) - Number(b.paid_amount) - Number(b.due_amount)) + Number.EPSILON) * 100) / 100;
       return sendSuccess(res, {
         persistenceMode: 'postgresql',
+        businessUnitId: businessUnitId || null,
         bookings: b,
         bookingBalanceVariance: bookingVariance,
         invoices: iRes.rows[0],

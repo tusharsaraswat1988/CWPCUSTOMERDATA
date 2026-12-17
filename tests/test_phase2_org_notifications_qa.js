@@ -220,6 +220,7 @@ async function runTests() {
     let capturedListSql = '';
     let capturedListParams = [];
 
+    const readsStore = [];
     const mockDb = {
       async query(sql, params = []) {
         if (sql.includes('to_regclass')) return { rows: [{ ready: true }] };
@@ -227,22 +228,23 @@ async function runTests() {
           const found = store.find((n) => n.id === params[0]);
           return { rows: found ? [found] : [] };
         }
-        if (sql.includes('UPDATE public.admin_notifications') && sql.includes('WHERE id = $1')) {
-          const found = store.find((n) => n.id === params[0]);
-          found.is_read = true;
-          found.read_by_actor = params[1];
-          return { rows: [found] };
+        if (sql.includes('INSERT INTO public.admin_notification_reads') && sql.includes('VALUES')) {
+          const [notifId, recipientKey] = params;
+          if (!readsStore.some((r) => r.notification_id === notifId && r.recipient_key === recipientKey)) {
+            readsStore.push({ notification_id: notifId, recipient_key: recipientKey, read_at: new Date().toISOString() });
+          }
+          return { rows: [{ read_at: new Date().toISOString() }] };
+        }
+        if (sql.includes('INSERT INTO public.admin_notification_reads') && sql.includes('SELECT n.id')) {
+          return { rows: [{ notification_id: NOTIF_1 }] };
         }
         if (sql.includes('COUNT(*)::int AS total')) {
-          return { rows: [{ total: 1, unread_count: 1 }] };
+          return { rows: [{ total: 1, unread_count: readsStore.length ? 0 : 1 }] };
         }
         if (sql.includes('FROM public.admin_notifications')) {
           capturedListSql = sql;
           capturedListParams = params;
-          return { rows: [store[0]] };
-        }
-        if (sql.includes('UPDATE public.admin_notifications')) {
-          return { rows: [{ id: NOTIF_1 }] };
+          return { rows: [{ ...store[0], is_read: readsStore.some((r) => r.notification_id === store[0].id && r.recipient_key === params[0]) }] };
         }
         return { rows: [] };
       }

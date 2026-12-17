@@ -1395,6 +1395,99 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
     });
   }
 
+  async function listLeaveRequests({
+    businessUnitId = null,
+    cityId = null,
+    status = null,
+    staffId = null,
+    limit = 100,
+    offset = 0,
+    scope = null
+  } = {}, client = null) {
+    const runner = client || db;
+    await assertReady(runner);
+
+    if (scope) {
+      if (scope.role === 'cleaner') {
+        staffId = scope.staffId || scope.actorId;
+      } else {
+        orgScopeService.assertPermission(scope, 'workforce.staff.read');
+        if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
+        if (cityId) orgScopeService.assertCityAccess(scope, cityId, businessUnitId || null);
+      }
+    }
+
+    const params = [];
+    const where = ['1=1'];
+    if (staffId) {
+      params.push(staffId);
+      where.push(`lr.staff_id = $${params.length}::uuid`);
+    }
+    if (businessUnitId) {
+      params.push(businessUnitId);
+      where.push(`COALESCE(lr.business_unit_id, s.business_unit_id) = $${params.length}::uuid`);
+    }
+    if (cityId) {
+      params.push(cityId);
+      where.push(`COALESCE(lr.city_id, s.city_id) = $${params.length}::uuid`);
+    }
+    if (status) {
+      params.push(String(status).toLowerCase().trim());
+      where.push(`lr.status = $${params.length}`);
+    }
+
+    if (scope && !scope.isSuperadmin && scope.role !== 'cleaner') {
+      if (scope.businessUnitIds && scope.businessUnitIds.size > 0) {
+        params.push(Array.from(scope.businessUnitIds));
+        where.push(`COALESCE(lr.business_unit_id, s.business_unit_id) = ANY($${params.length}::uuid[])`);
+      }
+      if ((scope.role === 'city_manager' || scope.role === 'supervisor') && scope.cityIds && scope.cityIds.size > 0) {
+        params.push(Array.from(scope.cityIds));
+        where.push(`COALESCE(lr.city_id, s.city_id) = ANY($${params.length}::uuid[])`);
+      }
+      if (scope.role === 'supervisor' && scope.zoneIds && scope.zoneIds.size > 0) {
+        params.push(Array.from(scope.zoneIds));
+        where.push(`s.zone_id = ANY($${params.length}::uuid[])`);
+      }
+    }
+
+    const safeLimit = Math.min(Math.max(Number(limit || 100), 1), 500);
+    const safeOffset = Math.max(Number(offset || 0), 0);
+    const listParams = [...params, safeLimit, safeOffset];
+
+    const res = await runner.query(
+      `SELECT lr.*, s.name AS staff_name, s.staff_code, s.zone_id
+       FROM public.leave_requests lr
+       JOIN public.staff s ON s.id = lr.staff_id
+       WHERE ${where.join(' AND ')}
+       ORDER BY lr.created_at DESC
+       LIMIT $${listParams.length - 1} OFFSET $${listParams.length}`,
+      listParams
+    );
+
+    const leaveRequests = res.rows.map((r) => ({
+      id: r.id,
+      staffId: r.staff_id,
+      staffName: r.staff_name,
+      staffCode: r.staff_code,
+      businessUnitId: r.business_unit_id,
+      cityId: r.city_id,
+      zoneId: r.zone_id || null,
+      leaveTypeCode: r.leave_type_code,
+      startDate: String(r.start_date).slice(0, 10),
+      endDate: String(r.end_date).slice(0, 10),
+      daysCount: Number(r.days_count),
+      reason: r.reason,
+      status: r.status,
+      reviewedBy: r.reviewed_by,
+      reviewedAt: r.reviewed_at,
+      reviewNote: r.review_note,
+      createdAt: r.created_at
+    }));
+
+    return { leaveRequests, total: leaveRequests.length, limit: safeLimit, offset: safeOffset };
+  }
+
   async function requestLeave({ staffId, leaveTypeCode = 'casual', startDate, endDate, reason, actor = 'staff', scope = null }) {
     return withTransaction(db, async (client) => {
       await assertReady(client);
@@ -1757,6 +1850,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
     listTrainingSessions,
     createTrainingSession,
     cancelTrainingSession,
+    listLeaveRequests,
     requestLeave,
     reviewLeave,
     assignStaff,

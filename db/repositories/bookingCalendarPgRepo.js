@@ -79,11 +79,29 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
          AND ($1::uuid IS NULL OR business_unit_id = $1)
          AND ($2::uuid IS NULL OR city_id = $2)
          AND ($3::uuid IS NULL OR zone_id = $3)
-       ORDER BY zone_id NULLS LAST, city_id NULLS LAST, business_unit_id NULLS LAST
+       ORDER BY zone_id NULLS LAST, city_id NULLS LAST, business_unit_id NULLS LAST, created_at DESC
        LIMIT 1`,
       [businessUnitId, cityId, zoneId]
     );
     return res.rows[0] || null;
+  }
+
+  async function listSlotReservations({ businessUnitId = null, cityId = null, zoneId = null, slotDate } = {}, client = null) {
+    const runner = client || db;
+    await assertReady(runner);
+    const res = await runner.query(
+      `SELECT slot_time, COUNT(*)::int AS booked
+       FROM public.slot_reservations
+       WHERE slot_date = $1::date
+         AND status IN ('reserved', 'confirmed')
+         AND (status = 'confirmed' OR expires_at > CURRENT_TIMESTAMP)
+         AND ($2::uuid IS NULL OR business_unit_id = $2)
+         AND ($3::uuid IS NULL OR city_id = $3)
+         AND ($4::uuid IS NULL OR zone_id = $4)
+       GROUP BY slot_time`,
+      [slotDate, businessUnitId, cityId, zoneId]
+    );
+    return res.rows;
   }
 
   async function listClosures({ businessUnitId = null, cityId = null, startDate, endDate } = {}, client = null) {
@@ -196,17 +214,19 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
         hourlyCapacity,
       });
 
-      // Serialize concurrent slot bookings for this city/date/time window
+      // Serialize concurrent slot bookings for this BU/city/zone/date/time window
       const activeRows = await client.query(
         `SELECT id, booking_id
          FROM public.slot_reservations
-         WHERE ($1::uuid IS NULL OR city_id = $1)
-           AND slot_date = $2::date
-           AND slot_time = $3::time
+         WHERE ($1::uuid IS NULL OR business_unit_id = $1)
+           AND ($2::uuid IS NULL OR city_id = $2)
+           AND ($3::uuid IS NULL OR zone_id = $3)
+           AND slot_date = $4::date
+           AND slot_time = $5::time
            AND status IN ('reserved', 'confirmed')
            AND (status = 'confirmed' OR expires_at > CURRENT_TIMESTAMP)
          FOR UPDATE`,
-        [cityId, slotDate, slotTime]
+        [businessUnitId, cityId, zoneId, slotDate, slotTime]
       );
 
       if (bookingId && activeRows.rows.some((r) => r.booking_id && String(r.booking_id) === String(bookingId))) {
@@ -483,6 +503,7 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
     checkReadiness,
     assertReady,
     getOperatingHours,
+    listSlotReservations,
     listClosures,
     validateSlotConstraints,
     reserveSlot,

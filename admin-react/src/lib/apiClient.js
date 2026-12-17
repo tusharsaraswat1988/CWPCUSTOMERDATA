@@ -172,6 +172,23 @@ export async function restRequest(path, { method = 'GET', body, signal, skipUnau
 }
 
 export function formatIstDate(date = new Date()) {
+  if (date === null || date === undefined || date === '') {
+    date = new Date();
+  } else if (typeof date === 'string') {
+    const trimmed = date.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+    const parsed = new Date(trimmed);
+    if (Number.isNaN(parsed.getTime())) {
+      const match = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
+      return match ? match[1] : '';
+    }
+    date = parsed;
+  } else if (!(date instanceof Date)) {
+    const parsed = new Date(date);
+    if (Number.isNaN(parsed.getTime())) return '';
+    date = parsed;
+  }
+  if (Number.isNaN(date.getTime())) return '';
   try {
     return new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Asia/Kolkata',

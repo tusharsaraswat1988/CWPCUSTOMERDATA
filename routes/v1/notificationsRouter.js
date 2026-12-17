@@ -39,6 +39,8 @@ async function handleNotificationsRoute({ method, subPath, query, req, res, auth
     }
 
     const result = await notificationsRepo.listNotifications({
+      actorId: scope.actorId || authContext.actor.id || null,
+      username: scope.username || authContext.actor.username || null,
       role: scope.role,
       isSuperadmin: scope.isSuperadmin,
       businessUnitIds: [...scope.businessUnitIds],

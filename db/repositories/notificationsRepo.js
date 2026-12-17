@@ -37,14 +37,21 @@ function sanitizeMetadata(input) {
   return cleaned;
 }
 
+function buildRecipientKey({ actorId = null, username = null, role = null } = {}) {
+  const raw = username || actorId || role || 'admin';
+  return String(raw).trim().toLowerCase();
+}
+
 function buildScopeWhereClauses({
   role = null,
   isSuperadmin = false,
   businessUnitIds = [],
   cityIds = [],
   businessUnitId = null,
-  cityId = null
+  cityId = null,
+  tableAlias = ''
 }, params) {
+  const col = (name) => (tableAlias ? `${tableAlias}.${name}` : name);
   const clauses = [];
   const buList = (Array.isArray(businessUnitIds) ? businessUnitIds : [...(businessUnitIds || [])]).filter(Boolean).map(String);
   const cityList = (Array.isArray(cityIds) ? cityIds : [...(cityIds || [])]).filter(Boolean).map(String);
@@ -56,7 +63,7 @@ function buildScopeWhereClauses({
     }
 
     params.push(String(role));
-    clauses.push(`(cardinality(target_roles) = 0 OR $${params.length} = ANY(target_roles))`);
+    clauses.push(`(cardinality(${col('target_roles')}) = 0 OR $${params.length} = ANY(${col('target_roles')}))`);
 
     if (role === 'business_unit_admin' || role === 'finance_admin') {
       if (buList.length === 0) {
@@ -64,17 +71,17 @@ function buildScopeWhereClauses({
         return clauses;
       }
       params.push(buList);
-      clauses.push(`(business_unit_id IS NULL OR business_unit_id = ANY($${params.length}::uuid[]))`);
+      clauses.push(`(${col('business_unit_id')} IS NULL OR ${col('business_unit_id')} = ANY($${params.length}::uuid[]))`);
     } else if (role === 'city_manager' || role === 'supervisor') {
       if (cityList.length === 0) {
         clauses.push('FALSE');
         return clauses;
       }
       params.push(cityList);
-      clauses.push(`(city_id IS NULL OR city_id = ANY($${params.length}::uuid[]))`);
+      clauses.push(`(${col('city_id')} IS NULL OR ${col('city_id')} = ANY($${params.length}::uuid[]))`);
       if (buList.length > 0) {
         params.push(buList);
-        clauses.push(`(business_unit_id IS NULL OR business_unit_id = ANY($${params.length}::uuid[]))`);
+        clauses.push(`(${col('business_unit_id')} IS NULL OR ${col('business_unit_id')} = ANY($${params.length}::uuid[]))`);
       }
     } else {
       clauses.push('FALSE');
@@ -84,11 +91,11 @@ function buildScopeWhereClauses({
 
   if (businessUnitId) {
     params.push(String(businessUnitId));
-    clauses.push(`business_unit_id = $${params.length}`);
+    clauses.push(`${col('business_unit_id')} = $${params.length}`);
   }
   if (cityId) {
     params.push(String(cityId));
-    clauses.push(`city_id = $${params.length}`);
+    clauses.push(`${col('city_id')} = $${params.length}`);
   }
 
   return clauses;
@@ -98,7 +105,10 @@ function createNotificationsRepo({ db = defaultDb } = {}) {
   async function checkReadiness(client = null) {
     const runner = client || db;
     const res = await runner.query(
-      `SELECT (to_regclass('public.admin_notifications') IS NOT NULL) AS ready`
+      `SELECT (
+         to_regclass('public.admin_notifications') IS NOT NULL AND
+         to_regclass('public.admin_notification_reads') IS NOT NULL
+       ) AS ready`
     );
     const ready = Boolean(res.rows[0] && res.rows[0].ready);
     return {
@@ -180,20 +190,21 @@ function createNotificationsRepo({ db = defaultDb } = {}) {
     const runner = client || db;
     await assertReady(runner);
 
-    const params = [];
-    const clauses = ['(expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)'];
-    clauses.push(...buildScopeWhereClauses(filters, params));
+    const recipientKey = buildRecipientKey(filters);
+    const params = [recipientKey];
+    const clauses = ['(n.expires_at IS NULL OR n.expires_at > CURRENT_TIMESTAMP)'];
+    clauses.push(...buildScopeWhereClauses({ ...filters, tableAlias: 'n' }, params));
 
     if (filters.unreadOnly) {
-      clauses.push('is_read = FALSE');
+      clauses.push('r.notification_id IS NULL');
     }
     if (filters.category) {
       params.push(String(filters.category));
-      clauses.push(`category = $${params.length}`);
+      clauses.push(`n.category = $${params.length}`);
     }
     if (filters.severity) {
       params.push(String(filters.severity));
-      clauses.push(`severity = $${params.length}`);
+      clauses.push(`n.severity = $${params.length}`);
     }
 
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
@@ -202,21 +213,27 @@ function createNotificationsRepo({ db = defaultDb } = {}) {
 
     const listParams = [...params, limit, offset];
     const listRes = await runner.query(
-      `SELECT id, dedupe_key, severity, category, title, message,
-              entity_type, entity_id, business_unit_id, city_id, zone_id,
-              target_roles, is_read, read_by, read_by_actor, read_at,
-              metadata, created_by, expires_at, created_at, updated_at
-       FROM public.admin_notifications
+      `SELECT n.id, n.dedupe_key, n.severity, n.category, n.title, n.message,
+              n.entity_type, n.entity_id, n.business_unit_id, n.city_id, n.zone_id,
+              n.target_roles,
+              (r.notification_id IS NOT NULL) AS is_read,
+              r.read_at AS read_at,
+              n.metadata, n.created_by, n.expires_at, n.created_at, n.updated_at
+       FROM public.admin_notifications n
+       LEFT JOIN public.admin_notification_reads r
+         ON r.notification_id = n.id AND r.recipient_key = $1
        ${where}
-       ORDER BY created_at DESC
+       ORDER BY n.created_at DESC
        LIMIT $${listParams.length - 1} OFFSET $${listParams.length}`,
       listParams
     );
 
     const countRes = await runner.query(
       `SELECT COUNT(*)::int AS total,
-              COUNT(*) FILTER (WHERE is_read = FALSE)::int AS unread_count
-       FROM public.admin_notifications
+              COUNT(*) FILTER (WHERE r.notification_id IS NULL)::int AS unread_count
+       FROM public.admin_notifications n
+       LEFT JOIN public.admin_notification_reads r
+         ON r.notification_id = n.id AND r.recipient_key = $1
        ${where}`,
       params
     );
@@ -274,25 +291,19 @@ function createNotificationsRepo({ db = defaultDb } = {}) {
       }
     }
 
-    const actorLabel = username || actorId || 'admin';
-    const readEntry = JSON.stringify([{
-      actorId: actorId ? String(actorId) : null,
-      username: username || null,
-      readAt: new Date().toISOString()
-    }]);
-
-    const updateRes = await runner.query(
-      `UPDATE public.admin_notifications
-       SET is_read = TRUE,
-           read_by_actor = COALESCE(read_by_actor, $2),
-           read_at = COALESCE(read_at, CURRENT_TIMESTAMP),
-           read_by = COALESCE(read_by, '[]'::jsonb) || $3::jsonb,
-           updated_at = CURRENT_TIMESTAMP
-       WHERE id = $1
-       RETURNING *`,
-      [id, String(actorLabel), readEntry]
+    const recipientKey = buildRecipientKey({ actorId, username, role });
+    const insRes = await runner.query(
+      `INSERT INTO public.admin_notification_reads (notification_id, recipient_key, actor_id, username)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (notification_id, recipient_key) DO NOTHING
+       RETURNING read_at`,
+      [id, recipientKey, actorId ? String(actorId) : null, username ? String(username) : null]
     );
-    return updateRes.rows[0] || existing;
+    return {
+      ...existing,
+      is_read: true,
+      read_at: insRes.rows[0]?.read_at || new Date().toISOString()
+    };
   }
 
   async function markAllNotificationsRead({
@@ -308,40 +319,42 @@ function createNotificationsRepo({ db = defaultDb } = {}) {
     const runner = client || db;
     await assertReady(runner);
 
-    const actorLabel = String(username || actorId || 'admin');
-    const readEntry = JSON.stringify([{
-      actorId: actorId ? String(actorId) : null,
-      username: username || null,
-      readAt: new Date().toISOString()
-    }]);
-
-    const params = [actorLabel, readEntry];
-    const clauses = ['is_read = FALSE'];
+    const recipientKey = buildRecipientKey({ actorId, username, role });
+    const params = [
+      recipientKey,
+      actorId ? String(actorId) : null,
+      username ? String(username) : null
+    ];
+    const clauses = [
+      'r.notification_id IS NULL',
+      '(n.expires_at IS NULL OR n.expires_at > CURRENT_TIMESTAMP)'
+    ];
     clauses.push(...buildScopeWhereClauses({
       role,
       isSuperadmin,
       businessUnitIds,
       cityIds,
       businessUnitId,
-      cityId
+      cityId,
+      tableAlias: 'n'
     }, params));
 
     const where = `WHERE ${clauses.join(' AND ')}`;
     const res = await runner.query(
-      `UPDATE public.admin_notifications
-       SET is_read = TRUE,
-           read_by_actor = COALESCE(read_by_actor, $1),
-           read_at = COALESCE(read_at, CURRENT_TIMESTAMP),
-           read_by = COALESCE(read_by, '[]'::jsonb) || $2::jsonb,
-           updated_at = CURRENT_TIMESTAMP
+      `INSERT INTO public.admin_notification_reads (notification_id, recipient_key, actor_id, username)
+       SELECT n.id, $1, $2, $3
+       FROM public.admin_notifications n
+       LEFT JOIN public.admin_notification_reads r
+         ON r.notification_id = n.id AND r.recipient_key = $1
        ${where}
-       RETURNING id`,
+       ON CONFLICT (notification_id, recipient_key) DO NOTHING
+       RETURNING notification_id`,
       params
     );
 
     return {
       updatedCount: res.rows.length,
-      updatedIds: res.rows.map((r) => r.id)
+      updatedIds: res.rows.map((r) => r.notification_id || r.id)
     };
   }
 

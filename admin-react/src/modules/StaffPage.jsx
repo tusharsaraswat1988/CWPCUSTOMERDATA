@@ -246,16 +246,7 @@ export default function StaffPage() {
   // --- Leave Requests ---
   const leaveQuery = useQuery({
     queryKey: ['admin-workforce-leave-requests'],
-    queryFn: async () => {
-      try {
-        return await restRequest('/api/v1/workforce/leave-requests', { skipUnauthorizedHandler: true });
-      } catch (err) {
-        if (err?.status === 404 || err?.status === 405 || err?.status === 501) {
-          return { leaveRequests: [], endpointFallbackUnavailable: true };
-        }
-        throw err;
-      }
-    },
+    queryFn: () => restRequest('/api/v1/workforce/leave-requests', { skipUnauthorizedHandler: true }),
     enabled: activeTab === 'leave',
     retry: false,
   });
@@ -968,12 +959,6 @@ export default function StaffPage() {
               </div>
             }
           >
-            {leaveQuery.data?.endpointFallbackUnavailable && leaveRows.length === 0 ? (
-              <div className="p-3 mb-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
-                No pending leave requests listed from server yet. Use <strong>New Leave Request</strong> to submit a request and review it directly.
-              </div>
-            ) : null}
-
             <DataTable
               columns={[
                 {

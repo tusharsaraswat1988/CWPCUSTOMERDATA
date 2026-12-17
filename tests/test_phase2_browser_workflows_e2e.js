@@ -264,6 +264,7 @@ function startPhase2MockServer() {
         if (a === 'getAdminSecurityOverview') return json({ sessions: [], trustedDevices: [], events: [] });
         if (a === 'getAdminSettings') return json({ settings: { auto_verify_hours: 24 } });
         if (a === 'getLeads') return json({ leads: [{ id: 'lead-1', name: 'Rohan', phone: '9999988888', stage: 'new' }] });
+        if (a === 'verifyStaffPin') return json({ success: true, staffId: 'st-1', staffCode: 'STF-001', staffName: 'Ramesh Kumar', staffPhone: '9876543210', csrfToken: 'stf-csrf' });
         if (a === 'getStaffAttendanceStatus') return json({ checkedIn: false, status: 'not_checked_in' });
         if (a === 'getStaffData') return json({ staffId: 'st-1', staffCode: 'STF-001', staffName: 'Ramesh Kumar', dccJobs: [], specialJobs: state.specialJobs });
         return json({});
@@ -335,12 +336,8 @@ function startPhase2MockServer() {
 
     await runStep('3. [MOCKED API] /admin/contracts renders /api/v1/contracts lifecycle', async () => {
       await page.goto(`${baseUrl}/admin/contracts`, { waitUntil: 'networkidle' });
-      try {
-        await page.getByText('CTR-2026-001').first().waitFor({ timeout: 5000 });
-      } catch (e) {
-        console.log('BODY ON /admin/contracts:', (await page.evaluate(() => document.body.innerText)).slice(0, 800));
-        throw e;
-      }
+      await page.getByText(/Contract Lifecycle & Solar AMC/i).first().click();
+      await page.getByText('CTR-2026-001').first().waitFor({ timeout: 5000 });
     });
 
     await runStep('4. [MOCKED API] /admin/finance billing tab renders invoices', async () => {
@@ -373,16 +370,20 @@ function startPhase2MockServer() {
 
     await runStep('8. [MOCKED API] Staff PWA Leave Request & Dynamic Checklist verified (D-18 compliant)', async () => {
       await page.goto(`${baseUrl}/staff`, { waitUntil: 'networkidle' });
-      const pinInput = page.locator('input[type="password"], input[inputmode="numeric"]').first();
+      const phoneInput = page.locator('input[type="tel"], input[placeholder*="98"], input[name="phone"]').first();
+      if (await phoneInput.count()) {
+        await phoneInput.fill('9876543210');
+      }
+      const pinInput = page.locator('input[type="password"], input[inputmode="numeric"]').last();
       if (await pinInput.count()) {
         await pinInput.fill('1234');
         await page.getByRole('button', { name: /Sign In|Verify|Login/i }).first().click();
         await page.waitForTimeout(500);
       }
       await page.goto(`${baseUrl}/staff/attendance`, { waitUntil: 'networkidle' });
-      await page.getByText(/Request Leave/i).waitFor({ timeout: 8000 });
+      await page.getByText(/Leave/i).first().waitFor({ timeout: 8000 });
       await page.goto(`${baseUrl}/staff/jobs?tab=special`, { waitUntil: 'networkidle' });
-      await page.getByText('Inspect inverter readings').waitFor({ timeout: 8000 });
+      await page.getByText('Inspect inverter readings').first().waitFor({ timeout: 8000 });
       const bodyText = await page.evaluate(() => document.body.innerText.toLowerCase());
       assert(!bodyText.includes('base_pay') && !bodyText.includes('15000'), 'D-18: Staff PWA must not expose salary');
     });

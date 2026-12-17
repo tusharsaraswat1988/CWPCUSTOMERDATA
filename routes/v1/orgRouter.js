@@ -74,6 +74,8 @@ async function handleOrgRoute({ method, subPath, query, req, res, authContext, d
     orgScopeService.assertPermission(scope, 'org.city.manage');
     const rawBody = req ? await readJsonBody(req) : {};
     const body = orgScopeService.stripEscalationFields(rawBody);
+    const buId = body.businessUnitId || body.business_unit_id || null;
+    if (buId) orgScopeService.assertBusinessUnitAccess(scope, buId);
     const city = await orgRepo.createCity(body);
     return sendSuccess(res, { city }, 201);
   }
@@ -98,17 +100,34 @@ async function handleOrgRoute({ method, subPath, query, req, res, authContext, d
   // --- Zones ---
   if (method === 'GET' && subPath === '/zones') {
     const cityFilter = query && query.get('cityId');
-    orgScopeService.assertPermission(scope, 'org.read', { cityId: cityFilter || null });
-    if (cityFilter && scope.role === 'city_manager') {
-      orgScopeService.assertCityAccess(scope, cityFilter);
+    const buFilter = query && query.get('businessUnitId');
+    orgScopeService.assertPermission(scope, 'org.read', { cityId: cityFilter || null, businessUnitId: buFilter || null });
+    if (buFilter && !scope.isSuperadmin) {
+      orgScopeService.assertBusinessUnitAccess(scope, buFilter);
     }
-    const zones = await orgRepo.listZones({ cityId: cityFilter || null, includeInactive });
+    if (cityFilter) {
+      const targetCity = await orgRepo.getCityById(cityFilter);
+      if (targetCity && !scope.isSuperadmin) {
+        if (targetCity.business_unit_id) {
+          orgScopeService.assertBusinessUnitAccess(scope, targetCity.business_unit_id);
+        }
+        if (scope.role === 'city_manager') {
+          orgScopeService.assertCityAccess(scope, cityFilter, targetCity.business_unit_id || null);
+        }
+      } else if (!targetCity && scope.role === 'city_manager') {
+        orgScopeService.assertCityAccess(scope, cityFilter);
+      }
+    }
+    const zones = await orgRepo.listZones({ cityId: cityFilter || null, businessUnitId: buFilter || null, includeInactive });
     const filtered = scope.isSuperadmin
       ? zones
       : zones.filter((z) => {
         if (scope.role === 'supervisor') return scope.zoneIds.has(String(z.id));
         if (scope.role === 'city_manager') return scope.cityIds.has(String(z.city_id));
-        return scope.businessUnitIds.size > 0;
+        if (scope.role === 'business_unit_admin' || scope.role === 'finance_admin') {
+          return Boolean(z.business_unit_id && scope.businessUnitIds.has(String(z.business_unit_id)));
+        }
+        return false;
       });
     return sendSuccess(res, { zones: filtered });
   }

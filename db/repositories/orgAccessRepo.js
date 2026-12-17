@@ -36,18 +36,29 @@ async function listCities({ businessUnitId = null, includeInactive = false } = {
   return res.rows;
 }
 
-async function listZones({ cityId = null, includeInactive = false } = {}, client = null) {
+async function listZones({ cityId = null, businessUnitId = null, includeInactive = false } = {}, client = null) {
   const runner = client || db;
   if (!(await isTableReady('zones', runner))) return [];
   const clauses = [];
   const params = [];
-  if (!includeInactive) clauses.push('is_active = TRUE');
+  if (!includeInactive) clauses.push('z.is_active = TRUE');
   if (cityId) {
     params.push(cityId);
-    clauses.push(`city_id = $${params.length}`);
+    clauses.push(`z.city_id = $${params.length}`);
+  }
+  if (businessUnitId) {
+    params.push(businessUnitId);
+    clauses.push(`c.business_unit_id = $${params.length}`);
   }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-  const res = await runner.query(`SELECT * FROM public.zones ${where} ORDER BY name ASC`, params);
+  const res = await runner.query(
+    `SELECT z.*, c.business_unit_id
+     FROM public.zones z
+     LEFT JOIN public.cities c ON c.id = z.city_id
+     ${where}
+     ORDER BY z.name ASC`,
+    params
+  );
   return res.rows;
 }
 
