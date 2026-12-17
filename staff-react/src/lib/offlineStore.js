@@ -92,6 +92,8 @@ export function scrubRosterForOffline(rawData, staffKey) {
       stopOrder: j.stopOrder ?? j.sequenceOrder ?? null,
       scheduledDate: j.scheduledDate || '',
       scheduledTime: j.scheduledTime || j.scheduled_time || '',
+      checklistItems: j.checklistItems ?? j.checklist_items ?? null,
+      checklist: j.checklist ?? null,
     }));
 
   return {

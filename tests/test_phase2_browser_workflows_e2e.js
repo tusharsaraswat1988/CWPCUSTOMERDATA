@@ -266,7 +266,7 @@ function startPhase2MockServer() {
         if (a === 'getLeads') return json({ leads: [{ id: 'lead-1', name: 'Rohan', phone: '9999988888', stage: 'new' }] });
         if (a === 'verifyStaffPin') return json({ success: true, staffId: 'st-1', staffCode: 'STF-001', staffName: 'Ramesh Kumar', staffPhone: '9876543210', csrfToken: 'stf-csrf' });
         if (a === 'getStaffAttendanceStatus') return json({ checkedIn: false, status: 'not_checked_in' });
-        if (a === 'getStaffData') return json({ staffId: 'st-1', staffCode: 'STF-001', staffName: 'Ramesh Kumar', dccJobs: [], specialJobs: state.specialJobs });
+        if (a === 'getStaffData') return json({ staffId: 'st-1', staffCode: 'STF-001', staffName: 'Ramesh Kumar', dailyCarCleaning: [], otherJobs: state.specialJobs });
         return json({});
       });
     }
