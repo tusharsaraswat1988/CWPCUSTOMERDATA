@@ -6,6 +6,11 @@
 'use strict';
 
 const db = require('../index');
+const { createCatalogueEntitlementsPgRepo } = require('./catalogueEntitlementsPgRepo');
+
+function getCanonicalEntitlementsRepo() {
+  return createCatalogueEntitlementsPgRepo({ db });
+}
 
 function normalizePaymentStatus(val) {
   if (!val) return 'unpaid';
@@ -309,7 +314,10 @@ async function createBooking({
   totalCount = null,
   remainingCount = null,
   status = 'active',
-  notes = null
+  notes = null,
+  actor = 'system',
+  idempotencyKey = null,
+  pricingSnapshot = null
 }, addons = [], client = null) {
   const execute = async (runner) => {
     if (!customerId || !locationId || !assetType) {
@@ -317,6 +325,26 @@ async function createBooking({
     }
     if (!packageId && !serviceId) {
       throw new Error('Either packageId or serviceId is required for createBooking.');
+    }
+
+    const entRepo = getCanonicalEntitlementsRepo();
+    if (idempotencyKey) {
+      const ready = await entRepo.checkReadiness(runner);
+      if (ready) {
+        const dupRes = await runner.query(
+          `SELECT sale_reference FROM public.purchase_snapshots
+           WHERE pricing_snapshot->>'clientIdempotencyKey' = $1
+           LIMIT 1`,
+          [String(idempotencyKey)]
+        );
+        const dupSaleRef = dupRes.rows[0]?.sale_reference || '';
+        if (dupSaleRef.startsWith('BOOKING:')) {
+          const existingBooking = await findById(dupSaleRef.slice('BOOKING:'.length), runner);
+          if (existingBooking) {
+            return { ...existingBooking, idempotentReplay: true };
+          }
+        }
+      }
     }
 
     if (assetType === 'vehicle' && vehicleId && (status || 'active') === 'active') {
@@ -418,7 +446,7 @@ async function createBooking({
 
     const booking = bRes.rows[0];
     const bookingConsumablesRepo = require('./bookingConsumablesRepo');
-    await bookingConsumablesRepo.provisionForBooking(booking, runner);
+    const provisionedItems = await bookingConsumablesRepo.provisionForBooking(booking, runner);
     if (Array.isArray(addons) && addons.length > 0) {
       for (const ad of addons) {
         const addonId = ad.addonId || ad.addon_id;
@@ -436,6 +464,25 @@ async function createBooking({
         );
       }
     }
+
+    const basePricingSnap = pricingSnapshot && typeof pricingSnapshot === 'object' ? { ...pricingSnapshot } : {
+      source: 'booking_creation',
+      bookingId: booking.id,
+      packageId: booking.package_id || null,
+      serviceId: booking.service_id || null,
+      totalAmount: Number(booking.total_amount || 0),
+    };
+    if (idempotencyKey) {
+      basePricingSnap.clientIdempotencyKey = String(idempotencyKey);
+    }
+    await entRepo.issueBookingEntitlements({
+      booking,
+      provisionedItems,
+      addons,
+      pricingSnapshot: basePricingSnap,
+      actor: actor || 'system',
+      client: runner,
+    });
 
     return findById(booking.id, runner);
   };

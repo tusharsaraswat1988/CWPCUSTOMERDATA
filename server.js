@@ -90,6 +90,13 @@ function isNeonPrimaryActive() {
   return isNeonConfigured();
 }
 
+function getCanonicalEntitlementsRepo() {
+  if (repos && repos.catalogueEntitlementsPg && typeof repos.catalogueEntitlementsPg.createCatalogueEntitlementsPgRepo === 'function') {
+    return repos.catalogueEntitlementsPg.createCatalogueEntitlementsPgRepo({ db });
+  }
+  return null;
+}
+
 const PORT = process.env.PORT || 3000;
 const DOMAIN = process.env.CUSTOM_DOMAIN || process.env.RAILWAY_PUBLIC_DOMAIN || 'cwpdetailers.in';
 
@@ -9344,6 +9351,7 @@ async function handleHttpRequest(req, res) {
             const startMs = Date.parse(`${startDate}T00:00:00Z`);
             const endDate = new Date(startMs + validityDays * 86400000).toISOString().slice(0, 10);
 
+            const bookingIdempotencyKey = payload.idempotencyKey || (req.headers && req.headers['idempotency-key']) || null;
             const booking = await repos.bookings.createBooking({
               customerId: cust.id,
               packageId: pkg ? pkg.id : null,
@@ -9362,10 +9370,21 @@ async function handleHttpRequest(req, res) {
               totalCount: nonDccCount > 0 ? nonDccCount : 30,
               remainingCount: nonDccCount > 0 ? nonDccCount : 30,
               status: 'active',
-              notes: payload.notes || null
+              notes: payload.notes || null,
+              actor: getAdminActor(),
+              idempotencyKey: bookingIdempotencyKey,
+              pricingSnapshot: {
+                source: 'booking_creation',
+                baseAmount,
+                addonsTotal,
+                totalAmount: baseAmount + addonsTotal,
+                packageId: pkg ? pkg.id : null,
+                serviceId: svc ? svc.id : null,
+                addons: resolvedAddons
+              }
             }, resolvedAddons);
 
-            if (assetType === 'vehicle' && hasDcc && assignedDccStaffId && asset && asset.id) {
+            if (!booking.idempotentReplay && assetType === 'vehicle' && hasDcc && assignedDccStaffId && asset && asset.id) {
               try {
                 const existingStop = await repos.routes.findActiveStopByVehicleId(asset.id);
                 if (!existingStop) {
@@ -9387,7 +9406,7 @@ async function handleHttpRequest(req, res) {
             }
 
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: true, booking }));
+            return res.end(JSON.stringify({ success: true, booking, idempotentReplay: Boolean(booking && booking.idempotentReplay) }));
           } catch (err) {
             console.error('createBooking error:', err.message);
             res.writeHead(err.statusCode || 400, { 'Content-Type': 'application/json' });
@@ -10139,49 +10158,64 @@ async function handleHttpRequest(req, res) {
               return res.end(JSON.stringify({ success: false, error: 'Job ID is required' }));
             }
             if (isNeonConfigured()) {
-              const existing = await repos.serviceJobs.findById(jobId);
-              if (!existing) {
-                res.writeHead(404, { 'Content-Type': 'application/json' });
-                return res.end(JSON.stringify({ success: false, error: 'Job not found' }));
-              }
-              if (staffSess && !adminSess && String(existing.assigned_staff_id || '') !== String(staffSess.staffId || '')) {
-                res.writeHead(403, { 'Content-Type': 'application/json' });
-                return res.end(JSON.stringify({ success: false, error: 'Forbidden: You are not assigned to this job' }));
-              }
               const failNote = payload.failureReason || payload.reason || payload.failureRemarks || payload.remarks || 'Unable to complete';
-              const failPunchLoc = await computePunchLocationMetrics(payload, {
-                locationId: existing.location_id,
-                customerId: existing.customer_id
-              });
-              const updatedJob = await repos.serviceJobs.cancelJob(jobId, {
-                notes: failNote,
-                punchLocationStatus: failPunchLoc.punchStatus
-              });
-              if (!updatedJob) {
-                res.writeHead(409, { 'Content-Type': 'application/json' });
-                return res.end(JSON.stringify({ success: false, error: `Cannot fail job in status '${existing.status}'` }));
-              }
-              if (existing.booking_id) {
-                await repos.bookings.restoreRemainingCount(existing.booking_id, 1);
-                if (repos.bookingConsumables && typeof repos.bookingConsumables.releaseReservedCredit === 'function') {
-                  await repos.bookingConsumables.releaseReservedCredit(existing.booking_id, existing.service_id).catch(() => null);
+              const { existing, updatedJob } = await db.withTransaction(async (client) => {
+                const locked = await repos.serviceJobs.findByIdForUpdate(jobId, client);
+                if (!locked) {
+                  throw Object.assign(new Error('Job not found'), { statusCode: 404 });
                 }
-              }
-              if (repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
-                await repos.auditLogs.logChange({
-                  entityType: 'service_job',
-                  entityId: jobId,
-                  action: 'JOB_EXCEPTION_FAILED',
-                  changedBy: actor,
-                  beforeState: { customerId: existing.customer_id, status: existing.status, assignedStaffId: existing.assigned_staff_id, scheduledDate: existing.scheduled_date },
-                  afterState: {
-                    customerId: existing.customer_id,
-                    status: 'unable_to_complete',
-                    reason: payload.failureReason || payload.reason || failNote,
-                    remarks: payload.failureRemarks || payload.remarks || null
+                if (staffSess && !adminSess && String(locked.assigned_staff_id || '') !== String(staffSess.staffId || '')) {
+                  throw Object.assign(new Error('Forbidden: You are not assigned to this job'), { statusCode: 403 });
+                }
+                const failPunchLoc = await computePunchLocationMetrics(payload, {
+                  locationId: locked.location_id,
+                  customerId: locked.customer_id
+                });
+                const cancelledRow = await repos.serviceJobs.cancelJob(jobId, {
+                  notes: failNote,
+                  punchLocationStatus: failPunchLoc.punchStatus
+                }, client);
+                if (!cancelledRow) {
+                  throw Object.assign(new Error(`Cannot fail job in status '${locked.status}'`), { statusCode: 409 });
+                }
+                if (locked.booking_id) {
+                  await repos.bookings.restoreRemainingCount(locked.booking_id, 1, client);
+                  if (repos.bookingConsumables && typeof repos.bookingConsumables.releaseReservedCredit === 'function') {
+                    await repos.bookingConsumables.releaseReservedCredit(locked.booking_id, locked.service_id, client);
                   }
-                }).catch(() => null);
-              }
+                  const entRepo = getCanonicalEntitlementsRepo();
+                  if (entRepo) {
+                    await entRepo.syncBookingEntitlementEvent({
+                      bookingId: locked.booking_id,
+                      serviceId: locked.service_id || null,
+                      eventType: 'release',
+                      quantity: 1,
+                      workOccurrenceId: jobId,
+                      idempotencyKey: `release:fail:job:${jobId}`,
+                      actor,
+                      reason: failNote,
+                      client
+                    });
+                  }
+                }
+                if (repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
+                  await repos.auditLogs.logChange({
+                    entityType: 'service_job',
+                    entityId: jobId,
+                    action: 'JOB_EXCEPTION_FAILED',
+                    changedBy: actor,
+                    beforeState: { customerId: locked.customer_id, status: locked.status, assignedStaffId: locked.assigned_staff_id, scheduledDate: locked.scheduled_date },
+                    afterState: {
+                      customerId: locked.customer_id,
+                      status: 'unable_to_complete',
+                      reason: payload.failureReason || payload.reason || failNote,
+                      remarks: payload.failureRemarks || payload.remarks || null
+                    }
+                  }, client);
+                }
+                const hydrated = (await repos.serviceJobs.findById(jobId, client)) || cancelledRow;
+                return { existing: locked, updatedJob: hydrated };
+              });
               invalidateLiveCustomersCache();
               await broadcastAuthoritativeSpecialJobEvent('failed', {
                 jobId,
@@ -10197,7 +10231,7 @@ async function handleHttpRequest(req, res) {
             return res.end(JSON.stringify({ success: false, error: 'Database not configured' }));
           } catch (err) {
             console.error('failServiceJob error:', err.message);
-            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.writeHead(err.statusCode || 400, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: err.message }));
           }
         }
@@ -11020,6 +11054,22 @@ async function handleHttpRequest(req, res) {
                 if (lockedJob.booking_id && repos.bookingConsumables && typeof repos.bookingConsumables.consumeReservedCredit === 'function') {
                   await repos.bookingConsumables.consumeReservedCredit(lockedJob.booking_id, lockedJob.service_id, completedAt, client);
                 }
+                if (lockedJob.booking_id) {
+                  const entRepo = getCanonicalEntitlementsRepo();
+                  if (entRepo) {
+                    await entRepo.syncBookingEntitlementEvent({
+                      bookingId: lockedJob.booking_id,
+                      serviceId: lockedJob.service_id || null,
+                      eventType: 'consume',
+                      quantity: 1,
+                      workOccurrenceId: jobId,
+                      idempotencyKey: `consume:job:${jobId}`,
+                      actor,
+                      reason: isAdminManual ? `Manual completion override (${overrideReason})` : 'Special job completed',
+                      client
+                    });
+                  }
+                }
 
                 const freshJob = (await repos.serviceJobs.findById(jobId, client)) || completedRow;
                 if (repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
@@ -11136,6 +11186,24 @@ async function handleHttpRequest(req, res) {
               );
               if (lockedJob.booking_id && repos.bookingConsumables && typeof repos.bookingConsumables.restoreConsumedToReservedCredit === 'function') {
                 await repos.bookingConsumables.restoreConsumedToReservedCredit(lockedJob.booking_id, lockedJob.service_id, client);
+              }
+              if (lockedJob.booking_id) {
+                const entRepo = getCanonicalEntitlementsRepo();
+                if (entRepo) {
+                  const revEpoch = lockedJob.updated_at ? new Date(lockedJob.updated_at).getTime() : Date.now();
+                  await entRepo.syncBookingEntitlementEvent({
+                    bookingId: lockedJob.booking_id,
+                    serviceId: lockedJob.service_id || null,
+                    eventType: 'reverse',
+                    quantity: 1,
+                    workOccurrenceId: jobId,
+                    idempotencyKey: `reopen:job:${jobId}:${revEpoch}`,
+                    actor,
+                    reason: reopenReason,
+                    reverseToReserved: true,
+                    client
+                  });
+                }
               }
               if (repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
                 await repos.auditLogs.logChange({
@@ -11285,6 +11353,23 @@ async function handleHttpRequest(req, res) {
                   }
                   if (existingJob.booking_id) {
                     await repos.bookings.restoreRemainingCount(existingJob.booking_id, 1, client);
+                    if (repos.bookingConsumables && typeof repos.bookingConsumables.releaseReservedCredit === 'function') {
+                      await repos.bookingConsumables.releaseReservedCredit(existingJob.booking_id, existingJob.service_id, client);
+                    }
+                    const entRepo = getCanonicalEntitlementsRepo();
+                    if (entRepo) {
+                      await entRepo.syncBookingEntitlementEvent({
+                        bookingId: existingJob.booking_id,
+                        serviceId: existingJob.service_id || null,
+                        eventType: 'release',
+                        quantity: 1,
+                        workOccurrenceId: jobId,
+                        idempotencyKey: `release:cancel:job:${jobId}`,
+                        actor: cancelledBy,
+                        reason,
+                        client
+                      });
+                    }
                   }
                   if (settlementMode === 'payment_denied' && existingJob.customer_id) {
                     const istToday = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);

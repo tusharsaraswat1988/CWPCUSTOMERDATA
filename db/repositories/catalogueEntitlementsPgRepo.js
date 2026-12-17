@@ -195,8 +195,9 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
    * Creates an immutable purchase_snapshot idempotently by sale_reference.
    * Existing snapshots are never mutated.
    */
-  async function createPurchaseSnapshot(input) {
-    return withTransaction(db, async (client) => {
+  async function createPurchaseSnapshot(input, externalClient = null) {
+    const runInTx = externalClient ? (fn) => fn(externalClient) : (fn) => withTransaction(db, fn);
+    return runInTx(async (client) => {
       await assertReady(client);
       const existing = await client.query(
         `SELECT * FROM public.purchase_snapshots WHERE sale_reference = $1 LIMIT 1`,
@@ -229,6 +230,7 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
   /**
    * Atomically applies an append-only entitlement_ledger event (`consume`, `reserve`,
    * `release`, `reverse`, `adjust`, `expire`, `cancel`) with row-level lock and idempotency.
+   * Accepts an optional external transaction `client` so booking/job operations stay atomic.
    */
   async function applyEntitlementEvent({
     entitlementAccountId,
@@ -238,6 +240,9 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
     idempotencyKey = null,
     actor = null,
     reason = null,
+    consumeFromReserved = true,
+    reverseToReserved = false,
+    client: externalClient = null,
   }) {
     const qty = Number(quantity);
     if (!Number.isInteger(qty) || qty <= 0) {
@@ -249,7 +254,8 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
       throw createConflictError(`Unsupported entitlement event_type: ${eventType}`, 'INVALID_EVENT_TYPE');
     }
 
-    return withTransaction(db, async (client) => {
+    const runInTx = externalClient ? (fn) => fn(externalClient) : (fn) => withTransaction(db, fn);
+    return runInTx(async (client) => {
       await assertReady(client);
 
       if (idempotencyKey) {
@@ -282,20 +288,38 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
       let refunded = Number(account.refunded_qty || 0);
       const purchased = Number(account.purchased_qty || 0);
 
-      if (eventType === 'reserve') reserved += qty;
-      else if (eventType === 'consume') consumed += qty;
-      else if (eventType === 'release') reserved = Math.max(0, reserved - qty);
-      else if (eventType === 'reverse') consumed = Math.max(0, consumed - qty);
-      else if (eventType === 'adjust') adjusted += qty;
-      else if (eventType === 'expire') expired += qty;
-      else if (eventType === 'cancel') refunded += qty;
+      if (eventType === 'reserve') {
+        reserved += qty;
+      } else if (eventType === 'consume') {
+        const fromRes = consumeFromReserved ? Math.min(reserved, qty) : 0;
+        reserved -= fromRes;
+        consumed += qty;
+      } else if (eventType === 'release') {
+        reserved = Math.max(0, reserved - qty);
+      } else if (eventType === 'reverse') {
+        const revQty = Math.min(consumed, qty);
+        consumed = Math.max(0, consumed - revQty);
+        if (reverseToReserved && revQty > 0) {
+          reserved += revQty;
+        }
+      } else if (eventType === 'adjust') {
+        adjusted += qty;
+      } else if (eventType === 'expire') {
+        expired += qty;
+      } else if (eventType === 'cancel') {
+        const releasedRes = Math.min(reserved, qty);
+        reserved -= releasedRes;
+        refunded += qty;
+      }
 
       const balanceAfter = purchased + adjusted - reserved - consumed - expired - refunded;
       if (balanceAfter < 0) {
         throw createConflictError('Insufficient entitlement balance for operation', 'ENTITLEMENT_OVERDRAWN');
       }
 
-      const nextStatus = balanceAfter === 0 ? 'exhausted' : account.status;
+      const nextStatus = eventType === 'cancel'
+        ? 'cancelled'
+        : (balanceAfter === 0 && reserved === 0 ? 'exhausted' : 'active');
       const updated = await client.query(
         `UPDATE public.entitlement_accounts
          SET reserved_qty = $2, consumed_qty = $3, adjusted_qty = $4,
@@ -532,7 +556,8 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
     pricingSnapshot = {},
     actor = 'system',
     reason = 'Package entitlement issued',
-    idempotencyKey = null
+    idempotencyKey = null,
+    client: externalClient = null,
   }) {
     const qty = Number(purchasedQty);
     if (!Number.isInteger(qty) || qty <= 0) {
@@ -542,7 +567,8 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
       throw createConflictError('saleReference, customerId, and validTo are required', 'INVALID_INPUT');
     }
 
-    return withTransaction(db, async (client) => {
+    const runInTx = externalClient ? (fn) => fn(externalClient) : (fn) => withTransaction(db, fn);
+    return runInTx(async (client) => {
       await assertReady(client);
 
       const dupSnap = await client.query(
@@ -612,6 +638,212 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
     });
   }
 
+  /**
+   * P1-07 Booking-to-Entitlement Bridge:
+   * Issues an immutable purchase_snapshot + canonical entitlement_accounts + 'issue' ledger rows
+   * inside the caller's booking-creation transaction for all non-DCC provisioned items.
+   */
+  async function issueBookingEntitlements({
+    booking,
+    provisionedItems = [],
+    addons = [],
+    pricingSnapshot = null,
+    actor = 'system',
+    client,
+  }) {
+    if (!booking || !booking.id || !client) return { skipped: true, reason: 'missing_booking_or_client' };
+    const ready = await checkReadiness(client);
+    if (!ready) return { skipped: true, reason: 'schema_052_not_ready' };
+
+    const items = (provisionedItems || []).filter((it) => it && it.service_category !== 'dcc' && Number(it.total_qty) > 0);
+    if (items.length === 0) return { skipped: true, reason: 'no_credit_items' };
+
+    const saleReference = `BOOKING:${booking.id}`;
+    const existingSnap = await client.query(
+      `SELECT * FROM public.purchase_snapshots WHERE sale_reference = $1 LIMIT 1`,
+      [saleReference]
+    );
+    if (existingSnap.rows[0]) {
+      const existingAccs = await client.query(
+        `SELECT * FROM public.entitlement_accounts WHERE purchase_snapshot_id = $1 ORDER BY created_at ASC`,
+        [existingSnap.rows[0].id]
+      );
+      return { snapshot: existingSnap.rows[0], accounts: existingAccs.rows, idempotentReplay: true };
+    }
+
+    // Resolve published package_version if available without failing if version catalog hasn't been published yet
+    let packageVersionId = null;
+    if (booking.package_id) {
+      const pvRes = await client.query(
+        `SELECT id FROM public.package_versions
+         WHERE package_id = $1 AND status = 'published'
+         ORDER BY version_number DESC LIMIT 1`,
+        [booking.package_id]
+      );
+      packageVersionId = pvRes.rows[0]?.id || null;
+    }
+
+    const startIso = booking.start_date
+      ? (booking.start_date instanceof Date ? booking.start_date.toISOString().slice(0, 10) : String(booking.start_date).slice(0, 10))
+      : new Date().toISOString().slice(0, 10);
+    const defaultValidTo = new Date(Date.parse(`${startIso}T23:59:59+05:30`) + 180 * 86400000).toISOString();
+
+    const snapPayload = pricingSnapshot || {
+      source: 'booking_creation',
+      bookingId: booking.id,
+      packageId: booking.package_id || null,
+      serviceId: booking.service_id || null,
+      totalAmount: Number(booking.total_amount || 0),
+      addons: (addons || []).map((a) => ({ addonId: a.addonId || a.addon_id, quantity: Number(a.quantity || 1), unitPrice: Number(a.unitPrice || 0) })),
+    };
+
+    const snapRes = await client.query(
+      `INSERT INTO public.purchase_snapshots (
+         sale_reference, customer_id, business_unit_id, city_id,
+         package_id, package_version_id, pricing_snapshot, created_by
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)
+       RETURNING *`,
+      [
+        saleReference,
+        booking.customer_id,
+        booking.business_unit_id || null,
+        null,
+        booking.package_id || null,
+        packageVersionId,
+        JSON.stringify(snapPayload),
+        actor,
+      ]
+    );
+    const snapshot = snapRes.rows[0];
+
+    const assetId = booking.vehicle_id || booking.solar_id || null;
+    const accounts = [];
+    for (const item of items) {
+      const qty = Math.max(1, Number(item.total_qty));
+      const vFrom = item.valid_from
+        ? `${String(item.valid_from).slice(0, 10)}T00:00:00+05:30`
+        : `${startIso}T00:00:00+05:30`;
+      const endRaw = item.valid_until || booking.end_date;
+      const vTo = endRaw
+        ? `${String(endRaw).slice(0, 10)}T23:59:59+05:30`
+        : defaultValidTo;
+
+      const accRes = await client.query(
+        `INSERT INTO public.entitlement_accounts (
+           purchase_snapshot_id, customer_id, service_id, asset_id,
+           purchased_qty, adjusted_qty, reserved_qty, consumed_qty, expired_qty, refunded_qty, remaining_qty,
+           valid_from, valid_to, status
+         ) VALUES ($1, $2, $3, $4, $5, 0, 0, 0, 0, 0, $5, $6::timestamptz, $7::timestamptz, 'active')
+         RETURNING *`,
+        [snapshot.id, booking.customer_id, item.service_id || null, assetId, qty, vFrom, vTo]
+      );
+      const account = accRes.rows[0];
+      accounts.push(account);
+
+      await client.query(
+        `INSERT INTO public.entitlement_ledger (
+           entitlement_account_id, event_type, quantity, balance_after,
+           idempotency_key, actor, reason
+         ) VALUES ($1, 'issue', $2, $2, $3, $4, $5)`,
+        [account.id, qty, `issue:booking:${booking.id}:${item.service_id || account.id}`, actor, 'Issued with central booking']
+      );
+    }
+
+    return { snapshot, accounts, idempotentReplay: false };
+  }
+
+  /**
+   * Synchronizes reserve/consume/release/reverse/cancel transitions from bookings/service_jobs
+   * into canonical 052 entitlement_accounts + append-only entitlement_ledger inside the same TX.
+   */
+  async function syncBookingEntitlementEvent({
+    bookingId,
+    serviceId = null,
+    eventType,
+    quantity = 1,
+    workOccurrenceId = null,
+    idempotencyKey = null,
+    actor = 'system',
+    reason = null,
+    reverseToReserved = false,
+    client,
+  }) {
+    if (!bookingId || !client) return { synced: false, reason: 'missing_booking_or_client' };
+    const ready = await checkReadiness(client);
+    if (!ready) return { synced: false, reason: 'schema_052_not_ready' };
+
+    const saleRef = `BOOKING:${bookingId}`;
+    const snapRes = await client.query(
+      `SELECT id FROM public.purchase_snapshots WHERE sale_reference = $1 LIMIT 1`,
+      [saleRef]
+    );
+    if (!snapRes.rows[0]) {
+      return { synced: false, reason: 'no_booking_snapshot', legacyOnly: true };
+    }
+    const snapshotId = snapRes.rows[0].id;
+
+    if (eventType === 'cancel') {
+      const accsRes = await client.query(
+        `SELECT * FROM public.entitlement_accounts
+         WHERE purchase_snapshot_id = $1 AND status <> 'cancelled'
+         ORDER BY created_at ASC
+         FOR UPDATE`,
+        [snapshotId]
+      );
+      const results = [];
+      for (const acc of accsRes.rows) {
+        const cancelQty = Number(acc.remaining_qty || 0) + Number(acc.reserved_qty || 0);
+        if (cancelQty <= 0) {
+          await client.query(
+            `UPDATE public.entitlement_accounts SET status = 'cancelled' WHERE id = $1`,
+            [acc.id]
+          );
+          continue;
+        }
+        const ev = await applyEntitlementEvent({
+          entitlementAccountId: acc.id,
+          eventType: 'cancel',
+          quantity: cancelQty,
+          workOccurrenceId,
+          idempotencyKey: idempotencyKey ? `${idempotencyKey}:${acc.id}` : `cancel:booking:${bookingId}:${acc.id}`,
+          actor,
+          reason: reason || 'Booking cancelled',
+          client,
+        });
+        results.push(ev);
+      }
+      return { synced: true, events: results };
+    }
+
+    const accRes = await client.query(
+      `SELECT * FROM public.entitlement_accounts
+       WHERE purchase_snapshot_id = $1
+       ORDER BY CASE WHEN ($2::uuid IS NOT NULL AND service_id = $2::uuid) THEN 0 ELSE 1 END,
+                (status = 'active') DESC,
+                created_at ASC
+       LIMIT 1`,
+      [snapshotId, serviceId || null]
+    );
+    const targetAccount = accRes.rows[0];
+    if (!targetAccount) {
+      return { synced: false, reason: 'no_entitlement_account' };
+    }
+
+    const ev = await applyEntitlementEvent({
+      entitlementAccountId: targetAccount.id,
+      eventType,
+      quantity,
+      workOccurrenceId,
+      idempotencyKey,
+      actor,
+      reason,
+      consumeFromReserved: true,
+      reverseToReserved,
+      client,
+    });
+    return { synced: true, event: ev };
+  }
+
   return {
     checkReadiness,
     assertReady,
@@ -624,6 +856,8 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
     applyEntitlementEvent,
     loadQuoteCatalogueEntities,
     issueEntitlementAccount,
+    issueBookingEntitlements,
+    syncBookingEntitlementEvent,
   };
 }
 

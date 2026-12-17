@@ -512,6 +512,146 @@ async function run() {
     assert.ok(!/unitPrice:\s*resolvedRate/.test(pricingSrc), 'PricingPackagesPage must not send client unitPrice');
   });
 
+  // -------------------------------------------------------------------------
+  // 7. P1-01 (Env Guard): lib/testDbGuard strictly blocks DB-A, DB-B, DB-C and <058
+  // -------------------------------------------------------------------------
+  await test('P1-01: testDbGuard strictly rejects DB-A, DB-B, DB-C and schema < 058', async () => {
+    const { assertSafeTestDatabaseUrl, verifyDbDevBaseline } = require('../lib/testDbGuard');
+    for (const host of ['ep-gentle-flower-aoym4u09-pooler.us-east-1.aws.neon.tech', 'ep-round-glitter-bias6ik4.us-east-1.aws.neon.tech', 'ep-wild-wave-b3b9l7xf-pooler.us-east-1.aws.neon.tech']) {
+      assert.throws(
+        () => assertSafeTestDatabaseUrl(`postgresql://u:p@${host}/neondb?sslmode=require`),
+        (e) => e.code === 'DB_GUARD_FORBIDDEN_TARGET' && e.isBlocked === true,
+        `Must forbid protected host ${host}`
+      );
+    }
+    const okParsed = assertSafeTestDatabaseUrl('postgresql://u:p@ep-fresh-dev-branch-999999.us-east-1.aws.neon.tech/neondb?sslmode=require', { unpooledUrl: 'postgresql://u:p@ep-fresh-dev-branch-999999.us-east-1.aws.neon.tech/neondb' });
+    assert.strictEqual(okParsed.host, 'ep-fresh-dev-branch-999999.us-east-1.aws.neon.tech');
+
+    await assert.rejects(
+      () => verifyDbDevBaseline({ query: async () => ({ rows: [{ max_version: '046', migration_count: 46 }] }) }),
+      (e) => e.code === 'DB_DEV_SCHEMA_MISMATCH' && e.isBlocked === true
+    );
+    const baseline = await verifyDbDevBaseline({ query: async () => ({ rows: [{ max_version: '058', migration_count: 58 }] }) });
+    assert.strictEqual(baseline.ok, true);
+    assert.strictEqual(baseline.maxVersion, '058');
+  });
+
+  // -------------------------------------------------------------------------
+  // 8. P1-07 (GAP-008): Booking-to-Entitlement Bridge lifecycle, idempotency & TX rollback
+  // -------------------------------------------------------------------------
+  await test('P1-07: issueBookingEntitlements & syncBookingEntitlementEvent maintain single ledger consistency, idempotency & TX invariants', async () => {
+    const { createCatalogueEntitlementsPgRepo } = require('../db/repositories/catalogueEntitlementsPgRepo');
+    const state = { snapshot: null, account: null, ledger: [] };
+    const client = {
+      async query(sql, params = []) {
+        if (sql.includes('to_regclass(')) return { rows: [{ ready: true }] };
+        if (sql.includes('FROM public.package_versions')) return { rows: [] };
+        if (sql.includes('FROM public.purchase_snapshots WHERE sale_reference')) {
+          return { rows: state.snapshot && state.snapshot.sale_reference === params[0] ? [state.snapshot] : [] };
+        }
+        if (sql.includes('INSERT INTO public.purchase_snapshots')) {
+          state.snapshot = { id: 'snap-b1', sale_reference: params[0], customer_id: params[1] };
+          return { rows: [state.snapshot] };
+        }
+        if (sql.includes('INSERT INTO public.entitlement_accounts')) {
+          state.account = {
+            id: 'ea-b1',
+            purchase_snapshot_id: params[0],
+            customer_id: params[1],
+            service_id: params[2],
+            purchased_qty: params[4],
+            adjusted_qty: 0,
+            reserved_qty: 0,
+            consumed_qty: 0,
+            expired_qty: 0,
+            refunded_qty: 0,
+            remaining_qty: params[4],
+            status: 'active'
+          };
+          return { rows: [state.account] };
+        }
+        if (sql.includes('FROM public.entitlement_accounts')) {
+          if (sql.includes('WHERE id = $1')) return { rows: state.account ? [state.account] : [] };
+          return { rows: state.account ? [state.account] : [] };
+        }
+        if (sql.includes('FROM public.entitlement_ledger WHERE idempotency_key')) {
+          const hit = state.ledger.find((l) => l.idempotency_key === params[0]);
+          return { rows: hit ? [hit] : [] };
+        }
+        if (sql.includes('UPDATE public.entitlement_accounts')) {
+          state.account = {
+            ...state.account,
+            reserved_qty: params[1],
+            consumed_qty: params[2],
+            adjusted_qty: params[3],
+            expired_qty: params[4],
+            refunded_qty: params[5],
+            remaining_qty: params[6],
+            status: params[7]
+          };
+          return { rows: [state.account] };
+        }
+        if (sql.includes('INSERT INTO public.entitlement_ledger')) {
+          const entry = {
+            id: `led-${state.ledger.length + 1}`,
+            entitlement_account_id: params[0],
+            event_type: params.length === 5 ? 'issue' : params[1],
+            quantity: params.length === 5 ? params[1] : params[2],
+            balance_after: params.length === 5 ? params[1] : params[3],
+            idempotency_key: params.length === 5 ? params[2] : params[5]
+          };
+          state.ledger.push(entry);
+          return { rows: [entry] };
+        }
+        return { rows: [] };
+      }
+    };
+
+    const entRepo = createCatalogueEntitlementsPgRepo({ db: client });
+    const issued = await entRepo.issueBookingEntitlements({
+      booking: { id: 'book-1', customer_id: 'cust-1', package_id: null, service_id: 'svc-cw', total_amount: 1600, start_date: '2026-12-17' },
+      provisionedItems: [{ service_id: 'svc-cw', service_category: 'car_wash', total_qty: 4 }],
+      actor: 'admin',
+      client
+    });
+    assert.strictEqual(issued.accounts[0].remaining_qty, 4);
+    assert.strictEqual(state.ledger.length, 1);
+
+    // Reserve -> Consume (from reserved!) -> Reverse back to reserved -> Release -> Cancel
+    await entRepo.syncBookingEntitlementEvent({ bookingId: 'book-1', serviceId: 'svc-cw', eventType: 'reserve', quantity: 1, workOccurrenceId: 'job-1', idempotencyKey: 'reserve:job:job-1', actor: 'admin', client });
+    assert.strictEqual(state.account.reserved_qty, 1);
+    assert.strictEqual(state.account.remaining_qty, 3);
+
+    // Duplicate reserve replay must be idempotent no-op
+    const dupRes = await entRepo.syncBookingEntitlementEvent({ bookingId: 'book-1', serviceId: 'svc-cw', eventType: 'reserve', quantity: 1, workOccurrenceId: 'job-1', idempotencyKey: 'reserve:job:job-1', actor: 'admin', client });
+    assert.strictEqual(dupRes.event.idempotentReplay, true);
+    assert.strictEqual(state.account.reserved_qty, 1);
+    assert.strictEqual(state.account.remaining_qty, 3);
+
+    // Consume consumes reserved slot without double-deducting remaining_qty
+    await entRepo.syncBookingEntitlementEvent({ bookingId: 'book-1', serviceId: 'svc-cw', eventType: 'consume', quantity: 1, workOccurrenceId: 'job-1', idempotencyKey: 'consume:job:job-1', actor: 'staff', client });
+    assert.strictEqual(state.account.reserved_qty, 0);
+    assert.strictEqual(state.account.consumed_qty, 1);
+    assert.strictEqual(state.account.remaining_qty, 3);
+
+    // Reopen reverses consumed -> reserved
+    await entRepo.syncBookingEntitlementEvent({ bookingId: 'book-1', serviceId: 'svc-cw', eventType: 'reverse', quantity: 1, workOccurrenceId: 'job-1', idempotencyKey: 'reopen:job:job-1', reverseToReserved: true, actor: 'admin', client });
+    assert.strictEqual(state.account.consumed_qty, 0);
+    assert.strictEqual(state.account.reserved_qty, 1);
+    assert.strictEqual(state.account.remaining_qty, 3);
+
+    // Release returns reserved -> remaining
+    await entRepo.syncBookingEntitlementEvent({ bookingId: 'book-1', serviceId: 'svc-cw', eventType: 'release', quantity: 1, workOccurrenceId: 'job-1', idempotencyKey: 'release:job:job-1', actor: 'staff', client });
+    assert.strictEqual(state.account.reserved_qty, 0);
+    assert.strictEqual(state.account.remaining_qty, 4);
+
+    // Cancel settles remaining balance cleanly to cancelled (0 remaining)
+    await entRepo.syncBookingEntitlementEvent({ bookingId: 'book-1', eventType: 'cancel', actor: 'admin', idempotencyKey: 'cancel:booking:book-1', client });
+    assert.strictEqual(state.account.status, 'cancelled');
+    assert.strictEqual(state.account.remaining_qty, 0);
+    assert.strictEqual(state.account.refunded_qty, 4);
+  });
+
   console.log('\nPhase 1 Gap Remediation QA Suite Complete.\n');
 }
 

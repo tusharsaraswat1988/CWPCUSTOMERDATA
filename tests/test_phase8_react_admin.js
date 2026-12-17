@@ -35,15 +35,15 @@ function run() {
   assert.ok(tokensCss.includes('#F5F7FB'), 'Off-white #F5F7FB must be preserved');
   console.log('  PASS: 2. CWP Brand Identity tokens (#0E141B, #05EAF5, #F5F7FB) verified');
 
-  // 3. Controlled Coexistence in server.js & public/admin-v2/index.html
+  // 3. Canonical /admin Cutover & Legacy Compatibility Redirects in server.js
   const serverJs = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
   assert.ok(serverJs.includes("pathname.startsWith('/admin-react/')"), 'server.js must serve /admin-react/ static assets');
-  assert.ok(serverJs.includes("normPath === '/admin/react'"), 'server.js must route /admin/react to React Admin V2');
-  assert.ok(serverJs.includes('!isReactAdminRoute'), 'server.js must keep /admin serving Vanilla Admin V2');
+  assert.ok(serverJs.includes("isAdminRoute") && serverJs.includes("'public', 'admin-react', 'index.html'"), 'server.js must serve React Admin V2 canonically on /admin');
+  assert.ok(serverJs.includes("isReactAdminRoute") && serverJs.includes("isLegacyAdminV2Route"), 'server.js must redirect legacy /admin/react and /admin-v2 paths to /admin');
 
-  const vanillaHtml = fs.readFileSync(path.join(ROOT, 'public', 'admin-v2', 'index.html'), 'utf8');
-  assert.ok(vanillaHtml.includes('id="v2OpenReactAdminLink"'), 'Vanilla Admin V2 must provide coexistence link to /admin/react');
-  console.log('  PASS: 3. Controlled coexistence routing & non-destructive /admin preservation verified');
+  const adminHtml = fs.readFileSync(path.join(ROOT, 'public', 'admin-react', 'index.html'), 'utf8');
+  assert.ok(adminHtml.includes('/admin-react/assets/'), 'Canonical Admin index.html must load React Admin bundle');
+  console.log('  PASS: 3. Canonical /admin cutover & legacy compatibility redirects verified');
 
   // 4. Route Registry & D-17 Permission Mapping + IA Cleanup
   const registrySrc = fs.readFileSync(path.join(ROOT, 'admin-react', 'src', 'shell', 'routeRegistry.js'), 'utf8');
@@ -58,9 +58,8 @@ function run() {
   assert.ok(!registrySrc.includes('ui-lab'), 'UI Playground (ui-lab) must be removed from production React navigation');
   assert.ok(!/crm\.customers\.view|crm\.leads\.view|catalogue\.view|bookings\.view|contracts\.view|ops\.execution\.view|workforce\.staff\.view|finance\.ledger\.view/.test(registrySrc),
     'Route registry must not use obsolete .view permission keys');
-  assert.strictEqual((registrySrc.match(/engine:\s*'react'/g) || []).length, 12, 'All 12 Admin React routes must execute natively in React (Stage 10.3 complete)');
-  assert.ok(registrySrc.includes("vanillaTab: 'staff'") && registrySrc.includes("vanillaTab: 'financeSuite'") && registrySrc.includes("vanillaTab: 'workforcePayroll'") && registrySrc.includes("vanillaTab: 'security'"),
-    'All migrated routes must preserve vanillaTab coexistence metadata');
+  assert.strictEqual((registrySrc.match(/React\.lazy\(/g) || []).length, 12, 'All 12 Admin React pages must be lazy-loaded React components (Stage 10.3 complete)');
+  assert.strictEqual((registrySrc.match(/path:\s*'\//g) || []).length, 12, 'Route registry must expose all 12 canonical Admin routes');
   console.log('  PASS: 4. Route registry, lazy loaders, IA groups & D-17 permission guards verified');
 
   // 5. Auth & CSRF integration (zero localStorage token storage)

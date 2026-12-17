@@ -20,6 +20,11 @@
 const crypto = require('crypto');
 const db = require('../db/index');
 const repos = require('../db/repositories/index');
+const { createCatalogueEntitlementsPgRepo } = require('../db/repositories/catalogueEntitlementsPgRepo');
+
+function getCanonicalEntitlementsRepo() {
+  return createCatalogueEntitlementsPgRepo({ db });
+}
 
 function resolveCanonicalCategory(cat) {
   if (!cat || typeof cat !== 'string') return null;
@@ -522,6 +527,20 @@ async function createBooking(params = {}, actor = 'admin') {
         notes: specialInstructions ? String(specialInstructions).trim() : null
       }, client);
 
+      if (linkedBookingId) {
+        await getCanonicalEntitlementsRepo().syncBookingEntitlementEvent({
+          bookingId: linkedBookingId,
+          serviceId: effectiveServiceId || null,
+          eventType: 'reserve',
+          quantity: 1,
+          workOccurrenceId: jobRecord.id,
+          idempotencyKey: `reserve:job:${jobRecord.id}`,
+          actor: actor || 'admin',
+          reason: 'Service job reserved booking entitlement',
+          client,
+        });
+      }
+
       if (markCompleted) {
         const completedRecord = await repos.serviceJobs.completeJob(jobRecord.id, {
           allowAdminOverride: true,
@@ -534,6 +553,19 @@ async function createBooking(params = {}, actor = 'admin') {
         }
         if (linkedBookingId && repos.bookingConsumables && typeof repos.bookingConsumables.consumeReservedCredit === 'function') {
           await repos.bookingConsumables.consumeReservedCredit(linkedBookingId, effectiveServiceId, compAt, client);
+        }
+        if (linkedBookingId) {
+          await getCanonicalEntitlementsRepo().syncBookingEntitlementEvent({
+            bookingId: linkedBookingId,
+            serviceId: effectiveServiceId || null,
+            eventType: 'consume',
+            quantity: 1,
+            workOccurrenceId: jobRecord.id,
+            idempotencyKey: `consume:job:${jobRecord.id}`,
+            actor: actor || 'admin',
+            reason: 'Service job created and manually completed',
+            client,
+          });
         }
       }
 
@@ -772,6 +804,19 @@ async function completeJob(arg1, arg2 = {}) {
       if (job.booking_id && repos.bookingConsumables && typeof repos.bookingConsumables.consumeReservedCredit === 'function') {
         await repos.bookingConsumables.consumeReservedCredit(job.booking_id, job.service_id, compAt, client);
       }
+      if (job.booking_id) {
+        await getCanonicalEntitlementsRepo().syncBookingEntitlementEvent({
+          bookingId: job.booking_id,
+          serviceId: job.service_id || null,
+          eventType: 'consume',
+          quantity: 1,
+          workOccurrenceId: job.id,
+          idempotencyKey: `consume:job:${job.id}`,
+          actor: completedBy || actor || 'staff',
+          reason: 'Service job completed',
+          client,
+        });
+      }
 
       return {
         ...updatedJob,
@@ -869,10 +914,19 @@ async function cancelBooking(arg1, arg2 = {}) {
       if (existing.booking_id) {
         await repos.bookings.restoreRemainingCount(existing.booking_id, 1, client);
         if (repos.bookingConsumables && typeof repos.bookingConsumables.releaseReservedCredit === 'function') {
-          await runOptionalInTx(client, 'release_credit_cancel', () =>
-            repos.bookingConsumables.releaseReservedCredit(existing.booking_id, existing.service_id, client)
-          );
+          await repos.bookingConsumables.releaseReservedCredit(existing.booking_id, existing.service_id, client);
         }
+        await getCanonicalEntitlementsRepo().syncBookingEntitlementEvent({
+          bookingId: existing.booking_id,
+          serviceId: existing.service_id || null,
+          eventType: 'release',
+          quantity: 1,
+          workOccurrenceId: jobId,
+          idempotencyKey: `release:cancel:job:${jobId}`,
+          actor: cBy,
+          reason: cancellationReason,
+          client,
+        });
       }
 
       if (repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
@@ -979,10 +1033,19 @@ async function failJob(arg1, arg2 = {}) {
       if (existing.booking_id) {
         await repos.bookings.restoreRemainingCount(existing.booking_id, 1, client);
         if (repos.bookingConsumables && typeof repos.bookingConsumables.releaseReservedCredit === 'function') {
-          await runOptionalInTx(client, 'release_credit_fail', () =>
-            repos.bookingConsumables.releaseReservedCredit(existing.booking_id, existing.service_id, client)
-          );
+          await repos.bookingConsumables.releaseReservedCredit(existing.booking_id, existing.service_id, client);
         }
+        await getCanonicalEntitlementsRepo().syncBookingEntitlementEvent({
+          bookingId: existing.booking_id,
+          serviceId: existing.service_id || null,
+          eventType: 'release',
+          quantity: 1,
+          workOccurrenceId: jobId,
+          idempotencyKey: `release:fail:job:${jobId}`,
+          actor: fBy,
+          reason: failureReason,
+          client,
+        });
       }
 
       if (repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
@@ -1735,6 +1798,21 @@ async function cancelAndSettleCentralBooking(opts = {}, actor = 'admin') {
       notes: combinedNotes
     }, client);
 
+    await client.query(
+      `UPDATE public.booking_consumables
+       SET status = 'cancelled', reserved_qty = 0, updated_at = CURRENT_TIMESTAMP
+       WHERE booking_id = $1 AND status <> 'cancelled'`,
+      [bookingId]
+    );
+    await getCanonicalEntitlementsRepo().syncBookingEntitlementEvent({
+      bookingId,
+      eventType: 'cancel',
+      actor,
+      reason,
+      idempotencyKey: `cancel:booking:${bookingId}`,
+      client,
+    });
+
     // Enforce total_amount = paid_amount + due_amount and derive payment_status solely from confirmed allocations
     const updatedBooking = await repos.payments.recalculateBookingPaymentSummary(bookingId, client);
     const finalPaymentStatus = updatedBooking ? updatedBooking.payment_status : (existing.payment_status || 'unpaid');
@@ -1861,8 +1939,19 @@ async function rescheduleJob({
         throw new Error('Cannot reopen cancelled job: linked package has no remaining washes.');
       }
       if (repos.bookingConsumables && typeof repos.bookingConsumables.reserveCredit === 'function') {
-        await repos.bookingConsumables.reserveCredit(existing.booking_id, existing.service_id, client).catch(() => null);
+        await repos.bookingConsumables.reserveCredit(existing.booking_id, existing.service_id, client);
       }
+      await getCanonicalEntitlementsRepo().syncBookingEntitlementEvent({
+        bookingId: existing.booking_id,
+        serviceId: existing.service_id || null,
+        eventType: 'reserve',
+        quantity: 1,
+        workOccurrenceId: jobId,
+        idempotencyKey: `reserve:reschedule:${jobId}:${Date.now()}`,
+        actor: actor || 'admin',
+        reason: cleanReason || 'Cancelled job rescheduled/re-reserved',
+        client,
+      });
     }
 
     const nextStatus = nextStaffId ? 'assigned' : 'scheduled';

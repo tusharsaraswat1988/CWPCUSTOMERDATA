@@ -17,8 +17,8 @@ function run() {
   assert.ok(fs.existsSync(path.join(distDir, 'sw.js')), 'public/staff-react/sw.js must exist');
 
   const manifest = JSON.parse(fs.readFileSync(path.join(distDir, 'manifest.json'), 'utf8'));
-  assert.strictEqual(manifest.start_url, '/staff/react');
-  assert.strictEqual(manifest.scope, '/staff/react');
+  assert.strictEqual(manifest.start_url, '/staff');
+  assert.strictEqual(manifest.scope, '/staff');
   assert.strictEqual(manifest.theme_color, '#0E141B');
 
   const assets = fs.readdirSync(path.join(distDir, 'assets'));
@@ -53,12 +53,13 @@ function run() {
   assert.ok(vanillaSw.includes("url.pathname.startsWith('/staff/react/')"), 'Vanilla SW must bypass /staff/react/');
   console.log('  PASS: 4. Dual Service Worker isolation verified');
 
-  // 5. server.js coexistence routes
+  // 5. server.js canonical /staff PWA & legacy /staff/react redirect routes
   const serverJs = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
-  assert.ok(serverJs.includes("pathname === '/staff/react/sw.js'"));
-  assert.ok(serverJs.includes("'Service-Worker-Allowed': '/staff/react'"));
-  assert.ok(serverJs.includes('!isReactStaffRoute'));
-  console.log('  PASS: 5. server.js coexistence routing for /staff and /staff/react verified');
+  assert.ok(serverJs.includes("pathname === '/staff/sw.js'") && serverJs.includes("'Service-Worker-Allowed': '/staff'"));
+  assert.ok(serverJs.includes("pathname === '/staff/react/sw.js'") && serverJs.includes("'Service-Worker-Allowed': '/staff/react'"));
+  assert.ok(serverJs.includes("pathname === '/staff/manifest.json'"));
+  assert.ok(serverJs.includes("isStaffRoute") && serverJs.includes("'public', 'staff-react', 'index.html'"));
+  console.log('  PASS: 5. server.js canonical /staff PWA & /staff/react compat routing verified');
 
   console.log('\nPhase 9 React Staff PWA Contract Suite Summary: 5 passed, 0 failed.\n');
 }

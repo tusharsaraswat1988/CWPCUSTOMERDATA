@@ -144,30 +144,6 @@ async function reserveCredit(bookingId, serviceId = null, client = null, opts = 
   return res?.rows?.[0] || null;
 }
 
-async function restoreConsumedToReservedCredit(bookingId, serviceId = null, client = null) {
-  if (!bookingId) return null;
-  const runner = client || db;
-  const runUpdate = async (svcId) => {
-    const svcFilter = svcId ? 'AND service_id = $2' : "AND service_category <> 'dcc'";
-    const params = svcId ? [bookingId, svcId] : [bookingId];
-    return runner.query(
-      `UPDATE public.booking_consumables
-       SET consumed_qty = GREATEST(0, consumed_qty - 1),
-           reserved_qty = LEAST(total_qty - GREATEST(0, consumed_qty - 1), reserved_qty + 1),
-           status = 'active',
-           updated_at = CURRENT_TIMESTAMP
-       WHERE booking_id = $1 ${svcFilter}
-       RETURNING *`,
-      params
-    );
-  };
-  let res = await runUpdate(serviceId);
-  if ((!res || !res.rows || res.rows.length === 0) && serviceId) {
-    res = await runUpdate(null);
-  }
-  return res?.rows?.[0] || null;
-}
-
 async function releaseReservedCredit(bookingId, serviceId = null, client = null) {
   if (!bookingId) return null;
   const runner = client || db;
@@ -178,30 +154,6 @@ async function releaseReservedCredit(bookingId, serviceId = null, client = null)
       `UPDATE public.booking_consumables
        SET reserved_qty = GREATEST(0, reserved_qty - 1),
            status = CASE WHEN status = 'exhausted' AND (total_qty - GREATEST(0, reserved_qty - 1) - consumed_qty) > 0 THEN 'active' ELSE status END,
-           updated_at = CURRENT_TIMESTAMP
-       WHERE booking_id = $1 ${svcFilter}
-       RETURNING *`,
-      params
-    );
-  };
-  let res = await runUpdate(serviceId);
-  if ((!res || !res.rows || res.rows.length === 0) && serviceId) {
-    res = await runUpdate(null);
-  }
-  return res?.rows?.[0] || null;
-}
-
-async function restoreConsumedToReservedCredit(bookingId, serviceId = null, client = null) {
-  if (!bookingId) return null;
-  const runner = client || db;
-  const runUpdate = async (svcId) => {
-    const svcFilter = svcId ? 'AND service_id = $2' : "AND service_category <> 'dcc'";
-    const params = svcId ? [bookingId, svcId] : [bookingId];
-    return runner.query(
-      `UPDATE public.booking_consumables
-       SET consumed_qty = GREATEST(0, consumed_qty - 1),
-           reserved_qty = LEAST(total_qty - GREATEST(0, consumed_qty - 1), reserved_qty + 1),
-           status = 'active',
            updated_at = CURRENT_TIMESTAMP
        WHERE booking_id = $1 ${svcFilter}
        RETURNING *`,
