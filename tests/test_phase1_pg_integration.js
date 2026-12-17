@@ -89,8 +89,8 @@ async function run() {
       const buId = buRes.rows[0].id;
 
       const custRes = await client.query(
-        `INSERT INTO public.customers (name, phone, customer_code, status, business_unit_id)
-         VALUES ('PG Integration Test Customer', '9999900001', 'CUST-PG-INT-01', 'active', $1)
+        `INSERT INTO public.customers (name, phone, customer_code, is_active, business_unit_id)
+         VALUES ('PG Integration Test Customer', '9999900001', 'CUST-PG-INT-01', TRUE, $1)
          RETURNING id`,
         [buId]
       );

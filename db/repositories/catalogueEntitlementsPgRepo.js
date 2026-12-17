@@ -607,14 +607,15 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
       );
       const snapshot = snapRes.rows[0];
 
+      const kind = (pricingSnapshot && pricingSnapshot.entitlementKind) || (serviceId ? 'wash_credit' : 'custom');
       const accRes = await client.query(
         `INSERT INTO public.entitlement_accounts (
-           purchase_snapshot_id, customer_id, service_id, asset_id,
+           purchase_snapshot_id, customer_id, service_id, asset_id, entitlement_kind,
            purchased_qty, adjusted_qty, reserved_qty, consumed_qty, expired_qty, refunded_qty, remaining_qty,
            valid_from, valid_to, status
-         ) VALUES ($1, $2, $3, $4, $5, 0, 0, 0, 0, 0, $5, COALESCE($6::timestamptz, CURRENT_TIMESTAMP), $7::timestamptz, 'active')
+         ) VALUES ($1, $2, $3, $4, $5, $6, 0, 0, 0, 0, 0, $6, COALESCE($7::timestamptz, CURRENT_TIMESTAMP), $8::timestamptz, 'active')
          RETURNING *`,
-        [snapshot.id, customerId, serviceId || null, assetId || null, qty, validFrom || null, validTo]
+        [snapshot.id, customerId, serviceId || null, assetId || null, kind, qty, validFrom || null, validTo]
       );
       const account = accRes.rows[0];
 
@@ -683,9 +684,18 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
       packageVersionId = pvRes.rows[0]?.id || null;
     }
 
-    const startIso = booking.start_date
-      ? (booking.start_date instanceof Date ? booking.start_date.toISOString().slice(0, 10) : String(booking.start_date).slice(0, 10))
-      : new Date().toISOString().slice(0, 10);
+    const toIsoDateOnly = (val) => {
+      if (!val) return null;
+      if (val instanceof Date) {
+        const y = val.getFullYear();
+        const m = String(val.getMonth() + 1).padStart(2, '0');
+        const d = String(val.getDate()).padStart(2, '0');
+        return `${y}-${m}-${d}`;
+      }
+      return String(val).slice(0, 10);
+    };
+
+    const startIso = toIsoDateOnly(booking.start_date) || new Date().toISOString().slice(0, 10);
     const defaultValidTo = new Date(Date.parse(`${startIso}T23:59:59+05:30`) + 180 * 86400000).toISOString();
 
     const snapPayload = pricingSnapshot || {
@@ -720,22 +730,29 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
     const accounts = [];
     for (const item of items) {
       const qty = Math.max(1, Number(item.total_qty));
-      const vFrom = item.valid_from
-        ? `${String(item.valid_from).slice(0, 10)}T00:00:00+05:30`
-        : `${startIso}T00:00:00+05:30`;
-      const endRaw = item.valid_until || booking.end_date;
-      const vTo = endRaw
-        ? `${String(endRaw).slice(0, 10)}T23:59:59+05:30`
+      const fromIso = toIsoDateOnly(item.valid_from) || startIso;
+      const vFrom = `${fromIso}T00:00:00+05:30`;
+      const endIso = toIsoDateOnly(item.valid_until || booking.end_date);
+      const vTo = endIso
+        ? `${endIso}T23:59:59+05:30`
         : defaultValidTo;
+
+      const kindMap = {
+        dcc: 'dcc_daily',
+        car_wash: 'wash_credit',
+        solar: 'solar_visit',
+        detailing: 'detailing_visit',
+      };
+      const entitlementKind = kindMap[String(item.service_category || '').toLowerCase()] || (item.addon_id ? 'addon_credit' : 'wash_credit');
 
       const accRes = await client.query(
         `INSERT INTO public.entitlement_accounts (
-           purchase_snapshot_id, customer_id, service_id, asset_id,
+           purchase_snapshot_id, customer_id, service_id, asset_id, entitlement_kind,
            purchased_qty, adjusted_qty, reserved_qty, consumed_qty, expired_qty, refunded_qty, remaining_qty,
            valid_from, valid_to, status
-         ) VALUES ($1, $2, $3, $4, $5, 0, 0, 0, 0, 0, $5, $6::timestamptz, $7::timestamptz, 'active')
+         ) VALUES ($1, $2, $3, $4, $5, $6, 0, 0, 0, 0, 0, $6, $7::timestamptz, $8::timestamptz, 'active')
          RETURNING *`,
-        [snapshot.id, booking.customer_id, item.service_id || null, assetId, qty, vFrom, vTo]
+        [snapshot.id, booking.customer_id, item.service_id || null, assetId, entitlementKind, qty, vFrom, vTo]
       );
       const account = accRes.rows[0];
       accounts.push(account);

@@ -49,9 +49,12 @@ function createClientDbAdapter(client) {
 
   let pool;
   try {
-    assertSafeTestDatabaseUrl(targetUrl);
-    pool = new Pool({ connectionString: targetUrl, ssl: { rejectUnauthorized: false } });
-    const baseline = await verifyDbDevBaseline(pool, '058');
+    const parsedTarget = assertSafeTestDatabaseUrl(targetUrl);
+    pool = new Pool({
+      connectionString: targetUrl,
+      ssl: ['localhost', '127.0.0.1', '::1'].includes(parsedTarget.host) ? false : { rejectUnauthorized: true },
+    });
+    const baseline = await verifyDbDevBaseline(pool, { minMigration: '058' });
     console.log(`  DB-DEV verified: maxVersion=${baseline.maxVersion}, migrations=${baseline.migrationCount}`);
   } catch (err) {
     if (err.isBlocked) {
