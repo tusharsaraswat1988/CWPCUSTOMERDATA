@@ -50,6 +50,7 @@ export function useStaffRoster() {
     isLoading: rosterQuery.isLoading,
     error: rosterQuery.error,
     refetch: rosterQuery.refetch,
+    dataUpdatedAt: rosterQuery.dataUpdatedAt,
     meToday: meTodayQuery.data,
   };
 }

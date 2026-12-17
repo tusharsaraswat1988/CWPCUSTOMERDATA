@@ -75,6 +75,7 @@ declare module '@tanstack/react-query' {
     isError: boolean;
     error: Error | null;
     refetch: () => Promise<any>;
+    dataUpdatedAt: number;
   };
   export function useQueryClient(): QueryClient;
 }

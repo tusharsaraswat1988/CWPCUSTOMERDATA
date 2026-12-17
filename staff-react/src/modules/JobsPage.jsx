@@ -7,6 +7,13 @@ import { useStaffAuth } from '../lib/staffAuthContext';
 import { useSync } from '../lib/syncEngine';
 import { useStaffRoster } from '../hooks/useStaffRoster';
 import { Button, Card, Dialog, Input, PhotoCaptureField, Select, StatusBadge, useToast } from '../components/ui';
+import { WhatsAppShareDialog } from '../components/WhatsAppShareDialog';
+import {
+  buildDccShareCaption,
+  buildPhotoFileFromBase64,
+  fetchPhotoFile,
+  tryNativeFileShare,
+} from '../lib/whatsappShare';
 
 /** @typedef {import('../components/ui').PreparedPhoto} PreparedPhoto */
 
@@ -23,7 +30,7 @@ const NON_DCC_CAPABILITIES = new Set([
 
 export default function JobsPage() {
   const { staff } = useStaffAuth();
-  const { roster, isLoading, refetch } = useStaffRoster();
+  const { roster, isLoading, refetch, dataUpdatedAt } = useStaffRoster();
   const { executeOrQueue, queue, retryItem, dismissFailedItem, syncing, isOnline } = useSync();
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -55,6 +62,12 @@ export default function JobsPage() {
   // Reference / Proof Photo Preview Dialog
   /** @type {[{ title: string, url: string } | null, Function]} */
   const [previewPhoto, setPreviewPhoto] = useState(null);
+
+  // WhatsApp Proof Share Modal & Local Optimistic Proof Map
+  /** @type {[import('../components/WhatsAppShareDialog').WhatsAppSharePayload | null, Function]} */
+  const [waShareData, setWaShareData] = useState(null);
+  /** @type {[Map<string, { photoUrl: string, completedAt: string, isNotPresent: boolean, createdAt: number }>, Function]} */
+  const [localProofByVehicle, setLocalProofByVehicle] = useState(() => new Map());
 
   // DCC proof modal state
   /** @type {[any, Function]} */
@@ -97,6 +110,34 @@ export default function JobsPage() {
 
   const dccJobs = roster?.dailyCarCleaning || [];
   const otherJobs = roster?.otherJobs || [];
+
+  // Reconcile optimistic local proof state whenever a fresh server roster arrives
+  // (e.g. supervisor re-opens a stop or day rolls over to pending)
+  useEffect(() => {
+    if (!dataUpdatedAt || roster?.source !== 'server' || localProofByVehicle.size === 0) return;
+    setLocalProofByVehicle((prev) => {
+      let changed = false;
+      const next = new Map(prev);
+      for (let i = 0; i < dccJobs.length; i += 1) {
+        const job = dccJobs[i];
+        const vehKey = String(job.vehicleId || job.id || i);
+        const lp = next.get(vehKey);
+        if (!lp || dataUpdatedAt < lp.createdAt) continue;
+        const st = String(job.status || '').toLowerCase();
+        const serverDone =
+          st === 'completed' ||
+          st === 'verified' ||
+          st === 'car_not_available' ||
+          Boolean(job.completedToday) ||
+          Boolean(job.carNotAvailable);
+        if (!serverDone) {
+          next.delete(vehKey);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [dataUpdatedAt, roster?.source, dccJobs, localProofByVehicle.size]);
   const hasOtherRoles =
     (staff?.serviceCapabilities || []).some((c) => NON_DCC_CAPABILITIES.has(String(c).toLowerCase())) ||
     otherJobs.length > 0;
@@ -185,6 +226,63 @@ export default function JobsPage() {
     setSpecialFormError('');
   }
 
+  /**
+   * Auto-triggers or manually launches WhatsApp image proof sharing with status caption.
+   * @param {{
+   *   job: any,
+   *   photoUrl: string,
+   *   preloaded?: { blob: Blob, file: File } | null,
+   *   isNotPresent: boolean,
+   *   completedAt?: string | null
+   * }} opts
+   */
+  async function launchDccWhatsAppShare({ job, photoUrl, preloaded = null, isNotPresent, completedAt = null }) {
+    if (!job || !photoUrl) {
+      toast.warning('Cleaning proof photo is not available to share.');
+      return;
+    }
+    const caption = buildDccShareCaption({
+      isNotPresent,
+      completedAt,
+      vehicle: job.vehicle,
+      customerName: job.customerName,
+    });
+
+    let activeBlob = preloaded?.blob || null;
+    let activeFile = preloaded?.file || null;
+
+    if (!activeFile) {
+      try {
+        const fetched = await fetchPhotoFile(photoUrl, job.vehicle);
+        activeBlob = fetched.blob;
+        activeFile = fetched.file;
+      } catch {
+        // Fallback dialog still opens with photoUrl & status caption
+      }
+    }
+
+    if (activeFile) {
+      const shareRes = await tryNativeFileShare({ file: activeFile, caption, requireMobile: true });
+      if (shareRes.status === 'shared') {
+        toast.success('Cleaning proof shared to WhatsApp!');
+        return;
+      }
+      if (shareRes.status === 'cancelled') {
+        return;
+      }
+    }
+
+    setWaShareData({
+      photoUrl,
+      caption,
+      isNotPresent,
+      customerName: job.customerName || 'Customer',
+      vehicle: job.vehicle || 'Vehicle',
+      blob: activeBlob,
+      file: activeFile,
+    });
+  }
+
   /** @param {React.FormEvent} e */
   async function submitDccCompletion(e) {
     e.preventDefault();
@@ -210,18 +308,22 @@ export default function JobsPage() {
     try {
       const gps = await getFastSoftGps(250);
       const completedAtDevice = new Date().toISOString();
-      const notes = [carNotPresent ? dccReason : '', dccNotes.trim()].filter(Boolean).join(': ');
+      const targetSnapshot = dccTarget;
+      const wasCarNotPresent = carNotPresent;
+      const preloadedShare = buildPhotoFileFromBase64(dccPhoto.base64, dccPhoto.mimeType || 'image/jpeg', targetSnapshot.vehicle);
+      const previewFallbackUrl = dccPhoto.previewUrl;
+      const notes = [wasCarNotPresent ? dccReason : '', dccNotes.trim()].filter(Boolean).join(': ');
       const payload = {
-        vehicleId: dccTarget.vehicleId,
-        customerId: dccTarget.customerId,
+        vehicleId: targetSnapshot.vehicleId,
+        customerId: targetSnapshot.customerId,
         staffId: staff.staffId,
         photoBase64: dccPhoto.base64,
         mimeType: dccPhoto.mimeType || 'image/jpeg',
         requirePhoto: true,
         completedAtDevice,
-        carNotPresent,
-        tag: carNotPresent ? 'car_not_present' : null,
-        status: carNotPresent ? 'car_not_present' : 'completed',
+        carNotPresent: wasCarNotPresent,
+        tag: wasCarNotPresent ? 'car_not_present' : null,
+        status: wasCarNotPresent ? 'car_not_present' : 'completed',
         notes,
         latitude: gps.latitude,
         longitude: gps.longitude,
@@ -234,7 +336,7 @@ export default function JobsPage() {
 
       const outcome = await executeOrQueue({
         kind: 'daily_clean',
-        label: `${dccTarget.customerName} (${dccTarget.vehicle || 'DCC'})`,
+        label: `${targetSnapshot.customerName} (${targetSnapshot.vehicle || 'DCC'})`,
         payload,
         onlineExecutor: (clientMutationId) =>
           postStaffAction('recordDailyCleanWithPhoto', { ...payload, clientMutationId }),
@@ -250,10 +352,28 @@ export default function JobsPage() {
       setDccNotes('');
       setDccFormError('');
       if (outcome.syncState === 'server_confirmed') {
-        toast.success(carNotPresent ? 'Exception confirmed by server.' : 'Daily clean confirmed by server!');
+        const confirmedPhotoUrl = outcome.res?.photoUrl || previewFallbackUrl;
+        setLocalProofByVehicle((prev) => {
+          const next = new Map(prev);
+          next.set(vehKey, {
+            photoUrl: confirmedPhotoUrl,
+            completedAt: completedAtDevice,
+            isNotPresent: wasCarNotPresent,
+            createdAt: Date.now(),
+          });
+          return next;
+        });
+        toast.success(wasCarNotPresent ? 'Exception confirmed by server.' : 'Daily clean confirmed by server!');
         queryClient.invalidateQueries({ queryKey: ['staff-data'] });
+        await launchDccWhatsAppShare({
+          job: targetSnapshot,
+          photoUrl: confirmedPhotoUrl,
+          preloaded: preloadedShare,
+          isNotPresent: wasCarNotPresent,
+          completedAt: completedAtDevice,
+        });
       } else {
-        toast.info('Saved locally — waiting for sync when online.');
+        toast.info('Saved locally — share to WhatsApp once synced online.');
       }
     } catch (/** @type {any} */ err) {
       // Never close the dialog or advance the job when photo upload / save fails
@@ -547,8 +667,10 @@ export default function JobsPage() {
               const syncWaiting = Boolean(queued && !syncFailed);
               const st = String(job.status || '').toLowerCase();
               const isStopped = Boolean(job.isStopped || String(job.serviceStatus || '').toLowerCase() === 'stopped');
-              const isDone = st === 'completed' || st === 'verified' || job.completedToday;
-              const isCarMissing = st === 'car_not_available' || job.carNotAvailable;
+              const localProof = localProofByVehicle.get(vehKey);
+              const proofPhotoUrl = job.photoUrl || localProof?.photoUrl || '';
+              const isDone = st === 'completed' || st === 'verified' || job.completedToday || Boolean(localProof);
+              const isCarMissing = st === 'car_not_available' || job.carNotAvailable || Boolean(localProof?.isNotPresent);
               const telHref = safeTelHref(job.customerPhone || job.customerNumber || job.phone);
 
               const badgeLabel = syncFailed
@@ -656,7 +778,7 @@ export default function JobsPage() {
                         ? 'Retake & Save Proof'
                         : 'Capture Proof'}
                     </Button>
-                    {(job.photoUrl || job.vehiclePhotoUrl) && (
+                    {(proofPhotoUrl || job.vehiclePhotoUrl) && (
                       <Button
                         variant="secondary"
                         size="md"
@@ -664,11 +786,29 @@ export default function JobsPage() {
                         aria-label="View car or proof photo"
                         onClick={() =>
                           setPreviewPhoto({
-                            title: job.photoUrl ? `${job.customerName} — Proof Photo` : `${job.customerName} — Vehicle Photo`,
-                            url: job.photoUrl || job.vehiclePhotoUrl,
+                            title: proofPhotoUrl ? `${job.customerName} — Proof Photo` : `${job.customerName} — Vehicle Photo`,
+                            url: proofPhotoUrl || job.vehiclePhotoUrl,
                           })
                         }
                       />
+                    )}
+                    {!isStopped && (isDone || isCarMissing) && proofPhotoUrl && (
+                      <Button
+                        variant="success"
+                        size="md"
+                        icon="share"
+                        aria-label="Share proof to WhatsApp"
+                        onClick={() =>
+                          launchDccWhatsAppShare({
+                            job,
+                            photoUrl: proofPhotoUrl,
+                            isNotPresent: isCarMissing,
+                            completedAt: job.completedAt || localProof?.completedAt || null,
+                          })
+                        }
+                      >
+                        WhatsApp
+                      </Button>
                     )}
                     {telHref && (
                       <a href={telHref}>
@@ -852,6 +992,12 @@ export default function JobsPage() {
           />
         )}
       </Dialog>
+
+      {/* WhatsApp Proof Group Share Dialog */}
+      <WhatsAppShareDialog
+        shareData={waShareData}
+        onClose={() => setWaShareData(null)}
+      />
 
       {/* DCC Proof Capture / Car Not Present Dialog */}
       <Dialog

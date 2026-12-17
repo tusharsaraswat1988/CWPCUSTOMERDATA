@@ -343,8 +343,11 @@ async function runBrowserFlowTests() {
         if (failDccUpload) {
           return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ success: false, error: 'Photo upload failed: invalid image' }) });
         }
-        dccJobs[0].status = 'completed';
+        const jobStatus = body.status || (body.isNotPresent ? 'car_not_available' : 'completed');
+        dccJobs[0].status = jobStatus;
         dccJobs[0].completedToday = true;
+        dccJobs[0].photoUrl = 'https://cdn.example.com/dcc.jpg';
+        dccJobs[0].completedAt = new Date().toISOString();
         return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, photoUrl: 'https://cdn.example.com/dcc.jpg' }) });
       }
 
@@ -421,7 +424,7 @@ async function runBrowserFlowTests() {
     await page.waitForSelector('text=Unsupported file type');
     console.log('  PASS: B. Invalid non-image file shows immediate inline error inside dialog');
 
-    // C. Jobs -> DCC valid image, server photo upload fails -> modal stays OPEN, inline error visible, job NOT pushed!
+    // C. Jobs -> DCC valid image, server photo upload fails -> modal stays OPEN, inline error visible, job NOT pushed, NO WhatsApp auto-trigger!
     await page.setInputFiles('#dcc-proof-form input[type="file"]', {
       name: 'clean.png',
       mimeType: 'image/png',
@@ -431,11 +434,20 @@ async function runBrowserFlowTests() {
     await page.click('button:has-text("Confirm & Save")');
     await page.waitForSelector('dialog[open] >> text=Photo upload failed: invalid image');
     assert.strictEqual(dccJobs[0].completedToday, false, 'DCC job must NOT be marked completed when upload fails');
-    // Retry now with failDccUpload = false -> succeeds without re-picking photo!
+    assert.strictEqual(await page.locator('text=Send Proof to WhatsApp Group').count(), 0, 'WhatsApp dialog must NOT auto-open on upload failure');
+    // Retry now with failDccUpload = false -> succeeds without re-picking photo and auto-opens WhatsApp share dialog!
     failDccUpload = false;
     await page.click('button:has-text("Confirm & Save")');
     await page.waitForSelector('text=Server confirmed');
-    console.log('  PASS: C. DCC upload error keeps modal open + photo preserved + job not pushed; retry succeeds');
+    await page.waitForSelector('dialog[open] >> text=Send Proof to WhatsApp Group');
+    const waDialogText = await page.locator('dialog[open]').innerText();
+    assert.ok(waDialogText.includes('Status : Car Cleaned'), 'WhatsApp dialog must show Car Cleaned status caption');
+    await page.click('dialog[open] button:has-text("Done")');
+    await page.waitForSelector('button:has-text("WhatsApp")');
+    await page.locator('button:has-text("WhatsApp")').first().click();
+    await page.waitForSelector('dialog[open] >> text=Send Proof to WhatsApp Group');
+    await page.click('dialog[open] button:has-text("Done")');
+    console.log('  PASS: C. DCC upload error keeps modal open + photo preserved + no WhatsApp trigger; retry succeeds & opens WhatsApp share');
 
     // D. Special Jobs -> Accept -> Start -> Upload fails -> Complete NEVER called!
     await page.click('button:has-text("Service Jobs")');
@@ -471,9 +483,10 @@ async function runBrowserFlowTests() {
     assert.deepStrictEqual(completeCallsAfterSuccess[0].body.afterPhotoUrls, ['https://cdn.example.com/after.jpg']);
     console.log('  PASS: D. Special Job 2-step upload blocks completion on upload error and sends confirmed URLs on retry');
 
-    // E. Offline sync failure recovery: Today doesn't mark Done Today, Jobs enables Retake Photo
+    // E. Offline sync failure recovery: Today doesn't mark Done Today, Jobs enables Retake Photo, and offline save does NOT auto-trigger WhatsApp
     dccJobs[0].status = 'pending';
     dccJobs[0].completedToday = false;
+    dccJobs[0].photoUrl = null;
     await page.click('button:has-text("Daily Route")');
     await page.click('button:has-text("Refresh")');
     await page.waitForSelector('button:has-text("Capture Proof")');
@@ -490,6 +503,7 @@ async function runBrowserFlowTests() {
     await page.waitForSelector('text=Ready ·');
     await page.click('button:has-text("Save Offline")');
     await page.waitForSelector('text=Waiting for sync');
+    assert.strictEqual(await page.locator('text=Send Proof to WhatsApp Group').count(), 0, 'Offline save must NOT auto-open WhatsApp dialog');
 
     await context.setOffline(false);
     await page.evaluate(() => window.dispatchEvent(new Event('online')));
@@ -499,6 +513,47 @@ async function runBrowserFlowTests() {
     await page.click('a:has-text("Today")');
     await page.waitForSelector('text=0 / 1 (0%)');
     console.log('  PASS: E. sync_failed item is NOT counted as Done Today and exposes Retake Photo recovery');
+
+    // F. Mobile navigator.share auto-trigger on online Car Not Available completion
+    dccJobs[0].status = 'pending';
+    dccJobs[0].completedToday = false;
+    dccJobs[0].photoUrl = null;
+    await page.click('a:has-text("Jobs")');
+    await page.click('button:has-text("Refresh")');
+    await page.waitForSelector('button:has-text("Retake & Save Proof")');
+    await page.evaluate(() => {
+      window.__waShares = [];
+      Object.defineProperty(navigator, 'userAgent', {
+        value: 'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36',
+        configurable: true,
+      });
+      navigator.canShare = (data) => Boolean(data && Array.isArray(data.files) && data.files.length > 0);
+      navigator.share = async (data) => {
+        window.__waShares.push({
+          text: data.text || '',
+          fileCount: Array.isArray(data.files) ? data.files.length : 0,
+          fileType: data.files?.[0]?.type || '',
+          fileName: data.files?.[0]?.name || '',
+        });
+      };
+    });
+    await page.locator('button:has-text("Retake & Save Proof")').first().click();
+    await page.check('#dcc-proof-form input[type="checkbox"]');
+    await page.setInputFiles('#dcc-proof-form input[type="file"]', {
+      name: 'missing.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from(TINY_PNG_BASE64, 'base64'),
+    });
+    await page.waitForSelector('text=Ready ·');
+    await page.click('button:has-text("Confirm & Save")');
+    await page.waitForSelector('text=Car Not Present');
+    await page.waitForFunction(() => Array.isArray(window.__waShares) && window.__waShares.length === 1);
+    const shareCalls = await page.evaluate(() => window.__waShares);
+    assert.strictEqual(shareCalls[0].fileCount, 1, 'navigator.share must receive 1 proof image File');
+    assert.ok(shareCalls[0].text.includes('Status : Car Not Available'), `Expected Car Not Available caption, got: ${shareCalls[0].text}`);
+    assert.ok(shareCalls[0].text.includes('MH12XY9999'), 'Caption must include vehicle number');
+    await page.waitForSelector('button:has-text("WhatsApp")');
+    console.log('  PASS: F. Online Car Not Available auto-triggers native navigator.share with photo File & status caption');
 
     console.log('\nALL STAFF PHOTO UPLOAD FAIL-CLOSED QA CHECKS PASSED!');
   } finally {

@@ -87,6 +87,7 @@ export function scrubRosterForOffline(rawData, staffKey) {
       isStopped: Boolean(j.isStopped),
       stoppedReason: j.stoppedReason || '',
       completedToday: Boolean(j.completedToday),
+      completedAt: j.completedAt || j.completed_at || null,
       carNotAvailable: Boolean(j.carNotAvailable || j.status === 'car_not_available'),
       stopOrder: j.stopOrder ?? j.sequenceOrder ?? null,
       scheduledDate: j.scheduledDate || '',
