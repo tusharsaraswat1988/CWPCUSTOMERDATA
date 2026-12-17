@@ -601,7 +601,7 @@ async function markCarNotAvailable(params, client = null) {
 
 async function updateStatusByAdmin(id, { status, adminNotes = null } = {}, client = null) {
   const runner = client || db;
-  const allowed = ['auto_generated', 'completed', 'car_not_available', 'missed'];
+  const allowed = ['auto_generated', 'completed', 'car_not_available', 'customer_skipped', 'missed'];
   if (!allowed.includes(status)) {
     throw new Error(`Invalid DCC job status '${status}'.`);
   }
@@ -609,7 +609,11 @@ async function updateStatusByAdmin(id, { status, adminNotes = null } = {}, clien
     `UPDATE public.dcc_daily_jobs
      SET status = $2::varchar,
          admin_notes = COALESCE($3, admin_notes),
-         completed_at = CASE WHEN $2::varchar IN ('completed', 'car_not_available') THEN COALESCE(completed_at, CURRENT_TIMESTAMP) ELSE completed_at END,
+         completed_at = CASE
+           WHEN $2::varchar IN ('completed', 'car_not_available', 'customer_skipped') THEN COALESCE(completed_at, CURRENT_TIMESTAMP)
+           WHEN $2::varchar IN ('auto_generated', 'missed') THEN NULL
+           ELSE completed_at
+         END,
          updated_at = CURRENT_TIMESTAMP
      WHERE id = $1
      RETURNING *`,

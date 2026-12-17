@@ -216,16 +216,9 @@ export default function PricingPackagesPage() {
                 toast.warning('Select a package first.');
                 return;
               }
-              const selectedPkg = packages.find((p) => String(p.id) === String(quotePkgId));
-              const resolvedRate = selectedPkg
-                ? (quoteSegment === '5_plus_seater'
-                    ? (selectedPkg.price_5_plus_seater ?? selectedPkg.price_5_seater ?? selectedPkg.price)
-                    : (selectedPkg.price_5_seater ?? selectedPkg.price))
-                : undefined;
               quoteMutation.mutate({
                 packageVersionId: quotePkgId,
                 vehicleSegment: quoteSegment,
-                unitPrice: resolvedRate != null ? Number(resolvedRate) : undefined,
               });
             }}
             className="space-y-4"

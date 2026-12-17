@@ -1,16 +1,16 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   restRequest,
   formatCurrency,
   formatIstDateTime,
-  extractIstDate,
 } from '../lib/apiClient';
 import { useAuth } from '../lib/authContext';
 import {
   Button,
   Card,
   DataTable,
+  Dialog,
   Drawer,
   Input,
   KpiCard,
@@ -47,9 +47,13 @@ export default function PayrollPage() {
 
   const [activeTab, setActiveTab] = useState('overview');
   const [selectedRunId, setSelectedRunId] = useState(null);
+  const [newRunOpen, setNewRunOpen] = useState(false);
+  const [runPeriodCode, setRunPeriodCode] = useState(() => `PAY-${new Date().toISOString().slice(0, 7)}`);
+  const [runStartDate, setRunStartDate] = useState(() => `${new Date().toISOString().slice(0, 7)}-01`);
+  const [runEndDate, setRunEndDate] = useState(() => new Date().toISOString().slice(0, 10));
 
-  // D-09 Training Pay Configuration form state
-  const [tpBuId, setTpBuId] = useState('VNS-HQ');
+  // D-09 Training Pay Configuration form state (UUID-backed via /api/v1/org/business-units)
+  const [tpBuId, setTpBuId] = useState('');
   const [tpCityId, setTpCityId] = useState('');
   const [tpStaffId, setTpStaffId] = useState('');
   const [tpCategory, setTpCategory] = useState('cleaner');
@@ -59,6 +63,19 @@ export default function PayrollPage() {
   const [tpEffectiveFrom, setTpEffectiveFrom] = useState(() => new Date().toISOString().slice(0, 10));
   const [tpEffectiveTo, setTpEffectiveTo] = useState('');
   const [tpFormError, setTpFormError] = useState('');
+
+  const buQuery = useQuery({
+    queryKey: ['payroll-business-units'],
+    queryFn: () => restRequest('/api/v1/org/business-units'),
+    enabled: canViewPayroll,
+    staleTime: 120_000,
+  });
+  const businessUnits = useMemo(() => buQuery.data?.businessUnits || [], [buQuery.data]);
+  useEffect(() => {
+    if (!tpBuId && businessUnits.length > 0) {
+      setTpBuId(businessUnits[0].id);
+    }
+  }, [tpBuId, businessUnits]);
 
   // Strict frontend defense-in-depth (backend also enforces assertPermission)
   const rulesQuery = useQuery({
@@ -124,11 +141,21 @@ export default function PayrollPage() {
     retry: false,
   });
 
+  const createRunMutation = useMutation({
+    mutationFn: (body) => restRequest('/api/v1/payroll/runs', { method: 'POST', body }),
+    onSuccess: () => {
+      toast.success('Payroll run created.');
+      setNewRunOpen(false);
+      queryClient.invalidateQueries({ queryKey: ['admin-payroll-runs'] });
+    },
+    onError: (err) => toast.error(err.message || 'Failed to create payroll run.'),
+  });
+
   const runActionMutation = useMutation({
-    mutationFn: ({ runId, action }) =>
+    mutationFn: ({ runId, action, body = {} }) =>
       restRequest(`/api/v1/payroll/runs/${encodeURIComponent(runId)}/${action}`, {
         method: 'POST',
-        body: {},
+        body,
       }),
     onSuccess: (_res, vars) => {
       toast.success(`Payroll run ${vars.action} succeeded.`);
@@ -264,11 +291,14 @@ export default function PayrollPage() {
                   </div>
                 ) : null}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                  <Input
-                    label="Business Unit ID"
+                  <Select
+                    label="Business Unit"
                     value={tpBuId}
                     onChange={(e) => setTpBuId(e.target.value)}
-                    placeholder="e.g. VNS-HQ"
+                    options={[
+                      { value: '', label: 'Select Business Unit...' },
+                      ...businessUnits.map((b) => ({ value: b.id, label: `${b.name} (${b.code})` })),
+                    ]}
                     required
                   />
                   <Select
@@ -404,8 +434,8 @@ export default function PayrollPage() {
                 ]}
                 rows={rules}
                 loading={rulesQuery.isLoading}
-                emptyMessage="No compensation rules recorded in PostgreSQL yet."
-                rowKey={(r, idx) => r.id || idx}
+                emptyTitle="No compensation rules configured yet"
+                keyField="id"
               />
             )}
           </Card>
@@ -421,15 +451,25 @@ export default function PayrollPage() {
               ]}
               rows={compAuditQuery.data?.events || []}
               loading={compAuditQuery.isLoading}
-              emptyMessage="No configuration audit events recorded yet."
-              rowKey={(e) => e.id}
+              emptyTitle="No configuration audit events recorded yet"
+              keyField="id"
             />
           </Card>
         </div>
       ) : null}
 
       {activeTab === 'runs' ? (
-        <Card title="Payroll Runs & Settlement Workflow" subtitle="Server-enforced lifecycle: Draft -> Calculate -> Submit -> Approve -> Finalize -> Settle">
+        <Card
+          title="Payroll Runs & Settlement Workflow"
+          subtitle="Server-enforced lifecycle: Draft -> Calculate -> Submit -> Approve -> Finalize -> Settle"
+          actions={
+            canCalculate ? (
+              <Button size="sm" variant="primary" icon="add" onClick={() => setNewRunOpen(true)}>
+                New Payroll Run
+              </Button>
+            ) : null
+          }
+        >
           {runsQuery.isError ? (
             <div className="p-4 rounded-xl border border-rose-200 bg-rose-50 text-sm text-rose-800">
               Unable to load payroll runs: {runsQuery.error?.message || 'Unavailable'}
@@ -437,55 +477,110 @@ export default function PayrollPage() {
           ) : (
             <DataTable
               columns={[
-                { key: 'period', label: 'Period', render: (r) => <span className="font-mono text-xs font-semibold">{r.periodLabel || r.period || r.id}</span> },
-                { key: 'bu', label: 'Business Unit', render: (r) => <span className="text-xs">{r.businessUnitId || r.business_unit_id || '—'}</span> },
+                { key: 'period', label: 'Period', render: (r) => <span className="font-mono text-xs font-semibold">{r.periodLabel || r.periodCode || r.period_code || r.id}</span> },
+                { key: 'bu', label: 'Business Unit', render: (r) => <span className="text-xs">{businessUnits.find((b) => b.id === (r.businessUnitId || r.business_unit_id))?.name || r.businessUnitId || r.business_unit_id || '—'}</span> },
                 { key: 'status', label: 'Status', render: (r) => <StatusBadge label={r.status || 'draft'} tone={runTone(r.status)} dot /> },
-                { key: 'net', label: 'Total Net Payable', render: (r) => <span className="font-semibold">{r.totalNetPayable !== undefined ? formatCurrency(r.totalNetPayable) : '—'}</span> },
+                { key: 'net', label: 'Total Net Payable', render: (r) => <span className="font-semibold">{(r.totalNetPayable ?? r.total_net_payable) !== undefined ? formatCurrency(r.totalNetPayable ?? r.total_net_payable) : '—'}</span> },
                 {
                   key: 'actions',
                   label: 'Actions',
-                  render: (r) => (
-                    <div className="flex flex-wrap gap-1.5">
-                      <Button size="sm" variant="secondary" onClick={() => setSelectedRunId(r.id)}>
-                        Audit & Details
-                      </Button>
-                      {canCalculate ? (
-                        <Button size="sm" variant="ghost" onClick={() => runActionMutation.mutate({ runId: r.id, action: 'calculate' })}>
-                          Calculate
+                  render: (r) => {
+                    const st = String(r.status || 'draft').toLowerCase();
+                    return (
+                      <div className="flex flex-wrap gap-1.5">
+                        <Button size="sm" variant="secondary" onClick={() => setSelectedRunId(r.id)}>
+                          Audit & Details
                         </Button>
-                      ) : null}
-                      {canApprove ? (
-                        <Button size="sm" variant="ghost" onClick={() => runActionMutation.mutate({ runId: r.id, action: 'approve' })}>
-                          Approve
-                        </Button>
-                      ) : null}
-                      {canFinalize ? (
-                        <Button size="sm" variant="ghost" onClick={() => runActionMutation.mutate({ runId: r.id, action: 'finalize' })}>
-                          Finalize
-                        </Button>
-                      ) : null}
-                      {canSettle ? (
-                        <Button size="sm" variant="ghost" onClick={() => runActionMutation.mutate({ runId: r.id, action: 'settle' })}>
-                          Settle
-                        </Button>
-                      ) : null}
-                      {canReverse ? (
-                        <Button size="sm" variant="danger" onClick={() => runActionMutation.mutate({ runId: r.id, action: 'reverse' })}>
-                          Reverse
-                        </Button>
-                      ) : null}
-                    </div>
-                  ),
+                        {canCalculate && ['draft', 'calculated'].includes(st) ? (
+                          <Button size="sm" variant="ghost" onClick={() => runActionMutation.mutate({ runId: r.id, action: 'calculate' })}>
+                            Calculate
+                          </Button>
+                        ) : null}
+                        {canCalculate && st === 'calculated' ? (
+                          <Button size="sm" variant="ghost" onClick={() => runActionMutation.mutate({ runId: r.id, action: 'submit' })}>
+                            Submit
+                          </Button>
+                        ) : null}
+                        {canApprove && st === 'pending_approval' ? (
+                          <Button size="sm" variant="ghost" onClick={() => runActionMutation.mutate({ runId: r.id, action: 'approve' })}>
+                            Approve
+                          </Button>
+                        ) : null}
+                        {canFinalize && st === 'approved' ? (
+                          <Button size="sm" variant="ghost" onClick={() => runActionMutation.mutate({ runId: r.id, action: 'finalize' })}>
+                            Finalize
+                          </Button>
+                        ) : null}
+                        {canReverse && ['calculated', 'pending_approval', 'approved', 'finalized'].includes(st) ? (
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            onClick={() => {
+                              const reason = window.prompt('Enter reversal reason:');
+                              if (reason && reason.trim()) {
+                                runActionMutation.mutate({ runId: r.id, action: 'reverse', body: { reason: reason.trim() } });
+                              }
+                            }}
+                          >
+                            Reverse
+                          </Button>
+                        ) : null}
+                      </div>
+                    );
+                  },
                 },
               ]}
               rows={runs}
               loading={runsQuery.isLoading}
-              emptyMessage="No payroll runs recorded in PostgreSQL yet."
-              rowKey={(r) => r.id}
+              emptyTitle="No payroll runs recorded yet"
+              keyField="id"
             />
           )}
         </Card>
       ) : null}
+
+      <Dialog
+        open={newRunOpen}
+        onClose={() => setNewRunOpen(false)}
+        title="Create Payroll Run"
+        subtitle="Creates a draft payroll period for calculation and approval"
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setNewRunOpen(false)}>Cancel</Button>
+            <Button
+              variant="primary"
+              loading={createRunMutation.isPending}
+              onClick={() =>
+                createRunMutation.mutate({
+                  businessUnitId: tpBuId || businessUnits[0]?.id,
+                  periodCode: runPeriodCode.trim(),
+                  startDate: runStartDate,
+                  endDate: runEndDate,
+                })
+              }
+            >
+              Create Run
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          <Select
+            label="Business Unit"
+            value={tpBuId}
+            onChange={(e) => setTpBuId(e.target.value)}
+            options={[
+              { value: '', label: 'Select Business Unit...' },
+              ...businessUnits.map((b) => ({ value: b.id, label: `${b.name} (${b.code})` })),
+            ]}
+          />
+          <Input label="Period Code" value={runPeriodCode} onChange={(e) => setRunPeriodCode(e.target.value)} required />
+          <div className="grid grid-cols-2 gap-3">
+            <Input label="Start Date" type="date" value={runStartDate} onChange={(e) => setRunStartDate(e.target.value)} required />
+            <Input label="End Date" type="date" value={runEndDate} onChange={(e) => setRunEndDate(e.target.value)} required />
+          </div>
+        </div>
+      </Dialog>
 
       {activeTab === 'permissions' ? (
         <Card title="D-17 Payroll Permission Visibility" subtitle="Enforced at backend router and React layer">

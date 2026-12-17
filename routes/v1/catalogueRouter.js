@@ -173,6 +173,14 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
     }
     const versionId = decodeURIComponent(pubAddonMatch[1]);
     const body = await readJsonBody(req);
+    if (usePg) {
+      const r = await db.query(
+        `UPDATE public.addon_versions SET status = 'published', published_at = CURRENT_TIMESTAMP, published_by = $1 WHERE id = $2 RETURNING *`,
+        [actorName, versionId]
+      );
+      if (!r.rows[0]) return sendError(res, 'Add-on version not found', 404, 'NOT_FOUND');
+      return sendSuccess(res, { version: r.rows[0] });
+    }
     const version = cat.publishAddonVersion(versionId, { actor: actorName, supersedeOverlapping: !!body.supersedeOverlapping });
     return sendSuccess(res, { version });
   }
@@ -184,18 +192,36 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
     if (body.cityId) {
       orgScopeService.assertCityAccess(scope, body.cityId, body.businessUnitId || null);
     }
-    const pkgVer = body.packageVersionId ? cat.store.packageVersions.get(body.packageVersionId) : null;
-    const svcVer = body.serviceVersionId ? cat.store.serviceVersions.get(body.serviceVersionId) : null;
-    const addonItems = (body.addons || []).map((a) => ({
-      version: cat.store.addonVersions.get(a.addonVersionId),
-      quantity: a.quantity
-    }));
+    let pkgVer = null;
+    let svcVer = null;
+    let addonItems = [];
+    let solarTiers = body.solarTiers || [];
+    if (usePg) {
+      const loaded = await catPg.loadQuoteCatalogueEntities({
+        packageVersionId: body.packageVersionId || null,
+        serviceVersionId: body.serviceVersionId || null,
+        addons: body.addons || []
+      });
+      pkgVer = loaded.packageVersion;
+      svcVer = loaded.serviceVersion;
+      addonItems = loaded.addons;
+      if (!solarTiers.length && loaded.solarTiers.length) {
+        solarTiers = loaded.solarTiers;
+      }
+    } else {
+      pkgVer = body.packageVersionId ? cat.store.packageVersions.get(body.packageVersionId) : null;
+      svcVer = body.serviceVersionId ? cat.store.serviceVersions.get(body.serviceVersionId) : null;
+      addonItems = (body.addons || []).map((a) => ({
+        version: cat.store.addonVersions.get(a.addonVersionId),
+        quantity: a.quantity
+      }));
+    }
 
     const quote = pricingService.calculateQuote({
       packageVersion: pkgVer,
       serviceVersion: svcVer,
       addons: addonItems,
-      solarTiers: body.solarTiers || [],
+      solarTiers,
       cityId: body.cityId || null,
       zoneId: body.zoneId || null,
       vehicleSegment: body.vehicleSegment || '5_seater',
@@ -207,7 +233,7 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
       solarPolicy: body.solarPolicy || { mode: 'single_slab', isAmc: false },
       clientSuppliedPrice: body.unitPrice ?? body.totalAmount ?? body.packagePrice
     });
-    return sendSuccess(res, { quote });
+    return sendSuccess(res, { quote, persistenceMode: usePg ? 'postgresql' : 'memory' });
   }
 
   // GET /api/v1/catalogue/entitlements/customer/:customerId
@@ -336,6 +362,36 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
   if (method === 'POST' && subPath === '/entitlements/issue') {
     orgScopeService.assertPermission(scope, 'ops.bookings.manage');
     const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
+    if (usePg) {
+      const custRes = await db.query(`SELECT id, business_unit_id, city_id FROM public.customers WHERE id = $1 LIMIT 1`, [body.customerId]);
+      const cust = custRes.rows[0];
+      if (!cust) return sendError(res, 'Customer not found', 404, 'NOT_FOUND');
+      const buId = body.businessUnitId || cust.business_unit_id || null;
+      const cityId = body.cityId || cust.city_id || null;
+      if (buId) orgScopeService.assertBusinessUnitAccess(scope, buId);
+      if (cityId) orgScopeService.assertCityAccess(scope, cityId, buId);
+      const validDays = Number(body.validityDays || 30);
+      const validTo = body.validTo || new Date(Date.now() + validDays * 86400 * 1000).toISOString();
+      const result = await catPg.issueEntitlementAccount({
+        saleReference: body.saleReference,
+        customerId: body.customerId,
+        businessUnitId: buId,
+        cityId,
+        serviceId: body.serviceId || null,
+        assetId: body.assetId || null,
+        packageId: body.packageId || null,
+        packageVersionId: body.packageVersionId || null,
+        purchasedQty: body.purchasedQty || body.quantity || 1,
+        validFrom: body.validFrom || null,
+        validTo,
+        pricingSnapshot: body.pricingQuote || body.pricingSnapshot || {},
+        actor: actorName,
+        reason: body.reason || 'Package entitlement issued',
+        idempotencyKey
+      });
+      return sendSuccess(res, result, 201);
+    }
     const pkgVer = body.packageVersionId ? cat.store.packageVersions.get(body.packageVersionId) : null;
     const result = ent.issueEntitlements({
       saleReference: body.saleReference,
@@ -359,6 +415,18 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
     const accountId = decodeURIComponent(consumeMatch[1]);
     const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey;
+    if (usePg) {
+      const result = await catPg.applyEntitlementEvent({
+        entitlementAccountId: accountId,
+        eventType: 'consume',
+        quantity: body.qty || 1,
+        workOccurrenceId: body.workOccurrenceId || null,
+        idempotencyKey: idempotencyKey || null,
+        actor: actorName,
+        reason: body.reason || 'Entitlement consumed'
+      });
+      return sendSuccess(res, result);
+    }
     const result = ent.consumeCredit({
       accountId,
       qty: body.qty || 1,
@@ -380,6 +448,18 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
     const accountId = decodeURIComponent(reverseMatch[1]);
     const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey;
+    if (usePg) {
+      const result = await catPg.applyEntitlementEvent({
+        entitlementAccountId: accountId,
+        eventType: 'reverse',
+        quantity: body.qty || 1,
+        workOccurrenceId: body.workOccurrenceId || null,
+        idempotencyKey: idempotencyKey || null,
+        actor: actorName,
+        reason: body.reason || 'Admin reversal'
+      });
+      return sendSuccess(res, result);
+    }
     const result = ent.reverseConsumption({
       accountId,
       qty: body.qty || 1,

@@ -4451,7 +4451,10 @@ async function handleHttpRequest(req, res) {
               geofenceFilter: payload.geofenceFilter || 'all'
             });
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify(result));
+            return res.end(JSON.stringify({
+              ...result,
+              records: Array.isArray(result.records) ? result.records : (result.logs || [])
+            }));
           } catch (err) {
             res.writeHead(500, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: err.message }));
@@ -5595,6 +5598,13 @@ async function handleHttpRequest(req, res) {
         // Admin: Delete Staff Member
         if (payload.action === 'deleteStaffMember') {
           const staffId = (payload.id || payload.staffId || payload.staffCode || '').toString().trim();
+          const staffDelAuth = await enforceStaffAdminAction('staff.manage', {
+            targetStaffRef: staffId || null
+          });
+          if (!staffDelAuth.ok) {
+            res.writeHead(staffDelAuth.status || 403, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, code: 'ROLE_PERMISSION_DENIED', error: staffDelAuth.error }));
+          }
           const adminActor = getAdminActor();
           if (isNeonConfigured()) {
             try {
@@ -6910,32 +6920,59 @@ async function handleHttpRequest(req, res) {
 
           if (isNeonConfigured()) {
             try {
-              const allowed = ['auto_generated', 'completed', 'car_not_available', 'missed'];
+              const allowed = ['auto_generated', 'completed', 'car_not_available', 'customer_skipped', 'missed'];
               if (!allowed.includes(payload.status)) {
                 res.writeHead(400, { 'Content-Type': 'application/json' });
                 return res.end(JSON.stringify({ success: false, error: `Invalid DCC status '${payload.status}'.` }));
               }
-              const adminScope = await resolvePostApiAdminScope(centralAuth && centralAuth.adminSess);
-              if (adminScope && !adminScope.isSuperadmin) {
-                const scopeRowRes = await db.query(
-                  `SELECT d.id, d.route_id, d.assigned_staff_id
-                   FROM public.dcc_daily_jobs d
-                   WHERE d.id = $1 LIMIT 1`,
-                  [targetReportId]
-                );
-                const scopeRow = scopeRowRes.rows[0];
-                if (!scopeRow) {
-                  res.writeHead(404, { 'Content-Type': 'application/json' });
-                  return res.end(JSON.stringify({ success: false, error: 'DCC job not found' }));
-                }
-                if (isRecordOutsideAdminScope(adminScope, scopeRow)) {
-                  res.writeHead(403, { 'Content-Type': 'application/json' });
-                  return res.end(JSON.stringify({ success: false, code: 'ORG_SCOPE_DENIED', error: 'Forbidden: DCC job is outside your assigned organizational or route scope' }));
-                }
+              const overrideReason = String(payload.reason || payload.adminNotes || '').trim();
+              if (!overrideReason) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, code: 'OVERRIDE_REASON_REQUIRED', error: 'A mandatory reason is required for Admin DCC status overrides.' }));
               }
-              const updated = await repos.dccDailyJobs.updateStatusByAdmin(targetReportId, {
-                status: payload.status,
-                adminNotes: payload.reason || null
+              const adminScope = await resolvePostApiAdminScope(centralAuth && centralAuth.adminSess);
+              const existingRes = await db.query(
+                `SELECT d.*
+                 FROM public.dcc_daily_jobs d
+                 WHERE d.id = $1 LIMIT 1`,
+                [targetReportId]
+              );
+              const existingRow = existingRes.rows[0];
+              if (!existingRow) {
+                res.writeHead(404, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, error: 'DCC job not found' }));
+              }
+              if (adminScope && !adminScope.isSuperadmin && isRecordOutsideAdminScope(adminScope, existingRow)) {
+                res.writeHead(403, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, code: 'ORG_SCOPE_DENIED', error: 'Forbidden: DCC job is outside your assigned organizational or route scope' }));
+              }
+              const overrideActor = getAdminActor();
+              const updated = await db.withTransaction(async (client) => {
+                const row = await repos.dccDailyJobs.updateStatusByAdmin(targetReportId, {
+                  status: payload.status,
+                  adminNotes: overrideReason
+                }, client);
+                if (row && repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
+                  await repos.auditLogs.logChange({
+                    entityType: 'dcc_daily_job',
+                    entityId: targetReportId,
+                    action: 'DCC_STATUS_OVERRIDE',
+                    changedBy: overrideActor,
+                    beforeState: {
+                      status: existingRow.status,
+                      completedAt: existingRow.completed_at,
+                      adminNotes: existingRow.admin_notes || null
+                    },
+                    afterState: {
+                      status: row.status,
+                      completedAt: row.completed_at,
+                      reason: overrideReason,
+                      overrideActor,
+                      isManualOverride: true
+                    }
+                  }, client);
+                }
+                return row;
               });
               if (!updated) {
                 res.writeHead(404, { 'Content-Type': 'application/json' });
@@ -7811,7 +7848,10 @@ async function handleHttpRequest(req, res) {
               res.writeHead(400, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Service name is required' }));
             }
-            const svc = await repos.catalog.saveService({ id: d.id || null, category: d.category, name: String(d.name).trim(), description: d.description || null, price5Seater: d.price_5_seater ?? d.price5Seater ?? null, price5PlusSeater: d.price_5_plus_seater ?? d.price5PlusSeater ?? null, isActive: d.is_active !== false, sortOrder: d.sort_order ?? 0 });
+            const svcIsActive = d.is_active !== undefined
+              ? d.is_active !== false
+              : !['inactive', 'retired'].includes(String(d.status || '').toLowerCase());
+            const svc = await repos.catalog.saveService({ id: d.id || null, category: d.category, name: String(d.name).trim(), description: d.description || null, price5Seater: d.price_5_seater ?? d.price5Seater ?? null, price5PlusSeater: d.price_5_plus_seater ?? d.price5PlusSeater ?? null, isActive: svcIsActive, sortOrder: d.sort_order ?? 0 });
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: true, service: svc }));
           } catch (err) {
@@ -7897,7 +7937,10 @@ async function handleHttpRequest(req, res) {
               res.writeHead(400, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Addon name, price >= 0, and default_quantity >= 1 required' }));
             }
-            const addon = await repos.catalog.saveAddon({ id: d.id || null, name, price, defaultQuantity: qty, isActive: d.is_active !== false });
+            const addonIsActive = d.is_active !== undefined
+              ? d.is_active !== false
+              : !['inactive', 'retired'].includes(String(d.status || '').toLowerCase());
+            const addon = await repos.catalog.saveAddon({ id: d.id || null, name, price, defaultQuantity: qty, isActive: addonIsActive });
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: true, addon }));
           } catch (err) {
@@ -9580,6 +9623,14 @@ async function handleHttpRequest(req, res) {
               res.writeHead(401, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
             }
+            if (adminSess) {
+              const adminScope = await resolvePostApiAdminScope(adminSess);
+              const permEval = orgScopeService.evaluatePermission(adminScope, 'finance.payment.record', { businessUnitId: payload.businessUnitId || null });
+              if (!permEval.allowed) {
+                res.writeHead(403, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ success: false, code: 'ROLE_PERMISSION_DENIED', error: permEval.reason || 'Forbidden' }));
+              }
+            }
             if (adminSess && !(await repos.payments.checkAdminBusinessUnitAccess(adminSess, payload.businessUnitId))) {
               res.writeHead(403, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Forbidden: Business unit access denied' }));
@@ -9602,17 +9653,23 @@ async function handleHttpRequest(req, res) {
 
         if (payload.action === 'verifyStaffPayment') {
           try {
-            const adminSess = await resolveAdminSession(token);
+            const adminSess = centralAuth.adminSess || await resolveAdminSession(token);
             if (!adminSess) {
               res.writeHead(401, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
             }
             const existingPay = await repos.payments.findEffectivePaymentById(payload.paymentId);
+            const adminScope = await resolvePostApiAdminScope(adminSess);
+            const permEval = orgScopeService.evaluatePermission(adminScope, 'finance.payment.record', { businessUnitId: existingPay?.business_unit_id || null });
+            if (!permEval.allowed) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: 'ROLE_PERMISSION_DENIED', error: permEval.reason || 'Forbidden' }));
+            }
             if (existingPay && !(await repos.payments.checkAdminBusinessUnitAccess(adminSess, existingPay.business_unit_id))) {
               res.writeHead(403, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Forbidden: Business unit access denied' }));
             }
-            const actor = adminSess.username || adminSess.id || 'admin';
+            const actor = getAdminActor();
             const result = await paymentService.verifyStaffPayment(payload, actor);
             invalidateLiveCustomersCache();
             res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -9625,17 +9682,23 @@ async function handleHttpRequest(req, res) {
 
         if (payload.action === 'allocatePayment') {
           try {
-            const adminSess = await resolveAdminSession(token);
+            const adminSess = centralAuth.adminSess || await resolveAdminSession(token);
             if (!adminSess) {
               res.writeHead(401, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
             }
             const existingPay = await repos.payments.findEffectivePaymentById(payload.paymentId);
+            const adminScope = await resolvePostApiAdminScope(adminSess);
+            const permEval = orgScopeService.evaluatePermission(adminScope, 'finance.payment.record', { businessUnitId: existingPay?.business_unit_id || null });
+            if (!permEval.allowed) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: 'ROLE_PERMISSION_DENIED', error: permEval.reason || 'Forbidden' }));
+            }
             if (existingPay && !(await repos.payments.checkAdminBusinessUnitAccess(adminSess, existingPay.business_unit_id))) {
               res.writeHead(403, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Forbidden: Business unit access denied' }));
             }
-            const actor = adminSess.username || adminSess.id || 'admin';
+            const actor = getAdminActor();
             const result = await paymentService.allocatePayment(payload, actor);
             invalidateLiveCustomersCache();
             res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -9652,6 +9715,12 @@ async function handleHttpRequest(req, res) {
             if (!adminSess) {
               res.writeHead(401, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
+            }
+            const adminScope = await resolvePostApiAdminScope(adminSess);
+            const permEval = orgScopeService.evaluatePermission(adminScope, 'finance.allocation.reverse');
+            if (!permEval.allowed) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: 'ROLE_PERMISSION_DENIED', error: permEval.reason || 'Forbidden' }));
             }
             if (isNeonConfigured() && payload.allocationId) {
               const allocRes = await db.query(
@@ -9680,17 +9749,23 @@ async function handleHttpRequest(req, res) {
 
         if (payload.action === 'correctOrReversePayment') {
           try {
-            const adminSess = await resolveAdminSession(token);
+            const adminSess = centralAuth.adminSess || await resolveAdminSession(token);
             if (!adminSess) {
               res.writeHead(401, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
             }
             const existingPay = await repos.payments.findEffectivePaymentById(payload.paymentId);
+            const adminScope = await resolvePostApiAdminScope(adminSess);
+            const permEval = orgScopeService.evaluatePermission(adminScope, 'finance.allocation.reverse', { businessUnitId: existingPay?.business_unit_id || null });
+            if (!permEval.allowed) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: 'ROLE_PERMISSION_DENIED', error: permEval.reason || 'Forbidden' }));
+            }
             if (existingPay && !(await repos.payments.checkAdminBusinessUnitAccess(adminSess, existingPay.business_unit_id))) {
               res.writeHead(403, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify({ success: false, error: 'Forbidden: Business unit access denied' }));
             }
-            const actor = adminSess.username || adminSess.id || 'admin';
+            const actor = getAdminActor();
             const result = await paymentService.correctOrReversePayment(payload, actor);
             invalidateLiveCustomersCache();
             res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -10829,10 +10904,15 @@ async function handleHttpRequest(req, res) {
             }
           }
           const isAdminManual = Boolean(adminSess && (payload.adminManualOverride || payload.manualAdminEntry));
+          const overrideReason = String(payload.overrideReason || payload.reason || '').trim();
           if (isAdminManual) {
+            if (!overrideReason) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, code: 'OVERRIDE_REASON_REQUIRED', error: 'A mandatory reason is required for Admin manual job completion.' }));
+            }
             if (['completed', 'verified', 'cancelled'].includes(existingJob.status)) {
               res.writeHead(409, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ success: false, error: `Job is already in terminal status '${existingJob.status}'.` }));
+              return res.end(JSON.stringify({ success: false, code: 'JOB_ALREADY_COMPLETED', error: `Job is already in terminal status '${existingJob.status}'.` }));
             }
           } else if (existingJob.status !== 'in_progress') {
             res.writeHead(409, { 'Content-Type': 'application/json' });
@@ -10858,7 +10938,10 @@ async function handleHttpRequest(req, res) {
           }
 
           const completedAt = payload.completedAt || payload.completedAtDevice || new Date().toISOString();
-          const notes = (payload.notes || payload.completionNotes || '').trim();
+          const rawNotes = (payload.notes || payload.completionNotes || '').trim();
+          const notes = isAdminManual
+            ? `[ADMIN OVERRIDE: ${overrideReason}]${payload.customerConfirmed ? ' [Customer Confirmed]' : ''}${rawNotes ? ' ' + rawNotes : ''}`
+            : rawNotes;
           const manualStaffId = isAdminManual ? (payload.staffId || payload.assignedStaffId || null) : null;
 
           try {
@@ -10943,12 +11026,18 @@ async function handleHttpRequest(req, res) {
                   await repos.auditLogs.logChange({
                     entityType: 'service_job',
                     entityId: jobId,
-                    action: 'JOB_COMPLETED',
+                    action: isAdminManual ? 'JOB_MANUAL_OVERRIDE_COMPLETED' : 'JOB_COMPLETED',
                     changedBy: actor,
+                    beforeState: { status: lockedJob.status, assignedStaffId: lockedJob.assigned_staff_id || null },
                     afterState: {
                       customerId: lockedJob.customer_id,
                       status: 'completed',
                       staffId: resolvedManualStaffUuid || lockedJob.assigned_staff_id || null,
+                      actualPerformerStaffId: resolvedManualStaffUuid || lockedJob.assigned_staff_id || null,
+                      overrideActor: isAdminManual ? actor : null,
+                      overrideReason: isAdminManual ? overrideReason : null,
+                      isManualOverride: isAdminManual,
+                      customerConfirmed: Boolean(payload.customerConfirmed),
                       afterPhotosCount: afterPhotoUrls.length,
                       notes: notes || null
                     }
@@ -10989,11 +11078,84 @@ async function handleHttpRequest(req, res) {
               job: enrichedUpdatedJob,
               afterPhotos: afterPhotoUrls,
               completedAt: completedAt,
-              message: 'Job completed successfully'
+              message: isAdminManual ? 'Service job manually completed with override audit.' : 'Job completed successfully'
             }));
           } catch (err) {
             console.error('completeSpecialJob error:', err.message);
+            const status = err && err.statusCode ? err.statusCode : 400;
+            res.writeHead(status, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message }));
+          }
+        }
+
+        // Admin: Reopen completed/verified special job with mandatory audit reason & credit restoration
+        if (payload.action === 'reopenSpecialJob') {
+          const adminSess = centralAuth.adminSess || await resolveAdminSession(token);
+          if (!adminSess) {
+            res.writeHead(401, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin session required' }));
+          }
+          const jobId = payload.jobId || payload.id;
+          const reopenReason = String(payload.reason || '').trim();
+          if (!jobId || !reopenReason) {
             res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, code: 'OVERRIDE_REASON_REQUIRED', error: 'jobId and mandatory reopen reason are required.' }));
+          }
+          try {
+            const adminScope = await resolvePostApiAdminScope(adminSess);
+            const actor = getAdminActor();
+            const updated = await db.withTransaction(async (client) => {
+              const lockedJob = await repos.serviceJobs.findByIdForUpdate(jobId, client);
+              if (!lockedJob) {
+                const err = new Error('Job not found');
+                err.statusCode = 404;
+                throw err;
+              }
+              if (isRecordOutsideAdminScope(adminScope, lockedJob)) {
+                const err = new Error('Forbidden: Job is outside your assigned organizational scope');
+                err.statusCode = 403;
+                throw err;
+              }
+              if (!['completed', 'verified'].includes(lockedJob.status)) {
+                const err = new Error(`Only completed or verified jobs can be reopened (current: '${lockedJob.status}').`);
+                err.statusCode = 409;
+                throw err;
+              }
+              const updRes = await client.query(
+                `UPDATE public.service_jobs
+                 SET status = 'scheduled',
+                     completed_at = NULL,
+                     verified_at = NULL,
+                     verified_by = NULL,
+                     auto_verify_at = NULL,
+                     notes = COALESCE(NULLIF($2, ''), notes),
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE id = $1
+                 RETURNING *`,
+                [jobId, `[REOPENED by ${actor}: ${reopenReason}]`]
+              );
+              if (lockedJob.booking_id && repos.bookingConsumables && typeof repos.bookingConsumables.restoreConsumedToReservedCredit === 'function') {
+                await repos.bookingConsumables.restoreConsumedToReservedCredit(lockedJob.booking_id, lockedJob.service_id, client);
+              }
+              if (repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
+                await repos.auditLogs.logChange({
+                  entityType: 'service_job',
+                  entityId: jobId,
+                  action: 'JOB_REOPENED',
+                  changedBy: actor,
+                  beforeState: { status: lockedJob.status, completedAt: lockedJob.completed_at, verifiedAt: lockedJob.verified_at },
+                  afterState: { status: 'scheduled', reason: reopenReason, overrideActor: actor }
+                }, client);
+              }
+              return (await repos.serviceJobs.findById(jobId, client)) || updRes.rows[0];
+            });
+            const enrichedReopened = enrichJobForApi(updated);
+            invalidateLiveCustomersCache();
+            await broadcastAuthoritativeSpecialJobEvent('reopened', { jobId, status: 'scheduled', actor });
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: true, job: enrichedReopened, message: 'Service job reopened and audited.' }));
+          } catch (err) {
+            res.writeHead(err?.statusCode || 500, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: false, error: err.message }));
           }
         }

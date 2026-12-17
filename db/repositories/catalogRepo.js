@@ -129,8 +129,15 @@ async function saveService({
 
 async function deleteService(id, client = null) {
   const runner = client || db;
-  const res = await runner.query('DELETE FROM public.services WHERE id = $1 RETURNING *', [id]);
-  return res.rows[0] || null;
+  // Soft-retire instead of hard DELETE so historical bookings/invoices stay intact (GAP-006)
+  const res = await runner.query(
+    `UPDATE public.services
+     SET is_active = FALSE, updated_at = CURRENT_TIMESTAMP
+     WHERE id = $1
+     RETURNING *`,
+    [id]
+  );
+  return normalizeServiceRow(res.rows[0] || null);
 }
 
 // =========================================================================
@@ -289,47 +296,8 @@ async function savePackage({
       );
     }
 
-    if (id) {
-      await runner.query(
-        `UPDATE public.booking_consumables bc
-         SET total_qty = pi.quantity,
-             status = CASE
-               WHEN (pi.quantity - bc.consumed_qty - bc.reserved_qty) > 0 THEN 'active'
-               ELSE bc.status
-             END,
-             updated_at = CURRENT_TIMESTAMP
-         FROM public.bookings b
-         JOIN public.package_items pi ON pi.package_id = b.package_id
-         JOIN public.services s ON s.id = pi.service_id
-         WHERE bc.booking_id = b.id
-           AND bc.service_id = pi.service_id
-           AND b.package_id = $1
-           AND b.status = 'active'
-           AND s.category IN ('car_wash', 'detailing', 'solar')
-           AND pi.quantity > bc.total_qty`,
-        [pkgRow.id]
-      );
-      await runner.query(
-        `WITH pkg_totals AS (
-           SELECT COALESCE(SUM(pi.quantity), 0)::integer AS pkg_qty
-           FROM public.package_items pi
-           JOIN public.services s ON s.id = pi.service_id
-           WHERE pi.package_id = $1
-             AND s.category IN ('car_wash', 'detailing', 'solar')
-         )
-         UPDATE public.bookings b
-         SET total_count = pt.pkg_qty,
-             remaining_count = LEAST(pt.pkg_qty, b.remaining_count + (pt.pkg_qty - b.total_count)),
-             updated_at = CURRENT_TIMESTAMP
-         FROM pkg_totals pt
-         WHERE b.package_id = $1
-           AND b.status = 'active'
-           AND pt.pkg_qty > 0
-           AND b.total_count < pt.pkg_qty`,
-        [pkgRow.id]
-      );
-    }
-
+    // Package edits never mutate historical booking_consumables or bookings snapshots (GAP-002).
+    // New purchases use the updated definition; prior purchases retain their immutable terms.
     return findPackageById(pkgRow.id, runner);
   };
 
@@ -521,8 +489,15 @@ async function saveAddon({
 
 async function deleteAddon(id, client = null) {
   const runner = client || db;
-  const res = await runner.query('DELETE FROM public.addons WHERE id = $1 RETURNING *', [id]);
-  return res.rows[0] || null;
+  // Soft-retire instead of hard DELETE to preserve historical references (GAP-006)
+  const res = await runner.query(
+    `UPDATE public.addons
+     SET is_active = FALSE, updated_at = CURRENT_TIMESTAMP
+     WHERE id = $1
+     RETURNING *`,
+    [id]
+  );
+  return normalizeAddonRow(res.rows[0] || null);
 }
 
 module.exports = {

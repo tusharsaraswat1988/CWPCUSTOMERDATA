@@ -170,6 +170,13 @@ export default function OperationsPage() {
   const [verifyNotes, setVerifyNotes] = useState('');
   const [assignModalJob, setAssignModalJob] = useState(null);
   const [assignStaffId, setAssignStaffId] = useState('');
+  const [manualModalJob, setManualModalJob] = useState(null);
+  const [manualStaffId, setManualStaffId] = useState('');
+  const [manualReason, setManualReason] = useState('');
+  const [manualNotes, setManualNotes] = useState('');
+  const [manualCustConfirmed, setManualCustConfirmed] = useState(false);
+  const [reopenModalJob, setReopenModalJob] = useState(null);
+  const [reopenReason, setReopenReason] = useState('');
   const [cancelModalJob, setCancelModalJob] = useState(null);
   const [cancelReason, setCancelReason] = useState('');
 
@@ -391,6 +398,32 @@ export default function OperationsPage() {
       setSelectedJob(null);
     },
     onError: (err) => toast.error(err?.message || 'Failed to cancel job'),
+  });
+
+  const manualCompleteMutation = useMutation({
+    mutationFn: (body) => postAction('completeSpecialJob', { ...body, adminManualOverride: true }),
+    onSuccess: () => {
+      toast.success('Service job manually completed and audited.');
+      queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
+      setManualModalJob(null);
+      setManualReason('');
+      setManualNotes('');
+      setManualCustConfirmed(false);
+      setSelectedJob(null);
+    },
+    onError: (err) => toast.error(err?.message || 'Manual completion override failed'),
+  });
+
+  const reopenJobMutation = useMutation({
+    mutationFn: (body) => postAction('reopenSpecialJob', body),
+    onSuccess: () => {
+      toast.success('Service job reopened for execution.');
+      queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
+      setReopenModalJob(null);
+      setReopenReason('');
+      setSelectedJob(null);
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to reopen job'),
   });
 
   const createTempCoverMutation = useMutation({
@@ -1111,27 +1144,32 @@ export default function OperationsPage() {
                   options={[
                     { value: 'completed', label: 'Work Completed' },
                     { value: 'car_not_available', label: 'Customer Unavailable (Car Not Present)' },
+                    { value: 'customer_skipped', label: 'Customer Skipped' },
                     { value: 'missed', label: 'Company Missed Work' },
                     { value: 'auto_generated', label: 'Reset to Pending (Auto-Generated)' },
                   ]}
                   onChange={(e) => setDccVerifyStatus(e.target.value)}
                 />
                 <Textarea
-                  label="Verification / Exception Reason"
-                  placeholder="Optional reason or supervisory note…"
+                  label="Mandatory Override / Verification Reason"
+                  required
+                  placeholder="Required reason explaining why Admin/Supervisor is setting this outcome…"
                   value={dccVerifyNote}
                   onChange={(e) => setDccVerifyNote(e.target.value)}
                 />
                 <Button
                   variant="primary"
                   loading={updateDccStatusMutation.isPending}
-                  onClick={() =>
+                  onClick={() => {
+                    if (!dccVerifyNote.trim()) {
+                      return toast.error('A mandatory reason is required for Admin DCC status overrides.');
+                    }
                     updateDccStatusMutation.mutate({
                       reportId: selectedDcc.id,
                       status: dccVerifyStatus,
-                      reason: dccVerifyNote.trim() || undefined,
-                    })
-                  }
+                      reason: dccVerifyNote.trim(),
+                    });
+                  }}
                 >
                   Apply Verified Outcome
                 </Button>
@@ -1174,6 +1212,35 @@ export default function OperationsPage() {
                     onClick={() => verifyJobMutation.mutate({ jobId: selectedJob.id, notes: verifyNotes || undefined })}
                   >
                     Verify Completed Work
+                  </Button>
+                ) : null}
+                {(canVerifyWork || canManageBookings) && !['completed', 'verified', 'cancelled'].includes(selectedJob.status) ? (
+                  <Button
+                    size="sm"
+                    variant="tonal"
+                    icon="fact_check"
+                    onClick={() => {
+                      setManualModalJob(selectedJob);
+                      setManualStaffId(selectedJob.assigned_staff_id || '');
+                      setManualReason('');
+                      setManualNotes('');
+                      setManualCustConfirmed(false);
+                    }}
+                  >
+                    Manual Complete (Override)
+                  </Button>
+                ) : null}
+                {canVerifyWork && ['completed', 'verified'].includes(selectedJob.status) ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    icon="replay"
+                    onClick={() => {
+                      setReopenModalJob(selectedJob);
+                      setReopenReason('');
+                    }}
+                  >
+                    Reopen Job
                   </Button>
                 ) : null}
               </div>
@@ -1319,6 +1386,101 @@ export default function OperationsPage() {
           value={cancelReason}
           placeholder="e.g. Customer unavailable / requested cancellation"
           onChange={(e) => setCancelReason(e.target.value)}
+        />
+      </Dialog>
+
+      {/* Admin Manual Completion Override Modal (GAP-012) */}
+      <Dialog
+        open={Boolean(manualModalJob)}
+        onClose={() => setManualModalJob(null)}
+        title="Admin Manual Job Completion Override"
+        subtitle={manualModalJob ? `${manualModalJob.customer_name} · ${manualModalJob.service_name || manualModalJob.service_category}` : ''}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setManualModalJob(null)}>Cancel</Button>
+            <Button
+              variant="primary"
+              loading={manualCompleteMutation.isPending}
+              onClick={() => {
+                if (!manualReason.trim()) return toast.error('Override reason is mandatory');
+                manualCompleteMutation.mutate({
+                  jobId: manualModalJob.id,
+                  staffId: manualStaffId || undefined,
+                  reason: manualReason.trim(),
+                  notes: manualNotes.trim() || undefined,
+                  customerConfirmed: manualCustConfirmed,
+                });
+              }}
+            >
+              Confirm Override Completion
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <Select
+            label="Actual Performer Staff"
+            value={manualStaffId}
+            options={[
+              { value: '', label: 'Keep currently assigned staff…' },
+              ...staffList
+                .filter((s) => staffMatchesJobCategory(s, manualModalJob?.service_category))
+                .map((s) => ({ value: s.id, label: `${s.name} (${s.staff_code || ''})` })),
+            ]}
+            onChange={(e) => setManualStaffId(e.target.value)}
+          />
+          <Textarea
+            label="Mandatory Override Reason"
+            required
+            placeholder="e.g. Staff phone dead on site; verified completion directly with customer"
+            value={manualReason}
+            onChange={(e) => setManualReason(e.target.value)}
+          />
+          <Textarea
+            label="Completion Notes (Optional)"
+            placeholder="Additional work notes or reference…"
+            value={manualNotes}
+            onChange={(e) => setManualNotes(e.target.value)}
+          />
+          <label className="flex items-center gap-2 text-xs text-slate-700">
+            <input
+              type="checkbox"
+              checked={manualCustConfirmed}
+              onChange={(e) => setManualCustConfirmed(e.target.checked)}
+            />
+            Customer verbal/WhatsApp confirmation obtained
+          </label>
+        </div>
+      </Dialog>
+
+      {/* Reopen Job Modal (GAP-012) */}
+      <Dialog
+        open={Boolean(reopenModalJob)}
+        onClose={() => setReopenModalJob(null)}
+        title="Reopen Service Job"
+        subtitle={reopenModalJob ? `${reopenModalJob.customer_name} · Reverts job to scheduled and restores reserved credit` : ''}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setReopenModalJob(null)}>Cancel</Button>
+            <Button
+              variant="danger"
+              loading={reopenJobMutation.isPending}
+              onClick={() => {
+                if (!reopenReason.trim()) return toast.error('Reopen reason is mandatory');
+                reopenJobMutation.mutate({ jobId: reopenModalJob.id, reason: reopenReason.trim() });
+              }}
+            >
+              Confirm Reopen
+            </Button>
+          </>
+        }
+      >
+        <Textarea
+          label="Mandatory Reopen Reason"
+          required
+          placeholder="Explain why this completed/verified job is being reopened…"
+          value={reopenReason}
+          onChange={(e) => setReopenReason(e.target.value)}
         />
       </Dialog>
 

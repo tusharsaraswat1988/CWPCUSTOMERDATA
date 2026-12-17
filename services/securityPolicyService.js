@@ -194,11 +194,25 @@ function buildActionPolicyMap() {
   // Superadmin-only mutations
   register(['saveBusinessUnit'], { actor: 'admin', readOnly: false, requiredRole: 'superadmin' });
 
-  // Admin-only Mutations (BU-scoped where marked)
-  register([
-    'saveReceivingAccount',
-    'reversePaymentAllocation'
-  ], { actor: 'admin', readOnly: false, buScoped: true });
+  // Admin-only Mutations (D-17 Role & Scope Enforced)
+  register(['saveReceivingAccount'], {
+    actor: 'admin',
+    readOnly: false,
+    buScoped: true,
+    requiredPermissions: ['finance.gst.policy.manage']
+  });
+  register(['verifyStaffPayment', 'allocatePayment'], {
+    actor: 'admin',
+    readOnly: false,
+    buScoped: true,
+    requiredPermissions: ['finance.payment.record']
+  });
+  register(['reversePaymentAllocation', 'correctOrReversePayment'], {
+    actor: 'admin',
+    readOnly: false,
+    buScoped: true,
+    requiredPermissions: ['finance.allocation.reverse', 'finance.payment.record']
+  });
 
   register(['getStaffSequence', 'getDailyCleanAssignments'], { actor: 'admin', readOnly: true });
 
@@ -218,7 +232,7 @@ function buildActionPolicyMap() {
     readOnly: false,
     requiredPermissions: ['ops.routes.manage', 'ops.bookings.manage']
   });
-  register(['updateDailyCleanReportStatus', 'verifySpecialJob'], {
+  register(['updateDailyCleanReportStatus', 'verifySpecialJob', 'reopenSpecialJob'], {
     actor: 'admin',
     readOnly: false,
     requiredPermissions: ['ops.work.verify']
@@ -259,14 +273,30 @@ function buildActionPolicyMap() {
     requiredPermissions: ['crm.asset.delete']
   });
 
+  // D-17 Scoped Lead & Pipeline Mutations
+  register(['saveLead', 'updateLead', 'addLeadNote'], {
+    actor: 'admin',
+    readOnly: false,
+    requiredPermissions: ['crm.leads.write']
+  });
+  register(['updateLeadStage'], {
+    actor: 'admin',
+    readOnly: false,
+    requiredPermissions: ['crm.leads.transition', 'crm.leads.write']
+  });
+  register(['convertLead'], {
+    actor: 'admin',
+    readOnly: false,
+    requiredPermissions: ['crm.leads.convert']
+  });
+  register(['deleteLead'], {
+    actor: 'admin',
+    readOnly: false,
+    requiredPermissions: ['crm.leads.write', 'crm.asset.delete']
+  });
+
+  // D-17 Scoped Catalogue & Pricing Mutations
   register([
-    'saveLead',
-    'convertLead',
-    'addLeadNote',
-    'updateLeadStage',
-    'updateLead',
-    'deleteLead',
-    'backfillHindi',
     'saveService',
     'deleteService',
     'savePackage',
@@ -274,20 +304,22 @@ function buildActionPolicyMap() {
     'saveSolarPricingTier',
     'deleteSolarPricingTier',
     'saveAddon',
-    'deleteAddon',
-    'saveAdminSettings',
-    'deleteSpecialJob',
-    'assignDailyCleanCustomer',
-    'unassignDailyCleanCustomer',
-    'assignCustomerService',
-    'stopCustomerService',
-    'deleteDailyCleanReport',
-    'renewCustomerDccSubscription',
-    'stopCustomerDccSubscription',
-    'cancelCustomerDccSubscription',
-    'sellCustomerPackage',
-    'redeemPackageEntitlement',
-    'cancelCustomerPackage',
+    'deleteAddon'
+  ], {
+    actor: 'admin',
+    readOnly: false,
+    requiredPermissions: ['ops.bookings.manage']
+  });
+
+  // D-17 Scoped Admin Settings & Utilities
+  register(['saveAdminSettings', 'backfillHindi'], {
+    actor: 'admin',
+    readOnly: false,
+    requiredPermissions: ['admin.users.manage']
+  });
+
+  // D-17 Scoped Route & Entitlement Operations
+  register([
     'createRoute',
     'updateRoute',
     'setRouteStatus',
@@ -299,32 +331,82 @@ function buildActionPolicyMap() {
     'moveStopBetweenRoutes',
     'reorderRouteStops',
     'moveStopInRoute',
+    'assignDailyCleanCustomer',
+    'unassignDailyCleanCustomer'
+  ], {
+    actor: 'admin',
+    readOnly: false,
+    requiredPermissions: ['ops.routes.manage']
+  });
+  register([
+    'assignCustomerService',
+    'stopCustomerService',
+    'renewCustomerDccSubscription',
+    'stopCustomerDccSubscription',
+    'cancelCustomerDccSubscription',
+    'sellCustomerPackage',
+    'cancelCustomerPackage'
+  ], {
+    actor: 'admin',
+    readOnly: false,
+    requiredPermissions: ['ops.bookings.manage', 'ops.contracts.manage']
+  });
+  register(['redeemPackageEntitlement'], {
+    actor: 'admin',
+    readOnly: false,
+    requiredPermissions: ['ops.work.verify', 'ops.bookings.manage']
+  });
+  register(['deleteSpecialJob', 'deleteDailyCleanReport'], {
+    actor: 'admin',
+    readOnly: false,
+    requiredPermissions: ['ops.bookings.manage']
+  });
+
+  // D-17 Scoped Staff, Designations, Attendance & Tracking Mutations
+  register([
     'saveStaffMember',
     'toggleStaffActive',
     'deleteStaffMember',
-    'resetStaffPin',
     'unlockStaff',
     'cleanAndSyncStaff',
     'saveStaffSequence',
     'resetStaffSequence',
     'saveDesignation',
-    'deleteDesignation',
+    'deleteDesignation'
+  ], {
+    actor: 'admin',
+    readOnly: false,
+    requiredPermissions: ['staff.manage']
+  });
+  register(['resetStaffPin'], {
+    actor: 'admin',
+    readOnly: false,
+    requiredPermissions: ['staff.manage', 'staff.pin.reset']
+  });
+  register(['adminResolveMapsUrl', 'adminSaveAttendanceLocation', 'adminDeleteAttendanceLocation'], {
+    actor: 'admin',
+    readOnly: false,
+    requiredPermissions: ['ops.attendance.manage']
+  });
+  register(['adminUpdateAttendanceStatus'], {
+    actor: 'admin',
+    readOnly: false,
+    requiredPermissions: ['ops.attendance.manage', 'workforce.attendance.verify', 'workforce.attendance.override']
+  });
+  register(['pingStaffLocation', 'requestStaffLocationPing', 'acknowledgeTrackingAlert'], {
+    actor: 'admin',
+    readOnly: false,
+    requiredPermissions: ['ops.work.verify', 'ops.routes.manage', 'ops.staff.progress.view']
+  });
+
+  // Authenticated Admin Self-Session & Trusted Device Actions
+  register([
     'renameAdminDevice',
     'revokeAdminDevice',
     'revokeOtherAdminDevices',
     'logoutAdminSession',
     'logoutOtherAdminSessions',
-    'logoutAllAdminSessions',
-    'adminResolveMapsUrl',
-    'adminSaveAttendanceLocation',
-    'adminDeleteAttendanceLocation',
-    'adminUpdateAttendanceStatus',
-    'pingStaffLocation',
-    'requestStaffLocationPing',
-    'acknowledgeTrackingAlert',
-    'verifyStaffPayment',
-    'allocatePayment',
-    'correctOrReversePayment'
+    'logoutAllAdminSessions'
   ], { actor: 'admin', readOnly: false });
 
   // Staff-only Read-Only actions

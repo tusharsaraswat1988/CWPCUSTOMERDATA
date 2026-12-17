@@ -319,6 +319,299 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
     });
   }
 
+  /**
+   * Loads published service/package/addon versions (with DB-only bridge to active base
+   * packages/services where migration 052 version rows have not yet been published) plus
+   * active solar_pricing_tiers for authoritative server-side pricing quotes.
+   */
+  async function loadQuoteCatalogueEntities({ packageVersionId = null, serviceVersionId = null, addons = [] } = {}, client = null) {
+    const runner = client || db;
+    await assertReady(runner);
+
+    let packageVersion = null;
+    if (packageVersionId) {
+      const pvRes = await runner.query(
+        `SELECT pv.*, p.name AS pkg_name, p.package_code AS pkg_code, p.price_5_seater AS pkg_p5, p.price_5_plus_seater AS pkg_p5p, p.is_active AS pkg_active
+         FROM public.package_versions pv
+         JOIN public.packages p ON p.id = pv.package_id
+         WHERE pv.id = $1::uuid OR pv.package_id = $1::uuid
+         ORDER BY CASE WHEN pv.id = $1::uuid THEN 0 WHEN pv.status = 'published' THEN 1 ELSE 2 END, pv.version_number DESC
+         LIMIT 1`,
+        [packageVersionId]
+      );
+      if (pvRes.rows[0]) {
+        const row = pvRes.rows[0];
+        const pj = row.pricing_json || {};
+        packageVersion = {
+          id: row.id,
+          packageId: row.package_id,
+          entityCode: row.pkg_code || row.pkg_name,
+          versionNumber: Number(row.version_number || 1),
+          status: row.status,
+          allCities: Boolean(row.all_cities),
+          cityIds: row.city_ids || [],
+          zoneIds: row.zone_ids || [],
+          effectiveFrom: row.effective_from,
+          effectiveTo: row.effective_to,
+          assetType: pj.assetType || 'vehicle',
+          pricing: {
+            ...pj,
+            price5Seater: pj.price5Seater ?? pj.price_5_seater ?? (row.pkg_p5 != null ? Number(row.pkg_p5) : undefined),
+            price5PlusSeater: pj.price5PlusSeater ?? pj.price_5_plus_seater ?? (row.pkg_p5p != null ? Number(row.pkg_p5p) : undefined)
+          }
+        };
+      } else {
+        const pRes = await runner.query(
+          `SELECT p.*,
+                  EXISTS(SELECT 1 FROM public.package_items pi JOIN public.services s ON s.id = pi.service_id WHERE pi.package_id = p.id AND s.category = 'solar') AS has_solar,
+                  EXISTS(SELECT 1 FROM public.package_items pi JOIN public.services s ON s.id = pi.service_id WHERE pi.package_id = p.id AND s.category IN ('dcc','car_wash','detailing')) AS has_car
+           FROM public.packages p
+           WHERE p.id = $1::uuid
+           LIMIT 1`,
+          [packageVersionId]
+        );
+        const p = pRes.rows[0];
+        if (p) {
+          packageVersion = {
+            id: p.id,
+            packageId: p.id,
+            entityCode: p.package_code || p.name,
+            versionNumber: 1,
+            status: p.is_active === false ? 'retired' : 'published',
+            allCities: true,
+            cityIds: [],
+            zoneIds: [],
+            effectiveFrom: null,
+            effectiveTo: null,
+            assetType: p.has_solar && !p.has_car ? 'solar' : 'vehicle',
+            pricing: {
+              price5Seater: p.price_5_seater != null ? Number(p.price_5_seater) : undefined,
+              price5PlusSeater: p.price_5_plus_seater != null ? Number(p.price_5_plus_seater) : undefined
+            }
+          };
+        }
+      }
+    }
+
+    let serviceVersion = null;
+    if (serviceVersionId) {
+      const svRes = await runner.query(
+        `SELECT sv.*, s.name AS svc_name, s.service_code AS svc_code, s.asset_type AS svc_asset_type, s.price_5_seater AS svc_p5, s.price_5_plus_seater AS svc_p5p, s.is_active AS svc_active
+         FROM public.service_versions sv
+         JOIN public.services s ON s.id = sv.service_id
+         WHERE sv.id = $1::uuid OR sv.service_id = $1::uuid
+         ORDER BY CASE WHEN sv.id = $1::uuid THEN 0 WHEN sv.status = 'published' THEN 1 ELSE 2 END, sv.version_number DESC
+         LIMIT 1`,
+        [serviceVersionId]
+      );
+      if (svRes.rows[0]) {
+        const row = svRes.rows[0];
+        const pj = row.pricing_json || {};
+        serviceVersion = {
+          id: row.id,
+          serviceId: row.service_id,
+          entityCode: row.svc_code || row.svc_name,
+          versionNumber: Number(row.version_number || 1),
+          status: row.status,
+          allCities: Boolean(row.all_cities),
+          cityIds: row.city_ids || [],
+          zoneIds: row.zone_ids || [],
+          effectiveFrom: row.effective_from,
+          effectiveTo: row.effective_to,
+          assetType: row.svc_asset_type || pj.assetType || 'vehicle',
+          pricing: {
+            ...pj,
+            price5Seater: pj.price5Seater ?? pj.price_5_seater ?? (row.svc_p5 != null ? Number(row.svc_p5) : undefined),
+            price5PlusSeater: pj.price5PlusSeater ?? pj.price_5_plus_seater ?? (row.svc_p5p != null ? Number(row.svc_p5p) : undefined)
+          }
+        };
+      } else {
+        const sRes = await runner.query(`SELECT * FROM public.services WHERE id = $1::uuid LIMIT 1`, [serviceVersionId]);
+        const s = sRes.rows[0];
+        if (s) {
+          serviceVersion = {
+            id: s.id,
+            serviceId: s.id,
+            entityCode: s.service_code || s.name,
+            versionNumber: 1,
+            status: s.is_active === false ? 'retired' : 'published',
+            allCities: true,
+            cityIds: [],
+            zoneIds: [],
+            effectiveFrom: null,
+            effectiveTo: null,
+            assetType: s.asset_type || (s.category === 'solar' ? 'solar' : 'vehicle'),
+            pricing: {
+              price5Seater: s.price_5_seater != null ? Number(s.price_5_seater) : undefined,
+              price5PlusSeater: s.price_5_plus_seater != null ? Number(s.price_5_plus_seater) : undefined
+            }
+          };
+        }
+      }
+    }
+
+    const resolvedAddons = [];
+    for (const item of addons || []) {
+      const avId = item && (item.addonVersionId || item.addonId);
+      if (!avId) continue;
+      const avRes = await runner.query(
+        `SELECT av.*, a.name AS addon_name, a.price AS addon_price, a.is_active AS addon_active
+         FROM public.addon_versions av
+         JOIN public.addons a ON a.id = av.addon_id
+         WHERE av.id = $1::uuid OR av.addon_id = $1::uuid
+         ORDER BY CASE WHEN av.id = $1::uuid THEN 0 WHEN av.status = 'published' THEN 1 ELSE 2 END, av.version_number DESC
+         LIMIT 1`,
+        [avId]
+      );
+      if (avRes.rows[0]) {
+        const row = avRes.rows[0];
+        const pj = row.pricing_json || {};
+        resolvedAddons.push({
+          quantity: item.quantity ?? 1,
+          version: {
+            id: row.id,
+            entityCode: row.addon_name,
+            versionNumber: Number(row.version_number || 1),
+            status: row.status,
+            allCities: Boolean(row.all_cities),
+            cityIds: row.city_ids || [],
+            applicableServiceCodes: row.applicable_service_codes || [],
+            applicablePackageCodes: row.applicable_package_codes || [],
+            minQty: Number(row.min_qty || 1),
+            maxQty: Number(row.max_qty || 10),
+            pricing: { ...pj, basePrice: pj.basePrice ?? Number(row.addon_price || 0) }
+          }
+        });
+      } else {
+        const aRes = await runner.query(`SELECT * FROM public.addons WHERE id = $1::uuid LIMIT 1`, [avId]);
+        const a = aRes.rows[0];
+        resolvedAddons.push({
+          quantity: item.quantity ?? 1,
+          version: a ? {
+            id: a.id,
+            entityCode: a.name,
+            versionNumber: 1,
+            status: a.is_active === false ? 'retired' : 'published',
+            allCities: true,
+            cityIds: [],
+            applicableServiceCodes: [],
+            applicablePackageCodes: [],
+            minQty: 1,
+            maxQty: 10,
+            pricing: { basePrice: Number(a.price || 0) }
+          } : null
+        });
+      }
+    }
+
+    let solarTiers = [];
+    if ((packageVersion && packageVersion.assetType === 'solar') || (serviceVersion && serviceVersion.assetType === 'solar')) {
+      const tRes = await runner.query(`SELECT * FROM public.solar_pricing_tiers WHERE is_active = TRUE ORDER BY min_panels ASC`);
+      solarTiers = tRes.rows;
+    }
+
+    return { packageVersion, serviceVersion, addons: resolvedAddons, solarTiers };
+  }
+
+  /**
+   * Atomically creates an immutable purchase_snapshot + entitlement_account + initial
+   * append-only entitlement_ledger ('issue') entry, idempotent by saleReference / idempotencyKey.
+   */
+  async function issueEntitlementAccount({
+    saleReference,
+    customerId,
+    businessUnitId = null,
+    cityId = null,
+    serviceId = null,
+    assetId = null,
+    packageId = null,
+    packageVersionId = null,
+    purchasedQty,
+    validFrom = null,
+    validTo,
+    pricingSnapshot = {},
+    actor = 'system',
+    reason = 'Package entitlement issued',
+    idempotencyKey = null
+  }) {
+    const qty = Number(purchasedQty);
+    if (!Number.isInteger(qty) || qty <= 0) {
+      throw createConflictError('purchasedQty must be a positive integer', 'INVALID_QTY');
+    }
+    if (!saleReference || !customerId || !validTo) {
+      throw createConflictError('saleReference, customerId, and validTo are required', 'INVALID_INPUT');
+    }
+
+    return withTransaction(db, async (client) => {
+      await assertReady(client);
+
+      const dupSnap = await client.query(
+        `SELECT * FROM public.purchase_snapshots WHERE sale_reference = $1 LIMIT 1`,
+        [saleReference]
+      );
+      if (dupSnap.rows[0]) {
+        const existingAcc = await client.query(
+          `SELECT * FROM public.entitlement_accounts WHERE purchase_snapshot_id = $1 ORDER BY created_at ASC`,
+          [dupSnap.rows[0].id]
+        );
+        return {
+          snapshot: dupSnap.rows[0],
+          account: existingAcc.rows[0] || null,
+          accounts: existingAcc.rows,
+          idempotentReplay: true
+        };
+      }
+
+      const snapRes = await client.query(
+        `INSERT INTO public.purchase_snapshots (
+           sale_reference, customer_id, business_unit_id, city_id,
+           package_id, package_version_id, pricing_snapshot, created_by
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)
+         RETURNING *`,
+        [
+          saleReference,
+          customerId,
+          businessUnitId || null,
+          cityId || null,
+          packageId || null,
+          packageVersionId || null,
+          JSON.stringify(pricingSnapshot || {}),
+          actor
+        ]
+      );
+      const snapshot = snapRes.rows[0];
+
+      const accRes = await client.query(
+        `INSERT INTO public.entitlement_accounts (
+           purchase_snapshot_id, customer_id, service_id, asset_id,
+           purchased_qty, adjusted_qty, reserved_qty, consumed_qty, expired_qty, refunded_qty, remaining_qty,
+           valid_from, valid_to, status
+         ) VALUES ($1, $2, $3, $4, $5, 0, 0, 0, 0, 0, $5, COALESCE($6::timestamptz, CURRENT_TIMESTAMP), $7::timestamptz, 'active')
+         RETURNING *`,
+        [snapshot.id, customerId, serviceId || null, assetId || null, qty, validFrom || null, validTo]
+      );
+      const account = accRes.rows[0];
+
+      const ledgerKey = idempotencyKey || `issue:${saleReference}:${account.id}`;
+      const ledgerRes = await client.query(
+        `INSERT INTO public.entitlement_ledger (
+           entitlement_account_id, event_type, quantity, balance_after,
+           idempotency_key, actor, reason
+         ) VALUES ($1, 'issue', $2, $2, $3, $4, $5)
+         RETURNING *`,
+        [account.id, qty, ledgerKey, actor, reason]
+      );
+
+      return {
+        snapshot,
+        account,
+        accounts: [account],
+        ledgerEntry: ledgerRes.rows[0],
+        idempotentReplay: false
+      };
+    });
+  }
+
   return {
     checkReadiness,
     assertReady,
@@ -329,6 +622,8 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
     listZones,
     createPurchaseSnapshot,
     applyEntitlementEvent,
+    loadQuoteCatalogueEntities,
+    issueEntitlementAccount,
   };
 }
 

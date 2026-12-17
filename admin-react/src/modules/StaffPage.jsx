@@ -209,6 +209,7 @@ export default function StaffPage() {
 
   const attendanceRows = useMemo(() => {
     const d = attendanceQuery.data;
+    if (Array.isArray(d?.logs)) return d.logs;
     if (Array.isArray(d?.records)) return d.records;
     if (Array.isArray(d?.attendance)) return d.attendance;
     if (Array.isArray(d?.rows)) return d.rows;

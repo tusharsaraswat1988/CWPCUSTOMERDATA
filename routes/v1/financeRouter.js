@@ -334,6 +334,16 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     const invoiceId = decodeURIComponent(cnMatch[1]);
     const body = await readJsonBody(req);
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
+    if (usePg) {
+      const resData = await financePg.issueCreditNotePg({
+        parentInvoiceId: invoiceId,
+        amount: body.amount,
+        reason: body.reason || 'Credit note issued',
+        actor: actorName,
+        idempotencyKey
+      });
+      return sendSuccess(res, resData, 201);
+    }
     const resData = invoices.issueCreditNote(invoiceId, { ...body, idempotencyKey, actor: actorName, scope });
     return sendSuccess(res, resData, 201);
   }
@@ -341,10 +351,20 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
   // POST /api/v1/finance/invoices/:id/write-off
   const woMatch = subPath.match(/^\/invoices\/([^/]+)\/write-off$/);
   if (method === 'POST' && woMatch) {
-    orgScopeService.assertPermission(scope, 'finance.ar.view');
+    orgScopeService.assertPermission(scope, 'finance.payment.record');
     const invoiceId = decodeURIComponent(woMatch[1]);
     const body = await readJsonBody(req);
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
+    if (usePg) {
+      const resData = await financePg.writeOffInvoicePg({
+        invoiceId,
+        amount: body.amount ?? null,
+        reason: body.reason,
+        actor: actorName,
+        idempotencyKey
+      });
+      return sendSuccess(res, resData, 201);
+    }
     const resData = receivables.writeOffInvoice(invoiceId, { ...body, idempotencyKey, actor: actorName, scope });
     return sendSuccess(res, resData, 201);
   }
@@ -675,6 +695,10 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     orgScopeService.assertPermission(scope, 'finance.allocation.reverse');
     const allocationId = decodeURIComponent(revAllocMatch[1]);
     const body = await readJsonBody(req);
+    if (usePg) {
+      const resData = await financePg.reverseAllocationPg({ allocationId, reason: body.reason, actor: actorName });
+      return sendSuccess(res, { ...resData, persistenceMode: 'postgresql' });
+    }
     const resData = receivables.reverseAllocation(allocationId, { reason: body.reason, actor: actorName, scope });
     return sendSuccess(res, resData);
   }
@@ -711,7 +735,7 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
 
   // POST /api/v1/finance/refunds
   if (method === 'POST' && subPath === '/refunds') {
-    orgScopeService.assertPermission(scope, 'finance.ar.view');
+    orgScopeService.assertPermission(scope, 'finance.payment.record');
     const body = await readJsonBody(req);
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
     if (usePg) {
@@ -738,6 +762,16 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
       maxRefundThreshold: 0
     });
     const refundId = decodeURIComponent(appRefMatch[1]);
+    const body = await readJsonBody(req);
+    if (usePg) {
+      const resData = await financePg.approveRefundPg({
+        refundId,
+        approved: body.approved !== false,
+        actor: actorName,
+        reason: body.reason || null
+      });
+      return sendSuccess(res, { ...resData, persistenceMode: 'postgresql' });
+    }
     const resData = receivables.approveRefund(refundId, { actor: actorName, scope });
     return sendSuccess(res, resData);
   }
@@ -745,9 +779,19 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
   // POST /api/v1/finance/refunds/:id/process
   const procRefMatch = subPath.match(/^\/refunds\/([^/]+)\/process$/);
   if (method === 'POST' && procRefMatch) {
-    orgScopeService.assertPermission(scope, 'finance.ar.view');
+    orgScopeService.assertPermission(scope, 'finance.payment.record');
     const refundId = decodeURIComponent(procRefMatch[1]);
     const body = await readJsonBody(req);
+    if (usePg) {
+      const resData = await financePg.processRefundPg({
+        refundId,
+        status: body.status || 'completed',
+        payoutReference: body.payoutReference || null,
+        failureReason: body.failureReason || null,
+        actor: actorName
+      });
+      return sendSuccess(res, { ...resData, persistenceMode: 'postgresql' });
+    }
     const resData = receivables.processRefund(refundId, { ...body, actor: actorName, scope });
     return sendSuccess(res, resData);
   }
@@ -756,6 +800,18 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
   if (method === 'POST' && subPath === '/billing/contract') {
     orgScopeService.assertPermission(scope, 'finance.payment.record');
     const body = await readJsonBody(req);
+    const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
+    if (usePg) {
+      const resData = await financePg.billContractPg({
+        contractId: body.contractId,
+        billingTrigger: body.billingTrigger || null,
+        docType: body.docType || null,
+        amount: body.amount ?? null,
+        actor: actorName,
+        idempotencyKey
+      });
+      return sendSuccess(res, { ...resData, persistenceMode: 'postgresql' }, 201);
+    }
     const resData = billing.billContract({ ...body, actor: actorName, scope });
     return sendSuccess(res, resData, 201);
   }

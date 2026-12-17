@@ -63,6 +63,16 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
       return sendError(res, 'businessUnitId is required', 400, 'BU_REQUIRED');
     }
     orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
+    if (usePg) {
+      const rule = await wfPg.resolveEffectiveCompensationConfigPg({
+        businessUnitId,
+        cityId: (query && query.get('cityId')) || null,
+        staffId: (query && query.get('staffId')) || null,
+        designationCode: (query && query.get('designationCode')) || null,
+        asOfDate: (query && query.get('asOfDate')) || undefined
+      });
+      return sendSuccess(res, { rule, persistenceMode: 'postgresql' });
+    }
     const rule = comp.resolveEffectiveRule({
       businessUnitId,
       cityId: (query && query.get('cityId')) || null,
@@ -77,12 +87,16 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
     orgScopeService.assertPermission(scope, 'workforce.payroll.view');
     const businessUnitId = query && query.get('businessUnitId');
     if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
+    if (usePg) {
+      const events = await wfPg.listCompensationAuditEventsPg({ businessUnitId });
+      return sendSuccess(res, { events, persistenceMode: 'postgresql' });
+    }
     const events = comp.listAuditEvents({ businessUnitId, scope });
     return sendSuccess(res, { events });
   }
 
   if (method === 'POST' && subPath === '/compensation-rules') {
-    orgScopeService.assertPermission(scope, 'workforce.payroll.manage');
+    orgScopeService.assertPermission(scope, 'workforce.compensation.manage');
     const body = await readJsonBody(req);
     if (usePg) {
       const buId = body.businessUnitId || (await db.query('SELECT id FROM public.business_units WHERE is_active = TRUE LIMIT 1')).rows[0]?.id;
@@ -96,6 +110,7 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
 
   // --- D-10 Fuel Claims ---
   if (method === 'GET' && subPath === '/fuel-claims') {
+    if (scope.role !== 'cleaner') orgScopeService.assertPermission(scope, 'workforce.payroll.view');
     const businessUnitId = query && query.get('businessUnitId');
     if (businessUnitId && scope.role !== 'cleaner') orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
     const claims = payroll.listFuelClaims({
@@ -108,6 +123,7 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
   }
 
   if (method === 'POST' && subPath === '/fuel-claims') {
+    if (scope.role !== 'cleaner') orgScopeService.assertPermission(scope, 'workforce.payroll.view');
     const body = await readJsonBody(req);
     const claim = payroll.submitFuelClaim({
       ...body,
@@ -119,6 +135,7 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
   }
 
   if (method === 'POST' && subPath.startsWith('/fuel-claims/') && subPath.endsWith('/approve')) {
+    orgScopeService.assertPermission(scope, 'workforce.fuel.approve');
     const claimId = subPath.slice('/fuel-claims/'.length, -'/approve'.length);
     const body = await readJsonBody(req);
     const claim = payroll.approveFuelClaim({ claimId, approvedKilometers: body.approvedKilometers, actor: actorName, scope });
@@ -126,6 +143,7 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
   }
 
   if (method === 'POST' && subPath.startsWith('/fuel-claims/') && subPath.endsWith('/reject')) {
+    orgScopeService.assertPermission(scope, 'workforce.fuel.approve');
     const claimId = subPath.slice('/fuel-claims/'.length, -'/reject'.length);
     const body = await readJsonBody(req);
     const claim = payroll.rejectFuelClaim({ claimId, reason: body.reason, actor: actorName, scope });
@@ -138,18 +156,15 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
     const businessUnitId = query && query.get('businessUnitId');
     if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
     if (usePg) {
-      const conds = ['1=1'];
-      const params = [];
-      if (businessUnitId) { params.push(businessUnitId); conds.push(`business_unit_id = $${params.length}`); }
-      const r = await db.query(`SELECT * FROM public.payroll_runs WHERE ${conds.join(' AND ')} ORDER BY start_date DESC, created_at DESC LIMIT 100`, params);
-      return sendSuccess(res, { runs: r.rows, persistenceMode: 'postgresql' });
+      const runs = await wfPg.listPayrollRunsPg({ businessUnitId });
+      return sendSuccess(res, { runs, persistenceMode: 'postgresql' });
     }
     const runs = payroll.listRuns({ businessUnitId, scope });
     return sendSuccess(res, { runs });
   }
 
   if (method === 'POST' && subPath === '/runs') {
-    orgScopeService.assertPermission(scope, 'workforce.payroll.manage');
+    orgScopeService.assertPermission(scope, 'workforce.payroll.calculate');
     const body = await readJsonBody(req);
     if (usePg) {
       const buId = body.businessUnitId || (await db.query('SELECT id FROM public.business_units WHERE is_active = TRUE LIMIT 1')).rows[0]?.id;
@@ -162,51 +177,76 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
   }
 
   if (method === 'GET' && subPath.startsWith('/runs/') && !subPath.includes('/audit')) {
+    orgScopeService.assertPermission(scope, 'workforce.payroll.view');
     const runId = subPath.slice('/runs/'.length);
+    if (usePg) {
+      const run = await wfPg.getPayrollRunSummaryPg(runId);
+      orgScopeService.assertBusinessUnitAccess(scope, run.businessUnitId);
+      return sendSuccess(res, { run, persistenceMode: 'postgresql' });
+    }
     const run = payroll.getRunSummary(runId, { scope });
     return sendSuccess(res, { run });
   }
 
   if (method === 'POST' && subPath.startsWith('/runs/') && subPath.endsWith('/calculate')) {
+    orgScopeService.assertPermission(scope, 'workforce.payroll.calculate');
     const payrollRunId = subPath.slice('/runs/'.length, -'/calculate'.length);
     const body = await readJsonBody(req);
+    if (usePg) {
+      const run = await wfPg.calculatePayrollRunPg({ payrollRunId, actor: actorName });
+      return sendSuccess(res, { run, persistenceMode: 'postgresql' });
+    }
     const run = payroll.calculatePayroll({ ...body, payrollRunId, actor: actorName, scope });
     return sendSuccess(res, { run });
   }
 
   if (method === 'POST' && subPath.startsWith('/runs/') && subPath.endsWith('/submit')) {
+    orgScopeService.assertPermission(scope, 'workforce.payroll.calculate');
     const payrollRunId = subPath.slice('/runs/'.length, -'/submit'.length);
+    if (usePg) {
+      const run = await wfPg.transitionPayrollRunStatusPg({ payrollRunId, action: 'submit', actor: actorName });
+      return sendSuccess(res, { run, persistenceMode: 'postgresql' });
+    }
     const run = payroll.submitForApproval({ payrollRunId, actor: actorName, scope });
     return sendSuccess(res, { run });
   }
 
   if (method === 'POST' && subPath.startsWith('/runs/') && subPath.endsWith('/approve')) {
+    orgScopeService.assertPermission(scope, 'workforce.payroll.approve');
     const payrollRunId = subPath.slice('/runs/'.length, -'/approve'.length);
+    if (usePg) {
+      const run = await wfPg.transitionPayrollRunStatusPg({ payrollRunId, action: 'approve', actor: actorName });
+      return sendSuccess(res, { run, persistenceMode: 'postgresql' });
+    }
     const run = payroll.approvePayroll({ payrollRunId, actor: actorName, scope });
     return sendSuccess(res, { run });
   }
 
   if (method === 'POST' && subPath.startsWith('/runs/') && subPath.endsWith('/finalize')) {
-    orgScopeService.assertPermission(scope, 'workforce.payroll.manage');
+    orgScopeService.assertPermission(scope, 'workforce.payroll.finalize');
     const payrollRunId = subPath.slice('/runs/'.length, -'/finalize'.length);
     if (usePg) {
-      const r = await db.query(`UPDATE public.payroll_runs SET status = 'finalized', finalized_by = $1, finalized_at = CURRENT_TIMESTAMP WHERE id = $2 RETURNING *`, [actorName, payrollRunId]);
-      if (!r.rows[0]) return sendError(res, 'Payroll run not found', 404, 'NOT_FOUND');
-      return sendSuccess(res, { run: r.rows[0] });
+      const run = await wfPg.transitionPayrollRunStatusPg({ payrollRunId, action: 'finalize', actor: actorName });
+      return sendSuccess(res, { run, persistenceMode: 'postgresql' });
     }
     const run = payroll.finalizePayroll({ payrollRunId, actor: actorName, scope });
     return sendSuccess(res, { run });
   }
 
   if (method === 'POST' && subPath.startsWith('/runs/') && subPath.endsWith('/reverse')) {
+    orgScopeService.assertPermission(scope, 'workforce.payroll.reverse');
     const payrollRunId = subPath.slice('/runs/'.length, -'/reverse'.length);
     const body = await readJsonBody(req);
+    if (usePg) {
+      const run = await wfPg.transitionPayrollRunStatusPg({ payrollRunId, action: 'reverse', actor: actorName, reason: body.reason || 'Admin reversal' });
+      return sendSuccess(res, { run, persistenceMode: 'postgresql' });
+    }
     const run = payroll.reversePayrollRun({ ...body, payrollRunId, actor: actorName, scope });
     return sendSuccess(res, { run });
   }
 
   if (method === 'POST' && subPath.startsWith('/runs/') && subPath.endsWith('/settle')) {
-    orgScopeService.assertPermission(scope, 'workforce.payroll.manage');
+    orgScopeService.assertPermission(scope, 'workforce.payroll.settle');
     const payrollRunId = subPath.slice('/runs/'.length, -'/settle'.length);
     const body = await readJsonBody(req);
     if (usePg) {
@@ -218,7 +258,12 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
   }
 
   if (method === 'GET' && subPath.startsWith('/runs/') && subPath.endsWith('/audit')) {
+    orgScopeService.assertPermission(scope, 'workforce.payroll.view');
     const payrollRunId = subPath.slice('/runs/'.length, -'/audit'.length);
+    if (usePg) {
+      const events = await wfPg.listPayrollAuditEventsPg(payrollRunId);
+      return sendSuccess(res, { events, persistenceMode: 'postgresql' });
+    }
     payroll.getRunSummary(payrollRunId, { scope });
     const events = payroll.store.auditEvents.filter((e) => e.payrollRunId === payrollRunId);
     return sendSuccess(res, { events });

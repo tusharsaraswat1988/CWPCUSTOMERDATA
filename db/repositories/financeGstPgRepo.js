@@ -253,6 +253,413 @@ function createFinanceGstPgRepo({ db = defaultDb } = {}) {
     });
   }
 
+  /**
+   * Issues a GST Credit Note against an issued invoice inside one transaction,
+   * updating parent credited_amount + outstanding_balance and appending ledger entry.
+   */
+  async function issueCreditNotePg({ parentInvoiceId, amount, reason = 'Credit note issued', actor = 'finance', idempotencyKey = null }) {
+    const amt = Number(amount);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      const err = new Error('Credit note amount must be positive');
+      err.code = 'INVALID_AMOUNT';
+      err.statusCode = 400;
+      throw err;
+    }
+    return withTransaction(db, async (client) => {
+      await assertReady(client);
+      if (idempotencyKey) {
+        const dup = await client.query(`SELECT * FROM public.invoices WHERE idempotency_key = $1 LIMIT 1`, [idempotencyKey]);
+        if (dup.rows[0]) return { creditNote: dup.rows[0], idempotentReplay: true };
+      }
+      const pRes = await client.query(`SELECT * FROM public.invoices WHERE id = $1 FOR UPDATE`, [parentInvoiceId]);
+      const parent = pRes.rows[0];
+      if (!parent) {
+        const err = new Error('Parent invoice not found');
+        err.code = 'NOT_FOUND';
+        err.statusCode = 404;
+        throw err;
+      }
+      if (parent.status !== 'issued') {
+        const err = new Error('Credit notes can only be issued against issued invoices');
+        err.code = 'INVALID_INVOICE_STATUS';
+        err.statusCode = 409;
+        throw err;
+      }
+      if (amt > Number(parent.outstanding_balance) + 0.001) {
+        const err = new Error('Credit note amount exceeds invoice outstanding balance');
+        err.code = 'CREDIT_EXCEEDS_OUTSTANDING';
+        err.statusCode = 409;
+        throw err;
+      }
+      const cnNumber = `CN-${Date.now()}`;
+      const today = new Date().toISOString().slice(0, 10);
+      const cnRes = await client.query(
+        `INSERT INTO public.invoices (
+           invoice_number, financial_year, doc_type, billing_trigger, status,
+           business_unit_id, city_id, customer_id, booking_id, contract_id, parent_invoice_id,
+           seller_gstin, seller_state_code, buyer_gstin, place_of_supply_state_code,
+           subtotal, discount_amount, taxable_value, cgst_amount, sgst_amount, igst_amount,
+           round_off_amount, total_amount, allocated_amount, credited_amount, written_off_amount,
+           outstanding_balance, issue_date, due_date, immutable_snapshot, idempotency_key, issued_by, issued_at
+         ) VALUES (
+           $1, $2, 'credit_note', 'adjustment', 'issued',
+           $3, $4, $5, $6, $7, $8,
+           $9, $10, $11, $12,
+           $13, 0, $13, 0, 0, 0,
+           0, $13, $13, 0, 0,
+           0, $14::date, $14::date, $15::jsonb, $16, $17, CURRENT_TIMESTAMP
+         ) RETURNING *`,
+        [
+          cnNumber,
+          parent.financial_year || '2026-27',
+          parent.business_unit_id,
+          parent.city_id || null,
+          parent.customer_id,
+          parent.booking_id || null,
+          parent.contract_id || null,
+          parent.id,
+          parent.seller_gstin || null,
+          parent.seller_state_code || null,
+          parent.buyer_gstin || null,
+          parent.place_of_supply_state_code || null,
+          amt,
+          today,
+          JSON.stringify({ parentInvoiceNumber: parent.invoice_number, reason }),
+          idempotencyKey || null,
+          actor
+        ]
+      );
+      const updParent = await client.query(
+        `UPDATE public.invoices
+         SET credited_amount = credited_amount + $2,
+             outstanding_balance = outstanding_balance - $2
+         WHERE id = $1
+         RETURNING *`,
+        [parent.id, amt]
+      );
+      await appendLedgerEntry({
+        transactionRef: `CN-${cnRes.rows[0].id.slice(0, 8)}-${Date.now()}`,
+        businessUnitId: parent.business_unit_id,
+        cityId: parent.city_id || null,
+        customerId: parent.customer_id,
+        sourceDocumentType: 'credit_note',
+        sourceDocumentId: cnRes.rows[0].id,
+        entryType: 'credit_note',
+        direction: 'credit',
+        amount: amt,
+        effectiveDate: today,
+        actor,
+        auditRef: reason,
+        idempotencyKey: idempotencyKey ? `${idempotencyKey}:ledger` : `cn-ledger-${cnRes.rows[0].id}`
+      }, client);
+      return { creditNote: cnRes.rows[0], parentInvoice: updParent.rows[0], idempotentReplay: false };
+    });
+  }
+
+  /**
+   * Permission-gated receivable write-off against an issued invoice inside one transaction.
+   */
+  async function writeOffInvoicePg({ invoiceId, amount = null, reason, actor = 'finance', idempotencyKey = null }) {
+    if (!reason || !String(reason).trim()) {
+      const err = new Error('Write-off reason is required');
+      err.code = 'REASON_REQUIRED';
+      err.statusCode = 400;
+      throw err;
+    }
+    return withTransaction(db, async (client) => {
+      await assertReady(client);
+      if (idempotencyKey) {
+        const dup = await client.query(`SELECT * FROM public.write_off_records WHERE idempotency_key = $1 LIMIT 1`, [idempotencyKey]);
+        if (dup.rows[0]) return { writeOff: dup.rows[0], idempotentReplay: true };
+      }
+      const invRes = await client.query(`SELECT * FROM public.invoices WHERE id = $1 FOR UPDATE`, [invoiceId]);
+      const inv = invRes.rows[0];
+      if (!inv) {
+        const err = new Error('Invoice not found');
+        err.code = 'NOT_FOUND';
+        err.statusCode = 404;
+        throw err;
+      }
+      const amt = amount != null ? Number(amount) : Number(inv.outstanding_balance);
+      if (!Number.isFinite(amt) || amt <= 0 || amt > Number(inv.outstanding_balance) + 0.001) {
+        const err = new Error('Write-off amount must be > 0 and <= invoice outstanding balance');
+        err.code = 'INVALID_WRITEOFF_AMOUNT';
+        err.statusCode = 409;
+        throw err;
+      }
+      const today = new Date().toISOString().slice(0, 10);
+      const ledgerRes = await appendLedgerEntry({
+        transactionRef: `WO-${invoiceId.slice(0, 8)}-${Date.now()}`,
+        businessUnitId: inv.business_unit_id,
+        cityId: inv.city_id || null,
+        customerId: inv.customer_id,
+        sourceDocumentType: 'write_off',
+        sourceDocumentId: invoiceId,
+        entryType: 'write_off',
+        direction: 'credit',
+        amount: amt,
+        effectiveDate: today,
+        actor,
+        auditRef: String(reason).trim(),
+        idempotencyKey: idempotencyKey ? `${idempotencyKey}:ledger` : null
+      }, client);
+      const woRes = await client.query(
+        `INSERT INTO public.write_off_records (
+           business_unit_id, customer_id, invoice_id, amount, reason, ledger_entry_id, approved_by, idempotency_key
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         RETURNING *`,
+        [inv.business_unit_id, inv.customer_id, invoiceId, amt, String(reason).trim(), ledgerRes.entry.id, actor, idempotencyKey || null]
+      );
+      const updInv = await client.query(
+        `UPDATE public.invoices
+         SET written_off_amount = written_off_amount + $2,
+             outstanding_balance = outstanding_balance - $2
+         WHERE id = $1
+         RETURNING *`,
+        [invoiceId, amt]
+      );
+      return { writeOff: woRes.rows[0], invoice: updInv.rows[0], ledgerEntry: ledgerRes.entry, idempotentReplay: false };
+    });
+  }
+
+  /**
+   * Reverses an active payment_allocation in PG, recalculates linked invoice & booking balances,
+   * and appends an immutable debit reversal entry to financial_ledger_entries.
+   */
+  async function reverseAllocationPg({ allocationId, reason, actor = 'finance' }) {
+    if (!reason || !String(reason).trim()) {
+      const err = new Error('Reversal reason is required');
+      err.code = 'REASON_REQUIRED';
+      err.statusCode = 400;
+      throw err;
+    }
+    const paymentsRepo = require('./paymentsRepo');
+    return withTransaction(db, async (client) => {
+      await assertReady(client);
+      const aRes = await client.query(
+        `SELECT pa.*, p.business_unit_id, p.customer_id
+         FROM public.payment_allocations pa
+         JOIN public.payments p ON p.id = pa.payment_id
+         WHERE pa.id = $1 FOR UPDATE`,
+        [allocationId]
+      );
+      const alloc = aRes.rows[0];
+      if (!alloc) {
+        const err = new Error('Allocation not found');
+        err.code = 'NOT_FOUND';
+        err.statusCode = 404;
+        throw err;
+      }
+      if (alloc.status !== 'active') {
+        const err = new Error('Allocation is already reversed');
+        err.code = 'ALREADY_REVERSED';
+        err.statusCode = 409;
+        throw err;
+      }
+      const cleanReason = String(reason).trim();
+      const revRes = await client.query(
+        `UPDATE public.payment_allocations
+         SET status = 'reversed', reversed_by = $2, reversed_at = CURRENT_TIMESTAMP, reversal_reason = $3
+         WHERE id = $1 AND status = 'active'
+         RETURNING *`,
+        [allocationId, actor, cleanReason]
+      );
+      if (alloc.invoice_id) {
+        await client.query(
+          `UPDATE public.invoices
+           SET allocated_amount = GREATEST(0, allocated_amount - $2),
+               outstanding_balance = outstanding_balance + $2
+           WHERE id = $1`,
+          [alloc.invoice_id, Number(alloc.allocated_amount)]
+        );
+      }
+      if (alloc.booking_id) {
+        await paymentsRepo.recalculateBookingPaymentSummary(alloc.booking_id, client);
+      }
+      const ledgerRes = await appendLedgerEntry({
+        transactionRef: `AREV-${allocationId.slice(0, 8)}-${Date.now()}`,
+        businessUnitId: alloc.business_unit_id,
+        customerId: alloc.customer_id,
+        sourceDocumentType: 'payment',
+        sourceDocumentId: alloc.payment_id,
+        entryType: 'allocation_reversal',
+        direction: 'debit',
+        amount: Number(alloc.allocated_amount),
+        effectiveDate: new Date().toISOString().slice(0, 10),
+        actor,
+        auditRef: cleanReason,
+        idempotencyKey: `alloc-rev-${allocationId}`
+      }, client);
+      return { allocation: revRes.rows[0], ledgerEntry: ledgerRes.entry };
+    });
+  }
+
+  /**
+   * Approves or rejects a pending refund_requests record in PG (D-13 gated at router).
+   */
+  async function approveRefundPg({ refundId, approved = true, actor = 'finance', reason = null }) {
+    return withTransaction(db, async (client) => {
+      await assertReady(client);
+      const rRes = await client.query(`SELECT * FROM public.refund_requests WHERE id = $1 FOR UPDATE`, [refundId]);
+      const rf = rRes.rows[0];
+      if (!rf) {
+        const err = new Error('Refund request not found');
+        err.code = 'NOT_FOUND';
+        err.statusCode = 404;
+        throw err;
+      }
+      if (rf.status !== 'requested') {
+        const err = new Error(`Refund request in status '${rf.status}' cannot be approved/rejected`);
+        err.code = 'INVALID_REFUND_STATUS';
+        err.statusCode = 409;
+        throw err;
+      }
+      const nextStatus = approved ? 'approved' : 'rejected';
+      const upd = await client.query(
+        `UPDATE public.refund_requests
+         SET status = $2, approved_by = $3, approved_at = CURRENT_TIMESTAMP,
+             failure_reason = CASE WHEN $2 = 'rejected' THEN COALESCE($4, failure_reason) ELSE failure_reason END,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1 RETURNING *`,
+        [refundId, nextStatus, actor, reason || null]
+      );
+      return { refundRequest: upd.rows[0] };
+    });
+  }
+
+  /**
+   * Processes an approved refund_requests record in PG and appends debit refund ledger entry.
+   */
+  async function processRefundPg({ refundId, status = 'completed', payoutReference = null, failureReason = null, actor = 'finance' }) {
+    const cleanStatus = status === 'failed' ? 'failed' : 'completed';
+    return withTransaction(db, async (client) => {
+      await assertReady(client);
+      const rRes = await client.query(`SELECT * FROM public.refund_requests WHERE id = $1 FOR UPDATE`, [refundId]);
+      const rf = rRes.rows[0];
+      if (!rf) {
+        const err = new Error('Refund request not found');
+        err.code = 'NOT_FOUND';
+        err.statusCode = 404;
+        throw err;
+      }
+      if (!['approved', 'processing'].includes(rf.status)) {
+        const err = new Error(`Refund must be 'approved' before processing (current: '${rf.status}')`);
+        err.code = 'INVALID_REFUND_STATUS';
+        err.statusCode = 409;
+        throw err;
+      }
+      const upd = await client.query(
+        `UPDATE public.refund_requests
+         SET status = $2, payout_reference = COALESCE($3, payout_reference),
+             failure_reason = COALESCE($4, failure_reason),
+             processed_by = $5,
+             completed_at = CASE WHEN $2 = 'completed' THEN CURRENT_TIMESTAMP ELSE completed_at END,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1 RETURNING *`,
+        [refundId, cleanStatus, payoutReference || null, failureReason || null, actor]
+      );
+      let ledgerEntry = null;
+      if (cleanStatus === 'completed') {
+        const le = await appendLedgerEntry({
+          transactionRef: `REF-${refundId.slice(0, 8)}-${Date.now()}`,
+          businessUnitId: rf.business_unit_id,
+          customerId: rf.customer_id,
+          sourceDocumentType: 'refund',
+          sourceDocumentId: refundId,
+          entryType: 'refund',
+          direction: 'debit',
+          amount: Number(rf.amount),
+          effectiveDate: new Date().toISOString().slice(0, 10),
+          actor,
+          auditRef: payoutReference || rf.refund_number,
+          idempotencyKey: `refund-proc-${refundId}`
+        }, client);
+        ledgerEntry = le.entry;
+      }
+      return { refundRequest: upd.rows[0], ledgerEntry };
+    });
+  }
+
+  /**
+   * Bills a canonical PG contract enforcing D-08 (advance default, periodic_contract supported)
+   * and D-12 (tax_invoice fails closed when tax policy is incomplete).
+   */
+  async function billContractPg({ contractId, billingTrigger = null, docType = null, amount = null, actor = 'finance', idempotencyKey = null }) {
+    return withTransaction(db, async (client) => {
+      await assertReady(client);
+      const cRes = await client.query(`SELECT * FROM public.contracts WHERE id = $1 FOR UPDATE`, [contractId]);
+      const contract = cRes.rows[0];
+      if (!contract) {
+        const err = new Error('Contract not found');
+        err.code = 'NOT_FOUND';
+        err.statusCode = 404;
+        throw err;
+      }
+      const trigger = billingTrigger || contract.billing_frequency === 'monthly' ? (billingTrigger || 'advance') : (billingTrigger || 'advance');
+      const snap = contract.commercial_snapshot && typeof contract.commercial_snapshot === 'object' ? contract.commercial_snapshot : {};
+      const billAmt = Number(amount ?? snap.totalAmount ?? snap.amount ?? 0);
+      if (!Number.isFinite(billAmt) || billAmt <= 0) {
+        const err = new Error('Contract billable amount must be positive');
+        err.code = 'INVALID_AMOUNT';
+        err.statusCode = 400;
+        throw err;
+      }
+      const buId = contract.business_unit_id || (await client.query(`SELECT id FROM public.business_units WHERE is_active = TRUE LIMIT 1`)).rows[0]?.id;
+      const targetDocType = docType || 'advance_receipt';
+      if (targetDocType === 'tax_invoice') {
+        const policy = await getGstPolicy({ businessUnitId: buId }, client);
+        const buRes = await client.query(`SELECT gstin, state_code FROM public.business_units WHERE id = $1 LIMIT 1`, [buId]);
+        const bu = buRes.rows[0] || {};
+        const hasTaxRate = policy && policy.rate_pct !== null && policy.rate_pct !== undefined && Number.isFinite(Number(policy.rate_pct));
+        const hasCode = policy && Boolean(policy.sac_code || policy.hsn_code);
+        if (!policy || (policy.tax_enabled && (!hasTaxRate || !hasCode || !bu.gstin || !bu.state_code))) {
+          const err = new Error('GST tax policy is incomplete; taxable contract invoice blocked (D-12).');
+          err.code = 'TAX_POLICY_INCOMPLETE';
+          err.statusCode = 409;
+          throw err;
+        }
+      }
+      const today = new Date().toISOString().slice(0, 10);
+      const issued = await issueInvoice({
+        header: {
+          invoiceNumber: `${targetDocType === 'tax_invoice' ? 'INV' : 'ADV'}-${Date.now()}`,
+          financialYear: '2026-27',
+          docType: targetDocType,
+          billingTrigger: trigger,
+          businessUnitId: buId,
+          cityId: contract.city_id || null,
+          customerId: contract.customer_id,
+          contractId: contract.id,
+          subtotal: billAmt,
+          taxableValue: billAmt,
+          totalAmount: billAmt,
+          issueDate: today,
+          dueDate: today,
+          immutableSnapshot: { contractNumber: contract.contract_number, contractType: contract.contract_type },
+          idempotencyKey,
+          actor
+        },
+        lines: [{ description: `Contract ${contract.contract_number} (${trigger})`, quantity: 1, unitPrice: billAmt, taxableValue: billAmt, lineTotal: billAmt }]
+      });
+      await appendLedgerEntry({
+        transactionRef: `CBIL-${contractId.slice(0, 8)}-${Date.now()}`,
+        businessUnitId: buId,
+        cityId: contract.city_id || null,
+        customerId: contract.customer_id,
+        sourceDocumentType: 'contract',
+        sourceDocumentId: contract.id,
+        entryType: 'contract_charge',
+        direction: 'debit',
+        amount: billAmt,
+        effectiveDate: today,
+        actor,
+        auditRef: issued.invoice.invoice_number,
+        idempotencyKey: idempotencyKey ? `${idempotencyKey}:ledger` : `cbil-${issued.invoice.id}`
+      }, client);
+      return issued;
+    });
+  }
+
   return {
     checkReadiness,
     assertReady,
@@ -261,6 +668,12 @@ function createFinanceGstPgRepo({ db = defaultDb } = {}) {
     issueInvoice,
     createRefundRequest,
     isConfirmedVerificationStatus,
+    issueCreditNotePg,
+    writeOffInvoicePg,
+    reverseAllocationPg,
+    approveRefundPg,
+    processRefundPg,
+    billContractPg,
   };
 }
 
