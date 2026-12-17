@@ -35,7 +35,6 @@ import {
 import {
   DatabaseUnavailableCard,
   DrillDownScopeBanner,
-  NotIntegratedNotice,
   PersistenceStatusPill,
 } from '../components/OperationalStatePanel';
 
@@ -128,6 +127,7 @@ export default function BookingsPage() {
   const canManageBookings = hasPermission('ops.bookings.manage');
   const canReadCustomers = hasPermission('crm.customers.read');
   const canAssignWork = hasPermission('workforce.operations.assign') || canManageBookings;
+  const canManageCalendar = hasPermission('org.zone.manage') || canManageBookings;
 
   const urlParams = useMemo(() => parseDrillDownSearch(wouterSearch), [wouterSearch]);
 
@@ -138,6 +138,21 @@ export default function BookingsPage() {
   const [categoryFilter, setCategoryFilter] = useState(urlParams.category || 'all');
   const [assignedFilter, setAssignedFilter] = useState(urlParams.assigned || 'all');
   const [calendarDate, setCalendarDate] = useState(urlParams.date || formatIstDate());
+  const [slotDate, setSlotDate] = useState(urlParams.date || formatIstDate());
+  const [slotDuration, setSlotDuration] = useState(30);
+  const [calendarConfigForm, setCalendarConfigForm] = useState({
+    openTime: '08:00',
+    closeTime: '18:00',
+    slotStepMinutes: '15',
+    hourlyCapacity: '8',
+  });
+  const [closureForm, setClosureForm] = useState({
+    startDate: formatIstDate(),
+    endDate: formatIstDate(),
+    closurePolicy: 'exclude',
+    isSpecialWorkingDay: false,
+    reason: '',
+  });
   const [orgScope, setOrgScope] = useState({
     businessUnitId: urlParams.businessUnitId || '',
     cityId: urlParams.cityId || '',
@@ -255,25 +270,43 @@ export default function BookingsPage() {
     enabled: Boolean(cancelBookingTarget?.id) && canManageBookings,
   });
 
-  const readinessQuery = useQuery({
-    queryKey: ['command-centre-readiness', 'bookings'],
-    queryFn: () => restRequest('/api/v1/command-centre/overview'),
-    staleTime: 60_000,
+  const slotsQuery = useQuery({
+    queryKey: ['booking-slots', slotDate, slotDuration, orgScope.businessUnitId, orgScope.cityId, orgScope.zoneId],
+    queryFn: () => {
+      const params = new URLSearchParams({
+        date: slotDate,
+        durationMinutes: String(slotDuration),
+      });
+      if (orgScope.businessUnitId) params.set('businessUnitId', orgScope.businessUnitId);
+      if (orgScope.cityId) params.set('cityId', orgScope.cityId);
+      if (orgScope.zoneId) params.set('zoneId', orgScope.zoneId);
+      return restRequest(`/api/v1/bookings/slots?${params.toString()}`);
+    },
+    enabled: activeTab === 'slots',
+    staleTime: 20_000,
   });
+
+  useEffect(() => {
+    const oh = slotsQuery.data?.operatingHours;
+    if (!oh) return;
+    setCalendarConfigForm({
+      openTime: String(oh.open_time || oh.openTime || '08:00').slice(0, 5),
+      closeTime: String(oh.close_time || oh.closeTime || '18:00').slice(0, 5),
+      slotStepMinutes: String(oh.slot_step_minutes ?? oh.slotStepMinutes ?? 15),
+      hourlyCapacity: String(oh.hourly_capacity ?? oh.hourlyCapacity ?? 8),
+    });
+  }, [slotsQuery.data?.operatingHours]);
 
   const bookings = bookingsQuery.data?.bookings || [];
   const bookingsPersistence = bookingsQuery.data?.persistenceMode || (bookingsQuery.isSuccess ? 'postgresql' : 'unknown');
   const jobs = jobsQuery.data?.jobs || [];
-  const unassignedDccVehicles = unassignedDccQuery.data?.vehicles || [];
+  const unassignedDccVehicles = unassignedDccQuery.data?.unassigned || unassignedDccQuery.data?.vehicles || [];
   const staffList = staffQuery.data?.staff || staffQuery.data?.staffList || [];
   const packages = packagesQuery.data?.packages || packagesQuery.data?.catalog || [];
   const services = servicesQuery.data?.services || [];
   const customers = Array.isArray(customersQuery.data)
     ? customersQuery.data
     : (customersQuery.data?.customers || []);
-
-  const pendingMigrations = readinessQuery.data?.readiness?.pendingMigrations || [];
-  const migration053Pending = pendingMigrations.includes('053');
 
   // Derived Filtered Bookings
   const filteredBookings = useMemo(() => {
@@ -480,6 +513,33 @@ export default function BookingsPage() {
     onError: (err) => toast.error(err?.message || 'Failed to create booking'),
   });
 
+  const saveCalendarConfigMutation = useMutation({
+    mutationFn: (body) =>
+      restRequest('/api/v1/bookings/calendar/config', {
+        method: 'POST',
+        body,
+      }),
+    onSuccess: () => {
+      toast.success('Operational hours & slot capacity saved.');
+      queryClient.invalidateQueries({ queryKey: ['booking-slots'] });
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to save calendar config'),
+  });
+
+  const addClosureMutation = useMutation({
+    mutationFn: (body) =>
+      restRequest('/api/v1/bookings/calendar/closures', {
+        method: 'POST',
+        body,
+      }),
+    onSuccess: () => {
+      toast.success('Operational closure / holiday saved.');
+      queryClient.invalidateQueries({ queryKey: ['booking-slots'] });
+      setClosureForm((f) => ({ ...f, reason: '' }));
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to add closure'),
+  });
+
   const openEditModal = (booking) => {
     setEditModalBooking(booking);
     setEditForm({
@@ -632,13 +692,52 @@ export default function BookingsPage() {
 
   const dccStaffOptions = useMemo(
     () => [
-      { value: '', label: 'Select DCC staff…' },
+      { value: '', label: 'Unassigned (Assign later in Route Planning)' },
       ...staffList
         .filter((s) => staffMatchesCategory(s, 'dcc'))
         .map((s) => ({ value: s.id, label: `${s.name} (${s.staff_code || s.id.slice(0, 6)})` })),
     ],
     [staffList]
   );
+
+  const computedSlots = useMemo(() => {
+    const data = slotsQuery.data;
+    if (!data) return [];
+    if (Array.isArray(data.slots)) return data.slots;
+
+    const oh = data.operatingHours || {};
+    const openStr = String(oh.open_time || oh.openTime || '08:00').slice(0, 5);
+    const closeStr = String(oh.close_time || oh.closeTime || '18:00').slice(0, 5);
+    const step = Math.max(5, Number(oh.slot_step_minutes ?? oh.slotStepMinutes ?? 15));
+    const capacity = Math.max(1, Number(oh.hourly_capacity ?? oh.hourlyCapacity ?? 8));
+
+    const toMin = (hhmm) => {
+      const [h, m] = String(hhmm).split(':').map(Number);
+      return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
+    };
+    const startMin = toMin(openStr);
+    const endMin = toMin(closeStr);
+
+    const bookedByTime = new Map();
+    for (const r of data.reservations || []) {
+      const key = String(r.slot_time || r.slotTime || '').slice(0, 5);
+      if (key) bookedByTime.set(key, Number(r.booked || 0));
+    }
+
+    const closures = data.closures || [];
+    const isClosedDay = closures.some((c) => !c.is_special_working_day);
+
+    const out = [];
+    for (let m = startMin; m + slotDuration <= endMin; m += step) {
+      const hh = String(Math.floor(m / 60)).padStart(2, '0');
+      const mm = String(m % 60).padStart(2, '0');
+      const time = `${hh}:${mm}`;
+      const booked = bookedByTime.get(time) || 0;
+      const available = isClosedDay ? 0 : Math.max(0, capacity - booked);
+      out.push({ time, booked, capacity, available, closed: isClosedDay });
+    }
+    return out;
+  }, [slotsQuery.data, slotDuration]);
 
   const selectedPackageObj = useMemo(
     () => packages.find((p) => String(p.id) === String(createForm.packageId)),
@@ -731,7 +830,7 @@ export default function BookingsPage() {
           { id: 'list', label: 'Bookings List', icon: 'list_alt', badge: filteredBookings.length },
           { id: 'calendar', label: 'IST Calendar & Schedule', icon: 'calendar_month', badge: jobsForCalendarDate.length },
           { id: 'unassigned', label: 'Unassigned Queue', icon: 'pending_actions', badge: kpis.unassignedQueue },
-          { id: 'slots', label: '15-Min Slots & Closures', icon: 'schedule' },
+          { id: 'slots', label: 'Operational Calendar & Slots', icon: 'schedule' },
         ]}
       />
 
@@ -1070,29 +1169,327 @@ export default function BookingsPage() {
       ) : null}
 
       {activeTab === 'slots' ? (
-        <div className="space-y-4">
-          {migration053Pending ? (
-            <NotIntegratedNotice
-              title="15-Minute Slots & Closures Migration Pending"
-              migrationId="Migration 053 Pending"
-              description="Phase 4 slot generation and holiday closures require migration 053 (service_slots, booking_slot_locks, operational_closures) before PostgreSQL persistence is active."
-              endpoints={['/api/v1/bookings/slots', '/api/v1/bookings/closures']}
-            />
-          ) : (
-            <Card title="15-Minute Slot & Closure Engine (PostgreSQL Live)" subtitle="Backed by public.operational_closures & public.service_jobs">
-              <p className="text-sm text-slate-700 leading-relaxed">
-                15-minute slot availability and holiday closure checks are enforced via{' '}
-                <code className="px-1.5 py-0.5 rounded bg-slate-100 text-xs">/api/v1/bookings/slots</code> and{' '}
-                <code className="px-1.5 py-0.5 rounded bg-slate-100 text-xs">/api/v1/bookings/closures</code> during booking creation and non-DCC scheduling.
-              </p>
-            </Card>
-          )}
-          <Card title="Visit Scheduling Workflow" subtitle="Non-DCC scheduling via central service_jobs">
-            <p className="text-sm text-slate-700 leading-relaxed">
-              Use the <strong>IST Calendar &amp; Schedule</strong> tab or the <strong>Schedule Visit</strong> drawer action to create and reschedule persisted{' '}
-              <code className="px-1.5 py-0.5 rounded bg-slate-100 text-xs">service_jobs</code> rows in PostgreSQL.
-            </p>
+        <div className="space-y-5">
+          {/* Date & Duration Controls */}
+          <Card
+            title="Operational Calendar & 15-Minute Slot Availability"
+            subtitle={`IST slot capacity and holiday closures for ${formatIstDate(slotDate)}`}
+            actions={
+              <PersistenceStatusPill
+                persistenceMode={slotsQuery.data?.persistenceMode || (slotsQuery.isSuccess ? 'postgresql' : 'unknown')}
+                sourceLabel="calendar"
+              />
+            }
+          >
+            <div className="flex flex-wrap items-end gap-3 mb-4">
+              <div className="flex items-end gap-1.5">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon="chevron_left"
+                  onClick={() => setSlotDate((d) => shiftIstDate(d, -1))}
+                >
+                  Prev
+                </Button>
+                <Input
+                  label="Operational Date (IST)"
+                  type="date"
+                  value={slotDate}
+                  onChange={(e) => setSlotDate(e.target.value)}
+                />
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setSlotDate(formatIstDate())}
+                >
+                  Today
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon="chevron_right"
+                  onClick={() => setSlotDate((d) => shiftIstDate(d, 1))}
+                >
+                  Next
+                </Button>
+              </div>
+
+              <Select
+                label="Service Duration"
+                value={String(slotDuration)}
+                options={[
+                  { value: '15', label: '15 minutes' },
+                  { value: '30', label: '30 minutes' },
+                  { value: '45', label: '45 minutes' },
+                  { value: '60', label: '60 minutes' },
+                ]}
+                onChange={(e) => setSlotDuration(Number(e.target.value))}
+                className="w-40"
+              />
+
+              <Button
+                size="sm"
+                variant="secondary"
+                icon="refresh"
+                loading={slotsQuery.isFetching}
+                onClick={() => slotsQuery.refetch()}
+              >
+                Refresh Slots
+              </Button>
+            </div>
+
+            {/* Active Closures Banner */}
+            {(slotsQuery.data?.closures || []).length > 0 ? (
+              <div className="mb-4 space-y-2">
+                {slotsQuery.data.closures.map((c, idx) => (
+                  <div
+                    key={c.id || idx}
+                    className={`rounded-xl border px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
+                      c.is_special_working_day
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                        : 'bg-rose-50 border-rose-200 text-rose-900'
+                    }`}
+                  >
+                    <div>
+                      <strong>
+                        {c.is_special_working_day ? 'Special Working Day' : 'Operational Closure'}
+                      </strong>{' '}
+                      ({extractIstDate(c.start_date)} – {extractIstDate(c.end_date)})
+                      {c.reason ? ` · ${c.reason}` : ''}
+                    </div>
+                    <StatusBadge
+                      label={c.closure_policy || 'exclude'}
+                      tone={c.is_special_working_day ? 'success' : 'danger'}
+                    />
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            {/* Slot Grid */}
+            {slotsQuery.isLoading ? (
+              <div className="py-10 text-center text-sm text-slate-500">Loading 15-minute slots…</div>
+            ) : slotsQuery.isError ? (
+              <div className="py-8 text-center text-sm text-rose-600">
+                {slotsQuery.error?.message || 'Unable to load slot availability.'}
+              </div>
+            ) : computedSlots.length === 0 ? (
+              <div className="py-8 text-center text-sm text-slate-500">
+                No slots generated for the configured operating hours on this date.
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2">
+                {computedSlots.map((slot) => {
+                  const timeLabel = slot.time || slot.slotTime || '—';
+                  const booked = Number(slot.booked ?? 0);
+                  const cap = Number(slot.capacity ?? 8);
+                  const avail = Number(slot.available ?? Math.max(0, cap - booked));
+                  const isClosed = Boolean(slot.closed);
+                  const isFull = !isClosed && avail <= 0;
+
+                  const toneClasses = isClosed
+                    ? 'border-slate-200 bg-slate-100 text-slate-500'
+                    : isFull
+                    ? 'border-rose-200 bg-rose-50 text-rose-800'
+                    : booked > 0
+                    ? 'border-amber-200 bg-amber-50 text-amber-900'
+                    : 'border-emerald-200 bg-emerald-50/70 text-emerald-900';
+
+                  return (
+                    <div
+                      key={timeLabel}
+                      className={`rounded-xl border px-2.5 py-2 text-center ${toneClasses}`}
+                    >
+                      <p className="text-xs font-bold tabular-nums">{timeLabel}</p>
+                      <p className="text-[11px] mt-0.5 tabular-nums">
+                        {isClosed ? 'Closed' : `${booked}/${cap} booked`}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </Card>
+
+          {/* Config & Closure Forms */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <Card
+              title="Operating Hours & Slot Capacity"
+              subtitle="Configure daily opening hours, 15-min step interval, and hourly capacity."
+            >
+              <form
+                className="space-y-3"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  saveCalendarConfigMutation.mutate({
+                    openTime: calendarConfigForm.openTime,
+                    closeTime: calendarConfigForm.closeTime,
+                    slotStepMinutes: Number(calendarConfigForm.slotStepMinutes || 15),
+                    hourlyCapacity: Number(calendarConfigForm.hourlyCapacity || 8),
+                    businessUnitId: orgScope.businessUnitId || undefined,
+                    cityId: orgScope.cityId || undefined,
+                    zoneId: orgScope.zoneId || undefined,
+                  });
+                }}
+              >
+                <div className="grid grid-cols-2 gap-3">
+                  <Input
+                    label="Open Time (IST)"
+                    type="time"
+                    required
+                    value={calendarConfigForm.openTime}
+                    onChange={(e) =>
+                      setCalendarConfigForm((f) => ({ ...f, openTime: e.target.value }))
+                    }
+                  />
+                  <Input
+                    label="Close Time (IST)"
+                    type="time"
+                    required
+                    value={calendarConfigForm.closeTime}
+                    onChange={(e) =>
+                      setCalendarConfigForm((f) => ({ ...f, closeTime: e.target.value }))
+                    }
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <Select
+                    label="Slot Interval"
+                    value={calendarConfigForm.slotStepMinutes}
+                    options={[
+                      { value: '15', label: '15 minutes' },
+                      { value: '30', label: '30 minutes' },
+                    ]}
+                    onChange={(e) =>
+                      setCalendarConfigForm((f) => ({ ...f, slotStepMinutes: e.target.value }))
+                    }
+                  />
+                  <Input
+                    label="Hourly Capacity"
+                    type="number"
+                    min="1"
+                    max="100"
+                    required
+                    value={calendarConfigForm.hourlyCapacity}
+                    onChange={(e) =>
+                      setCalendarConfigForm((f) => ({ ...f, hourlyCapacity: e.target.value }))
+                    }
+                  />
+                </div>
+                {canManageCalendar ? (
+                  <div className="flex justify-end pt-1">
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      icon="save"
+                      loading={saveCalendarConfigMutation.isPending}
+                    >
+                      Save Operating Hours
+                    </Button>
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500">
+                    Requires zone management permission to update operating hours.
+                  </p>
+                )}
+              </form>
+            </Card>
+
+            <Card
+              title="Add Holiday / Operational Closure"
+              subtitle="Block dates for holidays or mark special working days."
+            >
+              <form
+                className="space-y-3"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!closureForm.startDate) return toast.error('Start date is required');
+                  addClosureMutation.mutate({
+                    startDate: closureForm.startDate,
+                    endDate: closureForm.endDate || closureForm.startDate,
+                    closurePolicy: closureForm.closurePolicy,
+                    isSpecialWorkingDay: closureForm.isSpecialWorkingDay,
+                    reason: closureForm.reason.trim() || null,
+                    businessUnitId: orgScope.businessUnitId || undefined,
+                    cityId: orgScope.cityId || undefined,
+                    zoneId: orgScope.zoneId || undefined,
+                  });
+                }}
+              >
+                <div className="grid grid-cols-2 gap-3">
+                  <Input
+                    label="Start Date (IST)"
+                    type="date"
+                    required
+                    value={closureForm.startDate}
+                    onChange={(e) =>
+                      setClosureForm((f) => ({ ...f, startDate: e.target.value }))
+                    }
+                  />
+                  <Input
+                    label="End Date (IST)"
+                    type="date"
+                    value={closureForm.endDate}
+                    onChange={(e) =>
+                      setClosureForm((f) => ({ ...f, endDate: e.target.value }))
+                    }
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <Select
+                    label="Closure Policy"
+                    value={closureForm.closurePolicy}
+                    options={[
+                      { value: 'exclude', label: 'Exclude (Skip Day)' },
+                      { value: 'reschedule', label: 'Reschedule' },
+                      { value: 'carry_forward', label: 'Carry Forward' },
+                    ]}
+                    onChange={(e) =>
+                      setClosureForm((f) => ({ ...f, closurePolicy: e.target.value }))
+                    }
+                  />
+                  <Input
+                    label="Reason / Holiday Name"
+                    placeholder="e.g., Diwali Holiday"
+                    value={closureForm.reason}
+                    onChange={(e) =>
+                      setClosureForm((f) => ({ ...f, reason: e.target.value }))
+                    }
+                  />
+                </div>
+                <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={closureForm.isSpecialWorkingDay}
+                    onChange={(e) =>
+                      setClosureForm((f) => ({
+                        ...f,
+                        isSpecialWorkingDay: e.target.checked,
+                      }))
+                    }
+                    className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                  />
+                  Mark as Special Working Day (override closure)
+                </label>
+                {canManageCalendar ? (
+                  <div className="flex justify-end pt-1">
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      icon="event_busy"
+                      loading={addClosureMutation.isPending}
+                    >
+                      Add Closure
+                    </Button>
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500">
+                    Requires zone management permission to add closures.
+                  </p>
+                )}
+              </form>
+            </Card>
+          </div>
         </div>
       ) : null}
 
@@ -1739,10 +2136,10 @@ export default function BookingsPage() {
 
           {createRequiresDccStaff ? (
             <Select
-              label="Assigned DCC Staff"
-              required
+              label="Assigned DCC Staff (Optional)"
               value={createForm.assignedDccStaffId}
               options={dccStaffOptions}
+              hint="Optional. Unassigned DCC vehicles will appear in Route Planning (/admin/routes) for later assignment."
               onChange={(e) => setCreateForm((f) => ({ ...f, assignedDccStaffId: e.target.value }))}
             />
           ) : null}

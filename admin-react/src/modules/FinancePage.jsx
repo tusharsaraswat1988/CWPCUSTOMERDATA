@@ -12,12 +12,14 @@ import {
   Button,
   Card,
   DataTable,
+  Dialog,
   Drawer,
   Input,
   KpiCard,
   Select,
   StatusBadge,
   Tabs,
+  Textarea,
   useToast,
 } from '../components/ui';
 import {
@@ -115,6 +117,44 @@ export default function FinancePage() {
   const [allocAmount, setAllocAmount] = useState('');
   const [reverseReason, setReverseReason] = useState('');
 
+  // Phase 6 Billing / Credit Note / Write-off / Refund / GST Policy state
+  const [creditNoteTarget, setCreditNoteTarget] = useState(null);
+  const [creditNoteForm, setCreditNoteForm] = useState({ amount: '', reason: '' });
+  const [writeOffTarget, setWriteOffTarget] = useState(null);
+  const [writeOffForm, setWriteOffForm] = useState({ amount: '', reason: '' });
+  const [billContractOpen, setBillContractOpen] = useState(false);
+  const [billContractForm, setBillContractForm] = useState({
+    contractId: '',
+    billingTrigger: 'advance',
+    docType: 'non_tax_receipt',
+    amount: '',
+  });
+  const [refundOpen, setRefundOpen] = useState(false);
+  const [refundForm, setRefundForm] = useState({
+    customerId: '',
+    businessUnitId: '',
+    amount: '',
+    refundMode: 'upi',
+    paymentId: '',
+    invoiceId: '',
+    reason: '',
+  });
+  const [refundLookupCustomerId, setRefundLookupCustomerId] = useState('');
+  const [refundSearchId, setRefundSearchId] = useState('');
+  const [sessionRefunds, setSessionRefunds] = useState([]);
+  const [processRefundTarget, setProcessRefundTarget] = useState(null);
+  const [processPayoutRef, setProcessPayoutRef] = useState('');
+  const [gstForm, setGstForm] = useState({
+    businessUnitId: '',
+    serviceCode: '',
+    taxEnabled: 'false',
+    ratePct: '',
+    sacCode: '',
+    hsnCode: '',
+    taxMode: 'exclusive',
+    roundingMode: 'paise',
+  });
+
   // --- Bootstrap (BUs, Receiving Accounts, KPIs) ---
   const bootstrapQuery = useQuery({
     queryKey: ['admin-finance-bootstrap', businessUnitId],
@@ -174,6 +214,24 @@ export default function FinancePage() {
       ),
     enabled: activeTab === 'audit',
   });
+
+  const customerSummaryQuery = useQuery({
+    queryKey: ['admin-finance-customer-summary', refundSearchId],
+    queryFn: () => restRequest(`/api/v1/finance/customer/${encodeURIComponent(refundSearchId)}/summary`),
+    enabled: activeTab === 'billing' && Boolean(refundSearchId),
+    retry: false,
+  });
+
+  const combinedRefunds = useMemo(() => {
+    const byId = new Map();
+    for (const r of sessionRefunds) {
+      if (r?.id) byId.set(String(r.id), r);
+    }
+    for (const r of customerSummaryQuery.data?.refunds || []) {
+      if (r?.id) byId.set(String(r.id), r);
+    }
+    return Array.from(byId.values());
+  }, [sessionRefunds, customerSummaryQuery.data]);
 
   // --- Mutations ---
   const recordPaymentMutation = useMutation({
@@ -252,6 +310,168 @@ export default function FinancePage() {
       queryClient.invalidateQueries({ queryKey: ['admin-finance-bootstrap'] });
     },
     onError: (err) => toast.error(err.message || 'Allocation reversal failed.'),
+  });
+
+  const creditNoteMutation = useMutation({
+    mutationFn: ({ invoiceId, amount, reason }) =>
+      restRequest(`/api/v1/finance/invoices/${encodeURIComponent(invoiceId)}/credit-note`, {
+        method: 'POST',
+        body: {
+          amount: Number(amount),
+          reason: reason.trim(),
+          idempotencyKey: `cn-${invoiceId}-${Date.now()}`,
+        },
+      }),
+    onSuccess: () => {
+      toast.success('Credit note issued.');
+      setCreditNoteTarget(null);
+      setCreditNoteForm({ amount: '', reason: '' });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-invoices'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-reconcile'] });
+    },
+    onError: (err) => toast.error(err.message || 'Failed to issue credit note.'),
+  });
+
+  const writeOffMutation = useMutation({
+    mutationFn: ({ invoiceId, amount, reason }) =>
+      restRequest(`/api/v1/finance/invoices/${encodeURIComponent(invoiceId)}/write-off`, {
+        method: 'POST',
+        body: {
+          ...(amount !== '' && amount != null ? { amount: Number(amount) } : {}),
+          reason: reason.trim(),
+          idempotencyKey: `wo-${invoiceId}-${Date.now()}`,
+        },
+      }),
+    onSuccess: () => {
+      toast.success('Invoice written off.');
+      setWriteOffTarget(null);
+      setWriteOffForm({ amount: '', reason: '' });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-invoices'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-reconcile'] });
+    },
+    onError: (err) => toast.error(err.message || 'Failed to write off invoice.'),
+  });
+
+  const billContractMutation = useMutation({
+    mutationFn: (form) =>
+      restRequest('/api/v1/finance/billing/contract', {
+        method: 'POST',
+        body: {
+          contractId: form.contractId.trim(),
+          billingTrigger: form.billingTrigger || 'advance',
+          docType: form.docType || 'non_tax_receipt',
+          ...(form.amount !== '' ? { amount: Number(form.amount) } : {}),
+          idempotencyKey: `bill-${form.contractId.trim()}-${Date.now()}`,
+        },
+      }),
+    onSuccess: () => {
+      toast.success('Contract billed successfully.');
+      setBillContractOpen(false);
+      setBillContractForm({ contractId: '', billingTrigger: 'advance', docType: 'non_tax_receipt', amount: '' });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-invoices'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-reconcile'] });
+    },
+    onError: (err) => toast.error(err.message || 'Contract billing failed.'),
+  });
+
+  const requestRefundMutation = useMutation({
+    mutationFn: (form) =>
+      restRequest('/api/v1/finance/refunds', {
+        method: 'POST',
+        body: {
+          customerId: form.customerId.trim(),
+          businessUnitId: form.businessUnitId || (businessUnitId !== 'all' ? businessUnitId : undefined),
+          amount: Number(form.amount),
+          refundMode: form.refundMode,
+          ...(form.paymentId.trim() ? { paymentId: form.paymentId.trim() } : {}),
+          ...(form.invoiceId.trim() ? { invoiceId: form.invoiceId.trim() } : {}),
+          reason: form.reason.trim(),
+          idempotencyKey: `ref-${form.customerId.trim()}-${Date.now()}`,
+        },
+      }),
+    onSuccess: (res) => {
+      toast.success('Refund request created.');
+      const created = res?.refund || res?.refundRequest || res;
+      if (created?.id) {
+        setSessionRefunds((prev) => [created, ...prev.filter((x) => x.id !== created.id)]);
+      }
+      if (refundSearchId && refundSearchId === refundForm.customerId.trim()) {
+        queryClient.invalidateQueries({ queryKey: ['admin-finance-customer-summary', refundSearchId] });
+      }
+      setRefundOpen(false);
+      setRefundForm({ customerId: '', businessUnitId: '', amount: '', refundMode: 'upi', paymentId: '', invoiceId: '', reason: '' });
+    },
+    onError: (err) => toast.error(err.message || 'Failed to create refund request.'),
+  });
+
+  const approveRefundMutation = useMutation({
+    mutationFn: ({ refundId, approved, reason }) =>
+      restRequest(`/api/v1/finance/refunds/${encodeURIComponent(refundId)}/approve`, {
+        method: 'POST',
+        body: { approved, ...(reason ? { reason } : {}) },
+      }),
+    onSuccess: (res, vars) => {
+      toast.success(vars.approved ? 'Refund approved.' : 'Refund rejected.');
+      const updated = res?.refund || res?.refundRequest;
+      if (updated?.id) {
+        setSessionRefunds((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+      } else {
+        setSessionRefunds((prev) =>
+          prev.map((x) => (x.id === vars.refundId ? { ...x, status: vars.approved ? 'approved' : 'rejected' } : x))
+        );
+      }
+      if (refundSearchId) {
+        queryClient.invalidateQueries({ queryKey: ['admin-finance-customer-summary', refundSearchId] });
+      }
+    },
+    onError: (err) => toast.error(err.message || 'Refund approval failed.'),
+  });
+
+  const processRefundMutation = useMutation({
+    mutationFn: ({ refundId, payoutReference }) =>
+      restRequest(`/api/v1/finance/refunds/${encodeURIComponent(refundId)}/process`, {
+        method: 'POST',
+        body: {
+          status: 'completed',
+          payoutReference: payoutReference.trim() || null,
+        },
+      }),
+    onSuccess: (res, vars) => {
+      toast.success('Refund processed.');
+      const updated = res?.refund || res?.refundRequest;
+      if (updated?.id) {
+        setSessionRefunds((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+      } else {
+        setSessionRefunds((prev) => prev.map((x) => (x.id === vars.refundId ? { ...x, status: 'completed' } : x)));
+      }
+      setProcessRefundTarget(null);
+      setProcessPayoutRef('');
+      if (refundSearchId) {
+        queryClient.invalidateQueries({ queryKey: ['admin-finance-customer-summary', refundSearchId] });
+      }
+    },
+    onError: (err) => toast.error(err.message || 'Failed to process refund.'),
+  });
+
+  const gstPolicyMutation = useMutation({
+    mutationFn: (form) =>
+      restRequest('/api/v1/finance/gst-policy', {
+        method: 'POST',
+        body: {
+          businessUnitId: form.businessUnitId || (businessUnitId !== 'all' ? businessUnitId : businessUnits[0]?.id),
+          serviceCode: form.serviceCode.trim() || null,
+          taxEnabled: form.taxEnabled === 'true',
+          ratePct: form.ratePct !== '' ? Number(form.ratePct) : null,
+          sacCode: form.sacCode.trim() || null,
+          hsnCode: form.hsnCode.trim() || null,
+          taxMode: form.taxMode,
+          roundingMode: form.roundingMode,
+        },
+      }),
+    onSuccess: () => {
+      toast.success('GST tax policy saved.');
+    },
+    onError: (err) => toast.error(err.message || 'Failed to save GST policy.'),
   });
 
   const paymentColumns = [
@@ -553,9 +773,24 @@ export default function FinancePage() {
 
       {activeTab === 'billing' ? (
         <div className="space-y-4">
-          <Card title="GST Invoices, Contract Billing, Refunds & Tax Policy (PostgreSQL Live)" subtitle="Live /api/v1/finance/invoices backed by Migration 055+">
+          <Card
+            title="GST Invoices, Contract Billing, Refunds & Tax Policy"
+            subtitle="Live /api/v1/finance/* invoices, credit notes, write-offs, and contract billing"
+            actions={
+              canRecordPayment ? (
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="tonal" size="sm" icon="receipt_long" onClick={() => setBillContractOpen(true)}>
+                    Bill Contract
+                  </Button>
+                  <Button variant="secondary" size="sm" icon="currency_exchange" onClick={() => setRefundOpen(true)}>
+                    Request Refund
+                  </Button>
+                </div>
+              ) : null
+            }
+          >
             <p className="text-xs text-slate-700 leading-relaxed mb-4">
-              The Phase 6 finance engine (<code>/api/v1/finance/*</code>) is persisted in PostgreSQL (<code>invoices</code>, <code>gst_tax_policies</code>, <code>financial_ledger_entries</code>, <code>refund_requests</code>). Contract billing defaults to <code>advance</code> (D-08) with explicit <code>periodic_contract</code> supported. Unconfigured GST rates (D-12) and non-superadmin refund thresholds (D-13) remain strictly fail-closed.
+              Contract billing defaults to <code>advance</code> (D-08) with explicit <code>periodic_contract</code> supported. Unconfigured GST rates (D-12) and non-superadmin refund thresholds (D-13) remain strictly fail-closed.
             </p>
             {invoicesQuery.isError ? (
               <div className="p-4 rounded-xl border border-rose-200 bg-rose-50 text-sm text-rose-800">
@@ -569,6 +804,47 @@ export default function FinancePage() {
                   { key: 'total_amount', label: 'Total', render: (inv) => <span className="font-semibold">{formatCurrency(inv.total_amount)}</span> },
                   { key: 'outstanding_balance', label: 'Outstanding', render: (inv) => <span className="font-semibold text-rose-700">{formatCurrency(inv.outstanding_balance)}</span> },
                   { key: 'status', label: 'Status', render: (inv) => <StatusBadge label={inv.status || 'draft'} tone={paymentVerificationTone(inv.status)} dot /> },
+                  {
+                    key: 'actions',
+                    label: '',
+                    render: (inv) => {
+                      if (!canRecordPayment) return null;
+                      const st = String(inv.status || '').toLowerCase();
+                      const docType = String(inv.doc_type || '').toLowerCase();
+                      const outstanding = Number(inv.outstanding_balance || 0);
+                      const isTerminal = st === 'cancelled' || st === 'written_off' || docType === 'credit_note';
+                      if (isTerminal) return null;
+                      return (
+                        <div className="flex items-center justify-end gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              setCreditNoteTarget(inv);
+                              setCreditNoteForm({
+                                amount: String(outstanding > 0 ? outstanding : Number(inv.total_amount || 0)),
+                                reason: '',
+                              });
+                            }}
+                          >
+                            Credit Note
+                          </Button>
+                          {outstanding > 0 ? (
+                            <Button
+                              size="sm"
+                              variant="danger"
+                              onClick={() => {
+                                setWriteOffTarget(inv);
+                                setWriteOffForm({ amount: String(outstanding), reason: '' });
+                              }}
+                            >
+                              Write-off
+                            </Button>
+                          ) : null}
+                        </div>
+                      );
+                    },
+                  },
                 ]}
                 rows={invoicesQuery.data?.invoices || []}
                 loading={invoicesQuery.isLoading}
@@ -577,14 +853,182 @@ export default function FinancePage() {
               />
             )}
           </Card>
+
+          <Card
+            title="Refund Requests & Approvals (D-13 Threshold-Gated)"
+            subtitle="Lookup customer refunds or manage recently requested refunds"
+            actions={
+              canRecordPayment ? (
+                <Button variant="tonal" size="sm" icon="add" onClick={() => setRefundOpen(true)}>
+                  New Refund Request
+                </Button>
+              ) : null
+            }
+          >
+            <div className="flex flex-wrap items-end gap-2 mb-4">
+              <div className="flex-1 min-w-[220px]">
+                <Input
+                  label="Lookup Customer Refunds (Customer UUID)"
+                  placeholder="Enter customer UUID..."
+                  value={refundLookupCustomerId}
+                  onChange={(e) => setRefundLookupCustomerId(e.target.value)}
+                />
+              </div>
+              <Button
+                variant="secondary"
+                disabled={!refundLookupCustomerId.trim() || customerSummaryQuery.isFetching}
+                onClick={() => setRefundSearchId(refundLookupCustomerId.trim())}
+              >
+                {customerSummaryQuery.isFetching ? 'Loading...' : 'Load Refunds'}
+              </Button>
+            </div>
+            {customerSummaryQuery.isError ? (
+              <div className="p-3 mb-3 rounded-xl border border-rose-200 bg-rose-50 text-xs text-rose-800">
+                {customerSummaryQuery.error?.message || 'Failed to load customer refunds.'}
+              </div>
+            ) : null}
+            <DataTable
+              columns={[
+                { key: 'refund_number', label: 'Refund #', render: (r) => <span className="font-mono text-xs font-semibold">{r.refund_number || r.id}</span> },
+                { key: 'customer_id', label: 'Customer', render: (r) => <span className="font-mono text-xs">{r.customer_id || '—'}</span> },
+                { key: 'amount', label: 'Amount', render: (r) => <span className="font-semibold">{formatCurrency(r.amount)}</span> },
+                { key: 'refund_mode', label: 'Mode', render: (r) => <span className="uppercase text-xs">{r.refund_mode || '—'}</span> },
+                { key: 'status', label: 'Status', render: (r) => <StatusBadge label={r.status || 'requested'} tone={paymentVerificationTone(r.status)} dot /> },
+                {
+                  key: 'actions',
+                  label: '',
+                  render: (r) => {
+                    const st = String(r.status || 'requested').toLowerCase();
+                    return (
+                      <div className="flex items-center justify-end gap-1.5">
+                        {(st === 'requested' || st === 'pending') && canApproveRefund ? (
+                          <>
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              disabled={approveRefundMutation.isPending}
+                              onClick={() => approveRefundMutation.mutate({ refundId: r.id, approved: true })}
+                            >
+                              Approve
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="danger"
+                              disabled={approveRefundMutation.isPending}
+                              onClick={() => approveRefundMutation.mutate({ refundId: r.id, approved: false, reason: 'Rejected by finance' })}
+                            >
+                              Reject
+                            </Button>
+                          </>
+                        ) : null}
+                        {st === 'approved' && canRecordPayment ? (
+                          <Button
+                            size="sm"
+                            variant="tonal"
+                            onClick={() => {
+                              setProcessRefundTarget(r);
+                              setProcessPayoutRef('');
+                            }}
+                          >
+                            Process Payout
+                          </Button>
+                        ) : null}
+                      </div>
+                    );
+                  },
+                },
+              ]}
+              rows={combinedRefunds}
+              loading={customerSummaryQuery.isFetching}
+              emptyTitle="No refunds loaded yet. Request a refund or lookup a customer UUID."
+              keyField="id"
+            />
+          </Card>
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <Card title="Contract Billing Modes" subtitle="Preserved Domain Contract">
-              <ul className="text-xs text-slate-700 space-y-2 list-disc list-inside">
-                <li><strong>Default mode:</strong> <code>advance</code> (<code>billContract</code> default).</li>
-                <li><strong>Explicit mode:</strong> <code>periodic_contract</code> (post-completion / scheduled periodic billing).</li>
-                <li><strong>No payment gateway:</strong> Manual settlement recording only.</li>
-              </ul>
-            </Card>
+            {canManageGst ? (
+              <Card title="GST Tax Policy Configuration (Superadmin)" subtitle="D-12 fail-closed gate: taxable invoices require verified rate, SAC/HSN, and seller GSTIN/state">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <Select
+                    label="Business Unit"
+                    value={gstForm.businessUnitId || (businessUnitId !== 'all' ? businessUnitId : businessUnits[0]?.id || '')}
+                    onChange={(e) => setGstForm((f) => ({ ...f, businessUnitId: e.target.value }))}
+                    options={businessUnits.map((b) => ({ value: b.id, label: b.name || b.code || b.id }))}
+                  />
+                  <Input
+                    label="Service Code (optional)"
+                    placeholder="e.g. car_wash, solar"
+                    value={gstForm.serviceCode}
+                    onChange={(e) => setGstForm((f) => ({ ...f, serviceCode: e.target.value }))}
+                  />
+                  <Select
+                    label="Tax Enabled"
+                    value={gstForm.taxEnabled}
+                    onChange={(e) => setGstForm((f) => ({ ...f, taxEnabled: e.target.value }))}
+                    options={[
+                      { value: 'false', label: 'Disabled (Non-Taxable)' },
+                      { value: 'true', label: 'Enabled (GST Active)' },
+                    ]}
+                  />
+                  <Input
+                    label="GST Rate (%)"
+                    type="number"
+                    step="0.01"
+                    placeholder="e.g. 18"
+                    value={gstForm.ratePct}
+                    onChange={(e) => setGstForm((f) => ({ ...f, ratePct: e.target.value }))}
+                  />
+                  <Input
+                    label="SAC Code"
+                    placeholder="e.g. 998533"
+                    value={gstForm.sacCode}
+                    onChange={(e) => setGstForm((f) => ({ ...f, sacCode: e.target.value }))}
+                  />
+                  <Input
+                    label="HSN Code"
+                    placeholder="Optional"
+                    value={gstForm.hsnCode}
+                    onChange={(e) => setGstForm((f) => ({ ...f, hsnCode: e.target.value }))}
+                  />
+                  <Select
+                    label="Tax Mode"
+                    value={gstForm.taxMode}
+                    onChange={(e) => setGstForm((f) => ({ ...f, taxMode: e.target.value }))}
+                    options={[
+                      { value: 'exclusive', label: 'Exclusive' },
+                      { value: 'inclusive', label: 'Inclusive' },
+                    ]}
+                  />
+                  <Select
+                    label="Rounding Mode"
+                    value={gstForm.roundingMode}
+                    onChange={(e) => setGstForm((f) => ({ ...f, roundingMode: e.target.value }))}
+                    options={[
+                      { value: 'paise', label: 'Paise' },
+                      { value: 'rupee', label: 'Rupee' },
+                    ]}
+                  />
+                </div>
+                <div className="mt-3">
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    loading={gstPolicyMutation.isPending}
+                    onClick={() => gstPolicyMutation.mutate(gstForm)}
+                  >
+                    Save GST Policy
+                  </Button>
+                </div>
+              </Card>
+            ) : (
+              <Card title="Contract Billing Modes" subtitle="Preserved Domain Contract">
+                <ul className="text-xs text-slate-700 space-y-2 list-disc list-inside">
+                  <li><strong>Default mode:</strong> <code>advance</code> (<code>billContract</code> default).</li>
+                  <li><strong>Explicit mode:</strong> <code>periodic_contract</code> (post-completion / scheduled periodic billing).</li>
+                  <li><strong>No payment gateway:</strong> Manual settlement recording only.</li>
+                </ul>
+              </Card>
+            )}
             <Card title="Authorization Gates" subtitle="D-17 Finance Permissions">
               <div className="space-y-2 text-xs text-slate-700">
                 <div className="flex justify-between">
@@ -777,6 +1221,259 @@ export default function FinancePage() {
           </div>
         ) : null}
       </Drawer>
+      {/* Credit Note Dialog */}
+      <Dialog
+        open={Boolean(creditNoteTarget)}
+        onClose={() => setCreditNoteTarget(null)}
+        title={`Issue Credit Note — ${creditNoteTarget?.invoice_number || creditNoteTarget?.id || ''}`}
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setCreditNoteTarget(null)}>Cancel</Button>
+            <Button
+              variant="primary"
+              loading={creditNoteMutation.isPending}
+              disabled={!creditNoteForm.amount || !creditNoteForm.reason.trim()}
+              onClick={() =>
+                creditNoteMutation.mutate({
+                  invoiceId: creditNoteTarget.id,
+                  amount: creditNoteForm.amount,
+                  reason: creditNoteForm.reason,
+                })
+              }
+            >
+              Issue Credit Note
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <Input
+            label="Credit Amount (INR)"
+            type="number"
+            min="0.01"
+            step="0.01"
+            required
+            value={creditNoteForm.amount}
+            onChange={(e) => setCreditNoteForm((f) => ({ ...f, amount: e.target.value }))}
+          />
+          <Textarea
+            label="Reason"
+            required
+            value={creditNoteForm.reason}
+            onChange={(e) => setCreditNoteForm((f) => ({ ...f, reason: e.target.value }))}
+            placeholder="Reason for credit note..."
+          />
+        </div>
+      </Dialog>
+
+      {/* Write-off Invoice Dialog */}
+      <Dialog
+        open={Boolean(writeOffTarget)}
+        onClose={() => setWriteOffTarget(null)}
+        title={`Write-off Invoice — ${writeOffTarget?.invoice_number || writeOffTarget?.id || ''}`}
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setWriteOffTarget(null)}>Cancel</Button>
+            <Button
+              variant="danger"
+              loading={writeOffMutation.isPending}
+              disabled={!writeOffForm.reason.trim()}
+              onClick={() =>
+                writeOffMutation.mutate({
+                  invoiceId: writeOffTarget.id,
+                  amount: writeOffForm.amount,
+                  reason: writeOffForm.reason,
+                })
+              }
+            >
+              Confirm Write-off
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <Input
+            label="Write-off Amount (INR, optional)"
+            type="number"
+            min="0.01"
+            step="0.01"
+            value={writeOffForm.amount}
+            onChange={(e) => setWriteOffForm((f) => ({ ...f, amount: e.target.value }))}
+          />
+          <Textarea
+            label="Reason"
+            required
+            value={writeOffForm.reason}
+            onChange={(e) => setWriteOffForm((f) => ({ ...f, reason: e.target.value }))}
+            placeholder="Bad debt / settlement waiver reason..."
+          />
+        </div>
+      </Dialog>
+
+      {/* Bill Contract Dialog */}
+      <Dialog
+        open={billContractOpen}
+        onClose={() => setBillContractOpen(false)}
+        title="Bill Contract"
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setBillContractOpen(false)}>Cancel</Button>
+            <Button
+              variant="primary"
+              loading={billContractMutation.isPending}
+              disabled={!billContractForm.contractId.trim()}
+              onClick={() => billContractMutation.mutate(billContractForm)}
+            >
+              Generate Bill
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <Input
+            label="Contract ID"
+            required
+            placeholder="Contract UUID or ID"
+            value={billContractForm.contractId}
+            onChange={(e) => setBillContractForm((f) => ({ ...f, contractId: e.target.value }))}
+          />
+          <Select
+            label="Billing Trigger"
+            value={billContractForm.billingTrigger}
+            onChange={(e) => setBillContractForm((f) => ({ ...f, billingTrigger: e.target.value }))}
+            options={[
+              { value: 'advance', label: 'Advance (Default)' },
+              { value: 'periodic_contract', label: 'Periodic Contract' },
+            ]}
+          />
+          <Select
+            label="Document Type"
+            value={billContractForm.docType}
+            onChange={(e) => setBillContractForm((f) => ({ ...f, docType: e.target.value }))}
+            options={[
+              { value: 'non_tax_receipt', label: 'Non-Tax Receipt' },
+              { value: 'tax_invoice', label: 'Tax Invoice (Requires D-12 GST Policy)' },
+            ]}
+          />
+          <Input
+            label="Amount Override (INR, optional)"
+            type="number"
+            min="1"
+            value={billContractForm.amount}
+            onChange={(e) => setBillContractForm((f) => ({ ...f, amount: e.target.value }))}
+          />
+        </div>
+      </Dialog>
+
+      {/* Request Refund Dialog */}
+      <Dialog
+        open={refundOpen}
+        onClose={() => setRefundOpen(false)}
+        title="Request Customer Refund"
+        size="md"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setRefundOpen(false)}>Cancel</Button>
+            <Button
+              variant="primary"
+              loading={requestRefundMutation.isPending}
+              disabled={!refundForm.customerId.trim() || !refundForm.amount || !refundForm.reason.trim()}
+              onClick={() => requestRefundMutation.mutate(refundForm)}
+            >
+              Submit Refund Request
+            </Button>
+          </>
+        }
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Input
+            label="Customer ID"
+            required
+            value={refundForm.customerId}
+            onChange={(e) => setRefundForm((f) => ({ ...f, customerId: e.target.value }))}
+          />
+          <Select
+            label="Business Unit"
+            value={refundForm.businessUnitId}
+            onChange={(e) => setRefundForm((f) => ({ ...f, businessUnitId: e.target.value }))}
+            options={[
+              { value: '', label: 'Default / Auto' },
+              ...businessUnits.map((b) => ({ value: b.id, label: b.name || b.code || b.id })),
+            ]}
+          />
+          <Input
+            label="Amount (INR)"
+            type="number"
+            min="1"
+            required
+            value={refundForm.amount}
+            onChange={(e) => setRefundForm((f) => ({ ...f, amount: e.target.value }))}
+          />
+          <Select
+            label="Refund Mode"
+            value={refundForm.refundMode}
+            onChange={(e) => setRefundForm((f) => ({ ...f, refundMode: e.target.value }))}
+            options={[
+              { value: 'upi', label: 'UPI' },
+              { value: 'bank_transfer', label: 'Bank Transfer' },
+              { value: 'cash', label: 'Cash' },
+              { value: 'adjustment', label: 'Credit Adjustment' },
+            ]}
+          />
+          <Input
+            label="Payment ID (optional)"
+            value={refundForm.paymentId}
+            onChange={(e) => setRefundForm((f) => ({ ...f, paymentId: e.target.value }))}
+          />
+          <Input
+            label="Invoice ID (optional)"
+            value={refundForm.invoiceId}
+            onChange={(e) => setRefundForm((f) => ({ ...f, invoiceId: e.target.value }))}
+          />
+          <Textarea
+            label="Reason"
+            className="sm:col-span-2"
+            required
+            value={refundForm.reason}
+            onChange={(e) => setRefundForm((f) => ({ ...f, reason: e.target.value }))}
+          />
+        </div>
+      </Dialog>
+
+      {/* Process Refund Payout Dialog */}
+      <Dialog
+        open={Boolean(processRefundTarget)}
+        onClose={() => setProcessRefundTarget(null)}
+        title={`Process Refund Payout — ${processRefundTarget?.refund_number || processRefundTarget?.id || ''}`}
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setProcessRefundTarget(null)}>Cancel</Button>
+            <Button
+              variant="primary"
+              loading={processRefundMutation.isPending}
+              onClick={() =>
+                processRefundMutation.mutate({
+                  refundId: processRefundTarget.id,
+                  payoutReference: processPayoutRef,
+                })
+              }
+            >
+              Mark Completed
+            </Button>
+          </>
+        }
+      >
+        <Input
+          label="Payout Reference (UTR / Transaction ID)"
+          value={processPayoutRef}
+          onChange={(e) => setProcessPayoutRef(e.target.value)}
+          placeholder="e.g. UTR123456789"
+        />
+      </Dialog>
     </div>
   );
 }

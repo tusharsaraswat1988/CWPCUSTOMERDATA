@@ -433,11 +433,21 @@ export default function JobsPage() {
       if (specialBeforePhoto?.base64) {
         payload.photos = [{ base64: specialBeforePhoto.base64, mimeType: specialBeforePhoto.mimeType || 'image/jpeg' }];
       }
-      await postStaffAction('startSpecialJob', payload);
+      const outcome = await executeOrQueue({
+        kind: 'special_start',
+        label: `Start: ${specialStartTarget.customerName || jId}`,
+        payload,
+        onlineExecutor: (clientMutationId) =>
+          postStaffAction('startSpecialJob', { ...payload, clientMutationId }),
+      });
       setSpecialStartTarget(null);
       setSpecialBeforePhoto(null);
-      toast.success('Job started!');
-      queryClient.invalidateQueries({ queryKey: ['staff-data'] });
+      if (outcome.syncState === 'server_confirmed') {
+        toast.success('Job started!');
+        queryClient.invalidateQueries({ queryKey: ['staff-data'] });
+      } else {
+        toast.info('Start saved locally — waiting for sync.');
+      }
     } catch (/** @type {any} */ err) {
       setSpecialStartError(err?.message || 'Could not start job. Please try again.');
     } finally {
@@ -614,6 +624,47 @@ export default function JobsPage() {
     return clean.length >= 7 ? `tel:${clean}` : '';
   }
 
+  /** @param {any} job */
+  function renderJobChecklist(job) {
+    const raw = job?.checklistItems || job?.checklist;
+    /** @type {any[]} */
+    let items = [];
+    if (Array.isArray(raw)) {
+      items = raw;
+    } else if (typeof raw === 'string' && raw.trim()) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) items = parsed;
+      } catch {
+        items = raw.split(/\r?\n|,/).map((s) => s.trim()).filter(Boolean);
+      }
+    }
+    if (!items.length) return null;
+    return (
+      <div className="mt-2.5 p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+        <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+          Service Checklist ({items.length})
+        </div>
+        <ul className="space-y-1 text-xs text-slate-700">
+          {items.map((item, idx) => {
+            const label = typeof item === 'string' ? item : item?.label || item?.title || item?.name || `Step ${idx + 1}`;
+            const done = typeof item === 'object' && item !== null ? Boolean(item.done || item.completed) : false;
+            const required = typeof item === 'object' && item !== null ? Boolean(item.required) : false;
+            return (
+              <li key={idx} className="flex items-center gap-1.5">
+                <span className={`material-symbols-outlined text-[15px] ${done ? 'text-emerald-600' : 'text-slate-400'}`} aria-hidden="true">
+                  {done ? 'check_circle' : 'radio_button_unchecked'}
+                </span>
+                <span className={done ? 'line-through text-slate-400' : ''}>{label}</span>
+                {required && !done && <span className="text-[10px] font-semibold text-rose-600">*</span>}
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
       {/* Segment Filter + Refresh */}
@@ -731,6 +782,8 @@ export default function JobsPage() {
                       Service paused/stopped: {job.stoppedReason || 'Stopped by admin — do not clean today.'}
                     </div>
                   )}
+
+                  {renderJobChecklist(job)}
 
                   {syncFailed && (
                     <div role="alert" className="mt-2.5 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-2">
@@ -881,6 +934,8 @@ export default function JobsPage() {
                   </p>
                 )}
 
+                {renderJobChecklist(job)}
+
                 {syncFailed && (
                   <div role="alert" className="mt-2.5 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-2">
                     <div className="font-semibold">
@@ -929,7 +984,6 @@ export default function JobsPage() {
                         icon="play_arrow"
                         className="flex-1"
                         loading={busyJobId === jId}
-                        disabled={!isOnline}
                         onClick={() => openSpecialStartModal(job)}
                       >
                         Start Job

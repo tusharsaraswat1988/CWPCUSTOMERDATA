@@ -35,5 +35,7 @@ module.exports = {
   bookingCalendarPg: require('./bookingCalendarPgRepo'),
   contractsPg: require('./contractsPgRepo'),
   financeGstPg: require('./financeGstPgRepo'),
-  workforcePayrollPg: require('./workforcePayrollPgRepo')
+  workforcePayrollPg: require('./workforcePayrollPgRepo'),
+  workforcePg: require('./workforcePgRepo'),
+  notifications: require('./notificationsRepo')
 };

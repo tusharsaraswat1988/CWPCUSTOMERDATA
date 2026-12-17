@@ -6,6 +6,7 @@ export const LeadsPage = React.lazy(() => import('../modules/LeadsPage'));
 export const CataloguePage = React.lazy(() => import('../modules/CataloguePage'));
 export const PricingPackagesPage = React.lazy(() => import('../modules/PricingPackagesPage'));
 export const BookingsPage = React.lazy(() => import('../modules/BookingsPage'));
+export const RoutesPage = React.lazy(() => import('../modules/RoutesPage'));
 export const OperationsPage = React.lazy(() => import('../modules/OperationsPage'));
 export const ContractsPage = React.lazy(() => import('../modules/ContractsPage'));
 export const StaffPage = React.lazy(() => import('../modules/StaffPage'));
@@ -96,6 +97,16 @@ export const ROUTE_REGISTRY = [
     icon: 'assignment_turned_in',
     permission: 'ops.bookings.manage',
     component: BookingsPage,
+  },
+  {
+    id: 'routes',
+    path: '/routes',
+    group: 'Bookings & Operations',
+    title: 'Route Planning',
+    subtitle: 'DCC recurring routes, staff assignments & vehicle stop sequencing',
+    icon: 'alt_route',
+    permission: ['ops.routes.manage', 'ops.work.verify'],
+    component: RoutesPage,
   },
   {
     id: 'operations',

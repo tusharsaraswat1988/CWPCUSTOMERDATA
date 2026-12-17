@@ -1,11 +1,13 @@
 /**
- * /api/v1/org Domain Router (Packages A & B)
- * Enforces explicit BU / City / Zone scoping without sibling-city inference.
+ * /api/v1/org Domain Router (Packages A & B + WS-2C / GAP-024)
+ * Enforces explicit BU / City / Zone scoping without sibling-city inference,
+ * D-17 org.bu.manage / org.city.manage / org.zone.manage enforcement,
+ * referential integrity checks, and soft-deactivation (is_active = FALSE).
  */
-const { sendSuccess, sendError } = require('./apiResponse');
+const { sendSuccess, sendError, readJsonBody } = require('./apiResponse');
 const orgScopeService = require('../../services/orgScopeService');
 
-async function handleOrgRoute({ method, subPath, query, res, authContext, deps = {} }) {
+async function handleOrgRoute({ method, subPath, query, req, res, authContext, deps = {} }) {
   if (!authContext || !authContext.actor) {
     return sendError(res, 'Authentication required', 401, 'UNAUTHORIZED');
   }
@@ -15,23 +17,51 @@ async function handleOrgRoute({ method, subPath, query, res, authContext, deps =
 
   const scope = authContext.scope || orgScopeService.buildActorScope(authContext.actor);
   const orgRepo = deps.orgRepo || require('../../db/repositories/orgAccessRepo');
+  const includeInactive = Boolean(query && query.get('includeInactive') === 'true');
 
+  // --- Business Units ---
   if (method === 'GET' && subPath === '/business-units') {
     orgScopeService.assertPermission(scope, 'org.read');
-    const allBus = await orgRepo.listBusinessUnits();
+    const allBus = await orgRepo.listBusinessUnits({ includeInactive });
     const filtered = scope.isSuperadmin
       ? allBus
       : allBus.filter((bu) => scope.businessUnitIds.has(String(bu.id)));
     return sendSuccess(res, { businessUnits: filtered });
   }
 
+  if (method === 'POST' && subPath === '/business-units') {
+    orgScopeService.assertPermission(scope, 'org.bu.manage');
+    const rawBody = req ? await readJsonBody(req) : {};
+    const body = orgScopeService.stripEscalationFields(rawBody);
+    const businessUnit = await orgRepo.createBusinessUnit(body);
+    return sendSuccess(res, { businessUnit }, 201);
+  }
+
+  const buIdMatch = subPath.match(/^\/business-units\/([^/]+)$/);
+  if (buIdMatch) {
+    const buId = decodeURIComponent(buIdMatch[1]);
+    if (method === 'PATCH') {
+      orgScopeService.assertPermission(scope, 'org.bu.manage', { businessUnitId: buId });
+      const rawBody = req ? await readJsonBody(req) : {};
+      const body = orgScopeService.stripEscalationFields(rawBody);
+      const businessUnit = await orgRepo.updateBusinessUnit(buId, body);
+      return sendSuccess(res, { businessUnit });
+    }
+    if (method === 'DELETE') {
+      orgScopeService.assertPermission(scope, 'org.bu.manage', { businessUnitId: buId });
+      const businessUnit = await orgRepo.deactivateBusinessUnit(buId);
+      return sendSuccess(res, { businessUnit, deactivated: true });
+    }
+  }
+
+  // --- Cities ---
   if (method === 'GET' && subPath === '/cities') {
     const buFilter = query && query.get('businessUnitId');
     orgScopeService.assertPermission(scope, 'org.read', { businessUnitId: buFilter || null });
     if (buFilter) {
       orgScopeService.assertBusinessUnitAccess(scope, buFilter);
     }
-    const cities = await orgRepo.listCities({ businessUnitId: buFilter || null });
+    const cities = await orgRepo.listCities({ businessUnitId: buFilter || null, includeInactive });
     const filtered = scope.isSuperadmin
       ? cities
       : (scope.role === 'business_unit_admin' || scope.role === 'finance_admin')
@@ -40,13 +70,39 @@ async function handleOrgRoute({ method, subPath, query, res, authContext, deps =
     return sendSuccess(res, { cities: filtered });
   }
 
+  if (method === 'POST' && subPath === '/cities') {
+    orgScopeService.assertPermission(scope, 'org.city.manage');
+    const rawBody = req ? await readJsonBody(req) : {};
+    const body = orgScopeService.stripEscalationFields(rawBody);
+    const city = await orgRepo.createCity(body);
+    return sendSuccess(res, { city }, 201);
+  }
+
+  const cityIdMatch = subPath.match(/^\/cities\/([^/]+)$/);
+  if (cityIdMatch) {
+    const cityId = decodeURIComponent(cityIdMatch[1]);
+    if (method === 'PATCH') {
+      orgScopeService.assertPermission(scope, 'org.city.manage', { cityId });
+      const rawBody = req ? await readJsonBody(req) : {};
+      const body = orgScopeService.stripEscalationFields(rawBody);
+      const city = await orgRepo.updateCity(cityId, body);
+      return sendSuccess(res, { city });
+    }
+    if (method === 'DELETE') {
+      orgScopeService.assertPermission(scope, 'org.city.manage', { cityId });
+      const city = await orgRepo.deactivateCity(cityId);
+      return sendSuccess(res, { city, deactivated: true });
+    }
+  }
+
+  // --- Zones ---
   if (method === 'GET' && subPath === '/zones') {
     const cityFilter = query && query.get('cityId');
     orgScopeService.assertPermission(scope, 'org.read', { cityId: cityFilter || null });
     if (cityFilter && scope.role === 'city_manager') {
       orgScopeService.assertCityAccess(scope, cityFilter);
     }
-    const zones = await orgRepo.listZones({ cityId: cityFilter || null });
+    const zones = await orgRepo.listZones({ cityId: cityFilter || null, includeInactive });
     const filtered = scope.isSuperadmin
       ? zones
       : zones.filter((z) => {
@@ -55,6 +111,124 @@ async function handleOrgRoute({ method, subPath, query, res, authContext, deps =
         return scope.businessUnitIds.size > 0;
       });
     return sendSuccess(res, { zones: filtered });
+  }
+
+  if (method === 'POST' && subPath === '/zones') {
+    const rawBody = req ? await readJsonBody(req) : {};
+    const body = orgScopeService.stripEscalationFields(rawBody);
+    const cityId = body.cityId || body.city_id || null;
+    if (!cityId) {
+      return sendError(res, 'cityId is required to create a zone', 400, 'VALIDATION_ERROR');
+    }
+    const city = await orgRepo.getCityById(cityId);
+    if (!city) {
+      return sendError(res, 'Target City not found', 404, 'CITY_NOT_FOUND');
+    }
+    orgScopeService.assertPermission(scope, 'org.zone.manage', {
+      businessUnitId: city.business_unit_id,
+      cityId: city.id
+    });
+    const zone = await orgRepo.createZone(body);
+    return sendSuccess(res, { zone }, 201);
+  }
+
+  const zoneIdMatch = subPath.match(/^\/zones\/([^/]+)$/);
+  if (zoneIdMatch) {
+    const zoneId = decodeURIComponent(zoneIdMatch[1]);
+    if (method === 'PATCH' || method === 'DELETE') {
+      const existing = await orgRepo.getZoneById(zoneId);
+      if (!existing) {
+        return sendError(res, 'Zone not found', 404, 'NOT_FOUND');
+      }
+      orgScopeService.assertPermission(scope, 'org.zone.manage', {
+        businessUnitId: existing.business_unit_id || null,
+        cityId: existing.city_id || null
+      });
+      if (method === 'PATCH') {
+        const rawBody = req ? await readJsonBody(req) : {};
+        const body = orgScopeService.stripEscalationFields(rawBody);
+        const zone = await orgRepo.updateZone(zoneId, body);
+        return sendSuccess(res, { zone });
+      }
+      const zone = await orgRepo.deactivateZone(zoneId);
+      return sendSuccess(res, { zone, deactivated: true });
+    }
+  }
+
+  // --- Teams / Supervisors ---
+  if (method === 'GET' && subPath === '/teams') {
+    const buFilter = query && query.get('businessUnitId');
+    const cityFilter = query && query.get('cityId');
+    const zoneFilter = query && query.get('zoneId');
+    orgScopeService.assertPermission(scope, 'org.read', {
+      businessUnitId: buFilter || null,
+      cityId: cityFilter || null,
+      zoneId: zoneFilter || null
+    });
+    if (buFilter && !scope.isSuperadmin) {
+      orgScopeService.assertBusinessUnitAccess(scope, buFilter);
+    }
+    if (cityFilter && !scope.isSuperadmin && scope.role === 'city_manager') {
+      orgScopeService.assertCityAccess(scope, cityFilter, buFilter || null);
+    }
+    const teams = await orgRepo.listTeams({
+      businessUnitId: buFilter || null,
+      cityId: cityFilter || null,
+      zoneId: zoneFilter || null,
+      includeInactive
+    });
+    const filtered = scope.isSuperadmin
+      ? teams
+      : teams.filter((t) => {
+        if (scope.role === 'supervisor') {
+          return scope.zoneIds.has(String(t.zone_id)) || String(t.supervisor_id) === String(scope.staffId || scope.actorId || '');
+        }
+        if (scope.role === 'city_manager') return scope.cityIds.has(String(t.city_id));
+        return scope.businessUnitIds.has(String(t.business_unit_id));
+      });
+    return sendSuccess(res, { teams: filtered });
+  }
+
+  if (method === 'POST' && subPath === '/teams') {
+    const rawBody = req ? await readJsonBody(req) : {};
+    const body = orgScopeService.stripEscalationFields(rawBody);
+    const supervisorId = body.supervisorId || body.supervisor_id;
+    if (!supervisorId) {
+      return sendError(res, 'supervisorId is required', 400, 'VALIDATION_ERROR');
+    }
+    const supervisor = await orgRepo.getSupervisorById(supervisorId);
+    if (!supervisor) {
+      return sendError(res, 'Supervisor staff record not found', 404, 'NOT_FOUND');
+    }
+    orgScopeService.assertPermission(scope, 'org.zone.manage', {
+      businessUnitId: body.businessUnitId || supervisor.business_unit_id || null,
+      cityId: body.cityId || supervisor.city_id || null
+    });
+    const team = await orgRepo.assignTeamSupervisor(body);
+    return sendSuccess(res, { team }, 201);
+  }
+
+  const teamIdMatch = subPath.match(/^\/teams\/([^/]+)$/);
+  if (teamIdMatch) {
+    const supervisorId = decodeURIComponent(teamIdMatch[1]);
+    if (method === 'PATCH' || method === 'DELETE') {
+      const supervisor = await orgRepo.getSupervisorById(supervisorId);
+      if (!supervisor) {
+        return sendError(res, 'Supervisor staff record not found', 404, 'NOT_FOUND');
+      }
+      orgScopeService.assertPermission(scope, 'org.zone.manage', {
+        businessUnitId: supervisor.business_unit_id || null,
+        cityId: supervisor.city_id || null
+      });
+      if (method === 'PATCH') {
+        const rawBody = req ? await readJsonBody(req) : {};
+        const body = orgScopeService.stripEscalationFields(rawBody);
+        const team = await orgRepo.updateTeamSupervisor(supervisorId, body);
+        return sendSuccess(res, { team });
+      }
+      const team = await orgRepo.updateTeamSupervisor(supervisorId, { isActive: false });
+      return sendSuccess(res, { team, deactivated: true });
+    }
   }
 
   return false;

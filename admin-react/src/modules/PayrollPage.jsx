@@ -51,6 +51,8 @@ export default function PayrollPage() {
   const [runPeriodCode, setRunPeriodCode] = useState(() => `PAY-${new Date().toISOString().slice(0, 7)}`);
   const [runStartDate, setRunStartDate] = useState(() => `${new Date().toISOString().slice(0, 7)}-01`);
   const [runEndDate, setRunEndDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [settleTargetRun, setSettleTargetRun] = useState(null);
+  const [settleForm, setSettleForm] = useState({ paymentMode: 'bank_transfer', referenceNumber: '', notes: '' });
 
   // D-09 Training Pay Configuration form state (UUID-backed via /api/v1/org/business-units)
   const [tpBuId, setTpBuId] = useState('');
@@ -141,6 +143,13 @@ export default function PayrollPage() {
     retry: false,
   });
 
+  const runDetailQuery = useQuery({
+    queryKey: ['admin-payroll-run-detail', selectedRunId],
+    queryFn: () => restRequest(`/api/v1/payroll/runs/${encodeURIComponent(selectedRunId)}`),
+    enabled: canViewPayroll && Boolean(selectedRunId),
+    retry: false,
+  });
+
   const createRunMutation = useMutation({
     mutationFn: (body) => restRequest('/api/v1/payroll/runs', { method: 'POST', body }),
     onSuccess: () => {
@@ -162,6 +171,11 @@ export default function PayrollPage() {
       queryClient.invalidateQueries({ queryKey: ['admin-payroll-runs'] });
       if (selectedRunId) {
         queryClient.invalidateQueries({ queryKey: ['admin-payroll-run-audit', selectedRunId] });
+        queryClient.invalidateQueries({ queryKey: ['admin-payroll-run-detail', selectedRunId] });
+      }
+      if (vars.action === 'settle') {
+        setSettleTargetRun(null);
+        setSettleForm({ paymentMode: 'bank_transfer', referenceNumber: '', notes: '' });
       }
     },
     onError: (err) => toast.error(err.message || 'Payroll action failed.'),
@@ -511,6 +525,18 @@ export default function PayrollPage() {
                             Finalize
                           </Button>
                         ) : null}
+                        {canSettle && st === 'finalized' ? (
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            onClick={() => {
+                              setSettleTargetRun(r);
+                              setSettleForm({ paymentMode: 'bank_transfer', referenceNumber: '', notes: '' });
+                            }}
+                          >
+                            Settle
+                          </Button>
+                        ) : null}
                         {canReverse && ['calculated', 'pending_approval', 'approved', 'finalized'].includes(st) ? (
                           <Button
                             size="sm"
@@ -603,33 +629,136 @@ export default function PayrollPage() {
         </Card>
       ) : null}
 
+      <Dialog
+        open={Boolean(settleTargetRun)}
+        onClose={() => setSettleTargetRun(null)}
+        title={`Settle Payroll Run — ${settleTargetRun?.periodLabel || settleTargetRun?.period_code || settleTargetRun?.id || ''}`}
+        subtitle="Marks finalized payroll run as settled (manual payout reference)"
+        size="sm"
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setSettleTargetRun(null)}>Cancel</Button>
+            <Button
+              variant="primary"
+              loading={runActionMutation.isPending}
+              onClick={() =>
+                runActionMutation.mutate({
+                  runId: settleTargetRun.id,
+                  action: 'settle',
+                  body: {
+                    paymentMode: settleForm.paymentMode,
+                    referenceNumber: settleForm.referenceNumber.trim() || null,
+                    notes: settleForm.notes.trim() || null,
+                  },
+                })
+              }
+            >
+              Confirm Settlement
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          <Select
+            label="Settlement Mode"
+            value={settleForm.paymentMode}
+            onChange={(e) => setSettleForm((f) => ({ ...f, paymentMode: e.target.value }))}
+            options={[
+              { value: 'bank_transfer', label: 'Bank Transfer / NEFT / IMPS' },
+              { value: 'upi', label: 'UPI' },
+              { value: 'cash', label: 'Cash' },
+            ]}
+          />
+          <Input
+            label="Payout Reference (UTR / Txn ID)"
+            value={settleForm.referenceNumber}
+            onChange={(e) => setSettleForm((f) => ({ ...f, referenceNumber: e.target.value }))}
+            placeholder="e.g. NEFT-2026-001"
+          />
+          <Input
+            label="Notes (optional)"
+            value={settleForm.notes}
+            onChange={(e) => setSettleForm((f) => ({ ...f, notes: e.target.value }))}
+          />
+        </div>
+      </Dialog>
+
       <Drawer
         open={Boolean(selectedRunId)}
         onClose={() => setSelectedRunId(null)}
-        title={selectedRun ? `Payroll Run ${selectedRun.periodLabel || selectedRun.id}` : 'Payroll Audit'}
+        title={selectedRun ? `Payroll Run ${selectedRun.periodLabel || selectedRun.period_code || selectedRun.id}` : 'Payroll Run Details'}
         subtitle={selectedRun ? `Status: ${selectedRun.status || 'draft'}` : ''}
       >
-        <div className="space-y-4">
-          <h4 className="text-xs font-semibold uppercase text-slate-500">Audit Events</h4>
-          {auditQuery.isLoading ? (
-            <div className="text-xs text-slate-500">Loading audit events...</div>
-          ) : auditQuery.isError ? (
-            <div className="text-xs text-rose-700">Failed to load audit events: {auditQuery.error?.message}</div>
-          ) : (auditQuery.data?.events || []).length === 0 ? (
-            <div className="text-xs text-slate-500">No audit events recorded for this run.</div>
-          ) : (
-            <div className="space-y-2">
-              {(auditQuery.data?.events || []).map((ev, idx) => (
-                <div key={ev.id || idx} className="p-2.5 rounded-xl border border-slate-200 text-xs flex justify-between">
-                  <div>
-                    <div className="font-semibold text-slate-800">{ev.eventType || ev.action || 'event'}</div>
-                    <div className="text-slate-500">{ev.actor || 'system'}</div>
+        <div className="space-y-5">
+          <div>
+            <h4 className="text-xs font-semibold uppercase text-slate-500 mb-2">Line Items &amp; Payslip Summary</h4>
+            {runDetailQuery.isLoading ? (
+              <div className="text-xs text-slate-500">Loading run line items...</div>
+            ) : runDetailQuery.isError ? (
+              <div className="text-xs text-rose-700">Failed to load run details: {runDetailQuery.error?.message}</div>
+            ) : (() => {
+              const detail = runDetailQuery.data?.run || {};
+              const items = detail.lineItems || detail.items || detail.staffLines || [];
+              if (items.length === 0) {
+                return (
+                  <div className="p-3 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-600">
+                    No calculated line items yet. Run <strong>Calculate</strong> on a draft run to generate staff payslip lines.
                   </div>
-                  <div className="text-slate-500 font-mono">{formatIstDateTime(ev.createdAt || ev.timestamp)}</div>
+                );
+              }
+              return (
+                <div className="space-y-2">
+                  {items.map((item, idx) => (
+                    <div key={item.id || item.staffId || idx} className="p-2.5 rounded-xl border border-slate-200 text-xs space-y-1">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-slate-900">
+                          {item.staffName || item.staff_name || item.staffId || item.staff_id || `Staff #${idx + 1}`}
+                        </span>
+                        <span className="font-bold text-emerald-700">
+                          {formatCurrency(item.netPay ?? item.net_pay ?? item.totalAmount ?? item.amount ?? 0)}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-3 text-[11px] text-slate-500">
+                        <span>Base: {formatCurrency(item.baseAmount ?? item.base_amount ?? 0)}</span>
+                        {Number(item.trainingPay ?? item.training_pay ?? 0) > 0 ? (
+                          <span>Training: {formatCurrency(item.trainingPay ?? item.training_pay)}</span>
+                        ) : null}
+                        {Number(item.deductions ?? item.deductionAmount ?? 0) > 0 ? (
+                          <span className="text-rose-600">Deductions: -{formatCurrency(item.deductions ?? item.deductionAmount)}</span>
+                        ) : null}
+                        {item.jobsCount != null || item.jobs_count != null ? (
+                          <span>Jobs: {item.jobsCount ?? item.jobs_count}</span>
+                        ) : null}
+                      </div>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-          )}
+              );
+            })()}
+          </div>
+
+          <div>
+            <h4 className="text-xs font-semibold uppercase text-slate-500 mb-2">Audit Events</h4>
+            {auditQuery.isLoading ? (
+              <div className="text-xs text-slate-500">Loading audit events...</div>
+            ) : auditQuery.isError ? (
+              <div className="text-xs text-rose-700">Failed to load audit events: {auditQuery.error?.message}</div>
+            ) : (auditQuery.data?.events || []).length === 0 ? (
+              <div className="text-xs text-slate-500">No audit events recorded for this run.</div>
+            ) : (
+              <div className="space-y-2">
+                {(auditQuery.data?.events || []).map((ev, idx) => (
+                  <div key={ev.id || idx} className="p-2.5 rounded-xl border border-slate-200 text-xs flex justify-between">
+                    <div>
+                      <div className="font-semibold text-slate-800">{ev.eventType || ev.action || 'event'}</div>
+                      <div className="text-slate-500">{ev.actor || 'system'}</div>
+                    </div>
+                    <div className="text-slate-500 font-mono">{formatIstDateTime(ev.createdAt || ev.timestamp)}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       </Drawer>
     </div>

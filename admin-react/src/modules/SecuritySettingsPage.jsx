@@ -10,8 +10,10 @@ import {
   Button,
   Card,
   DataTable,
+  Dialog,
   Input,
   KpiCard,
+  Select,
   StatusBadge,
   Tabs,
   useToast,
@@ -42,10 +44,17 @@ export default function SecuritySettingsPage() {
   const toast = useToast();
 
   const canManageAdminUsers = hasPermission('admin.users.manage');
-  const canManageOrg = hasPermission('org.bu.manage');
+  const canManageBu = hasPermission('org.bu.manage');
+  const canManageCity = hasPermission('org.city.manage');
+  const canManageZone = hasPermission('org.zone.manage');
+  const canManageOrg = canManageBu || canManageCity || canManageZone;
 
   const [activeTab, setActiveTab] = useState('sessions');
   const [autoVerifyHours, setAutoVerifyHours] = useState('24');
+  const [orgSection, setOrgSection] = useState('business-units');
+  const [includeInactiveOrg, setIncludeInactiveOrg] = useState(false);
+  const [orgModal, setOrgModal] = useState({ open: false, entity: 'business-units', mode: 'create', id: null });
+  const [orgForm, setOrgForm] = useState({});
 
   const securityQuery = useQuery({
     queryKey: ['admin-security-overview'],
@@ -65,10 +74,77 @@ export default function SecuritySettingsPage() {
   });
 
   const buQuery = useQuery({
-    queryKey: ['admin-org-bus'],
-    queryFn: () => restRequest('/api/v1/org/business-units', { skipUnauthorizedHandler: true }),
+    queryKey: ['admin-org-bus', includeInactiveOrg],
+    queryFn: () => restRequest(`/api/v1/org/business-units?includeInactive=${includeInactiveOrg}`, { skipUnauthorizedHandler: true }),
     enabled: activeTab === 'org',
     retry: false,
+  });
+
+  const citiesQuery = useQuery({
+    queryKey: ['admin-org-cities', includeInactiveOrg],
+    queryFn: () => restRequest(`/api/v1/org/cities?includeInactive=${includeInactiveOrg}`, { skipUnauthorizedHandler: true }),
+    enabled: activeTab === 'org',
+    retry: false,
+  });
+
+  const zonesQuery = useQuery({
+    queryKey: ['admin-org-zones', includeInactiveOrg],
+    queryFn: () => restRequest(`/api/v1/org/zones?includeInactive=${includeInactiveOrg}`, { skipUnauthorizedHandler: true }),
+    enabled: activeTab === 'org',
+    retry: false,
+  });
+
+  const teamsQuery = useQuery({
+    queryKey: ['admin-org-teams', includeInactiveOrg],
+    queryFn: () => restRequest(`/api/v1/org/teams?includeInactive=${includeInactiveOrg}`, { skipUnauthorizedHandler: true }),
+    enabled: activeTab === 'org',
+    retry: false,
+  });
+
+  const businessUnits = useMemo(() => buQuery.data?.businessUnits || [], [buQuery.data]);
+  const cities = useMemo(() => citiesQuery.data?.cities || [], [citiesQuery.data]);
+  const zones = useMemo(() => zonesQuery.data?.zones || [], [zonesQuery.data]);
+  const teams = useMemo(() => teamsQuery.data?.teams || [], [teamsQuery.data]);
+
+  const invalidateOrgQueries = () => {
+    queryClient.invalidateQueries({ queryKey: ['admin-org-bus'] });
+    queryClient.invalidateQueries({ queryKey: ['admin-org-cities'] });
+    queryClient.invalidateQueries({ queryKey: ['admin-org-zones'] });
+    queryClient.invalidateQueries({ queryKey: ['admin-org-teams'] });
+  };
+
+  const saveOrgMutation = useMutation({
+    mutationFn: async ({ entity, mode, id, payload }) => {
+      const path = mode === 'edit' && id ? `/api/v1/org/${entity}/${encodeURIComponent(id)}` : `/api/v1/org/${entity}`;
+      return restRequest(path, { method: mode === 'edit' ? 'PATCH' : 'POST', body: payload });
+    },
+    onSuccess: (_data, vars) => {
+      toast.success(`Saved ${vars.entity.replace('-', ' ')} record.`);
+      setOrgModal({ open: false, entity: 'business-units', mode: 'create', id: null });
+      setOrgForm({});
+      invalidateOrgQueries();
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to save organization record.'),
+  });
+
+  const deactivateOrgMutation = useMutation({
+    mutationFn: ({ entity, id }) =>
+      restRequest(`/api/v1/org/${entity}/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      toast.success('Record soft-deactivated.');
+      invalidateOrgQueries();
+    },
+    onError: (err) => toast.error(err?.message || 'Cannot deactivate while active dependents exist.'),
+  });
+
+  const reactivateOrgMutation = useMutation({
+    mutationFn: ({ entity, id }) =>
+      restRequest(`/api/v1/org/${entity}/${encodeURIComponent(id)}`, { method: 'PATCH', body: { isActive: true } }),
+    onSuccess: () => {
+      toast.success('Record reactivated.');
+      invalidateOrgQueries();
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to reactivate record.'),
   });
 
   useEffect(() => {
@@ -157,7 +233,7 @@ export default function SecuritySettingsPage() {
         tabs={[
           { id: 'sessions', label: 'Sessions & Devices', badge: activeSessions.length },
           { id: 'roles', label: 'D-17 Role Matrix' },
-          { id: 'org', label: 'Org Access Scope' },
+          { id: 'org', label: 'Organization Scope' },
           { id: 'audit', label: 'Security & Audit Logs' },
           { id: 'settings', label: 'Approved Settings' },
         ]}
@@ -280,23 +356,304 @@ export default function SecuritySettingsPage() {
 
       {activeTab === 'org' ? (
         <div className="space-y-4">
-          <Card title="Business Unit & Geographic Scope" subtitle="Strict 6-tier containment: Business Unit -> City -> Zone -> Team -> Route -> Work Occurrence">
-            {buQuery.isError ? (
-              <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
-                Organizational hierarchy API (<code>/api/v1/org/business-units</code>) is currently unavailable: {buQuery.error?.message}
+          <Card
+            title="Organization Scope Hierarchy"
+            subtitle="Business Unit → City → Zone → Team (D-17 gated by org.bu.manage / org.city.manage / org.zone.manage)"
+            actions={
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeInactiveOrg}
+                    onChange={(e) => setIncludeInactiveOrg(e.target.checked)}
+                    className="rounded border-slate-300"
+                  />
+                  Include Inactive
+                </label>
+                {orgSection === 'business-units' && canManageBu && (
+                  <Button
+                    size="sm"
+                    icon="add"
+                    onClick={() => {
+                      setOrgForm({ code: '', name: '', city: '', stateName: 'Uttar Pradesh', stateCode: '09', legalEntityName: '', gstin: '', receiptPrefix: 'RCPT' });
+                      setOrgModal({ open: true, entity: 'business-units', mode: 'create', id: null });
+                    }}
+                  >
+                    Add Business Unit
+                  </Button>
+                )}
+                {orgSection === 'cities' && canManageCity && (
+                  <Button
+                    size="sm"
+                    icon="add"
+                    onClick={() => {
+                      setOrgForm({ businessUnitId: businessUnits[0]?.id || '', code: '', name: '', stateName: 'Uttar Pradesh', stateCode: '09' });
+                      setOrgModal({ open: true, entity: 'cities', mode: 'create', id: null });
+                    }}
+                  >
+                    Add City
+                  </Button>
+                )}
+                {orgSection === 'zones' && canManageZone && (
+                  <Button
+                    size="sm"
+                    icon="add"
+                    onClick={() => {
+                      setOrgForm({ cityId: cities[0]?.id || '', code: '', name: '' });
+                      setOrgModal({ open: true, entity: 'zones', mode: 'create', id: null });
+                    }}
+                  >
+                    Add Zone
+                  </Button>
+                )}
+                {orgSection === 'teams' && canManageZone && (
+                  <Button
+                    size="sm"
+                    icon="add"
+                    onClick={() => {
+                      setOrgForm({ supervisorId: '', teamName: '', businessUnitId: businessUnits[0]?.id || '', cityId: cities[0]?.id || '', zoneId: zones[0]?.id || '' });
+                      setOrgModal({ open: true, entity: 'teams', mode: 'create', id: null });
+                    }}
+                  >
+                    Assign Team
+                  </Button>
+                )}
               </div>
-            ) : (
-              <DataTable
-                columns={[
-                  { key: 'code', label: 'Code', render: (b) => <span className="font-mono text-xs font-semibold">{b.code || b.id}</span> },
-                  { key: 'name', label: 'Business Unit', render: (b) => <span className="font-medium text-slate-900">{b.name}</span> },
-                  { key: 'status', label: 'Status', render: (b) => <StatusBadge label={b.is_active === false ? 'Inactive' : 'Active'} tone={b.is_active === false ? 'neutral' : 'success'} dot /> },
-                ]}
-                rows={buQuery.data?.businessUnits || []}
-                loading={buQuery.isLoading}
-                emptyTitle="No business units returned."
-                keyField="id"
-              />
+            }
+          >
+            <div className="flex flex-wrap gap-2 mb-4">
+              {[
+                { id: 'business-units', label: `Business Units (${businessUnits.length})` },
+                { id: 'cities', label: `Cities (${cities.length})` },
+                { id: 'zones', label: `Zones (${zones.length})` },
+                { id: 'teams', label: `Teams (${teams.length})` },
+              ].map((s) => (
+                <Button
+                  key={s.id}
+                  size="sm"
+                  variant={orgSection === s.id ? 'primary' : 'secondary'}
+                  onClick={() => setOrgSection(s.id)}
+                >
+                  {s.label}
+                </Button>
+              ))}
+            </div>
+
+            {orgSection === 'business-units' && (
+              buQuery.isError ? (
+                <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                  Failed to load business units: {buQuery.error?.message}
+                </div>
+              ) : (
+                <DataTable
+                  columns={[
+                    { key: 'code', label: 'Code', render: (b) => <span className="font-mono text-xs font-semibold">{b.code || b.id}</span> },
+                    { key: 'name', label: 'Business Unit', render: (b) => <span className="font-medium text-slate-900">{b.name}</span> },
+                    { key: 'city', label: 'City / State', render: (b) => <span className="text-xs text-slate-600">{[b.city, b.state_name].filter(Boolean).join(', ') || '—'}</span> },
+                    { key: 'status', label: 'Status', render: (b) => <StatusBadge label={b.is_active === false ? 'Inactive' : 'Active'} tone={b.is_active === false ? 'neutral' : 'success'} dot /> },
+                    {
+                      key: 'actions',
+                      label: 'Actions',
+                      render: (b) => canManageBu ? (
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => {
+                              setOrgForm({
+                                code: b.code || '',
+                                name: b.name || '',
+                                city: b.city || '',
+                                stateName: b.state_name || '',
+                                stateCode: b.state_code || '',
+                                legalEntityName: b.legal_entity_name || '',
+                                gstin: b.gstin || '',
+                                receiptPrefix: b.receipt_prefix || 'RCPT',
+                              });
+                              setOrgModal({ open: true, entity: 'business-units', mode: 'edit', id: b.id });
+                            }}
+                          >
+                            Edit
+                          </Button>
+                          {b.is_active === false ? (
+                            <Button size="sm" variant="ghost" disabled={reactivateOrgMutation.isPending} onClick={() => reactivateOrgMutation.mutate({ entity: 'business-units', id: b.id })}>
+                              Activate
+                            </Button>
+                          ) : (
+                            <Button size="sm" variant="danger" disabled={deactivateOrgMutation.isPending} onClick={() => deactivateOrgMutation.mutate({ entity: 'business-units', id: b.id })}>
+                              Deactivate
+                            </Button>
+                          )}
+                        </div>
+                      ) : <span className="text-xs text-slate-400">Read-only</span>,
+                    },
+                  ]}
+                  rows={businessUnits}
+                  loading={buQuery.isLoading}
+                  emptyTitle="No business units returned."
+                  keyField="id"
+                />
+              )
+            )}
+
+            {orgSection === 'cities' && (
+              citiesQuery.isError ? (
+                <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                  Failed to load cities: {citiesQuery.error?.message}
+                </div>
+              ) : (
+                <DataTable
+                  columns={[
+                    { key: 'code', label: 'Code', render: (c) => <span className="font-mono text-xs font-semibold">{c.code || c.id}</span> },
+                    { key: 'name', label: 'City', render: (c) => <span className="font-medium text-slate-900">{c.name}</span> },
+                    { key: 'bu', label: 'Business Unit', render: (c) => <span className="text-xs text-slate-600">{businessUnits.find((b) => String(b.id) === String(c.business_unit_id))?.name || c.business_unit_id || '—'}</span> },
+                    { key: 'status', label: 'Status', render: (c) => <StatusBadge label={c.is_active === false ? 'Inactive' : 'Active'} tone={c.is_active === false ? 'neutral' : 'success'} dot /> },
+                    {
+                      key: 'actions',
+                      label: 'Actions',
+                      render: (c) => canManageCity ? (
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => {
+                              setOrgForm({
+                                businessUnitId: c.business_unit_id || '',
+                                code: c.code || '',
+                                name: c.name || '',
+                                stateName: c.state_name || '',
+                                stateCode: c.state_code || '',
+                              });
+                              setOrgModal({ open: true, entity: 'cities', mode: 'edit', id: c.id });
+                            }}
+                          >
+                            Edit
+                          </Button>
+                          {c.is_active === false ? (
+                            <Button size="sm" variant="ghost" disabled={reactivateOrgMutation.isPending} onClick={() => reactivateOrgMutation.mutate({ entity: 'cities', id: c.id })}>
+                              Activate
+                            </Button>
+                          ) : (
+                            <Button size="sm" variant="danger" disabled={deactivateOrgMutation.isPending} onClick={() => deactivateOrgMutation.mutate({ entity: 'cities', id: c.id })}>
+                              Deactivate
+                            </Button>
+                          )}
+                        </div>
+                      ) : <span className="text-xs text-slate-400">Read-only</span>,
+                    },
+                  ]}
+                  rows={cities}
+                  loading={citiesQuery.isLoading}
+                  emptyTitle="No cities returned."
+                  keyField="id"
+                />
+              )
+            )}
+
+            {orgSection === 'zones' && (
+              zonesQuery.isError ? (
+                <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                  Failed to load zones: {zonesQuery.error?.message}
+                </div>
+              ) : (
+                <DataTable
+                  columns={[
+                    { key: 'code', label: 'Code', render: (z) => <span className="font-mono text-xs font-semibold">{z.code || z.id}</span> },
+                    { key: 'name', label: 'Zone', render: (z) => <span className="font-medium text-slate-900">{z.name}</span> },
+                    { key: 'city', label: 'City', render: (z) => <span className="text-xs text-slate-600">{cities.find((c) => String(c.id) === String(z.city_id))?.name || z.city_id || '—'}</span> },
+                    { key: 'status', label: 'Status', render: (z) => <StatusBadge label={z.is_active === false ? 'Inactive' : 'Active'} tone={z.is_active === false ? 'neutral' : 'success'} dot /> },
+                    {
+                      key: 'actions',
+                      label: 'Actions',
+                      render: (z) => canManageZone ? (
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => {
+                              setOrgForm({ cityId: z.city_id || '', code: z.code || '', name: z.name || '' });
+                              setOrgModal({ open: true, entity: 'zones', mode: 'edit', id: z.id });
+                            }}
+                          >
+                            Edit
+                          </Button>
+                          {z.is_active === false ? (
+                            <Button size="sm" variant="ghost" disabled={reactivateOrgMutation.isPending} onClick={() => reactivateOrgMutation.mutate({ entity: 'zones', id: z.id })}>
+                              Activate
+                            </Button>
+                          ) : (
+                            <Button size="sm" variant="danger" disabled={deactivateOrgMutation.isPending} onClick={() => deactivateOrgMutation.mutate({ entity: 'zones', id: z.id })}>
+                              Deactivate
+                            </Button>
+                          )}
+                        </div>
+                      ) : <span className="text-xs text-slate-400">Read-only</span>,
+                    },
+                  ]}
+                  rows={zones}
+                  loading={zonesQuery.isLoading}
+                  emptyTitle="No zones returned."
+                  keyField="id"
+                />
+              )
+            )}
+
+            {orgSection === 'teams' && (
+              teamsQuery.isError ? (
+                <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                  Failed to load teams: {teamsQuery.error?.message}
+                </div>
+              ) : (
+                <DataTable
+                  columns={[
+                    { key: 'team', label: 'Team / Supervisor', render: (t) => (
+                      <div>
+                        <div className="font-medium text-slate-900">{t.team_name || t.supervisor_name || 'Unnamed Team'}</div>
+                        <div className="text-[11px] text-slate-500 font-mono">{t.supervisor_name || '—'} ({t.staff_code || t.supervisor_id})</div>
+                      </div>
+                    )},
+                    { key: 'members', label: 'Active Members', render: (t) => <span className="font-mono text-xs">{t.active_member_count ?? 0}</span> },
+                    { key: 'status', label: 'Status', render: (t) => <StatusBadge label={t.status || 'Active'} tone={String(t.status || '').toLowerCase() === 'active' ? 'success' : 'neutral'} dot /> },
+                    {
+                      key: 'actions',
+                      label: 'Actions',
+                      render: (t) => canManageZone ? (
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => {
+                              setOrgForm({
+                                supervisorId: t.supervisor_id || '',
+                                teamName: t.team_name || '',
+                                businessUnitId: t.business_unit_id || '',
+                                cityId: t.city_id || '',
+                                zoneId: t.zone_id || '',
+                              });
+                              setOrgModal({ open: true, entity: 'teams', mode: 'edit', id: t.supervisor_id });
+                            }}
+                          >
+                            Edit
+                          </Button>
+                          {String(t.status || '').toLowerCase() === 'active' ? (
+                            <Button size="sm" variant="danger" disabled={deactivateOrgMutation.isPending} onClick={() => deactivateOrgMutation.mutate({ entity: 'teams', id: t.supervisor_id })}>
+                              Deactivate
+                            </Button>
+                          ) : (
+                            <Button size="sm" variant="ghost" disabled={reactivateOrgMutation.isPending} onClick={() => reactivateOrgMutation.mutate({ entity: 'teams', id: t.supervisor_id })}>
+                              Activate
+                            </Button>
+                          )}
+                        </div>
+                      ) : <span className="text-xs text-slate-400">Read-only</span>,
+                    },
+                  ]}
+                  rows={teams}
+                  loading={teamsQuery.isLoading}
+                  emptyTitle="No teams returned."
+                  keyField="supervisor_id"
+                />
+              )
             )}
           </Card>
         </div>
@@ -365,6 +722,103 @@ export default function SecuritySettingsPage() {
           </div>
         </Card>
       ) : null}
+      {/* Organization Scope Create / Edit Dialog */}
+      <Dialog
+        open={orgModal.open}
+        onClose={() => setOrgModal({ open: false, entity: 'business-units', mode: 'create', id: null })}
+        size="sm"
+        title={`${orgModal.mode === 'edit' ? 'Edit' : 'Create'} ${orgModal.entity.replace('-', ' ')}`}
+        footer={
+          <div className="flex items-center gap-2">
+            <Button variant="ghost" onClick={() => setOrgModal({ open: false, entity: 'business-units', mode: 'create', id: null })} disabled={saveOrgMutation.isPending}>
+              Cancel
+            </Button>
+            <Button
+              loading={saveOrgMutation.isPending}
+              onClick={() => saveOrgMutation.mutate({ entity: orgModal.entity, mode: orgModal.mode, id: orgModal.id, payload: orgForm })}
+            >
+              Save
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          {orgModal.entity === 'business-units' && (
+            <>
+              <Input label="Code" required value={orgForm.code || ''} onChange={(e) => setOrgForm((p) => ({ ...p, code: e.target.value }))} />
+              <Input label="Name" required value={orgForm.name || ''} onChange={(e) => setOrgForm((p) => ({ ...p, name: e.target.value }))} />
+              <Input label="City" required value={orgForm.city || ''} onChange={(e) => setOrgForm((p) => ({ ...p, city: e.target.value }))} />
+              <div className="grid grid-cols-2 gap-3">
+                <Input label="State Name" required value={orgForm.stateName || ''} onChange={(e) => setOrgForm((p) => ({ ...p, stateName: e.target.value }))} />
+                <Input label="State Code (2-char)" required maxLength={2} value={orgForm.stateCode || ''} onChange={(e) => setOrgForm((p) => ({ ...p, stateCode: e.target.value }))} />
+              </div>
+              <Input label="Legal Entity Name" required value={orgForm.legalEntityName || ''} onChange={(e) => setOrgForm((p) => ({ ...p, legalEntityName: e.target.value }))} />
+              <div className="grid grid-cols-2 gap-3">
+                <Input label="GSTIN (optional)" value={orgForm.gstin || ''} onChange={(e) => setOrgForm((p) => ({ ...p, gstin: e.target.value }))} />
+                <Input label="Receipt Prefix" value={orgForm.receiptPrefix || 'RCPT'} onChange={(e) => setOrgForm((p) => ({ ...p, receiptPrefix: e.target.value }))} />
+              </div>
+            </>
+          )}
+          {orgModal.entity === 'cities' && (
+            <>
+              <Select
+                label="Business Unit"
+                value={orgForm.businessUnitId || ''}
+                onChange={(e) => setOrgForm((p) => ({ ...p, businessUnitId: e.target.value }))}
+                options={businessUnits.map((b) => ({ value: b.id, label: `${b.name} (${b.code})` }))}
+              />
+              <Input label="Code" required value={orgForm.code || ''} onChange={(e) => setOrgForm((p) => ({ ...p, code: e.target.value }))} />
+              <Input label="City Name" required value={orgForm.name || ''} onChange={(e) => setOrgForm((p) => ({ ...p, name: e.target.value }))} />
+              <div className="grid grid-cols-2 gap-3">
+                <Input label="State Name" value={orgForm.stateName || ''} onChange={(e) => setOrgForm((p) => ({ ...p, stateName: e.target.value }))} />
+                <Input label="State Code (2-char)" maxLength={2} value={orgForm.stateCode || ''} onChange={(e) => setOrgForm((p) => ({ ...p, stateCode: e.target.value }))} />
+              </div>
+            </>
+          )}
+          {orgModal.entity === 'zones' && (
+            <>
+              <Select
+                label="City"
+                value={orgForm.cityId || ''}
+                onChange={(e) => setOrgForm((p) => ({ ...p, cityId: e.target.value }))}
+                options={cities.map((c) => ({ value: c.id, label: `${c.name} (${c.code})` }))}
+              />
+              <Input label="Code" required value={orgForm.code || ''} onChange={(e) => setOrgForm((p) => ({ ...p, code: e.target.value }))} />
+              <Input label="Zone Name" required value={orgForm.name || ''} onChange={(e) => setOrgForm((p) => ({ ...p, name: e.target.value }))} />
+            </>
+          )}
+          {orgModal.entity === 'teams' && (
+            <>
+              <Input
+                label="Supervisor Staff ID (UUID)"
+                required
+                disabled={orgModal.mode === 'edit'}
+                value={orgForm.supervisorId || ''}
+                onChange={(e) => setOrgForm((p) => ({ ...p, supervisorId: e.target.value }))}
+              />
+              <Input label="Team Name" value={orgForm.teamName || ''} onChange={(e) => setOrgForm((p) => ({ ...p, teamName: e.target.value }))} />
+              <Select
+                label="Business Unit"
+                value={orgForm.businessUnitId || ''}
+                onChange={(e) => setOrgForm((p) => ({ ...p, businessUnitId: e.target.value }))}
+                options={[{ value: '', label: 'Unchanged' }, ...businessUnits.map((b) => ({ value: b.id, label: b.name }))]}
+              />
+              <Select
+                label="City"
+                value={orgForm.cityId || ''}
+                onChange={(e) => setOrgForm((p) => ({ ...p, cityId: e.target.value }))}
+                options={[{ value: '', label: 'Unchanged' }, ...cities.map((c) => ({ value: c.id, label: c.name }))]}
+              />
+              <Select
+                label="Zone"
+                value={orgForm.zoneId || ''}
+                onChange={(e) => setOrgForm((p) => ({ ...p, zoneId: e.target.value }))}
+                options={[{ value: '', label: 'Unchanged' }, ...zones.map((z) => ({ value: z.id, label: z.name }))]}
+              />
+            </>
+          )}
+        </div>
+      </Dialog>
     </div>
   );
 }

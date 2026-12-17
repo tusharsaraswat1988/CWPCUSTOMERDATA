@@ -20,12 +20,14 @@ import {
   Button,
   Card,
   DataTable,
+  Dialog,
   Drawer,
   Input,
   KpiCard,
   Select,
   StatusBadge,
   Tabs,
+  Textarea,
   statusToneFor,
   useToast,
 } from '../components/ui';
@@ -92,7 +94,9 @@ export default function ContractsPage() {
   const urlParams = useMemo(() => parseDrillDownSearch(wouterSearch), [wouterSearch]);
   const todayIst = formatIstDate();
 
-  const [activeTab, setActiveTab] = useState(urlParams.tab || 'contracts');
+  const [activeTab, setActiveTab] = useState(
+    urlParams.tab === 'not_integrated' ? 'lifecycle' : (urlParams.tab || 'contracts')
+  );
   const [search, setSearch] = useState(urlParams.search || '');
   const [modelFilter, setModelFilter] = useState(urlParams.category || 'all');
   const [statusFilter, setStatusFilter] = useState(urlParams.status || 'all');
@@ -104,7 +108,7 @@ export default function ContractsPage() {
   });
 
   useEffect(() => {
-    if (urlParams.tab) setActiveTab(urlParams.tab);
+    if (urlParams.tab) setActiveTab(urlParams.tab === 'not_integrated' ? 'lifecycle' : urlParams.tab);
     if (urlParams.search !== undefined) setSearch(urlParams.search);
     if (urlParams.category) setModelFilter(urlParams.category);
     if (urlParams.status) setStatusFilter(urlParams.status);
@@ -117,6 +121,17 @@ export default function ContractsPage() {
   }, [urlParams]);
 
   const [selectedContract, setSelectedContract] = useState(null);
+  const [selectedV1Contract, setSelectedV1Contract] = useState(null);
+  const [lifecycleAction, setLifecycleAction] = useState(null); // { contract, action: 'suspend'|'resume'|'cancel'|'renew' }
+  const [lifecycleReason, setLifecycleReason] = useState('');
+  const [renewDates, setRenewDates] = useState({ startDate: '', endDate: '' });
+  const [inspectionTarget, setInspectionTarget] = useState(null);
+  const [inspectionForm, setInspectionForm] = useState({
+    inspectionDate: formatIstDate(),
+    conditionStatus: 'good',
+    panelCount: '',
+    notes: '',
+  });
 
   const bookingsQuery = useQuery({
     queryKey: ['bookings', 'contracts-view'],
@@ -140,6 +155,27 @@ export default function ContractsPage() {
     queryKey: ['command-centre-readiness', 'contracts'],
     queryFn: () => restRequest('/api/v1/command-centre/overview'),
     staleTime: 60_000,
+  });
+
+  const v1ContractsQuery = useQuery({
+    queryKey: ['v1-contracts'],
+    queryFn: () => restRequest('/api/v1/contracts'),
+    enabled: activeTab === 'lifecycle',
+    retry: false,
+  });
+
+  const v1ContractEventsQuery = useQuery({
+    queryKey: ['v1-contract-events', selectedV1Contract?.id],
+    queryFn: () => restRequest(`/api/v1/contracts/${encodeURIComponent(selectedV1Contract.id)}/events`),
+    enabled: Boolean(selectedV1Contract?.id),
+    retry: false,
+  });
+
+  const customerEntitlementsQuery = useQuery({
+    queryKey: ['v1-customer-entitlements', selectedContract?.customer_id],
+    queryFn: () => restRequest(`/api/v1/catalogue/entitlements/customer/${encodeURIComponent(selectedContract.customer_id)}`),
+    enabled: Boolean(selectedContract?.customer_id),
+    retry: false,
   });
 
   const customerProfileQuery = useQuery({
@@ -231,6 +267,49 @@ export default function ContractsPage() {
     onError: (err) => toast.error(err?.message || 'Failed to update contract state'),
   });
 
+  const v1LifecycleMutation = useMutation({
+    mutationFn: ({ contractId, action, body }) =>
+      restRequest(`/api/v1/contracts/${encodeURIComponent(contractId)}/${action}`, {
+        method: 'POST',
+        body: body || {},
+      }),
+    onSuccess: (_res, vars) => {
+      toast.success(`Contract ${vars.action} succeeded.`);
+      setLifecycleAction(null);
+      setLifecycleReason('');
+      setRenewDates({ startDate: '', endDate: '' });
+      queryClient.invalidateQueries({ queryKey: ['v1-contracts'] });
+      if (selectedV1Contract?.id === vars.contractId) {
+        queryClient.invalidateQueries({ queryKey: ['v1-contract-events', vars.contractId] });
+      }
+    },
+    onError: (err) => toast.error(err?.message || 'Contract lifecycle action failed'),
+  });
+
+  const solarInspectionMutation = useMutation({
+    mutationFn: ({ contractId, form }) =>
+      restRequest(`/api/v1/contracts/${encodeURIComponent(contractId)}/inspections`, {
+        method: 'POST',
+        body: {
+          inspectionDate: form.inspectionDate,
+          conditionStatus: form.conditionStatus,
+          ...(form.panelCount ? { panelCount: Number(form.panelCount) } : {}),
+          notes: form.notes.trim() || null,
+          idempotencyKey: `insp-${contractId}-${Date.now()}`,
+        },
+      }),
+    onSuccess: () => {
+      toast.success('Solar AMC inspection recorded.');
+      setInspectionTarget(null);
+      setInspectionForm({ inspectionDate: formatIstDate(), conditionStatus: 'good', panelCount: '', notes: '' });
+      queryClient.invalidateQueries({ queryKey: ['v1-contracts'] });
+      if (selectedV1Contract?.id) {
+        queryClient.invalidateQueries({ queryKey: ['v1-contract-events', selectedV1Contract.id] });
+      }
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to record Solar AMC inspection'),
+  });
+
   const clearFilters = () => {
     setSearch('');
     setModelFilter('all');
@@ -320,7 +399,7 @@ export default function ContractsPage() {
         tabs={[
           { id: 'contracts', label: 'Contracts & Balances', icon: 'assignment', badge: filteredContracts.length },
           { id: 'watchlist', label: 'Due Credits & Renewals', icon: 'notifications_active', badge: watchlistItems.length + dueConsumables.length },
-          { id: 'not_integrated', label: 'Entitlement Ledger & Solar AMC', icon: 'account_balance_wallet' },
+          { id: 'lifecycle', label: 'Contract Lifecycle & Solar AMC', icon: 'account_balance_wallet' },
         ]}
       />
 
@@ -576,42 +655,163 @@ export default function ContractsPage() {
         </div>
       ) : null}
 
-      {activeTab === 'not_integrated' ? (
+      {activeTab === 'lifecycle' ? (
         <div className="space-y-4">
-          {migration052Pending || migration054Pending ? (
-            <>
-              {migration052Pending ? (
-                <NotIntegratedNotice
-                  title="Canonical Entitlement Accounts & Ledger Migration Pending"
-                  migrationId="Migration 052 Pending"
-                  description="Package entitlement accounts and redemption ledgers await Migration 052 execution. Active credits read from booking_consumables."
-                  endpoints={['/api/v1/catalogue/entitlements/balances']}
-                />
-              ) : null}
-              {migration054Pending ? (
-                <NotIntegratedNotice
-                  title="Solar AMC Planned Visits & DCC Carry-Forward Migration Pending"
-                  migrationId="Migration 054 Pending"
-                  description="Solar AMC planned visit schedules and DCC carry-forwards await Migration 054 execution."
-                  endpoints={['/api/v1/contracts', '/api/v1/contracts/solar-amc', '/api/v1/contracts/carry-forwards']}
-                />
-              ) : null}
-            </>
+          {v1ContractsQuery.isError && v1ContractsQuery.error?.status === 503 ? (
+            <NotIntegratedNotice
+              title="Contracts & Solar AMC Persistence Unavailable (503)"
+              migrationId="PostgreSQL 503"
+              description="The canonical /api/v1/contracts service returned 503 Service Unavailable. Check PostgreSQL migrations and connection."
+              endpoints={['/api/v1/contracts']}
+            />
+          ) : v1ContractsQuery.isError ? (
+            <Card title="Canonical Contracts & Solar AMC">
+              <div className="p-4 rounded-xl border border-rose-200 bg-rose-50 text-sm text-rose-800">
+                Failed to load contracts: {v1ContractsQuery.error?.message}
+              </div>
+            </Card>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <Card title="Entitlement Accounts & Ledger (PostgreSQL Live)" subtitle="Migrations 052 & 054 Active">
-                <p className="text-xs text-slate-700 leading-relaxed">
-                  Canonical package entitlement balances (<code className="bg-slate-100 px-1 py-0.5 rounded">public.entitlement_accounts</code>) and immutable redemption ledgers are backed by PostgreSQL alongside{' '}
-                  <code className="bg-slate-100 px-1 py-0.5 rounded">public.booking_consumables</code>.
-                </p>
-              </Card>
-              <Card title="Solar AMC & DCC Carry-Forward Engine (PostgreSQL Live)" subtitle="Backed by public.contracts & public.solar_amc_schedules">
-                <p className="text-xs text-slate-700 leading-relaxed">
-                  Contract lifecycle records, Solar AMC visit schedules, and anniversary carry-forwards persist to PostgreSQL via{' '}
-                  <code className="bg-slate-100 px-1 py-0.5 rounded">/api/v1/contracts/*</code>.
-                </p>
-              </Card>
-            </div>
+            <Card
+              title="Canonical Contracts & Solar AMC Lifecycle"
+              subtitle="Live /api/v1/contracts controls — suspend, resume, cancel, renew, inspect, and view audit events"
+            >
+              <DataTable
+                columns={[
+                  {
+                    key: 'contract_number',
+                    label: 'Contract #',
+                    render: (c) => (
+                      <div>
+                        <div className="font-mono text-xs font-semibold text-slate-900">{c.contract_number || c.id}</div>
+                        <div className="text-[11px] text-slate-500">{c.customer_name || c.customer_id || '—'}</div>
+                      </div>
+                    ),
+                  },
+                  {
+                    key: 'contract_type',
+                    label: 'Type',
+                    render: (c) => (
+                      <StatusBadge
+                        label={String(c.contract_type || 'contract').replace(/_/g, ' ')}
+                        tone={String(c.contract_type || '').includes('solar') ? 'warning' : 'info'}
+                      />
+                    ),
+                  },
+                  {
+                    key: 'validity',
+                    label: 'Validity',
+                    render: (c) => (
+                      <span className="text-xs text-slate-700">
+                        {extractIstDate(c.start_date) || '—'} → {extractIstDate(c.end_date) || 'Open'}
+                      </span>
+                    ),
+                  },
+                  {
+                    key: 'status',
+                    label: 'Status',
+                    render: (c) => <StatusBadge label={c.status || 'active'} tone={statusToneFor(c.status || 'active')} dot />,
+                  },
+                  {
+                    key: 'actions',
+                    label: '',
+                    render: (c) => {
+                      const st = String(c.status || '').toLowerCase();
+                      const isSolar = String(c.contract_type || '').toLowerCase().includes('solar');
+                      return (
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          <Button size="sm" variant="ghost" onClick={() => setSelectedV1Contract(c)}>
+                            Events
+                          </Button>
+                          {canManageContracts && st === 'active' ? (
+                            <>
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => {
+                                  setLifecycleAction({ contract: c, action: 'suspend' });
+                                  setLifecycleReason('');
+                                }}
+                              >
+                                Suspend
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="tonal"
+                                onClick={() => {
+                                  setLifecycleAction({ contract: c, action: 'renew' });
+                                  setRenewDates({ startDate: '', endDate: '' });
+                                }}
+                              >
+                                Renew
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="danger"
+                                onClick={() => {
+                                  setLifecycleAction({ contract: c, action: 'cancel' });
+                                  setLifecycleReason('');
+                                }}
+                              >
+                                Cancel
+                              </Button>
+                            </>
+                          ) : null}
+                          {canManageContracts && st === 'suspended' ? (
+                            <>
+                              <Button
+                                size="sm"
+                                variant="primary"
+                                onClick={() =>
+                                  v1LifecycleMutation.mutate({
+                                    contractId: c.id,
+                                    action: 'resume',
+                                    body: { reason: 'Resumed from Contracts Admin' },
+                                  })
+                                }
+                              >
+                                Resume
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="danger"
+                                onClick={() => {
+                                  setLifecycleAction({ contract: c, action: 'cancel' });
+                                  setLifecycleReason('');
+                                }}
+                              >
+                                Cancel
+                              </Button>
+                            </>
+                          ) : null}
+                          {canManageContracts && isSolar ? (
+                            <Button
+                              size="sm"
+                              variant="tonal"
+                              icon="solar_power"
+                              onClick={() => {
+                                setInspectionTarget(c);
+                                setInspectionForm({
+                                  inspectionDate: formatIstDate(),
+                                  conditionStatus: 'good',
+                                  panelCount: '',
+                                  notes: '',
+                                });
+                              }}
+                            >
+                              Inspection
+                            </Button>
+                          ) : null}
+                        </div>
+                      );
+                    },
+                  },
+                ]}
+                rows={v1ContractsQuery.data?.contracts || []}
+                loading={v1ContractsQuery.isLoading}
+                emptyTitle="No canonical contracts found in /api/v1/contracts"
+                keyField="id"
+              />
+            </Card>
           )}
         </div>
       ) : null}
@@ -698,6 +898,46 @@ export default function ContractsPage() {
               )}
             </div>
 
+            {/* Canonical Entitlement Accounts (/api/v1/catalogue/entitlements/customer/:id) */}
+            <div className="space-y-2">
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Customer Entitlement Ledger (/api/v1/catalogue/entitlements)
+              </p>
+              {customerEntitlementsQuery.isLoading ? (
+                <p className="text-xs text-slate-500">Loading canonical entitlement accounts…</p>
+              ) : customerEntitlementsQuery.isError ? (
+                <p className="text-xs text-slate-500">
+                  Entitlement ledger unavailable: {customerEntitlementsQuery.error?.message}
+                </p>
+              ) : (() => {
+                const accounts =
+                  customerEntitlementsQuery.data?.accounts ||
+                  customerEntitlementsQuery.data?.entitlements ||
+                  [];
+                if (accounts.length === 0) {
+                  return <p className="text-xs text-slate-500">No canonical entitlement accounts recorded for this customer.</p>;
+                }
+                return (
+                  <div className="space-y-1.5">
+                    {accounts.map((acc, idx) => (
+                      <div key={acc.id || idx} className="p-2.5 rounded-xl border border-slate-200 text-xs flex justify-between items-center">
+                        <div>
+                          <p className="font-semibold text-slate-900">{acc.service_name || acc.service_code || acc.account_type || 'Entitlement'}</p>
+                          <p className="text-slate-500">
+                            Status: {acc.status || 'active'} · Valid: {extractIstDate(acc.valid_from) || '—'} → {extractIstDate(acc.valid_until) || '—'}
+                          </p>
+                        </div>
+                        <div className="text-right tabular-nums">
+                          <p className="font-bold text-emerald-700">{acc.remaining_units ?? acc.balance ?? 0} rem</p>
+                          <p className="text-slate-500">{acc.consumed_units ?? 0} / {acc.total_units ?? 0}</p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
+            </div>
+
             {/* Per-Service Consumables Breakdown */}
             <div className="space-y-2">
               <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Itemized Service Consumables (`booking_consumables`)</p>
@@ -782,6 +1022,147 @@ export default function ContractsPage() {
           </div>
         ) : null}
       </Drawer>
+
+      {/* Canonical Contract Events Drawer */}
+      <Drawer
+        open={Boolean(selectedV1Contract)}
+        onClose={() => setSelectedV1Contract(null)}
+        title={selectedV1Contract ? `Contract Events — ${selectedV1Contract.contract_number || selectedV1Contract.id}` : 'Contract Events'}
+        subtitle={selectedV1Contract ? `Status: ${selectedV1Contract.status || 'active'}` : ''}
+      >
+        <div className="space-y-3">
+          {v1ContractEventsQuery.isLoading ? (
+            <div className="text-xs text-slate-500">Loading contract events…</div>
+          ) : v1ContractEventsQuery.isError ? (
+            <div className="text-xs text-rose-700">Failed to load events: {v1ContractEventsQuery.error?.message}</div>
+          ) : (v1ContractEventsQuery.data?.events || []).length === 0 ? (
+            <div className="text-xs text-slate-500">No lifecycle events recorded for this contract.</div>
+          ) : (
+            (v1ContractEventsQuery.data?.events || []).map((ev, idx) => (
+              <div key={ev.id || idx} className="p-2.5 rounded-xl border border-slate-200 text-xs space-y-1">
+                <div className="flex justify-between">
+                  <StatusBadge label={ev.event_type || ev.action || 'event'} tone="info" />
+                  <span className="text-slate-500 font-mono">{formatIstDateTime(ev.created_at || ev.timestamp)}</span>
+                </div>
+                {ev.reason || ev.notes ? <p className="text-slate-700">{ev.reason || ev.notes}</p> : null}
+                {ev.actor || ev.performed_by ? <p className="text-[11px] text-slate-500">By: {ev.actor || ev.performed_by}</p> : null}
+              </div>
+            ))
+          )}
+        </div>
+      </Drawer>
+
+      {/* Contract Lifecycle Action Dialog (Suspend / Cancel / Renew) */}
+      <Dialog
+        open={Boolean(lifecycleAction)}
+        onClose={() => setLifecycleAction(null)}
+        title={
+          lifecycleAction
+            ? `${lifecycleAction.action.toUpperCase()} Contract — ${lifecycleAction.contract.contract_number || lifecycleAction.contract.id}`
+            : 'Contract Action'
+        }
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setLifecycleAction(null)}>Cancel</Button>
+            <Button
+              variant={lifecycleAction?.action === 'cancel' ? 'danger' : 'primary'}
+              loading={v1LifecycleMutation.isPending}
+              onClick={() => {
+                const { contract, action } = lifecycleAction;
+                const body =
+                  action === 'renew'
+                    ? {
+                        ...(renewDates.startDate ? { startDate: renewDates.startDate } : {}),
+                        ...(renewDates.endDate ? { endDate: renewDates.endDate } : {}),
+                        idempotencyKey: `renew-${contract.id}-${Date.now()}`,
+                      }
+                    : { reason: lifecycleReason.trim() || `${action} from Contracts Admin` };
+                v1LifecycleMutation.mutate({ contractId: contract.id, action, body });
+              }}
+            >
+              Confirm {lifecycleAction?.action}
+            </Button>
+          </>
+        }
+      >
+        {lifecycleAction?.action === 'renew' ? (
+          <div className="space-y-3">
+            <Input
+              label="New Start Date (optional)"
+              type="date"
+              value={renewDates.startDate}
+              onChange={(e) => setRenewDates((d) => ({ ...d, startDate: e.target.value }))}
+            />
+            <Input
+              label="New End Date (optional)"
+              type="date"
+              value={renewDates.endDate}
+              onChange={(e) => setRenewDates((d) => ({ ...d, endDate: e.target.value }))}
+            />
+          </div>
+        ) : (
+          <Textarea
+            label="Reason"
+            value={lifecycleReason}
+            onChange={(e) => setLifecycleReason(e.target.value)}
+            placeholder={`Reason for ${lifecycleAction?.action || 'action'}...`}
+          />
+        )}
+      </Dialog>
+
+      {/* Solar AMC Inspection Dialog */}
+      <Dialog
+        open={Boolean(inspectionTarget)}
+        onClose={() => setInspectionTarget(null)}
+        title={`Log Solar AMC Inspection — ${inspectionTarget?.contract_number || inspectionTarget?.id || ''}`}
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setInspectionTarget(null)}>Cancel</Button>
+            <Button
+              variant="primary"
+              loading={solarInspectionMutation.isPending}
+              onClick={() =>
+                solarInspectionMutation.mutate({ contractId: inspectionTarget.id, form: inspectionForm })
+              }
+            >
+              Save Inspection
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <Input
+            label="Inspection Date"
+            type="date"
+            value={inspectionForm.inspectionDate}
+            onChange={(e) => setInspectionForm((f) => ({ ...f, inspectionDate: e.target.value }))}
+          />
+          <Select
+            label="Panel Condition"
+            value={inspectionForm.conditionStatus}
+            onChange={(e) => setInspectionForm((f) => ({ ...f, conditionStatus: e.target.value }))}
+            options={[
+              { value: 'good', label: 'Good / Clean' },
+              { value: 'needs_cleaning', label: 'Needs Cleaning' },
+              { value: 'maintenance_required', label: 'Maintenance Required' },
+            ]}
+          />
+          <Input
+            label="Panel Count (optional)"
+            type="number"
+            min="1"
+            value={inspectionForm.panelCount}
+            onChange={(e) => setInspectionForm((f) => ({ ...f, panelCount: e.target.value }))}
+          />
+          <Textarea
+            label="Inspection Notes"
+            value={inspectionForm.notes}
+            onChange={(e) => setInspectionForm((f) => ({ ...f, notes: e.target.value }))}
+          />
+        </div>
+      </Dialog>
     </div>
   );
 }

@@ -14,6 +14,7 @@ const { handleFinanceRoute } = require('./financeRouter');
 const { handleWorkforceRoute } = require('./workforceRouter');
 const { handlePayrollRoute } = require('./payrollRouter');
 const { handleCommandCentreRoute } = require('./commandCentreRouter');
+const { handleNotificationsRoute } = require('./notificationsRouter');
 const logger = require('../../lib/logger');
 const requestContext = require('../../lib/requestContext');
 
@@ -142,6 +143,16 @@ async function handleApiV1Request(req, res, parsedUrl, { resolveAuthContext, ver
       handled = await handleCommandCentreRoute({
         method,
         subPath: relPath.slice('/command-centre'.length) || '/',
+        query: parsedUrl.searchParams,
+        req,
+        res,
+        authContext,
+        deps
+      });
+    } else if (relPath === '/notifications' || relPath.startsWith('/notifications/')) {
+      handled = await handleNotificationsRoute({
+        method,
+        subPath: relPath.slice('/notifications'.length) || '/',
         query: parsedUrl.searchParams,
         req,
         res,

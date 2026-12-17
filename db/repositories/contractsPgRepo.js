@@ -13,6 +13,27 @@
 const defaultDb = require('../index');
 const { withTransaction, createPersistenceUnavailableError } = require('./catalogueEntitlementsPgRepo');
 
+const ALLOWED_CONTRACT_TRANSITIONS = Object.freeze({
+  draft: ['quoted', 'pending_confirmation', 'active', 'cancelled'],
+  quoted: ['pending_confirmation', 'active', 'cancelled', 'expired'],
+  pending_confirmation: ['active', 'cancelled', 'on_hold'],
+  active: ['suspended', 'on_hold', 'renewal_pending', 'expired', 'cancelled', 'terminated'],
+  suspended: ['active', 'on_hold', 'cancelled', 'terminated', 'expired'],
+  on_hold: ['active', 'suspended', 'cancelled', 'terminated', 'expired'],
+  renewal_pending: ['renewed', 'active', 'expired', 'cancelled'],
+  expired: ['renewal_pending', 'renewed'],
+  renewed: [],
+  cancelled: [],
+  terminated: [],
+});
+
+function createRepoError(message, statusCode = 400, code = 'CONTRACT_ERROR') {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  err.code = code;
+  return err;
+}
+
 function createContractsPgRepo({ db = defaultDb } = {}) {
   async function checkReadiness(client = null) {
     const runner = client || db;
@@ -120,6 +141,17 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
         if (dup.rows[0]) return { amendment: dup.rows[0], idempotentReplay: true };
       }
 
+      const cur = await client.query(
+        `SELECT * FROM public.contracts WHERE id = $1 FOR UPDATE`,
+        [input.contractId]
+      );
+      const contract = cur.rows[0];
+      if (!contract) throw createRepoError('Contract not found', 404, 'CONTRACT_NOT_FOUND');
+      if (typeof input.assertScope === 'function') input.assertScope(contract);
+      if (['cancelled', 'terminated', 'renewed'].includes(contract.status)) {
+        throw createRepoError(`Cannot amend contract in '${contract.status}' status`, 409, 'INVALID_CONTRACT_TRANSITION');
+      }
+
       const res = await client.query(
         `INSERT INTO public.contract_amendments (
            contract_id, amendment_type, before_snapshot, after_snapshot,
@@ -128,8 +160,8 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
          RETURNING *`,
         [
           input.contractId,
-          input.amendmentType,
-          JSON.stringify(input.beforeSnapshot || {}),
+          input.amendmentType || 'schedule_change',
+          JSON.stringify(input.beforeSnapshot || contract.commercial_snapshot || {}),
           JSON.stringify(input.afterSnapshot || {}),
           Number(input.priceDelta || 0),
           input.reason || null,
@@ -137,8 +169,558 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
           input.actor || null,
         ]
       );
+
+      await client.query(
+        `INSERT INTO public.contract_events (contract_id, event_type, from_status, to_status, actor, reason, metadata)
+         VALUES ($1, 'amended', $2, $2, $3, $4, $5::jsonb)`,
+        [
+          input.contractId,
+          contract.status,
+          input.actor || null,
+          input.reason || 'Contract amended',
+          JSON.stringify({ amendmentId: res.rows[0].id, amendmentType: input.amendmentType || 'schedule_change' }),
+        ]
+      );
+
       return { amendment: res.rows[0], idempotentReplay: false };
     });
+  }
+
+  async function getContractById(contractId, { assertScope = null } = {}, client = null) {
+    const runner = client || db;
+    await assertReady(runner);
+    const cRes = await runner.query('SELECT * FROM public.contracts WHERE id = $1 LIMIT 1', [contractId]);
+    const contract = cRes.rows[0];
+    if (!contract) throw createRepoError('Contract not found', 404, 'CONTRACT_NOT_FOUND');
+    if (typeof assertScope === 'function') assertScope(contract);
+    const [evRes, insRes, amendRes, staffRes] = await Promise.all([
+      runner.query('SELECT * FROM public.contract_events WHERE contract_id = $1 ORDER BY created_at DESC LIMIT 50', [contractId]),
+      runner.query('SELECT * FROM public.solar_inspection_records WHERE contract_id = $1 ORDER BY inspected_at DESC LIMIT 50', [contractId]),
+      runner.query('SELECT * FROM public.contract_amendments WHERE contract_id = $1 ORDER BY amended_at DESC LIMIT 50', [contractId]),
+      runner.query('SELECT * FROM public.contract_staff_assignments WHERE contract_id = $1 ORDER BY assigned_at DESC LIMIT 50', [contractId]),
+    ]);
+    return {
+      contract,
+      events: evRes.rows,
+      solarInspections: insRes.rows,
+      amendments: amendRes.rows,
+      staffAssignments: staffRes.rows,
+    };
+  }
+
+  async function listContractEvents(contractId, { limit = 100, assertScope = null } = {}, client = null) {
+    const runner = client || db;
+    await assertReady(runner);
+    const cRes = await runner.query('SELECT * FROM public.contracts WHERE id = $1 LIMIT 1', [contractId]);
+    const contract = cRes.rows[0];
+    if (!contract) throw createRepoError('Contract not found', 404, 'CONTRACT_NOT_FOUND');
+    if (typeof assertScope === 'function') assertScope(contract);
+    const evRes = await runner.query(
+      'SELECT * FROM public.contract_events WHERE contract_id = $1 ORDER BY created_at DESC LIMIT $2',
+      [contractId, Number(limit || 100)]
+    );
+    return { contractId: contract.id, events: evRes.rows };
+  }
+
+  async function activateContract({
+    contractId,
+    entitlementQuantity = null,
+    serviceId = null,
+    packageVersionId = null,
+    validTo = null,
+    idempotencyKey = null,
+    actor = 'admin',
+    assertScope = null,
+  }) {
+    return withTransaction(db, async (client) => {
+      await assertReady(client);
+
+      if (idempotencyKey) {
+        const dupLedger = await client.query(
+          `SELECT * FROM public.entitlement_ledger WHERE idempotency_key = $1 LIMIT 1`,
+          [idempotencyKey]
+        );
+        if (dupLedger.rows[0]) {
+          const cDup = await client.query(`SELECT * FROM public.contracts WHERE id = $1 LIMIT 1`, [contractId]);
+          return { contract: cDup.rows[0] || null, idempotentReplay: true };
+        }
+      }
+
+      const cur = await client.query(`SELECT * FROM public.contracts WHERE id = $1 FOR UPDATE`, [contractId]);
+      const contract = cur.rows[0];
+      if (!contract) throw createRepoError('Contract not found', 404, 'CONTRACT_NOT_FOUND');
+      if (typeof assertScope === 'function') assertScope(contract);
+
+      if (contract.status === 'active' && contract.purchase_snapshot_id) {
+        throw createRepoError('Contract is already active with issued entitlements', 409, 'CONTRACT_ALREADY_ACTIVE');
+      }
+      if (!['draft', 'quoted', 'pending_confirmation'].includes(contract.status)) {
+        throw createRepoError(`Cannot activate contract from status '${contract.status}'`, 409, 'INVALID_CONTRACT_TRANSITION');
+      }
+
+      const saleReference = `contract:${contract.id}:v${contract.version_number || 1}`;
+      let snapshotRow = (await client.query(
+        `SELECT * FROM public.purchase_snapshots WHERE sale_reference = $1 LIMIT 1`,
+        [saleReference]
+      )).rows[0];
+
+      if (!snapshotRow) {
+        const insSnap = await client.query(
+          `INSERT INTO public.purchase_snapshots (
+             sale_reference, customer_id, business_unit_id, city_id,
+             package_id, package_version_id, pricing_snapshot, created_by
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)
+           RETURNING *`,
+          [
+            saleReference,
+            contract.customer_id,
+            contract.business_unit_id || null,
+            contract.city_id || null,
+            contract.package_id || null,
+            packageVersionId || contract.catalogue_version_id || null,
+            JSON.stringify(contract.commercial_snapshot || {}),
+            actor,
+          ]
+        );
+        snapshotRow = insSnap.rows[0];
+      }
+
+      const qty = Number(
+        entitlementQuantity != null
+          ? entitlementQuantity
+          : (contract.commercial_snapshot?.entitlementQuantity || 1)
+      );
+      const entitlementAccounts = [];
+      if (qty > 0) {
+        const effectiveValidTo = validTo || `${contract.end_date}T23:59:59+05:30`;
+        const accRes = await client.query(
+          `INSERT INTO public.entitlement_accounts (
+             purchase_snapshot_id, customer_id, service_id, asset_id,
+             purchased_qty, remaining_qty, valid_to, status
+           ) VALUES ($1, $2, $3, $4, $5, $5, $6::timestamptz, 'active')
+           RETURNING *`,
+          [
+            snapshotRow.id,
+            contract.customer_id,
+            serviceId || contract.service_id || null,
+            contract.asset_id || null,
+            qty,
+            effectiveValidTo,
+          ]
+        );
+        const acc = accRes.rows[0];
+        entitlementAccounts.push(acc);
+
+        await client.query(
+          `INSERT INTO public.entitlement_ledger (
+             entitlement_account_id, event_type, quantity, balance_after,
+             idempotency_key, actor, reason
+           ) VALUES ($1, 'issue', $2, $2, $3, $4, $5)`,
+          [
+            acc.id,
+            qty,
+            idempotencyKey || `issue:${saleReference}`,
+            actor,
+            'Contract activation entitlement issuance',
+          ]
+        );
+      }
+
+      const upd = await client.query(
+        `UPDATE public.contracts
+         SET status = 'active',
+             purchase_snapshot_id = COALESCE(purchase_snapshot_id, $2),
+             updated_by = $3,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1
+         RETURNING *`,
+        [contractId, snapshotRow.id, actor]
+      );
+
+      await client.query(
+        `INSERT INTO public.contract_events (
+           contract_id, event_type, from_status, to_status, actor, reason, metadata
+         ) VALUES ($1, 'activated', $2, 'active', $3, $4, $5::jsonb)`,
+        [
+          contractId,
+          contract.status,
+          actor,
+          'Contract activated and entitlements issued',
+          JSON.stringify({ purchaseSnapshotId: snapshotRow.id, entitlementAccountIds: entitlementAccounts.map((a) => a.id) }),
+        ]
+      );
+
+      return {
+        contract: upd.rows[0],
+        purchaseSnapshot: snapshotRow,
+        entitlementAccounts,
+        idempotentReplay: false,
+      };
+    });
+  }
+
+  async function transitionContractStatus({
+    contractId,
+    targetStatus,
+    eventType = null,
+    reason = null,
+    actor = 'admin',
+    metadata = {},
+    assertScope = null,
+  }) {
+    return withTransaction(db, async (client) => {
+      await assertReady(client);
+      const cur = await client.query(`SELECT * FROM public.contracts WHERE id = $1 FOR UPDATE`, [contractId]);
+      const contract = cur.rows[0];
+      if (!contract) throw createRepoError('Contract not found', 404, 'CONTRACT_NOT_FOUND');
+      if (typeof assertScope === 'function') assertScope(contract);
+
+      const allowed = ALLOWED_CONTRACT_TRANSITIONS[contract.status] || [];
+      if (!allowed.includes(targetStatus)) {
+        throw createRepoError(
+          `Invalid contract transition from '${contract.status}' to '${targetStatus}'`,
+          409,
+          'INVALID_CONTRACT_TRANSITION'
+        );
+      }
+
+      const upd = await client.query(
+        `UPDATE public.contracts
+         SET status = $2, updated_by = $3, updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1
+         RETURNING *`,
+        [contractId, targetStatus, actor]
+      );
+
+      await client.query(
+        `INSERT INTO public.contract_events (
+           contract_id, event_type, from_status, to_status, actor, reason, metadata
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
+        [
+          contractId,
+          eventType || targetStatus,
+          contract.status,
+          targetStatus,
+          actor,
+          reason,
+          JSON.stringify(metadata || {}),
+        ]
+      );
+
+      return { contract: upd.rows[0] };
+    });
+  }
+
+  async function generateRenewalQuote({ contractId, startDate = null, endDate = null, actor = 'admin', assertScope = null }) {
+    return withTransaction(db, async (client) => {
+      await assertReady(client);
+      const cur = await client.query(`SELECT * FROM public.contracts WHERE id = $1 FOR UPDATE`, [contractId]);
+      const contract = cur.rows[0];
+      if (!contract) throw createRepoError('Contract not found', 404, 'CONTRACT_NOT_FOUND');
+      if (typeof assertScope === 'function') assertScope(contract);
+      if (['cancelled', 'terminated', 'renewed'].includes(contract.status)) {
+        throw createRepoError(`Cannot quote renewal for contract in '${contract.status}' status`, 409, 'INVALID_CONTRACT_TRANSITION');
+      }
+
+      const baseSnapshot = contract.commercial_snapshot || {};
+      const renewalQuote = {
+        contractId: contract.id,
+        parentVersionNumber: contract.version_number,
+        proposedVersionNumber: Number(contract.version_number || 1) + 1,
+        startDate: startDate || contract.end_date,
+        endDate: endDate || contract.end_date,
+        pricingSnapshot: baseSnapshot,
+        generatedAt: new Date().toISOString(),
+        generatedBy: actor,
+      };
+
+      await client.query(
+        `INSERT INTO public.contract_events (
+           contract_id, event_type, from_status, to_status, actor, reason, metadata
+         ) VALUES ($1, 'renewal_quoted', $2, $2, $3, 'Renewal quote generated', $4::jsonb)`,
+        [contractId, contract.status, actor, JSON.stringify(renewalQuote)]
+      );
+
+      return { contract, renewalQuote };
+    });
+  }
+
+  async function renewContract({
+    contractId,
+    contractNumber = null,
+    startDate = null,
+    endDate = null,
+    idempotencyKey = null,
+    actor = 'admin',
+    assertScope = null,
+  }) {
+    return withTransaction(db, async (client) => {
+      await assertReady(client);
+      if (idempotencyKey) {
+        const dup = await client.query(`SELECT * FROM public.contracts WHERE idempotency_key = $1 LIMIT 1`, [idempotencyKey]);
+        if (dup.rows[0]) return { contract: dup.rows[0], idempotentReplay: true };
+      }
+
+      const cur = await client.query(`SELECT * FROM public.contracts WHERE id = $1 FOR UPDATE`, [contractId]);
+      const parent = cur.rows[0];
+      if (!parent) throw createRepoError('Contract not found', 404, 'CONTRACT_NOT_FOUND');
+      if (typeof assertScope === 'function') assertScope(parent);
+
+      if (parent.renewed_to_contract_id || parent.status === 'renewed') {
+        throw createRepoError('Contract has already been renewed', 409, 'ALREADY_RENEWED');
+      }
+      if (!['active', 'expired', 'renewal_pending'].includes(parent.status)) {
+        throw createRepoError(`Cannot renew contract from status '${parent.status}'`, 409, 'INVALID_CONTRACT_TRANSITION');
+      }
+
+      const nextVersion = Number(parent.version_number || 1) + 1;
+      const newNumber = contractNumber || `${parent.contract_number}-R${nextVersion}`;
+      const newStart = startDate || parent.end_date;
+      const newEnd = endDate || newStart;
+
+      const ins = await client.query(
+        `INSERT INTO public.contracts (
+           contract_number, contract_type, status, customer_id, asset_id, asset_type,
+           business_unit_id, city_id, zone_id, service_id, package_id,
+           catalogue_version_id, catalogue_version_number, commercial_snapshot,
+           start_date, end_date, billing_frequency, service_frequency,
+           validity_rules, renewal_policy, cancellation_policy,
+           parent_contract_id, version_number, assigned_staff_id, idempotency_key, created_by
+         ) VALUES (
+           $1, $2, 'active', $3, $4, $5,
+           $6, $7, $8, $9, $10,
+           $11, $12, $13::jsonb,
+           $14::date, $15::date, $16, $17,
+           $18::jsonb, $19::jsonb, $20::jsonb,
+           $21, $22, $23, $24, $25
+         ) RETURNING *`,
+        [
+          newNumber,
+          parent.contract_type,
+          parent.customer_id,
+          parent.asset_id,
+          parent.asset_type,
+          parent.business_unit_id,
+          parent.city_id,
+          parent.zone_id,
+          parent.service_id,
+          parent.package_id,
+          parent.catalogue_version_id,
+          parent.catalogue_version_number,
+          JSON.stringify(parent.commercial_snapshot || {}),
+          newStart,
+          newEnd,
+          parent.billing_frequency,
+          parent.service_frequency,
+          JSON.stringify(parent.validity_rules || {}),
+          JSON.stringify(parent.renewal_policy || {}),
+          JSON.stringify(parent.cancellation_policy || {}),
+          parent.id,
+          nextVersion,
+          parent.assigned_staff_id,
+          idempotencyKey || null,
+          actor,
+        ]
+      );
+      const renewedContract = ins.rows[0];
+
+      const updParent = await client.query(
+        `UPDATE public.contracts
+         SET status = 'renewed', renewed_to_contract_id = $2, updated_by = $3, updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1
+         RETURNING *`,
+        [parent.id, renewedContract.id, actor]
+      );
+
+      await client.query(
+        `INSERT INTO public.contract_events (contract_id, event_type, from_status, to_status, actor, reason, metadata)
+         VALUES ($1, 'renewed', $2, 'renewed', $3, 'Contract renewed', $4::jsonb)`,
+        [parent.id, parent.status, actor, JSON.stringify({ renewedToContractId: renewedContract.id })]
+      );
+      await client.query(
+        `INSERT INTO public.contract_events (contract_id, event_type, from_status, to_status, actor, reason, metadata)
+         VALUES ($1, 'created', NULL, 'active', $2, 'Created via contract renewal', $3::jsonb)`,
+        [renewedContract.id, actor, JSON.stringify({ parentContractId: parent.id })]
+      );
+
+      return { parentContract: updParent.rows[0], contract: renewedContract, idempotentReplay: false };
+    });
+  }
+
+  async function assignOrSubstituteStaff({
+    contractId,
+    staffId,
+    assignmentType = 'primary',
+    effectiveFrom = null,
+    effectiveTo = null,
+    reason = null,
+    actor = 'admin',
+    assertScope = null,
+  }) {
+    if (!staffId) throw createRepoError('staffId is required', 400, 'VALIDATION_ERROR');
+    return withTransaction(db, async (client) => {
+      await assertReady(client);
+      const cur = await client.query(`SELECT * FROM public.contracts WHERE id = $1 FOR UPDATE`, [contractId]);
+      const contract = cur.rows[0];
+      if (!contract) throw createRepoError('Contract not found', 404, 'CONTRACT_NOT_FOUND');
+      if (typeof assertScope === 'function') assertScope(contract);
+
+      const effFrom = effectiveFrom || new Date().toISOString().slice(0, 10);
+      const ins = await client.query(
+        `INSERT INTO public.contract_staff_assignments (
+           contract_id, staff_id, previous_staff_id, assignment_type,
+           effective_from, effective_to, reason, assigned_by
+         ) VALUES ($1, $2, $3, $4, $5::date, $6::date, $7, $8)
+         RETURNING *`,
+        [
+          contractId,
+          staffId,
+          contract.assigned_staff_id || null,
+          assignmentType || 'primary',
+          effFrom,
+          effectiveTo || null,
+          reason || null,
+          actor,
+        ]
+      );
+
+      const upd = await client.query(
+        `UPDATE public.contracts
+         SET assigned_staff_id = $2, updated_by = $3, updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1
+         RETURNING *`,
+        [contractId, staffId, actor]
+      );
+
+      await client.query(
+        `INSERT INTO public.contract_events (
+           contract_id, event_type, from_status, to_status, actor, reason, metadata
+         ) VALUES ($1, 'staff_assigned', $2, $2, $3, $4, $5::jsonb)`,
+        [
+          contractId,
+          contract.status,
+          actor,
+          reason || 'Staff assigned to contract',
+          JSON.stringify({ staffId, previousStaffId: contract.assigned_staff_id || null, assignmentType }),
+        ]
+      );
+
+      return { contract: upd.rows[0], assignment: ins.rows[0] };
+    });
+  }
+
+  async function recordSolarInspectionWithAudit(input) {
+    return withTransaction(db, async (client) => {
+      await assertReady(client);
+      const cur = await client.query(`SELECT * FROM public.contracts WHERE id = $1 FOR UPDATE`, [input.contractId]);
+      const contract = cur.rows[0];
+      if (!contract) throw createRepoError('Contract not found', 404, 'CONTRACT_NOT_FOUND');
+      if (typeof input.assertScope === 'function') input.assertScope(contract);
+
+      const inspection = await recordSolarInspection({
+        ...input,
+        customerId: input.customerId || contract.customer_id,
+        assetId: input.assetId || contract.asset_id,
+      }, client);
+
+      await client.query(
+        `INSERT INTO public.contract_events (
+           contract_id, event_type, from_status, to_status, actor, reason, metadata
+         ) VALUES ($1, 'solar_inspection_recorded', $2, $2, $3, 'Solar AMC inspection recorded', $4::jsonb)`,
+        [
+          contract.id,
+          contract.status,
+          input.actor || 'admin',
+          JSON.stringify({ inspectionId: inspection.id, panelCountChecked: inspection.panel_count_checked }),
+        ]
+      );
+
+      return { contract, inspection };
+    });
+  }
+
+  async function reconcileContractEntitlements(contractId, { assertScope = null } = {}, client = null) {
+    const runner = client || db;
+    await assertReady(runner);
+    const cRes = await runner.query(`SELECT * FROM public.contracts WHERE id = $1 LIMIT 1`, [contractId]);
+    const contract = cRes.rows[0];
+    if (!contract) throw createRepoError('Contract not found', 404, 'CONTRACT_NOT_FOUND');
+    if (typeof assertScope === 'function') assertScope(contract);
+
+    if (!contract.purchase_snapshot_id) {
+      return {
+        contractId: contract.id,
+        purchaseSnapshotId: null,
+        accounts: [],
+        ledgerCount: 0,
+        summary: {
+          totalPurchased: 0,
+          totalAdjusted: 0,
+          totalReserved: 0,
+          totalConsumed: 0,
+          totalExpired: 0,
+          totalRefunded: 0,
+          totalRemaining: 0,
+        },
+        discrepancies: contract.status === 'active' ? ['ACTIVE_CONTRACT_MISSING_PURCHASE_SNAPSHOT'] : [],
+        healthy: contract.status !== 'active',
+      };
+    }
+
+    const accRes = await runner.query(
+      `SELECT * FROM public.entitlement_accounts WHERE purchase_snapshot_id = $1 ORDER BY created_at ASC`,
+      [contract.purchase_snapshot_id]
+    );
+    const accounts = accRes.rows;
+    const accountIds = accounts.map((a) => a.id);
+    let ledgerRows = [];
+    if (accountIds.length > 0) {
+      const ledRes = await runner.query(
+        `SELECT * FROM public.entitlement_ledger WHERE entitlement_account_id = ANY($1::uuid[]) ORDER BY created_at ASC`,
+        [accountIds]
+      );
+      ledgerRows = ledRes.rows;
+    }
+
+    const discrepancies = [];
+    const summary = accounts.reduce((acc, row) => {
+      const purchased = Number(row.purchased_qty || 0);
+      const adjusted = Number(row.adjusted_qty || 0);
+      const reserved = Number(row.reserved_qty || 0);
+      const consumed = Number(row.consumed_qty || 0);
+      const expired = Number(row.expired_qty || 0);
+      const refunded = Number(row.refunded_qty || 0);
+      const remaining = Number(row.remaining_qty || 0);
+      const expected = purchased + adjusted - reserved - consumed - expired - refunded;
+      if (remaining < 0) discrepancies.push(`NEGATIVE_BALANCE:${row.id}`);
+      if (remaining !== expected) discrepancies.push(`EQUATION_MISMATCH:${row.id}`);
+      acc.totalPurchased += purchased;
+      acc.totalAdjusted += adjusted;
+      acc.totalReserved += reserved;
+      acc.totalConsumed += consumed;
+      acc.totalExpired += expired;
+      acc.totalRefunded += refunded;
+      acc.totalRemaining += remaining;
+      return acc;
+    }, {
+      totalPurchased: 0,
+      totalAdjusted: 0,
+      totalReserved: 0,
+      totalConsumed: 0,
+      totalExpired: 0,
+      totalRefunded: 0,
+      totalRemaining: 0,
+    });
+
+    return {
+      contractId: contract.id,
+      purchaseSnapshotId: contract.purchase_snapshot_id,
+      accounts,
+      ledgerCount: ledgerRows.length,
+      summary,
+      discrepancies,
+      healthy: discrepancies.length === 0,
+    };
   }
 
   async function recordSolarInspection(input, client = null) {
@@ -189,8 +771,17 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
     checkReadiness,
     assertReady,
     createContract,
+    getContractById,
+    listContractEvents,
+    activateContract,
+    transitionContractStatus,
+    generateRenewalQuote,
+    renewContract,
     appendAmendment,
+    assignOrSubstituteStaff,
     recordSolarInspection,
+    recordSolarInspectionWithAudit,
+    reconcileContractEntitlements,
     listContracts,
   };
 }

@@ -1,13 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation } from 'wouter';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../lib/authContext';
-import { postAction } from '../lib/apiClient';
+import { postAction, restRequest, formatIstDateTime } from '../lib/apiClient';
 import { NAV_GROUPS, ROUTE_REGISTRY } from './routeRegistry';
-import { Dialog, Input, StatusBadge } from '../components/ui';
+import { Button, Dialog, Drawer, Input, StatusBadge, useToast } from '../components/ui';
 
 export function AdminShell({ activeRoute, children }) {
   const { user, logout, hasPermission } = useAuth();
   const [, navigate] = useLocation();
+  const queryClient = useQueryClient();
+  const toast = useToast();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -15,31 +18,80 @@ export function AdminShell({ activeRoute, children }) {
   const [searchResults, setSearchResults] = useState([]);
   const [searching, setSearching] = useState(false);
   const [sseConnected, setSseConnected] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+
+  const canReadNotifications = hasPermission('org.read');
+
+  const notificationsQuery = useQuery({
+    queryKey: ['admin-notifications'],
+    queryFn: () => restRequest('/api/v1/notifications?unreadOnly=false&limit=20', { skipUnauthorizedHandler: true }),
+    enabled: canReadNotifications,
+    staleTime: 30_000,
+    retry: false,
+  });
+
+  const notifications = useMemo(
+    () => (Array.isArray(notificationsQuery.data?.notifications) ? notificationsQuery.data.notifications : []),
+    [notificationsQuery.data]
+  );
+  const unreadCount = Number(notificationsQuery.data?.unreadCount ?? notifications.filter((n) => !n.is_read).length);
+
+  const markReadMutation = useMutation({
+    mutationFn: (id) => restRequest(`/api/v1/notifications/${encodeURIComponent(id)}/read`, { method: 'POST', body: {} }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['admin-notifications'] });
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to mark notification read.'),
+  });
+
+  const markAllReadMutation = useMutation({
+    mutationFn: () => restRequest('/api/v1/notifications/read-all', { method: 'POST', body: {} }),
+    onSuccess: () => {
+      toast.success('All notifications marked as read.');
+      queryClient.invalidateQueries({ queryKey: ['admin-notifications'] });
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to mark all notifications read.'),
+  });
 
   // Close mobile drawer on navigation
   useEffect(() => {
     setSidebarOpen(false);
   }, [activeRoute?.path]);
 
-  // Connect to existing Admin SSE stream for live status indicator
+  // Connect to existing Admin SSE stream for live status indicator & notifications
   useEffect(() => {
     if (typeof window.EventSource !== 'function') return undefined;
     let es;
+    const handleNotificationEvent = () => {
+      queryClient.invalidateQueries({ queryKey: ['admin-notifications'] });
+    };
     try {
       es = new window.EventSource('/api/admin-realtime-stream', { withCredentials: true });
       es.onopen = () => setSseConnected(true);
       es.onerror = () => setSseConnected(false);
+      es.addEventListener('ADMIN_NOTIFICATION', handleNotificationEvent);
+      es.onmessage = (evt) => {
+        try {
+          const parsed = evt?.data ? JSON.parse(evt.data) : null;
+          if (parsed?.type === 'ADMIN_NOTIFICATION' || parsed?.event === 'ADMIN_NOTIFICATION') {
+            handleNotificationEvent();
+          }
+        } catch {
+          // ignore non-JSON heartbeat payloads
+        }
+      };
     } catch {
       setSseConnected(false);
     }
     return () => {
       try {
+        es?.removeEventListener('ADMIN_NOTIFICATION', handleNotificationEvent);
         es?.close();
       } catch {
         // ignore
       }
     };
-  }, []);
+  }, [queryClient]);
 
   // Keyboard shortcut Ctrl+K / Cmd+K for Global Search
   const canSearchCustomers = hasPermission('crm.customers.read');
@@ -275,6 +327,26 @@ export function AdminShell({ activeRoute, children }) {
               {sseConnected ? 'Live' : 'Sync'}
             </span>
 
+            {canReadNotifications && (
+              <button
+                type="button"
+                onClick={() => {
+                  setNotificationsOpen(true);
+                  notificationsQuery.refetch();
+                }}
+                aria-label="Open notifications"
+                title="Notifications"
+                className="relative min-w-10 min-h-10 inline-flex items-center justify-center rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 cursor-pointer shrink-0"
+              >
+                <span className="material-symbols-outlined text-[19px]">notifications</span>
+                {unreadCount > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center">
+                    {unreadCount > 99 ? '99+' : unreadCount}
+                  </span>
+                )}
+              </button>
+            )}
+
             <div className="flex items-center gap-2 pl-2 border-l border-slate-200">
               <div className="hidden md:block text-right">
                 <div className="text-xs font-semibold text-slate-800 leading-none">{user?.username || 'admin'}</div>
@@ -352,6 +424,83 @@ export function AdminShell({ activeRoute, children }) {
           </div>
         </div>
       </Dialog>
+      {/* Notifications Drawer */}
+      <Drawer
+        open={notificationsOpen}
+        onClose={() => setNotificationsOpen(false)}
+        title="Notifications"
+        subtitle={`${unreadCount} unread · Scoped to your authorized org boundary`}
+        widthClass="max-w-md"
+        footer={
+          <div className="w-full flex items-center justify-between gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => notificationsQuery.refetch()}
+              disabled={notificationsQuery.isFetching}
+            >
+              Refresh
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={unreadCount === 0 || markAllReadMutation.isPending}
+              loading={markAllReadMutation.isPending}
+              onClick={() => markAllReadMutation.mutate()}
+            >
+              Mark All Read
+            </Button>
+          </div>
+        }
+      >
+        {notificationsQuery.isLoading ? (
+          <p className="text-xs text-slate-500">Loading notifications...</p>
+        ) : notificationsQuery.isError ? (
+          <div className="p-3 rounded-xl border border-amber-200 bg-amber-50 text-xs text-amber-900">
+            Unable to load notifications: {notificationsQuery.error?.message || 'Service unavailable'}
+          </div>
+        ) : notifications.length === 0 ? (
+          <p className="text-xs text-slate-500 py-6 text-center">No notifications in your scope.</p>
+        ) : (
+          <div className="space-y-2.5">
+            {notifications.map((n) => {
+              const isRead = Boolean(n.is_read);
+              const sev = String(n.severity || 'info').toLowerCase();
+              const tone = sev === 'critical' || sev === 'error' ? 'danger' : sev === 'warning' ? 'warning' : 'info';
+              return (
+                <div
+                  key={n.id}
+                  className={`p-3 rounded-xl border text-xs space-y-1.5 ${
+                    isRead ? 'bg-white border-slate-200 opacity-80' : 'bg-sky-50/50 border-sky-200'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="font-semibold text-slate-900">{n.title || 'Notification'}</div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <StatusBadge label={n.category || sev} tone={tone} />
+                      {!isRead && <span className="w-2 h-2 rounded-full bg-sky-600" title="Unread" />}
+                    </div>
+                  </div>
+                  {n.message && <p className="text-slate-700 leading-relaxed">{n.message}</p>}
+                  <div className="flex items-center justify-between gap-2 pt-1 text-[11px] text-slate-500">
+                    <span className="font-mono">{formatIstDateTime(n.created_at || n.createdAt)}</span>
+                    {!isRead && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={markReadMutation.isPending}
+                        onClick={() => markReadMutation.mutate(n.id)}
+                      >
+                        Mark Read
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Drawer>
     </div>
   );
 }

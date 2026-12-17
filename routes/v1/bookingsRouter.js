@@ -36,13 +36,27 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
   if (method === 'GET' && (subPath === '' || subPath === '/')) {
     orgScopeService.assertPermission(scope, 'org.read');
     if (usePg) {
+      await bookingPg.assertReady();
       const r = await db.query(
-        `SELECT b.*, c.name AS customer_name, c.phone AS customer_phone
+        `SELECT b.*, c.name AS customer_name, c.phone AS customer_phone,
+                c.business_unit_id, c.city_id, c.zone_id
          FROM public.bookings b
          LEFT JOIN public.customers c ON c.id = b.customer_id
          ORDER BY b.created_at DESC LIMIT 250`
       );
-      return sendSuccess(res, { bookings: r.rows, persistenceMode: 'postgresql' });
+      const scopedRows = scope.isSuperadmin
+        ? r.rows
+        : r.rows.filter((row) => {
+            if (scope.role === 'customer') return scope.customerId && String(row.customer_id) === String(scope.customerId);
+            if (scope.businessUnitIds && scope.businessUnitIds.size > 0 && row.business_unit_id && !scope.businessUnitIds.has(String(row.business_unit_id))) {
+              return false;
+            }
+            if (scope.cityIds && scope.cityIds.size > 0 && row.city_id && !scope.cityIds.has(String(row.city_id))) {
+              return false;
+            }
+            return true;
+          });
+      return sendSuccess(res, { bookings: scopedRows, persistenceMode: 'postgresql' });
     }
     return sendSuccess(res, { bookings: Array.from(bookings.store?.bookings?.values?.() || []) });
   }
@@ -129,6 +143,8 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
   if (method === 'POST' && subPath === '/slots/reserve') {
     orgScopeService.assertPermission(scope, 'ops.bookings.manage');
     const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    if (body.businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, body.businessUnitId);
+    if (body.cityId) orgScopeService.assertCityAccess(scope, body.cityId, body.businessUnitId || null);
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
     if (usePg) {
       const r = await bookingPg.reserveSlot({ ...body, idempotencyKey });
@@ -144,7 +160,11 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     const workOccurrenceId = decodeURIComponent(occOutcomeMatch[1]);
     const body = await readJsonBody(req);
     if (usePg) {
-      const r = await bookingPg.recordWorkOccurrenceOutcome({ ...body, workOccurrenceId });
+      const r = await bookingPg.recordWorkOccurrenceOutcome({
+        ...body,
+        workOccurrenceId,
+        assertScope: (occ) => orgScopeService.assertWorkAccess(scope, occ)
+      });
       return sendSuccess(res, r);
     }
     return sendError(res, 'Work occurrence outcome requires PostgreSQL', 503, 'PERSISTENCE_UNAVAILABLE');
@@ -155,18 +175,34 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     orgScopeService.assertPermission(scope, 'ops.bookings.manage');
     const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
+    const clientSuppliedFields = {
+      paymentStatus: body.paymentStatus,
+      paidAmount: body.paidAmount,
+      dueAmount: body.dueAmount,
+      unitPrice: body.unitPrice,
+      totalAmount: body.totalAmount,
+      discountAmount: body.discountAmount,
+      taxAmount: body.taxAmount
+    };
+    if (usePg) {
+      if (body.businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, body.businessUnitId);
+      if (body.cityId) orgScopeService.assertCityAccess(scope, body.cityId, body.businessUnitId || null);
+      if (!scope.isSuperadmin && !body.businessUnitId && !body.cityId && scope.cityIds && scope.cityIds.size > 0) {
+        orgScopeService.assertCityAccess(scope, null, null);
+      }
+      const result = await bookingPg.createBookingWithSlot({
+        ...body,
+        idempotencyKey,
+        clientSuppliedFields
+      });
+      return sendSuccess(res, result, 201);
+    }
     const result = await bookings.createAndConfirmBooking({
       ...body,
       idempotencyKey,
       actor: actorName,
       scope,
-      clientSuppliedFields: {
-        paymentStatus: body.paymentStatus,
-        paidAmount: body.paidAmount,
-        dueAmount: body.dueAmount,
-        unitPrice: body.unitPrice,
-        totalAmount: body.totalAmount
-      }
+      clientSuppliedFields
     });
     return sendSuccess(res, result, 201);
   }
@@ -207,6 +243,26 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     orgScopeService.assertPermission(scope, 'ops.bookings.manage');
     const bookingId = decodeURIComponent(cancelMatch[1]);
     const body = await readJsonBody(req);
+    if (usePg) {
+      const result = await bookingPg.cancelBookingWithSlot({
+        bookingId,
+        reason: body.reason || null,
+        assertScope: async (booking, client) => {
+          if (scope.isSuperadmin) return true;
+          const custRes = await client.query(
+            'SELECT business_unit_id, city_id FROM public.customers WHERE id = $1 LIMIT 1',
+            [booking.customer_id]
+          );
+          const cust = custRes.rows[0];
+          if (cust && cust.business_unit_id) orgScopeService.assertBusinessUnitAccess(scope, cust.business_unit_id);
+          if (cust && cust.city_id && ['city_manager', 'supervisor', 'cleaner'].includes(scope.role)) {
+            orgScopeService.assertCityAccess(scope, cust.city_id, cust.business_unit_id || null);
+          }
+          return true;
+        }
+      });
+      return sendSuccess(res, result);
+    }
     const booking = bookings.cancelBooking(bookingId, { reason: body.reason, actor: actorName, scope });
     return sendSuccess(res, { booking });
   }

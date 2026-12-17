@@ -1805,6 +1805,29 @@ function broadcastAdminRealtimeEvent(eventType, eventData = {}) {
   }
 }
 
+async function emitAdminNotification(opts = {}) {
+  if (!isNeonConfigured() || !repos.notifications || typeof repos.notifications.createNotification !== 'function') {
+    return null;
+  }
+  try {
+    const ready = await repos.notifications.checkReadiness();
+    if (!ready) return null;
+    const created = await repos.notifications.createNotification(opts);
+    if (created && created.notification && !created.deduped) {
+      broadcastAdminRealtimeEvent('ADMIN_NOTIFICATION', {
+        notificationId: created.notification.id,
+        category: created.notification.category,
+        severity: created.notification.severity,
+        title: created.notification.title
+      });
+    }
+    return created;
+  } catch (err) {
+    console.warn('[Notification] Non-blocking emit skipped:', err.message);
+    return null;
+  }
+}
+
 async function broadcastAuthoritativeDailyCleanEvent(action, details = {}) {
   try {
     if (details.idempotent) return;
@@ -9282,17 +9305,16 @@ async function handleHttpRequest(req, res) {
 
             let assignedDccStaffId = null;
             if (hasDcc) {
-              assignedDccStaffId = payload.assignedDccStaffId || payload.assigned_dcc_staff_id || null;
-              let dccStaff = null;
-              if (assignedDccStaffId) {
-                dccStaff = await repos.staff.findById(assignedDccStaffId);
-                if (!dccStaff) dccStaff = await repos.staff.findByStaffCode(assignedDccStaffId);
+              const rawDccStaffId = payload.assignedDccStaffId || payload.assigned_dcc_staff_id || null;
+              if (rawDccStaffId) {
+                let dccStaff = await repos.staff.findById(rawDccStaffId);
+                if (!dccStaff) dccStaff = await repos.staff.findByStaffCode(rawDccStaffId);
+                if (!dccStaff || !dccStaff.is_active || !dccStaff.can_dcc) {
+                  res.writeHead(400, { 'Content-Type': 'application/json' });
+                  return res.end(JSON.stringify({ success: false, error: 'Selected DCC staff must be active with can_dcc=true' }));
+                }
+                assignedDccStaffId = dccStaff.id;
               }
-              if (!dccStaff || !dccStaff.is_active || !dccStaff.can_dcc) {
-                res.writeHead(400, { 'Content-Type': 'application/json' });
-                return res.end(JSON.stringify({ success: false, error: 'DCC bookings require an active assigned staff with can_dcc=true' }));
-              }
-              assignedDccStaffId = dccStaff.id;
             }
 
             let baseAmount = 0;
@@ -9384,6 +9406,19 @@ async function handleHttpRequest(req, res) {
               }
             }, resolvedAddons);
 
+            if (!booking.idempotentReplay) {
+              emitAdminNotification({
+                category: 'new_booking',
+                severity: 'info',
+                title: 'New booking created',
+                message: `New ${hasDcc ? 'DCC' : 'service'} booking created for customer ${cust.name || cust.customer_code || ''}.`,
+                businessUnitId: booking.business_unit_id || null,
+                targetRoles: ['superadmin', 'business_unit_admin', 'city_manager', 'supervisor'],
+                dedupeKey: `new_booking:${booking.id}`,
+                entityType: 'booking',
+                entityId: booking.id
+              });
+            }
             if (!booking.idempotentReplay && assetType === 'vehicle' && hasDcc && assignedDccStaffId && asset && asset.id) {
               try {
                 const existingStop = await repos.routes.findActiveStopByVehicleId(asset.id);
@@ -9661,6 +9696,19 @@ async function handleHttpRequest(req, res) {
               isStaffCollection: Boolean(!adminSess && staffSess),
               staffId: staffSess ? staffSess.staffId : null
             });
+            if (result && result.success && !adminSess && staffSess) {
+              emitAdminNotification({
+                category: 'payment_verification',
+                severity: 'warning',
+                title: 'Payment verification required',
+                message: 'Staff collected a manual payment awaiting finance verification.',
+                businessUnitId: payload.businessUnitId || null,
+                targetRoles: ['superadmin', 'finance_admin', 'business_unit_admin'],
+                dedupeKey: result.payment?.id ? `pay_verify:${result.payment.id}` : null,
+                entityType: 'payment',
+                entityId: result.payment?.id || null
+              });
+            }
             invalidateLiveCustomersCache();
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify(result));
@@ -10217,6 +10265,16 @@ async function handleHttpRequest(req, res) {
                 return { existing: locked, updatedJob: hydrated };
               });
               invalidateLiveCustomersCache();
+              emitAdminNotification({
+                category: 'work_exception',
+                severity: 'high',
+                title: 'Service job unable to complete',
+                message: `Job marked unable to complete: ${failNote}`,
+                targetRoles: ['superadmin', 'business_unit_admin', 'city_manager', 'supervisor'],
+                dedupeKey: `job_failed:${jobId}`,
+                entityType: 'service_job',
+                entityId: jobId
+              });
               await broadcastAuthoritativeSpecialJobEvent('failed', {
                 jobId,
                 status: updatedJob.status,

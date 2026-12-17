@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { postStaffAction, formatIstTime, getOrCreateDeviceId, getTodayIst } from '../lib/apiClient';
+import { postStaffAction, restStaffRequest, formatIstTime, getOrCreateDeviceId, getTodayIst } from '../lib/apiClient';
 import { captureSoftGps } from '../lib/geolocation';
 import { useStaffAuth } from '../lib/staffAuthContext';
 import { useSync } from '../lib/syncEngine';
-import { Button, Card, PhotoCaptureField, StatusBadge, useToast } from '../components/ui';
+import { Button, Card, Input, PhotoCaptureField, Select, StatusBadge, useToast } from '../components/ui';
 
 export default function AttendancePage() {
   const { staff } = useStaffAuth();
@@ -18,6 +18,16 @@ export default function AttendancePage() {
   const [submitting, setSubmitting] = useState(false);
   const [gpsStatusMsg, setGpsStatusMsg] = useState('');
   const [formError, setFormError] = useState('');
+
+  // Staff Leave Request state (D-18: no salary/compensation exposure)
+  const [leaveTypeCode, setLeaveTypeCode] = useState('casual');
+  const [leaveStartDate, setLeaveStartDate] = useState(() => getTodayIst());
+  const [leaveEndDate, setLeaveEndDate] = useState(() => getTodayIst());
+  const [leaveReason, setLeaveReason] = useState('');
+  const [leaveSubmitting, setLeaveSubmitting] = useState(false);
+  const [leaveError, setLeaveError] = useState('');
+  /** @type {[any[], Function]} */
+  const [submittedLeaves, setSubmittedLeaves] = useState([]);
 
   const attQuery = useQuery({
     queryKey: ['staff-attendance', staff?.staffId],
@@ -101,6 +111,44 @@ export default function AttendancePage() {
       setFormError(err?.message || 'Attendance punch failed. Photo or network error — please retry.');
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  /** @param {React.FormEvent} e */
+  async function handleLeaveSubmit(e) {
+    e.preventDefault();
+    if (leaveSubmitting) return;
+    setLeaveError('');
+    if (!leaveStartDate || !leaveEndDate || leaveEndDate < leaveStartDate) {
+      setLeaveError('End date must be on or after start date.');
+      return;
+    }
+    if (!leaveReason.trim()) {
+      setLeaveError('Please enter a brief reason for your leave request.');
+      return;
+    }
+    setLeaveSubmitting(true);
+    try {
+      const res = await restStaffRequest('/api/v1/workforce/leave-requests', {
+        method: 'POST',
+        body: {
+          staffId: staff?.staffId || staff?.id,
+          leaveTypeCode,
+          startDate: leaveStartDate,
+          endDate: leaveEndDate,
+          reason: leaveReason.trim(),
+        },
+      });
+      const lr = res?.leaveRequest || res;
+      if (lr) {
+        setSubmittedLeaves((prev) => [lr, ...prev]);
+      }
+      setLeaveReason('');
+      toast.success('Leave request submitted for supervisor approval.');
+    } catch (/** @type {any} */ err) {
+      setLeaveError(err?.message || 'Could not submit leave request.');
+    } finally {
+      setLeaveSubmitting(false);
     }
   }
 
@@ -222,6 +270,86 @@ export default function AttendancePage() {
           </div>
         </Card>
       )}
+
+      <Card
+        title="Request Leave"
+        subtitle="Submit time-off requests for supervisor review"
+      >
+        <form onSubmit={handleLeaveSubmit} className="space-y-3">
+          {leaveError && (
+            <div role="alert" className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs font-medium text-rose-800">
+              <span className="material-symbols-outlined text-[18px] text-rose-600 shrink-0" aria-hidden="true">error</span>
+              <span>{leaveError}</span>
+            </div>
+          )}
+
+          <Select
+            label="Leave Type"
+            value={leaveTypeCode}
+            onChange={(/** @type {any} */ e) => setLeaveTypeCode(e.target.value)}
+            options={[
+              { value: 'casual', label: 'Casual Leave' },
+              { value: 'sick', label: 'Sick Leave' },
+              { value: 'earned', label: 'Earned Leave' },
+              { value: 'unpaid', label: 'Unpaid Leave' },
+            ]}
+          />
+
+          <div className="grid grid-cols-2 gap-3">
+            <Input
+              label="Start Date"
+              type="date"
+              required
+              value={leaveStartDate}
+              onChange={(/** @type {any} */ e) => setLeaveStartDate(e.target.value)}
+            />
+            <Input
+              label="End Date"
+              type="date"
+              required
+              value={leaveEndDate}
+              onChange={(/** @type {any} */ e) => setLeaveEndDate(e.target.value)}
+            />
+          </div>
+
+          <Input
+            label="Reason"
+            required
+            placeholder="Brief reason for leave..."
+            value={leaveReason}
+            onChange={(/** @type {any} */ e) => setLeaveReason(e.target.value)}
+          />
+
+          <Button
+            type="submit"
+            variant="secondary"
+            size="md"
+            icon="event_busy"
+            className="w-full"
+            loading={leaveSubmitting}
+            disabled={!isOnline}
+          >
+            {isOnline ? 'Submit Leave Request' : 'Online Connection Required'}
+          </Button>
+        </form>
+
+        {submittedLeaves.length > 0 && (
+          <div className="mt-4 pt-3 border-t border-slate-100 space-y-2">
+            <div className="text-xs font-semibold text-slate-700">Submitted This Session</div>
+            {submittedLeaves.map((lr, idx) => (
+              <div key={lr.id || idx} className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs flex items-center justify-between gap-2">
+                <div>
+                  <div className="font-semibold text-slate-900">
+                    {lr.leaveTypeCode || 'leave'} · {lr.startDate} → {lr.endDate}
+                  </div>
+                  <div className="text-slate-500">{lr.reason}</div>
+                </div>
+                <StatusBadge label={lr.status || 'pending'} tone={lr.status === 'approved' ? 'success' : lr.status === 'rejected' ? 'danger' : 'warning'} />
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
     </div>
   );
 }

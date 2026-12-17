@@ -16,8 +16,30 @@ const { withTransaction, createPersistenceUnavailableError } = require('./catalo
 function isValidSlotStep(slotTime, stepMinutes = 15) {
   const m = String(slotTime || '').match(/^(\d{2}):(\d{2})/);
   if (!m) return false;
+  const hours = Number(m[1]);
   const minutes = Number(m[2]);
-  return Number.isFinite(minutes) && minutes % stepMinutes === 0;
+  if (!Number.isFinite(hours) || !Number.isFinite(minutes) || hours < 0 || hours > 23 || minutes < 0 || minutes > 59) {
+    return false;
+  }
+  return minutes % stepMinutes === 0;
+}
+
+function timeToMinutes(timeStr) {
+  const m = String(timeStr || '').match(/^(\d{2}):(\d{2})/);
+  if (!m) return null;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+function getDayOfWeekFromDate(dateStr) {
+  const d = new Date(`${String(dateStr).slice(0, 10)}T00:00:00Z`);
+  return Number.isNaN(d.getTime()) ? null : d.getUTCDay();
+}
+
+function createBookingError(message, statusCode = 400, code = 'BOOKING_ERROR') {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  err.code = code;
+  return err;
 }
 
 function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
@@ -79,8 +101,62 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
     return res.rows;
   }
 
+  async function validateSlotConstraints(client, {
+    businessUnitId = null,
+    cityId = null,
+    zoneId = null,
+    slotDate,
+    slotTime,
+    slotStepMinutes = 15,
+    hourlyCapacity = 8,
+  }) {
+    const oh = await getOperatingHours({ businessUnitId, cityId, zoneId }, client);
+    const effectiveStep = Number(oh?.slot_step_minutes || slotStepMinutes || 15);
+    const effectiveCapacity = Number(oh?.hourly_capacity || hourlyCapacity || 8);
+    const openTime = oh?.open_time || '08:00';
+    const closeTime = oh?.close_time || '18:00';
+
+    if (!isValidSlotStep(slotTime, effectiveStep)) {
+      throw createBookingError(`Slot time ${slotTime} must align to ${effectiveStep}-minute step`, 400, 'INVALID_SLOT_STEP');
+    }
+
+    const slotMin = timeToMinutes(slotTime);
+    const openMin = timeToMinutes(openTime);
+    const closeMin = timeToMinutes(closeTime);
+    if (slotMin === null || (openMin !== null && slotMin < openMin) || (closeMin !== null && slotMin >= closeMin)) {
+      throw createBookingError(`Slot time ${slotTime} is outside operating hours (${openTime} - ${closeTime})`, 400, 'OUTSIDE_OPERATING_HOURS');
+    }
+
+    // Check active operational closure (unless special working day overrides)
+    const closures = await client.query(
+      `SELECT * FROM public.operational_closures
+       WHERE ($1::uuid IS NULL OR city_id IS NULL OR city_id = $1)
+         AND start_date <= $2::date AND end_date >= $2::date
+       ORDER BY is_special_working_day DESC
+       LIMIT 5`,
+      [cityId, slotDate]
+    );
+    const specialWorkingDay = closures.rows.some((r) => r.is_special_working_day === true);
+    const closedRow = closures.rows.find((r) => r.is_special_working_day !== true);
+    if (closedRow && !specialWorkingDay) {
+      throw createBookingError(`Date ${slotDate} is closed (${closedRow.reason || 'operational closure'})`, 409, 'CALENDAR_CLOSED');
+    }
+
+    if (oh && !specialWorkingDay) {
+      const dow = getDayOfWeekFromDate(slotDate);
+      const weeklyOff = Array.isArray(oh.weekly_off_days) ? oh.weekly_off_days.map(Number) : [];
+      const workingDays = Array.isArray(oh.working_days) && oh.working_days.length > 0 ? oh.working_days.map(Number) : null;
+      if (dow !== null && (weeklyOff.includes(dow) || (workingDays && !workingDays.includes(dow)))) {
+        throw createBookingError(`Date ${slotDate} is a weekly off / non-working day`, 409, 'CALENDAR_CLOSED');
+      }
+    }
+
+    return { effectiveStep, effectiveCapacity, operatingHours: oh };
+  }
+
   /**
-   * Reserves a slot atomically enforcing 15-min step, closure checks, capacity, and idempotency.
+   * Reserves a slot atomically enforcing 15-min step, dynamic operating hours,
+   * closure checks, capacity, duplicate booking prevention, and idempotency.
    */
   async function reserveSlot({
     businessUnitId = null,
@@ -96,10 +172,7 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
     expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString(),
   }) {
     if (!isValidSlotStep(slotTime, slotStepMinutes)) {
-      const err = new Error(`Slot time ${slotTime} must align to ${slotStepMinutes}-minute step`);
-      err.code = 'INVALID_SLOT_STEP';
-      err.statusCode = 400;
-      throw err;
+      throw createBookingError(`Slot time ${slotTime} must align to ${slotStepMinutes}-minute step`, 400, 'INVALID_SLOT_STEP');
     }
 
     return withTransaction(db, async (client) => {
@@ -113,25 +186,19 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
         if (dup.rows[0]) return { reservation: dup.rows[0], idempotentReplay: true };
       }
 
-      // Check active operational closure (unless special working day overrides)
-      const closures = await client.query(
-        `SELECT * FROM public.operational_closures
-         WHERE ($1::uuid IS NULL OR city_id = $1)
-           AND start_date <= $2::date AND end_date >= $2::date
-           AND is_special_working_day = FALSE
-         LIMIT 1`,
-        [cityId, slotDate]
-      );
-      if (closures.rows[0]) {
-        const err = new Error(`Date ${slotDate} is closed (${closures.rows[0].reason || 'operational closure'})`);
-        err.code = 'CALENDAR_CLOSED';
-        err.statusCode = 409;
-        throw err;
-      }
+      const { effectiveCapacity } = await validateSlotConstraints(client, {
+        businessUnitId,
+        cityId,
+        zoneId,
+        slotDate,
+        slotTime,
+        slotStepMinutes,
+        hourlyCapacity,
+      });
 
       // Serialize concurrent slot bookings for this city/date/time window
       const activeRows = await client.query(
-        `SELECT id
+        `SELECT id, booking_id
          FROM public.slot_reservations
          WHERE ($1::uuid IS NULL OR city_id = $1)
            AND slot_date = $2::date
@@ -142,12 +209,13 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
         [cityId, slotDate, slotTime]
       );
 
+      if (bookingId && activeRows.rows.some((r) => r.booking_id && String(r.booking_id) === String(bookingId))) {
+        throw createBookingError(`Booking ${bookingId} already has an active reservation for ${slotDate} ${slotTime}`, 409, 'DUPLICATE_SLOT_BOOKING');
+      }
+
       const currentCount = activeRows.rows[0]?.cnt !== undefined ? Number(activeRows.rows[0].cnt) : activeRows.rows.length;
-      if (currentCount >= Number(hourlyCapacity)) {
-        const err = new Error(`Slot ${slotDate} ${slotTime} is at full capacity`);
-        err.code = 'SLOT_CAPACITY_FULL';
-        err.statusCode = 409;
-        throw err;
+      if (currentCount >= effectiveCapacity) {
+        throw createBookingError(`Slot ${slotDate} ${slotTime} is at full capacity`, 409, 'SLOT_CAPACITY_FULL');
       }
 
       const inserted = await client.query(
@@ -162,22 +230,239 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
     });
   }
 
-  async function recordWorkOccurrenceOutcome({ occurrenceId, workStatus, reason = null, createCarryForward = false }) {
+  /**
+   * Creates a booking atomically with slot reservation & initial work_occurrence.
+   */
+  async function createBookingWithSlot({
+    customerId,
+    packageId = null,
+    serviceId = null,
+    assetType = 'vehicle',
+    vehicleId = null,
+    solarId = null,
+    locationId,
+    assignedDccStaffId = null,
+    contractId = null,
+    purchaseSnapshotId = null,
+    businessUnitId = null,
+    cityId = null,
+    zoneId = null,
+    frequency = 'one_time',
+    startDate,
+    endDate = null,
+    slotDate = null,
+    slotTime = null,
+    durationMinutes = 30,
+    totalCount = 1,
+    notes = null,
+    idempotencyKey = null,
+    clientSuppliedFields = {},
+  }) {
+    if (
+      clientSuppliedFields.unitPrice !== undefined ||
+      clientSuppliedFields.totalAmount !== undefined ||
+      clientSuppliedFields.discountAmount !== undefined ||
+      clientSuppliedFields.taxAmount !== undefined ||
+      clientSuppliedFields.paidAmount !== undefined ||
+      clientSuppliedFields.paymentStatus !== undefined
+    ) {
+      throw createBookingError('Client-supplied pricing or payment fields are rejected; booking pricing is server-authoritative', 400, 'CLIENT_PRICE_REJECTED');
+    }
+
+    if (!customerId || !locationId || (!packageId && !serviceId)) {
+      throw createBookingError('customerId, locationId, and packageId or serviceId are required', 400, 'VALIDATION_ERROR');
+    }
+    if (assetType === 'vehicle' && !vehicleId) {
+      throw createBookingError('vehicleId is required for vehicle bookings', 400, 'VALIDATION_ERROR');
+    }
+    if (assetType === 'solar' && !solarId) {
+      throw createBookingError('solarId is required for solar bookings', 400, 'VALIDATION_ERROR');
+    }
+
+    const effectiveDate = slotDate || startDate || new Date().toISOString().slice(0, 10);
+
     return withTransaction(db, async (client) => {
       await assertReady(client);
+
+      if (idempotencyKey) {
+        const dup = await client.query(
+          `SELECT * FROM public.bookings WHERE idempotency_key = $1 LIMIT 1`,
+          [idempotencyKey]
+        );
+        if (dup.rows[0]) {
+          return { booking: dup.rows[0], idempotentReplay: true };
+        }
+      }
+
+      if (slotTime) {
+        const { effectiveCapacity } = await validateSlotConstraints(client, {
+          businessUnitId,
+          cityId,
+          zoneId,
+          slotDate: effectiveDate,
+          slotTime,
+        });
+
+        const activeRows = await client.query(
+          `SELECT id
+           FROM public.slot_reservations
+           WHERE ($1::uuid IS NULL OR city_id = $1)
+             AND slot_date = $2::date
+             AND slot_time = $3::time
+             AND status IN ('reserved', 'confirmed')
+             AND (status = 'confirmed' OR expires_at > CURRENT_TIMESTAMP)
+           FOR UPDATE`,
+          [cityId, effectiveDate, slotTime]
+        );
+        const currentCount = activeRows.rows[0]?.cnt !== undefined ? Number(activeRows.rows[0].cnt) : activeRows.rows.length;
+        if (currentCount >= effectiveCapacity) {
+          throw createBookingError(`Slot ${effectiveDate} ${slotTime} is at full capacity`, 409, 'SLOT_CAPACITY_FULL');
+        }
+      }
+
+      const bRes = await client.query(
+        `INSERT INTO public.bookings (
+           customer_id, package_id, service_id, asset_type, vehicle_id, solar_id,
+           location_id, assigned_dcc_staff_id, frequency, start_date, end_date,
+           total_amount, payment_status, total_count, remaining_count, status,
+           booking_status, work_status, entitlement_status, invoice_status,
+           purchase_snapshot_id, contract_id, idempotency_key, notes
+         ) VALUES (
+           $1, $2, $3, $4, $5, $6,
+           $7, $8, $9, $10::date, $11::date,
+           0, 'unpaid', $12, $12, 'active',
+           'confirmed', 'unassigned', 'reserved', 'not_issued',
+           $13, $14, $15, $16
+         ) RETURNING *`,
+        [
+          customerId,
+          packageId,
+          serviceId,
+          assetType,
+          assetType === 'vehicle' ? vehicleId : null,
+          assetType === 'solar' ? solarId : null,
+          locationId,
+          assignedDccStaffId,
+          frequency || 'one_time',
+          startDate || effectiveDate,
+          endDate || null,
+          Number(totalCount || 1),
+          purchaseSnapshotId,
+          contractId,
+          idempotencyKey,
+          notes,
+        ]
+      );
+      const booking = bRes.rows[0];
+
+      let slotReservation = null;
+      if (slotTime) {
+        const sRes = await client.query(
+          `INSERT INTO public.slot_reservations (
+             business_unit_id, city_id, zone_id, booking_id,
+             slot_date, slot_time, duration_minutes, status, idempotency_key,
+             expires_at, confirmed_at
+           ) VALUES (
+             $1, $2, $3, $4,
+             $5::date, $6::time, $7, 'confirmed', $8,
+             CURRENT_TIMESTAMP + INTERVAL '15 minutes', CURRENT_TIMESTAMP
+           ) RETURNING *`,
+          [
+            businessUnitId,
+            cityId,
+            zoneId,
+            booking.id,
+            effectiveDate,
+            slotTime,
+            Number(durationMinutes || 30),
+            idempotencyKey ? `slot:${idempotencyKey}` : null,
+          ]
+        );
+        slotReservation = sRes.rows[0];
+      }
+
+      const occRes = await client.query(
+        `INSERT INTO public.work_occurrences (
+           booking_id, customer_id, business_unit_id, city_id, zone_id,
+           scheduled_date, scheduled_time, assigned_staff_id, work_status, contract_id
+         ) VALUES (
+           $1, $2, $3, $4, $5,
+           $6::date, $7::time, $8, 'unassigned', $9
+         )
+         ON CONFLICT (booking_id, scheduled_date) DO NOTHING
+         RETURNING *`,
+        [
+          booking.id,
+          customerId,
+          businessUnitId,
+          cityId,
+          zoneId,
+          effectiveDate,
+          slotTime || null,
+          assignedDccStaffId,
+          contractId,
+        ]
+      );
+
+      return {
+        booking,
+        slotReservation,
+        workOccurrence: occRes.rows[0] || null,
+        idempotentReplay: false,
+      };
+    });
+  }
+
+  async function cancelBookingWithSlot({ bookingId, reason = null, assertScope = null }) {
+    return withTransaction(db, async (client) => {
+      await assertReady(client);
+      const cur = await client.query(`SELECT * FROM public.bookings WHERE id = $1 FOR UPDATE`, [bookingId]);
+      const booking = cur.rows[0];
+      if (!booking) throw createBookingError('Booking not found', 404, 'NOT_FOUND');
+      if (typeof assertScope === 'function') await assertScope(booking, client);
+
+      const upd = await client.query(
+        `UPDATE public.bookings
+         SET status = 'cancelled', booking_status = 'cancelled', updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1
+         RETURNING *`,
+        [bookingId]
+      );
+      await client.query(
+        `UPDATE public.slot_reservations
+         SET status = 'released'
+         WHERE booking_id = $1 AND status IN ('reserved', 'confirmed')`,
+        [bookingId]
+      );
+      await client.query(
+        `UPDATE public.work_occurrences
+         SET work_status = 'cancelled', updated_at = CURRENT_TIMESTAMP
+         WHERE booking_id = $1 AND work_status IN ('unassigned', 'assigned')`,
+        [bookingId]
+      );
+      return { booking: upd.rows[0], reason };
+    });
+  }
+
+  async function recordWorkOccurrenceOutcome({ occurrenceId, workOccurrenceId = null, workStatus, reason = null, createCarryForward = false, assertScope = null }) {
+    const targetId = occurrenceId || workOccurrenceId;
+    return withTransaction(db, async (client) => {
+      await assertReady(client);
+      if (typeof assertScope === 'function') {
+        const cur = await client.query(`SELECT * FROM public.work_occurrences WHERE id = $1 FOR UPDATE`, [targetId]);
+        if (!cur.rows[0]) throw createBookingError('Work occurrence not found', 404, 'NOT_FOUND');
+        assertScope(cur.rows[0]);
+      }
       const updated = await client.query(
         `UPDATE public.work_occurrences
          SET work_status = $2, updated_at = CURRENT_TIMESTAMP
          WHERE id = $1
          RETURNING *`,
-        [occurrenceId, workStatus]
+        [targetId, workStatus]
       );
       const occ = updated.rows[0];
       if (!occ) {
-        const err = new Error('Work occurrence not found');
-        err.code = 'NOT_FOUND';
-        err.statusCode = 404;
-        throw err;
+        throw createBookingError('Work occurrence not found', 404, 'NOT_FOUND');
       }
       let carryForward = null;
       // Only company_missed work may generate a carry-forward obligation
@@ -199,7 +484,10 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
     assertReady,
     getOperatingHours,
     listClosures,
+    validateSlotConstraints,
     reserveSlot,
+    createBookingWithSlot,
+    cancelBookingWithSlot,
     recordWorkOccurrenceOutcome,
   };
 }

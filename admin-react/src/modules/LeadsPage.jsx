@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { postAction } from '../lib/apiClient';
+import { useAuth } from '../lib/authContext';
 import {
   Button,
   Card,
@@ -49,6 +50,9 @@ const EMPTY_LEAD = {
 export default function LeadsPage() {
   const queryClient = useQueryClient();
   const toast = useToast();
+  const { hasPermission } = useAuth();
+  const canWriteLeads = hasPermission('crm.leads.write');
+  const canConvertLeads = hasPermission('crm.leads.convert');
 
   const [search, setSearch] = useState('');
   const [stageFilter, setStageFilter] = useState('all');
@@ -205,6 +209,9 @@ export default function LeadsPage() {
       sortable: true,
       render: (r) => {
         const st = String(r.stage || r.leadStatus || 'new').toLowerCase();
+        if (!canWriteLeads) {
+          return <StatusBadge label={st} tone={statusToneFor(st)} />;
+        }
         return (
           <select
             aria-label={`Change stage for ${r.name || 'lead'}`}
@@ -234,9 +241,13 @@ export default function LeadsPage() {
       label: '',
       render: (r) => (
         <div className="flex items-center justify-end gap-1">
-          <Button variant="ghost" size="sm" icon="note_add" onClick={() => setNoteTarget(r)} title="Add note" />
-          <Button variant="ghost" size="sm" icon="edit" onClick={() => openEdit(r)} title="Edit lead" />
-          {String(r.stage || r.leadStatus || '').toLowerCase() !== 'converted' && (
+          {canWriteLeads && (
+            <>
+              <Button variant="ghost" size="sm" icon="note_add" onClick={() => setNoteTarget(r)} title="Add note" />
+              <Button variant="ghost" size="sm" icon="edit" onClick={() => openEdit(r)} title="Edit lead" />
+            </>
+          )}
+          {canConvertLeads && String(r.stage || r.leadStatus || '').toLowerCase() !== 'converted' && (
             <Button
               variant="tonal"
               size="sm"
@@ -258,9 +269,11 @@ export default function LeadsPage() {
         title="CRM Leads Pipeline"
         subtitle="Track inquiries, update stages, log follow-ups, and convert leads to customers"
         actions={
-          <Button variant="primary" icon="add" onClick={openCreate}>
-            New Lead
-          </Button>
+          canWriteLeads ? (
+            <Button variant="primary" icon="add" onClick={openCreate}>
+              New Lead
+            </Button>
+          ) : null
         }
       >
         <div className="p-4 border-b border-slate-100 flex flex-wrap items-center gap-3">

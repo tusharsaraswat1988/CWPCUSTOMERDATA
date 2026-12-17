@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   postAction,
+  restRequest,
   formatIstDate,
   formatIstDateTime,
   extractIstDate,
@@ -134,7 +135,9 @@ export default function StaffPage() {
   const canManageStaff = hasPermission('staff.manage');
   const canResetPin = hasPermission('staff.pin.reset');
   const canViewKyc = hasPermission('workforce.staff.kyc.read');
-  const canVerifyAttendance = hasPermission(['workforce.attendance.verify', 'ops.attendance.manage', 'workforce.attendance.override']);
+  const canVerifyOnly = hasPermission(['workforce.attendance.verify', 'ops.attendance.manage']);
+  const canOverrideAttendance = hasPermission(['workforce.attendance.override', 'ops.attendance.manage']);
+  const canVerifyAttendance = canVerifyOnly || canOverrideAttendance;
   const canApproveLeave = hasPermission('workforce.leave.approve');
 
   const todayIst = formatIstDate();
@@ -153,6 +156,21 @@ export default function StaffPage() {
   const [overrideNote, setOverrideNote] = useState('');
   const [overrideTarget, setOverrideTarget] = useState(null);
   const [overrideStatus, setOverrideStatus] = useState('present');
+  const [overrideMode, setOverrideMode] = useState('verify');
+
+  // Leave Requests state
+  const [submittedLeaves, setSubmittedLeaves] = useState([]);
+  const [leaveModalOpen, setLeaveModalOpen] = useState(false);
+  const [leaveForm, setLeaveForm] = useState({
+    staffId: '',
+    leaveTypeCode: 'casual',
+    startDate: todayIst,
+    endDate: todayIst,
+    reason: '',
+  });
+  const [reviewLeaveTarget, setReviewLeaveTarget] = useState(null);
+  const [reviewLeaveDecision, setReviewLeaveDecision] = useState('approved');
+  const [reviewLeaveNote, setReviewLeaveNote] = useState('');
 
   // Add / Edit / Reset PIN / Confirm Deactivate dialogs
   const [formModal, setFormModal] = useState({ open: false, mode: 'add', staff: null });
@@ -224,6 +242,36 @@ export default function StaffPage() {
       }),
     [attendanceRows]
   );
+
+  // --- Leave Requests ---
+  const leaveQuery = useQuery({
+    queryKey: ['admin-workforce-leave-requests'],
+    queryFn: async () => {
+      try {
+        return await restRequest('/api/v1/workforce/leave-requests', { skipUnauthorizedHandler: true });
+      } catch (err) {
+        if (err?.status === 404 || err?.status === 405 || err?.status === 501) {
+          return { leaveRequests: [], endpointFallbackUnavailable: true };
+        }
+        throw err;
+      }
+    },
+    enabled: activeTab === 'leave',
+    retry: false,
+  });
+
+  const leaveRows = useMemo(() => {
+    const remote = Array.isArray(leaveQuery.data?.leaveRequests)
+      ? leaveQuery.data.leaveRequests
+      : Array.isArray(leaveQuery.data?.requests)
+      ? leaveQuery.data.requests
+      : [];
+    const byId = new Map();
+    for (const r of [...submittedLeaves, ...remote]) {
+      if (r && r.id) byId.set(String(r.id), r);
+    }
+    return Array.from(byId.values());
+  }, [leaveQuery.data, submittedLeaves]);
 
   // --- Routes / Teams ---
   const routesQuery = useQuery({
@@ -304,21 +352,114 @@ export default function StaffPage() {
     onError: (err) => toast.error(err.message || 'Failed to unlock staff account.'),
   });
 
-  const updateAttendanceMutation = useMutation({
-    mutationFn: ({ staffId, attendanceDate, status, adminNote }) =>
-      postAction('adminUpdateAttendanceStatus', {
-        staffId,
-        attendanceDate,
-        status,
-        adminNote,
-      }),
-    onSuccess: () => {
-      toast.success('Attendance status updated.');
+  const verifyAttendanceMutation = useMutation({
+    mutationFn: async ({ staffId, attendanceDate, decision = 'verified', reason = '' }) => {
+      try {
+        return await restRequest('/api/v1/workforce/attendance/verify', {
+          method: 'POST',
+          body: { staffId, attendanceDate, decision, reason: reason || null },
+        });
+      } catch (err) {
+        if (err?.status === 404 || err?.status === 501) {
+          return postAction('adminUpdateAttendanceStatus', {
+            staffId,
+            attendanceDate,
+            status: decision === 'verified' ? 'present' : 'absent',
+            adminNote: reason || `Attendance ${decision}`,
+          });
+        }
+        throw err;
+      }
+    },
+    onSuccess: (_data, vars) => {
+      toast.success(`Attendance ${vars.decision === 'rejected' ? 'rejected' : 'verified'}.`);
       setOverrideTarget(null);
       setOverrideNote('');
       queryClient.invalidateQueries({ queryKey: ['admin-staff-attendance'] });
     },
-    onError: (err) => toast.error(err.message || 'Failed to update attendance.'),
+    onError: (err) => toast.error(err.message || 'Failed to verify attendance.'),
+  });
+
+  const updateAttendanceMutation = useMutation({
+    mutationFn: async ({ staffId, attendanceDate, status, adminNote }) => {
+      try {
+        return await restRequest('/api/v1/workforce/attendance/override', {
+          method: 'POST',
+          body: {
+            staffId,
+            attendanceDate,
+            newStatus: status === 'leave' ? 'on_leave' : status,
+            reason: String(adminNote || '').trim(),
+          },
+        });
+      } catch (err) {
+        if (err?.status === 404 || err?.status === 501) {
+          return postAction('adminUpdateAttendanceStatus', {
+            staffId,
+            attendanceDate,
+            status,
+            adminNote,
+          });
+        }
+        throw err;
+      }
+    },
+    onSuccess: () => {
+      toast.success('Attendance override saved.');
+      setOverrideTarget(null);
+      setOverrideNote('');
+      queryClient.invalidateQueries({ queryKey: ['admin-staff-attendance'] });
+    },
+    onError: (err) => toast.error(err.message || 'Failed to override attendance.'),
+  });
+
+  const createLeaveMutation = useMutation({
+    mutationFn: async (form) =>
+      restRequest('/api/v1/workforce/leave-requests', {
+        method: 'POST',
+        body: {
+          staffId: form.staffId,
+          leaveTypeCode: form.leaveTypeCode,
+          startDate: form.startDate,
+          endDate: form.endDate,
+          reason: form.reason,
+        },
+      }),
+    onSuccess: (res) => {
+      toast.success('Leave request submitted.');
+      const lr = res?.leaveRequest || res;
+      if (lr?.id) {
+        setSubmittedLeaves((prev) => [lr, ...prev.filter((x) => String(x.id) !== String(lr.id))]);
+      }
+      setLeaveModalOpen(false);
+      setLeaveForm({ staffId: '', leaveTypeCode: 'casual', startDate: todayIst, endDate: todayIst, reason: '' });
+      queryClient.invalidateQueries({ queryKey: ['admin-workforce-leave-requests'] });
+    },
+    onError: (err) => toast.error(err.message || 'Failed to submit leave request.'),
+  });
+
+  const reviewLeaveMutation = useMutation({
+    mutationFn: ({ leaveRequestId, decision, reviewNote }) =>
+      restRequest(`/api/v1/workforce/leave-requests/${encodeURIComponent(leaveRequestId)}/review`, {
+        method: 'POST',
+        body: { decision, reviewNote: reviewNote || null },
+      }),
+    onSuccess: (res, vars) => {
+      toast.success(`Leave request ${vars.decision}.`);
+      const updated = res?.leaveRequest;
+      if (updated?.id) {
+        setSubmittedLeaves((prev) => prev.map((x) => (String(x.id) === String(updated.id) ? updated : x)));
+      } else {
+        setSubmittedLeaves((prev) =>
+          prev.map((x) => (String(x.id) === String(vars.leaveRequestId) ? { ...x, status: vars.decision, reviewNote: vars.reviewNote } : x))
+        );
+      }
+      setReviewLeaveTarget(null);
+      setReviewLeaveNote('');
+      queryClient.invalidateQueries({ queryKey: ['admin-workforce-leave-requests'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-staff-attendance'] });
+    },
+    onError: (err) => toast.error(err.message || 'Failed to review leave request.'),
   });
 
   const activeCount = staffRows.filter((s) => s.active).length;
@@ -490,24 +631,50 @@ export default function StaffPage() {
     {
       key: 'status',
       label: 'Status',
-      render: (row) => <StatusBadge label={row.status || 'unknown'} tone={attendanceTone(row.status)} dot />,
+      render: (row) => {
+        const ver = row.verification_status || row.verificationStatus;
+        return (
+          <div className="flex flex-wrap items-center gap-1">
+            <StatusBadge label={row.status || 'unknown'} tone={attendanceTone(row.status)} dot />
+            {ver ? <StatusBadge label={ver} tone={attendanceTone(ver)} /> : null}
+          </div>
+        );
+      },
     },
     {
       key: 'actions',
       label: 'Verify / Override',
       render: (row) =>
         canVerifyAttendance ? (
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {canVerifyOnly && String(row.verification_status || row.verificationStatus || '').toLowerCase() !== 'verified' ? (
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={verifyAttendanceMutation.isPending}
+                onClick={() =>
+                  verifyAttendanceMutation.mutate({
+                    staffId: row.staff_id || row.staffId || row.staff_code || row.staffCode,
+                    attendanceDate: extractIstDate(row.attendance_date || row.attendanceDate || attStartDate),
+                    decision: 'verified',
+                    reason: 'Verified via Attendance & Exceptions',
+                  })
+                }
+              >
+                Verify
+              </Button>
+            ) : null}
             <Button
               size="sm"
               variant="secondary"
               onClick={() => {
                 setOverrideTarget(row);
+                setOverrideMode(canOverrideAttendance ? 'override' : 'verify');
                 setOverrideStatus(row.status || 'present');
                 setOverrideNote(row.admin_note || row.adminNote || '');
               }}
             >
-              Review
+              {canOverrideAttendance ? 'Override' : 'Review'}
             </Button>
           </div>
         ) : (
@@ -658,7 +825,7 @@ export default function StaffPage() {
 
           {overrideTarget ? (
             <Card
-              title={`Review Attendance: ${overrideTarget.staff_name || overrideTarget.staffName || overrideTarget.staffId || 'Staff'}`}
+              title={`Attendance Action: ${overrideTarget.staff_name || overrideTarget.staffName || overrideTarget.staffId || 'Staff'}`}
               subtitle={`Date: ${extractIstDate(overrideTarget.attendance_date || overrideTarget.attendanceDate) || '—'}`}
               actions={
                 <Button size="sm" variant="ghost" onClick={() => setOverrideTarget(null)}>
@@ -666,39 +833,109 @@ export default function StaffPage() {
                 </Button>
               }
             >
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3">
-                <Select
-                  label="Verification Status"
-                  value={overrideStatus}
-                  onChange={(e) => setOverrideStatus(e.target.value)}
-                  options={[
-                    { value: 'present', label: 'Present (Verified)' },
-                    { value: 'half_day', label: 'Half Day' },
-                    { value: 'late', label: 'Late' },
-                    { value: 'absent', label: 'Absent' },
-                    { value: 'leave', label: 'Approved Leave' },
-                  ]}
-                />
-                <Input
-                  label="Admin Audit Note"
-                  placeholder="Reason for verification / override..."
-                  value={overrideNote}
-                  onChange={(e) => setOverrideNote(e.target.value)}
-                />
+              <div className="flex flex-wrap gap-2 mb-3">
+                {canVerifyOnly && (
+                  <Button
+                    size="sm"
+                    variant={overrideMode === 'verify' ? 'primary' : 'secondary'}
+                    onClick={() => setOverrideMode('verify')}
+                  >
+                    Verify / Reject
+                  </Button>
+                )}
+                {canOverrideAttendance && (
+                  <Button
+                    size="sm"
+                    variant={overrideMode === 'override' ? 'primary' : 'secondary'}
+                    onClick={() => setOverrideMode('override')}
+                  >
+                    Admin Override
+                  </Button>
+                )}
               </div>
-              <Button
-                disabled={updateAttendanceMutation.isPending}
-                onClick={() =>
-                  updateAttendanceMutation.mutate({
-                    staffId: overrideTarget.staff_id || overrideTarget.staffId || overrideTarget.staff_code,
-                    attendanceDate: extractIstDate(overrideTarget.attendance_date || overrideTarget.attendanceDate || attStartDate),
-                    status: overrideStatus,
-                    adminNote: overrideNote,
-                  })
-                }
-              >
-                {updateAttendanceMutation.isPending ? 'Saving...' : 'Save Attendance Verification'}
-              </Button>
+
+              {overrideMode === 'verify' && canVerifyOnly ? (
+                <div className="space-y-3">
+                  <Input
+                    label="Verification Note (optional)"
+                    placeholder="Reason for verification or rejection..."
+                    value={overrideNote}
+                    onChange={(e) => setOverrideNote(e.target.value)}
+                  />
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      disabled={verifyAttendanceMutation.isPending}
+                      loading={verifyAttendanceMutation.isPending}
+                      onClick={() =>
+                        verifyAttendanceMutation.mutate({
+                          staffId: overrideTarget.staff_id || overrideTarget.staffId || overrideTarget.staff_code,
+                          attendanceDate: extractIstDate(overrideTarget.attendance_date || overrideTarget.attendanceDate || attStartDate),
+                          decision: 'verified',
+                          reason: overrideNote,
+                        })
+                      }
+                    >
+                      Approve &amp; Verify
+                    </Button>
+                    <Button
+                      variant="danger"
+                      disabled={verifyAttendanceMutation.isPending}
+                      onClick={() =>
+                        verifyAttendanceMutation.mutate({
+                          staffId: overrideTarget.staff_id || overrideTarget.staffId || overrideTarget.staff_code,
+                          attendanceDate: extractIstDate(overrideTarget.attendance_date || overrideTarget.attendanceDate || attStartDate),
+                          decision: 'rejected',
+                          reason: overrideNote || 'Rejected by supervisor',
+                        })
+                      }
+                    >
+                      Reject
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <Select
+                      label="Override Status"
+                      value={overrideStatus}
+                      onChange={(e) => setOverrideStatus(e.target.value)}
+                      options={[
+                        { value: 'present', label: 'Present' },
+                        { value: 'half_day', label: 'Half Day' },
+                        { value: 'late', label: 'Late' },
+                        { value: 'absent', label: 'Absent' },
+                        { value: 'on_leave', label: 'On Leave' },
+                      ]}
+                    />
+                    <Input
+                      label="Override Reason (Required)"
+                      required
+                      placeholder="Reason for attendance override..."
+                      value={overrideNote}
+                      onChange={(e) => setOverrideNote(e.target.value)}
+                    />
+                  </div>
+                  <Button
+                    disabled={updateAttendanceMutation.isPending}
+                    loading={updateAttendanceMutation.isPending}
+                    onClick={() => {
+                      if (!overrideNote.trim()) {
+                        toast.error('Reason is required for attendance override.');
+                        return;
+                      }
+                      updateAttendanceMutation.mutate({
+                        staffId: overrideTarget.staff_id || overrideTarget.staffId || overrideTarget.staff_code,
+                        attendanceDate: extractIstDate(overrideTarget.attendance_date || overrideTarget.attendanceDate || attStartDate),
+                        status: overrideStatus,
+                        adminNote: overrideNote.trim(),
+                      });
+                    }}
+                  >
+                    Save Attendance Override
+                  </Button>
+                </div>
+              )}
             </Card>
           ) : null}
         </div>
@@ -706,16 +943,120 @@ export default function StaffPage() {
 
       {activeTab === 'leave' ? (
         <div className="space-y-4">
-          <Card title="Leave Request & Approval Workflow" subtitle="PostgreSQL /api/v1/workforce/leave-requests · D-17 Approval Gating">
-            <div className="text-sm text-slate-700 space-y-2">
-              <p>
-                Your role permission for leave approval (<code>workforce.leave.approve</code>):{' '}
-                <StatusBadge label={canApproveLeave ? 'Authorized' : 'Restricted'} tone={canApproveLeave ? 'success' : 'danger'} dot />
-              </p>
-              <p className="text-xs text-slate-500">
-                Leave submissions and supervisor reviews run through <code>POST /api/v1/workforce/leave-requests</code> and <code>POST /api/v1/workforce/leave-requests/:id/review</code> with zero fabricated placeholder rows.
-              </p>
-            </div>
+          <Card
+            title="Leave Request & Approval Workflow"
+            subtitle="D-17 Approval Gating (workforce.leave.approve)"
+            actions={
+              <div className="flex items-center gap-2">
+                <StatusBadge label={canApproveLeave ? 'Approval Authorized' : 'Read-Only'} tone={canApproveLeave ? 'success' : 'warning'} dot />
+                <Button
+                  size="sm"
+                  icon="event_busy"
+                  onClick={() => {
+                    setLeaveForm({
+                      staffId: staffRows[0]?.dbId || staffRows[0]?.staffCode || staffRows[0]?.id || '',
+                      leaveTypeCode: 'casual',
+                      startDate: todayIst,
+                      endDate: todayIst,
+                      reason: '',
+                    });
+                    setLeaveModalOpen(true);
+                  }}
+                >
+                  New Leave Request
+                </Button>
+              </div>
+            }
+          >
+            {leaveQuery.data?.endpointFallbackUnavailable && leaveRows.length === 0 ? (
+              <div className="p-3 mb-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                No pending leave requests listed from server yet. Use <strong>New Leave Request</strong> to submit a request and review it directly.
+              </div>
+            ) : null}
+
+            <DataTable
+              columns={[
+                {
+                  key: 'staff',
+                  label: 'Staff',
+                  render: (r) => {
+                    const match = staffRows.find((s) => String(s.dbId || s.id) === String(r.staffId || r.staff_id) || String(s.staffCode) === String(r.staffCode));
+                    return (
+                      <div>
+                        <div className="font-medium text-slate-900">{r.staffName || r.staff_name || match?.name || r.staffId || r.staff_id || '—'}</div>
+                        <div className="text-[11px] text-slate-500 font-mono">{r.staffCode || match?.staffCode || ''}</div>
+                      </div>
+                    );
+                  },
+                },
+                {
+                  key: 'type',
+                  label: 'Leave Type',
+                  render: (r) => <StatusBadge label={r.leaveTypeCode || r.leave_type_code || 'casual'} tone="info" />,
+                },
+                {
+                  key: 'dates',
+                  label: 'Dates (IST)',
+                  render: (r) => (
+                    <div className="text-xs font-mono">
+                      {extractIstDate(r.startDate || r.start_date)} → {extractIstDate(r.endDate || r.end_date)}
+                      {r.daysCount || r.days_count ? <span className="text-slate-500 ml-1">({r.daysCount || r.days_count}d)</span> : null}
+                    </div>
+                  ),
+                },
+                {
+                  key: 'reason',
+                  label: 'Reason',
+                  render: (r) => <span className="text-xs text-slate-700">{r.reason || '—'}</span>,
+                },
+                {
+                  key: 'status',
+                  label: 'Status',
+                  render: (r) => <StatusBadge label={r.status || 'pending'} tone={attendanceTone(r.status)} dot />,
+                },
+                {
+                  key: 'actions',
+                  label: 'Review',
+                  render: (r) =>
+                    canApproveLeave ? (
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          disabled={reviewLeaveMutation.isPending || r.status === 'approved'}
+                          onClick={() => {
+                            setReviewLeaveTarget(r);
+                            setReviewLeaveDecision('approved');
+                            setReviewLeaveNote('');
+                          }}
+                        >
+                          Approve
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          disabled={reviewLeaveMutation.isPending || r.status === 'rejected'}
+                          onClick={() => {
+                            setReviewLeaveTarget(r);
+                            setReviewLeaveDecision('rejected');
+                            setReviewLeaveNote('');
+                          }}
+                        >
+                          Reject
+                        </Button>
+                      </div>
+                    ) : (
+                      <span className="text-xs text-slate-400">Requires workforce.leave.approve</span>
+                    ),
+                },
+              ]}
+              rows={leaveRows}
+              loading={leaveQuery.isLoading}
+              error={leaveQuery.isError ? leaveQuery.error : null}
+              onRetry={() => leaveQuery.refetch()}
+              emptyTitle="No leave requests found"
+              keyField="id"
+            />
           </Card>
         </div>
       ) : null}
@@ -1109,6 +1450,123 @@ export default function StaffPage() {
         <p className="text-sm text-slate-700">
           Deactivating this staff member immediately revokes their active Staff PWA sessions and prevents new logins until reactivated.
         </p>
+      </Dialog>
+      {/* New Leave Request Dialog */}
+      <Dialog
+        open={leaveModalOpen}
+        onClose={() => setLeaveModalOpen(false)}
+        size="sm"
+        title="Submit Leave Request"
+        subtitle="Creates a pending leave request for supervisor review"
+        footer={
+          <div className="flex items-center gap-2">
+            <Button variant="ghost" onClick={() => setLeaveModalOpen(false)} disabled={createLeaveMutation.isPending}>
+              Cancel
+            </Button>
+            <Button
+              loading={createLeaveMutation.isPending}
+              onClick={() => {
+                if (!leaveForm.staffId) {
+                  toast.error('Please select a staff member.');
+                  return;
+                }
+                if (!leaveForm.startDate || !leaveForm.endDate || leaveForm.endDate < leaveForm.startDate) {
+                  toast.error('Valid start and end dates are required.');
+                  return;
+                }
+                if (!leaveForm.reason.trim()) {
+                  toast.error('Please enter a reason for leave.');
+                  return;
+                }
+                createLeaveMutation.mutate(leaveForm);
+              }}
+            >
+              Submit Request
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          <Select
+            label="Staff Member"
+            value={leaveForm.staffId}
+            onChange={(e) => setLeaveForm((p) => ({ ...p, staffId: e.target.value }))}
+            options={staffRows.map((s) => ({
+              value: s.dbId || s.staffCode || s.id,
+              label: `${s.name} (${s.staffCode || s.id})`,
+            }))}
+          />
+          <Select
+            label="Leave Type"
+            value={leaveForm.leaveTypeCode}
+            onChange={(e) => setLeaveForm((p) => ({ ...p, leaveTypeCode: e.target.value }))}
+            options={[
+              { value: 'casual', label: 'Casual Leave' },
+              { value: 'sick', label: 'Sick Leave' },
+              { value: 'earned', label: 'Earned Leave' },
+              { value: 'unpaid', label: 'Unpaid Leave' },
+            ]}
+          />
+          <div className="grid grid-cols-2 gap-3">
+            <Input
+              label="Start Date (IST)"
+              type="date"
+              value={leaveForm.startDate}
+              onChange={(e) => setLeaveForm((p) => ({ ...p, startDate: e.target.value }))}
+            />
+            <Input
+              label="End Date (IST)"
+              type="date"
+              value={leaveForm.endDate}
+              onChange={(e) => setLeaveForm((p) => ({ ...p, endDate: e.target.value }))}
+            />
+          </div>
+          <Input
+            label="Reason"
+            required
+            placeholder="Reason for leave..."
+            value={leaveForm.reason}
+            onChange={(e) => setLeaveForm((p) => ({ ...p, reason: e.target.value }))}
+          />
+        </div>
+      </Dialog>
+
+      {/* Review Leave Request Dialog */}
+      <Dialog
+        open={Boolean(reviewLeaveTarget)}
+        onClose={() => setReviewLeaveTarget(null)}
+        size="sm"
+        title={`${reviewLeaveDecision === 'approved' ? 'Approve' : 'Reject'} Leave Request`}
+        subtitle={reviewLeaveTarget ? `${extractIstDate(reviewLeaveTarget.startDate || reviewLeaveTarget.start_date)} → ${extractIstDate(reviewLeaveTarget.endDate || reviewLeaveTarget.end_date)}` : ''}
+        footer={
+          <div className="flex items-center gap-2">
+            <Button variant="ghost" onClick={() => setReviewLeaveTarget(null)} disabled={reviewLeaveMutation.isPending}>
+              Cancel
+            </Button>
+            <Button
+              variant={reviewLeaveDecision === 'approved' ? 'primary' : 'danger'}
+              loading={reviewLeaveMutation.isPending}
+              onClick={() =>
+                reviewLeaveMutation.mutate({
+                  leaveRequestId: reviewLeaveTarget.id,
+                  decision: reviewLeaveDecision,
+                  reviewNote: reviewLeaveNote.trim(),
+                })
+              }
+            >
+              Confirm {reviewLeaveDecision === 'approved' ? 'Approval' : 'Rejection'}
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          <Input
+            label="Review Note (optional)"
+            placeholder="Add supervisor note..."
+            value={reviewLeaveNote}
+            onChange={(e) => setReviewLeaveNote(e.target.value)}
+          />
+        </div>
       </Dialog>
     </div>
   );
