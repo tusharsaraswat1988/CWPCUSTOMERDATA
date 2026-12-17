@@ -56,12 +56,26 @@ export function useToast() {
   return useContext(ToastContext);
 }
 
+/**
+ * @typedef {Object} PreparedPhoto
+ * @property {true} ok
+ * @property {string} base64
+ * @property {string} mimeType
+ * @property {string} previewUrl
+ * @property {number} originalBytes
+ * @property {number} compressedBytes
+ */
+
 /* ---------------- Error Boundary ---------------- */
+/** @extends {React.Component<{ children?: any, key?: any }, { hasError: boolean, error: any }>} */
 export class ErrorBoundary extends React.Component {
+  /** @param {{ children?: any, key?: any }} props */
   constructor(props) {
     super(props);
+    /** @type {{ hasError: boolean, error: any }} */
     this.state = { hasError: false, error: null };
   }
+  /** @param {any} error */
   static getDerivedStateFromError(error) {
     return { hasError: true, error };
   }
@@ -90,7 +104,10 @@ export class ErrorBoundary extends React.Component {
 }
 
 /* ---------------- Mobile-First Button (min 44px touch target) ---------------- */
-export function Button({ children, variant = 'primary', size = 'md', loading = false, disabled = false, icon, type = 'button', className = '', ...rest }) {
+/**
+ * @param {{ children?: any, variant?: string, size?: string, loading?: boolean, disabled?: boolean, icon?: string, type?: 'button' | 'submit' | 'reset', className?: string, [key: string]: any }} props
+ */
+export function Button({ children = null, variant = 'primary', size = 'md', loading = false, disabled = false, icon = undefined, type = 'button', className = '', ...rest }) {
   const variants = {
     primary: 'bg-[#0E141B] text-[#05EAF5] hover:bg-slate-900 border-transparent shadow-xs',
     action: 'bg-blue-600 text-white hover:bg-blue-700 border-transparent shadow-xs',
@@ -123,6 +140,9 @@ export function Button({ children, variant = 'primary', size = 'md', loading = f
 }
 
 /* ---------------- Status Badge ---------------- */
+/**
+ * @param {{ label: string, tone?: string, className?: string, key?: any }} props
+ */
 export function StatusBadge({ label, tone = 'neutral', className = '' }) {
   const tones = {
     success: 'bg-emerald-50 text-emerald-800 border-emerald-200',
@@ -140,7 +160,10 @@ export function StatusBadge({ label, tone = 'neutral', className = '' }) {
 }
 
 /* ---------------- Card ---------------- */
-export function Card({ title, subtitle, actions, children, className = '' }) {
+/**
+ * @param {{ title?: any, subtitle?: any, actions?: any, children?: any, className?: string, key?: any }} props
+ */
+export function Card({ title = null, subtitle = null, actions = null, children = null, className = '' }) {
   return (
     <section className={`bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 ${className}`}>
       {(title || actions) && (
@@ -158,7 +181,10 @@ export function Card({ title, subtitle, actions, children, className = '' }) {
 }
 
 /* ---------------- Accessible Mobile Input / Select ---------------- */
-export function Input({ label, error, required, className = '', id: propId, ...rest }) {
+/**
+ * @param {{ label?: string, error?: string, required?: boolean, className?: string, id?: string, [key: string]: any }} props
+ */
+export function Input({ label = '', error = '', required = false, className = '', id: propId = undefined, ...rest }) {
   const autoId = useId();
   const id = propId || autoId;
   return (
@@ -181,7 +207,10 @@ export function Input({ label, error, required, className = '', id: propId, ...r
   );
 }
 
-export function Select({ label, error, required, options = [], className = '', id: propId, ...rest }) {
+/**
+ * @param {{ label?: string, error?: string, required?: boolean, options?: Array<{ value: string, label: string }>, className?: string, id?: string, [key: string]: any }} props
+ */
+export function Select({ label = '', error = '', required = false, options = [], className = '', id: propId = undefined, ...rest }) {
   const autoId = useId();
   const id = propId || autoId;
   return (
@@ -208,7 +237,10 @@ export function Select({ label, error, required, options = [], className = '', i
 }
 
 /* ---------------- Native <dialog> Modal (Mobile Sheet / Dialog) ---------------- */
-export function Dialog({ open, onClose, title, subtitle, error = '', busy = false, children, footer }) {
+/**
+ * @param {{ open: boolean, onClose?: () => void, title?: string, subtitle?: string, error?: string, busy?: boolean, children?: any, footer?: any }} props
+ */
+export function Dialog({ open, onClose = undefined, title = '', subtitle = '', error = '', busy = false, children = null, footer = null }) {
   const ref = useRef(null);
   const titleId = useId();
   const pressedOutsideRef = useRef(false);
@@ -301,13 +333,25 @@ export function Dialog({ open, onClose, title, subtitle, error = '', busy = fals
 }
 
 /* ---------------- Accessible Mobile Photo Capture & Optimizer Field ---------------- */
+/**
+ * @param {{
+ *   label?: string,
+ *   required?: boolean,
+ *   captureMode?: string,
+ *   photo?: PreparedPhoto | null,
+ *   onChange?: (photo: PreparedPhoto | null) => void,
+ *   onProcessingChange?: (processing: boolean) => void,
+ *   externalError?: string,
+ *   emptyHint?: string
+ * }} props
+ */
 export function PhotoCaptureField({
   label = 'Proof Photo',
   required = false,
   captureMode = 'environment',
   photo = null,
-  onChange,
-  onProcessingChange,
+  onChange = undefined,
+  onProcessingChange = undefined,
   externalError = '',
   emptyHint = 'Take a live photo or select from gallery',
 }) {
@@ -341,13 +385,13 @@ export function PhotoCaptureField({
     onProcessingChange?.(true);
     try {
       const result = await prepareUploadPhoto(file);
-      if (!result.ok) {
-        setLocalError(result.error || 'Could not process the selected photo.');
+      if (result.ok !== true) {
+        setLocalError(('error' in result && result.error) || 'Could not process the selected photo.');
         onChange?.(null);
         return;
       }
       onChange?.(result);
-    } catch (err) {
+    } catch (/** @type {any} */ err) {
       setLocalError(err?.message || 'Could not read photo file.');
       onChange?.(null);
     } finally {

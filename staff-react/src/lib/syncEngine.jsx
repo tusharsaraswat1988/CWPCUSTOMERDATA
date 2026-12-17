@@ -41,16 +41,15 @@ export function SyncProvider({ children }) {
     if (!staffId || !isAuthenticated || flushingRef.current) return { synced: 0, failed: 0 };
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return { synced: 0, failed: 0 };
 
-    const items = await getSyncQueue(staffId);
-    const pending = items.filter((i) => i.syncStatus !== 'server_confirmed');
-    if (!pending.length) return { synced: 0, failed: 0 };
-
     flushingRef.current = true;
     setSyncing(true);
     let syncedCount = 0;
     let failedCount = 0;
 
     try {
+      const items = await getSyncQueue(staffId);
+      const pending = items.filter((i) => i.syncStatus !== 'server_confirmed');
+      if (!pending.length) return { synced: 0, failed: 0 };
       // 1. Batch daily_clean and special_complete via offlineSyncService (/api syncCompletions)
       const batchItems = pending.filter((i) => i.kind === 'daily_clean' || i.kind === 'special_complete');
       if (batchItems.length > 0) {

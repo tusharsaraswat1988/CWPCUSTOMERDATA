@@ -96,7 +96,7 @@ export function StaffLoginGate() {
 
         <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
           <span>CWP Detailers &amp; Motors</span>
-          <a href="/" className="text-slate-600 font-medium hover:underline">
+          <a href="/" className="min-h-11 inline-flex items-center px-2 text-slate-600 font-medium hover:underline">
             Public Website
           </a>
         </div>

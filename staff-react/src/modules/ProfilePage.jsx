@@ -1,17 +1,31 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { postStaffAction } from '../lib/apiClient';
+import { postStaffAction, formatIstTime } from '../lib/apiClient';
 import { useStaffAuth } from '../lib/staffAuthContext';
 import { useSync } from '../lib/syncEngine';
 import { Button, Card, StatusBadge } from '../components/ui';
 
+const HISTORY_FILTERS = [
+  { id: 'all', label: 'All' },
+  { id: 'dcc', label: 'DCC' },
+  { id: 'car_wash', label: 'Car Wash' },
+  { id: 'solar', label: 'Solar' },
+  { id: 'detailing', label: 'Detailing' },
+];
+
 export default function ProfilePage() {
   const { staff, logout } = useStaffAuth();
   const { queue, recentConfirmed, retryItem, dismissFailedItem, flushQueue, isOnline, syncing } = useSync();
+  const [historyCategory, setHistoryCategory] = useState('all');
 
   const historyQuery = useQuery({
-    queryKey: ['staff-history', staff?.staffId],
-    queryFn: () => postStaffAction('getStaffServiceHistory', { staffId: staff.staffId, limit: 25 }),
+    queryKey: ['staff-history', staff?.staffId, historyCategory],
+    queryFn: () =>
+      postStaffAction('getStaffServiceHistory', {
+        staffId: staff.staffId,
+        serviceCategory: historyCategory === 'all' ? null : historyCategory,
+        limit: 25,
+      }),
     enabled: Boolean(staff?.staffId),
     staleTime: 60_000,
     retry: false,
@@ -19,6 +33,7 @@ export default function ProfilePage() {
 
   const history = historyQuery.data?.history || [];
 
+  /** @param {string} s */
   const syncTone = (s) => {
     if (s === 'server_confirmed') return 'success';
     if (s === 'sync_failed') return 'danger';
@@ -26,6 +41,7 @@ export default function ProfilePage() {
     return 'warning';
   };
 
+  /** @param {string} s */
   const syncLabel = (s) => {
     if (s === 'server_confirmed') return 'Server confirmed';
     if (s === 'sync_failed') return 'Sync failed';
@@ -70,11 +86,11 @@ export default function ProfilePage() {
         title="Offline Sync Queue"
         subtitle="Durable IndexedDB log — preserved across reloads & logout"
         actions={
-          isOnline && queue.length > 0 && (
+          isOnline && queue.length > 0 ? (
             <Button size="sm" variant="action" loading={syncing} onClick={() => flushQueue()}>
               Sync All
             </Button>
-          )
+          ) : null
         }
       >
         {queue.length === 0 && recentConfirmed.length === 0 ? (
@@ -84,7 +100,12 @@ export default function ProfilePage() {
             {queue.map((item) => (
               <div key={item.clientMutationId} className="p-3 rounded-xl border border-slate-200 bg-slate-50 space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-slate-900">{item.label}</span>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-slate-900 truncate">{item.label}</div>
+                    <div className="text-[11px] text-slate-500">
+                      {formatIstTime(item.createdAt)}{item.attempts ? ` · Attempts: ${item.attempts}` : ''}
+                    </div>
+                  </div>
                   <StatusBadge label={syncLabel(item.syncStatus)} tone={syncTone(item.syncStatus)} />
                 </div>
                 {item.lastError && (
@@ -92,7 +113,7 @@ export default function ProfilePage() {
                 )}
                 {item.syncStatus === 'sync_failed' && (
                   <div className="flex gap-2">
-                    <Button size="sm" variant="secondary" onClick={() => retryItem(item.clientMutationId)}>
+                    <Button size="sm" variant="secondary" disabled={!isOnline} onClick={() => retryItem(item.clientMutationId)}>
                       Retry
                     </Button>
                     <Button size="sm" variant="danger" onClick={() => dismissFailedItem(item.clientMutationId)}>
@@ -115,17 +136,46 @@ export default function ProfilePage() {
 
       {/* Completed Service History */}
       <Card title="Recent Completed History" subtitle="Last 25 server-recorded jobs">
+        <div className="flex flex-wrap gap-1.5 mb-3">
+          {HISTORY_FILTERS.map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => setHistoryCategory(f.id)}
+              className={`min-h-11 px-3 py-1.5 rounded-xl text-xs font-semibold border cursor-pointer ${
+                historyCategory === f.id
+                  ? 'bg-[#0E141B] text-[#05EAF5] border-[#0E141B]'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+
         {historyQuery.isLoading ? (
           <div className="h-16 rounded-xl bg-slate-100 animate-pulse" />
+        ) : historyQuery.isError ? (
+          <div role="alert" className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-2">
+            <span>Unable to load history ({historyQuery.error?.message || 'Network or DB error'}).</span>
+            <Button size="sm" variant="secondary" onClick={() => historyQuery.refetch()}>
+              Retry
+            </Button>
+          </div>
         ) : history.length === 0 ? (
           <p className="text-xs text-slate-500">No recent completed history found.</p>
         ) : (
           <div className="divide-y divide-slate-100">
-            {history.slice(0, 10).map((h, i) => (
-              <div key={h.id || i} className="py-2 flex items-center justify-between gap-2 text-xs">
-                <div>
-                  <div className="font-semibold text-slate-900">{h.customerName || 'Customer'}</div>
-                  <div className="text-slate-500">{h.serviceName || h.serviceCategory} · {h.serviceDate || '—'}</div>
+            {history.slice(0, 15).map((h, i) => (
+              <div key={h.id || i} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                <div className="min-w-0">
+                  <div className="font-semibold text-slate-900 truncate">
+                    {h.customerName || 'Customer'}{h.registrationNo ? ` · ${h.registrationNo}` : ''}
+                  </div>
+                  <div className="text-slate-500">
+                    {h.serviceName || h.serviceCategory} · {h.serviceDate || '—'}
+                    {h.completedAt ? ` · ${formatIstTime(h.completedAt)}` : ''}
+                  </div>
                 </div>
                 <StatusBadge label={h.status || 'completed'} tone="success" />
               </div>

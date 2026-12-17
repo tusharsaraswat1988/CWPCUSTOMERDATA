@@ -236,12 +236,30 @@ async function runBrowserFlowTests() {
         vehicleId: 'veh-101',
         customerId: 'cust-1',
         customerName: 'Vikram Joshi',
+        customerPhone: '9876501111',
         vehicle: 'MH12XY9999',
         carMake: 'Tata Nexon',
+        carColor: 'White',
+        parkingDetails: 'Basement B1 Slot 14',
         address: 'Aundh, Pune',
         status: 'pending',
         completedToday: false,
         stopOrder: 1,
+      },
+      {
+        id: 'dj-stopped',
+        dccJobId: 'dj-stopped',
+        vehicleId: 'veh-109',
+        customerId: 'cust-9',
+        customerName: 'Paused Customer',
+        vehicle: 'MH12SP0001',
+        address: 'Kothrud, Pune',
+        status: 'auto_generated',
+        serviceStatus: 'stopped',
+        isStopped: true,
+        stoppedReason: 'Customer on vacation',
+        completedToday: false,
+        stopOrder: 2,
       },
     ];
     const otherJobs = [
@@ -387,10 +405,14 @@ async function runBrowserFlowTests() {
     assert.ok(attStatusText.includes('Not Checked In'), 'Attendance must stay Not Checked In after photo error');
     console.log('  PASS: A. Attendance photo error shows inline alert and does not mark Checked In');
 
-    // B. Jobs -> DCC invalid non-image rejected immediately in modal
+    // B. Jobs -> Stopped DCC guard + Parking/Color/Call + Invalid non-image rejected
     await page.click('a:has-text("Jobs")');
     await page.waitForSelector('text=Vikram Joshi');
-    await page.locator('button:has-text("Capture Proof")').click();
+    await page.waitForSelector('text=Basement B1 Slot 14');
+    await page.waitForSelector('button:has-text("Service Stopped")');
+    const stoppedDisabled = await page.locator('button:has-text("Service Stopped")').isDisabled();
+    assert.strictEqual(stoppedDisabled, true, 'Stopped DCC job button must be disabled');
+    await page.locator('button:has-text("Capture Proof")').first().click();
     await page.setInputFiles('#dcc-proof-form input[type="file"]', {
       name: 'notes.txt',
       mimeType: 'text/plain',
@@ -459,7 +481,7 @@ async function runBrowserFlowTests() {
     failSyncNext = true;
     await context.setOffline(true);
     await page.evaluate(() => window.dispatchEvent(new Event('offline')));
-    await page.click('button:has-text("Capture Proof")');
+    await page.locator('button:has-text("Capture Proof")').first().click();
     await page.setInputFiles('#dcc-proof-form input[type="file"]', {
       name: 'offline.png',
       mimeType: 'image/png',

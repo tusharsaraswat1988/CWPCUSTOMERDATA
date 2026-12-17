@@ -6,7 +6,22 @@
  * - Supports optional in-memory Bearer token (never persisted).
  */
 
+/**
+ * @typedef {Object} StaffApiErrorOptions
+ * @property {number} [status]
+ * @property {string | null} [code]
+ * @property {any} [data]
+ * @property {boolean} [unauthorized]
+ * @property {boolean} [inactive]
+ * @property {boolean} [forbidden]
+ * @property {boolean} [isNetworkError]
+ */
+
 export class StaffApiError extends Error {
+  /**
+   * @param {string} message
+   * @param {StaffApiErrorOptions} [opts]
+   */
   constructor(message, { status = 0, code = null, data = null, unauthorized = false, inactive = false, forbidden = false, isNetworkError = false } = {}) {
     super(message);
     this.name = 'StaffApiError';
@@ -22,6 +37,7 @@ export class StaffApiError extends Error {
 
 let memoryCsrfToken = '';
 let memoryBearerToken = '';
+/** @type {((info: { inactive: boolean, reason: string }) => void) | null} */
 let authRevokedHandler = null;
 
 export function setStaffCsrfToken(token) {
@@ -63,6 +79,11 @@ async function parseJson(res) {
   }
 }
 
+/**
+ * @param {string} action
+ * @param {Record<string, any>} [payload]
+ * @param {{ skipCsrf?: boolean, skipAuthRevokedHandler?: boolean, signal?: AbortSignal }} [opts]
+ */
 export async function postStaffAction(action, payload = {}, opts = {}) {
   const headers = {
     'Content-Type': 'application/json',
@@ -130,7 +151,11 @@ export async function postStaffAction(action, payload = {}, opts = {}) {
   return data;
 }
 
-export async function restStaffRequest(path, { method = 'GET', body, signal, skipAuthRevokedHandler = false } = {}) {
+/**
+ * @param {string} path
+ * @param {{ method?: string, body?: any, signal?: AbortSignal, skipAuthRevokedHandler?: boolean }} [opts]
+ */
+export async function restStaffRequest(path, { method = 'GET', body = undefined, signal = undefined, skipAuthRevokedHandler = false } = {}) {
   const headers = {
     'X-CWP-Portal': 'staff',
   };

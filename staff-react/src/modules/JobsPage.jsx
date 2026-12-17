@@ -1,10 +1,25 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { useSearch } from 'wouter';
 import { useQueryClient } from '@tanstack/react-query';
 import { postStaffAction } from '../lib/apiClient';
+import { getFastSoftGps, prewarmSoftGps } from '../lib/geolocation';
 import { useStaffAuth } from '../lib/staffAuthContext';
 import { useSync } from '../lib/syncEngine';
 import { useStaffRoster } from '../hooks/useStaffRoster';
 import { Button, Card, Dialog, Input, PhotoCaptureField, Select, StatusBadge, useToast } from '../components/ui';
+
+/** @typedef {import('../components/ui').PreparedPhoto} PreparedPhoto */
+
+const NON_DCC_CAPABILITIES = new Set([
+  'car_washing',
+  'car_wash',
+  'solar_cleaning',
+  'solar',
+  'detailing',
+  'car_detailing',
+  'interior_detailing',
+  'exterior_detailing',
+]);
 
 export default function JobsPage() {
   const { staff } = useStaffAuth();
@@ -12,13 +27,39 @@ export default function JobsPage() {
   const { executeOrQueue, queue, retryItem, dismissFailedItem, syncing, isOnline } = useSync();
   const queryClient = useQueryClient();
   const toast = useToast();
+  const searchString = useSearch();
 
-  const [segment, setSegment] = useState('dcc'); // 'dcc' | 'special'
+  const [segment, setSegment] = useState(() => {
+    try {
+      return new URLSearchParams(searchString || '').get('tab') === 'special' ? 'special' : 'dcc';
+    } catch {
+      return 'dcc';
+    }
+  });
+
+  useEffect(() => {
+    try {
+      const tab = new URLSearchParams(searchString || '').get('tab');
+      if (tab === 'special' || tab === 'dcc') {
+        setSegment(tab);
+      }
+    } catch {
+      // ignore invalid query
+    }
+  }, [searchString]);
+
   const [search, setSearch] = useState('');
+  /** @type {[string | null, Function]} */
   const [busyJobId, setBusyJobId] = useState(null);
 
+  // Reference / Proof Photo Preview Dialog
+  /** @type {[{ title: string, url: string } | null, Function]} */
+  const [previewPhoto, setPreviewPhoto] = useState(null);
+
   // DCC proof modal state
+  /** @type {[any, Function]} */
   const [dccTarget, setDccTarget] = useState(null);
+  /** @type {[PreparedPhoto | null, Function]} */
   const [dccPhoto, setDccPhoto] = useState(null);
   const [dccPhotoProcessing, setDccPhotoProcessing] = useState(false);
   const [carNotPresent, setCarNotPresent] = useState(false);
@@ -27,19 +68,28 @@ export default function JobsPage() {
   const [dccFormError, setDccFormError] = useState('');
 
   // Special job start modal state (optional before photo)
+  /** @type {[any, Function]} */
   const [specialStartTarget, setSpecialStartTarget] = useState(null);
+  /** @type {[PreparedPhoto | null, Function]} */
   const [specialBeforePhoto, setSpecialBeforePhoto] = useState(null);
   const [specialBeforeProcessing, setSpecialBeforeProcessing] = useState(false);
   const [specialStartError, setSpecialStartError] = useState('');
 
-  // Special job complete modal state
+  // Special job complete modal state (1 required + optional 2nd after-service photo)
+  /** @type {[any, Function]} */
   const [specialCompleteTarget, setSpecialCompleteTarget] = useState(null);
+  /** @type {[PreparedPhoto | null, Function]} */
   const [specialPhoto, setSpecialPhoto] = useState(null);
+  /** @type {[PreparedPhoto | null, Function]} */
+  const [specialPhoto2, setSpecialPhoto2] = useState(null);
+  const [showSecondSpecialPhoto, setShowSecondSpecialPhoto] = useState(false);
   const [specialPhotoProcessing, setSpecialPhotoProcessing] = useState(false);
+  const [specialPhoto2Processing, setSpecialPhoto2Processing] = useState(false);
   const [specialNotes, setSpecialNotes] = useState('');
   const [specialFormError, setSpecialFormError] = useState('');
 
   // Exception / Customer Unavailable / Reschedule request modal state
+  /** @type {[any, Function]} */
   const [exceptionTarget, setExceptionTarget] = useState(null);
   const [excReason, setExcReason] = useState('customer_unavailable');
   const [excRemarks, setExcRemarks] = useState('');
@@ -47,9 +97,9 @@ export default function JobsPage() {
 
   const dccJobs = roster?.dailyCarCleaning || [];
   const otherJobs = roster?.otherJobs || [];
-  const hasOtherRoles = (staff?.serviceCapabilities || []).some((c) =>
-    ['car_washing', 'solar_cleaning', 'detailing', 'car_wash', 'solar'].includes(String(c).toLowerCase())
-  ) || otherJobs.length > 0;
+  const hasOtherRoles =
+    (staff?.serviceCapabilities || []).some((c) => NON_DCC_CAPABILITIES.has(String(c).toLowerCase())) ||
+    otherJobs.length > 0;
 
   const queueByVehicle = useMemo(() => {
     const m = new Map();
@@ -71,7 +121,7 @@ export default function JobsPage() {
     const q = search.trim().toLowerCase();
     if (!q) return dccJobs;
     return dccJobs.filter((j) =>
-      `${j.customerName || ''} ${j.vehicle || ''} ${j.address || ''}`.toLowerCase().includes(q)
+      `${j.customerName || ''} ${j.vehicle || ''} ${j.address || ''} ${j.parkingDetails || ''}`.toLowerCase().includes(q)
     );
   }, [dccJobs, search]);
 
@@ -83,7 +133,9 @@ export default function JobsPage() {
     );
   }, [otherJobs, search]);
 
+  /** @param {any} job */
   function openDccModal(job) {
+    prewarmSoftGps();
     setDccTarget(job);
     setDccPhoto(null);
     setDccPhotoProcessing(false);
@@ -99,7 +151,9 @@ export default function JobsPage() {
     setDccFormError('');
   }
 
+  /** @param {any} job */
   function openSpecialStartModal(job) {
+    prewarmSoftGps();
     setSpecialStartTarget(job);
     setSpecialBeforePhoto(null);
     setSpecialBeforeProcessing(false);
@@ -112,10 +166,15 @@ export default function JobsPage() {
     setSpecialStartError('');
   }
 
+  /** @param {any} job */
   function openSpecialCompleteModal(job) {
+    prewarmSoftGps();
     setSpecialCompleteTarget(job);
     setSpecialPhoto(null);
+    setSpecialPhoto2(null);
+    setShowSecondSpecialPhoto(false);
     setSpecialPhotoProcessing(false);
+    setSpecialPhoto2Processing(false);
     setSpecialNotes('');
     setSpecialFormError('');
   }
@@ -126,6 +185,7 @@ export default function JobsPage() {
     setSpecialFormError('');
   }
 
+  /** @param {React.FormEvent} e */
   async function submitDccCompletion(e) {
     e.preventDefault();
     if (!dccTarget || busyJobId) return;
@@ -148,6 +208,7 @@ export default function JobsPage() {
 
     setBusyJobId(vehKey);
     try {
+      const gps = await getFastSoftGps(250);
       const completedAtDevice = new Date().toISOString();
       const notes = [carNotPresent ? dccReason : '', dccNotes.trim()].filter(Boolean).join(': ');
       const payload = {
@@ -162,6 +223,13 @@ export default function JobsPage() {
         tag: carNotPresent ? 'car_not_present' : null,
         status: carNotPresent ? 'car_not_present' : 'completed',
         notes,
+        latitude: gps.latitude,
+        longitude: gps.longitude,
+        accuracyMeters: gps.accuracyMeters,
+        punchLatitude: gps.punchLatitude,
+        punchLongitude: gps.punchLongitude,
+        punchAccuracyMeters: gps.punchAccuracyMeters,
+        punchLocationStatus: gps.punchLocationStatus,
       };
 
       const outcome = await executeOrQueue({
@@ -187,7 +255,7 @@ export default function JobsPage() {
       } else {
         toast.info('Saved locally — waiting for sync when online.');
       }
-    } catch (err) {
+    } catch (/** @type {any} */ err) {
       // Never close the dialog or advance the job when photo upload / save fails
       setDccFormError(err?.message || 'Photo upload failed. Job was not completed — please retry.');
     } finally {
@@ -195,6 +263,11 @@ export default function JobsPage() {
     }
   }
 
+  /**
+   * @param {any} job
+   * @param {string} actionName
+   * @param {string} successMsg
+   */
   async function transitionSpecialJob(job, actionName, successMsg) {
     const jId = String(job.jobId || job.id);
     if (busyJobId) return;
@@ -203,13 +276,14 @@ export default function JobsPage() {
       await postStaffAction(actionName, { jobId: jId, staffId: staff.staffId });
       toast.success(successMsg);
       queryClient.invalidateQueries({ queryKey: ['staff-data'] });
-    } catch (err) {
+    } catch (/** @type {any} */ err) {
       toast.error(err?.message || 'Action failed.');
     } finally {
       setBusyJobId(null);
     }
   }
 
+  /** @param {React.FormEvent} e */
   async function submitSpecialStart(e) {
     e.preventDefault();
     if (!specialStartTarget || busyJobId) return;
@@ -222,10 +296,19 @@ export default function JobsPage() {
     const jId = String(specialStartTarget.jobId || specialStartTarget.id);
     setBusyJobId(jId);
     try {
+      const gps = await getFastSoftGps(250);
+      /** @type {Record<string, any>} */
       const payload = {
         jobId: jId,
         staffId: staff.staffId,
         startedAtDevice: new Date().toISOString(),
+        latitude: gps.latitude,
+        longitude: gps.longitude,
+        accuracyMeters: gps.accuracyMeters,
+        punchLatitude: gps.punchLatitude,
+        punchLongitude: gps.punchLongitude,
+        punchAccuracyMeters: gps.punchAccuracyMeters,
+        punchLocationStatus: gps.punchLocationStatus,
       };
       if (specialBeforePhoto?.base64) {
         payload.photos = [{ base64: specialBeforePhoto.base64, mimeType: specialBeforePhoto.mimeType || 'image/jpeg' }];
@@ -235,13 +318,14 @@ export default function JobsPage() {
       setSpecialBeforePhoto(null);
       toast.success('Job started!');
       queryClient.invalidateQueries({ queryKey: ['staff-data'] });
-    } catch (err) {
+    } catch (/** @type {any} */ err) {
       setSpecialStartError(err?.message || 'Could not start job. Please try again.');
     } finally {
       setBusyJobId(null);
     }
   }
 
+  /** @param {React.FormEvent} e */
   async function submitSpecialCompletion(e) {
     e.preventDefault();
     if (!specialCompleteTarget || busyJobId) return;
@@ -253,7 +337,7 @@ export default function JobsPage() {
       setSpecialFormError('This job completion is already queued for sync.');
       return;
     }
-    if (specialPhotoProcessing) {
+    if (specialPhotoProcessing || specialPhoto2Processing) {
       setSpecialFormError('Please wait while your photo finishes optimizing.');
       return;
     }
@@ -264,22 +348,32 @@ export default function JobsPage() {
 
     setBusyJobId(jId);
     try {
+      const gps = await getFastSoftGps(250);
       const completedAtDevice = new Date().toISOString();
       const notes = specialNotes.trim();
-      const photoPayload = {
-        base64: specialPhoto.base64,
-        mimeType: specialPhoto.mimeType || 'image/jpeg',
-      };
+      const photosList = [
+        { base64: specialPhoto.base64, mimeType: specialPhoto.mimeType || 'image/jpeg' },
+      ];
+      if (specialPhoto2?.base64) {
+        photosList.push({ base64: specialPhoto2.base64, mimeType: specialPhoto2.mimeType || 'image/jpeg' });
+      }
       const offlinePayload = {
         jobId: jId,
         staffId: staff.staffId,
         outcome: 'completed',
-        photoBase64: photoPayload.base64,
-        mimeType: photoPayload.mimeType,
-        photos: [photoPayload],
+        photoBase64: photosList[0].base64,
+        mimeType: photosList[0].mimeType,
+        photos: photosList,
         requirePhoto: true,
         notes,
         completedAtDevice,
+        latitude: gps.latitude,
+        longitude: gps.longitude,
+        accuracyMeters: gps.accuracyMeters,
+        punchLatitude: gps.punchLatitude,
+        punchLongitude: gps.punchLongitude,
+        punchAccuracyMeters: gps.punchAccuracyMeters,
+        punchLocationStatus: gps.punchLocationStatus,
       };
 
       const outcome = await executeOrQueue({
@@ -287,11 +381,11 @@ export default function JobsPage() {
         label: `${specialCompleteTarget.customerName} (${specialCompleteTarget.serviceType || 'Job'})`,
         payload: offlinePayload,
         onlineExecutor: async (clientMutationId) => {
-          // Step 1: Upload and verify proof photo while job remains in_progress.
+          // Step 1: Upload and verify proof photo(s) while job remains in_progress.
           // If upload fails, completeSpecialJob is never invoked.
           const proofRes = await postStaffAction('uploadSpecialJobProofPhotos', {
             jobId: jId,
-            photos: [photoPayload],
+            photos: photosList,
           });
           const uploadedUrls = Array.isArray(proofRes?.afterPhotos) ? proofRes.afterPhotos : [];
           if (uploadedUrls.length === 0) {
@@ -306,6 +400,13 @@ export default function JobsPage() {
             notes,
             completedAtDevice,
             clientMutationId,
+            latitude: gps.latitude,
+            longitude: gps.longitude,
+            accuracyMeters: gps.accuracyMeters,
+            punchLatitude: gps.punchLatitude,
+            punchLongitude: gps.punchLongitude,
+            punchAccuracyMeters: gps.punchAccuracyMeters,
+            punchLocationStatus: gps.punchLocationStatus,
           });
         },
       });
@@ -316,6 +417,8 @@ export default function JobsPage() {
 
       setSpecialCompleteTarget(null);
       setSpecialPhoto(null);
+      setSpecialPhoto2(null);
+      setShowSecondSpecialPhoto(false);
       setSpecialNotes('');
       setSpecialFormError('');
       if (outcome.syncState === 'server_confirmed') {
@@ -324,7 +427,7 @@ export default function JobsPage() {
       } else {
         toast.info('Completion saved locally — waiting for sync.');
       }
-    } catch (err) {
+    } catch (/** @type {any} */ err) {
       // Fail closed: keep modal open & job in_progress so staff can fix/retry photo
       setSpecialFormError(err?.message || 'Photo upload failed. Job was not completed — please retry.');
     } finally {
@@ -332,6 +435,7 @@ export default function JobsPage() {
     }
   }
 
+  /** @param {React.FormEvent} e */
   async function submitException(e) {
     e.preventDefault();
     if (!exceptionTarget || busyJobId) return;
@@ -344,6 +448,7 @@ export default function JobsPage() {
     }
     setBusyJobId(jId);
     try {
+      const gps = await getFastSoftGps(250);
       const payload = {
         jobId: jId,
         staffId: staff.staffId,
@@ -351,6 +456,13 @@ export default function JobsPage() {
         failureReason: excReason,
         remarks: excRemarks.trim(),
         failureRemarks: excRemarks.trim(),
+        latitude: gps.latitude,
+        longitude: gps.longitude,
+        accuracyMeters: gps.accuracyMeters,
+        punchLatitude: gps.punchLatitude,
+        punchLongitude: gps.punchLongitude,
+        punchAccuracyMeters: gps.punchAccuracyMeters,
+        punchLocationStatus: gps.punchLocationStatus,
       };
 
       const outcome = await executeOrQueue({
@@ -369,11 +481,17 @@ export default function JobsPage() {
       } else {
         toast.info('Exception saved locally — waiting for sync.');
       }
-    } catch (err) {
+    } catch (/** @type {any} */ err) {
       setExceptionError(err?.message || 'Could not report exception.');
     } finally {
       setBusyJobId(null);
     }
+  }
+
+  /** @param {string | undefined} rawPhone */
+  function safeTelHref(rawPhone) {
+    const clean = String(rawPhone || '').replace(/[^\d+]/g, '');
+    return clean.length >= 7 ? `tel:${clean}` : '';
   }
 
   return (
@@ -408,7 +526,7 @@ export default function JobsPage() {
       </div>
 
       <Input
-        placeholder="Search customer, vehicle number, address..."
+        placeholder="Search customer, vehicle number, parking, address..."
         value={search}
         onChange={(e) => setSearch(e.target.value)}
       />
@@ -428,13 +546,17 @@ export default function JobsPage() {
               const syncFailed = queued?.syncStatus === 'sync_failed';
               const syncWaiting = Boolean(queued && !syncFailed);
               const st = String(job.status || '').toLowerCase();
+              const isStopped = Boolean(job.isStopped || String(job.serviceStatus || '').toLowerCase() === 'stopped');
               const isDone = st === 'completed' || st === 'verified' || job.completedToday;
               const isCarMissing = st === 'car_not_available' || job.carNotAvailable;
+              const telHref = safeTelHref(job.customerPhone || job.customerNumber || job.phone);
 
               const badgeLabel = syncFailed
                 ? 'Sync failed'
                 : syncWaiting
                 ? 'Waiting for sync'
+                : isStopped
+                ? 'Stopped'
                 : isCarMissing
                 ? 'Car Not Present'
                 : isDone
@@ -445,6 +567,8 @@ export default function JobsPage() {
                 ? 'danger'
                 : syncWaiting
                 ? 'warning'
+                : isStopped
+                ? 'neutral'
                 : isCarMissing
                 ? 'warning'
                 : isDone
@@ -455,20 +579,35 @@ export default function JobsPage() {
                 <Card key={vehKey}>
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold text-slate-500">Stop #{job.stopOrder ?? idx + 1}</div>
+                      <div className="text-xs font-semibold text-slate-500">
+                        Stop #{job.stopOrder ?? idx + 1}
+                        {job.frequency ? ` · ${job.frequency}` : ''}
+                      </div>
                       <h3 className="text-base font-bold text-slate-900 truncate">{job.customerName}</h3>
                       <div className="text-xs font-semibold text-blue-700 mt-0.5">
-                        {job.vehicle || 'Vehicle'} {job.carMake ? `· ${job.carMake}` : ''}
+                        {job.vehicle || 'Vehicle'}
+                        {job.carMake ? ` · ${job.carMake}` : ''}
+                        {job.carColor ? ` · ${job.carColor}` : ''}
                       </div>
                     </div>
                     <StatusBadge label={badgeLabel} tone={badgeTone} />
                   </div>
 
                   {job.address && <p className="text-xs text-slate-600 mt-2">{job.address}</p>}
-                  {job.instructions && (
+                  {job.parkingDetails && (
+                    <p className="text-xs text-slate-700 mt-1.5 bg-sky-50/70 px-2.5 py-1.5 rounded-xl border border-sky-100">
+                      <strong>Parking:</strong> {job.parkingDetails}
+                    </p>
+                  )}
+                  {job.instructions && job.instructions !== job.parkingDetails && (
                     <p className="text-xs text-slate-500 mt-1 bg-slate-50 p-2 rounded-xl border border-slate-100">
                       {job.instructions}
                     </p>
+                  )}
+                  {isStopped && (
+                    <div className="mt-2 p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 font-medium">
+                      Service paused/stopped: {job.stoppedReason || 'Stopped by admin — do not clean today.'}
+                    </div>
                   )}
 
                   {syncFailed && (
@@ -500,15 +639,42 @@ export default function JobsPage() {
 
                   <div className="mt-3 flex flex-wrap gap-2">
                     <Button
-                      variant={isDone || syncWaiting ? 'secondary' : 'primary'}
+                      variant={isDone || syncWaiting || isStopped ? 'secondary' : 'primary'}
                       size="md"
                       icon="photo_camera"
                       className="flex-1"
-                      disabled={Boolean(syncWaiting || isDone)}
+                      disabled={Boolean(syncWaiting || isDone || isStopped)}
                       onClick={() => openDccModal(job)}
                     >
-                      {syncWaiting ? 'Queued for Sync' : isDone ? 'Completed' : syncFailed ? 'Retake & Save Proof' : 'Capture Proof'}
+                      {isStopped
+                        ? 'Service Stopped'
+                        : syncWaiting
+                        ? 'Queued for Sync'
+                        : isDone
+                        ? 'Completed'
+                        : syncFailed
+                        ? 'Retake & Save Proof'
+                        : 'Capture Proof'}
                     </Button>
+                    {(job.photoUrl || job.vehiclePhotoUrl) && (
+                      <Button
+                        variant="secondary"
+                        size="md"
+                        icon="image"
+                        aria-label="View car or proof photo"
+                        onClick={() =>
+                          setPreviewPhoto({
+                            title: job.photoUrl ? `${job.customerName} — Proof Photo` : `${job.customerName} — Vehicle Photo`,
+                            url: job.photoUrl || job.vehiclePhotoUrl,
+                          })
+                        }
+                      />
+                    )}
+                    {telHref && (
+                      <a href={telHref}>
+                        <Button variant="secondary" size="md" icon="call" aria-label="Call customer" />
+                      </a>
+                    )}
                     {job.googleMapsUrl && /^https?:\/\//i.test(job.googleMapsUrl) && (
                       <a href={job.googleMapsUrl} target="_blank" rel="noopener noreferrer">
                         <Button variant="secondary" size="md" icon="directions" aria-label="Open map" />
@@ -531,15 +697,20 @@ export default function JobsPage() {
             const syncWaiting = Boolean(queued && !syncFailed);
             const st = String(job.status || 'assigned').toLowerCase();
             const isFinal = st === 'completed' || st === 'verified' || st === 'cancelled' || st === 'failed';
+            const telHref = safeTelHref(job.customerPhone || job.customerNumber || job.phone);
 
             return (
               <Card key={jId}>
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <div className="text-xs font-semibold uppercase text-slate-500">{job.serviceType || 'Service'}</div>
+                    <div className="text-xs font-semibold uppercase text-slate-500">
+                      {job.serviceType || 'Service'}
+                      {job.scheduledDate ? ` · ${String(job.scheduledDate).slice(0, 10)}` : ''}
+                    </div>
                     <h3 className="text-base font-bold text-slate-900">{job.customerName}</h3>
                     <div className="text-xs text-slate-600 mt-0.5">
                       {job.panelCount ? `${job.panelCount} Solar Panels` : job.vehicle || '—'}
+                      {job.carColor ? ` · ${job.carColor}` : ''}
                     </div>
                   </div>
                   <StatusBadge
@@ -559,6 +730,16 @@ export default function JobsPage() {
                 </div>
 
                 {job.address && <p className="text-xs text-slate-600 mt-2">{job.address}</p>}
+                {job.parkingDetails && (
+                  <p className="text-xs text-slate-700 mt-1.5 bg-sky-50/70 px-2.5 py-1.5 rounded-xl border border-sky-100">
+                    <strong>Location / Parking:</strong> {job.parkingDetails}
+                  </p>
+                )}
+                {(job.specialInstructions || job.instructions) && (
+                  <p className="text-xs text-slate-500 mt-1 bg-slate-50 p-2 rounded-xl border border-slate-100">
+                    {job.specialInstructions || job.instructions}
+                  </p>
+                )}
 
                 {syncFailed && (
                   <div role="alert" className="mt-2.5 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-2">
@@ -638,6 +819,16 @@ export default function JobsPage() {
                     >
                       Exception
                     </Button>
+                    {telHref && (
+                      <a href={telHref}>
+                        <Button variant="secondary" size="md" icon="call" aria-label="Call customer" />
+                      </a>
+                    )}
+                    {job.googleMapsUrl && /^https?:\/\//i.test(job.googleMapsUrl) && (
+                      <a href={job.googleMapsUrl} target="_blank" rel="noopener noreferrer">
+                        <Button variant="secondary" size="md" icon="directions" aria-label="Open map" />
+                      </a>
+                    )}
                   </div>
                 )}
               </Card>
@@ -645,6 +836,22 @@ export default function JobsPage() {
           })}
         </div>
       )}
+
+      {/* Photo Preview Lightbox Dialog */}
+      <Dialog
+        open={Boolean(previewPhoto)}
+        onClose={() => setPreviewPhoto(null)}
+        title={previewPhoto?.title || 'Photo Preview'}
+        footer={<Button variant="secondary" onClick={() => setPreviewPhoto(null)}>Close</Button>}
+      >
+        {previewPhoto?.url && (
+          <img
+            src={previewPhoto.url}
+            alt={previewPhoto.title}
+            className="w-full max-h-[60vh] object-contain rounded-2xl border border-slate-200 bg-slate-50"
+          />
+        )}
+      </Dialog>
 
       {/* DCC Proof Capture / Car Not Present Dialog */}
       <Dialog
@@ -773,7 +980,7 @@ export default function JobsPage() {
               form="special-complete-form"
               variant="success"
               loading={Boolean(busyJobId)}
-              disabled={specialPhotoProcessing}
+              disabled={specialPhotoProcessing || specialPhoto2Processing}
             >
               {isOnline ? 'Upload & Complete' : 'Queue Offline'}
             </Button>
@@ -793,6 +1000,32 @@ export default function JobsPage() {
             onProcessingChange={setSpecialPhotoProcessing}
             emptyHint="Take or select after-service photo"
           />
+
+          {!showSecondSpecialPhoto ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              icon="add_photo_alternate"
+              className="w-full"
+              onClick={() => setShowSecondSpecialPhoto(true)}
+            >
+              Add 2nd Photo (Optional)
+            </Button>
+          ) : (
+            <PhotoCaptureField
+              label="Second After-Service Photo (Optional)"
+              captureMode="environment"
+              photo={specialPhoto2}
+              onChange={(next) => {
+                setSpecialPhoto2(next);
+                if (next) setSpecialFormError('');
+              }}
+              onProcessingChange={setSpecialPhoto2Processing}
+              emptyHint="Take or select second angle photo"
+            />
+          )}
+
           <Input
             label="Completion Notes"
             value={specialNotes}

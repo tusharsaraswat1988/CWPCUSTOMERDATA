@@ -30,6 +30,8 @@ export default function TodayPage() {
     if (item.payload?.jobId) queuedByJob.set(String(item.payload.jobId), item);
   }
 
+  const isDccStopped = (j) => Boolean(j.isStopped || String(j.serviceStatus || '').toLowerCase() === 'stopped');
+
   const isDccHandled = (j) => {
     const st = String(j.status || '').toLowerCase();
     const qItem = queuedByVehicle.get(String(j.vehicleId));
@@ -46,15 +48,16 @@ export default function TodayPage() {
     );
   };
 
-  const completedDcc = dccJobs.filter(isDccHandled).length;
-  const totalDcc = dccJobs.length;
+  const activeDccJobs = dccJobs.filter((j) => !isDccStopped(j));
+  const completedDcc = activeDccJobs.filter(isDccHandled).length;
+  const totalDcc = activeDccJobs.length;
   const pct = totalDcc > 0 ? Math.round((completedDcc / totalDcc) * 100) : 0;
 
-  const nextDccStop = dccJobs.find((j) => !isDccHandled(j));
+  const nextDccStop = activeDccJobs.find((j) => !isDccHandled(j));
   const nextSpecialJob = otherJobs.find((j) => {
     const st = String(j.status || '').toLowerCase();
     const qItem = queuedByJob.get(String(j.jobId || j.id));
-    return st !== 'completed' && st !== 'verified' && st !== 'cancelled' && !(qItem && qItem.syncStatus !== 'sync_failed');
+    return st !== 'completed' && st !== 'verified' && st !== 'cancelled' && st !== 'failed' && !(qItem && qItem.syncStatus !== 'sync_failed');
   });
 
   const attRec = attQuery.data?.record || meToday?.attendance || null;
@@ -100,7 +103,7 @@ export default function TodayPage() {
               ? 'Check-in saved locally, waiting for sync'
               : 'Tap Attendance to punch in before starting field stops.'}
           </span>
-          <Link href="/attendance">
+          <Link href="/attendance" className="inline-block shrink-0">
             <Button size="sm" variant={checkedIn ? 'secondary' : 'primary'}>
               {checkedIn ? 'Attendance' : 'Check In'}
             </Button>
@@ -141,7 +144,7 @@ export default function TodayPage() {
         title="Next Actionable Stop"
         subtitle={nextDccStop ? 'Daily Car Cleaning Route' : nextSpecialJob ? 'Assigned Service Job' : 'All assigned stops handled'}
         actions={
-          <Link href="/jobs">
+          <Link href="/jobs" className="inline-block shrink-0">
             <Button size="sm" variant="ghost">All Jobs</Button>
           </Link>
         }
@@ -169,7 +172,7 @@ export default function TodayPage() {
                 {nextSpecialJob.serviceType || 'Service Job'} · {nextSpecialJob.status}
               </div>
             </div>
-            <Link href="/jobs" className="block w-full">
+            <Link href="/jobs?tab=special" className="block w-full">
               <Button variant="primary" size="lg" icon="play_arrow" className="w-full">
                 Open Assigned Job
               </Button>
@@ -187,11 +190,17 @@ export default function TodayPage() {
         title="Sync & Queue Status"
         subtitle={isOnline ? 'Connected to CWP Server' : 'Offline Mode — IndexedDB Active'}
         actions={
-          isOnline && pendingCount > 0 && (
+          failedCount > 0 ? (
+            <Link href="/jobs" className="inline-block shrink-0">
+              <Button size="sm" variant="danger">
+                Review Failed ({failedCount})
+              </Button>
+            </Link>
+          ) : isOnline && pendingCount > 0 ? (
             <Button size="sm" variant="action" loading={syncing} onClick={() => flushQueue()}>
               Sync Now ({pendingCount})
             </Button>
-          )
+          ) : null
         }
       >
         <div className="text-xs text-slate-600 space-y-1">

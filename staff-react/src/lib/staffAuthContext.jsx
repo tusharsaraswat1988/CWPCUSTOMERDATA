@@ -71,6 +71,9 @@ export function StaffAuthProvider({ children }) {
               isDccEligible: cached.isDccEligible,
               serviceCapabilities: cached.serviceCapabilities,
               weeklyOff: cached.weeklyOff,
+              dateOfJoining: cached.dateOfJoining || '',
+              email: cached.email || '',
+              photoUrl: cached.photoUrl || '',
               offlineRestored: true,
             });
             setStatus('authenticated');
@@ -125,7 +128,7 @@ export function StaffAuthProvider({ children }) {
         setStaff({
           staffId: sId,
           staffName: res.staffName || 'Field Staff',
-          staffPhone: res.staffPhone || cleanPhone,
+          staffPhone: res.staffPhone || res.phone || cleanPhone,
           designationName: res.designationName || 'Field Staff',
           isDccEligible: Boolean(res.isDccEligible),
           serviceCapabilities: res.serviceCapabilities || [],

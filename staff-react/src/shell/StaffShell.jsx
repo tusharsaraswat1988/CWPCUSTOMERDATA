@@ -37,7 +37,7 @@ export function StaffShell({ children }) {
             <button
               type="button"
               onClick={() => isOnline && pendingCount > 0 && flushQueue()}
-              className="cursor-pointer"
+              className="min-h-11 inline-flex items-center cursor-pointer"
               title={isOnline ? 'Tap to sync pending items' : 'Offline mode'}
             >
               <StatusBadge
@@ -92,7 +92,7 @@ export function StaffShell({ children }) {
                 type="button"
                 onClick={() => flushQueue()}
                 disabled={syncing}
-                className="font-bold text-blue-700 underline shrink-0 cursor-pointer"
+                className="min-h-11 inline-flex items-center px-2 font-bold text-blue-700 underline shrink-0 cursor-pointer"
               >
                 {syncing ? 'Syncing…' : 'Sync Now'}
               </button>

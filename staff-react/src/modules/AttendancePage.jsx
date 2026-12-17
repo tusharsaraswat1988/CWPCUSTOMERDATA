@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { postStaffAction, formatIstTime, getOrCreateDeviceId, getTodayIst } from '../lib/apiClient';
+import { captureSoftGps } from '../lib/geolocation';
 import { useStaffAuth } from '../lib/staffAuthContext';
 import { useSync } from '../lib/syncEngine';
 import { Button, Card, PhotoCaptureField, StatusBadge, useToast } from '../components/ui';
@@ -11,6 +12,7 @@ export default function AttendancePage() {
   const queryClient = useQueryClient();
   const toast = useToast();
 
+  /** @type {[import('../components/ui').PreparedPhoto | null, Function]} */
   const [photo, setPhoto] = useState(null);
   const [photoProcessing, setPhotoProcessing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -38,35 +40,7 @@ export default function AttendancePage() {
   const isCheckedIn = Boolean(record?.checkin_at || pendingCheckin);
   const isCheckedOut = Boolean(record?.checkout_at || pendingCheckout);
 
-  async function captureGps() {
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      setGpsStatusMsg('GPS unavailable on this browser — punch recorded without coordinates.');
-      return { latitude: null, longitude: null, accuracyMeters: null };
-    }
-    return new Promise((resolve) => {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const acc = Math.round(pos.coords.accuracy || 0);
-          setGpsStatusMsg(acc > 0 ? `GPS captured (±${acc}m)` : 'GPS captured');
-          resolve({
-            latitude: pos.coords.latitude,
-            longitude: pos.coords.longitude,
-            accuracyMeters: acc,
-          });
-        },
-        (err) => {
-          if (err && err.code === 1) {
-            setGpsStatusMsg('Location permission denied — punch recorded without GPS coordinates.');
-          } else {
-            setGpsStatusMsg('GPS signal unavailable — punch recorded without coordinates.');
-          }
-          resolve({ latitude: null, longitude: null, accuracyMeters: null });
-        },
-        { enableHighAccuracy: true, timeout: 4000, maximumAge: 60000 }
-      );
-    });
-  }
-
+  /** @param {'checkin' | 'checkout'} mode */
   async function handlePunch(mode) {
     if (submitting) return;
     setFormError('');
@@ -89,13 +63,16 @@ export default function AttendancePage() {
 
     setSubmitting(true);
     try {
-      const gps = await captureGps();
+      const gps = await captureSoftGps({ timeoutMs: 4000, maxAgeMs: 60_000 });
+      setGpsStatusMsg(gps.message);
       const action = mode === 'checkin' ? 'submitStaffCheckIn' : 'submitStaffCheckOut';
       const kind = mode === 'checkin' ? 'attendance_checkin' : 'attendance_checkout';
       const payload = {
         photoBase64: photo.base64,
         mimeType: photo.mimeType || 'image/jpeg',
-        ...gps,
+        latitude: gps.latitude,
+        longitude: gps.longitude,
+        accuracyMeters: gps.accuracyMeters,
         deviceId: getOrCreateDeviceId(),
         outsideConfirmed: mode === 'checkout' ? true : undefined,
       };
@@ -120,7 +97,7 @@ export default function AttendancePage() {
       } else {
         toast.info('Offline: Attendance punch saved locally and queued for sync.');
       }
-    } catch (err) {
+    } catch (/** @type {any} */ err) {
       setFormError(err?.message || 'Attendance punch failed. Photo or network error — please retry.');
     } finally {
       setSubmitting(false);
@@ -149,6 +126,15 @@ export default function AttendancePage() {
           />
         }
       >
+        {attQuery.isError && (
+          <div role="alert" className="mb-3 p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-2">
+            <span>Unable to verify attendance status with server ({attQuery.error?.message || 'Offline/DB unavailable'}).</span>
+            <Button size="sm" variant="secondary" onClick={() => attQuery.refetch()}>
+              Retry
+            </Button>
+          </div>
+        )}
+
         <div className="grid grid-cols-2 gap-3 text-xs">
           <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
             <div className="text-slate-500">Check-In Time</div>

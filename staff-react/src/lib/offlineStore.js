@@ -65,20 +65,31 @@ export function scrubRosterForOffline(rawData, staffKey) {
       vehicleId: j.vehicleId || j.vehicle_id || null,
       customerId: j.customerId || j.customer_id || null,
       customerName: j.customerName || j.customer_name || j.name || 'Customer',
-      customerPhone: j.customerPhone || j.phone || '',
+      customerPhone: j.customerPhone || j.customerNumber || j.phone || '',
       address: j.address || j.locationAddress || '',
       googleMapsUrl: j.googleMapsUrl || j.mapsUrl || '',
+      parkingDetails: j.parkingDetails || j.parking_details || '',
       vehicle: j.vehicle || j.registration_no || '',
       carMake: j.carMake || j.brand_or_model || '',
-      carColor: j.carColor || '',
+      carColor: j.carColor || j.car_color || '',
+      vehiclePhotoUrl: j.vehiclePhotoUrl || j.vehicle_photo_url || '',
+      photoUrl: j.photoUrl || j.photo_url || '',
+      beforePhotos: Array.isArray(j.beforePhotos) ? j.beforePhotos : [],
+      afterPhotos: Array.isArray(j.afterPhotos) ? j.afterPhotos : [],
       panelCount: j.panelCount || j.panel_count || null,
       serviceType: j.serviceType || j.service_name || j.service_category || '',
       serviceCategoryId: j.serviceCategoryId || j.service_category || '',
-      instructions: j.instructions || j.notes || j.parkingDetails || '',
+      packageType: j.packageType || '',
+      frequency: j.frequency || '',
+      instructions: j.instructions || j.specialInstructions || j.notes || j.parkingDetails || '',
       status: j.status || 'pending',
+      serviceStatus: j.serviceStatus || j.status || 'pending',
+      isStopped: Boolean(j.isStopped),
+      stoppedReason: j.stoppedReason || '',
       completedToday: Boolean(j.completedToday),
       carNotAvailable: Boolean(j.carNotAvailable || j.status === 'car_not_available'),
       stopOrder: j.stopOrder ?? j.sequenceOrder ?? null,
+      scheduledDate: j.scheduledDate || '',
       scheduledTime: j.scheduledTime || j.scheduled_time || '',
     }));
 
@@ -90,6 +101,9 @@ export function scrubRosterForOffline(rawData, staffKey) {
     workType: rawData.workType || '',
     designationName: rawData.designationName || 'Field Staff',
     weeklyOff: rawData.weeklyOff || '',
+    dateOfJoining: rawData.dateOfJoining || '',
+    email: rawData.email || '',
+    photoUrl: rawData.photoUrl || rawData.staffPhotoUrl || '',
     serviceCapabilities: Array.isArray(rawData.serviceCapabilities) ? rawData.serviceCapabilities : [],
     isDccEligible: Boolean(rawData.isDccEligible),
     dailyCarCleaning: scrubJobs(rawData.dailyCarCleaning),
@@ -140,6 +154,7 @@ export async function clearRosterCacheOnLogout(staffId) {
     else memoryFallback.roster.clear();
     return;
   }
+  /** @type {Promise<void>} */
   return new Promise((resolve) => {
     const tx = db.transaction(STORE_ROSTER, 'readwrite');
     if (staffId) tx.objectStore(STORE_ROSTER).delete(normalizeStaffKey(staffId));
@@ -230,6 +245,7 @@ export async function removeSyncItem(clientMutationId) {
     memoryFallback.queue.delete(clientMutationId);
     return;
   }
+  /** @type {Promise<void>} */
   return new Promise((resolve) => {
     const tx = db.transaction(STORE_QUEUE, 'readwrite');
     tx.objectStore(STORE_QUEUE).delete(clientMutationId);

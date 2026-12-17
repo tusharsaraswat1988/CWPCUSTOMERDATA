@@ -80,8 +80,9 @@ function encodeCanvasJpeg(img, maxDim, quality) {
 
 /**
  * Prepares a selected/captured File for upload or offline IndexedDB storage.
- * Returns { ok: true, base64, mimeType, previewUrl, originalBytes, compressedBytes }
- * or { ok: false, error }.
+ * @param {File | null | undefined} file
+ * @param {{ maxDimension?: number }} [opts]
+ * @returns {Promise<{ ok: true, base64: string, mimeType: string, previewUrl: string, originalBytes: number, compressedBytes: number } | { ok: false, error: string }>}
  */
 export async function prepareUploadPhoto(file, { maxDimension = DEFAULT_MAX_DIMENSION } = {}) {
   if (!file) {
