@@ -7881,7 +7881,21 @@ async function handleHttpRequest(req, res) {
             const svcIsActive = d.is_active !== undefined
               ? d.is_active !== false
               : !['inactive', 'retired'].includes(String(d.status || '').toLowerCase());
-            const svc = await repos.catalog.saveService({ id: d.id || null, category: d.category, name: String(d.name).trim(), description: d.description || null, price5Seater: d.price_5_seater ?? d.price5Seater ?? null, price5PlusSeater: d.price_5_plus_seater ?? d.price5PlusSeater ?? null, isActive: svcIsActive, sortOrder: d.sort_order ?? 0 });
+            const svc = await repos.catalog.saveService({
+              id: d.id || null,
+              category: d.category,
+              name: String(d.name).trim(),
+              description: d.description || null,
+              price5Seater: d.price_5_seater ?? d.price5Seater ?? null,
+              price5PlusSeater: d.price_5_plus_seater ?? d.price5PlusSeater ?? null,
+              isActive: svcIsActive,
+              sortOrder: d.sort_order ?? 0,
+              durationMinutes: d.duration_minutes ?? d.durationMinutes ?? null,
+              bufferBeforeMinutes: d.buffer_before_minutes ?? d.bufferBeforeMinutes ?? 0,
+              bufferAfterMinutes: d.buffer_after_minutes ?? d.bufferAfterMinutes ?? 0,
+              requiredTeamSize: d.required_team_size ?? d.requiredTeamSize ?? null,
+              requiredSkills: d.required_skills ?? d.requiredSkills ?? []
+            });
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: true, service: svc }));
           } catch (err) {

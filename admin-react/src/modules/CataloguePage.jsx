@@ -16,6 +16,23 @@ import {
   useToast,
 } from '../components/ui';
 
+function formatDurationLabel(mins) {
+  const n = Number(mins);
+  if (!Number.isFinite(n) || n <= 0) return 'Not Configured';
+  const h = Math.floor(n / 60);
+  const m = n % 60;
+  if (h === 0) return `${m} min`;
+  if (m === 0) return `${h} hr${h > 1 ? 's' : ''}`;
+  return `${h} hr${h > 1 ? 's' : ''} ${m} min`;
+}
+
+const SKILL_OPTIONS = [
+  { value: 'car_wash', label: 'Car Wash' },
+  { value: 'dcc', label: 'Daily Car Cleaning' },
+  { value: 'solar', label: 'Solar Cleaning' },
+  { value: 'detailing', label: 'Detailing' },
+];
+
 export default function CataloguePage() {
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -28,7 +45,22 @@ export default function CataloguePage() {
 
   // Service dialog state
   const [svcOpen, setSvcOpen] = useState(false);
-  const [svcForm, setSvcForm] = useState({ id: '', name: '', category: 'car_wash', price5Seater: '', price5PlusSeater: '', sortOrder: '0', status: 'active', description: '' });
+  const [svcForm, setSvcForm] = useState({
+    id: '',
+    name: '',
+    category: 'car_wash',
+    price5Seater: '',
+    price5PlusSeater: '',
+    sortOrder: '0',
+    status: 'active',
+    description: '',
+    durationMinutes: '',
+    bufferBeforeMinutes: '0',
+    bufferAfterMinutes: '0',
+    requiredTeamSize: '',
+    requiredSkills: [],
+  });
+  const [svcFormError, setSvcFormError] = useState('');
 
   // Addon dialog state
   const [addonOpen, setAddonOpen] = useState(false);
@@ -247,6 +279,22 @@ export default function CataloguePage() {
       },
     },
     {
+      key: 'duration',
+      label: 'Duration',
+      render: (r) => {
+        const dur = r.duration_minutes;
+        if (dur != null && Number(dur) > 0) {
+          return (
+            <div className="text-xs">
+              <span className="font-medium text-slate-900 tabular-nums">{formatDurationLabel(dur)}</span>
+              <span className="ml-1 text-slate-400">({dur}m)</span>
+            </div>
+          );
+        }
+        return <StatusBadge label="Not Configured" tone="amber" />;
+      },
+    },
+    {
       key: 'status',
       label: 'Status',
       render: (r) => {
@@ -277,7 +325,13 @@ export default function CataloguePage() {
                   sortOrder: String(r.sort_order ?? 0),
                   status: isActive ? 'active' : 'inactive',
                   description: r.description || '',
+                  durationMinutes: r.duration_minutes != null ? String(r.duration_minutes) : '',
+                  bufferBeforeMinutes: String(r.buffer_before_minutes ?? 0),
+                  bufferAfterMinutes: String(r.buffer_after_minutes ?? 0),
+                  requiredTeamSize: r.required_team_size != null ? String(r.required_team_size) : '',
+                  requiredSkills: Array.isArray(r.required_skills) ? r.required_skills : [],
                 });
+                setSvcFormError('');
                 setSvcOpen(true);
               }}
             />
@@ -336,6 +390,22 @@ export default function CataloguePage() {
       label: 'Price',
       sortable: true,
       render: (r) => formatCurrency(r.price ?? r.base_price ?? 0),
+    },
+    {
+      key: 'duration',
+      label: 'Duration',
+      render: (r) => {
+        const dur = r.duration_minutes;
+        if (dur != null && Number(dur) > 0) {
+          return (
+            <div className="text-xs">
+              <span className="font-medium text-slate-900 tabular-nums">{formatDurationLabel(dur)}</span>
+              <span className="ml-1 text-slate-400">({dur}m)</span>
+            </div>
+          );
+        }
+        return <StatusBadge label="Not Configured" tone="amber" />;
+      },
     },
     {
       key: 'status',
@@ -434,6 +504,22 @@ export default function CataloguePage() {
       ),
     },
     {
+      key: 'duration',
+      label: 'Duration',
+      render: (r) => {
+        const dur = r.duration_minutes;
+        if (dur != null && Number(dur) > 0) {
+          return (
+            <div className="text-xs">
+              <span className="font-medium text-slate-900 tabular-nums">{formatDurationLabel(dur)}</span>
+              <span className="ml-1 text-slate-400">({dur}m)</span>
+            </div>
+          );
+        }
+        return <StatusBadge label="Not Configured" tone="amber" />;
+      },
+    },
+    {
       key: 'status',
       label: 'Status',
       render: (r) => <StatusBadge label={r.status || 'draft'} tone={statusToneFor(r.status || 'draft')} dot />,
@@ -475,6 +561,22 @@ export default function CataloguePage() {
         if (r.all_cities) return <span className="text-xs font-medium text-emerald-700">All Cities</span>;
         const names = (r.city_ids || []).map((cid) => cityNameById.get(String(cid)) || cid);
         return <span className="text-xs text-slate-700">{names.length ? names.join(', ') : 'Restricted'}</span>;
+      },
+    },
+    {
+      key: 'duration',
+      label: 'Duration',
+      render: (r) => {
+        const dur = r.duration_minutes;
+        if (dur != null && Number(dur) > 0) {
+          return (
+            <div className="text-xs">
+              <span className="font-medium text-slate-900 tabular-nums">{formatDurationLabel(dur)}</span>
+              <span className="ml-1 text-slate-400">({dur}m)</span>
+            </div>
+          );
+        }
+        return <StatusBadge label="Not Configured" tone="amber" />;
       },
     },
     {
@@ -520,7 +622,22 @@ export default function CataloguePage() {
             icon="add"
             onClick={() => {
               if (activeTab === 'services') {
-                setSvcForm({ id: '', name: '', category: 'car_wash', price5Seater: '', price5PlusSeater: '', sortOrder: '0', status: 'active', description: '' });
+                setSvcForm({
+                  id: '',
+                  name: '',
+                  category: 'car_wash',
+                  price5Seater: '',
+                  price5PlusSeater: '',
+                  sortOrder: '0',
+                  status: 'active',
+                  description: '',
+                  durationMinutes: '',
+                  bufferBeforeMinutes: '0',
+                  bufferAfterMinutes: '0',
+                  requiredTeamSize: '',
+                  requiredSkills: [],
+                });
+                setSvcFormError('');
                 setSvcOpen(true);
               } else if (activeTab === 'addons') {
                 setAddonForm({ id: '', name: '', price: '', defaultQuantity: '1', status: 'active' });
@@ -638,6 +755,33 @@ export default function CataloguePage() {
           id="svc-form"
           onSubmit={(e) => {
             e.preventDefault();
+            setSvcFormError('');
+            const isActive = svcForm.status === 'active';
+            const rawDur = String(svcForm.durationMinutes ?? '').trim();
+            if (isActive && !rawDur) {
+              setSvcFormError('Default Duration is required for active schedulable services.');
+              return;
+            }
+            if (rawDur && (!/^\d+$/.test(rawDur) || Number(rawDur) <= 0 || Number(rawDur) > 1440)) {
+              setSvcFormError('Default Duration must be a whole number between 1 and 1440 minutes.');
+              return;
+            }
+            const rawBufBefore = String(svcForm.bufferBeforeMinutes ?? '0').trim() || '0';
+            const rawBufAfter = String(svcForm.bufferAfterMinutes ?? '0').trim() || '0';
+            if (!/^\d+$/.test(rawBufBefore) || Number(rawBufBefore) < 0 || Number(rawBufBefore) > 240) {
+              setSvcFormError('Buffer Before must be a whole number between 0 and 240 minutes.');
+              return;
+            }
+            if (!/^\d+$/.test(rawBufAfter) || Number(rawBufAfter) < 0 || Number(rawBufAfter) > 240) {
+              setSvcFormError('Buffer After must be a whole number between 0 and 240 minutes.');
+              return;
+            }
+            const rawTeam = String(svcForm.requiredTeamSize ?? '').trim();
+            if (rawTeam && (!/^\d+$/.test(rawTeam) || Number(rawTeam) <= 0 || Number(rawTeam) > 20)) {
+              setSvcFormError('Required Team Size must be a whole number between 1 and 20.');
+              return;
+            }
+
             const isSolar = svcForm.category === 'solar';
             saveServiceMutation.mutate({
               id: svcForm.id || undefined,
@@ -646,8 +790,13 @@ export default function CataloguePage() {
               price_5_seater: !isSolar && svcForm.price5Seater !== '' ? Number(svcForm.price5Seater) : null,
               price_5_plus_seater: !isSolar && svcForm.price5PlusSeater !== '' ? Number(svcForm.price5PlusSeater) : null,
               sort_order: Number(svcForm.sortOrder || 0),
-              is_active: svcForm.status === 'active',
+              is_active: isActive,
               description: svcForm.description.trim(),
+              duration_minutes: rawDur ? Number(rawDur) : null,
+              buffer_before_minutes: Number(rawBufBefore),
+              buffer_after_minutes: Number(rawBufAfter),
+              required_team_size: rawTeam ? Number(rawTeam) : null,
+              required_skills: svcForm.requiredSkills || [],
             });
           }}
           className="grid grid-cols-1 sm:grid-cols-2 gap-4"
@@ -713,6 +862,106 @@ export default function CataloguePage() {
             value={svcForm.description}
             onChange={(e) => setSvcForm((s) => ({ ...s, description: e.target.value }))}
           />
+
+          {/* Operational Settings */}
+          <div className="sm:col-span-2 border-t border-slate-200 pt-4 mt-1 space-y-3">
+            <div className="flex items-center justify-between">
+              <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-600">
+                Operational Settings
+              </h4>
+              {svcForm.durationMinutes && Number(svcForm.durationMinutes) > 0 ? (
+                <StatusBadge label={`Estimated Service Duration: ${formatDurationLabel(svcForm.durationMinutes)}`} tone="green" />
+              ) : (
+                <StatusBadge label="Not Configured" tone="amber" />
+              )}
+            </div>
+
+            {svcForm.status === 'active' && (!svcForm.durationMinutes || Number(svcForm.durationMinutes) <= 0) && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                Active services require a configured Default Duration before they can be scheduled.
+              </div>
+            )}
+
+            {svcFormError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                {svcFormError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Input
+                label="Default Duration (minutes)"
+                type="number"
+                min="1"
+                max="1440"
+                step="1"
+                required={svcForm.status === 'active'}
+                placeholder="e.g. 30"
+                value={svcForm.durationMinutes}
+                onChange={(e) => setSvcForm((s) => ({ ...s, durationMinutes: e.target.value }))}
+              />
+              <Input
+                label="Required Team Size (optional)"
+                type="number"
+                min="1"
+                max="20"
+                step="1"
+                placeholder="e.g. 1"
+                value={svcForm.requiredTeamSize}
+                onChange={(e) => setSvcForm((s) => ({ ...s, requiredTeamSize: e.target.value }))}
+              />
+              <Input
+                label="Buffer Before (minutes)"
+                type="number"
+                min="0"
+                max="240"
+                step="1"
+                value={svcForm.bufferBeforeMinutes}
+                onChange={(e) => setSvcForm((s) => ({ ...s, bufferBeforeMinutes: e.target.value }))}
+              />
+              <Input
+                label="Buffer After (minutes)"
+                type="number"
+                min="0"
+                max="240"
+                step="1"
+                value={svcForm.bufferAfterMinutes}
+                onChange={(e) => setSvcForm((s) => ({ ...s, bufferAfterMinutes: e.target.value }))}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                Required Skills (optional)
+              </label>
+              <div className="flex flex-wrap gap-2">
+                {SKILL_OPTIONS.map((sk) => {
+                  const checked = (svcForm.requiredSkills || []).includes(sk.value);
+                  return (
+                    <label
+                      key={sk.value}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs cursor-pointer transition-colors ${
+                        checked ? 'border-blue-500 bg-blue-50 text-blue-700 font-medium' : 'border-slate-200 bg-white text-slate-600'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        className="rounded border-slate-300"
+                        checked={checked}
+                        onChange={(e) => {
+                          const next = e.target.checked
+                            ? [...(svcForm.requiredSkills || []), sk.value]
+                            : (svcForm.requiredSkills || []).filter((v) => v !== sk.value);
+                          setSvcForm((s) => ({ ...s, requiredSkills: next }));
+                        }}
+                      />
+                      {sk.label}
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
         </form>
       </Dialog>
 

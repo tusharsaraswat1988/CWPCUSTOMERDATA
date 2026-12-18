@@ -5,6 +5,7 @@ const { sendSuccess, sendError, readJsonBody } = require('./apiResponse');
 const orgScopeService = require('../../services/orgScopeService');
 const operationalCalendarService = require('../../services/operationalCalendarService');
 const slotCapacityService = require('../../services/slotCapacityService');
+const entitlementEligibilityService = require('../../services/entitlementEligibilityService');
 const unifiedBookingService = require('../../services/unifiedBookingService');
 const entitlementService = require('../../services/entitlementService');
 const defaultDb = require('../../db');
@@ -49,10 +50,216 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
         : r.rows.filter((row) => {
             if (scope.role === 'customer') return scope.customerId && String(row.customer_id) === String(scope.customerId);
             if (scope.businessUnitIds && scope.businessUnitIds.size > 0 && row.business_unit_id && !scope.businessUnitIds.has(String(row.business_unit_id))) {
-              return false;
+              // GET /api/v1/bookings/:bookingId/entitlements
+  const entMatch = subPath.match(/^\/([^/]+)\/entitlements$/);
+  if (method === 'GET' && entMatch) {
+    orgScopeService.assertPermission(scope, 'org.read');
+    const bookingId = decodeURIComponent(entMatch[1]);
+    const targetDate = (query && query.get('date')) || operationalCalendarService.formatIstDate();
+    if (usePg) {
+      const summary = await entitlementEligibilityService.getBookingEntitlementSummary(db, bookingId, targetDate);
+      if (summary.booking.business_unit_id) {
+        orgScopeService.assertBusinessUnitAccess(scope, summary.booking.business_unit_id);
+      }
+      return sendSuccess(res, summary);
+    }
+    return sendError(res, 'PostgreSQL required for entitlement summary', 503, 'PG_REQUIRED');
+  }
+
+  // POST /api/v1/bookings/:bookingId/visits/schedule
+  const schedMatch = subPath.match(/^\/([^/]+)\/visits\/schedule$/);
+  if (method === 'POST' && schedMatch) {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const bookingId = decodeURIComponent(schedMatch[1]);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    if (!body.consumableId || !body.scheduledDate || !body.scheduledTime) {
+      return sendError(res, 'consumableId, scheduledDate, and scheduledTime are required', 400, 'VALIDATION_ERROR');
+    }
+    if (usePg) {
+      const result = await entitlementEligibilityService.scheduleServiceVisit(db, {
+        bookingId,
+        consumableId: body.consumableId,
+        scheduledDate: body.scheduledDate,
+        scheduledTime: body.scheduledTime,
+        staffId: body.staffId || null,
+        notes: body.notes || null,
+        idempotencyKey: body.idempotencyKey || null,
+        actor: actorName
+      });
+      return sendSuccess(res, result, 201);
+    }
+    return sendError(res, 'PostgreSQL required for visit scheduling', 503, 'PG_REQUIRED');
+  }
+
+  // POST /api/v1/bookings/visits/:visitId/start
+  const startMatch = subPath.match(/^\/visits\/([^/]+)\/start$/);
+  if (method === 'POST' && startMatch) {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const visitId = decodeURIComponent(startMatch[1]);
+    if (usePg) {
+      const visit = await entitlementEligibilityService.startServiceVisit(db, { serviceJobId: visitId, actor: actorName });
+      return sendSuccess(res, { visit });
+    }
+    return sendError(res, 'PostgreSQL required', 503, 'PG_REQUIRED');
+  }
+
+  // POST /api/v1/bookings/visits/:visitId/complete
+  const compMatch = subPath.match(/^\/visits\/([^/]+)\/complete$/);
+  if (method === 'POST' && compMatch) {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const visitId = decodeURIComponent(compMatch[1]);
+    if (usePg) {
+      const visit = await entitlementEligibilityService.completeServiceVisit(db, { serviceJobId: visitId, actor: actorName });
+      return sendSuccess(res, { visit });
+    }
+    return sendError(res, 'PostgreSQL required', 503, 'PG_REQUIRED');
+  }
+
+  // POST /api/v1/bookings/visits/:visitId/cancel
+  const cancelVisitMatch = subPath.match(/^\/visits\/([^/]+)\/cancel$/);
+  if (method === 'POST' && cancelVisitMatch) {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const visitId = decodeURIComponent(cancelVisitMatch[1]);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    if (usePg) {
+      const visit = await entitlementEligibilityService.cancelServiceVisit(db, {
+        serviceJobId: visitId,
+        reason: body.reason || null,
+        actor: actorName
+      });
+      return sendSuccess(res, { visit });
+    }
+    return sendError(res, 'PostgreSQL required', 503, 'PG_REQUIRED');
+  }
+
+  // POST /api/v1/bookings/visits/:visitId/reschedule
+  const reschedMatch = subPath.match(/^\/visits\/([^/]+)\/reschedule$/);
+  if (method === 'POST' && reschedMatch) {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const visitId = decodeURIComponent(reschedMatch[1]);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    if (!body.newDate || !body.newTime) {
+      return sendError(res, 'newDate and newTime are required', 400, 'VALIDATION_ERROR');
+    }
+    if (usePg) {
+      const visit = await entitlementEligibilityService.rescheduleServiceVisit(db, {
+        serviceJobId: visitId,
+        newDate: body.newDate,
+        newTime: body.newTime,
+        actor: actorName
+      });
+      return sendSuccess(res, { visit });
+    }
+    return sendError(res, 'PostgreSQL required', 503, 'PG_REQUIRED');
+  }
+
+  return false;
             }
             if (scope.cityIds && scope.cityIds.size > 0 && row.city_id && !scope.cityIds.has(String(row.city_id))) {
-              return false;
+              // GET /api/v1/bookings/:bookingId/entitlements
+  const entMatch = subPath.match(/^\/([^/]+)\/entitlements$/);
+  if (method === 'GET' && entMatch) {
+    orgScopeService.assertPermission(scope, 'org.read');
+    const bookingId = decodeURIComponent(entMatch[1]);
+    const targetDate = (query && query.get('date')) || operationalCalendarService.formatIstDate();
+    if (usePg) {
+      const summary = await entitlementEligibilityService.getBookingEntitlementSummary(db, bookingId, targetDate);
+      if (summary.booking.business_unit_id) {
+        orgScopeService.assertBusinessUnitAccess(scope, summary.booking.business_unit_id);
+      }
+      return sendSuccess(res, summary);
+    }
+    return sendError(res, 'PostgreSQL required for entitlement summary', 503, 'PG_REQUIRED');
+  }
+
+  // POST /api/v1/bookings/:bookingId/visits/schedule
+  const schedMatch = subPath.match(/^\/([^/]+)\/visits\/schedule$/);
+  if (method === 'POST' && schedMatch) {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const bookingId = decodeURIComponent(schedMatch[1]);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    if (!body.consumableId || !body.scheduledDate || !body.scheduledTime) {
+      return sendError(res, 'consumableId, scheduledDate, and scheduledTime are required', 400, 'VALIDATION_ERROR');
+    }
+    if (usePg) {
+      const result = await entitlementEligibilityService.scheduleServiceVisit(db, {
+        bookingId,
+        consumableId: body.consumableId,
+        scheduledDate: body.scheduledDate,
+        scheduledTime: body.scheduledTime,
+        staffId: body.staffId || null,
+        notes: body.notes || null,
+        idempotencyKey: body.idempotencyKey || null,
+        actor: actorName
+      });
+      return sendSuccess(res, result, 201);
+    }
+    return sendError(res, 'PostgreSQL required for visit scheduling', 503, 'PG_REQUIRED');
+  }
+
+  // POST /api/v1/bookings/visits/:visitId/start
+  const startMatch = subPath.match(/^\/visits\/([^/]+)\/start$/);
+  if (method === 'POST' && startMatch) {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const visitId = decodeURIComponent(startMatch[1]);
+    if (usePg) {
+      const visit = await entitlementEligibilityService.startServiceVisit(db, { serviceJobId: visitId, actor: actorName });
+      return sendSuccess(res, { visit });
+    }
+    return sendError(res, 'PostgreSQL required', 503, 'PG_REQUIRED');
+  }
+
+  // POST /api/v1/bookings/visits/:visitId/complete
+  const compMatch = subPath.match(/^\/visits\/([^/]+)\/complete$/);
+  if (method === 'POST' && compMatch) {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const visitId = decodeURIComponent(compMatch[1]);
+    if (usePg) {
+      const visit = await entitlementEligibilityService.completeServiceVisit(db, { serviceJobId: visitId, actor: actorName });
+      return sendSuccess(res, { visit });
+    }
+    return sendError(res, 'PostgreSQL required', 503, 'PG_REQUIRED');
+  }
+
+  // POST /api/v1/bookings/visits/:visitId/cancel
+  const cancelVisitMatch = subPath.match(/^\/visits\/([^/]+)\/cancel$/);
+  if (method === 'POST' && cancelVisitMatch) {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const visitId = decodeURIComponent(cancelVisitMatch[1]);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    if (usePg) {
+      const visit = await entitlementEligibilityService.cancelServiceVisit(db, {
+        serviceJobId: visitId,
+        reason: body.reason || null,
+        actor: actorName
+      });
+      return sendSuccess(res, { visit });
+    }
+    return sendError(res, 'PostgreSQL required', 503, 'PG_REQUIRED');
+  }
+
+  // POST /api/v1/bookings/visits/:visitId/reschedule
+  const reschedMatch = subPath.match(/^\/visits\/([^/]+)\/reschedule$/);
+  if (method === 'POST' && reschedMatch) {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const visitId = decodeURIComponent(reschedMatch[1]);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    if (!body.newDate || !body.newTime) {
+      return sendError(res, 'newDate and newTime are required', 400, 'VALIDATION_ERROR');
+    }
+    if (usePg) {
+      const visit = await entitlementEligibilityService.rescheduleServiceVisit(db, {
+        serviceJobId: visitId,
+        newDate: body.newDate,
+        newTime: body.newTime,
+        actor: actorName
+      });
+      return sendSuccess(res, { visit });
+    }
+    return sendError(res, 'PostgreSQL required', 503, 'PG_REQUIRED');
+  }
+
+  return false;
             }
             return true;
           });
@@ -68,22 +275,91 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     const cityId = query && query.get('cityId');
     const zoneId = query && query.get('zoneId');
     let businessUnitId = query && query.get('businessUnitId');
-    const durationMinutes = Number((query && query.get('durationMinutes')) || 30);
+    const serviceId = query && query.get('serviceId');
+    let durationMinutes = query && query.get('durationMinutes') ? Number(query.get('durationMinutes')) : null;
+    let bufferBeforeMinutes = 0;
+    let bufferAfterMinutes = 0;
     if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
     if (cityId) orgScopeService.assertCityAccess(scope, cityId, businessUnitId || null);
     if (!businessUnitId && !scope.isSuperadmin && scope.businessUnitIds?.size === 1) {
       businessUnitId = Array.from(scope.businessUnitIds)[0];
     }
     if (usePg) {
+      if (serviceId) {
+        const svcRes = await db.query(
+          `SELECT duration_minutes, buffer_before_minutes, buffer_after_minutes FROM public.services WHERE id = $1 LIMIT 1`,
+          [serviceId]
+        );
+        if (svcRes.rows[0]) {
+          durationMinutes = svcRes.rows[0].duration_minutes;
+          bufferBeforeMinutes = Number(svcRes.rows[0].buffer_before_minutes || 0);
+          bufferAfterMinutes = Number(svcRes.rows[0].buffer_after_minutes || 0);
+        }
+      }
       const [oh, closures, reservations] = await Promise.all([
         bookingPg.getOperatingHours({ businessUnitId, cityId, zoneId }),
         bookingPg.listClosures({ businessUnitId, cityId, startDate: dateStr, endDate: dateStr }),
         bookingPg.listSlotReservations({ businessUnitId, cityId, zoneId, slotDate: dateStr })
       ]);
-      return sendSuccess(res, { date: dateStr, operatingHours: oh, closures, reservations, durationMinutes, persistenceMode: 'postgresql' });
+      const computed = slotCapacityService.computeAvailableSlotsFromDb({
+        dateStr,
+        config: oh,
+        closures,
+        reservations,
+        durationMinutes,
+        bufferBeforeMinutes,
+        bufferAfterMinutes
+      });
+      return sendSuccess(res, {
+        date: dateStr,
+        ...computed,
+        operatingHours: oh,
+        closures,
+        reservations,
+        persistenceMode: 'postgresql'
+      });
     }
-    const result = slots.getAvailableSlots({ businessUnitId, cityId, zoneId, dateStr, durationMinutes });
+    const result = slots.getAvailableSlots({ businessUnitId, cityId, zoneId, dateStr, durationMinutes: durationMinutes || 30 });
     return sendSuccess(res, result);
+  }
+
+  // GET /api/v1/bookings/calendar/history
+  if (method === 'GET' && subPath === '/calendar/history') {
+    orgScopeService.assertPermission(scope, 'org.read');
+    if (usePg) {
+      const r = await db.query(
+        `SELECT * FROM public.operating_calendar_audit_logs ORDER BY created_at DESC LIMIT 50`
+      );
+      return sendSuccess(res, { history: r.rows });
+    }
+    return sendSuccess(res, { history: [] });
+  }
+
+  // POST /api/v1/bookings/calendar/closures/preview
+  if (method === 'POST' && subPath === '/calendar/closures/preview') {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const startDate = String(body.startDate || body.start_date || '').slice(0, 10);
+    const endDate = String(body.endDate || body.end_date || startDate).slice(0, 10);
+    if (!startDate || endDate < startDate) {
+      return sendError(res, 'Valid startDate and endDate (>= startDate) are required', 400, 'INVALID_DATE_RANGE');
+    }
+    if (usePg) {
+      const r = await db.query(
+        `SELECT id, slot_date, slot_time, duration_minutes, status, booking_id
+         FROM public.slot_reservations
+         WHERE slot_date >= $1::date AND slot_date <= $2::date
+           AND status IN ('reserved', 'confirmed')
+         ORDER BY slot_date ASC, slot_time ASC`,
+        [startDate, endDate]
+      );
+      return sendSuccess(res, {
+        affectedCount: r.rows.length,
+        affectedReservations: r.rows,
+        requiresConfirmation: r.rows.length > 0
+      });
+    }
+    return sendSuccess(res, { affectedCount: 0, affectedReservations: [], requiresConfirmation: false });
   }
 
   // POST /api/v1/bookings/calendar/config
@@ -279,6 +555,109 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     }
     const booking = bookings.cancelBooking(bookingId, { reason: body.reason, actor: actorName, scope });
     return sendSuccess(res, { booking });
+  }
+
+  // GET /api/v1/bookings/:bookingId/entitlements
+  const entMatch = subPath.match(/^\/([^/]+)\/entitlements$/);
+  if (method === 'GET' && entMatch) {
+    orgScopeService.assertPermission(scope, 'org.read');
+    const bookingId = decodeURIComponent(entMatch[1]);
+    const targetDate = (query && query.get('date')) || operationalCalendarService.formatIstDate();
+    if (usePg) {
+      const summary = await entitlementEligibilityService.getBookingEntitlementSummary(db, bookingId, targetDate);
+      if (summary.booking.business_unit_id) {
+        orgScopeService.assertBusinessUnitAccess(scope, summary.booking.business_unit_id);
+      }
+      return sendSuccess(res, summary);
+    }
+    return sendError(res, 'PostgreSQL required for entitlement summary', 503, 'PG_REQUIRED');
+  }
+
+  // POST /api/v1/bookings/:bookingId/visits/schedule
+  const schedMatch = subPath.match(/^\/([^/]+)\/visits\/schedule$/);
+  if (method === 'POST' && schedMatch) {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const bookingId = decodeURIComponent(schedMatch[1]);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    if (!body.consumableId || !body.scheduledDate || !body.scheduledTime) {
+      return sendError(res, 'consumableId, scheduledDate, and scheduledTime are required', 400, 'VALIDATION_ERROR');
+    }
+    if (usePg) {
+      const result = await entitlementEligibilityService.scheduleServiceVisit(db, {
+        bookingId,
+        consumableId: body.consumableId,
+        scheduledDate: body.scheduledDate,
+        scheduledTime: body.scheduledTime,
+        staffId: body.staffId || null,
+        notes: body.notes || null,
+        idempotencyKey: body.idempotencyKey || null,
+        actor: actorName
+      });
+      return sendSuccess(res, result, 201);
+    }
+    return sendError(res, 'PostgreSQL required for visit scheduling', 503, 'PG_REQUIRED');
+  }
+
+  // POST /api/v1/bookings/visits/:visitId/start
+  const startMatch = subPath.match(/^\/visits\/([^/]+)\/start$/);
+  if (method === 'POST' && startMatch) {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const visitId = decodeURIComponent(startMatch[1]);
+    if (usePg) {
+      const visit = await entitlementEligibilityService.startServiceVisit(db, { serviceJobId: visitId, actor: actorName });
+      return sendSuccess(res, { visit });
+    }
+    return sendError(res, 'PostgreSQL required', 503, 'PG_REQUIRED');
+  }
+
+  // POST /api/v1/bookings/visits/:visitId/complete
+  const compMatch = subPath.match(/^\/visits\/([^/]+)\/complete$/);
+  if (method === 'POST' && compMatch) {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const visitId = decodeURIComponent(compMatch[1]);
+    if (usePg) {
+      const visit = await entitlementEligibilityService.completeServiceVisit(db, { serviceJobId: visitId, actor: actorName });
+      return sendSuccess(res, { visit });
+    }
+    return sendError(res, 'PostgreSQL required', 503, 'PG_REQUIRED');
+  }
+
+  // POST /api/v1/bookings/visits/:visitId/cancel
+  const cancelVisitMatch = subPath.match(/^\/visits\/([^/]+)\/cancel$/);
+  if (method === 'POST' && cancelVisitMatch) {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const visitId = decodeURIComponent(cancelVisitMatch[1]);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    if (usePg) {
+      const visit = await entitlementEligibilityService.cancelServiceVisit(db, {
+        serviceJobId: visitId,
+        reason: body.reason || null,
+        actor: actorName
+      });
+      return sendSuccess(res, { visit });
+    }
+    return sendError(res, 'PostgreSQL required', 503, 'PG_REQUIRED');
+  }
+
+  // POST /api/v1/bookings/visits/:visitId/reschedule
+  const reschedMatch = subPath.match(/^\/visits\/([^/]+)\/reschedule$/);
+  if (method === 'POST' && reschedMatch) {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const visitId = decodeURIComponent(reschedMatch[1]);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    if (!body.newDate || !body.newTime) {
+      return sendError(res, 'newDate and newTime are required', 400, 'VALIDATION_ERROR');
+    }
+    if (usePg) {
+      const visit = await entitlementEligibilityService.rescheduleServiceVisit(db, {
+        serviceJobId: visitId,
+        newDate: body.newDate,
+        newTime: body.newTime,
+        actor: actorName
+      });
+      return sendSuccess(res, { visit });
+    }
+    return sendError(res, 'PostgreSQL required', 503, 'PG_REQUIRED');
   }
 
   return false;

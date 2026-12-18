@@ -11,6 +11,90 @@
 const db = require('../index');
 
 const ALLOWED_CATEGORIES = ['dcc', 'car_wash', 'solar', 'detailing'];
+const ALLOWED_SKILLS = ['dcc', 'car_wash', 'solar', 'detailing'];
+const MAX_DURATION_MINUTES = 1440;
+const MAX_BUFFER_MINUTES = 240;
+const MAX_TEAM_SIZE = 20;
+
+function parseStrictInt(val, fieldLabel) {
+  if (typeof val === 'boolean') {
+    throw new Error(`${fieldLabel} must be a whole number.`);
+  }
+  const str = String(val).trim();
+  if (!/^-?\d+$/.test(str)) {
+    throw new Error(`${fieldLabel} must be a whole number (decimals and text are not allowed).`);
+  }
+  const num = Number(str);
+  if (!Number.isSafeInteger(num)) {
+    throw new Error(`${fieldLabel} is out of range.`);
+  }
+  return num;
+}
+
+function validateServiceOperationalSettings({
+  durationMinutes = null,
+  bufferBeforeMinutes = 0,
+  bufferAfterMinutes = 0,
+  requiredTeamSize = null,
+  requiredSkills = [],
+  isActive = true
+} = {}) {
+  let dur = null;
+  if (durationMinutes !== undefined && durationMinutes !== null && durationMinutes !== '') {
+    dur = parseStrictInt(durationMinutes, 'Default duration');
+    if (dur <= 0 || dur > MAX_DURATION_MINUTES) {
+      throw new Error(`Default duration must be between 1 and ${MAX_DURATION_MINUTES} minutes.`);
+    }
+  } else if (isActive) {
+    throw new Error('Default duration (in minutes) is required for active schedulable services.');
+  }
+
+  let bufBefore = 0;
+  if (bufferBeforeMinutes !== undefined && bufferBeforeMinutes !== null && bufferBeforeMinutes !== '') {
+    bufBefore = parseStrictInt(bufferBeforeMinutes, 'Buffer before');
+    if (bufBefore < 0 || bufBefore > MAX_BUFFER_MINUTES) {
+      throw new Error(`Buffer before must be between 0 and ${MAX_BUFFER_MINUTES} minutes.`);
+    }
+  }
+
+  let bufAfter = 0;
+  if (bufferAfterMinutes !== undefined && bufferAfterMinutes !== null && bufferAfterMinutes !== '') {
+    bufAfter = parseStrictInt(bufferAfterMinutes, 'Buffer after');
+    if (bufAfter < 0 || bufAfter > MAX_BUFFER_MINUTES) {
+      throw new Error(`Buffer after must be between 0 and ${MAX_BUFFER_MINUTES} minutes.`);
+    }
+  }
+
+  let teamSize = null;
+  if (requiredTeamSize !== undefined && requiredTeamSize !== null && requiredTeamSize !== '') {
+    teamSize = parseStrictInt(requiredTeamSize, 'Required team size');
+    if (teamSize <= 0 || teamSize > MAX_TEAM_SIZE) {
+      throw new Error(`Required team size must be between 1 and ${MAX_TEAM_SIZE}.`);
+    }
+  }
+
+  let skills = [];
+  if (Array.isArray(requiredSkills)) {
+    skills = Array.from(new Set(
+      requiredSkills
+        .map((s) => String(s || '').trim().toLowerCase())
+        .filter(Boolean)
+    ));
+    for (const sk of skills) {
+      if (!ALLOWED_SKILLS.includes(sk)) {
+        throw new Error(`Invalid required skill '${sk}'. Allowed: ${ALLOWED_SKILLS.join(', ')}`);
+      }
+    }
+  }
+
+  return {
+    durationMinutes: dur,
+    bufferBeforeMinutes: bufBefore,
+    bufferAfterMinutes: bufAfter,
+    requiredTeamSize: teamSize,
+    requiredSkills: skills
+  };
+}
 
 function toNum(v) {
   return (v !== null && v !== undefined && v !== '') ? Number(v) : null;
@@ -18,10 +102,17 @@ function toNum(v) {
 
 function normalizeServiceRow(row) {
   if (!row) return null;
+  const dur = toNum(row.duration_minutes);
   return {
     ...row,
     price_5_seater: toNum(row.price_5_seater),
-    price_5_plus_seater: toNum(row.price_5_plus_seater)
+    price_5_plus_seater: toNum(row.price_5_plus_seater),
+    duration_minutes: dur,
+    buffer_before_minutes: toNum(row.buffer_before_minutes) ?? 0,
+    buffer_after_minutes: toNum(row.buffer_after_minutes) ?? 0,
+    required_team_size: toNum(row.required_team_size),
+    required_skills: Array.isArray(row.required_skills) ? row.required_skills : [],
+    duration_status: dur !== null && dur > 0 ? 'configured' : 'not_configured'
   };
 }
 
@@ -86,7 +177,12 @@ async function saveService({
   price5Seater = null,
   price5PlusSeater = null,
   isActive = true,
-  sortOrder = 0
+  sortOrder = 0,
+  durationMinutes = null,
+  bufferBeforeMinutes = 0,
+  bufferAfterMinutes = 0,
+  requiredTeamSize = null,
+  requiredSkills = []
 }, client = null) {
   const runner = client || db;
   const cleanCat = String(category || '').trim().toLowerCase();
@@ -95,6 +191,15 @@ async function saveService({
   }
   const cleanName = String(name || '').trim();
   if (!cleanName) throw new Error('Service name is required.');
+
+  const ops = validateServiceOperationalSettings({
+    durationMinutes,
+    bufferBeforeMinutes,
+    bufferAfterMinutes,
+    requiredTeamSize,
+    requiredSkills,
+    isActive: Boolean(isActive)
+  });
 
   const p5 = price5Seater !== undefined && price5Seater !== null && price5Seater !== '' ? Number(price5Seater) : null;
   const p5p = price5PlusSeater !== undefined && price5PlusSeater !== null && price5PlusSeater !== '' ? Number(price5PlusSeater) : null;
@@ -109,20 +214,32 @@ async function saveService({
            price_5_plus_seater = $6,
            is_active = $7,
            sort_order = $8,
+           duration_minutes = $9,
+           buffer_before_minutes = $10,
+           buffer_after_minutes = $11,
+           required_team_size = $12,
+           required_skills = $13,
            updated_at = CURRENT_TIMESTAMP
        WHERE id = $1
        RETURNING *`,
-      [id, cleanCat, cleanName, description || null, p5, p5p, Boolean(isActive), Number(sortOrder) || 0]
+      [
+        id, cleanCat, cleanName, description || null, p5, p5p, Boolean(isActive), Number(sortOrder) || 0,
+        ops.durationMinutes, ops.bufferBeforeMinutes, ops.bufferAfterMinutes, ops.requiredTeamSize, ops.requiredSkills
+      ]
     );
     return normalizeServiceRow(res.rows[0] || null);
   }
 
   const res = await runner.query(
     `INSERT INTO public.services (
-       category, name, description, price_5_seater, price_5_plus_seater, is_active, sort_order
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+       category, name, description, price_5_seater, price_5_plus_seater, is_active, sort_order,
+       duration_minutes, buffer_before_minutes, buffer_after_minutes, required_team_size, required_skills
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
      RETURNING *`,
-    [cleanCat, cleanName, description || null, p5, p5p, Boolean(isActive), Number(sortOrder) || 0]
+    [
+      cleanCat, cleanName, description || null, p5, p5p, Boolean(isActive), Number(sortOrder) || 0,
+      ops.durationMinutes, ops.bufferBeforeMinutes, ops.bufferAfterMinutes, ops.requiredTeamSize, ops.requiredSkills
+    ]
   );
   return normalizeServiceRow(res.rows[0]);
 }
@@ -505,6 +622,7 @@ module.exports = {
   findAllServices,
   findServiceById,
   saveService,
+  validateServiceOperationalSettings,
   deleteService,
   findAllPackages,
   findPackageById,

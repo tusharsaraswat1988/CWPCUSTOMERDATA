@@ -33,12 +33,137 @@ function addDaysIst(dateStr, days) {
 }
 
 function parseTimeMinutes(hhmm) {
-  const m = String(hhmm || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  const m = String(hhmm || '').trim().match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
   if (!m) return null;
   const h = Number(m[1]);
   const min = Number(m[2]);
   if (h < 0 || h > 23 || min < 0 || min > 59) return null;
   return h * 60 + min;
+}
+
+function validateWorkingWindows(windows = []) {
+  if (!Array.isArray(windows)) {
+    throw new Error('Working windows must be an array');
+  }
+  const parsed = windows.map((w, idx) => {
+    const startMin = parseTimeMinutes(w.open || w.start);
+    const endMin = parseTimeMinutes(w.close || w.end);
+    if (startMin === null || endMin === null) {
+      throw new Error(`Invalid time format in window #${idx + 1}`);
+    }
+    if (endMin <= startMin) {
+      throw new Error(`Closing time must be later than opening time in window #${idx + 1}`);
+    }
+    return { startMin, endMin };
+  });
+  parsed.sort((a, b) => a.startMin - b.startMin);
+  for (let i = 1; i < parsed.length; i++) {
+    if (parsed[i].startMin < parsed[i - 1].endMin) {
+      throw new Error('Overlapping working windows are not allowed');
+    }
+  }
+  return parsed;
+}
+
+function subtractUnavailableWindows(openWindows = [], closedWindows = []) {
+  let result = openWindows.map((w) => ({ startMin: w.startMin, endMin: w.endMin }));
+  for (const cw of closedWindows) {
+    const next = [];
+    for (const ow of result) {
+      if (cw.endMin <= ow.startMin || cw.startMin >= ow.endMin) {
+        next.push(ow);
+      } else {
+        if (cw.startMin > ow.startMin) {
+          next.push({ startMin: ow.startMin, endMin: cw.startMin });
+        }
+        if (cw.endMin < ow.endMin) {
+          next.push({ startMin: cw.endMin, endMin: ow.endMin });
+        }
+      }
+    }
+    result = next;
+  }
+  return result.filter((w) => w.endMin > w.startMin);
+}
+
+function resolveDayWindows({ dateStr, config, closures = [] }) {
+  if (!config) {
+    return { isOpen: false, reason: 'NO_OPERATING_HOURS_CONFIGURED', windows: [], closurePolicy: null };
+  }
+  const dow = getDayOfWeekIst(dateStr);
+  const activeClosures = (closures || []).filter(
+    (c) => (c.status || 'active') === 'active' && dateStr >= String(c.start_date || c.startDate).slice(0, 10) && dateStr <= String(c.end_date || c.endDate).slice(0, 10)
+  );
+
+  const specialDay = activeClosures.find((c) => c.is_special_working_day || c.isSpecialWorkingDay);
+  const fullClosure = activeClosures.find(
+    (c) => !(c.is_special_working_day || c.isSpecialWorkingDay) && (c.closure_type || c.closureType || 'full_day') !== 'partial_day'
+  );
+
+  if (fullClosure && !specialDay) {
+    return {
+      isOpen: false,
+      reason: fullClosure.reason || fullClosure.closure_name || 'closure',
+      closurePolicy: fullClosure.closure_policy || fullClosure.closurePolicy || 'exclude',
+      windows: []
+    };
+  }
+
+  let baseWindows = [];
+  if (specialDay) {
+    const sw = specialDay.special_windows_json || specialDay.specialWindows || [];
+    if (Array.isArray(sw) && sw.length > 0) {
+      baseWindows = validateWorkingWindows(sw);
+    } else {
+      const openMin = parseTimeMinutes(config.open_time || config.openTime);
+      const closeMin = parseTimeMinutes(config.close_time || config.closeTime);
+      if (openMin !== null && closeMin !== null && closeMin > openMin) {
+        baseWindows = [{ startMin: openMin, endMin: closeMin }];
+      }
+    }
+  } else {
+    const weeklyOff = Array.isArray(config.weekly_off_days || config.weeklyOffDays) ? (config.weekly_off_days || config.weeklyOffDays).map(Number) : [];
+    const workingDays = Array.isArray(config.working_days || config.workingDays) ? (config.working_days || config.workingDays).map(Number) : [0, 1, 2, 3, 4, 5, 6];
+    if (weeklyOff.includes(dow) || !workingDays.includes(dow)) {
+      return { isOpen: false, reason: 'weekly_off', closurePolicy: 'reschedule', windows: [] };
+    }
+    const wwJson = config.weekly_windows_json || config.weeklyWindows || {};
+    const dayWins = wwJson[String(dow)];
+    if (Array.isArray(dayWins) && dayWins.length > 0) {
+      baseWindows = validateWorkingWindows(dayWins);
+    } else {
+      const openMin = parseTimeMinutes(config.open_time || config.openTime);
+      const closeMin = parseTimeMinutes(config.close_time || config.closeTime);
+      if (openMin !== null && closeMin !== null && closeMin > openMin) {
+        baseWindows = [{ startMin: openMin, endMin: closeMin }];
+      }
+    }
+  }
+
+  const partialClosures = activeClosures.filter(
+    (c) => !(c.is_special_working_day || c.isSpecialWorkingDay) && (c.closure_type || c.closureType) === 'partial_day'
+  );
+  const closedWins = [];
+  for (const pc of partialClosures) {
+    const pw = pc.partial_windows_json || pc.partialWindows || [];
+    for (const w of pw) {
+      const s = parseTimeMinutes(w.start || w.open);
+      const e = parseTimeMinutes(w.end || w.close);
+      if (s !== null && e !== null && e > s) closedWins.push({ startMin: s, endMin: e });
+    }
+  }
+
+  const remaining = subtractUnavailableWindows(baseWindows, closedWins);
+  if (remaining.length === 0) {
+    return { isOpen: false, reason: 'partial_closure_full_day', closurePolicy: 'exclude', windows: [] };
+  }
+
+  return {
+    isOpen: true,
+    reason: specialDay ? 'special_working_day' : 'open',
+    closurePolicy: null,
+    windows: remaining
+  };
 }
 
 function createInMemoryCalendarStore() {
@@ -221,6 +346,9 @@ module.exports = {
   getDayOfWeekIst,
   addDaysIst,
   parseTimeMinutes,
+  validateWorkingWindows,
+  subtractUnavailableWindows,
+  resolveDayWindows,
   createInMemoryCalendarStore,
   createCalendarEngine
 };

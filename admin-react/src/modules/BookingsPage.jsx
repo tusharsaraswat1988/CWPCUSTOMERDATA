@@ -231,7 +231,13 @@ export default function BookingsPage() {
   const [cancelForm, setCancelForm] = useState({ reason: '', remarks: '', settlementMode: 'keep', settledAmount: '' });
 
   const [scheduleJobTarget, setScheduleJobTarget] = useState(null);
-  const [scheduleJobForm, setScheduleJobForm] = useState({ scheduledDate: formatIstDate(), assignedStaffId: '', notes: '' });
+  const [scheduleJobForm, setScheduleJobForm] = useState({
+    scheduledDate: formatIstDate(),
+    consumableId: '',
+    scheduledTime: '',
+    assignedStaffId: '',
+    notes: '',
+  });
 
   const [assignJobTarget, setAssignJobTarget] = useState(null);
   const [assignStaffId, setAssignStaffId] = useState('');
@@ -546,6 +552,41 @@ export default function BookingsPage() {
     onError: (err) => toast.error(err?.message || 'Failed to cancel booking'),
   });
 
+  const scheduleEntitlementsQuery = useQuery({
+    queryKey: ['booking-entitlements', scheduleJobTarget?.id, scheduleJobForm.scheduledDate],
+    queryFn: () =>
+      restRequest(
+        `/api/v1/bookings/${encodeURIComponent(scheduleJobTarget.id)}/entitlements?date=${encodeURIComponent(scheduleJobForm.scheduledDate)}`
+      ),
+    enabled: Boolean(scheduleJobTarget?.id),
+  });
+
+  const scheduleEntitlements = scheduleEntitlementsQuery.data?.entitlements || [];
+  const selectedScheduleEntitlement =
+    scheduleEntitlements.find((e) => String(e.id) === String(scheduleJobForm.consumableId)) || null;
+
+  const scheduleSlotsQuery = useQuery({
+    queryKey: ['entitlement-slots', selectedScheduleEntitlement?.service_id, scheduleJobForm.scheduledDate],
+    queryFn: () =>
+      restRequest(
+        `/api/v1/bookings/slots?date=${encodeURIComponent(scheduleJobForm.scheduledDate)}&serviceId=${encodeURIComponent(selectedScheduleEntitlement.service_id)}`
+      ),
+    enabled: Boolean(scheduleJobTarget?.id && selectedScheduleEntitlement?.service_id && selectedScheduleEntitlement?.eligible),
+  });
+
+  const scheduleVisitV1Mutation = useMutation({
+    mutationFn: ({ bookingId, ...body }) =>
+      restRequest(`/api/v1/bookings/${encodeURIComponent(bookingId)}/visits/schedule`, { method: 'POST', body }),
+    onSuccess: () => {
+      toast.success('Service visit scheduled & entitlement reserved.');
+      queryClient.invalidateQueries({ queryKey: ['bookings'] });
+      queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
+      queryClient.invalidateQueries({ queryKey: ['booking-entitlements'] });
+      setScheduleJobTarget(null);
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to schedule service visit'),
+  });
+
   const createServiceJobMutation = useMutation({
     mutationFn: (body) => postAction('createServiceJob', body),
     onSuccess: () => {
@@ -632,6 +673,8 @@ export default function BookingsPage() {
     setScheduleJobTarget(booking);
     setScheduleJobForm({
       scheduledDate: formatIstDate(),
+      consumableId: '',
+      scheduledTime: '',
       assignedStaffId: '',
       notes: '',
     });
@@ -2007,14 +2050,15 @@ export default function BookingsPage() {
         </div>
       </Dialog>
 
-      {/* Schedule Visit Modal */}
+      {/* Schedule Visit Modal (Entitlement-Aware) */}
       <Dialog
         open={Boolean(scheduleJobTarget)}
         onClose={() => setScheduleJobTarget(null)}
         title="Schedule Service Visit"
+        size="lg"
         subtitle={
           scheduleJobTarget
-            ? `${scheduleJobTarget.customer_name} · ${scheduleJobTarget.package_name || scheduleJobTarget.service_name} — Creates a visit under this existing booking (no duplicate booking).`
+            ? `${scheduleJobTarget.customer_name} · ${scheduleJobTarget.package_name || scheduleJobTarget.service_name} — Select an eligible entitlement and available slot.`
             : ''
         }
         footer={
@@ -2022,42 +2066,148 @@ export default function BookingsPage() {
             <Button variant="secondary" onClick={() => setScheduleJobTarget(null)}>Cancel</Button>
             <Button
               variant="primary"
-              loading={createServiceJobMutation.isPending}
+              loading={scheduleVisitV1Mutation.isPending}
+              disabled={!selectedScheduleEntitlement?.eligible || !scheduleJobForm.scheduledTime}
               onClick={() =>
-                createServiceJobMutation.mutate({
+                scheduleVisitV1Mutation.mutate({
                   bookingId: scheduleJobTarget.id,
-                  customerId: scheduleJobTarget.customer_id,
-                  serviceCategory: scheduleTargetCategory,
-                  locationId: scheduleJobTarget.location_id,
+                  consumableId: selectedScheduleEntitlement.id,
                   scheduledDate: scheduleJobForm.scheduledDate,
-                  assignedStaffId: scheduleJobForm.assignedStaffId || undefined,
-                  notes: scheduleJobForm.notes || undefined,
+                  scheduledTime: scheduleJobForm.scheduledTime,
+                  staffId: scheduleJobForm.assignedStaffId || null,
+                  notes: scheduleJobForm.notes || null,
                 })
               }
             >
-              Schedule Visit
+              Schedule Visit & Reserve Entitlement
             </Button>
           </>
         }
       >
-        <div className="space-y-3">
-          <Input
-            label="Scheduled Date (IST)"
-            type="date"
-            value={scheduleJobForm.scheduledDate}
-            onChange={(e) => setScheduleJobForm((f) => ({ ...f, scheduledDate: e.target.value }))}
-          />
-          <Select
-            label="Assign Capable Staff (Optional)"
-            value={scheduleJobForm.assignedStaffId}
-            options={[
-              { value: '', label: 'Leave in Unassigned Queue (assign later from Linked Service Visits or Queue)' },
-              ...staffList
-                .filter((s) => staffMatchesCategory(s, scheduleTargetCategory))
-                .map((s) => ({ value: s.id, label: `${s.name} (${s.staff_code || ''})` })),
-            ]}
-            onChange={(e) => setScheduleJobForm((f) => ({ ...f, assignedStaffId: e.target.value }))}
-          />
+        <div className="space-y-4">
+          {/* Section B: Select Entitled Service */}
+          <div>
+            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-2">
+              Purchased Entitlements
+            </label>
+            {scheduleEntitlementsQuery.isLoading ? (
+              <div className="text-xs text-slate-500">Loading purchased entitlements...</div>
+            ) : scheduleEntitlements.length === 0 ? (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                No entitlements found for this booking.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {scheduleEntitlements.map((ent) => {
+                  const isSelected = String(scheduleJobForm.consumableId) === String(ent.id);
+                  return (
+                    <button
+                      key={ent.id}
+                      type="button"
+                      disabled={!ent.eligible}
+                      onClick={() =>
+                        setScheduleJobForm((f) => ({
+                          ...f,
+                          consumableId: ent.id,
+                          scheduledTime: '',
+                          assignedStaffId: '',
+                        }))
+                      }
+                      className={`text-left rounded-xl border p-3 transition-colors ${
+                        !ent.eligible
+                          ? 'border-slate-200 bg-slate-50 opacity-60 cursor-not-allowed'
+                          : isSelected
+                          ? 'border-blue-600 bg-blue-50/70 ring-1 ring-blue-600'
+                          : 'border-slate-200 bg-white hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-xs text-slate-900">{ent.service_name}</span>
+                        <StatusBadge
+                          label={ent.eligible ? 'Eligible' : ent.eligibility_status}
+                          tone={ent.eligible ? 'green' : 'amber'}
+                        />
+                      </div>
+                      <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-600 tabular-nums">
+                        <span>Total: {ent.total_qty}</span>
+                        <span>Consumed: {ent.consumed_qty}</span>
+                        <span>Reserved: {ent.reserved_qty}</span>
+                        <span className="font-semibold text-slate-900">Available: {ent.available_qty}</span>
+                      </div>
+                      <div className="mt-1 text-[11px] text-slate-500">
+                        Duration: {ent.duration_minutes ? `${ent.duration_minutes} min` : 'Not Configured'} · Cadence: {ent.frequency || ent.cadence_mode}
+                      </div>
+                      {!ent.eligible && (
+                        <div className="mt-1 text-[11px] text-amber-700">{ent.eligibility_reason}</div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Section C: Date and Slot Selection */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Input
+              label="Scheduled Date (IST)"
+              type="date"
+              value={scheduleJobForm.scheduledDate}
+              onChange={(e) => setScheduleJobForm((f) => ({ ...f, scheduledDate: e.target.value, scheduledTime: '' }))}
+            />
+            <Select
+              label="Assign Capable Staff (Optional)"
+              value={scheduleJobForm.assignedStaffId}
+              options={[
+                { value: '', label: 'Leave in Unassigned Queue' },
+                ...staffList
+                  .filter((s) => staffMatchesCategory(s, selectedScheduleEntitlement?.service_category || scheduleTargetCategory))
+                  .map((s) => ({ value: s.id, label: `${s.name} (${s.staff_code || ''})` })),
+              ]}
+              onChange={(e) => setScheduleJobForm((f) => ({ ...f, assignedStaffId: e.target.value }))}
+            />
+          </div>
+
+          {selectedScheduleEntitlement?.eligible && (
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                Available Slots (Duration: {selectedScheduleEntitlement.duration_minutes} min)
+              </label>
+              {scheduleSlotsQuery.isLoading ? (
+                <div className="text-xs text-slate-500">Checking operating calendar & capacity...</div>
+              ) : !scheduleSlotsQuery.data?.isOpen ? (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                  No slots available: {scheduleSlotsQuery.data?.reason || 'Closed / No operating hours configured'}
+                </div>
+              ) : (
+                <div className="grid grid-cols-4 sm:grid-cols-6 gap-1.5 max-h-40 overflow-y-auto p-1">
+                  {(scheduleSlotsQuery.data?.slots || []).map((slot) => {
+                    const active = scheduleJobForm.scheduledTime === slot.time;
+                    return (
+                      <button
+                        key={slot.time}
+                        type="button"
+                        disabled={!slot.available}
+                        onClick={() => setScheduleJobForm((f) => ({ ...f, scheduledTime: slot.time }))}
+                        className={`rounded-lg border px-2 py-1.5 text-xs tabular-nums transition-colors ${
+                          !slot.available
+                            ? 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
+                            : active
+                            ? 'border-blue-600 bg-blue-600 text-white font-semibold'
+                            : 'border-slate-200 bg-white text-slate-800 hover:border-blue-400'
+                        }`}
+                      >
+                        <div>{slot.time}</div>
+                        <div className="text-[10px] opacity-80">{slot.remainingCapacity}/{slot.capacity}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Section E: Instructions */}
           <Textarea
             label="Instructions"
             value={scheduleJobForm.notes}

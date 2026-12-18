@@ -198,8 +198,118 @@ function createSlotEngine(calendarEngine, store = createInMemorySlotStore()) {
   };
 }
 
+function computeAvailableSlotsFromDb({
+  dateStr,
+  config,
+  closures = [],
+  reservations = [],
+  durationMinutes,
+  bufferBeforeMinutes = 0,
+  bufferAfterMinutes = 0
+}) {
+  if (!config) {
+    return {
+      isOpen: false,
+      reason: 'NO_OPERATING_HOURS_CONFIGURED',
+      stepMinutes: 15,
+      durationMinutes: durationMinutes || null,
+      bufferBeforeMinutes,
+      bufferAfterMinutes,
+      slots: []
+    };
+  }
+
+  const dayRes = operationalCalendarService.resolveDayWindows({ dateStr, config, closures });
+  const step = Math.max(5, Number(config.slot_step_minutes || config.slotStepMinutes || 15));
+  const capacity = Math.max(1, Number(config.hourly_capacity || config.hourlyCapacity || 8));
+
+  if (!dayRes.isOpen) {
+    return {
+      isOpen: false,
+      reason: dayRes.reason,
+      closurePolicy: dayRes.closurePolicy,
+      stepMinutes: step,
+      durationMinutes: durationMinutes || null,
+      bufferBeforeMinutes,
+      bufferAfterMinutes,
+      slots: []
+    };
+  }
+
+  if (!durationMinutes || Number(durationMinutes) <= 0) {
+    return {
+      isOpen: true,
+      reason: 'SERVICE_DURATION_NOT_CONFIGURED',
+      stepMinutes: step,
+      durationMinutes: null,
+      bufferBeforeMinutes,
+      bufferAfterMinutes,
+      slots: []
+    };
+  }
+
+  const dur = Number(durationMinutes);
+  const bufBefore = Math.max(0, Number(bufferBeforeMinutes) || 0);
+  const bufAfter = Math.max(0, Number(bufferAfterMinutes) || 0);
+
+  const activeRes = (reservations || [])
+    .filter((r) => r.status === 'reserved' || r.status === 'confirmed')
+    .map((r) => {
+      const sMin = operationalCalendarService.parseTimeMinutes(String(r.slot_time || '').slice(0, 5));
+      const rDur = Number(r.duration_minutes || 30);
+      const rBufB = Number(r.buffer_before_minutes || 0);
+      const rBufA = Number(r.buffer_after_minutes || 0);
+      return {
+        occStart: sMin !== null ? sMin - rBufB : 0,
+        occEnd: sMin !== null ? sMin + rDur + rBufA : 0
+      };
+    });
+
+  const slots = [];
+  for (const win of dayRes.windows) {
+    for (let start = win.startMin; start + dur <= win.endMin; start += step) {
+      const occStart = start - bufBefore;
+      const occEnd = start + dur + bufAfter;
+      if (occStart < win.startMin || occEnd > win.endMin) continue;
+
+      let maxOccupied = 0;
+      for (let t = occStart; t < occEnd; t += step) {
+        let count = 0;
+        for (const r of activeRes) {
+          if (t < r.occEnd && (t + step) > r.occStart) {
+            count++;
+          }
+        }
+        if (count > maxOccupied) maxOccupied = count;
+      }
+
+      slots.push({
+        time: formatMinutesAsTime(start),
+        endTime: formatMinutesAsTime(start + dur),
+        occupancyStart: formatMinutesAsTime(occStart),
+        occupancyEnd: formatMinutesAsTime(occEnd),
+        remainingCapacity: Math.max(0, capacity - maxOccupied),
+        capacity,
+        available: maxOccupied < capacity
+      });
+    }
+  }
+
+  return {
+    isOpen: true,
+    reason: dayRes.reason,
+    stepMinutes: step,
+    durationMinutes: dur,
+    bufferBeforeMinutes: bufBefore,
+    bufferAfterMinutes: bufAfter,
+    slots
+  };
+}
+
 module.exports = {
   createSlotError,
+  formatMinutesAsTime,
   createInMemorySlotStore,
-  createSlotEngine
+  createSlotEngine,
+  computeAvailableSlotsFromDb
 };
