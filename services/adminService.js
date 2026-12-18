@@ -489,14 +489,16 @@ async function getAllCustomers({ search = '', category = null, staffId = null, l
     const mainPhoto = normalizedVehs[0]?.photo_url || '';
     const resolvedCarMake = c.car_make || normalizedVehs[0]?.car_model || normalizedVehs[0]?.car_make || '';
     const resolvedCarColor = c.car_color || normalizedVehs[0]?.car_color || '';
+    const rawCustomerName = (typeof c.name === 'string') ? c.name.trim() : '';
+    const safeCustomerName = (rawCustomerName && !/^\[object\s+object\]$/i.test(rawCustomerName)) ? rawCustomerName : '';
 
     results.push({
       id: c.id,
-      customerCode: c.customer_code,
-      customerName: c.name,
+      customerCode: c.customer_code || '',
+      customerName: safeCustomerName,
       nameHi: c.name_hi || '',
-      customerNumber: c.phone,
-      phone: c.phone,
+      customerNumber: c.phone || '',
+      phone: c.phone || '',
       altPhone: c.alt_phone || '',
       email: c.email || '',
       notes: c.notes || '',

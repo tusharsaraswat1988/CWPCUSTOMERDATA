@@ -57,10 +57,10 @@ const PAYMENT_STATUS_OPTIONS = [
 ];
 
 const CATEGORY_OPTIONS = [
-  { value: 'all', label: 'All Service Categories' },
-  { value: 'dcc', label: 'Daily Car Cleaning (DCC)' },
+  { value: 'all', label: 'All Categories' },
+  { value: 'dcc', label: 'Daily Car Cleaning' },
   { value: 'car_wash', label: 'Car Wash' },
-  { value: 'solar', label: 'Solar Panel Cleaning' },
+  { value: 'solar', label: 'Solar Cleaning' },
   { value: 'detailing', label: 'Detailing' },
 ];
 
@@ -105,6 +105,54 @@ function formatPaymentStatusLabel(raw) {
   const val = String(raw || 'unpaid').toLowerCase();
   if (val === 'legacy_unverified') return 'Legacy Unverified';
   return val.replace(/_/g, ' ').replace(/\b\w/g, (m) => m.toUpperCase());
+}
+
+function sanitizeCustomerField(raw) {
+  if (raw === null || raw === undefined) return '';
+  const s = String(raw).trim();
+  if (!s || /^(undefined|null|\[object\s+object\])$/i.test(s)) return '';
+  return s;
+}
+
+function getCustomerVehicleRegs(c) {
+  if (!c) return [];
+  const regs = [];
+  if (Array.isArray(c.vehicles)) {
+    for (const v of c.vehicles) {
+      const reg = sanitizeCustomerField(v?.registration_no || v?.registrationNo);
+      if (reg && !regs.includes(reg)) regs.push(reg);
+    }
+  }
+  if (regs.length === 0) {
+    const single = sanitizeCustomerField(c.vehicle);
+    if (single) regs.push(single);
+  }
+  return regs;
+}
+
+function formatCustomerOptionLabel(c) {
+  if (!c) return 'Unnamed Customer';
+  const name = sanitizeCustomerField(c.customerName || c.name || c.full_name) || 'Unnamed Customer';
+  const phone = sanitizeCustomerField(c.phone || c.customerNumber || c.customer_phone);
+  const code = sanitizeCustomerField(c.customerCode || c.customer_code);
+  const regs = getCustomerVehicleRegs(c);
+  const details = [phone || code, regs.join(', ')].filter(Boolean);
+  return details.length > 0 ? `${name} (${details.join(' · ')})` : name;
+}
+
+function customerMatchesSearch(c, query) {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return true;
+  const hay = [
+    sanitizeCustomerField(c.customerName || c.name || c.full_name),
+    sanitizeCustomerField(c.phone || c.customerNumber || c.customer_phone),
+    sanitizeCustomerField(c.customerCode || c.customer_code),
+    ...getCustomerVehicleRegs(c),
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+  return hay.includes(q);
 }
 
 function staffMatchesCategory(staff, category) {
@@ -192,6 +240,7 @@ export default function BookingsPage() {
   const [rescheduleForm, setRescheduleForm] = useState({ scheduledDate: formatIstDate(), scheduledTime: '', staffId: '', reason: '' });
 
   const [createOpen, setCreateOpen] = useState(false);
+  const [customerSearch, setCustomerSearch] = useState('');
   const [createForm, setCreateForm] = useState({
     customerId: '',
     assetType: 'vehicle',
@@ -212,6 +261,12 @@ export default function BookingsPage() {
   const bookingsQuery = useQuery({
     queryKey: ['bookings'],
     queryFn: () => postAction('getBookings', {}),
+    staleTime: 25_000,
+  });
+
+  const bookingsRegistryQuery = useQuery({
+    queryKey: ['bookings', 'registry', categoryFilter],
+    queryFn: () => postAction('getBookings', categoryFilter !== 'all' ? { category: categoryFilter } : {}),
     staleTime: 25_000,
   });
 
@@ -298,6 +353,7 @@ export default function BookingsPage() {
   }, [slotsQuery.data?.operatingHours]);
 
   const bookings = bookingsQuery.data?.bookings || [];
+  const registryBookings = bookingsRegistryQuery.data?.bookings || bookings;
   const bookingsPersistence = bookingsQuery.data?.persistenceMode || (bookingsQuery.isSuccess ? 'postgresql' : 'unknown');
   const jobs = jobsQuery.data?.jobs || [];
   const unassignedDccVehicles = unassignedDccQuery.data?.unassigned || unassignedDccQuery.data?.vehicles || [];
@@ -308,10 +364,30 @@ export default function BookingsPage() {
     ? customersQuery.data
     : (customersQuery.data?.customers || []);
 
+  const filteredCustomerOptions = useMemo(() => {
+    const matched = customers.filter((c) => customerMatchesSearch(c, customerSearch));
+    if (createForm.customerId && !matched.some((c) => String(c.id) === String(createForm.customerId))) {
+      const selected = customers.find((c) => String(c.id) === String(createForm.customerId));
+      if (selected) matched.unshift(selected);
+    }
+    return matched;
+  }, [customers, customerSearch, createForm.customerId]);
+
+  const jobsByBookingId = useMemo(() => {
+    const map = new Map();
+    for (const j of jobs) {
+      if (!j?.booking_id || String(j.status || '').toLowerCase() === 'cancelled') continue;
+      const key = String(j.booking_id);
+      if (!map.has(key)) map.set(key, []);
+      map.get(key).push(j);
+    }
+    return map;
+  }, [jobs]);
+
   // Derived Filtered Bookings
   const filteredBookings = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return bookings.filter((b) => {
+    return registryBookings.filter((b) => {
       if (!matchesOrgScopeParams(b, orgScope)) return false;
       if (statusFilter !== 'all' && String(b.status || '').toLowerCase() !== statusFilter) return false;
       if (paymentFilter !== 'all' && String(b.payment_status || 'unpaid').toLowerCase() !== paymentFilter) return false;
@@ -660,20 +736,46 @@ export default function BookingsPage() {
     },
     {
       key: 'assignment',
-      label: 'Route / Assignment',
+      label: 'Schedule & Assignment',
       render: (b) => {
+        const linkedJobs = jobsByBookingId.get(String(b.id)) || [];
         if (b.route_name) {
           return (
             <div>
               <StatusBadge label={b.route_name} tone="info" />
               <p className="text-[11px] text-slate-500 mt-0.5">{b.assigned_dcc_staff_name || 'Unstaffed route'}</p>
+              {linkedJobs.length > 0 ? (
+                <p className="text-[11px] text-slate-500">{linkedJobs.length} scheduled visit{linkedJobs.length > 1 ? 's' : ''}</p>
+              ) : null}
             </div>
           );
         }
         if (b.assigned_dcc_staff_name) {
           return <span className="text-xs font-medium text-slate-700">{b.assigned_dcc_staff_name}</span>;
         }
-        return <StatusBadge label="Unassigned" tone="warning" />;
+        if (linkedJobs.length > 0) {
+          const assignedVisit = linkedJobs.find((j) => j.assigned_staff_name);
+          const unassignedCount = linkedJobs.filter((j) => !j.assigned_staff_id).length;
+          return (
+            <div className="space-y-0.5">
+              <StatusBadge
+                label={unassignedCount > 0 ? `${unassignedCount} visit unassigned` : `${linkedJobs.length} visit assigned`}
+                tone={unassignedCount > 0 ? 'warning' : 'success'}
+              />
+              <p className="text-[11px] text-slate-500">
+                {assignedVisit ? assignedVisit.assigned_staff_name : 'Assign in detail or queue'}
+              </p>
+            </div>
+          );
+        }
+        return (
+          <div className="space-y-0.5">
+            <StatusBadge label="Unassigned" tone="warning" />
+            <p className="text-[11px] text-slate-500">
+              {getBookingCategory(b) === 'dcc' ? 'Needs route / staff' : 'No visit scheduled'}
+            </p>
+          </div>
+        );
       },
     },
   ];
@@ -684,6 +786,36 @@ export default function BookingsPage() {
     if (!selectedBooking || !selectedProfile?.consumables) return [];
     return selectedProfile.consumables.filter((c) => String(c.booking_id) === String(selectedBooking.id));
   }, [selectedBooking, selectedProfile]);
+
+  const hasSchedulableConsumable = useMemo(() => {
+    return selectedBookingConsumables.some(
+      (c) =>
+        c.cadence_mode !== 'dcc_recurring' &&
+        Math.max(0, Number(c.total_qty || 0) - Number(c.reserved_qty || 0) - Number(c.consumed_qty || 0)) > 0
+    );
+  }, [selectedBookingConsumables]);
+
+  const canScheduleSelectedBooking = useMemo(() => {
+    if (!selectedBooking) return false;
+    if (['cancelled', 'expired', 'completed'].includes(selectedBooking.status)) return false;
+    if (hasSchedulableConsumable) return true;
+    return getBookingCategory(selectedBooking) !== 'dcc' && Number(selectedBooking.remaining_count ?? 0) > 0;
+  }, [selectedBooking, hasSchedulableConsumable]);
+
+  const scheduleTargetCategory = useMemo(() => {
+    if (!scheduleJobTarget) return 'car_wash';
+    const baseCat = getBookingCategory(scheduleJobTarget);
+    if (baseCat !== 'dcc') return baseCat;
+    const nonDccConsumable = selectedBookingConsumables.find(
+      (c) =>
+        c.cadence_mode !== 'dcc_recurring' &&
+        Math.max(0, Number(c.total_qty || 0) - Number(c.reserved_qty || 0) - Number(c.consumed_qty || 0)) > 0
+    );
+    if (nonDccConsumable?.service_category) {
+      return normalizeCategory(nonDccConsumable.service_category);
+    }
+    return 'car_wash';
+  }, [scheduleJobTarget, selectedBookingConsumables]);
 
   const selectedBookingJobs = useMemo(() => {
     if (!selectedBooking) return [];
@@ -776,7 +908,14 @@ export default function BookingsPage() {
             </Button>
           </Link>
           {canManageBookings ? (
-            <Button variant="primary" icon="add_circle" onClick={() => setCreateOpen(true)}>
+            <Button
+              variant="primary"
+              icon="add_circle"
+              onClick={() => {
+                setCustomerSearch('');
+                setCreateOpen(true);
+              }}
+            >
               New Booking
             </Button>
           ) : null}
@@ -1508,7 +1647,7 @@ export default function BookingsPage() {
                     <Button size="sm" variant="secondary" icon="edit" onClick={() => openEditModal(selectedBooking)}>
                       Edit / Status
                     </Button>
-                    {getBookingCategory(selectedBooking) !== 'dcc' && Number(selectedBooking.remaining_count ?? 0) > 0 ? (
+                    {canScheduleSelectedBooking ? (
                       <Button size="sm" variant="primary" icon="event" onClick={() => openScheduleModal(selectedBooking)}>
                         Schedule Visit
                       </Button>
@@ -1647,24 +1786,68 @@ export default function BookingsPage() {
               )}
             </div>
 
+            <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200 text-xs text-slate-700 space-y-1">
+              <p className="font-semibold text-blue-900">Booking → Visit → Staff Assignment Workflow</p>
+              <p>
+                <strong>1. Booking:</strong> Holds the customer&apos;s plan &amp; consumables.{' '}
+                <strong>2. Schedule Visit:</strong> Creates a service visit under this existing booking.{' '}
+                <strong>3. Staff Assignment:</strong> Assigns a scheduled visit to capable staff below or in the{' '}
+                <button
+                  type="button"
+                  className="font-semibold text-blue-700 underline hover:text-blue-900"
+                  onClick={() => {
+                    setSelectedBooking(null);
+                    setActiveTab('unassigned');
+                  }}
+                >
+                  Unassigned Queue
+                </button>
+                .
+              </p>
+            </div>
+
             {/* Linked Service Jobs */}
             <div className="space-y-2">
               <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Linked Service Visits ({selectedBookingJobs.length})</p>
               {selectedBookingJobs.length === 0 ? (
-                <p className="text-xs text-slate-500">No service jobs logged under this booking yet.</p>
+                <p className="text-xs text-slate-500">
+                  {canScheduleSelectedBooking
+                    ? 'No service visits scheduled yet. Click "Schedule Visit" below to create a visit under this booking.'
+                    : 'No service jobs logged under this booking yet.'}
+                </p>
               ) : (
                 <div className="space-y-1.5">
-                  {selectedBookingJobs.slice(0, 8).map((j) => (
-                    <div key={j.id} className="p-2.5 rounded-xl border border-slate-200 text-xs flex items-center justify-between">
-                      <div>
-                        <p className="font-medium text-slate-800">{j.service_name || j.service_category}</p>
-                        <p className="text-slate-500">
-                          {extractIstDate(j.scheduled_date) || formatIstDateTime(j.created_at)} · {j.assigned_staff_name || 'Unassigned'}
-                        </p>
+                  {selectedBookingJobs.slice(0, 8).map((j) => {
+                    const isVisitOpen = !['cancelled', 'verified', 'completed'].includes(String(j.status || '').toLowerCase());
+                    return (
+                      <div key={j.id} className="p-2.5 rounded-xl border border-slate-200 text-xs flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="font-medium text-slate-800">{j.service_name || j.service_category}</p>
+                          <p className="text-slate-500">
+                            {extractIstDate(j.scheduled_date) || formatIstDateTime(j.created_at)} ·{' '}
+                            <span className={j.assigned_staff_name ? 'text-slate-700 font-medium' : 'text-amber-700 font-medium'}>
+                              {j.assigned_staff_name || 'Unassigned'}
+                            </span>
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <StatusBadge label={j.status} tone={statusToneFor(j.status)} />
+                          {canAssignWork && isVisitOpen ? (
+                            <Button
+                              size="sm"
+                              variant={j.assigned_staff_id ? 'secondary' : 'primary'}
+                              onClick={() => {
+                                setAssignJobTarget(j);
+                                setAssignStaffId(j.assigned_staff_id || '');
+                              }}
+                            >
+                              {j.assigned_staff_id ? 'Reassign' : 'Assign Staff'}
+                            </Button>
+                          ) : null}
+                        </div>
                       </div>
-                      <StatusBadge label={j.status} tone={statusToneFor(j.status)} />
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -1829,7 +2012,11 @@ export default function BookingsPage() {
         open={Boolean(scheduleJobTarget)}
         onClose={() => setScheduleJobTarget(null)}
         title="Schedule Service Visit"
-        subtitle={scheduleJobTarget ? `${scheduleJobTarget.customer_name} · ${scheduleJobTarget.package_name || scheduleJobTarget.service_name}` : ''}
+        subtitle={
+          scheduleJobTarget
+            ? `${scheduleJobTarget.customer_name} · ${scheduleJobTarget.package_name || scheduleJobTarget.service_name} — Creates a visit under this existing booking (no duplicate booking).`
+            : ''
+        }
         footer={
           <>
             <Button variant="secondary" onClick={() => setScheduleJobTarget(null)}>Cancel</Button>
@@ -1840,7 +2027,7 @@ export default function BookingsPage() {
                 createServiceJobMutation.mutate({
                   bookingId: scheduleJobTarget.id,
                   customerId: scheduleJobTarget.customer_id,
-                  serviceCategory: getBookingCategory(scheduleJobTarget),
+                  serviceCategory: scheduleTargetCategory,
                   locationId: scheduleJobTarget.location_id,
                   scheduledDate: scheduleJobForm.scheduledDate,
                   assignedStaffId: scheduleJobForm.assignedStaffId || undefined,
@@ -1864,9 +2051,9 @@ export default function BookingsPage() {
             label="Assign Capable Staff (Optional)"
             value={scheduleJobForm.assignedStaffId}
             options={[
-              { value: '', label: 'Leave in Unassigned Queue' },
+              { value: '', label: 'Leave in Unassigned Queue (assign later from Linked Service Visits or Queue)' },
               ...staffList
-                .filter((s) => staffMatchesCategory(s, getBookingCategory(scheduleJobTarget)))
+                .filter((s) => staffMatchesCategory(s, scheduleTargetCategory))
                 .map((s) => ({ value: s.id, label: `${s.name} (${s.staff_code || ''})` })),
             ]}
             onChange={(e) => setScheduleJobForm((f) => ({ ...f, assignedStaffId: e.target.value }))}
@@ -1980,7 +2167,7 @@ export default function BookingsPage() {
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         title="Create Central Booking"
-        subtitle="Server-side catalog pricing and initial payment status (unpaid) enforced automatically."
+        subtitle="Creates a customer booking & package entitlements (schedule individual service visits afterward). Server-side catalog pricing and initial payment status (unpaid) enforced automatically."
         size="lg"
         footer={
           <>
@@ -1992,13 +2179,24 @@ export default function BookingsPage() {
         }
       >
         <form onSubmit={handleSubmitCreateBooking} className="space-y-3">
+          <Input
+            label="Search Customer"
+            placeholder="Search by customer name, phone number, or vehicle reg…"
+            value={customerSearch}
+            onChange={(e) => setCustomerSearch(e.target.value)}
+          />
           <Select
             label="Customer"
             required
             value={createForm.customerId}
             options={[
-              { value: '', label: customersQuery.isLoading ? 'Loading customers…' : 'Select customer…' },
-              ...customers.map((c) => ({ value: c.id, label: `${c.name} (${c.phone || c.customer_code || ''})` })),
+              {
+                value: '',
+                label: customersQuery.isLoading
+                  ? 'Loading customers…'
+                  : `Select customer… (${filteredCustomerOptions.length} shown)`,
+              },
+              ...filteredCustomerOptions.map((c) => ({ value: c.id, label: formatCustomerOptionLabel(c) })),
             ]}
             onChange={(e) =>
               setCreateForm((f) => ({

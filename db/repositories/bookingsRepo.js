@@ -50,19 +50,80 @@ async function hydrateBookings(rows, runner) {
   }));
 }
 
+function normalizeBookingCategory(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s || s === 'all') return null;
+  if (s === 'dcc' || s === 'daily_car_cleaning' || s === 'daily car cleaning') return 'dcc';
+  if (s === 'car_wash' || s === 'car_washing' || s === 'car wash') return 'car_wash';
+  if (s === 'solar' || s === 'solar_cleaning' || s === 'solar panel cleaning') return 'solar';
+  if (s === 'detailing' || s === 'interior_detailing' || s === 'exterior_detailing') return 'detailing';
+  return s;
+}
+
+const BOOKING_RESOLVED_CATEGORY_SQL = `
+  CASE
+    WHEN b.asset_type = 'solar' THEN 'solar'
+    WHEN EXISTS (
+      SELECT 1
+      FROM public.package_items pi2
+      JOIN public.services s2 ON pi2.service_id = s2.id
+      WHERE pi2.package_id = b.package_id
+        AND LOWER(COALESCE(s2.category, '')) IN ('dcc', 'daily_car_cleaning')
+    ) THEN 'dcc'
+    WHEN EXISTS (
+      SELECT 1
+      FROM public.booking_consumables bc
+      LEFT JOIN public.services s3 ON bc.service_id = s3.id
+      WHERE bc.booking_id = b.id
+        AND (
+          LOWER(COALESCE(bc.service_category, s3.category, '')) IN ('dcc', 'daily_car_cleaning')
+          OR bc.cadence_mode = 'dcc_recurring'
+        )
+    ) THEN 'dcc'
+    WHEN LOWER(COALESCE(svc.category, '')) IN ('dcc', 'daily_car_cleaning') THEN 'dcc'
+    WHEN COALESCE(p.name, '') ILIKE '%Daily Car Cleaning%'
+      OR COALESCE(p.name, '') ~* '\\mdcc\\M'
+      OR COALESCE(svc.name, '') ILIKE '%Daily Car Cleaning%' THEN 'dcc'
+    ELSE CASE LOWER(COALESCE(
+      svc.category,
+      (
+        SELECT s2.category
+        FROM public.package_items pi2
+        JOIN public.services s2 ON pi2.service_id = s2.id
+        WHERE pi2.package_id = b.package_id
+        ORDER BY (LOWER(COALESCE(s2.category, '')) IN ('dcc', 'daily_car_cleaning')) DESC, s2.sort_order ASC, s2.name ASC
+        LIMIT 1
+      ),
+      (
+        SELECT COALESCE(bc.service_category, s3.category)
+        FROM public.booking_consumables bc
+        LEFT JOIN public.services s3 ON bc.service_id = s3.id
+        WHERE bc.booking_id = b.id
+        ORDER BY (LOWER(COALESCE(bc.service_category, s3.category, '')) IN ('dcc', 'daily_car_cleaning')) DESC, bc.created_at ASC
+        LIMIT 1
+      ),
+      CASE WHEN b.frequency IN ('daily', 'alternate') THEN 'dcc' ELSE '' END
+    ))
+      WHEN 'daily_car_cleaning' THEN 'dcc'
+      WHEN 'dcc' THEN 'dcc'
+      WHEN 'car_washing' THEN 'car_wash'
+      WHEN 'car_wash' THEN 'car_wash'
+      WHEN 'solar_cleaning' THEN 'solar'
+      WHEN 'solar' THEN 'solar'
+      WHEN 'interior_detailing' THEN 'detailing'
+      WHEN 'exterior_detailing' THEN 'detailing'
+      WHEN 'detailing' THEN 'detailing'
+      ELSE NULL
+    END
+  END
+`;
+
 const BOOKING_SELECT_BASE = `
   SELECT b.*,
          c.name AS customer_name, c.name_hi AS customer_name_hi, c.phone AS customer_phone, c.customer_code,
          p.name AS package_name, p.validity_days AS package_validity_days,
          svc.name AS service_name, svc.category AS service_category,
-         COALESCE(svc.category, (
-           SELECT s2.category
-           FROM public.package_items pi2
-           JOIN public.services s2 ON pi2.service_id = s2.id
-           WHERE pi2.package_id = b.package_id
-           ORDER BY (s2.category = 'dcc') DESC, s2.sort_order ASC, s2.name ASC
-           LIMIT 1
-         )) AS resolved_category,
+         (${BOOKING_RESOLVED_CATEGORY_SQL}) AS resolved_category,
          v.registration_no, v.seater_type, v.car_model, v.car_color,
          si.panel_count, si.kw_load,
          loc.label AS location_label, loc.address_text, loc.address_text_hi, loc.google_maps_url, loc.latitude, loc.longitude,
@@ -134,6 +195,7 @@ async function findAll({
   status = null,
   assetType = null,
   paymentStatus = null,
+  category = null,
   search = null,
   limit = 200,
   offset = 0,
@@ -158,6 +220,11 @@ async function findAll({
   if (paymentStatus && paymentStatus !== 'all') {
     params.push(paymentStatus);
     conditions.push(`b.payment_status = $${params.length}`);
+  }
+  const normalizedCategory = normalizeBookingCategory(category);
+  if (normalizedCategory) {
+    params.push(normalizedCategory);
+    conditions.push(`(${BOOKING_RESOLVED_CATEGORY_SQL}) = $${params.length}`);
   }
   if (search && search.trim()) {
     params.push(`%${search.trim().toLowerCase()}%`);
