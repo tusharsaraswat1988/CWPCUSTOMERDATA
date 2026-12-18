@@ -50,216 +50,10 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
         : r.rows.filter((row) => {
             if (scope.role === 'customer') return scope.customerId && String(row.customer_id) === String(scope.customerId);
             if (scope.businessUnitIds && scope.businessUnitIds.size > 0 && row.business_unit_id && !scope.businessUnitIds.has(String(row.business_unit_id))) {
-              // GET /api/v1/bookings/:bookingId/entitlements
-  const entMatch = subPath.match(/^\/([^/]+)\/entitlements$/);
-  if (method === 'GET' && entMatch) {
-    orgScopeService.assertPermission(scope, 'org.read');
-    const bookingId = decodeURIComponent(entMatch[1]);
-    const targetDate = (query && query.get('date')) || operationalCalendarService.formatIstDate();
-    if (usePg) {
-      const summary = await entitlementEligibilityService.getBookingEntitlementSummary(db, bookingId, targetDate);
-      if (summary.booking.business_unit_id) {
-        orgScopeService.assertBusinessUnitAccess(scope, summary.booking.business_unit_id);
-      }
-      return sendSuccess(res, summary);
-    }
-    return sendError(res, 'PostgreSQL required for entitlement summary', 503, 'PG_REQUIRED');
-  }
-
-  // POST /api/v1/bookings/:bookingId/visits/schedule
-  const schedMatch = subPath.match(/^\/([^/]+)\/visits\/schedule$/);
-  if (method === 'POST' && schedMatch) {
-    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
-    const bookingId = decodeURIComponent(schedMatch[1]);
-    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
-    if (!body.consumableId || !body.scheduledDate || !body.scheduledTime) {
-      return sendError(res, 'consumableId, scheduledDate, and scheduledTime are required', 400, 'VALIDATION_ERROR');
-    }
-    if (usePg) {
-      const result = await entitlementEligibilityService.scheduleServiceVisit(db, {
-        bookingId,
-        consumableId: body.consumableId,
-        scheduledDate: body.scheduledDate,
-        scheduledTime: body.scheduledTime,
-        staffId: body.staffId || null,
-        notes: body.notes || null,
-        idempotencyKey: body.idempotencyKey || null,
-        actor: actorName
-      });
-      return sendSuccess(res, result, 201);
-    }
-    return sendError(res, 'PostgreSQL required for visit scheduling', 503, 'PG_REQUIRED');
-  }
-
-  // POST /api/v1/bookings/visits/:visitId/start
-  const startMatch = subPath.match(/^\/visits\/([^/]+)\/start$/);
-  if (method === 'POST' && startMatch) {
-    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
-    const visitId = decodeURIComponent(startMatch[1]);
-    if (usePg) {
-      const visit = await entitlementEligibilityService.startServiceVisit(db, { serviceJobId: visitId, actor: actorName });
-      return sendSuccess(res, { visit });
-    }
-    return sendError(res, 'PostgreSQL required', 503, 'PG_REQUIRED');
-  }
-
-  // POST /api/v1/bookings/visits/:visitId/complete
-  const compMatch = subPath.match(/^\/visits\/([^/]+)\/complete$/);
-  if (method === 'POST' && compMatch) {
-    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
-    const visitId = decodeURIComponent(compMatch[1]);
-    if (usePg) {
-      const visit = await entitlementEligibilityService.completeServiceVisit(db, { serviceJobId: visitId, actor: actorName });
-      return sendSuccess(res, { visit });
-    }
-    return sendError(res, 'PostgreSQL required', 503, 'PG_REQUIRED');
-  }
-
-  // POST /api/v1/bookings/visits/:visitId/cancel
-  const cancelVisitMatch = subPath.match(/^\/visits\/([^/]+)\/cancel$/);
-  if (method === 'POST' && cancelVisitMatch) {
-    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
-    const visitId = decodeURIComponent(cancelVisitMatch[1]);
-    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
-    if (usePg) {
-      const visit = await entitlementEligibilityService.cancelServiceVisit(db, {
-        serviceJobId: visitId,
-        reason: body.reason || null,
-        actor: actorName
-      });
-      return sendSuccess(res, { visit });
-    }
-    return sendError(res, 'PostgreSQL required', 503, 'PG_REQUIRED');
-  }
-
-  // POST /api/v1/bookings/visits/:visitId/reschedule
-  const reschedMatch = subPath.match(/^\/visits\/([^/]+)\/reschedule$/);
-  if (method === 'POST' && reschedMatch) {
-    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
-    const visitId = decodeURIComponent(reschedMatch[1]);
-    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
-    if (!body.newDate || !body.newTime) {
-      return sendError(res, 'newDate and newTime are required', 400, 'VALIDATION_ERROR');
-    }
-    if (usePg) {
-      const visit = await entitlementEligibilityService.rescheduleServiceVisit(db, {
-        serviceJobId: visitId,
-        newDate: body.newDate,
-        newTime: body.newTime,
-        actor: actorName
-      });
-      return sendSuccess(res, { visit });
-    }
-    return sendError(res, 'PostgreSQL required', 503, 'PG_REQUIRED');
-  }
-
-  return false;
+              return false;
             }
             if (scope.cityIds && scope.cityIds.size > 0 && row.city_id && !scope.cityIds.has(String(row.city_id))) {
-              // GET /api/v1/bookings/:bookingId/entitlements
-  const entMatch = subPath.match(/^\/([^/]+)\/entitlements$/);
-  if (method === 'GET' && entMatch) {
-    orgScopeService.assertPermission(scope, 'org.read');
-    const bookingId = decodeURIComponent(entMatch[1]);
-    const targetDate = (query && query.get('date')) || operationalCalendarService.formatIstDate();
-    if (usePg) {
-      const summary = await entitlementEligibilityService.getBookingEntitlementSummary(db, bookingId, targetDate);
-      if (summary.booking.business_unit_id) {
-        orgScopeService.assertBusinessUnitAccess(scope, summary.booking.business_unit_id);
-      }
-      return sendSuccess(res, summary);
-    }
-    return sendError(res, 'PostgreSQL required for entitlement summary', 503, 'PG_REQUIRED');
-  }
-
-  // POST /api/v1/bookings/:bookingId/visits/schedule
-  const schedMatch = subPath.match(/^\/([^/]+)\/visits\/schedule$/);
-  if (method === 'POST' && schedMatch) {
-    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
-    const bookingId = decodeURIComponent(schedMatch[1]);
-    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
-    if (!body.consumableId || !body.scheduledDate || !body.scheduledTime) {
-      return sendError(res, 'consumableId, scheduledDate, and scheduledTime are required', 400, 'VALIDATION_ERROR');
-    }
-    if (usePg) {
-      const result = await entitlementEligibilityService.scheduleServiceVisit(db, {
-        bookingId,
-        consumableId: body.consumableId,
-        scheduledDate: body.scheduledDate,
-        scheduledTime: body.scheduledTime,
-        staffId: body.staffId || null,
-        notes: body.notes || null,
-        idempotencyKey: body.idempotencyKey || null,
-        actor: actorName
-      });
-      return sendSuccess(res, result, 201);
-    }
-    return sendError(res, 'PostgreSQL required for visit scheduling', 503, 'PG_REQUIRED');
-  }
-
-  // POST /api/v1/bookings/visits/:visitId/start
-  const startMatch = subPath.match(/^\/visits\/([^/]+)\/start$/);
-  if (method === 'POST' && startMatch) {
-    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
-    const visitId = decodeURIComponent(startMatch[1]);
-    if (usePg) {
-      const visit = await entitlementEligibilityService.startServiceVisit(db, { serviceJobId: visitId, actor: actorName });
-      return sendSuccess(res, { visit });
-    }
-    return sendError(res, 'PostgreSQL required', 503, 'PG_REQUIRED');
-  }
-
-  // POST /api/v1/bookings/visits/:visitId/complete
-  const compMatch = subPath.match(/^\/visits\/([^/]+)\/complete$/);
-  if (method === 'POST' && compMatch) {
-    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
-    const visitId = decodeURIComponent(compMatch[1]);
-    if (usePg) {
-      const visit = await entitlementEligibilityService.completeServiceVisit(db, { serviceJobId: visitId, actor: actorName });
-      return sendSuccess(res, { visit });
-    }
-    return sendError(res, 'PostgreSQL required', 503, 'PG_REQUIRED');
-  }
-
-  // POST /api/v1/bookings/visits/:visitId/cancel
-  const cancelVisitMatch = subPath.match(/^\/visits\/([^/]+)\/cancel$/);
-  if (method === 'POST' && cancelVisitMatch) {
-    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
-    const visitId = decodeURIComponent(cancelVisitMatch[1]);
-    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
-    if (usePg) {
-      const visit = await entitlementEligibilityService.cancelServiceVisit(db, {
-        serviceJobId: visitId,
-        reason: body.reason || null,
-        actor: actorName
-      });
-      return sendSuccess(res, { visit });
-    }
-    return sendError(res, 'PostgreSQL required', 503, 'PG_REQUIRED');
-  }
-
-  // POST /api/v1/bookings/visits/:visitId/reschedule
-  const reschedMatch = subPath.match(/^\/visits\/([^/]+)\/reschedule$/);
-  if (method === 'POST' && reschedMatch) {
-    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
-    const visitId = decodeURIComponent(reschedMatch[1]);
-    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
-    if (!body.newDate || !body.newTime) {
-      return sendError(res, 'newDate and newTime are required', 400, 'VALIDATION_ERROR');
-    }
-    if (usePg) {
-      const visit = await entitlementEligibilityService.rescheduleServiceVisit(db, {
-        serviceJobId: visitId,
-        newDate: body.newDate,
-        newTime: body.newTime,
-        actor: actorName
-      });
-      return sendSuccess(res, { visit });
-    }
-    return sendError(res, 'PostgreSQL required', 503, 'PG_REQUIRED');
-  }
-
-  return false;
+              return false;
             }
             return true;
           });
@@ -558,10 +352,10 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
   }
 
   // GET /api/v1/bookings/:bookingId/entitlements
-  const entMatch = subPath.match(/^\/([^/]+)\/entitlements$/);
-  if (method === 'GET' && entMatch) {
+  const entSummaryMatch = subPath.match(/^\/([^/]+)\/entitlements$/);
+  if (method === 'GET' && entSummaryMatch) {
     orgScopeService.assertPermission(scope, 'org.read');
-    const bookingId = decodeURIComponent(entMatch[1]);
+    const bookingId = decodeURIComponent(entSummaryMatch[1]);
     const targetDate = (query && query.get('date')) || operationalCalendarService.formatIstDate();
     if (usePg) {
       const summary = await entitlementEligibilityService.getBookingEntitlementSummary(db, bookingId, targetDate);
@@ -574,10 +368,10 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
   }
 
   // POST /api/v1/bookings/:bookingId/visits/schedule
-  const schedMatch = subPath.match(/^\/([^/]+)\/visits\/schedule$/);
-  if (method === 'POST' && schedMatch) {
+  const entSchedMatch = subPath.match(/^\/([^/]+)\/visits\/schedule$/);
+  if (method === 'POST' && entSchedMatch) {
     orgScopeService.assertPermission(scope, 'ops.bookings.manage');
-    const bookingId = decodeURIComponent(schedMatch[1]);
+    const bookingId = decodeURIComponent(entSchedMatch[1]);
     const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
     if (!body.consumableId || !body.scheduledDate || !body.scheduledTime) {
       return sendError(res, 'consumableId, scheduledDate, and scheduledTime are required', 400, 'VALIDATION_ERROR');
@@ -599,10 +393,10 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
   }
 
   // POST /api/v1/bookings/visits/:visitId/start
-  const startMatch = subPath.match(/^\/visits\/([^/]+)\/start$/);
-  if (method === 'POST' && startMatch) {
+  const entStartMatch = subPath.match(/^\/visits\/([^/]+)\/start$/);
+  if (method === 'POST' && entStartMatch) {
     orgScopeService.assertPermission(scope, 'ops.bookings.manage');
-    const visitId = decodeURIComponent(startMatch[1]);
+    const visitId = decodeURIComponent(entStartMatch[1]);
     if (usePg) {
       const visit = await entitlementEligibilityService.startServiceVisit(db, { serviceJobId: visitId, actor: actorName });
       return sendSuccess(res, { visit });
@@ -611,10 +405,10 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
   }
 
   // POST /api/v1/bookings/visits/:visitId/complete
-  const compMatch = subPath.match(/^\/visits\/([^/]+)\/complete$/);
-  if (method === 'POST' && compMatch) {
+  const entCompMatch = subPath.match(/^\/visits\/([^/]+)\/complete$/);
+  if (method === 'POST' && entCompMatch) {
     orgScopeService.assertPermission(scope, 'ops.bookings.manage');
-    const visitId = decodeURIComponent(compMatch[1]);
+    const visitId = decodeURIComponent(entCompMatch[1]);
     if (usePg) {
       const visit = await entitlementEligibilityService.completeServiceVisit(db, { serviceJobId: visitId, actor: actorName });
       return sendSuccess(res, { visit });
@@ -623,10 +417,10 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
   }
 
   // POST /api/v1/bookings/visits/:visitId/cancel
-  const cancelVisitMatch = subPath.match(/^\/visits\/([^/]+)\/cancel$/);
-  if (method === 'POST' && cancelVisitMatch) {
+  const entCancelMatch = subPath.match(/^\/visits\/([^/]+)\/cancel$/);
+  if (method === 'POST' && entCancelMatch) {
     orgScopeService.assertPermission(scope, 'ops.bookings.manage');
-    const visitId = decodeURIComponent(cancelVisitMatch[1]);
+    const visitId = decodeURIComponent(entCancelMatch[1]);
     const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
     if (usePg) {
       const visit = await entitlementEligibilityService.cancelServiceVisit(db, {
@@ -640,10 +434,10 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
   }
 
   // POST /api/v1/bookings/visits/:visitId/reschedule
-  const reschedMatch = subPath.match(/^\/visits\/([^/]+)\/reschedule$/);
-  if (method === 'POST' && reschedMatch) {
+  const entReschedMatch = subPath.match(/^\/visits\/([^/]+)\/reschedule$/);
+  if (method === 'POST' && entReschedMatch) {
     orgScopeService.assertPermission(scope, 'ops.bookings.manage');
-    const visitId = decodeURIComponent(reschedMatch[1]);
+    const visitId = decodeURIComponent(entReschedMatch[1]);
     const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
     if (!body.newDate || !body.newTime) {
       return sendError(res, 'newDate and newTime are required', 400, 'VALIDATION_ERROR');
