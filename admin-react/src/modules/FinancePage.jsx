@@ -248,9 +248,12 @@ export default function FinancePage() {
   const filteredRecordCustomers = useMemo(() => {
     const q = customerSearch.trim().toLowerCase();
     if (!q) return allCustomers;
-    return allCustomers.filter((c) =>
-      `${c.name || ''} ${c.phone || ''} ${c.customer_code || ''}`.toLowerCase().includes(q)
-    );
+    return allCustomers.filter((c) => {
+      const name = c.customerName || c.name || c.full_name || '';
+      const phone = c.phone || c.customerNumber || c.customer_phone || '';
+      const code = c.customerCode || c.customer_code || '';
+      return `${name} ${phone} ${code}`.toLowerCase().includes(q);
+    });
   }, [allCustomers, customerSearch]);
 
   // --- Mutations ---
@@ -746,10 +749,15 @@ export default function FinancePage() {
                 }}
                 options={[
                   { value: '', label: customersQuery.isLoading ? 'Loading customers...' : `Select Customer (${filteredRecordCustomers.length})...` },
-                  ...filteredRecordCustomers.map((c) => ({
-                    value: c.id,
-                    label: `${c.name || 'Customer'} · ${c.phone || ''}${c.customer_code ? ` (${c.customer_code})` : ''}`,
-                  })),
+                  ...filteredRecordCustomers.map((c) => {
+                    const name = c.customerName || c.name || c.full_name || 'Customer';
+                    const phone = c.phone || c.customerNumber || c.customer_phone || '';
+                    const code = c.customerCode || c.customer_code || '';
+                    return {
+                      value: c.id,
+                      label: `${name}${phone ? ` · ${phone}` : ''}${code ? ` (${code})` : ''}`,
+                    };
+                  }),
                 ]}
               />
               <Input
