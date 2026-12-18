@@ -238,7 +238,7 @@ export default function FinancePage() {
   const customersQuery = useQuery({
     queryKey: ['admin-finance-customers'],
     queryFn: () => postAction('getCustomers', {}),
-    enabled: Boolean(canViewFinance),
+    enabled: Boolean(canRecordPayment),
   });
 
   const allCustomers = customersQuery.data?.customers || [];
