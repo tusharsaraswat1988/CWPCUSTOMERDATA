@@ -103,10 +103,12 @@ export default function FinancePage() {
   const [selectedPaymentId, setSelectedPaymentId] = useState(null);
 
   // Manual payment form state (no payment gateway)
+  const [customerSearch, setCustomerSearch] = useState('');
   const [recordForm, setRecordForm] = useState({
     customerId: '',
     businessUnitId: '',
     amount: '',
+    paymentDate: extractIstDate(new Date()),
     paymentMode: 'upi',
     receivingAccountId: '',
     referenceNumber: '',
@@ -233,6 +235,21 @@ export default function FinancePage() {
     return Array.from(byId.values());
   }, [sessionRefunds, customerSummaryQuery.data]);
 
+  const customersQuery = useQuery({
+    queryKey: ['admin-finance-customers'],
+    queryFn: () => postAction('getCustomers', {}),
+    enabled: Boolean(canViewFinance),
+  });
+
+  const allCustomers = customersQuery.data?.customers || [];
+  const filteredRecordCustomers = useMemo(() => {
+    const q = customerSearch.trim().toLowerCase();
+    if (!q) return allCustomers;
+    return allCustomers.filter((c) =>
+      `${c.name || ''} ${c.phone || ''} ${c.customer_code || ''}`.toLowerCase().includes(q)
+    );
+  }, [allCustomers, customerSearch]);
+
   // --- Mutations ---
   const recordPaymentMutation = useMutation({
     mutationFn: () =>
@@ -240,6 +257,7 @@ export default function FinancePage() {
         customerId: recordForm.customerId.trim(),
         businessUnitId: recordForm.businessUnitId || (businessUnitId !== 'all' ? businessUnitId : ''),
         amount: Number(recordForm.amount),
+        paymentDate: recordForm.paymentDate || extractIstDate(new Date()),
         paymentMode: recordForm.paymentMode,
         receivingAccountId: recordForm.receivingAccountId || null,
         referenceNumber: recordForm.referenceNumber.trim() || null,
@@ -247,10 +265,12 @@ export default function FinancePage() {
       }),
     onSuccess: () => {
       toast.success('Manual payment recorded.');
+      setCustomerSearch('');
       setRecordForm({
         customerId: '',
         businessUnitId: '',
         amount: '',
+        paymentDate: extractIstDate(new Date()),
         paymentMode: 'upi',
         receivingAccountId: '',
         referenceNumber: '',
@@ -704,10 +724,36 @@ export default function FinancePage() {
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <Input
-                label="Customer ID"
-                placeholder="Customer UUID or ID"
+                label="Search Customer (Name / Phone / Code)"
+                placeholder="Type customer name or phone..."
+                value={customerSearch}
+                onChange={(e) => setCustomerSearch(e.target.value)}
+              />
+              <Select
+                label="Customer"
                 value={recordForm.customerId}
-                onChange={(e) => setRecordForm({ ...recordForm, customerId: e.target.value })}
+                onChange={(e) => {
+                  const cid = e.target.value;
+                  const cust = allCustomers.find((c) => String(c.id) === String(cid));
+                  setRecordForm((prev) => ({
+                    ...prev,
+                    customerId: cid,
+                    businessUnitId: prev.businessUnitId || cust?.business_unit_id || '',
+                  }));
+                }}
+                options={[
+                  { value: '', label: customersQuery.isLoading ? 'Loading customers...' : `Select Customer (${filteredRecordCustomers.length})...` },
+                  ...filteredRecordCustomers.map((c) => ({
+                    value: c.id,
+                    label: `${c.name || 'Customer'} · ${c.phone || ''}${c.customer_code ? ` (${c.customer_code})` : ''}`,
+                  })),
+                ]}
+              />
+              <Input
+                label="Payment Date (IST)"
+                type="date"
+                value={recordForm.paymentDate}
+                onChange={(e) => setRecordForm({ ...recordForm, paymentDate: e.target.value })}
               />
               <Select
                 label="Business Unit"
