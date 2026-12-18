@@ -106,6 +106,7 @@ export default function FinancePage() {
   const [customerSearch, setCustomerSearch] = useState('');
   const [recordForm, setRecordForm] = useState({
     customerId: '',
+    bookingId: '',
     businessUnitId: '',
     amount: '',
     paymentDate: extractIstDate(new Date()),
@@ -279,22 +280,29 @@ export default function FinancePage() {
 
   // --- Mutations ---
   const recordPaymentMutation = useMutation({
-    mutationFn: () =>
-      postAction('recordPayment', {
+    mutationFn: () => {
+      const amt = Number(recordForm.amount);
+      const allocations = recordForm.bookingId && amt > 0
+        ? [{ bookingId: recordForm.bookingId, amount: amt }]
+        : [];
+      return postAction('recordPayment', {
         customerId: recordForm.customerId.trim(),
         businessUnitId: recordForm.businessUnitId || (businessUnitId !== 'all' ? businessUnitId : ''),
-        amount: Number(recordForm.amount),
+        amount: amt,
         paymentDate: recordForm.paymentDate || extractIstDate(new Date()),
         paymentMode: recordForm.paymentMode,
         receivingAccountId: recordForm.receivingAccountId || null,
         referenceNumber: recordForm.referenceNumber.trim() || null,
         notes: recordForm.notes.trim() || null,
-      }),
+        allocations,
+      });
+    },
     onSuccess: () => {
       toast.success('Manual payment recorded.');
       setCustomerSearch('');
       setRecordForm({
         customerId: '',
+        bookingId: '',
         businessUnitId: '',
         amount: '',
         paymentDate: extractIstDate(new Date()),
@@ -305,6 +313,7 @@ export default function FinancePage() {
       });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-payments'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-bootstrap'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-customer-bookings'] });
     },
     onError: (err) => toast.error(err.message || 'Failed to record payment.'),
   });
@@ -765,6 +774,7 @@ export default function FinancePage() {
                   setRecordForm((prev) => ({
                     ...prev,
                     customerId: cid,
+                    bookingId: '',
                     businessUnitId: prev.businessUnitId || cust?.business_unit_id || '',
                   }));
                 }}
@@ -796,7 +806,11 @@ export default function FinancePage() {
                           </span>
                           <button
                             type="button"
-                            onClick={() => setRecordForm((prev) => ({ ...prev, amount: String(totalCustomerDue) }))}
+                            onClick={() => setRecordForm((prev) => ({
+                              ...prev,
+                              amount: String(totalCustomerDue),
+                              bookingId: dueBookings.length === 1 ? dueBookings[0].id : '',
+                            }))}
                             className="text-blue-700 hover:underline font-medium"
                           >
                             Use Total Due ({formatCurrency(totalCustomerDue)})
@@ -805,20 +819,22 @@ export default function FinancePage() {
                         <div className="space-y-1">
                           {dueBookings.map((b) => {
                             const dueDate = extractIstDate(b.end_date || b.start_date) || '—';
+                            const isSelectedBooking = String(recordForm.bookingId) === String(b.id);
                             return (
-                              <div key={b.id} className="flex items-center justify-between gap-2 rounded-lg bg-white/80 border border-amber-200/80 px-2.5 py-1.5">
+                              <div key={b.id} className={`flex items-center justify-between gap-2 rounded-lg bg-white/80 border px-2.5 py-1.5 ${isSelectedBooking ? 'border-blue-500 ring-1 ring-blue-500' : 'border-amber-200/80'}`}>
                                 <div className="text-slate-700">
                                   <span className="font-medium text-slate-900">{b.package_name || b.service_name || 'Booking'}</span>
                                   <span className="ml-2 text-slate-500">Due Date: {dueDate}</span>
+                                  {isSelectedBooking ? <span className="ml-2 text-blue-700 font-medium">· Will auto-settle on save</span> : null}
                                 </div>
                                 <div className="flex items-center gap-2">
                                   <span className="font-semibold text-amber-900 tabular-nums">{formatCurrency(b.due_amount)}</span>
                                   <button
                                     type="button"
-                                    onClick={() => setRecordForm((prev) => ({ ...prev, amount: String(b.due_amount) }))}
+                                    onClick={() => setRecordForm((prev) => ({ ...prev, bookingId: b.id, amount: String(b.due_amount) }))}
                                     className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-900 hover:bg-amber-200"
                                   >
-                                    Fill
+                                    Fill & Link
                                   </button>
                                 </div>
                               </div>
