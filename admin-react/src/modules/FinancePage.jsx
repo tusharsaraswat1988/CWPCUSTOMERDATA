@@ -256,6 +256,27 @@ export default function FinancePage() {
     });
   }, [allCustomers, customerSearch]);
 
+  const selectedCustomerBookingsQuery = useQuery({
+    queryKey: ['admin-finance-customer-bookings', recordForm.customerId],
+    queryFn: () => postAction('getBookings', { customerId: recordForm.customerId }),
+    enabled: Boolean(canRecordPayment && recordForm.customerId),
+    staleTime: 30_000,
+  });
+
+  const dueBookings = useMemo(() => {
+    const list = selectedCustomerBookingsQuery.data?.bookings || [];
+    return list.filter(
+      (b) => String(b.customer_id) === String(recordForm.customerId) &&
+        String(b.status || '').toLowerCase() !== 'cancelled' &&
+        Number(b.due_amount || 0) > 0
+    );
+  }, [selectedCustomerBookingsQuery.data, recordForm.customerId]);
+
+  const totalCustomerDue = useMemo(
+    () => dueBookings.reduce((sum, b) => sum + Number(b.due_amount || 0), 0),
+    [dueBookings]
+  );
+
   // --- Mutations ---
   const recordPaymentMutation = useMutation({
     mutationFn: () =>
@@ -760,6 +781,55 @@ export default function FinancePage() {
                   }),
                 ]}
               />
+              <div className="md:col-span-2">
+                {recordForm.customerId ? (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs">
+                    {selectedCustomerBookingsQuery.isFetching ? (
+                      <span className="text-amber-800">Checking customer due amount...</span>
+                    ) : dueBookings.length === 0 ? (
+                      <span className="text-emerald-700 font-medium">No pending due amount for this customer.</span>
+                    ) : (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-amber-900">
+                            Total Pending Due: {formatCurrency(totalCustomerDue)} ({dueBookings.length} booking{dueBookings.length > 1 ? 's' : ''})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setRecordForm((prev) => ({ ...prev, amount: String(totalCustomerDue) }))}
+                            className="text-blue-700 hover:underline font-medium"
+                          >
+                            Use Total Due ({formatCurrency(totalCustomerDue)})
+                          </button>
+                        </div>
+                        <div className="space-y-1">
+                          {dueBookings.map((b) => {
+                            const dueDate = extractIstDate(b.end_date || b.start_date) || '—';
+                            return (
+                              <div key={b.id} className="flex items-center justify-between gap-2 rounded-lg bg-white/80 border border-amber-200/80 px-2.5 py-1.5">
+                                <div className="text-slate-700">
+                                  <span className="font-medium text-slate-900">{b.package_name || b.service_name || 'Booking'}</span>
+                                  <span className="ml-2 text-slate-500">Due Date: {dueDate}</span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <span className="font-semibold text-amber-900 tabular-nums">{formatCurrency(b.due_amount)}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setRecordForm((prev) => ({ ...prev, amount: String(b.due_amount) }))}
+                                    className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-900 hover:bg-amber-200"
+                                  >
+                                    Fill
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : null}
+              </div>
               <Input
                 label="Payment Date (IST)"
                 type="date"
