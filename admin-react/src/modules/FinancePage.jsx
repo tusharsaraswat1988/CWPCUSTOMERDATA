@@ -237,11 +237,14 @@ export default function FinancePage() {
 
   const customersQuery = useQuery({
     queryKey: ['admin-finance-customers'],
-    queryFn: () => postAction('getCustomers', {}),
+    queryFn: () => postAction('getAllCustomers', {}),
     enabled: Boolean(canRecordPayment),
+    staleTime: 60_000,
   });
 
-  const allCustomers = customersQuery.data?.customers || [];
+  const allCustomers = Array.isArray(customersQuery.data)
+    ? customersQuery.data
+    : (customersQuery.data?.customers || []);
   const filteredRecordCustomers = useMemo(() => {
     const q = customerSearch.trim().toLowerCase();
     if (!q) return allCustomers;
