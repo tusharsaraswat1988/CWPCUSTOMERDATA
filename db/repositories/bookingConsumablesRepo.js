@@ -84,10 +84,17 @@ async function provisionForBooking(booking, client = null) {
   }
 
   const inserted = [];
+  const { resolveSolarVisitCount } = require('./catalogRepo');
+  const bookingValidityDays = (startStr && endStr)
+    ? Math.max(1, Math.round((Date.parse(`${endStr}T00:00:00Z`) - Date.parse(`${startStr}T00:00:00Z`)) / 86400000))
+    : 365;
   for (const item of items) {
     const cat = item.category;
     const isDcc = cat === 'dcc';
-    const qty = isDcc ? 0 : Math.max(1, Number(item.quantity || booking.total_count || 1));
+    const rawQty = isDcc ? 0 : Math.max(1, Number(item.quantity || booking.total_count || 1));
+    const qty = (!isDcc && cat === 'solar')
+      ? resolveSolarVisitCount({ frequency: item.frequency || booking.frequency, quantity: rawQty, validityDays: bookingValidityDays })
+      : rawQty;
     const { cadenceMode, frequency, intervalDays } = resolveCadence(cat, item.frequency || booking.frequency, qty, startStr, endStr);
     const bookingStatus = String(booking.status || 'active').toLowerCase();
     const rowStatus = bookingStatus === 'cancelled' ? 'cancelled' : (bookingStatus === 'expired' ? 'expired' : 'active');

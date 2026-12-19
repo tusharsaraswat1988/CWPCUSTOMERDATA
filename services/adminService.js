@@ -3583,7 +3583,16 @@ async function createConversionBooking({
     ? resolvedSolarVisitCount
     : items
       .filter((it) => itemCat(it) !== 'dcc')
-      .reduce((acc, it) => acc + Number(it.quantity || 1), 0);
+      .reduce((acc, it) => {
+        if (itemCat(it) === 'solar') {
+          return acc + repos.catalog.resolveSolarVisitCount({
+            frequency: it.frequency || frequency,
+            quantity: it.quantity,
+            validityDays
+          });
+        }
+        return acc + Number(it.quantity || 1);
+      }, 0);
   const startDate = convertData.startDate || repos.routes.getTodayIstDate();
   const startMs = Date.parse(`${startDate}T00:00:00Z`);
   const endDate = new Date(startMs + validityDays * 86400000).toISOString().slice(0, 10);
