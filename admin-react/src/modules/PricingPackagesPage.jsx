@@ -837,27 +837,68 @@ export default function PricingPackagesPage() {
               value={pkgForm.name}
               onChange={(e) => setPkgForm((s) => ({ ...s, name: e.target.value }))}
             />
-            <Input
-              label="Validity (Days)"
-              type="number"
-              min="1"
-              required
-              value={pkgForm.validityDays}
-              onChange={(e) => {
-                const nextDays = e.target.value;
-                setPkgForm((s) => ({
-                  ...s,
-                  validityDays: nextDays,
-                  items: (s.items || []).map((row) => {
-                    if (!Object.prototype.hasOwnProperty.call(PERIODIC_CADENCE_DAYS, row.frequency)) return row;
-                    return {
-                      ...row,
-                      quantity: String(suggestedVisitsForFrequency(row.frequency, nextDays, row.duration_months)),
-                    };
-                  }),
-                }));
-              }}
-            />
+            <div>
+              <Input
+                label="Validity (Days)"
+                type="number"
+                min="1"
+                required
+                value={pkgForm.validityDays}
+                onChange={(e) => {
+                  const nextDays = e.target.value;
+                  setPkgForm((s) => ({
+                    ...s,
+                    validityDays: nextDays,
+                    items: (s.items || []).map((row) => {
+                      if (!Object.prototype.hasOwnProperty.call(PERIODIC_CADENCE_DAYS, row.frequency)) return row;
+                      return {
+                        ...row,
+                        quantity: String(suggestedVisitsForFrequency(row.frequency, nextDays, row.duration_months)),
+                      };
+                    }),
+                  }));
+                }}
+              />
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {[
+                  { days: '30', months: '1', label: '30d (1M)' },
+                  { days: '90', months: '3', label: '90d (3M)' },
+                  { days: '180', months: '6', label: '180d (6M)' },
+                  { days: '365', months: '12', label: '365d (1Y AMC)' },
+                ].map((preset) => {
+                  const active = String(pkgForm.validityDays) === preset.days;
+                  return (
+                    <button
+                      key={preset.days}
+                      type="button"
+                      onClick={() => {
+                        setPkgForm((s) => ({
+                          ...s,
+                          validityDays: preset.days,
+                          items: (s.items || []).map((row) => {
+                            const isPeriodic = Object.prototype.hasOwnProperty.call(PERIODIC_CADENCE_DAYS, row.frequency);
+                            return {
+                              ...row,
+                              duration_months: isPeriodic ? preset.months : row.duration_months,
+                              quantity: isPeriodic
+                                ? String(suggestedVisitsForFrequency(row.frequency, preset.days, preset.months))
+                                : row.quantity,
+                            };
+                          }),
+                        }));
+                      }}
+                      className={`rounded-md px-2 py-0.5 text-[11px] font-medium border transition-colors ${
+                        active
+                          ? 'bg-sky-600 text-white border-sky-600'
+                          : 'bg-white text-slate-600 border-slate-200 hover:border-sky-400 hover:text-sky-700'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
             {hasCarServiceInForm ? (
               <>
                 <Input
@@ -987,18 +1028,26 @@ export default function PricingPackagesPage() {
                         value={item.frequency}
                         onChange={(e) => {
                           const nextFreq = e.target.value;
-                          setPkgForm((s) => ({
-                            ...s,
-                            items: s.items.map((row, i) =>
-                              i === idx
-                                ? {
-                                    ...row,
-                                    frequency: nextFreq,
-                                    quantity: String(suggestedVisitsForFrequency(nextFreq, s.validityDays, row.duration_months)),
-                                  }
-                                : row
-                            ),
-                          }));
+                          setPkgForm((s) => {
+                            const cycleDays = PERIODIC_CADENCE_DAYS[nextFreq] || 0;
+                            const curDays = Number(s.validityDays) || 30;
+                            const shouldPromoteToAnnual = ['quarterly', 'semi_annual', 'annual'].includes(nextFreq) && curDays < cycleDays;
+                            const nextValidity = shouldPromoteToAnnual ? '365' : s.validityDays;
+                            return {
+                              ...s,
+                              validityDays: nextValidity,
+                              items: s.items.map((row, i) => {
+                                if (i !== idx) return row;
+                                const nextMonths = shouldPromoteToAnnual ? '12' : row.duration_months;
+                                return {
+                                  ...row,
+                                  frequency: nextFreq,
+                                  duration_months: nextMonths,
+                                  quantity: String(suggestedVisitsForFrequency(nextFreq, nextValidity, nextMonths)),
+                                };
+                              }),
+                            };
+                          });
                         }}
                         options={freqOptions}
                       />
@@ -1059,19 +1108,33 @@ export default function PricingPackagesPage() {
             const firstAmc = amcItems[0];
             const totalVisits = amcItems.reduce((sum, it) => sum + Math.max(1, parseInt(it.quantity || 1, 10)), 0);
             const intervalDays = PERIODIC_CADENCE_DAYS[firstAmc.frequency] || 90;
+            const validityNum = Number(pkgForm.validityDays) || 0;
             const isSolar = !hasCarServiceInForm;
+            const isShortValidity = validityNum > 0 && validityNum < intervalDays;
             return (
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-3 text-xs text-emerald-900 space-y-1">
+              <div className={`rounded-xl border px-3.5 py-3 text-xs space-y-1 ${
+                isShortValidity
+                  ? 'border-amber-200 bg-amber-50 text-amber-900'
+                  : 'border-emerald-200 bg-emerald-50/80 text-emerald-900'
+              }`}>
                 <div className="font-semibold flex items-center gap-1.5">
-                  <span className="inline-block h-2 w-2 rounded-full bg-emerald-600" />
-                  {isSolar ? 'Solar AMC Contract Summary (Upfront Annual / Periodic Plan)' : 'Periodic AMC Plan Summary'}
+                  <span className={`inline-block h-2 w-2 rounded-full ${isShortValidity ? 'bg-amber-600' : 'bg-emerald-600'}`} />
+                  {isShortValidity
+                    ? 'Validity Shorter Than Cadence Cycle'
+                    : (isSolar ? 'Solar AMC Contract Summary (Upfront Annual / Periodic Plan)' : 'Periodic AMC Plan Summary')}
                 </div>
-                <p className="text-emerald-800">
-                  Customer pays upfront for <strong>{totalVisits} visit{totalVisits > 1 ? 's' : ''}</strong> valid for{' '}
-                  <strong>{pkgForm.validityDays || 365} days</strong> — scheduled at{' '}
-                  <strong>1 visit every {intervalDays} days ({frequencyLabel(firstAmc.frequency)})</strong>
-                  {isSolar ? ', billed at Solar AMC Tier rates (panel count × per-panel rate with AMC floor).' : '.'}
-                </p>
+                {isShortValidity ? (
+                  <p className="text-amber-800">
+                    Validity (<strong>{validityNum} days</strong>) is shorter than one <strong>{frequencyLabel(firstAmc.frequency)}</strong> cycle ({intervalDays} days). Click <strong>365d (1Y AMC)</strong> above for a 1-year AMC plan.
+                  </p>
+                ) : (
+                  <p className="text-emerald-800">
+                    Customer pays upfront for <strong>{totalVisits} visit{totalVisits > 1 ? 's' : ''}</strong> valid for{' '}
+                    <strong>{pkgForm.validityDays || 365} days</strong> — scheduled at{' '}
+                    <strong>1 visit every {intervalDays} days ({frequencyLabel(firstAmc.frequency)})</strong>
+                    {isSolar ? ', billed at Solar AMC Tier rates (panel count × per-panel rate with AMC floor).' : '.'}
+                  </p>
+                )}
               </div>
             );
           })()}
