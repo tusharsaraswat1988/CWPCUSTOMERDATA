@@ -388,7 +388,13 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
         const pRes = await runner.query(
           `SELECT p.*,
                   EXISTS(SELECT 1 FROM public.package_items pi JOIN public.services s ON s.id = pi.service_id WHERE pi.package_id = p.id AND s.category = 'solar') AS has_solar,
-                  EXISTS(SELECT 1 FROM public.package_items pi JOIN public.services s ON s.id = pi.service_id WHERE pi.package_id = p.id AND s.category IN ('dcc','car_wash','detailing')) AS has_car
+                  EXISTS(SELECT 1 FROM public.package_items pi JOIN public.services s ON s.id = pi.service_id WHERE pi.package_id = p.id AND s.category IN ('dcc','car_wash','detailing')) AS has_car,
+                  COALESCE(
+                    (SELECT json_agg(json_build_object('quantity', pi.quantity, 'frequency', pi.frequency, 'category', s.category))
+                     FROM public.package_items pi JOIN public.services s ON s.id = pi.service_id
+                     WHERE pi.package_id = p.id),
+                    '[]'::json
+                  ) AS items_json
            FROM public.packages p
            WHERE p.id = $1::uuid
            LIMIT 1`,
@@ -396,6 +402,17 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
         );
         const p = pRes.rows[0];
         if (p) {
+          const itemsArr = Array.isArray(p.items_json) ? p.items_json : [];
+          const solarItem = itemsArr.find((it) => it && it.category === 'solar');
+          const { resolveSolarVisitCount } = require('./catalogRepo');
+          const solarVisitCount = solarItem
+            ? resolveSolarVisitCount({
+                frequency: solarItem.frequency,
+                quantity: solarItem.quantity,
+                validityDays: p.validity_days || 365
+              })
+            : 1;
+          const isSolarAmc = Boolean(solarItem && solarItem.frequency && solarItem.frequency !== 'one_time');
           packageVersion = {
             id: p.id,
             packageId: p.id,
@@ -408,6 +425,7 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
             effectiveFrom: null,
             effectiveTo: null,
             assetType: p.has_solar && !p.has_car ? 'solar' : 'vehicle',
+            solarPolicyDefaults: p.has_solar && !p.has_car ? { isAmc: isSolarAmc, visitCount: solarVisitCount } : null,
             pricing: {
               price5Seater: p.price_5_seater != null ? Number(p.price_5_seater) : undefined,
               price5PlusSeater: p.price_5_plus_seater != null ? Number(p.price_5_plus_seater) : undefined

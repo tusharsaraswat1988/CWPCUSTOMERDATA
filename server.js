@@ -8997,7 +8997,7 @@ async function handleHttpRequest(req, res) {
             }
 
             if (payload.frequency !== undefined) {
-              const allowedFreqs = ['daily', 'alternate', 'weekly', 'biweekly', 'monthly', 'one_time'];
+              const allowedFreqs = ['daily', 'alternate', 'weekly', 'biweekly', 'monthly', 'quarterly', 'semi_annual', 'annual', 'one_time'];
               const rawFreq = payload.frequency === null || payload.frequency === '' ? null : String(payload.frequency).trim().toLowerCase();
               if (rawFreq !== null && !allowedFreqs.includes(rawFreq)) {
                 res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -9341,31 +9341,43 @@ async function handleHttpRequest(req, res) {
               }
             }
 
+            const validityDays = pkg ? (pkg.validity_days || 30) : Number(payload.validityDays || 30);
             let baseAmount = 0;
+            let resolvedSolarVisitCount = null;
             if (pkg) {
               if (assetType === 'vehicle' && pkg.price_5_seater !== null) {
                 baseAmount = asset.seater_type === '5_plus_seater' ? Number(pkg.price_5_plus_seater) : Number(pkg.price_5_seater);
               } else {
                 const solarItem = items.find((it) => itemCat(it) === 'solar');
-                const isAmc = Boolean(solarItem && solarItem.frequency && solarItem.frequency !== 'one_time');
-                const visitCount = Number(solarItem && solarItem.quantity) > 1
-                  ? Number(solarItem.quantity)
-                  : ((solarItem && solarItem.frequency === 'weekly') ? 4 : ((solarItem && solarItem.frequency === 'biweekly') ? 2 : 1));
+                const solarFreq = (solarItem && solarItem.frequency) || frequency;
+                const isAmc = Boolean(solarFreq && solarFreq !== 'one_time');
+                const visitCount = repos.catalog.resolveSolarVisitCount({
+                  frequency: solarFreq,
+                  quantity: solarItem && solarItem.quantity,
+                  validityDays
+                });
+                resolvedSolarVisitCount = visitCount;
                 const quote = await repos.catalog.calculateSolarQuote({
                   panelCount: asset.panel_count,
                   isAmc,
                   visitCount
                 });
-                baseAmount = Number(quote.totalAmount || 0);
+                baseAmount = quote ? Number(quote.totalAmount || 0) : 0;
               }
             } else if (svc.category === 'solar') {
               const isAmc = Boolean(frequency && frequency !== 'one_time');
+              const visitCount = repos.catalog.resolveSolarVisitCount({
+                frequency,
+                quantity: payload.visitCount || payload.quantity,
+                validityDays
+              });
+              resolvedSolarVisitCount = visitCount;
               const quote = await repos.catalog.calculateSolarQuote({
                 panelCount: asset.panel_count,
                 isAmc,
-                visitCount: Number(payload.visitCount || payload.quantity || (frequency === 'weekly' ? 4 : (frequency === 'biweekly' ? 2 : 1)))
+                visitCount
               });
-              baseAmount = Number(quote.totalAmount || 0);
+              baseAmount = quote ? Number(quote.totalAmount || 0) : 0;
             } else {
               baseAmount = asset.seater_type === '5_plus_seater'
                 ? Number(svc.price_5_plus_seater ?? svc.price_5_seater ?? 800)
@@ -9389,10 +9401,11 @@ async function handleHttpRequest(req, res) {
               resolvedAddons.push({ addonId: catalogAddon.id, quantity: qty, unitPrice });
             }
 
-            const nonDccCount = items
-              .filter((it) => itemCat(it) !== 'dcc')
-              .reduce((acc, it) => acc + Number(it.quantity || 1), 0);
-            const validityDays = pkg ? (pkg.validity_days || 30) : Number(payload.validityDays || 30);
+            const nonDccCount = !pkg && svc && svc.category === 'solar' && resolvedSolarVisitCount
+              ? resolvedSolarVisitCount
+              : items
+                .filter((it) => itemCat(it) !== 'dcc')
+                .reduce((acc, it) => acc + Number(it.quantity || 1), 0);
             const startDate = payload.startDate || repos.routes.getTodayIstDate();
             const startMs = Date.parse(`${startDate}T00:00:00Z`);
             const endDate = new Date(startMs + validityDays * 86400000).toISOString().slice(0, 10);

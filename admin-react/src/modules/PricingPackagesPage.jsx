@@ -28,6 +28,9 @@ const NON_DCC_FREQUENCIES = [
   { value: 'weekly', label: 'Weekly' },
   { value: 'biweekly', label: 'Bi-Weekly' },
   { value: 'monthly', label: 'Monthly' },
+  { value: 'quarterly', label: 'Quarterly (Every 3 Months)' },
+  { value: 'semi_annual', label: 'Semi-Annual (Every 6 Months)' },
+  { value: 'annual', label: 'Annual (Yearly)' },
 ];
 
 function frequencyLabel(freq) {
@@ -635,12 +638,15 @@ export default function PricingPackagesPage() {
                   <span className="font-medium">{formatCurrency(quoteResult.quote.taxAmount)}</span>
                 </div>
               )}
-              {quoteResult.quote?.solarBreakdown?.tierName && (
+              {(quoteResult.quote?.solarMeta?.tierName || quoteResult.quote?.solarBreakdown?.tierName) && (
                 <div className="flex justify-between">
                   <span className="text-slate-500">Solar Tier</span>
                   <span className="font-medium text-amber-700">
-                    {quoteResult.quote.solarBreakdown.tierName}
-                    {quoteResult.quote.solarBreakdown.minFloorApplied ? ' (Min floor)' : ''}
+                    {quoteResult.quote?.solarMeta?.tierName || quoteResult.quote?.solarBreakdown?.tierName}
+                    {quoteResult.quote?.solarMeta?.visitCount > 1
+                      ? ` (${quoteResult.quote.solarMeta.visitCount} visits × ${formatCurrency(quoteResult.quote.solarMeta.perVisitAmount)})`
+                      : ''}
+                    {(quoteResult.quote?.solarMeta?.minFloorApplied || quoteResult.quote?.solarBreakdown?.minFloorApplied) ? ' (Min floor)' : ''}
                   </span>
                 </div>
               )}

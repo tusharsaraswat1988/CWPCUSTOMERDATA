@@ -217,6 +217,13 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
       }));
     }
 
+    const defaultSolarPolicy = pkgVer?.solarPolicyDefaults || {};
+    const effectiveSolarPolicy = {
+      mode: body.solarPolicy?.mode || 'single_slab',
+      isAmc: body.solarPolicy?.isAmc !== undefined ? Boolean(body.solarPolicy.isAmc) : Boolean(defaultSolarPolicy.isAmc),
+      visitCount: body.solarPolicy?.visitCount ?? body.visitCount ?? defaultSolarPolicy.visitCount ?? 1
+    };
+
     const quote = pricingService.calculateQuote({
       packageVersion: pkgVer,
       serviceVersion: svcVer,
@@ -230,7 +237,7 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
       manualOverride: body.manualOverride || null,
       actorScope: scope,
       taxPolicy: body.taxPolicy || { ratePct: 0, mode: 'exclusive' },
-      solarPolicy: body.solarPolicy || { mode: 'single_slab', isAmc: false },
+      solarPolicy: effectiveSolarPolicy,
       clientSuppliedPrice: body.unitPrice ?? body.totalAmount ?? body.packagePrice
     });
     return sendSuccess(res, { quote, persistenceMode: usePg ? 'postgresql' : 'memory' });

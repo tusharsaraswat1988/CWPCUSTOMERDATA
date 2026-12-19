@@ -63,7 +63,9 @@ function evaluateEntitlementEligibility({
   }
 
   const nextDue = toDateStr(consumable.next_due_date);
-  if (nextDue && targetDateStr < nextDue && (cadence === 'weekly' || cadence === 'monthly' || freq === 'weekly' || freq === 'monthly')) {
+  const isScheduledCadence = cadence === 'cadence_scheduled' ||
+    ['weekly', 'biweekly', 'monthly', 'quarterly', 'semi_annual', 'annual'].includes(freq);
+  if (nextDue && targetDateStr < nextDue && isScheduledCadence) {
     return { status: 'frequency_limit_reached', eligible: false, availableQty, reason: `Next eligible date is ${nextDue}` };
   }
 
@@ -375,15 +377,21 @@ async function completeServiceVisit(db, { serviceJobId, actor = 'admin' }) {
     );
 
     if (job.consumable_id) {
+      const compDateStr = operationalCalendarService.formatIstDate(new Date());
       await client.query(
         `UPDATE public.booking_consumables
          SET reserved_qty = GREATEST(0, reserved_qty - 1),
              consumed_qty = consumed_qty + 1,
              last_completed_at = CURRENT_TIMESTAMP,
+             next_due_date = CASE
+               WHEN (consumed_qty + 1) >= total_qty THEN NULL
+               WHEN interval_days IS NOT NULL THEN LEAST(COALESCE(valid_until, ($2::date + interval_days)), ($2::date + interval_days))::date
+               ELSE next_due_date
+             END,
              status = CASE WHEN (consumed_qty + 1) >= total_qty THEN 'exhausted' ELSE status END,
              updated_at = CURRENT_TIMESTAMP
          WHERE id = $1`,
-        [job.consumable_id]
+        [job.consumable_id, compDateStr]
       );
       await client.query(
         `INSERT INTO public.entitlement_visit_events (booking_id, consumable_id, service_job_id, slot_reservation_id, event_type, actor)

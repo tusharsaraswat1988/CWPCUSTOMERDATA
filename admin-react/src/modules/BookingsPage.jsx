@@ -2254,6 +2254,9 @@ export default function BookingsPage() {
               { value: 'weekly', label: 'Weekly' },
               { value: 'biweekly', label: 'Biweekly' },
               { value: 'monthly', label: 'Monthly' },
+              { value: 'quarterly', label: 'Quarterly (Every 3 Months)' },
+              { value: 'semi_annual', label: 'Semi-Annual (Every 6 Months)' },
+              { value: 'annual', label: 'Annual (Yearly)' },
               { value: 'one_time', label: 'One-Time' },
             ]}
             onChange={(e) => setEditForm((f) => ({ ...f, frequency: e.target.value }))}
@@ -2762,7 +2765,16 @@ export default function BookingsPage() {
                   { value: '', label: 'Select package…' },
                   ...packages.map((p) => ({ value: p.id, label: p.name })),
                 ]}
-                onChange={(e) => setCreateForm((f) => ({ ...f, packageId: e.target.value }))}
+                onChange={(e) => {
+                  const nextPkgId = e.target.value;
+                  const chosenPkg = packages.find((p) => String(p.id) === String(nextPkgId));
+                  const pkgFreq = chosenPkg?.items?.[0]?.frequency || null;
+                  setCreateForm((f) => ({
+                    ...f,
+                    packageId: nextPkgId,
+                    frequency: pkgFreq || f.frequency,
+                  }));
+                }}
               />
             ) : (
               <Select
@@ -2786,6 +2798,9 @@ export default function BookingsPage() {
                 { value: 'weekly', label: 'Weekly' },
                 { value: 'biweekly', label: 'Biweekly' },
                 { value: 'monthly', label: 'Monthly' },
+                { value: 'quarterly', label: 'Quarterly (Every 3 Months)' },
+                { value: 'semi_annual', label: 'Semi-Annual (Every 6 Months)' },
+                { value: 'annual', label: 'Annual (Yearly)' },
                 { value: 'one_time', label: 'One-Time' },
               ]}
               onChange={(e) => setCreateForm((f) => ({ ...f, frequency: e.target.value }))}

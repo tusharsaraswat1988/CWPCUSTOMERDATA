@@ -69,8 +69,13 @@ function calculateSolarPrice({ panelCount, tiers = [], mode = 'single_slab', isA
     ? Number(matchedTier.min_billing_amc || 0)
     : Number(matchedTier.min_billing_onetime || 0);
 
+  const perVisitAmount = round2(Math.max(rawAmount, minFloor));
+  const visits = Math.max(1, parseInt(arguments[0]?.visitCount, 10) || 1);
+
   return {
-    baseAmount: round2(Math.max(rawAmount, minFloor)),
+    baseAmount: round2(perVisitAmount * visits),
+    perVisitAmount,
+    visitCount: visits,
     minFloorApplied: rawAmount < minFloor,
     tierName: matchedTier.tier_name || null
   };
@@ -148,7 +153,8 @@ function calculateQuote({
       panelCount,
       tiers: solarTiers,
       mode: solarPolicy.mode || 'single_slab',
-      isAmc: !!solarPolicy.isAmc
+      isAmc: !!solarPolicy.isAmc,
+      visitCount: solarPolicy.visitCount || 1
     });
     baseAmount = solarMeta.baseAmount;
   }

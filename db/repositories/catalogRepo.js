@@ -472,6 +472,20 @@ async function findSolarTierForPanels(panelCount, client = null) {
   return normalizeSolarTierRow(res.rows[0] || null);
 }
 
+function resolveSolarVisitCount({ frequency = null, quantity = null, validityDays = 365 } = {}) {
+  const qty = Number(quantity);
+  if (Number.isFinite(qty) && qty > 1) return Math.floor(qty);
+  const freq = String(frequency || '').toLowerCase().trim();
+  const vDays = Math.max(1, Number(validityDays) || 365);
+  if (freq === 'weekly') return 4;
+  if (freq === 'biweekly') return 2;
+  if (freq === 'monthly') return Math.max(1, Math.round(vDays / 30));
+  if (freq === 'quarterly') return Math.max(1, Math.round(vDays / 90));
+  if (freq === 'semi_annual') return Math.max(1, Math.round(vDays / 180));
+  if (freq === 'annual') return 1;
+  return 1;
+}
+
 async function calculateSolarQuote({ panelCount, isAmc = false, visitCount = 1 } = {}, client = null) {
   const tier = await findSolarTierForPanels(panelCount, client);
   if (!tier) return null;
@@ -631,6 +645,7 @@ module.exports = {
   findAllSolarTiers,
   findSolarTierById,
   findSolarTierForPanels,
+  resolveSolarVisitCount,
   calculateSolarQuote,
   saveSolarTier,
   deleteSolarTier,

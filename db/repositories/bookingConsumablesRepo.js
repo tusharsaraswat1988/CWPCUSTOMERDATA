@@ -27,9 +27,16 @@ function resolveCadence(category, frequency, quantity, startDate, endDate) {
     };
   }
   const freq = (rawFreq === 'daily' || rawFreq === 'alternate') ? 'one_time' : rawFreq;
-  if (freq === 'weekly' || freq === 'biweekly' || freq === 'monthly') {
-    const intervalDays = freq === 'weekly' ? 7 : (freq === 'biweekly' ? 14 : 30);
-    return { cadenceMode: 'cadence_scheduled', frequency: freq, intervalDays };
+  const CADENCE_INTERVAL_DAYS = {
+    weekly: 7,
+    biweekly: 14,
+    monthly: 30,
+    quarterly: 90,
+    semi_annual: 180,
+    annual: 365
+  };
+  if (Object.prototype.hasOwnProperty.call(CADENCE_INTERVAL_DAYS, freq)) {
+    return { cadenceMode: 'cadence_scheduled', frequency: freq, intervalDays: CADENCE_INTERVAL_DAYS[freq] };
   }
   let intervalDays = null;
   const qty = Number(quantity || 1);

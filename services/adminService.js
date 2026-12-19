@@ -3532,7 +3532,9 @@ async function createConversionBooking({
     assignedDccStaffId = dccStaff.id;
   }
 
+  const validityDays = pkg ? (pkg.validity_days || 30) : Number(convertData.validityDays || 30);
   let baseAmount = 0;
+  let resolvedSolarVisitCount = null;
   if (pkg) {
     if (assetType === 'vehicle' && pkg.price_5_seater !== null) {
       baseAmount = vehicle.seater_type === '5_plus_seater'
@@ -3540,10 +3542,14 @@ async function createConversionBooking({
         : Number(pkg.price_5_seater);
     } else {
       const solarItem = items.find((it) => itemCat(it) === 'solar');
-      const isAmc = Boolean(solarItem && solarItem.frequency && solarItem.frequency !== 'one_time');
-      const visitCount = Number(solarItem && solarItem.quantity) > 1
-        ? Number(solarItem.quantity)
-        : ((solarItem && solarItem.frequency === 'weekly') ? 4 : ((solarItem && solarItem.frequency === 'biweekly') ? 2 : 1));
+      const solarFreq = (solarItem && solarItem.frequency) || frequency;
+      const isAmc = Boolean(solarFreq && solarFreq !== 'one_time');
+      const visitCount = repos.catalog.resolveSolarVisitCount({
+        frequency: solarFreq,
+        quantity: solarItem && solarItem.quantity,
+        validityDays
+      });
+      resolvedSolarVisitCount = visitCount;
       const quote = await repos.catalog.calculateSolarQuote({
         panelCount: solarInstallation.panel_count,
         isAmc,
@@ -3553,10 +3559,16 @@ async function createConversionBooking({
     }
   } else if (svc.category === 'solar') {
     const isAmc = Boolean(frequency && frequency !== 'one_time');
+    const visitCount = repos.catalog.resolveSolarVisitCount({
+      frequency,
+      quantity: convertData.visitCount || convertData.quantity,
+      validityDays
+    });
+    resolvedSolarVisitCount = visitCount;
     const quote = await repos.catalog.calculateSolarQuote({
       panelCount: solarInstallation.panel_count,
       isAmc,
-      visitCount: Number(convertData.visitCount || convertData.quantity || 1)
+      visitCount
     }, client);
     baseAmount = quote ? Number(quote.totalAmount || 0) : 0;
   } else if (svc.price_5_seater !== null && svc.price_5_seater !== undefined) {
@@ -3567,10 +3579,11 @@ async function createConversionBooking({
     baseAmount = vehicle.seater_type === '5_plus_seater' ? 800 : 500;
   }
 
-  const nonDccCount = items
-    .filter((it) => itemCat(it) !== 'dcc')
-    .reduce((acc, it) => acc + Number(it.quantity || 1), 0);
-  const validityDays = pkg ? (pkg.validity_days || 30) : Number(convertData.validityDays || 30);
+  const nonDccCount = !pkg && svc && svc.category === 'solar' && resolvedSolarVisitCount
+    ? resolvedSolarVisitCount
+    : items
+      .filter((it) => itemCat(it) !== 'dcc')
+      .reduce((acc, it) => acc + Number(it.quantity || 1), 0);
   const startDate = convertData.startDate || repos.routes.getTodayIstDate();
   const startMs = Date.parse(`${startDate}T00:00:00Z`);
   const endDate = new Date(startMs + validityDays * 86400000).toISOString().slice(0, 10);
