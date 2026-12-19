@@ -9,7 +9,11 @@ const { Readable } = require('node:stream');
 const calSvc = require('../services/operationalCalendarService');
 const slotSvc = require('../services/slotCapacityService');
 const bookingsRouter = require('../routes/v1/bookingsRouter');
-const { createBookingCalendarPgRepo } = require('../db/repositories/bookingCalendarPgRepo');
+const {
+  createBookingCalendarPgRepo,
+  computeOccupiedInterval,
+  evaluateIntervalCapacity,
+} = require('../db/repositories/bookingCalendarPgRepo');
 const entEligibility = require('../services/entitlementEligibilityService');
 
 let passed = 0;
@@ -217,6 +221,9 @@ async function run() {
     const auditLogs = [];
     const mockDb = {
       isConfigured: () => true,
+      async withTransaction(fn) {
+        return fn({ query: (sql, params) => this.query(sql, params) });
+      },
       async query(sql, params = []) {
         const s = String(sql);
         if (s.includes('to_regclass')) return { rows: [{ ready: true }] };
@@ -470,12 +477,16 @@ async function run() {
     assert.strictEqual(ohQuery.params[0], 'bu-zone-a');
   });
 
-  await testAsync('11. Legacy POST /calendar/closures writes to operating_calendar_audit_logs', async () => {
+  await testAsync('11. Legacy POST /calendar/closures writes to operating_calendar_audit_logs inside transaction', async () => {
     const auditLogs = [];
     const mockDb = {
       isConfigured: () => true,
+      async withTransaction(fn) {
+        return fn({ query: (sql, params) => this.query(sql, params) });
+      },
       async query(sql, params = []) {
         const s = String(sql);
+        if (s.includes('to_regclass')) return { rows: [{ ready: true }] };
         if (s.includes('INSERT INTO public.operational_closures')) {
           return { rows: [{ id: 'cl-1', start_date: params[3], end_date: params[4], reason: params[7] }] };
         }
@@ -500,6 +511,372 @@ async function run() {
     assert.strictEqual(auditLogs.length, 1);
     assert.strictEqual(auditLogs[0].action, 'add_closure');
     assert.strictEqual(auditLogs[0].actor, 'ops-admin');
+  });
+
+  await testAsync('12. [Unit/Mocked] Scope isolation: 2 BUs, 2 Cities, 2 Zones + Global default + city/zone propagation', async () => {
+    const ohRows = [
+      { id: 'oh-global', business_unit_id: null, city_id: null, zone_id: null, open_time: '06:00', close_time: '20:00', slot_step_minutes: 15, hourly_capacity: 8, working_days: [0,1,2,3,4,5,6], weekly_off_days: [], is_active: true, updated_at: '2026-01-01T00:00:00Z' },
+      { id: 'oh-bu-a', business_unit_id: 'bu-a', city_id: null, zone_id: null, open_time: '07:00', close_time: '19:00', slot_step_minutes: 15, hourly_capacity: 6, working_days: [0,1,2,3,4,5,6], weekly_off_days: [], is_active: true, updated_at: '2026-01-02T00:00:00Z' },
+      { id: 'oh-city-a', business_unit_id: 'bu-a', city_id: 'city-a', zone_id: null, open_time: '08:00', close_time: '18:00', slot_step_minutes: 15, hourly_capacity: 4, working_days: [0,1,2,3,4,5,6], weekly_off_days: [], is_active: true, updated_at: '2026-01-03T00:00:00Z' },
+      { id: 'oh-zone-a', business_unit_id: 'bu-a', city_id: 'city-a', zone_id: 'zone-a', open_time: '09:00', close_time: '17:00', slot_step_minutes: 15, hourly_capacity: 2, working_days: [0,1,2,3,4,5,6], weekly_off_days: [], is_active: true, updated_at: '2026-01-04T00:00:00Z' },
+      { id: 'oh-zone-b', business_unit_id: 'bu-a', city_id: 'city-a', zone_id: 'zone-b', open_time: '10:00', close_time: '16:00', slot_step_minutes: 15, hourly_capacity: 3, working_days: [0,1,2,3,4,5,6], weekly_off_days: [], is_active: true, updated_at: '2026-01-05T00:00:00Z' },
+    ];
+
+    function filterAndRankOh(params) {
+      const [bu, city, zone] = params;
+      return ohRows
+        .filter((r) => r.is_active)
+        .filter((r) => !bu || !r.business_unit_id || r.business_unit_id === bu)
+        .filter((r) => !city || !r.city_id || r.city_id === city)
+        .filter((r) => !zone || !r.zone_id || r.zone_id === zone)
+        .sort((a, b) => {
+          const z = (b.zone_id ? 1 : 0) - (a.zone_id ? 1 : 0);
+          if (z !== 0) return z;
+          const c = (b.city_id ? 1 : 0) - (a.city_id ? 1 : 0);
+          if (c !== 0) return c;
+          const buCmp = (b.business_unit_id ? 1 : 0) - (a.business_unit_id ? 1 : 0);
+          if (buCmp !== 0) return buCmp;
+          return String(b.updated_at).localeCompare(String(a.updated_at));
+        })
+        .slice(0, 1);
+    }
+
+    const insertedSlotReservations = [];
+    const scopeMockDb = {
+      isConfigured: () => true,
+      async query(sql, params = []) {
+        const s = String(sql);
+        if (s.includes('to_regclass')) return { rows: [{ ready: true }] };
+        if (s.includes('FROM public.operating_hours')) return { rows: filterAndRankOh(params) };
+        if (s.includes('FROM public.operational_closures')) return { rows: [] };
+        if (s.includes('FROM public.slot_reservations')) return { rows: [] };
+        return { rows: [] };
+      },
+      getPool: () => ({
+        connect: async () => ({
+          async query(sql, params = []) {
+            const s = String(sql);
+            if (s.includes('FROM public.booking_consumables bc')) {
+              return {
+                rows: [{
+                  id: 'bc-1', booking_id: 'bk-zone-a', customer_id: 'cust-1', service_id: 'svc-1',
+                  service_category: 'car_wash', asset_type: 'vehicle', vehicle_id: 'veh-1', location_id: 'loc-zone-a',
+                  business_unit_id: 'bu-a', city_id: 'city-a', zone_id: 'zone-a',
+                  duration_minutes: 30, buffer_before_minutes: 0, buffer_after_minutes: 0,
+                  total_qty: 5, reserved_qty: 0, consumed_qty: 0, status: 'active',
+                  valid_from: '2026-12-01', valid_until: '2026-12-31',
+                }]
+              };
+            }
+            if (s.includes('FROM public.service_jobs sj')) {
+              return {
+                rows: [{
+                  id: 'job-zone-b', booking_id: 'bk-zone-b', customer_id: 'cust-2', service_id: 'svc-1',
+                  consumable_id: 'bc-2', slot_reservation_id: 'sr-old-b', status: 'scheduled',
+                  scheduled_date: '2026-12-21', scheduled_time: '11:00:00', duration_minutes: 30,
+                  service_duration_minutes: 30, buffer_before_minutes: 0, buffer_after_minutes: 0,
+                  business_unit_id: 'bu-a', city_id: 'city-a', zone_id: 'zone-b',
+                }]
+              };
+            }
+            if (s.includes('FROM public.operating_hours')) return { rows: filterAndRankOh(params) };
+            if (s.includes('FROM public.operational_closures')) return { rows: [] };
+            if (s.includes('FROM public.slot_reservations')) return { rows: [] };
+            if (s.includes('INSERT INTO public.slot_reservations')) {
+              const row = { id: `sr-${insertedSlotReservations.length + 1}`, business_unit_id: params[0], city_id: params[1], zone_id: params[2] };
+              insertedSlotReservations.push(row);
+              return { rows: [row] };
+            }
+            if (s.includes('INSERT INTO public.service_jobs')) return { rows: [{ id: 'job-new', slot_reservation_id: params[13] }] };
+            if (s.includes('UPDATE public.service_jobs')) return { rows: [{ id: 'job-zone-b', slot_reservation_id: params[3] }] };
+            return { rows: [] };
+          },
+          release() {},
+        }),
+      }),
+    };
+
+    const repo = createBookingCalendarPgRepo({ db: scopeMockDb });
+    const zA = await repo.getOperatingHours({ businessUnitId: 'bu-a', cityId: 'city-a', zoneId: 'zone-a' });
+    const zB = await repo.getOperatingHours({ businessUnitId: 'bu-a', cityId: 'city-a', zoneId: 'zone-b' });
+    const cB = await repo.getOperatingHours({ businessUnitId: 'bu-a', cityId: 'city-b', zoneId: null });
+    const buB = await repo.getOperatingHours({ businessUnitId: 'bu-b', cityId: null, zoneId: null });
+
+    assert.strictEqual(zA.id, 'oh-zone-a', 'Zone A must receive Zone A config');
+    assert.strictEqual(zB.id, 'oh-zone-b', 'Zone B must receive Zone B config');
+    assert.strictEqual(cB.id, 'oh-bu-a', 'City B must NOT receive City A config (falls back to BU A)');
+    assert.strictEqual(buB.id, 'oh-global', 'BU B must NOT receive BU A config (falls back to Global)');
+
+    // Zone A (09:00-17:00) rejects 08:30 via scheduleServiceVisit
+    await assert.rejects(
+      () => entEligibility.scheduleServiceVisit(scopeMockDb, {
+        bookingId: 'bk-zone-a', consumableId: 'bc-1', scheduledDate: '2026-12-22', scheduledTime: '08:30',
+      }),
+      (e) => e.code === 'SLOT_UNAVAILABLE'
+    );
+    // Zone A accepts 09:00 and persists city_id + zone_id on slot_reservation
+    const schedOk = await entEligibility.scheduleServiceVisit(scopeMockDb, {
+      bookingId: 'bk-zone-a', consumableId: 'bc-1', scheduledDate: '2026-12-22', scheduledTime: '09:00',
+    });
+    assert.strictEqual(schedOk.slotReservation.city_id, 'city-a');
+    assert.strictEqual(schedOk.slotReservation.zone_id, 'zone-a');
+
+    // Zone B (10:00-16:00) rejects 09:30 via rescheduleServiceVisit and accepts 10:00
+    await assert.rejects(
+      () => entEligibility.rescheduleServiceVisit(scopeMockDb, {
+        serviceJobId: 'job-zone-b', newDate: '2026-12-22', newTime: '09:30',
+      }),
+      (e) => e.code === 'SLOT_UNAVAILABLE'
+    );
+    await entEligibility.rescheduleServiceVisit(scopeMockDb, {
+      serviceJobId: 'job-zone-b', newDate: '2026-12-22', newTime: '10:00',
+    });
+    assert.strictEqual(insertedSlotReservations[1].city_id, 'city-a');
+    assert.strictEqual(insertedSlotReservations[1].zone_id, 'zone-b');
+  });
+
+  await testAsync('13. [Unit/Mocked] Audit failure rollback & fail-closed missing withTransaction for all 4 calendar endpoints', async () => {
+    const adminScope = { isSuperadmin: true, role: 'superadmin', username: 'ops-admin', permissions: new Set(['*']) };
+
+    function createTransactionalMock({ failAudit = false } = {}) {
+      let committedOh = [{ id: 'oh-init', open_time: '06:00', close_time: '20:00', is_active: true }];
+      let committedClosures = [{ id: 'cl-init', start_date: '2026-12-25', end_date: '2026-12-25', status: 'active' }];
+      let committedAudits = [];
+
+      const runQuery = (state, sql, params = []) => {
+        const s = String(sql);
+        if (s.includes('to_regclass')) return { rows: [{ ready: true }] };
+        if (s.includes('SELECT * FROM public.operating_hours')) {
+          return { rows: state.oh.filter((r) => r.is_active) };
+        }
+        if (s.includes('UPDATE public.operating_hours')) {
+          state.oh.forEach((r) => { r.is_active = false; });
+          return { rows: [] };
+        }
+        if (s.includes('INSERT INTO public.operating_hours')) {
+          const row = { id: `oh-${state.oh.length + 1}`, open_time: params[3], close_time: params[4], is_active: true };
+          state.oh.push(row);
+          return { rows: [row] };
+        }
+        if (s.includes('SELECT * FROM public.operational_closures')) {
+          return { rows: state.closures.filter((c) => c.status === 'active' && c.start_date === params[0]) };
+        }
+        if (s.includes('UPDATE public.operational_closures')) {
+          const affected = state.closures.filter((c) => c.status === 'active' && c.start_date === params[0]);
+          affected.forEach((c) => { c.status = 'inactive'; });
+          return { rows: affected };
+        }
+        if (s.includes('INSERT INTO public.operational_closures')) {
+          const row = { id: `cl-${state.closures.length + 1}`, start_date: params[3], end_date: params[4] || params[3], status: 'active' };
+          state.closures.push(row);
+          return { rows: [row] };
+        }
+        if (s.includes('INSERT INTO public.operating_calendar_audit_logs')) {
+          if (failAudit) throw new Error('Simulated audit log insert failure');
+          state.audits.push({ id: `aud-${state.audits.length + 1}`, params });
+          return { rows: [] };
+        }
+        return { rows: [] };
+      };
+
+      return {
+        isConfigured: () => true,
+        getState: () => ({ oh: committedOh, closures: committedClosures, audits: committedAudits }),
+        async query(sql, params = []) {
+          return runQuery({ oh: committedOh, closures: committedClosures, audits: committedAudits }, sql, params);
+        },
+        async withTransaction(fn) {
+          const draft = {
+            oh: committedOh.map((x) => ({ ...x })),
+            closures: committedClosures.map((x) => ({ ...x })),
+            audits: committedAudits.map((x) => ({ ...x })),
+          };
+          const client = { query: async (sql, params) => runQuery(draft, sql, params) };
+          const result = await fn(client);
+          committedOh = draft.oh;
+          committedClosures = draft.closures;
+          committedAudits = draft.audits;
+          return result;
+        },
+      };
+    }
+
+    const endpoints = [
+      { name: 'POST /calendar/config', method: 'POST', subPath: '/calendar/config', query: new URLSearchParams(), body: { openTime: '08:00', closeTime: '18:00' } },
+      { name: 'POST /calendar/date-override', method: 'POST', subPath: '/calendar/date-override', query: new URLSearchParams(), body: { date: '2026-12-25', mode: 'full_day_closure', confirmReplace: true } },
+      { name: 'DELETE /calendar/date-override', method: 'DELETE', subPath: '/calendar/date-override', query: new URLSearchParams('date=2026-12-25'), body: {} },
+      { name: 'POST /calendar/closures', method: 'POST', subPath: '/calendar/closures', query: new URLSearchParams(), body: { startDate: '2026-12-29', endDate: '2026-12-29', reason: 'Maint' } },
+    ];
+
+    for (const ep of endpoints) {
+      // 1. Success path commits both mutation and audit
+      const okDb = createTransactionalMock({ failAudit: false });
+      const okRes = makeMockRes();
+      await bookingsRouter.handleBookingsRoute({
+        method: ep.method, subPath: ep.subPath, query: ep.query,
+        req: makeMockReq(ep.body), res: okRes,
+        authContext: { actor: { username: 'ops-admin' }, scope: adminScope },
+        deps: { db: okDb },
+      });
+      assert.ok(okRes.statusCode >= 200 && okRes.statusCode < 300, `${ep.name} should succeed`);
+      assert.strictEqual(okDb.getState().audits.length, 1, `${ep.name} must commit audit log`);
+
+      // 2. Audit failure rolls back mutation completely
+      const failDb = createTransactionalMock({ failAudit: true });
+      const beforeSnapshot = JSON.stringify(failDb.getState());
+      await assert.rejects(
+        () => bookingsRouter.handleBookingsRoute({
+          method: ep.method, subPath: ep.subPath, query: ep.query,
+          req: makeMockReq(ep.body), res: makeMockRes(),
+          authContext: { actor: { username: 'ops-admin' }, scope: adminScope },
+          deps: { db: failDb },
+        }),
+        /Simulated audit log insert failure/
+      );
+      assert.strictEqual(JSON.stringify(failDb.getState()), beforeSnapshot, `${ep.name} must roll back all mutations when audit fails`);
+
+      // 3. Missing withTransaction fails closed (503 TRANSACTION_UNAVAILABLE) with zero mutations
+      let mutQueryCalled = false;
+      const noTxDb = {
+        isConfigured: () => true,
+        async query(sql) {
+          if (!String(sql).includes('to_regclass')) mutQueryCalled = true;
+          return { rows: [{ ready: true }] };
+        },
+      };
+      const noTxRes = makeMockRes();
+      await bookingsRouter.handleBookingsRoute({
+        method: ep.method, subPath: ep.subPath, query: ep.query,
+        req: makeMockReq(ep.body), res: noTxRes,
+        authContext: { actor: { username: 'ops-admin' }, scope: adminScope },
+        deps: { db: noTxDb },
+      });
+      assert.strictEqual(noTxRes.statusCode, 503, `${ep.name} must fail closed without withTransaction`);
+      assert.strictEqual(noTxRes.body?.error?.code || noTxRes.body?.code, 'TRANSACTION_UNAVAILABLE');
+      assert.strictEqual(mutQueryCalled, false, `${ep.name} must not execute non-transactional queries`);
+    }
+  });
+
+  await testAsync('14. [Unit/Mocked] Interval overlap, half-open boundaries, buffers, rescheduling, midnight & concurrency in reserveSlot', async () => {
+    const reservations = [];
+    let lockChain = Promise.resolve();
+
+    const mockPool = {
+      isConfigured: () => true,
+      async withTransaction(fn) {
+        const insertedIds = new Set();
+        let releaseLock = null;
+        const client = {
+          async query(sql, params = []) {
+            const s = String(sql);
+            if (s.includes('to_regclass')) return { rows: [{ ready: true }] };
+            if (s.includes('pg_advisory_xact_lock')) {
+              const prev = lockChain;
+              let res;
+              lockChain = new Promise((r) => { res = r; });
+              releaseLock = res;
+              await prev;
+              return { rows: [] };
+            }
+            if (s.includes('FROM public.operating_hours')) {
+              return { rows: [{ open_time: '06:00', close_time: '20:00', slot_step_minutes: 15, hourly_capacity: 1, working_days: [0,1,2,3,4,5,6], weekly_off_days: [] }] };
+            }
+            if (s.includes('FROM public.operational_closures')) return { rows: [] };
+            if (s.includes('FROM public.slot_reservations') && s.includes('idempotency_key')) return { rows: [] };
+            if (s.includes('FROM public.slot_reservations')) {
+              const excludeId = params[4] || null;
+              return {
+                rows: reservations.filter((r) => (
+                  ['reserved', 'confirmed'].includes(r.status) &&
+                  (!excludeId || r.id !== excludeId)
+                ))
+              };
+            }
+            if (s.includes('INSERT INTO public.slot_reservations')) {
+              const row = {
+                id: `sr-${reservations.length + 1}`,
+                business_unit_id: params[0], city_id: params[1], zone_id: params[2], booking_id: params[3],
+                slot_date: params[4], slot_time: params[5], duration_minutes: params[6],
+                buffer_before_minutes: params[7], buffer_after_minutes: params[8],
+                status: 'reserved',
+              };
+              insertedIds.add(row.id);
+              reservations.push(row);
+              return { rows: [row] };
+            }
+            return { rows: [] };
+          },
+        };
+        try {
+          return await fn(client);
+        } catch (err) {
+          for (let i = reservations.length - 1; i >= 0; i--) {
+            if (insertedIds.has(reservations[i].id)) reservations.splice(i, 1);
+          }
+          throw err;
+        } finally {
+          if (releaseLock) releaseLock();
+        }
+      },
+      async query(sql, params) {
+        return this.withTransaction((c) => c.query(sql, params));
+      },
+    };
+
+    const repo = createBookingCalendarPgRepo({ db: mockPool });
+
+    // 1. Reserve 10:00-11:00 (60m); 10:30-11:00 (30m) overlaps -> rejected
+    const r1 = await repo.reserveSlot({ slotDate: '2026-12-21', slotTime: '10:00', durationMinutes: 60 });
+    assert.strictEqual(r1.reservation.duration_minutes, 60);
+    await assert.rejects(
+      () => repo.reserveSlot({ slotDate: '2026-12-21', slotTime: '10:30', durationMinutes: 30 }),
+      (e) => e.code === 'SLOT_CAPACITY_FULL'
+    );
+
+    // 2. Half-open boundary: 11:00-11:30 does NOT overlap 10:00-11:00 -> accepted
+    const r2 = await repo.reserveSlot({ slotDate: '2026-12-21', slotTime: '11:00', durationMinutes: 30 });
+    assert.strictEqual(r2.reservation.slot_time, '11:00');
+
+    // 3. Before-buffer overlap: 11:45 (30m) with bufferBefore=20 => occStart=11:25 < 11:30 -> rejected
+    await assert.rejects(
+      () => repo.reserveSlot({ slotDate: '2026-12-21', slotTime: '11:45', durationMinutes: 30, bufferBeforeMinutes: 20 }),
+      (e) => e.code === 'SLOT_CAPACITY_FULL'
+    );
+
+    // 4. After-buffer overlap & persistence: 12:00 (30m) with bufferAfter=15 => occEnd=12:45; 12:30 rejected
+    const r3 = await repo.reserveSlot({ slotDate: '2026-12-21', slotTime: '12:00', durationMinutes: 30, bufferBeforeMinutes: 10, bufferAfterMinutes: 15 });
+    assert.strictEqual(r3.reservation.buffer_before_minutes, 10);
+    assert.strictEqual(r3.reservation.buffer_after_minutes, 15);
+    await assert.rejects(
+      () => repo.reserveSlot({ slotDate: '2026-12-21', slotTime: '12:30', durationMinutes: 30 }),
+      (e) => e.code === 'SLOT_CAPACITY_FULL'
+    );
+
+    // 5. Cancelled/released reservation does not consume capacity
+    reservations.find((r) => r.id === r3.reservation.id).status = 'released';
+    const r4 = await repo.reserveSlot({ slotDate: '2026-12-21', slotTime: '12:30', durationMinutes: 30 });
+    assert.strictEqual(r4.reservation.slot_time, '12:30');
+
+    // 6. Rescheduling excludes original reservation
+    const r5 = await repo.reserveSlot({ slotDate: '2026-12-21', slotTime: '12:30', durationMinutes: 45, excludeReservationId: r4.reservation.id });
+    assert.strictEqual(r5.reservation.duration_minutes, 45);
+
+    // 7. Concurrent requests at 14:00 (capacity=1): only 1 succeeds
+    const concResults = await Promise.allSettled([
+      repo.reserveSlot({ slotDate: '2026-12-21', slotTime: '14:00', durationMinutes: 30 }),
+      repo.reserveSlot({ slotDate: '2026-12-21', slotTime: '14:00', durationMinutes: 30 }),
+      repo.reserveSlot({ slotDate: '2026-12-21', slotTime: '14:15', durationMinutes: 30 }),
+    ]);
+    const fulfilled = concResults.filter((x) => x.status === 'fulfilled');
+    const rejected = concResults.filter((x) => x.status === 'rejected');
+    assert.strictEqual(fulfilled.length, 1, 'Only 1 concurrent overlapping reservation may succeed at capacity=1');
+    assert.strictEqual(rejected.length, 2);
+
+    // 8. Midnight-crossing interval overlap check
+    const reqMidnight = computeOccupiedInterval({ slotTime: '00:15', durationMinutes: 30, dayOffsetDays: 0 });
+    const prevNightRow = { slot_date: '2026-12-20', slot_time: '23:30:00', duration_minutes: 60, buffer_before_minutes: 0, buffer_after_minutes: 0 };
+    const midnightEval = evaluateIntervalCapacity(reqMidnight, [prevNightRow], '2026-12-21');
+    assert.strictEqual(midnightEval.maxConcurrent, 1, 'Midnight-crossing reservation 23:30+60m must overlap 00:15+30m next day');
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

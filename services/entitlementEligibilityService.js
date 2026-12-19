@@ -205,11 +205,19 @@ async function scheduleServiceVisit(db, {
     }
 
     const bcRes = await client.query(
-      `SELECT bc.*, b.customer_id, b.business_unit_id, b.location_id, b.asset_type, b.vehicle_id, b.solar_id,
+      `SELECT bc.*, b.customer_id,
+              COALESCE(b.business_unit_id, c.business_unit_id) AS business_unit_id,
+              COALESCE(sl.city_id, z.city_id) AS city_id,
+              sl.zone_id AS zone_id,
+              b.location_id, b.asset_type, b.vehicle_id, b.solar_id,
               s.duration_minutes, s.buffer_before_minutes, s.buffer_after_minutes
        FROM public.booking_consumables bc
        JOIN public.bookings b ON b.id = bc.booking_id
        JOIN public.services s ON s.id = bc.service_id
+       LEFT JOIN public.service_locations sl
+         ON sl.id = b.location_id AND sl.customer_id = b.customer_id
+       LEFT JOIN public.zones z ON z.id = sl.zone_id
+       LEFT JOIN public.cities c ON c.id = COALESCE(sl.city_id, z.city_id)
        WHERE bc.id = $1 AND bc.booking_id = $2
        FOR UPDATE OF bc`,
       [consumableId, bookingId]
@@ -238,8 +246,11 @@ async function scheduleServiceVisit(db, {
       throw err;
     }
 
-    // Serialize slot capacity check for date
-    await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`slot:${scheduledDate}`]);
+    // Serialize slot capacity check for resolved scope and date
+    await client.query(
+      `SELECT pg_advisory_xact_lock(hashtext($1))`,
+      [`slot:${bc.business_unit_id || ''}:${bc.city_id || ''}:${bc.zone_id || ''}:${scheduledDate}`]
+    );
 
     const avail = await resolveScopedSlotAvailability(client, {
       businessUnitId: bc.business_unit_id || null,
@@ -261,13 +272,14 @@ async function scheduleServiceVisit(db, {
 
     const slotRes = await client.query(
       `INSERT INTO public.slot_reservations (
-         business_unit_id, booking_id, slot_date, slot_time, duration_minutes,
+         business_unit_id, city_id, zone_id, booking_id, slot_date, slot_time, duration_minutes,
          service_id, buffer_before_minutes, buffer_after_minutes,
          status, expires_at, confirmed_at
-       ) VALUES ($1, $2, $3::date, $4::time, $5, $6, $7, $8, 'confirmed', CURRENT_TIMESTAMP + interval '365 days', CURRENT_TIMESTAMP)
+       ) VALUES ($1, $2, $3, $4, $5::date, $6::time, $7, $8, $9, $10, 'confirmed', CURRENT_TIMESTAMP + interval '365 days', CURRENT_TIMESTAMP)
        RETURNING *`,
       [
-        bc.business_unit_id || null, bookingId, scheduledDate, scheduledTime, bc.duration_minutes,
+        bc.business_unit_id || null, bc.city_id || null, bc.zone_id || null, bookingId,
+        scheduledDate, scheduledTime, bc.duration_minutes,
         bc.service_id, bc.buffer_before_minutes || 0, bc.buffer_after_minutes || 0
       ]
     );
@@ -438,11 +450,19 @@ async function rescheduleServiceVisit(db, { serviceJobId, newDate, newTime, acto
   try {
     await client.query('BEGIN');
     const jRes = await client.query(
-      `SELECT sj.*, b.business_unit_id,
+      `SELECT sj.*,
+              COALESCE(b.business_unit_id, c.business_unit_id) AS business_unit_id,
+              COALESCE(sl.city_id, z.city_id) AS city_id,
+              sl.zone_id AS zone_id,
               s.duration_minutes AS service_duration_minutes,
               s.buffer_before_minutes, s.buffer_after_minutes
        FROM public.service_jobs sj
        LEFT JOIN public.bookings b ON b.id = sj.booking_id
+       LEFT JOIN public.service_locations sl
+         ON sl.id = COALESCE(b.location_id, sj.location_id)
+        AND sl.customer_id = COALESCE(b.customer_id, sj.customer_id)
+       LEFT JOIN public.zones z ON z.id = sl.zone_id
+       LEFT JOIN public.cities c ON c.id = COALESCE(sl.city_id, z.city_id)
        LEFT JOIN public.services s ON s.id = sj.service_id
        WHERE sj.id = $1 FOR UPDATE OF sj`,
       [serviceJobId]
@@ -457,7 +477,10 @@ async function rescheduleServiceVisit(db, { serviceJobId, newDate, newTime, acto
     const bufBefore = Number(job.buffer_before_minutes || 0);
     const bufAfter = Number(job.buffer_after_minutes || 0);
 
-    await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`slot:${newDate}`]);
+    await client.query(
+      `SELECT pg_advisory_xact_lock(hashtext($1))`,
+      [`slot:${job.business_unit_id || ''}:${job.city_id || ''}:${job.zone_id || ''}:${newDate}`]
+    );
     const avail = await resolveScopedSlotAvailability(client, {
       businessUnitId: job.business_unit_id || null,
       cityId: job.city_id || null,
@@ -483,11 +506,14 @@ async function rescheduleServiceVisit(db, { serviceJobId, newDate, newTime, acto
 
     const newSlotRes = await client.query(
       `INSERT INTO public.slot_reservations (
-         business_unit_id, booking_id, slot_date, slot_time, duration_minutes, service_id,
+         business_unit_id, city_id, zone_id, booking_id, slot_date, slot_time, duration_minutes, service_id,
          buffer_before_minutes, buffer_after_minutes, status, expires_at, confirmed_at
-       ) VALUES ($1, $2, $3::date, $4::time, $5, $6, $7, $8, 'confirmed', CURRENT_TIMESTAMP + interval '365 days', CURRENT_TIMESTAMP)
+       ) VALUES ($1, $2, $3, $4, $5::date, $6::time, $7, $8, $9, $10, 'confirmed', CURRENT_TIMESTAMP + interval '365 days', CURRENT_TIMESTAMP)
        RETURNING *`,
-      [job.business_unit_id || null, job.booking_id, newDate, newTime, dur || 30, job.service_id, bufBefore, bufAfter]
+      [
+        job.business_unit_id || null, job.city_id || null, job.zone_id || null,
+        job.booking_id, newDate, newTime, dur || 30, job.service_id, bufBefore, bufAfter
+      ]
     );
 
     const upd = await client.query(
@@ -522,6 +548,7 @@ async function rescheduleServiceVisit(db, { serviceJobId, newDate, newTime, acto
 module.exports = {
   evaluateEntitlementEligibility,
   getBookingEntitlementSummary,
+  resolveScopedSlotAvailability,
   scheduleServiceVisit,
   startServiceVisit,
   completeServiceVisit,

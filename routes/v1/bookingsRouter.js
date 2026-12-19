@@ -192,61 +192,67 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     }
 
     if (usePg) {
+      if (typeof db.withTransaction !== 'function') {
+        return sendError(res, 'Database transaction support is required for calendar mutations', 503, 'TRANSACTION_UNAVAILABLE');
+      }
       await bookingPg.assertReady();
-      const prevRes = await db.query(
-        `SELECT * FROM public.operating_hours
-         WHERE is_active = TRUE
-           AND business_unit_id IS NOT DISTINCT FROM $1::uuid
-           AND city_id IS NOT DISTINCT FROM $2::uuid
-           AND zone_id IS NOT DISTINCT FROM $3::uuid
-         ORDER BY updated_at DESC LIMIT 1`,
-        [body.businessUnitId || null, body.cityId || null, body.zoneId || null]
-      );
-      const prevConfig = prevRes.rows[0] || null;
-      await db.query(
-        `UPDATE public.operating_hours
-         SET is_active = FALSE, updated_at = CURRENT_TIMESTAMP
-         WHERE is_active = TRUE
-           AND business_unit_id IS NOT DISTINCT FROM $1::uuid
-           AND city_id IS NOT DISTINCT FROM $2::uuid
-           AND zone_id IS NOT DISTINCT FROM $3::uuid`,
-        [body.businessUnitId || null, body.cityId || null, body.zoneId || null]
-      );
-      const r = await db.query(
-        `INSERT INTO public.operating_hours (
-           business_unit_id, city_id, zone_id, open_time, close_time, slot_step_minutes, hourly_capacity,
-           working_days, weekly_off_days, weekly_windows_json, updated_by, is_active
-         ) VALUES ($1, $2, $3, $4::time, $5::time, $6, $7, $8::int[], $9::int[], $10::jsonb, $11, TRUE)
-         RETURNING *`,
-        [
-          body.businessUnitId || null,
-          body.cityId || null,
-          body.zoneId || null,
-          openTime,
-          closeTime,
-          Number(body.slotStepMinutes || operationalCalendarService.GLOBAL_DEFAULT_SLOT_STEP_MINUTES),
-          Number(body.hourlyCapacity || operationalCalendarService.GLOBAL_DEFAULT_HOURLY_CAPACITY),
-          workingDays,
-          weeklyOffDays,
-          JSON.stringify(weeklyWindows),
-          actorName
-        ]
-      );
-      await db.query(
-        `INSERT INTO public.operating_calendar_audit_logs (
-           entity_type, entity_id, business_unit_id, city_id, zone_id, action, previous_value, new_value, changed_by
-         ) VALUES ('operating_hours', $1, $2, $3, $4, 'update_weekly_hours', $5::jsonb, $6::jsonb, $7)`,
-        [
-          r.rows[0].id,
-          body.businessUnitId || null,
-          body.cityId || null,
-          body.zoneId || null,
-          JSON.stringify(prevConfig),
-          JSON.stringify(r.rows[0]),
-          actorName
-        ]
-      ).catch(() => {});
-      return sendSuccess(res, { config: r.rows[0] }, 201);
+      const createdConfig = await db.withTransaction(async (client) => {
+        const prevRes = await client.query(
+          `SELECT * FROM public.operating_hours
+           WHERE is_active = TRUE
+             AND business_unit_id IS NOT DISTINCT FROM $1::uuid
+             AND city_id IS NOT DISTINCT FROM $2::uuid
+             AND zone_id IS NOT DISTINCT FROM $3::uuid
+           ORDER BY updated_at DESC LIMIT 1`,
+          [body.businessUnitId || null, body.cityId || null, body.zoneId || null]
+        );
+        const prevConfig = prevRes.rows[0] || null;
+        await client.query(
+          `UPDATE public.operating_hours
+           SET is_active = FALSE, updated_at = CURRENT_TIMESTAMP
+           WHERE is_active = TRUE
+             AND business_unit_id IS NOT DISTINCT FROM $1::uuid
+             AND city_id IS NOT DISTINCT FROM $2::uuid
+             AND zone_id IS NOT DISTINCT FROM $3::uuid`,
+          [body.businessUnitId || null, body.cityId || null, body.zoneId || null]
+        );
+        const r = await client.query(
+          `INSERT INTO public.operating_hours (
+             business_unit_id, city_id, zone_id, open_time, close_time, slot_step_minutes, hourly_capacity,
+             working_days, weekly_off_days, weekly_windows_json, updated_by, is_active
+           ) VALUES ($1, $2, $3, $4::time, $5::time, $6, $7, $8::int[], $9::int[], $10::jsonb, $11, TRUE)
+           RETURNING *`,
+          [
+            body.businessUnitId || null,
+            body.cityId || null,
+            body.zoneId || null,
+            openTime,
+            closeTime,
+            Number(body.slotStepMinutes || operationalCalendarService.GLOBAL_DEFAULT_SLOT_STEP_MINUTES),
+            Number(body.hourlyCapacity || operationalCalendarService.GLOBAL_DEFAULT_HOURLY_CAPACITY),
+            workingDays,
+            weeklyOffDays,
+            JSON.stringify(weeklyWindows),
+            actorName
+          ]
+        );
+        await client.query(
+          `INSERT INTO public.operating_calendar_audit_logs (
+             entity_type, entity_id, business_unit_id, city_id, zone_id, action, previous_value, new_value, changed_by
+           ) VALUES ('operating_hours', $1, $2, $3, $4, 'update_weekly_hours', $5::jsonb, $6::jsonb, $7)`,
+          [
+            r.rows[0].id,
+            body.businessUnitId || null,
+            body.cityId || null,
+            body.zoneId || null,
+            JSON.stringify(prevConfig),
+            JSON.stringify(r.rows[0]),
+            actorName
+          ]
+        );
+        return r.rows[0];
+      });
+      return sendSuccess(res, { config: createdConfig }, 201);
     }
     const config = cal.setOperatingConfig({ ...body, openTime, closeTime, workingDays, weeklyOffDays });
     return sendSuccess(res, { config });
@@ -340,29 +346,13 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     }
 
     if (usePg) {
-      await bookingPg.assertReady();
-      const existingRes = await db.query(
-        `SELECT * FROM public.operational_closures
-         WHERE COALESCE(status, 'active') = 'active'
-           AND start_date = $1::date AND end_date = $1::date
-           AND business_unit_id IS NOT DISTINCT FROM $2::uuid
-           AND city_id IS NOT DISTINCT FROM $3::uuid
-           AND zone_id IS NOT DISTINCT FROM $4::uuid`,
-        [dateStr, body.businessUnitId || null, body.cityId || null, body.zoneId || null]
-      );
-      if (existingRes.rows.length > 0 && !body.confirmReplace) {
-        return sendError(
-          res,
-          `An active date override already exists for ${dateStr}. Confirm to replace it.`,
-          409,
-          'OVERRIDE_EXISTS',
-          { requiresConfirmation: true, existingOverrides: existingRes.rows }
-        );
+      if (typeof db.withTransaction !== 'function') {
+        return sendError(res, 'Database transaction support is required for calendar mutations', 503, 'TRANSACTION_UNAVAILABLE');
       }
-      if (existingRes.rows.length > 0) {
-        await db.query(
-          `UPDATE public.operational_closures
-           SET status = 'inactive'
+      await bookingPg.assertReady();
+      const txResult = await db.withTransaction(async (client) => {
+        const existingRes = await client.query(
+          `SELECT * FROM public.operational_closures
            WHERE COALESCE(status, 'active') = 'active'
              AND start_date = $1::date AND end_date = $1::date
              AND business_unit_id IS NOT DISTINCT FROM $2::uuid
@@ -370,50 +360,77 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
              AND zone_id IS NOT DISTINCT FROM $4::uuid`,
           [dateStr, body.businessUnitId || null, body.cityId || null, body.zoneId || null]
         );
+        if (existingRes.rows.length > 0 && !body.confirmReplace) {
+          return { conflict: true, existingOverrides: existingRes.rows };
+        }
+        if (existingRes.rows.length > 0) {
+          await client.query(
+            `UPDATE public.operational_closures
+             SET status = 'inactive'
+             WHERE COALESCE(status, 'active') = 'active'
+               AND start_date = $1::date AND end_date = $1::date
+               AND business_unit_id IS NOT DISTINCT FROM $2::uuid
+               AND city_id IS NOT DISTINCT FROM $3::uuid
+               AND zone_id IS NOT DISTINCT FROM $4::uuid`,
+            [dateStr, body.businessUnitId || null, body.cityId || null, body.zoneId || null]
+          );
+        }
+
+        const isSpecial = mode === 'custom_hours';
+        const closureType = mode === 'partial_closure' ? 'partial_day' : 'full_day';
+        const ins = await client.query(
+          `INSERT INTO public.operational_closures (
+             business_unit_id, city_id, zone_id, start_date, end_date,
+             closure_policy, is_special_working_day, closure_type,
+             partial_windows_json, special_windows_json, status, reason, created_by
+           ) VALUES ($1, $2, $3, $4::date, $4::date, $5, $6, $7, $8::jsonb, $9::jsonb, 'active', $10, $11)
+           RETURNING *`,
+          [
+            body.businessUnitId || null,
+            body.cityId || null,
+            body.zoneId || null,
+            dateStr,
+            isSpecial ? null : (body.closurePolicy || 'exclude'),
+            isSpecial,
+            closureType,
+            JSON.stringify(partialWindows),
+            JSON.stringify(specialWindows),
+            body.reason || (isSpecial ? `Custom hours ${specialWindows[0].open}-${specialWindows[0].close}` : mode),
+            actorName
+          ]
+        );
+
+        await client.query(
+          `INSERT INTO public.operating_calendar_audit_logs (
+             entity_type, entity_id, business_unit_id, city_id, zone_id, action, previous_value, new_value, effective_date, changed_by
+           ) VALUES ('operational_closure', $1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::date, $9)`,
+          [
+            ins.rows[0].id,
+            body.businessUnitId || null,
+            body.cityId || null,
+            body.zoneId || null,
+            `date_override_${mode}`,
+            JSON.stringify(existingRes.rows),
+            JSON.stringify(ins.rows[0]),
+            dateStr,
+            actorName
+          ]
+        );
+
+        return { conflict: false, override: ins.rows[0] };
+      });
+
+      if (txResult.conflict) {
+        return sendError(
+          res,
+          `An active date override already exists for ${dateStr}. Confirm to replace it.`,
+          409,
+          'OVERRIDE_EXISTS',
+          { requiresConfirmation: true, existingOverrides: txResult.existingOverrides }
+        );
       }
 
-      const isSpecial = mode === 'custom_hours';
-      const closureType = mode === 'partial_closure' ? 'partial_day' : 'full_day';
-      const ins = await db.query(
-        `INSERT INTO public.operational_closures (
-           business_unit_id, city_id, zone_id, start_date, end_date,
-           closure_policy, is_special_working_day, closure_type,
-           partial_windows_json, special_windows_json, status, reason, created_by
-         ) VALUES ($1, $2, $3, $4::date, $4::date, $5, $6, $7, $8::jsonb, $9::jsonb, 'active', $10, $11)
-         RETURNING *`,
-        [
-          body.businessUnitId || null,
-          body.cityId || null,
-          body.zoneId || null,
-          dateStr,
-          isSpecial ? null : (body.closurePolicy || 'exclude'),
-          isSpecial,
-          closureType,
-          JSON.stringify(partialWindows),
-          JSON.stringify(specialWindows),
-          body.reason || (isSpecial ? `Custom hours ${specialWindows[0].open}-${specialWindows[0].close}` : mode),
-          actorName
-        ]
-      );
-
-      await db.query(
-        `INSERT INTO public.operating_calendar_audit_logs (
-           entity_type, entity_id, business_unit_id, city_id, zone_id, action, previous_value, new_value, effective_date, changed_by
-         ) VALUES ('operational_closure', $1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::date, $9)`,
-        [
-          ins.rows[0].id,
-          body.businessUnitId || null,
-          body.cityId || null,
-          body.zoneId || null,
-          `date_override_${mode}`,
-          JSON.stringify(existingRes.rows),
-          JSON.stringify(ins.rows[0]),
-          dateStr,
-          actorName
-        ]
-      ).catch(() => {});
-
-      return sendSuccess(res, { override: ins.rows[0], date: dateStr, mode }, 201);
+      return sendSuccess(res, { override: txResult.override, date: dateStr, mode }, 201);
     }
 
     const closure = cal.addClosure({
@@ -443,25 +460,31 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     if (cityId) orgScopeService.assertCityAccess(scope, cityId, businessUnitId);
 
     if (usePg) {
+      if (typeof db.withTransaction !== 'function') {
+        return sendError(res, 'Database transaction support is required for calendar mutations', 503, 'TRANSACTION_UNAVAILABLE');
+      }
       await bookingPg.assertReady();
-      const prev = await db.query(
-        `UPDATE public.operational_closures
-         SET status = 'inactive'
-         WHERE COALESCE(status, 'active') = 'active'
-           AND start_date = $1::date AND end_date = $1::date
-           AND business_unit_id IS NOT DISTINCT FROM $2::uuid
-           AND city_id IS NOT DISTINCT FROM $3::uuid
-           AND zone_id IS NOT DISTINCT FROM $4::uuid
-         RETURNING *`,
-        [dateStr, businessUnitId, cityId, zoneId]
-      );
-      await db.query(
-        `INSERT INTO public.operating_calendar_audit_logs (
-           entity_type, business_unit_id, city_id, zone_id, action, previous_value, new_value, effective_date, changed_by
-         ) VALUES ('operational_closure', $1, $2, $3, 'restore_weekly_default', $4::jsonb, '{}'::jsonb, $5::date, $6)`,
-        [businessUnitId, cityId, zoneId, JSON.stringify(prev.rows), dateStr, actorName]
-      ).catch(() => {});
-      return sendSuccess(res, { date: dateStr, restoredCount: prev.rows.length });
+      const restoredCount = await db.withTransaction(async (client) => {
+        const prev = await client.query(
+          `UPDATE public.operational_closures
+           SET status = 'inactive'
+           WHERE COALESCE(status, 'active') = 'active'
+             AND start_date = $1::date AND end_date = $1::date
+             AND business_unit_id IS NOT DISTINCT FROM $2::uuid
+             AND city_id IS NOT DISTINCT FROM $3::uuid
+             AND zone_id IS NOT DISTINCT FROM $4::uuid
+           RETURNING *`,
+          [dateStr, businessUnitId, cityId, zoneId]
+        );
+        await client.query(
+          `INSERT INTO public.operating_calendar_audit_logs (
+             entity_type, business_unit_id, city_id, zone_id, action, previous_value, new_value, effective_date, changed_by
+           ) VALUES ('operational_closure', $1, $2, $3, 'restore_weekly_default', $4::jsonb, '{}'::jsonb, $5::date, $6)`,
+          [businessUnitId, cityId, zoneId, JSON.stringify(prev.rows), dateStr, actorName]
+        );
+        return prev.rows.length;
+      });
+      return sendSuccess(res, { date: dateStr, restoredCount });
     }
     return sendSuccess(res, { date: dateStr, restoredCount: 0 });
   }
@@ -473,8 +496,12 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     if (body.businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, body.businessUnitId);
     if (body.cityId) orgScopeService.assertCityAccess(scope, body.cityId, body.businessUnitId || null);
     if (usePg) {
-      const execClosureInsert = async (runner) => {
-        const r = await runner.query(
+      if (typeof db.withTransaction !== 'function') {
+        return sendError(res, 'Database transaction support is required for calendar mutations', 503, 'TRANSACTION_UNAVAILABLE');
+      }
+      await bookingPg.assertReady();
+      const closure = await db.withTransaction(async (client) => {
+        const r = await client.query(
           `INSERT INTO public.operational_closures (
              business_unit_id, city_id, zone_id, start_date, end_date, closure_policy, is_special_working_day, reason, created_by
            ) VALUES ($1, $2, $3, $4::date, $5::date, $6, $7, $8, $9)
@@ -491,7 +518,7 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
             actorName
           ]
         );
-        await runner.query(
+        await client.query(
           `INSERT INTO public.operating_calendar_audit_logs (
              entity_type, entity_id, business_unit_id, city_id, zone_id, action, previous_value, new_value, effective_date, changed_by
            ) VALUES ('operational_closure', $1, $2, $3, $4, $5, 'null'::jsonb, $6::jsonb, $7::date, $8)`,
@@ -505,12 +532,9 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
             body.startDate,
             actorName
           ]
-        ).catch(() => {});
+        );
         return r.rows[0];
-      };
-      const closure = typeof db.withTransaction === 'function'
-        ? await db.withTransaction(execClosureInsert)
-        : await execClosureInsert(db);
+      });
       return sendSuccess(res, { closure }, 201);
     }
     const closure = cal.addClosure(body);

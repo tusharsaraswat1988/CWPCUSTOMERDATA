@@ -31,6 +31,85 @@ function timeToMinutes(timeStr) {
   return Number(m[1]) * 60 + Number(m[2]);
 }
 
+function toDateKey(val) {
+  if (!val) return null;
+  if (val instanceof Date) {
+    const y = val.getFullYear();
+    const m = String(val.getMonth() + 1).padStart(2, '0');
+    const d = String(val.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  const m = String(val).match(/^(\d{4}-\d{2}-\d{2})/);
+  return m ? m[1] : null;
+}
+
+function dayDiff(baseDateStr, rowDateVal) {
+  const baseKey = toDateKey(baseDateStr);
+  const rowKey = toDateKey(rowDateVal);
+  if (!baseKey || !rowKey) return 0;
+  const [by, bm, bd] = baseKey.split('-').map(Number);
+  const [ry, rm, rd] = rowKey.split('-').map(Number);
+  return Math.round((Date.UTC(ry, rm - 1, rd) - Date.UTC(by, bm - 1, bd)) / 86400000);
+}
+
+function computeOccupiedInterval({
+  slotTime,
+  durationMinutes = 30,
+  bufferBeforeMinutes = 0,
+  bufferAfterMinutes = 0,
+  dayOffsetDays = 0,
+}) {
+  const startMin = timeToMinutes(slotTime);
+  if (startMin === null) return null;
+  const dur = Math.max(1, Number(durationMinutes) || 30);
+  const bufBefore = Math.max(0, Number(bufferBeforeMinutes) || 0);
+  const bufAfter = Math.max(0, Number(bufferAfterMinutes) || 0);
+  const offset = Number(dayOffsetDays || 0) * 1440;
+  return {
+    occStart: offset + startMin - bufBefore,
+    occEnd: offset + startMin + dur + bufAfter,
+  };
+}
+
+function intervalsOverlap(a, b) {
+  if (!a || !b) return false;
+  return a.occStart < b.occEnd && a.occEnd > b.occStart;
+}
+
+function evaluateIntervalCapacity(reqInterval, existingRows, baseDateStr) {
+  const overlappingRows = [];
+  const events = [];
+
+  for (const row of existingRows || []) {
+    const offsetDays = row.slot_date ? dayDiff(baseDateStr, row.slot_date) : 0;
+    const rowInterval = computeOccupiedInterval({
+      slotTime: row.slot_time,
+      durationMinutes: row.duration_minutes !== undefined ? row.duration_minutes : 30,
+      bufferBeforeMinutes: row.buffer_before_minutes || 0,
+      bufferAfterMinutes: row.buffer_after_minutes || 0,
+      dayOffsetDays: offsetDays,
+    });
+    if (!intervalsOverlap(rowInterval, reqInterval)) continue;
+    overlappingRows.push(row);
+    const clipStart = Math.max(rowInterval.occStart, reqInterval.occStart);
+    const clipEnd = Math.min(rowInterval.occEnd, reqInterval.occEnd);
+    if (clipStart < clipEnd) {
+      events.push({ t: clipStart, delta: 1 });
+      events.push({ t: clipEnd, delta: -1 });
+    }
+  }
+
+  events.sort((a, b) => (a.t - b.t) || (a.delta - b.delta));
+  let active = 0;
+  let maxConcurrent = 0;
+  for (const ev of events) {
+    active += ev.delta;
+    if (active > maxConcurrent) maxConcurrent = active;
+  }
+
+  return { maxConcurrent, overlappingRows };
+}
+
 function getDayOfWeekFromDate(dateStr) {
   const clean = String(dateStr || '').slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return null;
@@ -203,12 +282,17 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
     bufferAfterMinutes = 0,
     hourlyCapacity = 8,
     slotStepMinutes = 15,
+    excludeReservationId = null,
     idempotencyKey = null,
     expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString(),
   }) {
     if (!isValidSlotStep(slotTime, slotStepMinutes)) {
       throw createBookingError(`Slot time ${slotTime} must align to ${slotStepMinutes}-minute step`, 400, 'INVALID_SLOT_STEP');
     }
+
+    const bufBefore = Math.max(0, Number(bufferBeforeMinutes) || 0);
+    const bufAfter = Math.max(0, Number(bufferAfterMinutes) || 0);
+    const dur = Math.max(1, Number(durationMinutes) || 30);
 
     return withTransaction(db, async (client) => {
       await assertReady(client);
@@ -227,44 +311,59 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
         zoneId,
         slotDate,
         slotTime,
-        durationMinutes,
-        bufferBeforeMinutes,
-        bufferAfterMinutes,
+        durationMinutes: dur,
+        bufferBeforeMinutes: bufBefore,
+        bufferAfterMinutes: bufAfter,
         slotStepMinutes,
         hourlyCapacity,
       });
 
-      // Serialize concurrent slot bookings for this BU/city/zone/date/time window
+      // Serialize concurrent slot bookings for this scope and date
+      const lockKey = `slot:${businessUnitId || ''}:${cityId || ''}:${zoneId || ''}:${slotDate}`;
+      await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [lockKey]);
+
       const activeRows = await client.query(
-        `SELECT id, booking_id
+        `SELECT id, booking_id, slot_date, slot_time, duration_minutes,
+                COALESCE(buffer_before_minutes, 0) AS buffer_before_minutes,
+                COALESCE(buffer_after_minutes, 0) AS buffer_after_minutes
          FROM public.slot_reservations
          WHERE ($1::uuid IS NULL OR business_unit_id = $1)
            AND ($2::uuid IS NULL OR city_id = $2)
            AND ($3::uuid IS NULL OR zone_id = $3)
-           AND slot_date = $4::date
-           AND slot_time = $5::time
+           AND slot_date BETWEEN ($4::date - 1) AND ($4::date + 1)
+           AND ($5::uuid IS NULL OR id IS DISTINCT FROM $5::uuid)
            AND status IN ('reserved', 'confirmed')
            AND (status = 'confirmed' OR expires_at > CURRENT_TIMESTAMP)
          FOR UPDATE`,
-        [businessUnitId, cityId, zoneId, slotDate, slotTime]
+        [businessUnitId, cityId, zoneId, slotDate, excludeReservationId]
       );
 
-      if (bookingId && activeRows.rows.some((r) => r.booking_id && String(r.booking_id) === String(bookingId))) {
-        throw createBookingError(`Booking ${bookingId} already has an active reservation for ${slotDate} ${slotTime}`, 409, 'DUPLICATE_SLOT_BOOKING');
+      const reqInterval = computeOccupiedInterval({
+        slotTime,
+        durationMinutes: dur,
+        bufferBeforeMinutes: bufBefore,
+        bufferAfterMinutes: bufAfter,
+        dayOffsetDays: 0,
+      });
+      const { maxConcurrent, overlappingRows } = evaluateIntervalCapacity(reqInterval, activeRows.rows, slotDate);
+
+      if (bookingId && overlappingRows.some((r) => r.booking_id && String(r.booking_id) === String(bookingId))) {
+        throw createBookingError(`Booking ${bookingId} already has an active overlapping reservation for ${slotDate} ${slotTime}`, 409, 'DUPLICATE_SLOT_BOOKING');
       }
 
-      const currentCount = activeRows.rows[0]?.cnt !== undefined ? Number(activeRows.rows[0].cnt) : activeRows.rows.length;
-      if (currentCount >= effectiveCapacity) {
+      if (maxConcurrent >= effectiveCapacity) {
         throw createBookingError(`Slot ${slotDate} ${slotTime} is at full capacity`, 409, 'SLOT_CAPACITY_FULL');
       }
 
       const inserted = await client.query(
         `INSERT INTO public.slot_reservations (
            business_unit_id, city_id, zone_id, booking_id,
-           slot_date, slot_time, duration_minutes, status, idempotency_key, expires_at
-         ) VALUES ($1, $2, $3, $4, $5::date, $6::time, $7, 'reserved', $8, $9)
+           slot_date, slot_time, duration_minutes,
+           buffer_before_minutes, buffer_after_minutes,
+           status, idempotency_key, expires_at
+         ) VALUES ($1, $2, $3, $4, $5::date, $6::time, $7, $8, $9, 'reserved', $10, $11)
          RETURNING *`,
-        [businessUnitId, cityId, zoneId, bookingId, slotDate, slotTime, durationMinutes, idempotencyKey, expiresAt]
+        [businessUnitId, cityId, zoneId, bookingId, slotDate, slotTime, dur, bufBefore, bufAfter, idempotencyKey, expiresAt]
       );
       return { reservation: inserted.rows[0], idempotentReplay: false };
     });
@@ -293,6 +392,8 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
     slotDate = null,
     slotTime = null,
     durationMinutes = 30,
+    bufferBeforeMinutes = 0,
+    bufferAfterMinutes = 0,
     totalCount = 1,
     notes = null,
     idempotencyKey = null,
@@ -334,6 +435,10 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
         }
       }
 
+      const dur = Math.max(1, Number(durationMinutes || 30));
+      const bufBefore = Math.max(0, Number(bufferBeforeMinutes) || 0);
+      const bufAfter = Math.max(0, Number(bufferAfterMinutes) || 0);
+
       if (slotTime) {
         const { effectiveCapacity } = await validateSlotConstraints(client, {
           businessUnitId,
@@ -341,21 +446,37 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
           zoneId,
           slotDate: effectiveDate,
           slotTime,
+          durationMinutes: dur,
+          bufferBeforeMinutes: bufBefore,
+          bufferAfterMinutes: bufAfter,
         });
 
+        const lockKey = `slot:${businessUnitId || ''}:${cityId || ''}:${zoneId || ''}:${effectiveDate}`;
+        await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [lockKey]);
+
         const activeRows = await client.query(
-          `SELECT id
+          `SELECT id, slot_date, slot_time, duration_minutes,
+                  COALESCE(buffer_before_minutes, 0) AS buffer_before_minutes,
+                  COALESCE(buffer_after_minutes, 0) AS buffer_after_minutes
            FROM public.slot_reservations
-           WHERE ($1::uuid IS NULL OR city_id = $1)
-             AND slot_date = $2::date
-             AND slot_time = $3::time
+           WHERE ($1::uuid IS NULL OR business_unit_id = $1)
+             AND ($2::uuid IS NULL OR city_id = $2)
+             AND ($3::uuid IS NULL OR zone_id = $3)
+             AND slot_date BETWEEN ($4::date - 1) AND ($4::date + 1)
              AND status IN ('reserved', 'confirmed')
              AND (status = 'confirmed' OR expires_at > CURRENT_TIMESTAMP)
            FOR UPDATE`,
-          [cityId, effectiveDate, slotTime]
+          [businessUnitId, cityId, zoneId, effectiveDate]
         );
-        const currentCount = activeRows.rows[0]?.cnt !== undefined ? Number(activeRows.rows[0].cnt) : activeRows.rows.length;
-        if (currentCount >= effectiveCapacity) {
+        const reqInterval = computeOccupiedInterval({
+          slotTime,
+          durationMinutes: dur,
+          bufferBeforeMinutes: bufBefore,
+          bufferAfterMinutes: bufAfter,
+          dayOffsetDays: 0,
+        });
+        const { maxConcurrent } = evaluateIntervalCapacity(reqInterval, activeRows.rows, effectiveDate);
+        if (maxConcurrent >= effectiveCapacity) {
           throw createBookingError(`Slot ${effectiveDate} ${slotTime} is at full capacity`, 409, 'SLOT_CAPACITY_FULL');
         }
       }
@@ -400,12 +521,14 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
         const sRes = await client.query(
           `INSERT INTO public.slot_reservations (
              business_unit_id, city_id, zone_id, booking_id,
-             slot_date, slot_time, duration_minutes, status, idempotency_key,
-             expires_at, confirmed_at
+             slot_date, slot_time, duration_minutes,
+             buffer_before_minutes, buffer_after_minutes,
+             status, idempotency_key, expires_at, confirmed_at
            ) VALUES (
              $1, $2, $3, $4,
-             $5::date, $6::time, $7, 'confirmed', $8,
-             CURRENT_TIMESTAMP + INTERVAL '15 minutes', CURRENT_TIMESTAMP
+             $5::date, $6::time, $7,
+             $8, $9,
+             'confirmed', $10, CURRENT_TIMESTAMP + INTERVAL '15 minutes', CURRENT_TIMESTAMP
            ) RETURNING *`,
           [
             businessUnitId,
@@ -414,7 +537,9 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
             booking.id,
             effectiveDate,
             slotTime,
-            Number(durationMinutes || 30),
+            dur,
+            bufBefore,
+            bufAfter,
             idempotencyKey ? `slot:${idempotencyKey}` : null,
           ]
         );
@@ -536,4 +661,7 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
 module.exports = {
   createBookingCalendarPgRepo,
   isValidSlotStep,
+  computeOccupiedInterval,
+  intervalsOverlap,
+  evaluateIntervalCapacity,
 };
