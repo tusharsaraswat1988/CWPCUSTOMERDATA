@@ -163,7 +163,7 @@ async function findDispatchedForStaff(staffId, client = null) {
      LEFT JOIN public.services svc ON j.service_id = svc.id
      WHERE j.assigned_staff_id = $1
        AND (
-         j.status IN ('assigned', 'enrolled', 'in_progress', 'completed')
+         j.status IN ('scheduled', 'assigned', 'enrolled', 'in_progress', 'completed')
          OR (j.status IN ('verified', 'cancelled') AND (j.updated_at AT TIME ZONE 'Asia/Kolkata')::date = (NOW() AT TIME ZONE 'Asia/Kolkata')::date)
        )
      ORDER BY

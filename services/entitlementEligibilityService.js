@@ -293,16 +293,17 @@ async function scheduleServiceVisit(db, {
       [consumableId]
     );
 
+    const initialVisitStatus = staffId ? 'assigned' : 'scheduled';
     const jobRes = await client.query(
       `INSERT INTO public.service_jobs (
          booking_id, customer_id, service_id, service_category, asset_type, vehicle_id, solar_id, location_id,
          assigned_staff_id, status, scheduled_date, scheduled_time, duration_minutes,
          consumable_id, slot_reservation_id, notes, idempotency_key
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'scheduled', $10::date, $11::time, $12, $13, $14, $15, $16)
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::date, $12::time, $13, $14, $15, $16, $17)
        RETURNING *`,
       [
         bookingId, bc.customer_id, bc.service_id, bc.service_category, bc.asset_type, bc.vehicle_id || null, bc.solar_id || null, bc.location_id,
-        staffId || null, scheduledDate, scheduledTime, bc.duration_minutes,
+        staffId || null, initialVisitStatus, scheduledDate, scheduledTime, bc.duration_minutes,
         consumableId, slotRes.rows[0].id, notes || null, idempotencyKey || null
       ]
     );

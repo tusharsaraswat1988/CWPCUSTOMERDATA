@@ -764,6 +764,21 @@ export default function BookingsPage() {
     if (createForm.assetType === 'solar' && !createForm.solarId) return toast.error('Select a solar installation');
     if (!createForm.locationId) return toast.error('Select a service location');
 
+    const selectedCreatePkg = createForm.mode === 'package'
+      ? packages.find((p) => String(p.id) === String(createForm.packageId)) || null
+      : null;
+    const pkgValidityDays = selectedCreatePkg ? Number(selectedCreatePkg.validity_days || 30) : null;
+    let customValidityDays = undefined;
+    if (createForm.mode === 'service') {
+      if (createForm.endDate && createForm.startDate) {
+        const diff = Math.round((Date.parse(`${createForm.endDate}T00:00:00Z`) - Date.parse(`${createForm.startDate}T00:00:00Z`)) / 86400000);
+        if (diff > 0) customValidityDays = diff;
+      }
+      if (!customValidityDays) {
+        customValidityDays = ['quarterly', 'semi_annual', 'annual'].includes(createForm.frequency) ? 365 : 30;
+      }
+    }
+
     const payload = {
       customerId: createForm.customerId,
       assetType: createForm.assetType,
@@ -772,7 +787,10 @@ export default function BookingsPage() {
       locationId: createForm.locationId,
       packageId: createForm.mode === 'package' ? createForm.packageId : undefined,
       serviceId: createForm.mode === 'service' ? createForm.serviceId : undefined,
-      frequency: createForm.frequency || undefined,
+      frequency: createForm.mode === 'package'
+        ? (selectedCreatePkg?.items?.[0]?.frequency || createForm.frequency || undefined)
+        : (createForm.frequency || undefined),
+      validityDays: createForm.mode === 'package' ? pkgValidityDays : customValidityDays,
       assignedDccStaffId: createForm.assignedDccStaffId || undefined,
       startDate: createForm.startDate || formatIstDate(),
       endDate: createForm.endDate || undefined,
@@ -2680,16 +2698,28 @@ export default function BookingsPage() {
                 { value: 'vehicle', label: 'Vehicle' },
                 { value: 'solar', label: 'Solar Installation' },
               ]}
-              onChange={(e) => setCreateForm((f) => ({ ...f, assetType: e.target.value }))}
+              onChange={(e) => {
+                const nextAsset = e.target.value;
+                setCreateForm((f) => ({
+                  ...f,
+                  assetType: nextAsset,
+                  vehicleId: '',
+                  solarId: '',
+                  packageId: '',
+                  serviceId: '',
+                  frequency: nextAsset === 'solar' ? 'quarterly' : 'monthly',
+                  endDate: '',
+                }));
+              }}
             />
             <Select
               label="Catalog Mode"
               value={createForm.mode}
               options={[
-                { value: 'package', label: 'Package' },
+                { value: 'package', label: 'Package (From Catalog)' },
                 { value: 'service', label: 'Single Service' },
               ]}
-              onChange={(e) => setCreateForm((f) => ({ ...f, mode: e.target.value }))}
+              onChange={(e) => setCreateForm((f) => ({ ...f, mode: e.target.value, packageId: '', serviceId: '' }))}
             />
           </div>
 
@@ -2755,82 +2785,154 @@ export default function BookingsPage() {
             </div>
           ) : null}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {createForm.mode === 'package' ? (
-              <Select
-                label="Package"
-                required
-                value={createForm.packageId}
-                options={[
-                  { value: '', label: 'Select package…' },
-                  ...packages.map((p) => ({ value: p.id, label: p.name })),
-                ]}
-                onChange={(e) => {
-                  const nextPkgId = e.target.value;
-                  const chosenPkg = packages.find((p) => String(p.id) === String(nextPkgId));
-                  const pkgFreq = chosenPkg?.items?.[0]?.frequency || null;
-                  setCreateForm((f) => ({
-                    ...f,
-                    packageId: nextPkgId,
-                    frequency: pkgFreq || f.frequency,
-                  }));
-                }}
-              />
-            ) : (
-              <Select
-                label="Service"
-                required
-                value={createForm.serviceId}
-                options={[
-                  { value: '', label: 'Select service…' },
-                  ...services.map((s) => ({ value: s.id, label: `${s.name} (${s.category})` })),
-                ]}
-                onChange={(e) => setCreateForm((f) => ({ ...f, serviceId: e.target.value }))}
-              />
-            )}
+          {(() => {
+            const isSolarAsset = createForm.assetType === 'solar';
+            const filteredPackages = packages.filter((p) => {
+              if (p.is_active === false || p.status === 'retired') return false;
+              const items = Array.isArray(p.items) ? p.items : [];
+              const hasSolar = Boolean(p.includes_solar || items.some((it) => it.service_category === 'solar'));
+              const hasCar = Boolean(p.includes_car || p.includes_dcc || items.some((it) => ['dcc', 'car_wash', 'detailing'].includes(it.service_category)));
+              return isSolarAsset ? hasSolar : (hasCar || !hasSolar);
+            });
+            const filteredServices = services.filter((s) => {
+              if (s.is_active === false) return false;
+              return isSolarAsset ? s.category === 'solar' : s.category !== 'solar';
+            });
+            const selectedPkg = createForm.mode === 'package'
+              ? filteredPackages.find((p) => String(p.id) === String(createForm.packageId)) || null
+              : null;
+            const selectedSvc = createForm.mode === 'service'
+              ? filteredServices.find((s) => String(s.id) === String(createForm.serviceId)) || null
+              : null;
+            const isDccSvc = selectedSvc?.category === 'dcc';
+            const serviceFreqOptions = isDccSvc
+              ? [
+                  { value: 'daily', label: 'Daily (DCC)' },
+                  { value: 'alternate', label: 'Alternate (DCC)' },
+                ]
+              : [
+                  { value: 'one_time', label: 'One-Time' },
+                  { value: 'weekly', label: 'Weekly' },
+                  { value: 'biweekly', label: 'Biweekly' },
+                  { value: 'monthly', label: 'Monthly' },
+                  { value: 'quarterly', label: 'Quarterly (Every 3 Months)' },
+                  { value: 'semi_annual', label: 'Semi-Annual (Every 6 Months)' },
+                  { value: 'annual', label: 'Annual (Yearly)' },
+                ];
+            const pkgEndDate = selectedPkg && createForm.startDate
+              ? new Date(Date.parse(`${createForm.startDate}T00:00:00Z`) + Number(selectedPkg.validity_days || 30) * 86400000)
+                  .toISOString()
+                  .slice(0, 10)
+              : null;
 
-            <Select
-              label="Frequency"
-              value={createForm.frequency}
-              options={[
-                { value: 'daily', label: 'Daily (DCC)' },
-                { value: 'alternate', label: 'Alternate (DCC)' },
-                { value: 'weekly', label: 'Weekly' },
-                { value: 'biweekly', label: 'Biweekly' },
-                { value: 'monthly', label: 'Monthly' },
-                { value: 'quarterly', label: 'Quarterly (Every 3 Months)' },
-                { value: 'semi_annual', label: 'Semi-Annual (Every 6 Months)' },
-                { value: 'annual', label: 'Annual (Yearly)' },
-                { value: 'one_time', label: 'One-Time' },
-              ]}
-              onChange={(e) => setCreateForm((f) => ({ ...f, frequency: e.target.value }))}
-            />
-          </div>
+            return (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {createForm.mode === 'package' ? (
+                    <div className="sm:col-span-2">
+                      <Select
+                        label="Package (Filtered by Asset Type)"
+                        required
+                        value={createForm.packageId}
+                        options={[
+                          { value: '', label: filteredPackages.length ? 'Select package…' : `No active ${isSolarAsset ? 'Solar' : 'Vehicle'} packages found` },
+                          ...filteredPackages.map((p) => ({
+                            value: p.id,
+                            label: `${p.name} (${p.validity_days || 30}d)`,
+                          })),
+                        ]}
+                        onChange={(e) => {
+                          const nextPkgId = e.target.value;
+                          const chosenPkg = filteredPackages.find((p) => String(p.id) === String(nextPkgId));
+                          const pkgFreq = chosenPkg?.items?.[0]?.frequency || null;
+                          setCreateForm((f) => ({
+                            ...f,
+                            packageId: nextPkgId,
+                            frequency: pkgFreq || f.frequency,
+                          }));
+                        }}
+                      />
+                    </div>
+                  ) : (
+                    <>
+                      <Select
+                        label="Service (Filtered by Asset Type)"
+                        required
+                        value={createForm.serviceId}
+                        options={[
+                          { value: '', label: filteredServices.length ? 'Select service…' : `No active ${isSolarAsset ? 'Solar' : 'Vehicle'} services found` },
+                          ...filteredServices.map((s) => ({ value: s.id, label: `${s.name} (${s.category})` })),
+                        ]}
+                        onChange={(e) => {
+                          const nextSvcId = e.target.value;
+                          const chosenSvc = filteredServices.find((s) => String(s.id) === String(nextSvcId));
+                          const nextFreq = chosenSvc?.category === 'dcc' ? 'daily' : (isSolarAsset ? 'quarterly' : 'one_time');
+                          setCreateForm((f) => ({ ...f, serviceId: nextSvcId, frequency: nextFreq }));
+                        }}
+                      />
+                      <Select
+                        label="Frequency"
+                        value={createForm.frequency}
+                        options={serviceFreqOptions}
+                        onChange={(e) => setCreateForm((f) => ({ ...f, frequency: e.target.value }))}
+                      />
+                    </>
+                  )}
+                </div>
 
-          {createRequiresDccStaff ? (
-            <Select
-              label="Assigned DCC Staff (Optional)"
-              value={createForm.assignedDccStaffId}
-              options={dccStaffOptions}
-              hint="Optional. Unassigned DCC vehicles will appear in Route Planning (/admin/routes) for later assignment."
-              onChange={(e) => setCreateForm((f) => ({ ...f, assignedDccStaffId: e.target.value }))}
-            />
-          ) : null}
+                {selectedPkg && (
+                  <div className="rounded-xl border border-sky-200 bg-sky-50/70 px-3.5 py-2.5 text-xs text-sky-900 space-y-1">
+                    <div className="font-semibold flex items-center justify-between">
+                      <span>Catalog Plan Details: {selectedPkg.name}</span>
+                      <span className="text-[11px] font-medium text-sky-700">Validity: {selectedPkg.validity_days || 30} days</span>
+                    </div>
+                    <div className="text-sky-800">
+                      {(selectedPkg.items || []).map((it) => `${it.service_name || 'Service'} (${it.frequency || 'one_time'} × ${it.quantity || 1})`).join(', ') || 'Included services from catalog'}
+                    </div>
+                    {pkgEndDate && (
+                      <div className="text-[11px] text-sky-700">
+                        Auto-calculated End Date: <strong>{formatIstDateDisplay(pkgEndDate)}</strong> · Pricing &amp; frequency enforced from Catalog.
+                      </div>
+                    )}
+                  </div>
+                )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <DatePicker
-              label="Start Date (IST)"
-              value={createForm.startDate}
-              clearable={false}
-              onChange={(val) => setCreateForm((f) => ({ ...f, startDate: val }))}
-            />
-            <DatePicker
-              label="End Date (Optional, IST)"
-              value={createForm.endDate}
-              minDate={createForm.startDate}
-              onChange={(val) => setCreateForm((f) => ({ ...f, endDate: val }))}
-            />
-          </div>
+                {createRequiresDccStaff ? (
+                  <Select
+                    label="Assigned DCC Staff (Optional)"
+                    value={createForm.assignedDccStaffId}
+                    options={dccStaffOptions}
+                    hint="Optional. Unassigned DCC vehicles will appear in Route Planning (/admin/routes) for later assignment."
+                    onChange={(e) => setCreateForm((f) => ({ ...f, assignedDccStaffId: e.target.value }))}
+                  />
+                ) : null}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <DatePicker
+                    label="Start Date (IST)"
+                    value={createForm.startDate}
+                    clearable={false}
+                    onChange={(val) => setCreateForm((f) => ({ ...f, startDate: val }))}
+                  />
+                  {createForm.mode === 'service' ? (
+                    <DatePicker
+                      label="End Date (Optional, IST)"
+                      value={createForm.endDate}
+                      minDate={createForm.startDate}
+                      onChange={(val) => setCreateForm((f) => ({ ...f, endDate: val }))}
+                    />
+                  ) : (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 flex flex-col justify-center">
+                      <span className="text-[11px] font-medium text-slate-500">End Date (From Package Validity)</span>
+                      <span className="text-xs font-semibold text-slate-800">
+                        {pkgEndDate ? formatIstDateDisplay(pkgEndDate) : 'Select a package'}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </>
+            );
+          })()}
 
           <Textarea
             label="Notes"

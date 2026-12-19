@@ -700,7 +700,7 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
         consumableId: body.consumableId,
         scheduledDate: body.scheduledDate,
         scheduledTime: body.scheduledTime,
-        staffId: body.staffId || null,
+        staffId: body.staffId || body.assignedStaffId || null,
         notes: body.notes || null,
         idempotencyKey: body.idempotencyKey || null,
         actor: actorName
