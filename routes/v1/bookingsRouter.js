@@ -96,9 +96,10 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
         bookingPg.listClosures({ businessUnitId, cityId, startDate: dateStr, endDate: dateStr }),
         bookingPg.listSlotReservations({ businessUnitId, cityId, zoneId, slotDate: dateStr })
       ]);
+      const effectiveOh = operationalCalendarService.resolveEffectiveOperatingConfig(oh);
       const computed = slotCapacityService.computeAvailableSlotsFromDb({
         dateStr,
-        config: oh,
+        config: effectiveOh,
         closures,
         reservations,
         durationMinutes,
@@ -108,8 +109,8 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
       return sendSuccess(res, {
         date: dateStr,
         ...computed,
-        operatingHours: oh,
-        closures,
+        operatingHours: effectiveOh,
+        closures: (closures || []).filter((c) => (c.status || 'active') === 'active'),
         reservations,
         persistenceMode: 'postgresql'
       });
@@ -163,8 +164,45 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
     if (body.businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, body.businessUnitId);
     if (body.cityId) orgScopeService.assertCityAccess(scope, body.cityId, body.businessUnitId || null);
+
+    const openTime = String(body.openTime || operationalCalendarService.GLOBAL_DEFAULT_OPEN_TIME).slice(0, 5);
+    const closeTime = String(body.closeTime || operationalCalendarService.GLOBAL_DEFAULT_CLOSE_TIME).slice(0, 5);
+    try {
+      operationalCalendarService.validateWorkingWindows([{ open: openTime, close: closeTime }]);
+    } catch (err) {
+      return sendError(res, err.message, 400, 'INVALID_TIME_RANGE');
+    }
+
+    const workingDays = Array.isArray(body.workingDays)
+      ? body.workingDays.map(Number).filter((d) => d >= 0 && d <= 6)
+      : [...operationalCalendarService.GLOBAL_DEFAULT_WORKING_DAYS];
+    const weeklyOffDays = Array.isArray(body.weeklyOffDays)
+      ? body.weeklyOffDays.map(Number).filter((d) => d >= 0 && d <= 6)
+      : operationalCalendarService.GLOBAL_DEFAULT_WORKING_DAYS.filter((d) => !workingDays.includes(d));
+
+    const weeklyWindows = body.weeklyWindows && typeof body.weeklyWindows === 'object' ? body.weeklyWindows : {};
+    for (const [dow, wins] of Object.entries(weeklyWindows)) {
+      if (Array.isArray(wins) && wins.length > 0) {
+        try {
+          operationalCalendarService.validateWorkingWindows(wins);
+        } catch (err) {
+          return sendError(res, `Day ${dow}: ${err.message}`, 400, 'INVALID_TIME_RANGE');
+        }
+      }
+    }
+
     if (usePg) {
       await bookingPg.assertReady();
+      const prevRes = await db.query(
+        `SELECT * FROM public.operating_hours
+         WHERE is_active = TRUE
+           AND business_unit_id IS NOT DISTINCT FROM $1::uuid
+           AND city_id IS NOT DISTINCT FROM $2::uuid
+           AND zone_id IS NOT DISTINCT FROM $3::uuid
+         ORDER BY updated_at DESC LIMIT 1`,
+        [body.businessUnitId || null, body.cityId || null, body.zoneId || null]
+      );
+      const prevConfig = prevRes.rows[0] || null;
       await db.query(
         `UPDATE public.operating_hours
          SET is_active = FALSE, updated_at = CURRENT_TIMESTAMP
@@ -176,23 +214,256 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
       );
       const r = await db.query(
         `INSERT INTO public.operating_hours (
-           business_unit_id, city_id, zone_id, open_time, close_time, slot_step_minutes, hourly_capacity, is_active
-         ) VALUES ($1, $2, $3, $4::time, $5::time, $6, $7, TRUE)
+           business_unit_id, city_id, zone_id, open_time, close_time, slot_step_minutes, hourly_capacity,
+           working_days, weekly_off_days, weekly_windows_json, updated_by, is_active
+         ) VALUES ($1, $2, $3, $4::time, $5::time, $6, $7, $8::int[], $9::int[], $10::jsonb, $11, TRUE)
          RETURNING *`,
         [
           body.businessUnitId || null,
           body.cityId || null,
           body.zoneId || null,
-          body.openTime || '08:00',
-          body.closeTime || '18:00',
-          Number(body.slotStepMinutes || 15),
-          Number(body.hourlyCapacity || 8)
+          openTime,
+          closeTime,
+          Number(body.slotStepMinutes || operationalCalendarService.GLOBAL_DEFAULT_SLOT_STEP_MINUTES),
+          Number(body.hourlyCapacity || operationalCalendarService.GLOBAL_DEFAULT_HOURLY_CAPACITY),
+          workingDays,
+          weeklyOffDays,
+          JSON.stringify(weeklyWindows),
+          actorName
         ]
       );
+      await db.query(
+        `INSERT INTO public.operating_calendar_audit_logs (
+           entity_type, entity_id, business_unit_id, city_id, zone_id, action, previous_value, new_value, changed_by
+         ) VALUES ('operating_hours', $1, $2, $3, $4, 'update_weekly_hours', $5::jsonb, $6::jsonb, $7)`,
+        [
+          r.rows[0].id,
+          body.businessUnitId || null,
+          body.cityId || null,
+          body.zoneId || null,
+          JSON.stringify(prevConfig),
+          JSON.stringify(r.rows[0]),
+          actorName
+        ]
+      ).catch(() => {});
       return sendSuccess(res, { config: r.rows[0] }, 201);
     }
-    const config = cal.setOperatingConfig(body);
+    const config = cal.setOperatingConfig({ ...body, openTime, closeTime, workingDays, weeklyOffDays });
     return sendSuccess(res, { config });
+  }
+
+  // GET /api/v1/bookings/calendar/date-override?date=YYYY-MM-DD
+  if (method === 'GET' && subPath === '/calendar/date-override') {
+    orgScopeService.assertPermission(scope, 'org.read');
+    const dateStr = String((query && query.get('date')) || operationalCalendarService.formatIstDate()).slice(0, 10);
+    const businessUnitId = (query && query.get('businessUnitId')) || null;
+    const cityId = (query && query.get('cityId')) || null;
+    const zoneId = (query && query.get('zoneId')) || null;
+    if (usePg) {
+      const [oh, closures] = await Promise.all([
+        bookingPg.getOperatingHours({ businessUnitId, cityId, zoneId }),
+        bookingPg.listClosures({ businessUnitId, cityId, startDate: dateStr, endDate: dateStr })
+      ]);
+      const effectiveOh = operationalCalendarService.resolveEffectiveOperatingConfig(oh);
+      const activeClosures = (closures || []).filter((c) => (c.status || 'active') === 'active');
+      const dayRes = operationalCalendarService.resolveDayWindows({ dateStr, config: effectiveOh, closures: activeClosures });
+      return sendSuccess(res, {
+        date: dateStr,
+        source: dayRes.source,
+        isOpen: dayRes.isOpen,
+        reason: dayRes.reason,
+        effectiveWindows: dayRes.windows.map((w) => ({
+          open: slotCapacityService.formatMinutesAsTime(w.startMin),
+          close: slotCapacityService.formatMinutesAsTime(w.endMin)
+        })),
+        weeklyDefault: effectiveOh,
+        overrides: activeClosures
+      });
+    }
+    const cfg = cal.resolveConfig({ businessUnitId, cityId, zoneId });
+    const dayRes = cal.resolveDayWindows({ dateStr, config: cal.resolveEffectiveOperatingConfig(cfg), closures: [] });
+    return sendSuccess(res, {
+      date: dateStr,
+      source: dayRes.source,
+      isOpen: dayRes.isOpen,
+      reason: dayRes.reason,
+      effectiveWindows: dayRes.windows.map((w) => ({
+        open: slotCapacityService.formatMinutesAsTime(w.startMin),
+        close: slotCapacityService.formatMinutesAsTime(w.endMin)
+      })),
+      weeklyDefault: cfg,
+      overrides: []
+    });
+  }
+
+  // POST /api/v1/bookings/calendar/date-override
+  if (method === 'POST' && subPath === '/calendar/date-override') {
+    orgScopeService.assertPermission(scope, 'org.zone.manage');
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    if (body.businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, body.businessUnitId);
+    if (body.cityId) orgScopeService.assertCityAccess(scope, body.cityId, body.businessUnitId || null);
+
+    const dateStr = String(body.date || body.startDate || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+      return sendError(res, 'Valid date (YYYY-MM-DD) is required', 400, 'INVALID_DATE');
+    }
+    const mode = String(body.mode || 'custom_hours');
+    if (!['custom_hours', 'full_day_closure', 'partial_closure'].includes(mode)) {
+      return sendError(res, 'Invalid override mode', 400, 'INVALID_OVERRIDE_MODE');
+    }
+
+    let specialWindows = [];
+    let partialWindows = [];
+    if (mode === 'custom_hours') {
+      const openTime = String(body.openTime || '').slice(0, 5);
+      const closeTime = String(body.closeTime || '').slice(0, 5);
+      try {
+        operationalCalendarService.validateWorkingWindows([{ open: openTime, close: closeTime }]);
+      } catch (err) {
+        return sendError(res, err.message, 400, 'INVALID_TIME_RANGE');
+      }
+      specialWindows = [{ open: openTime, close: closeTime }];
+    } else if (mode === 'partial_closure') {
+      const wins = Array.isArray(body.partialWindows) ? body.partialWindows : [];
+      if (wins.length === 0) {
+        return sendError(res, 'At least one partial closure window is required', 400, 'INVALID_TIME_RANGE');
+      }
+      try {
+        operationalCalendarService.validateWorkingWindows(wins);
+      } catch (err) {
+        return sendError(res, err.message, 400, 'INVALID_TIME_RANGE');
+      }
+      partialWindows = wins.map((w) => ({
+        start: String(w.start || w.open).slice(0, 5),
+        end: String(w.end || w.close).slice(0, 5)
+      }));
+    }
+
+    if (usePg) {
+      await bookingPg.assertReady();
+      const existingRes = await db.query(
+        `SELECT * FROM public.operational_closures
+         WHERE COALESCE(status, 'active') = 'active'
+           AND start_date = $1::date AND end_date = $1::date
+           AND business_unit_id IS NOT DISTINCT FROM $2::uuid
+           AND city_id IS NOT DISTINCT FROM $3::uuid
+           AND zone_id IS NOT DISTINCT FROM $4::uuid`,
+        [dateStr, body.businessUnitId || null, body.cityId || null, body.zoneId || null]
+      );
+      if (existingRes.rows.length > 0 && !body.confirmReplace) {
+        return sendError(
+          res,
+          `An active date override already exists for ${dateStr}. Confirm to replace it.`,
+          409,
+          'OVERRIDE_EXISTS',
+          { requiresConfirmation: true, existingOverrides: existingRes.rows }
+        );
+      }
+      if (existingRes.rows.length > 0) {
+        await db.query(
+          `UPDATE public.operational_closures
+           SET status = 'inactive'
+           WHERE COALESCE(status, 'active') = 'active'
+             AND start_date = $1::date AND end_date = $1::date
+             AND business_unit_id IS NOT DISTINCT FROM $2::uuid
+             AND city_id IS NOT DISTINCT FROM $3::uuid
+             AND zone_id IS NOT DISTINCT FROM $4::uuid`,
+          [dateStr, body.businessUnitId || null, body.cityId || null, body.zoneId || null]
+        );
+      }
+
+      const isSpecial = mode === 'custom_hours';
+      const closureType = mode === 'partial_closure' ? 'partial_day' : 'full_day';
+      const ins = await db.query(
+        `INSERT INTO public.operational_closures (
+           business_unit_id, city_id, zone_id, start_date, end_date,
+           closure_policy, is_special_working_day, closure_type,
+           partial_windows_json, special_windows_json, status, reason, created_by
+         ) VALUES ($1, $2, $3, $4::date, $4::date, $5, $6, $7, $8::jsonb, $9::jsonb, 'active', $10, $11)
+         RETURNING *`,
+        [
+          body.businessUnitId || null,
+          body.cityId || null,
+          body.zoneId || null,
+          dateStr,
+          isSpecial ? null : (body.closurePolicy || 'exclude'),
+          isSpecial,
+          closureType,
+          JSON.stringify(partialWindows),
+          JSON.stringify(specialWindows),
+          body.reason || (isSpecial ? `Custom hours ${specialWindows[0].open}-${specialWindows[0].close}` : mode),
+          actorName
+        ]
+      );
+
+      await db.query(
+        `INSERT INTO public.operating_calendar_audit_logs (
+           entity_type, entity_id, business_unit_id, city_id, zone_id, action, previous_value, new_value, effective_date, changed_by
+         ) VALUES ('operational_closure', $1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::date, $9)`,
+        [
+          ins.rows[0].id,
+          body.businessUnitId || null,
+          body.cityId || null,
+          body.zoneId || null,
+          `date_override_${mode}`,
+          JSON.stringify(existingRes.rows),
+          JSON.stringify(ins.rows[0]),
+          dateStr,
+          actorName
+        ]
+      ).catch(() => {});
+
+      return sendSuccess(res, { override: ins.rows[0], date: dateStr, mode }, 201);
+    }
+
+    const closure = cal.addClosure({
+      businessUnitId: body.businessUnitId || null,
+      cityId: body.cityId || null,
+      zoneId: body.zoneId || null,
+      startDate: dateStr,
+      endDate: dateStr,
+      policy: body.closurePolicy || 'exclude',
+      isSpecialWorkingDay: mode === 'custom_hours',
+      reason: body.reason || mode
+    });
+    return sendSuccess(res, { override: closure, date: dateStr, mode }, 201);
+  }
+
+  // DELETE /api/v1/bookings/calendar/date-override?date=YYYY-MM-DD (restore weekly default)
+  if (method === 'DELETE' && subPath === '/calendar/date-override') {
+    orgScopeService.assertPermission(scope, 'org.zone.manage');
+    const dateStr = String((query && query.get('date')) || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+      return sendError(res, 'Valid date (YYYY-MM-DD) is required', 400, 'INVALID_DATE');
+    }
+    const businessUnitId = (query && query.get('businessUnitId')) || null;
+    const cityId = (query && query.get('cityId')) || null;
+    const zoneId = (query && query.get('zoneId')) || null;
+    if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
+    if (cityId) orgScopeService.assertCityAccess(scope, cityId, businessUnitId);
+
+    if (usePg) {
+      await bookingPg.assertReady();
+      const prev = await db.query(
+        `UPDATE public.operational_closures
+         SET status = 'inactive'
+         WHERE COALESCE(status, 'active') = 'active'
+           AND start_date = $1::date AND end_date = $1::date
+           AND business_unit_id IS NOT DISTINCT FROM $2::uuid
+           AND city_id IS NOT DISTINCT FROM $3::uuid
+           AND zone_id IS NOT DISTINCT FROM $4::uuid
+         RETURNING *`,
+        [dateStr, businessUnitId, cityId, zoneId]
+      );
+      await db.query(
+        `INSERT INTO public.operating_calendar_audit_logs (
+           entity_type, business_unit_id, city_id, zone_id, action, previous_value, new_value, effective_date, changed_by
+         ) VALUES ('operational_closure', $1, $2, $3, 'restore_weekly_default', $4::jsonb, '{}'::jsonb, $5::date, $6)`,
+        [businessUnitId, cityId, zoneId, JSON.stringify(prev.rows), dateStr, actorName]
+      ).catch(() => {});
+      return sendSuccess(res, { date: dateStr, restoredCount: prev.rows.length });
+    }
+    return sendSuccess(res, { date: dateStr, restoredCount: 0 });
   }
 
   // POST /api/v1/bookings/calendar/closures
@@ -202,23 +473,45 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     if (body.businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, body.businessUnitId);
     if (body.cityId) orgScopeService.assertCityAccess(scope, body.cityId, body.businessUnitId || null);
     if (usePg) {
-      const r = await db.query(
-        `INSERT INTO public.operational_closures (
-           business_unit_id, city_id, zone_id, start_date, end_date, closure_policy, is_special_working_day, reason
-         ) VALUES ($1, $2, $3, $4::date, $5::date, $6, $7, $8)
-         RETURNING *`,
-        [
-          body.businessUnitId || null,
-          body.cityId || null,
-          body.zoneId || null,
-          body.startDate,
-          body.endDate || body.startDate,
-          body.closurePolicy || 'exclude',
-          Boolean(body.isSpecialWorkingDay),
-          body.reason || null
-        ]
-      );
-      return sendSuccess(res, { closure: r.rows[0] }, 201);
+      const execClosureInsert = async (runner) => {
+        const r = await runner.query(
+          `INSERT INTO public.operational_closures (
+             business_unit_id, city_id, zone_id, start_date, end_date, closure_policy, is_special_working_day, reason, created_by
+           ) VALUES ($1, $2, $3, $4::date, $5::date, $6, $7, $8, $9)
+           RETURNING *`,
+          [
+            body.businessUnitId || null,
+            body.cityId || null,
+            body.zoneId || null,
+            body.startDate,
+            body.endDate || body.startDate,
+            body.closurePolicy || 'exclude',
+            Boolean(body.isSpecialWorkingDay),
+            body.reason || null,
+            actorName
+          ]
+        );
+        await runner.query(
+          `INSERT INTO public.operating_calendar_audit_logs (
+             entity_type, entity_id, business_unit_id, city_id, zone_id, action, previous_value, new_value, effective_date, changed_by
+           ) VALUES ('operational_closure', $1, $2, $3, $4, $5, 'null'::jsonb, $6::jsonb, $7::date, $8)`,
+          [
+            r.rows[0].id,
+            body.businessUnitId || null,
+            body.cityId || null,
+            body.zoneId || null,
+            body.isSpecialWorkingDay ? 'add_special_working_day' : 'add_closure',
+            JSON.stringify(r.rows[0]),
+            body.startDate,
+            actorName
+          ]
+        ).catch(() => {});
+        return r.rows[0];
+      };
+      const closure = typeof db.withTransaction === 'function'
+        ? await db.withTransaction(execClosureInsert)
+        : await execClosureInsert(db);
+      return sendSuccess(res, { closure }, 201);
     }
     const closure = cal.addClosure(body);
     return sendSuccess(res, { closure }, 201);

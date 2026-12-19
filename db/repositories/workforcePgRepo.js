@@ -18,6 +18,7 @@ const defaultDb = require('../index');
 const orgScopeService = require('../../services/orgScopeService');
 const operationalCalendarService = require('../../services/operationalCalendarService');
 const staffAttendanceRepo = require('./staffAttendanceRepo');
+const { createGeofencePgRepo } = require('./geofencePgRepo');
 const { withTransaction, createPersistenceUnavailableError } = require('./catalogueEntitlementsPgRepo');
 
 const EMPLOYMENT_TYPES = Object.freeze(['full_time', 'part_time', 'contract', 'trainee', 'daily_wage']);
@@ -819,10 +820,31 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
         }
       }
 
-      let geofence = { status: 'not_configured', locationId: null, locationName: null, distanceMeters: null };
-      if (lat !== null && lat !== undefined && lng !== null && lng !== undefined) {
-        const locsRes = await client.query(`SELECT * FROM public.staff_attendance_locations WHERE is_active = TRUE`);
-        geofence = staffAttendanceRepo.evaluateGeofence(lat, lng, locsRes.rows, 'checkin');
+      const geofenceRepo = createGeofencePgRepo({ db });
+      const geofence = await geofenceRepo.evaluateStaffAttendance({
+        staffId: staff.id,
+        attendanceDate,
+        latitude: lat,
+        longitude: lng,
+        accuracyMeters,
+        mode: 'checkin',
+        atTime: checkinAt
+      }, client);
+
+      if (geofence.shouldReject) {
+        await client.query(
+          `INSERT INTO public.attendance_audit_events (
+             attendance_id, staff_id, attendance_date, action, after_state, actor, reason
+           ) VALUES (NULL, $1::uuid, $2::date, 'check_in_rejected', $3::jsonb, $4, $5)`,
+          [
+            staff.id,
+            attendanceDate,
+            JSON.stringify({ outcome: geofence.outcome, status: geofence.status, geofenceId: geofence.geofenceId, distanceMeters: geofence.distanceMeters, accuracyMeters: geofence.accuracyMeters }),
+            actor,
+            geofence.message
+          ]
+        );
+        throw createWorkforceError(geofence.message, geofence.httpStatus || 422, geofence.outcome, { geofence });
       }
 
       const sched = await resolveShiftForStaff(staff.id, attendanceDate, client);
@@ -846,13 +868,17 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
            checkin_at, checkin_photo_url, checkin_lat, checkin_lng, checkin_accuracy_m,
            checkin_device_id, checkin_device_mismatch,
            checkin_location_id, checkin_location_name, checkin_distance_m, checkin_geofence_status,
-           late_minutes, is_late, verification_status
+           late_minutes, is_late,
+           checkin_geofence_id, checkin_geofence_version, checkin_geofence_outcome, checkin_geofence_evaluated_at,
+           verification_status
          ) VALUES (
            $1::uuid, $2::date, 'present', $3::uuid, $4::uuid, $5::uuid,
            $6::timestamptz, $7, $8, $9, $10,
            $11, $12,
            $13, $14, $15, $16,
-           $17, $18, 'pending'
+           $17, $18,
+           $19::uuid, $20, $21, CURRENT_TIMESTAMP,
+           'pending'
          )
          ON CONFLICT (staff_id, attendance_date) DO UPDATE SET
            status = 'present',
@@ -870,6 +896,10 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
            checkin_location_name = EXCLUDED.checkin_location_name,
            checkin_distance_m = EXCLUDED.checkin_distance_m,
            checkin_geofence_status = EXCLUDED.checkin_geofence_status,
+           checkin_geofence_id = EXCLUDED.checkin_geofence_id,
+           checkin_geofence_version = EXCLUDED.checkin_geofence_version,
+           checkin_geofence_outcome = EXCLUDED.checkin_geofence_outcome,
+           checkin_geofence_evaluated_at = EXCLUDED.checkin_geofence_evaluated_at,
            late_minutes = EXCLUDED.late_minutes,
            is_late = EXCLUDED.is_late,
            updated_at = CURRENT_TIMESTAMP
@@ -884,7 +914,8 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
           geofence.locationId || null, geofence.locationName || null,
           geofence.distanceMeters !== null && geofence.distanceMeters !== undefined ? Number(geofence.distanceMeters) : null,
           geofence.status || 'not_configured',
-          lateMinutes, isLate
+          lateMinutes, isLate,
+          geofence.geofenceId || null, geofence.geofenceVersion || null, geofence.outcome || 'NOT_CONFIGURED'
         ]
       );
       const record = normalizeAttendanceRow(insRes.rows[0]);
@@ -952,10 +983,32 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       const cleanDeviceId = deviceId ? String(deviceId).trim() : null;
       const deviceMismatch = Boolean(cleanDeviceId && staffRow.primary_device_id && staffRow.primary_device_id !== cleanDeviceId);
 
-      let geofence = { status: 'not_configured', locationId: null, locationName: null, distanceMeters: null };
-      if (lat !== null && lat !== undefined && lng !== null && lng !== undefined) {
-        const locsRes = await client.query(`SELECT * FROM public.staff_attendance_locations WHERE is_active = TRUE`);
-        geofence = staffAttendanceRepo.evaluateGeofence(lat, lng, locsRes.rows, 'checkout');
+      const geofenceRepo = createGeofencePgRepo({ db });
+      const geofence = await geofenceRepo.evaluateStaffAttendance({
+        staffId: staff.id,
+        attendanceDate,
+        latitude: lat,
+        longitude: lng,
+        accuracyMeters,
+        mode: 'checkout',
+        atTime: checkoutAt
+      }, client);
+
+      if (geofence.shouldReject) {
+        await client.query(
+          `INSERT INTO public.attendance_audit_events (
+             attendance_id, staff_id, attendance_date, action, after_state, actor, reason
+           ) VALUES ($1, $2::uuid, $3::date, 'check_out_rejected', $4::jsonb, $5, $6)`,
+          [
+            existing.id,
+            staff.id,
+            attendanceDate,
+            JSON.stringify({ outcome: geofence.outcome, status: geofence.status, geofenceId: geofence.geofenceId, distanceMeters: geofence.distanceMeters, accuracyMeters: geofence.accuracyMeters }),
+            actor,
+            geofence.message
+          ]
+        );
+        throw createWorkforceError(geofence.message, geofence.httpStatus || 422, geofence.outcome, { geofence });
       }
 
       let earlyDepartureMinutes = 0;
@@ -1001,6 +1054,10 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
              overtime_minutes = $16,
              early_departure_minutes = $17,
              is_early_departure = $18,
+             checkout_geofence_id = $19::uuid,
+             checkout_geofence_version = $20,
+             checkout_geofence_outcome = $21,
+             checkout_geofence_evaluated_at = CURRENT_TIMESTAMP,
              updated_at = CURRENT_TIMESTAMP
          WHERE id = $1
          RETURNING *`,
@@ -1014,7 +1071,8 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
           geofence.distanceMeters !== null && geofence.distanceMeters !== undefined ? Number(geofence.distanceMeters) : null,
           geofence.status || 'not_configured',
           Boolean(outsideConfirmed),
-          workedHours, overtimeMinutes, earlyDepartureMinutes, isEarlyDeparture
+          workedHours, overtimeMinutes, earlyDepartureMinutes, isEarlyDeparture,
+          geofence.geofenceId || null, geofence.geofenceVersion || null, geofence.outcome || 'NOT_CONFIGURED'
         ]
       );
       const record = normalizeAttendanceRow(updRes.rows[0]);

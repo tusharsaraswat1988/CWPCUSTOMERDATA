@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { postStaffAction, formatIstTime } from '../lib/apiClient';
+import { formatIstDateDisplay } from '../lib/dateTime';
 import { useStaffAuth } from '../lib/staffAuthContext';
 import { useSync } from '../lib/syncEngine';
 import { Button, Card, StatusBadge } from '../components/ui';
@@ -173,7 +174,7 @@ export default function ProfilePage() {
                     {h.customerName || 'Customer'}{h.registrationNo ? ` · ${h.registrationNo}` : ''}
                   </div>
                   <div className="text-slate-500">
-                    {h.serviceName || h.serviceCategory} · {h.serviceDate || '—'}
+                    {h.serviceName || h.serviceCategory} · {formatIstDateDisplay(h.serviceDate, { compact: true })}
                     {h.completedAt ? ` · ${formatIstTime(h.completedAt)}` : ''}
                   </div>
                 </div>

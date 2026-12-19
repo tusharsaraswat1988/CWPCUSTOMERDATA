@@ -5,23 +5,7 @@
 'use strict';
 
 const assert = require('assert');
-const fs = require('fs');
-const path = require('path');
-
-const envPath = path.resolve(__dirname, '..', '.env');
-if (fs.existsSync(envPath)) {
-  fs.readFileSync(envPath, 'utf8').split(/\r?\n/).forEach((l) => {
-    const i = l.indexOf('=');
-    if (i > 0 && !l.startsWith('#')) {
-      const k = l.slice(0, i).trim();
-      if (!process.env[k]) {
-        process.env[k] = l.slice(i + 1).trim().replace(/^['"]|['"]$/g, '');
-      }
-    }
-  });
-}
-
-const db = require('../db');
+const { resolveVerifiedTestDatabaseUrl, verifyDbDevBaseline } = require('../lib/testDbGuard');
 const entHist = require('../services/entitlementHistoryService');
 const entSched = require('../services/entitlementEligibilityService');
 const orgScopeService = require('../services/orgScopeService');
@@ -136,13 +120,31 @@ async function run() {
   });
 
   // --- 13B. REAL POSTGRESQL DB-DEV TESTS ---
-  if (!db.isConfigured || !db.isConfigured()) {
-    console.log('⚠️ Skipping DB-DEV tests: DATABASE_URL not configured.');
-  } else {
-    const u = new URL(process.env.DATABASE_URL);
-    console.log(`\nDB-DEV Host Verified: ${u.hostname} (${u.pathname.replace('/', '')})`);
+  if (process.argv.includes('--unit-only')) {
+    console.log(`\nSummary (unit-only): ${passed} passed, ${failed} failed.`);
+    process.exit(failed > 0 ? 1 : 0);
+  }
 
-    await testAsync('2.1 DB-DEV Integration: Hybrid booking, lifecycle events, DCC separation, IDOR/BU checks & zero-mutation', async () => {
+  let verifiedTarget;
+  try {
+    verifiedTarget = resolveVerifiedTestDatabaseUrl(process.env);
+  } catch (err) {
+    console.error(`\n❌ ${err.message}`);
+    process.exit(2);
+  }
+
+  process.env.DATABASE_URL = verifiedTarget.url;
+  process.env.DATABASE_URL_UNPOOLED = verifiedTarget.unpooledUrl || verifiedTarget.url;
+  process.env.NODE_ENV = 'test';
+  process.env.FORCE_NEON_IN_TEST = 'true';
+
+  const db = require('../db');
+  const baseline = await verifyDbDevBaseline(db, { minMigration: '063' });
+  const idCheck = await db.query(`SELECT current_database() AS db_name, current_user AS db_user`);
+  assert.strictEqual(idCheck.rows[0].db_name, verifiedTarget.databaseName, 'Live DB name mismatch');
+  console.log(`\nDB-DEV Host Verified: ${verifiedTarget.sanitizedHost} (schema ${baseline.maxVersion}, ${baseline.migrationCount} migrations)`);
+
+  await testAsync('2.1 DB-DEV Integration: Hybrid booking, lifecycle events, DCC separation, IDOR/BU checks & zero-mutation', async () => {
       const custRes = await db.query(
         `SELECT c.id, sl.id AS location_id, v.id AS vehicle_id
          FROM public.customers c
@@ -378,7 +380,6 @@ async function run() {
         if (washSvcId) await db.query(`DELETE FROM public.services WHERE id = $1`, [washSvcId]);
       }
     });
-  }
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   if (failed > 0) process.exit(1);

@@ -297,7 +297,12 @@ function computeAvailableSlotsFromDb({
 
   return {
     isOpen: true,
+    source: dayRes.source || 'weekly_default',
     reason: dayRes.reason,
+    effectiveWindows: dayRes.windows.map((w) => ({
+      open: formatMinutesAsTime(w.startMin),
+      close: formatMinutesAsTime(w.endMin)
+    })),
     stepMinutes: step,
     durationMinutes: dur,
     bufferBeforeMinutes: bufBefore,

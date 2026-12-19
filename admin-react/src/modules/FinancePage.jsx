@@ -7,11 +7,13 @@ import {
   formatIstDateTime,
   extractIstDate,
 } from '../lib/apiClient';
+import { formatIstDateDisplay } from '../lib/dateTime';
 import { useAuth } from '../lib/authContext';
 import {
   Button,
   Card,
   DataTable,
+  DatePicker,
   Dialog,
   Drawer,
   Input,
@@ -537,7 +539,7 @@ export default function FinancePage() {
       render: (p) => (
         <div>
           <div className="text-xs font-mono font-semibold text-slate-900">{p.receipt_number || p.receiptNumber || p.id}</div>
-          <div className="text-[11px] text-slate-500">{extractIstDate(p.recorded_at || p.payment_date || p.created_at || p.createdAt) || '—'}</div>
+          <div className="text-[11px] text-slate-500">{formatIstDateDisplay(p.recorded_at || p.payment_date || p.created_at || p.createdAt, { compact: true })}</div>
         </div>
       ),
     },
@@ -818,7 +820,7 @@ export default function FinancePage() {
                         </div>
                         <div className="space-y-1">
                           {dueBookings.map((b) => {
-                            const dueDate = extractIstDate(b.end_date || b.start_date) || '—';
+                            const dueDate = formatIstDateDisplay(b.end_date || b.start_date, { compact: true });
                             const isSelectedBooking = String(recordForm.bookingId) === String(b.id);
                             return (
                               <div key={b.id} className={`flex items-center justify-between gap-2 rounded-lg bg-white/80 border px-2.5 py-1.5 ${isSelectedBooking ? 'border-blue-500 ring-1 ring-blue-500' : 'border-amber-200/80'}`}>
@@ -846,11 +848,11 @@ export default function FinancePage() {
                   </div>
                 ) : null}
               </div>
-              <Input
+              <DatePicker
                 label="Payment Date (IST)"
-                type="date"
                 value={recordForm.paymentDate}
-                onChange={(e) => setRecordForm({ ...recordForm, paymentDate: e.target.value })}
+                clearable={false}
+                onChange={(val) => setRecordForm({ ...recordForm, paymentDate: val })}
               />
               <Select
                 label="Business Unit"

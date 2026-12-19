@@ -4,6 +4,8 @@
  * with clipboard + download + WhatsApp Web/App fallback modal.
  */
 
+import { formatIstTime } from './dateTime';
+
 /**
  * @param {{
  *   isNotPresent?: boolean,
@@ -17,17 +19,7 @@ export function buildDccShareCaption({ isNotPresent = false, completedAt = null,
   const statusLabel = isNotPresent ? 'Car Not Available' : 'Car Cleaned';
   const parsed = completedAt ? new Date(completedAt) : new Date();
   const effective = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
-  let timeStr = '';
-  try {
-    timeStr = new Intl.DateTimeFormat('en-IN', {
-      timeZone: 'Asia/Kolkata',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true,
-    }).format(effective);
-  } catch {
-    timeStr = effective.toTimeString().slice(0, 5);
-  }
+  const timeStr = formatIstTime(effective, { compact: true });
 
   const lines = [`Status : ${statusLabel} (${timeStr})`];
   const veh = String(vehicle || '').trim();

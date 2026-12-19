@@ -4,6 +4,14 @@
  * Injects X-CSRF-Token from memory or cwp_csrf cookie and coordinates 401/403 lockout.
  */
 
+import {
+  getCurrentIstDate,
+  formatIstDateKey,
+  extractIstDate as extractIstDateCore,
+  shiftIstDate as shiftIstDateCore,
+  formatIstDateTime as formatIstDateTimeCore,
+} from './dateTime';
+
 export class ApiError extends Error {
   constructor(message, { status = 0, code = null, data = null, unauthorized = false } = {}) {
     super(message);
@@ -171,76 +179,23 @@ export async function restRequest(path, { method = 'GET', body, signal, skipUnau
   return data?.data !== undefined ? data.data : data;
 }
 
-export function formatIstDate(date = new Date()) {
-  if (date === null || date === undefined || date === '') {
-    date = new Date();
-  } else if (typeof date === 'string') {
-    const trimmed = date.trim();
-    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
-    const parsed = new Date(trimmed);
-    if (Number.isNaN(parsed.getTime())) {
-      const match = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
-      return match ? match[1] : '';
-    }
-    date = parsed;
-  } else if (!(date instanceof Date)) {
-    const parsed = new Date(date);
-    if (Number.isNaN(parsed.getTime())) return '';
-    date = parsed;
+export function formatIstDate(date) {
+  if (date === undefined || date === null || date === '') {
+    return getCurrentIstDate();
   }
-  if (Number.isNaN(date.getTime())) return '';
-  try {
-    return new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Kolkata',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(date);
-  } catch {
-    return new Date(date.getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
-  }
+  return formatIstDateKey(date);
 }
 
 export function extractIstDate(value) {
-  if (!value) return '';
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
-    const parsed = new Date(trimmed);
-    if (!Number.isNaN(parsed.getTime())) return formatIstDate(parsed);
-    const match = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
-    return match ? match[1] : '';
-  }
-  if (value instanceof Date && !Number.isNaN(value.getTime())) {
-    return formatIstDate(value);
-  }
-  return '';
+  return extractIstDateCore(value);
 }
 
 export function shiftIstDate(ymd, deltaDays = 0) {
-  const base = extractIstDate(ymd) || formatIstDate();
-  const [y, m, d] = base.split('-').map(Number);
-  const utc = Date.UTC(y, (m || 1) - 1, (d || 1) + Number(deltaDays || 0));
-  return new Date(utc).toISOString().slice(0, 10);
+  return shiftIstDateCore(ymd, deltaDays);
 }
 
-export function formatIstDateTime(value) {
-  if (!value) return '—';
-  const dt = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(dt.getTime())) return String(value);
-  try {
-    return new Intl.DateTimeFormat('en-IN', {
-      timeZone: 'Asia/Kolkata',
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true,
-    }).format(dt);
-  } catch {
-    return extractIstDate(dt);
-  }
+export function formatIstDateTime(value, options) {
+  return formatIstDateTimeCore(value, options);
 }
 
 export function formatCurrency(amount) {

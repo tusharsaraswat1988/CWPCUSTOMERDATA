@@ -5,11 +5,13 @@ import {
   formatCurrency,
   formatIstDateTime,
 } from '../lib/apiClient';
+import { getCurrentIstDate, getCurrentIstMonthKey } from '../lib/dateTime';
 import { useAuth } from '../lib/authContext';
 import {
   Button,
   Card,
   DataTable,
+  DatePicker,
   Dialog,
   Drawer,
   Input,
@@ -48,9 +50,9 @@ export default function PayrollPage() {
   const [activeTab, setActiveTab] = useState('overview');
   const [selectedRunId, setSelectedRunId] = useState(null);
   const [newRunOpen, setNewRunOpen] = useState(false);
-  const [runPeriodCode, setRunPeriodCode] = useState(() => `PAY-${new Date().toISOString().slice(0, 7)}`);
-  const [runStartDate, setRunStartDate] = useState(() => `${new Date().toISOString().slice(0, 7)}-01`);
-  const [runEndDate, setRunEndDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [runPeriodCode, setRunPeriodCode] = useState(() => `PAY-${getCurrentIstMonthKey()}`);
+  const [runStartDate, setRunStartDate] = useState(() => `${getCurrentIstMonthKey()}-01`);
+  const [runEndDate, setRunEndDate] = useState(() => getCurrentIstDate());
   const [settleTargetRun, setSettleTargetRun] = useState(null);
   const [settleForm, setSettleForm] = useState({ paymentMode: 'bank_transfer', referenceNumber: '', notes: '' });
 
@@ -62,7 +64,7 @@ export default function PayrollPage() {
   const [tpModelType, setTpModelType] = useState('per_cleaning');
   const [tpMode, setTpMode] = useState('fixed_stipend');
   const [tpRate, setTpRate] = useState('');
-  const [tpEffectiveFrom, setTpEffectiveFrom] = useState(() => new Date().toISOString().slice(0, 10));
+  const [tpEffectiveFrom, setTpEffectiveFrom] = useState(() => getCurrentIstDate());
   const [tpEffectiveTo, setTpEffectiveTo] = useState('');
   const [tpFormError, setTpFormError] = useState('');
 
@@ -378,18 +380,18 @@ export default function PayrollPage() {
                     onChange={(e) => setTpStaffId(e.target.value)}
                     placeholder="Optional staffId"
                   />
-                  <Input
-                    label="Effective From"
-                    type="date"
+                  <DatePicker
+                    label="Effective From (IST)"
                     value={tpEffectiveFrom}
-                    onChange={(e) => setTpEffectiveFrom(e.target.value)}
+                    onChange={(val) => setTpEffectiveFrom(val)}
                     required
+                    clearable={false}
                   />
-                  <Input
+                  <DatePicker
                     label="Effective To (Optional)"
-                    type="date"
                     value={tpEffectiveTo}
-                    onChange={(e) => setTpEffectiveTo(e.target.value)}
+                    minDate={tpEffectiveFrom}
+                    onChange={(val) => setTpEffectiveTo(val)}
                   />
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -601,9 +603,9 @@ export default function PayrollPage() {
             ]}
           />
           <Input label="Period Code" value={runPeriodCode} onChange={(e) => setRunPeriodCode(e.target.value)} required />
-          <div className="grid grid-cols-2 gap-3">
-            <Input label="Start Date" type="date" value={runStartDate} onChange={(e) => setRunStartDate(e.target.value)} required />
-            <Input label="End Date" type="date" value={runEndDate} onChange={(e) => setRunEndDate(e.target.value)} required />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <DatePicker label="Start Date (IST)" value={runStartDate} onChange={(val) => setRunStartDate(val)} required clearable={false} />
+            <DatePicker label="End Date (IST)" value={runEndDate} minDate={runStartDate} onChange={(val) => setRunEndDate(val)} required clearable={false} />
           </div>
         </div>
       </Dialog>

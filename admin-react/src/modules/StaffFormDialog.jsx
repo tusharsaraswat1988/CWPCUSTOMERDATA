@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { postAction, restRequest } from '../lib/apiClient';
 import {
   Button,
+  DatePicker,
   Dialog,
   Input,
   Select,
@@ -454,11 +455,10 @@ export default function StaffFormDialog({
               error={errors.phone}
               onChange={(e) => updateField('phone', e.target.value)}
             />
-            <Input
-              label="Joining Date"
-              type="date"
+            <DatePicker
+              label="Joining Date (IST)"
               value={form.joiningDate}
-              onChange={(e) => updateField('joiningDate', e.target.value)}
+              onChange={(val) => updateField('joiningDate', val)}
             />
             <Input
               label="Emergency Contact Name"

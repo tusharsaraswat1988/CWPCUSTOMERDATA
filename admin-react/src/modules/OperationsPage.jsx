@@ -9,6 +9,7 @@ import {
   shiftIstDate,
   formatIstDateTime,
 } from '../lib/apiClient';
+import { formatIstDateDisplay, formatIstTime } from '../lib/dateTime';
 import { useAuth } from '../lib/authContext';
 import {
   matchesOrgScopeParams,
@@ -19,6 +20,8 @@ import {
   Button,
   Card,
   DataTable,
+  DatePicker,
+  DateRangePicker,
   Dialog,
   Drawer,
   Input,
@@ -576,7 +579,7 @@ export default function OperationsPage() {
                   setEndDate(todayIst);
                 }}
               >
-                Today ({todayIst})
+                Today ({formatIstDateDisplay(todayIst, { compact: true })})
               </Button>
               <Button
                 size="sm"
@@ -592,18 +595,17 @@ export default function OperationsPage() {
             </div>
           }
         >
-          <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-6 gap-3 mb-4">
-            <Input
-              label="IST Start Date"
-              type="date"
-              value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
-            />
-            <Input
-              label="IST End Date"
-              type="date"
-              value={endDate}
-              onChange={(e) => setEndDate(e.target.value)}
+          <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-3 mb-4">
+            <DateRangePicker
+              label="IST Date Window"
+              startDate={startDate}
+              endDate={endDate}
+              clearable={false}
+              className="md:col-span-2 lg:col-span-2"
+              onChange={({ startDate: s, endDate: e }) => {
+                if (s) setStartDate(s);
+                if (e) setEndDate(e);
+              }}
             />
             <Select
               label="DCC Status"
@@ -651,7 +653,7 @@ export default function OperationsPage() {
                 sortValue: (r) => r.job_date || '',
                 render: (r) => (
                   <div>
-                    <p className="font-semibold text-slate-900">{extractIstDate(r.job_date) || '—'}</p>
+                    <p className="font-semibold text-slate-900">{formatIstDateDisplay(r.job_date, { compact: true })}</p>
                     <p className="text-[11px] text-slate-500">{r.route_name || 'Direct Assignment'}</p>
                   </div>
                 ),
@@ -796,7 +798,7 @@ export default function OperationsPage() {
                   <div>
                     <p className="font-medium text-slate-900">{j.service_name || j.service_category}</p>
                     <p className="text-xs text-slate-500">
-                      IST {extractIstDate(j.scheduled_date) || 'Unscheduled'} {j.scheduled_time ? `· ${j.scheduled_time}` : ''}
+                      {j.scheduled_date ? formatIstDateDisplay(j.scheduled_date, { compact: true }) : 'Unscheduled'} {j.scheduled_time ? `· ${formatIstTime(j.scheduled_time, { includeSeconds: false })}` : ''}
                     </p>
                   </div>
                 ),
@@ -869,7 +871,7 @@ export default function OperationsPage() {
                     label: 'IST Date & Staff',
                     render: (r) => (
                       <div className="text-xs">
-                        <p>{extractIstDate(r.job_date)}</p>
+                        <p>{formatIstDateDisplay(r.job_date, { compact: true })}</p>
                         <p className="text-slate-500">{r.staff_name || 'Unassigned'}</p>
                       </div>
                     ),
@@ -901,7 +903,7 @@ export default function OperationsPage() {
                     label: 'IST Date & Notes',
                     render: (r) => (
                       <div className="text-xs">
-                        <p>{extractIstDate(r.job_date)}</p>
+                        <p>{formatIstDateDisplay(r.job_date, { compact: true })}</p>
                         <p className="text-slate-500">{r.notes || 'Car unavailable'}</p>
                       </div>
                     ),
@@ -916,7 +918,7 @@ export default function OperationsPage() {
             </Card>
           </div>
 
-          <Card title="Overdue Non-DCC Service Jobs" subtitle={`Non-terminal visits scheduled strictly before ${todayIst} (IST).`}>
+          <Card title="Overdue Non-DCC Service Jobs" subtitle={`Non-terminal visits scheduled strictly before ${formatIstDateDisplay(todayIst)} (IST).`}>
             <DataTable
               columns={[
                 {
@@ -932,7 +934,7 @@ export default function OperationsPage() {
                 {
                   key: 'sched',
                   label: 'Scheduled Date',
-                  render: (j) => <StatusBadge label={`Due ${extractIstDate(j.scheduled_date)}`} tone="danger" />,
+                  render: (j) => <StatusBadge label={`Due ${formatIstDateDisplay(j.scheduled_date, { compact: true })}`} tone="danger" />,
                 },
                 {
                   key: 'status',
@@ -1038,7 +1040,7 @@ export default function OperationsPage() {
                   label: 'IST Dates',
                   render: (a) => (
                     <span className="text-xs">
-                      {extractIstDate(a.start_date)} → {extractIstDate(a.end_date)}
+                      {formatIstDateDisplay(a.start_date, { compact: true })} → {formatIstDateDisplay(a.end_date, { compact: true })}
                     </span>
                   ),
                 },
@@ -1101,7 +1103,7 @@ export default function OperationsPage() {
         open={Boolean(selectedDcc)}
         onClose={() => setSelectedDcc(null)}
         title={selectedDcc ? `DCC Job · ${selectedDcc.registration_no || ''}` : 'DCC Details'}
-        subtitle={selectedDcc ? `${selectedDcc.customer_name} · IST ${extractIstDate(selectedDcc.job_date)}` : ''}
+        subtitle={selectedDcc ? `${selectedDcc.customer_name} · ${formatIstDateDisplay(selectedDcc.job_date)}` : ''}
       >
         {selectedDcc ? (
           <div className="space-y-4 text-sm">
@@ -1186,7 +1188,7 @@ export default function OperationsPage() {
         open={Boolean(selectedJob)}
         onClose={() => setSelectedJob(null)}
         title={selectedJob ? `${selectedJob.service_name || selectedJob.service_category} · ${selectedJob.customer_name}` : 'Job Details'}
-        subtitle={selectedJob ? `IST ${extractIstDate(selectedJob.scheduled_date) || 'Unscheduled'} · ${selectedJob.id}` : ''}
+        subtitle={selectedJob ? `${selectedJob.scheduled_date ? formatIstDateDisplay(selectedJob.scheduled_date) : 'Unscheduled'} · ${selectedJob.id}` : ''}
         footer={
           selectedJob ? (
             <div className="flex flex-wrap justify-between gap-2">
@@ -1524,18 +1526,19 @@ export default function OperationsPage() {
             ]}
             onChange={(e) => setCoverForm((f) => ({ ...f, coverStaffId: e.target.value }))}
           />
-          <div className="grid grid-cols-2 gap-3">
-            <Input
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <DatePicker
               label="Start Date (IST)"
-              type="date"
               value={coverForm.startDate}
-              onChange={(e) => setCoverForm((f) => ({ ...f, startDate: e.target.value }))}
+              clearable={false}
+              onChange={(val) => setCoverForm((f) => ({ ...f, startDate: val }))}
             />
-            <Input
+            <DatePicker
               label="End Date (IST)"
-              type="date"
               value={coverForm.endDate}
-              onChange={(e) => setCoverForm((f) => ({ ...f, endDate: e.target.value }))}
+              minDate={coverForm.startDate}
+              clearable={false}
+              onChange={(val) => setCoverForm((f) => ({ ...f, endDate: val }))}
             />
           </div>
           <Input

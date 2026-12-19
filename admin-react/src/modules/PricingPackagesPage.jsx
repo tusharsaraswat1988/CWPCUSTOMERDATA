@@ -1,11 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { postAction, restRequest, formatCurrency } from '../lib/apiClient';
+import { formatIstDateDisplay } from '../lib/dateTime';
 import { useAuth } from '../lib/authContext';
 import {
   Button,
   Card,
   DataTable,
+  DatePicker,
   Dialog,
   Input,
   Select,
@@ -459,7 +461,7 @@ export default function PricingPackagesPage() {
       label: 'Effective Window',
       render: (r) => (
         <span className="text-xs text-slate-600">
-          {r.effective_from ? String(r.effective_from).slice(0, 10) : 'Immediate'} → {r.effective_to ? String(r.effective_to).slice(0, 10) : 'Open'}
+          {r.effective_from ? formatIstDateDisplay(r.effective_from, { compact: true }) : 'Immediate'} → {r.effective_to ? formatIstDateDisplay(r.effective_to, { compact: true }) : 'Open'}
         </span>
       ),
     },
@@ -1187,17 +1189,16 @@ export default function PricingPackagesPage() {
             value={verForm.price5PlusSeater}
             onChange={(e) => setVerForm((s) => ({ ...s, price5PlusSeater: e.target.value }))}
           />
-          <Input
-            label="Effective From"
-            type="date"
+          <DatePicker
+            label="Effective From (IST)"
             value={verForm.effectiveFrom}
-            onChange={(e) => setVerForm((s) => ({ ...s, effectiveFrom: e.target.value }))}
+            onChange={(val) => setVerForm((s) => ({ ...s, effectiveFrom: val }))}
           />
-          <Input
-            label="Effective To"
-            type="date"
+          <DatePicker
+            label="Effective To (IST)"
             value={verForm.effectiveTo}
-            onChange={(e) => setVerForm((s) => ({ ...s, effectiveTo: e.target.value }))}
+            minDate={verForm.effectiveFrom}
+            onChange={(val) => setVerForm((s) => ({ ...s, effectiveTo: val }))}
           />
         </form>
       </Dialog>

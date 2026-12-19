@@ -14,6 +14,7 @@ import {
   useToast,
 } from '../components/ui';
 import { restRequest as getV1, postAction as postApi } from '../lib/apiClient';
+import { formatIstDateDisplay } from '../lib/dateTime';
 import { useAuth } from '../lib/authContext';
 
 const SEATER_OPTIONS = [
@@ -29,10 +30,7 @@ const LOCATION_LABELS = [
 ];
 
 function fmtDate(val) {
-  if (!val) return '—';
-  const d = new Date(val);
-  if (Number.isNaN(d.getTime())) return String(val).slice(0, 10);
-  return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+  return formatIstDateDisplay(val);
 }
 
 function fmtMoney(val) {

@@ -9,6 +9,7 @@ import {
   extractIstDate,
   formatIstDateTime,
 } from '../lib/apiClient';
+import { formatIstDateDisplay } from '../lib/dateTime';
 import { useAuth } from '../lib/authContext';
 import {
   buildDrillDownHref,
@@ -20,6 +21,7 @@ import {
   Button,
   Card,
   DataTable,
+  DatePicker,
   Dialog,
   Drawer,
   Input,
@@ -520,7 +522,7 @@ export default function ContractsPage() {
                   return (
                     <div className="text-xs">
                       <p className="text-slate-800">
-                        {extractIstDate(b.start_date) || '—'} → {ent.endYmd || 'Open'}
+                        {formatIstDateDisplay(b.start_date, { compact: true })} → {ent.endYmd ? formatIstDateDisplay(ent.endYmd, { compact: true }) : 'Open'}
                       </p>
                       {ent.isExpiredByDate && b.status === 'active' ? (
                         <StatusBadge label="Expired Past Validity" tone="danger" />
@@ -580,7 +582,7 @@ export default function ContractsPage() {
                   label: 'Validity End & Balance',
                   render: (w) => (
                     <div className="text-xs">
-                      <p>End: <strong>{extractIstDate(w.endDate || w.end_date) || 'Open'}</strong></p>
+                      <p>End: <strong>{(w.endDate || w.end_date) ? formatIstDateDisplay(w.endDate || w.end_date, { compact: true }) : 'Open'}</strong></p>
                       <p className="text-slate-500">Remaining: {w.remainingCount ?? w.remaining_count ?? 0} / {w.totalCount ?? w.total_count ?? 0}</p>
                     </div>
                   ),
@@ -632,8 +634,8 @@ export default function ContractsPage() {
                   label: 'Next Due & Validity',
                   render: (c) => (
                     <div className="text-xs">
-                      <p>Next due: <strong>{extractIstDate(c.next_due_date) || 'Flexible'}</strong></p>
-                      <p className="text-slate-500">Valid until: {extractIstDate(c.valid_until) || '—'}</p>
+                      <p>Next due: <strong>{c.next_due_date ? formatIstDateDisplay(c.next_due_date, { compact: true }) : 'Flexible'}</strong></p>
+                      <p className="text-slate-500">Valid until: {formatIstDateDisplay(c.valid_until, { compact: true })}</p>
                     </div>
                   ),
                 },
@@ -702,7 +704,7 @@ export default function ContractsPage() {
                     label: 'Validity',
                     render: (c) => (
                       <span className="text-xs text-slate-700">
-                        {extractIstDate(c.start_date) || '—'} → {extractIstDate(c.end_date) || 'Open'}
+                        {formatIstDateDisplay(c.start_date, { compact: true })} → {c.end_date ? formatIstDateDisplay(c.end_date, { compact: true }) : 'Open'}
                       </span>
                     ),
                   },
@@ -872,8 +874,8 @@ export default function ContractsPage() {
               </div>
               <p className="text-xs text-slate-700">
                 Frequency: <strong>{selectedContract.frequency || 'one_time'}</strong> · Validity:{' '}
-                <strong>{extractIstDate(selectedContract.start_date) || '—'}</strong> →{' '}
-                <strong>{extractIstDate(selectedContract.end_date) || 'Open-ended'}</strong>
+                <strong>{formatIstDateDisplay(selectedContract.start_date)}</strong> →{' '}
+                <strong>{selectedContract.end_date ? formatIstDateDisplay(selectedContract.end_date) : 'Open-ended'}</strong>
               </p>
             </div>
 
@@ -924,7 +926,7 @@ export default function ContractsPage() {
                         <div>
                           <p className="font-semibold text-slate-900">{acc.service_name || acc.service_code || acc.account_type || 'Entitlement'}</p>
                           <p className="text-slate-500">
-                            Status: {acc.status || 'active'} · Valid: {extractIstDate(acc.valid_from) || '—'} → {extractIstDate(acc.valid_until) || '—'}
+                            Status: {acc.status || 'active'} · Valid: {formatIstDateDisplay(acc.valid_from, { compact: true })} → {formatIstDateDisplay(acc.valid_until, { compact: true })}
                           </p>
                         </div>
                         <div className="text-right tabular-nums">
@@ -956,7 +958,7 @@ export default function ContractsPage() {
                         <div>
                           <p className="font-semibold text-slate-900">{c.service_name}</p>
                           <p className="text-slate-500">
-                            {c.cadence_mode} · Freq: {c.frequency} · Valid: {extractIstDate(c.valid_from)} → {extractIstDate(c.valid_until) || '—'}
+                            {c.cadence_mode} · Freq: {c.frequency} · Valid: {formatIstDateDisplay(c.valid_from, { compact: true })} → {formatIstDateDisplay(c.valid_until, { compact: true })}
                           </p>
                           {c.service_category === 'dcc' ? (
                             <p className="text-slate-600 mt-0.5">
@@ -1088,17 +1090,16 @@ export default function ContractsPage() {
       >
         {lifecycleAction?.action === 'renew' ? (
           <div className="space-y-3">
-            <Input
-              label="New Start Date (optional)"
-              type="date"
+            <DatePicker
+              label="New Start Date (optional, IST)"
               value={renewDates.startDate}
-              onChange={(e) => setRenewDates((d) => ({ ...d, startDate: e.target.value }))}
+              onChange={(val) => setRenewDates((d) => ({ ...d, startDate: val }))}
             />
-            <Input
-              label="New End Date (optional)"
-              type="date"
+            <DatePicker
+              label="New End Date (optional, IST)"
               value={renewDates.endDate}
-              onChange={(e) => setRenewDates((d) => ({ ...d, endDate: e.target.value }))}
+              minDate={renewDates.startDate}
+              onChange={(val) => setRenewDates((d) => ({ ...d, endDate: val }))}
             />
           </div>
         ) : (
@@ -1133,11 +1134,10 @@ export default function ContractsPage() {
         }
       >
         <div className="space-y-3">
-          <Input
-            label="Inspection Date"
-            type="date"
+          <DatePicker
+            label="Inspection Date (IST)"
             value={inspectionForm.inspectionDate}
-            onChange={(e) => setInspectionForm((f) => ({ ...f, inspectionDate: e.target.value }))}
+            onChange={(val) => setInspectionForm((f) => ({ ...f, inspectionDate: val }))}
           />
           <Select
             label="Panel Condition"

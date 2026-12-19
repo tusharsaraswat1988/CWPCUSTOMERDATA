@@ -12,6 +12,7 @@
 
 const defaultDb = require('../index');
 const { withTransaction, createPersistenceUnavailableError } = require('./catalogueEntitlementsPgRepo');
+const operationalCalendarService = require('../../services/operationalCalendarService');
 
 function isValidSlotStep(slotTime, stepMinutes = 15) {
   const m = String(slotTime || '').match(/^(\d{2}):(\d{2})/);
@@ -31,8 +32,9 @@ function timeToMinutes(timeStr) {
 }
 
 function getDayOfWeekFromDate(dateStr) {
-  const d = new Date(`${String(dateStr).slice(0, 10)}T00:00:00Z`);
-  return Number.isNaN(d.getTime()) ? null : d.getUTCDay();
+  const clean = String(dateStr || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return null;
+  return operationalCalendarService.getDayOfWeekIst(clean);
 }
 
 function createBookingError(message, statusCode = 400, code = 'BOOKING_ERROR') {
@@ -76,10 +78,10 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
     const res = await runner.query(
       `SELECT * FROM public.operating_hours
        WHERE is_active = TRUE
-         AND ($1::uuid IS NULL OR business_unit_id = $1)
-         AND ($2::uuid IS NULL OR city_id = $2)
-         AND ($3::uuid IS NULL OR zone_id = $3)
-       ORDER BY zone_id NULLS LAST, city_id NULLS LAST, business_unit_id NULLS LAST, created_at DESC
+         AND ($1::uuid IS NULL OR business_unit_id IS NULL OR business_unit_id = $1)
+         AND ($2::uuid IS NULL OR city_id IS NULL OR city_id = $2)
+         AND ($3::uuid IS NULL OR zone_id IS NULL OR zone_id = $3)
+       ORDER BY (zone_id IS NOT NULL) DESC, (city_id IS NOT NULL) DESC, (business_unit_id IS NOT NULL) DESC, updated_at DESC, created_at DESC
        LIMIT 1`,
       [businessUnitId, cityId, zoneId]
     );
@@ -125,51 +127,64 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
     zoneId = null,
     slotDate,
     slotTime,
+    durationMinutes = null,
+    bufferBeforeMinutes = 0,
+    bufferAfterMinutes = 0,
     slotStepMinutes = 15,
     hourlyCapacity = 8,
   }) {
     const oh = await getOperatingHours({ businessUnitId, cityId, zoneId }, client);
-    const effectiveStep = Number(oh?.slot_step_minutes || slotStepMinutes || 15);
-    const effectiveCapacity = Number(oh?.hourly_capacity || hourlyCapacity || 8);
-    const openTime = oh?.open_time || '08:00';
-    const closeTime = oh?.close_time || '18:00';
+    const effectiveOh = operationalCalendarService.resolveEffectiveOperatingConfig(oh);
+    const effectiveStep = Number(effectiveOh.slot_step_minutes || slotStepMinutes || 15);
+    const effectiveCapacity = Number(effectiveOh.hourly_capacity || hourlyCapacity || 8);
 
     if (!isValidSlotStep(slotTime, effectiveStep)) {
       throw createBookingError(`Slot time ${slotTime} must align to ${effectiveStep}-minute step`, 400, 'INVALID_SLOT_STEP');
     }
 
-    const slotMin = timeToMinutes(slotTime);
-    const openMin = timeToMinutes(openTime);
-    const closeMin = timeToMinutes(closeTime);
-    if (slotMin === null || (openMin !== null && slotMin < openMin) || (closeMin !== null && slotMin >= closeMin)) {
-      throw createBookingError(`Slot time ${slotTime} is outside operating hours (${openTime} - ${closeTime})`, 400, 'OUTSIDE_OPERATING_HOURS');
-    }
-
-    // Check active operational closure (unless special working day overrides)
     const closures = await client.query(
       `SELECT * FROM public.operational_closures
-       WHERE ($1::uuid IS NULL OR city_id IS NULL OR city_id = $1)
-         AND start_date <= $2::date AND end_date >= $2::date
-       ORDER BY is_special_working_day DESC
-       LIMIT 5`,
-      [cityId, slotDate]
+       WHERE COALESCE(status, 'active') = 'active'
+         AND ($1::uuid IS NULL OR business_unit_id IS NULL OR business_unit_id = $1)
+         AND ($2::uuid IS NULL OR city_id IS NULL OR city_id = $2)
+         AND ($3::uuid IS NULL OR zone_id IS NULL OR zone_id = $3)
+         AND start_date <= $4::date AND end_date >= $4::date
+       ORDER BY is_special_working_day DESC, created_at DESC
+       LIMIT 10`,
+      [businessUnitId, cityId, zoneId, slotDate]
     );
-    const specialWorkingDay = closures.rows.some((r) => r.is_special_working_day === true);
-    const closedRow = closures.rows.find((r) => r.is_special_working_day !== true);
-    if (closedRow && !specialWorkingDay) {
-      throw createBookingError(`Date ${slotDate} is closed (${closedRow.reason || 'operational closure'})`, 409, 'CALENDAR_CLOSED');
+
+    const dayRes = operationalCalendarService.resolveDayWindows({
+      dateStr: slotDate,
+      config: effectiveOh,
+      closures: closures.rows
+    });
+
+    if (!dayRes.isOpen) {
+      throw createBookingError(`Date ${slotDate} is closed (${dayRes.reason || 'operational closure'})`, 409, 'CALENDAR_CLOSED');
     }
 
-    if (oh && !specialWorkingDay) {
-      const dow = getDayOfWeekFromDate(slotDate);
-      const weeklyOff = Array.isArray(oh.weekly_off_days) ? oh.weekly_off_days.map(Number) : [];
-      const workingDays = Array.isArray(oh.working_days) && oh.working_days.length > 0 ? oh.working_days.map(Number) : null;
-      if (dow !== null && (weeklyOff.includes(dow) || (workingDays && !workingDays.includes(dow)))) {
-        throw createBookingError(`Date ${slotDate} is a weekly off / non-working day`, 409, 'CALENDAR_CLOSED');
+    const slotMin = timeToMinutes(slotTime);
+    const dur = durationMinutes !== null && durationMinutes !== undefined ? Number(durationMinutes) : null;
+    const bufBefore = Math.max(0, Number(bufferBeforeMinutes) || 0);
+    const bufAfter = Math.max(0, Number(bufferAfterMinutes) || 0);
+
+    const fitsWindow = slotMin !== null && dayRes.windows.some((w) => {
+      if (dur && dur > 0) {
+        return (slotMin - bufBefore) >= w.startMin && (slotMin + dur + bufAfter) <= w.endMin;
       }
+      return slotMin >= w.startMin && slotMin < w.endMin;
+    });
+
+    if (!fitsWindow) {
+      throw createBookingError(
+        `Slot time ${slotTime} is outside operating hours (${effectiveOh.open_time} - ${effectiveOh.close_time})`,
+        400,
+        'OUTSIDE_OPERATING_HOURS'
+      );
     }
 
-    return { effectiveStep, effectiveCapacity, operatingHours: oh };
+    return { effectiveStep, effectiveCapacity, operatingHours: effectiveOh };
   }
 
   /**
@@ -184,6 +199,8 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
     slotDate,
     slotTime,
     durationMinutes = 30,
+    bufferBeforeMinutes = 0,
+    bufferAfterMinutes = 0,
     hourlyCapacity = 8,
     slotStepMinutes = 15,
     idempotencyKey = null,
@@ -210,6 +227,9 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
         zoneId,
         slotDate,
         slotTime,
+        durationMinutes,
+        bufferBeforeMinutes,
+        bufferAfterMinutes,
         slotStepMinutes,
         hourlyCapacity,
       });

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useSearch } from 'wouter';
 import { useQueryClient } from '@tanstack/react-query';
+import { formatIstDateDisplay } from '../lib/dateTime';
 import { postStaffAction } from '../lib/apiClient';
 import { getFastSoftGps, prewarmSoftGps } from '../lib/geolocation';
 import { useStaffAuth } from '../lib/staffAuthContext';
@@ -898,7 +899,7 @@ export default function JobsPage() {
                   <div>
                     <div className="text-xs font-semibold uppercase text-slate-500">
                       {job.serviceType || 'Service'}
-                      {job.scheduledDate ? ` · ${String(job.scheduledDate).slice(0, 10)}` : ''}
+                      {job.scheduledDate ? ` · ${formatIstDateDisplay(job.scheduledDate, { compact: true })}` : ''}
                     </div>
                     <h3 className="text-base font-bold text-slate-900">{job.customerName}</h3>
                     <div className="text-xs text-slate-600 mt-0.5">

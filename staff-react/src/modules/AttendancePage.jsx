@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { postStaffAction, restStaffRequest, formatIstTime, getOrCreateDeviceId, getTodayIst } from '../lib/apiClient';
+import { formatIstDateDisplay } from '../lib/dateTime';
+import { DatePicker } from '../components/DateTimeControls';
 import { captureSoftGps } from '../lib/geolocation';
 import { useStaffAuth } from '../lib/staffAuthContext';
 import { useSync } from '../lib/syncEngine';
@@ -37,6 +39,7 @@ export default function AttendancePage() {
   });
 
   const record = attQuery.data?.record || null;
+  const geofenceStatus = attQuery.data?.geofenceStatus || null;
   const todayDate = attQuery.data?.todayDate || getTodayIst();
   const queuedCheckin = queue.find((q) => q.kind === 'attendance_checkin') || null;
   const queuedCheckout = queue.find((q) => q.kind === 'attendance_checkout') || null;
@@ -74,7 +77,13 @@ export default function AttendancePage() {
     setSubmitting(true);
     try {
       const gps = await captureSoftGps({ timeoutMs: 4000, maxAgeMs: 60_000 });
-      setGpsStatusMsg(gps.message);
+      if (gps.punchLocationStatus === 'gps_denied') {
+        setGpsStatusMsg('Please enable your device location to mark attendance.');
+      } else if (gps.punchLocationStatus === 'gps_timeout' || gps.punchLocationStatus === 'gps_unavailable' || gps.punchLocationStatus === 'gps_unsupported') {
+        setGpsStatusMsg('We could not retrieve your current location. Check GPS permissions and try again.');
+      } else {
+        setGpsStatusMsg(gps.message);
+      }
       const action = mode === 'checkin' ? 'submitStaffCheckIn' : 'submitStaffCheckOut';
       const kind = mode === 'checkin' ? 'attendance_checkin' : 'attendance_checkout';
       const payload = {
@@ -84,7 +93,6 @@ export default function AttendancePage() {
         longitude: gps.longitude,
         accuracyMeters: gps.accuracyMeters,
         deviceId: getOrCreateDeviceId(),
-        outsideConfirmed: mode === 'checkout' ? true : undefined,
       };
 
       const outcome = await executeOrQueue({
@@ -156,7 +164,7 @@ export default function AttendancePage() {
     <div className="space-y-4">
       <Card
         title="Today's Attendance"
-        subtitle={`IST Date: ${todayDate}`}
+        subtitle={`IST Date: ${formatIstDateDisplay(todayDate)}`}
         actions={
           <StatusBadge
             label={
@@ -202,6 +210,27 @@ export default function AttendancePage() {
           <p className="text-xs text-slate-600 mt-3">
             Weekly Off: <strong className="text-slate-900">{staff.weeklyOff}</strong>
           </p>
+        )}
+        {geofenceStatus && (
+          <div
+            role="status"
+            className={`mt-3 p-2.5 rounded-xl border text-xs ${
+              geofenceStatus.status === 'configured'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : geofenceStatus.status === 'config_conflict'
+                ? 'bg-rose-50 border-rose-200 text-rose-900'
+                : 'bg-amber-50 border-amber-200 text-amber-900'
+            }`}
+          >
+            <div className="font-semibold">
+              {geofenceStatus.status === 'configured'
+                ? `Geofence Ready${geofenceStatus.locationLabel ? ` (${geofenceStatus.locationLabel})` : ''}`
+                : geofenceStatus.status === 'config_conflict'
+                ? 'Geofence Configuration Conflict'
+                : 'Geofencing Not Configured'}
+            </div>
+            <div className="mt-0.5">{geofenceStatus.message}</div>
+          </div>
         )}
         {gpsStatusMsg && (
           <p className="text-xs text-slate-600 mt-2" role="status">
@@ -295,20 +324,21 @@ export default function AttendancePage() {
             ]}
           />
 
-          <div className="grid grid-cols-2 gap-3">
-            <Input
-              label="Start Date"
-              type="date"
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <DatePicker
+              label="Start Date (IST)"
               required
+              compact
               value={leaveStartDate}
-              onChange={(/** @type {any} */ e) => setLeaveStartDate(e.target.value)}
+              onChange={(val) => setLeaveStartDate(val)}
             />
-            <Input
-              label="End Date"
-              type="date"
+            <DatePicker
+              label="End Date (IST)"
               required
+              compact
+              minDate={leaveStartDate}
               value={leaveEndDate}
-              onChange={(/** @type {any} */ e) => setLeaveEndDate(e.target.value)}
+              onChange={(val) => setLeaveEndDate(val)}
             />
           </div>
 
@@ -340,7 +370,7 @@ export default function AttendancePage() {
               <div key={lr.id || idx} className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs flex items-center justify-between gap-2">
                 <div>
                   <div className="font-semibold text-slate-900">
-                    {lr.leaveTypeCode || 'leave'} · {lr.startDate} → {lr.endDate}
+                    {lr.leaveTypeCode || 'leave'} · {formatIstDateDisplay(lr.startDate, { compact: true })} → {formatIstDateDisplay(lr.endDate, { compact: true })}
                   </div>
                   <div className="text-slate-500">{lr.reason}</div>
                 </div>

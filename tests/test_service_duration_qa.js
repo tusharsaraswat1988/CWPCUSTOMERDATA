@@ -5,24 +5,7 @@
 'use strict';
 
 const assert = require('assert');
-const fs = require('fs');
-const path = require('path');
-
-// Load .env for DB-DEV connection if not already in environment
-const envPath = path.resolve(__dirname, '..', '.env');
-if (fs.existsSync(envPath)) {
-  fs.readFileSync(envPath, 'utf8').split(/\r?\n/).forEach((l) => {
-    const i = l.indexOf('=');
-    if (i > 0 && !l.startsWith('#')) {
-      const k = l.slice(0, i).trim();
-      if (!process.env[k]) {
-        process.env[k] = l.slice(i + 1).trim().replace(/^['"]|['"]$/g, '');
-      }
-    }
-  });
-}
-
-const db = require('../db');
+const { resolveVerifiedTestDatabaseUrl, verifyDbDevBaseline } = require('../lib/testDbGuard');
 const catalogRepo = require('../db/repositories/catalogRepo');
 
 let passed = 0;
@@ -140,6 +123,24 @@ async function run() {
   });
 
   // 2. PostgreSQL DB-DEV Integration Tests (rolled back cleanly)
+  if (process.argv.includes('--unit-only')) {
+    console.log(`\nSummary (unit-only): ${passed} passed, ${failed} failed.`);
+    process.exit(failed > 0 ? 1 : 0);
+  }
+  let verifiedTarget;
+  try {
+    verifiedTarget = resolveVerifiedTestDatabaseUrl(process.env);
+  } catch (err) {
+    console.error(`\n❌ ${err.message}`);
+    process.exit(2);
+  }
+  process.env.DATABASE_URL = verifiedTarget.url;
+  process.env.DATABASE_URL_UNPOOLED = verifiedTarget.unpooledUrl || verifiedTarget.url;
+  process.env.NODE_ENV = 'test';
+  process.env.FORCE_NEON_IN_TEST = 'true';
+  const db = require('../db');
+  await verifyDbDevBaseline(db, { minMigration: '061' });
+
   await testAsync('2.1 PostgreSQL DB-DEV: Create, read, update service duration & rollback', async () => {
     const pool = db.getPool();
     const client = await pool.connect();

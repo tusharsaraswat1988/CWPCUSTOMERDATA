@@ -10,6 +10,7 @@ import {
   shiftIstDate,
   formatIstDateTime,
 } from '../lib/apiClient';
+import { formatIstDateDisplay, formatIstTime } from '../lib/dateTime';
 import { useAuth } from '../lib/authContext';
 import {
   buildDrillDownHref,
@@ -21,6 +22,7 @@ import {
   Button,
   Card,
   DataTable,
+  DatePicker,
   Dialog,
   Drawer,
   Input,
@@ -29,6 +31,7 @@ import {
   StatusBadge,
   Tabs,
   Textarea,
+  TimePicker,
   statusToneFor,
   useToast,
 } from '../components/ui';
@@ -190,10 +193,21 @@ export default function BookingsPage() {
   const [slotDate, setSlotDate] = useState(urlParams.date || formatIstDate());
   const [slotDuration, setSlotDuration] = useState(30);
   const [calendarConfigForm, setCalendarConfigForm] = useState({
-    openTime: '08:00',
-    closeTime: '18:00',
+    openTime: '06:00',
+    closeTime: '20:00',
     slotStepMinutes: '15',
     hourlyCapacity: '8',
+    workingDays: [0, 1, 2, 3, 4, 5, 6],
+  });
+  const [dateOverrideForm, setDateOverrideForm] = useState({
+    date: formatIstDate(),
+    mode: 'custom_hours',
+    openTime: '08:00',
+    closeTime: '18:00',
+    partialStart: '12:00',
+    partialEnd: '14:00',
+    closurePolicy: 'exclude',
+    reason: '',
   });
   const [closureForm, setClosureForm] = useState({
     startDate: formatIstDate(),
@@ -349,14 +363,30 @@ export default function BookingsPage() {
     staleTime: 20_000,
   });
 
+  const dateOverrideQuery = useQuery({
+    queryKey: ['booking-date-override', dateOverrideForm.date, orgScope],
+    queryFn: () => {
+      const params = new URLSearchParams({ date: dateOverrideForm.date });
+      if (orgScope.businessUnitId) params.set('businessUnitId', orgScope.businessUnitId);
+      if (orgScope.cityId) params.set('cityId', orgScope.cityId);
+      if (orgScope.zoneId) params.set('zoneId', orgScope.zoneId);
+      return restRequest(`/api/v1/bookings/calendar/date-override?${params.toString()}`);
+    },
+    enabled: activeTab === 'slots' && Boolean(dateOverrideForm.date),
+    staleTime: 10_000,
+  });
+
   useEffect(() => {
     const oh = slotsQuery.data?.operatingHours;
     if (!oh) return;
     setCalendarConfigForm({
-      openTime: String(oh.open_time || oh.openTime || '08:00').slice(0, 5),
-      closeTime: String(oh.close_time || oh.closeTime || '18:00').slice(0, 5),
+      openTime: String(oh.open_time || oh.openTime || '06:00').slice(0, 5),
+      closeTime: String(oh.close_time || oh.closeTime || '20:00').slice(0, 5),
       slotStepMinutes: String(oh.slot_step_minutes ?? oh.slotStepMinutes ?? 15),
       hourlyCapacity: String(oh.hourly_capacity ?? oh.hourlyCapacity ?? 8),
+      workingDays: Array.isArray(oh.working_days || oh.workingDays)
+        ? (oh.working_days || oh.workingDays).map(Number)
+        : [0, 1, 2, 3, 4, 5, 6],
     });
   }, [slotsQuery.data?.operatingHours]);
 
@@ -645,6 +675,49 @@ export default function BookingsPage() {
     onError: (err) => toast.error(err?.message || 'Failed to save calendar config'),
   });
 
+  const saveDateOverrideMutation = useMutation({
+    mutationFn: (body) =>
+      restRequest('/api/v1/bookings/calendar/date-override', {
+        method: 'POST',
+        body,
+      }),
+    onSuccess: (res) => {
+      toast.success(`Date override saved for ${res?.date || dateOverrideForm.date}.`);
+      queryClient.invalidateQueries({ queryKey: ['booking-date-override'] });
+      queryClient.invalidateQueries({ queryKey: ['booking-slots'] });
+    },
+    onError: (err, variables) => {
+      if (err?.code === 'OVERRIDE_EXISTS' || err?.status === 409) {
+        const ok = window.confirm(
+          `An active override already exists for ${variables.date}. Replace the existing configuration?`
+        );
+        if (ok) {
+          saveDateOverrideMutation.mutate({ ...variables, confirmReplace: true });
+        }
+        return;
+      }
+      toast.error(err?.message || 'Failed to save date override');
+    },
+  });
+
+  const restoreDateDefaultMutation = useMutation({
+    mutationFn: (dateStr) => {
+      const params = new URLSearchParams({ date: dateStr });
+      if (orgScope.businessUnitId) params.set('businessUnitId', orgScope.businessUnitId);
+      if (orgScope.cityId) params.set('cityId', orgScope.cityId);
+      if (orgScope.zoneId) params.set('zoneId', orgScope.zoneId);
+      return restRequest(`/api/v1/bookings/calendar/date-override?${params.toString()}`, {
+        method: 'DELETE',
+      });
+    },
+    onSuccess: () => {
+      toast.success('Restored weekly default operating hours for this date.');
+      queryClient.invalidateQueries({ queryKey: ['booking-date-override'] });
+      queryClient.invalidateQueries({ queryKey: ['booking-slots'] });
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to restore weekly default'),
+  });
+
   const addClosureMutation = useMutation({
     mutationFn: (body) =>
       restRequest('/api/v1/bookings/calendar/closures', {
@@ -753,7 +826,7 @@ export default function BookingsPage() {
         <div className="space-y-1">
           <StatusBadge label={b.status || 'active'} tone={statusToneFor(b.status)} dot />
           <p className="text-[11px] text-slate-500">
-            {extractIstDate(b.start_date) || '—'} → {extractIstDate(b.end_date) || 'Open'}
+            {formatIstDateDisplay(b.start_date, { compact: true })} → {b.end_date ? formatIstDateDisplay(b.end_date, { compact: true }) : 'Open'}
           </p>
         </div>
       ),
@@ -883,8 +956,8 @@ export default function BookingsPage() {
     if (Array.isArray(data.slots)) return data.slots;
 
     const oh = data.operatingHours || {};
-    const openStr = String(oh.open_time || oh.openTime || '08:00').slice(0, 5);
-    const closeStr = String(oh.close_time || oh.closeTime || '18:00').slice(0, 5);
+    const openStr = String(oh.open_time || oh.openTime || '06:00').slice(0, 5);
+    const closeStr = String(oh.close_time || oh.closeTime || '20:00').slice(0, 5);
     const step = Math.max(5, Number(oh.slot_step_minutes ?? oh.slotStepMinutes ?? 15));
     const capacity = Math.max(1, Number(oh.hourly_capacity ?? oh.hourlyCapacity ?? 8));
 
@@ -1128,16 +1201,17 @@ export default function BookingsPage() {
                 >
                   Next
                 </Button>
-                <input
-                  type="date"
+                <DatePicker
                   aria-label="Select IST date"
                   value={calendarDate}
-                  onChange={(e) => {
-                    if (!e.target.value) return;
-                    setCalendarDate(e.target.value);
-                    syncFilterState({ date: e.target.value });
+                  clearable={false}
+                  compact
+                  className="min-w-[190px]"
+                  onChange={(val) => {
+                    if (!val) return;
+                    setCalendarDate(val);
+                    syncFilterState({ date: val });
                   }}
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs bg-white"
                 />
               </div>
             }
@@ -1159,7 +1233,7 @@ export default function BookingsPage() {
                         : 'border-slate-200 bg-white hover:border-slate-300'
                     }`}
                   >
-                    <p className="text-xs font-bold text-slate-900">{d.ymd}</p>
+                    <p className="text-xs font-bold text-slate-900">{formatIstDateDisplay(d.ymd, { compact: true })}</p>
                     <p className="text-[11px] text-slate-600 mt-1">{d.jobsCount} scheduled job(s)</p>
                     <p className="text-[11px] text-slate-500">{d.activeBookingsCount} active contracts</p>
                     {d.unassignedCount > 0 ? (
@@ -1190,7 +1264,9 @@ export default function BookingsPage() {
                   render: (j) => (
                     <div>
                       <p className="font-medium text-slate-900">{j.service_name || j.service_category}</p>
-                      <p className="text-xs text-slate-500">{j.scheduled_time || 'Flexible slot'} · IST {extractIstDate(j.scheduled_date)}</p>
+                      <p className="text-xs text-slate-500">
+                        {j.scheduled_time ? formatIstTime(j.scheduled_time, { includeSeconds: false }) : 'Flexible slot'} · {formatIstDateDisplay(j.scheduled_date, { compact: true })}
+                      </p>
                     </div>
                   ),
                 },
@@ -1357,7 +1433,7 @@ export default function BookingsPage() {
           {/* Date & Duration Controls */}
           <Card
             title="Operational Calendar & 15-Minute Slot Availability"
-            subtitle={`IST slot capacity and holiday closures for ${formatIstDate(slotDate)}`}
+            subtitle={`IST slot capacity and holiday closures for ${formatIstDateDisplay(slotDate)}`}
             actions={
               <PersistenceStatusPill
                 persistenceMode={slotsQuery.data?.persistenceMode || (slotsQuery.isSuccess ? 'postgresql' : 'unknown')}
@@ -1375,11 +1451,12 @@ export default function BookingsPage() {
                 >
                   Prev
                 </Button>
-                <Input
+                <DatePicker
                   label="Operational Date (IST)"
-                  type="date"
                   value={slotDate}
-                  onChange={(e) => setSlotDate(e.target.value)}
+                  clearable={false}
+                  onChange={(val) => setSlotDate(val)}
+                  className="min-w-[230px]"
                 />
                 <Button
                   size="sm"
@@ -1438,7 +1515,7 @@ export default function BookingsPage() {
                       <strong>
                         {c.is_special_working_day ? 'Special Working Day' : 'Operational Closure'}
                       </strong>{' '}
-                      ({extractIstDate(c.start_date)} – {extractIstDate(c.end_date)})
+                      ({formatIstDateDisplay(c.start_date, { compact: true })} – {formatIstDateDisplay(c.end_date, { compact: true })})
                       {c.reason ? ` · ${c.reason}` : ''}
                     </div>
                     <StatusBadge
@@ -1498,43 +1575,94 @@ export default function BookingsPage() {
           {/* Config & Closure Forms */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
             <Card
-              title="Operating Hours & Slot Capacity"
-              subtitle="Configure daily opening hours, 15-min step interval, and hourly capacity."
+              title="Weekly Operating Hours & Slot Capacity"
+              subtitle="Global default: 06:00–20:00 IST, Monday through Sunday."
             >
               <form
                 className="space-y-3"
                 onSubmit={(e) => {
                   e.preventDefault();
+                  if (calendarConfigForm.openTime >= calendarConfigForm.closeTime) {
+                    return toast.error('Closing time must be later than opening time.');
+                  }
+                  const workingDays = Array.isArray(calendarConfigForm.workingDays)
+                    ? calendarConfigForm.workingDays
+                    : [0, 1, 2, 3, 4, 5, 6];
                   saveCalendarConfigMutation.mutate({
                     openTime: calendarConfigForm.openTime,
                     closeTime: calendarConfigForm.closeTime,
                     slotStepMinutes: Number(calendarConfigForm.slotStepMinutes || 15),
                     hourlyCapacity: Number(calendarConfigForm.hourlyCapacity || 8),
+                    workingDays,
+                    weeklyOffDays: [0, 1, 2, 3, 4, 5, 6].filter((d) => !workingDays.includes(d)),
                     businessUnitId: orgScope.businessUnitId || undefined,
                     cityId: orgScope.cityId || undefined,
                     zoneId: orgScope.zoneId || undefined,
                   });
                 }}
               >
-                <div className="grid grid-cols-2 gap-3">
-                  <Input
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <TimePicker
                     label="Open Time (IST)"
-                    type="time"
                     required
+                    clearable={false}
                     value={calendarConfigForm.openTime}
-                    onChange={(e) =>
-                      setCalendarConfigForm((f) => ({ ...f, openTime: e.target.value }))
+                    onChange={(val) =>
+                      setCalendarConfigForm((f) => ({ ...f, openTime: val }))
                     }
                   />
-                  <Input
+                  <TimePicker
                     label="Close Time (IST)"
-                    type="time"
                     required
+                    clearable={false}
                     value={calendarConfigForm.closeTime}
-                    onChange={(e) =>
-                      setCalendarConfigForm((f) => ({ ...f, closeTime: e.target.value }))
+                    onChange={(val) =>
+                      setCalendarConfigForm((f) => ({ ...f, closeTime: val }))
                     }
                   />
+                </div>
+                <div>
+                  <p className="text-xs font-medium text-slate-700 mb-1.5">
+                    Weekly Schedule (Mon–Sun)
+                  </p>
+                  <div className="grid grid-cols-7 gap-1.5">
+                    {[
+                      { dow: 1, label: 'Mon' },
+                      { dow: 2, label: 'Tue' },
+                      { dow: 3, label: 'Wed' },
+                      { dow: 4, label: 'Thu' },
+                      { dow: 5, label: 'Fri' },
+                      { dow: 6, label: 'Sat' },
+                      { dow: 0, label: 'Sun' },
+                    ].map(({ dow, label }) => {
+                      const isOpenDay = (calendarConfigForm.workingDays || []).includes(dow);
+                      return (
+                        <button
+                          key={dow}
+                          type="button"
+                          onClick={() =>
+                            setCalendarConfigForm((f) => {
+                              const prev = f.workingDays || [0, 1, 2, 3, 4, 5, 6];
+                              const next = prev.includes(dow)
+                                ? prev.filter((d) => d !== dow)
+                                : [...prev, dow];
+                              return { ...f, workingDays: next };
+                            })
+                          }
+                          className={`rounded-lg border px-1.5 py-1.5 text-center text-[11px] font-semibold transition ${
+                            isOpenDay
+                              ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                              : 'border-slate-200 bg-slate-100 text-slate-500'
+                          }`}
+                        >
+                          <div>{label}</div>
+                          <div className="text-[10px] font-normal">
+                            {isOpenDay ? `${calendarConfigForm.openTime}–${calendarConfigForm.closeTime}` : 'Closed'}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <Select
@@ -1568,7 +1696,7 @@ export default function BookingsPage() {
                       icon="save"
                       loading={saveCalendarConfigMutation.isPending}
                     >
-                      Save Operating Hours
+                      Save Weekly Hours
                     </Button>
                   </div>
                 ) : (
@@ -1580,8 +1708,167 @@ export default function BookingsPage() {
             </Card>
 
             <Card
-              title="Add Holiday / Operational Closure"
-              subtitle="Block dates for holidays or mark special working days."
+              title="Date-Wise Operating Hours Override"
+              subtitle="Set custom hours, full-day closure, partial closure, or restore weekly defaults."
+            >
+              <form
+                className="space-y-3"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!dateOverrideForm.date) return toast.error('Date is required');
+                  if (dateOverrideForm.mode === 'custom_hours' && dateOverrideForm.openTime >= dateOverrideForm.closeTime) {
+                    return toast.error('Closing time must be later than opening time.');
+                  }
+                  if (dateOverrideForm.mode === 'partial_closure' && dateOverrideForm.partialStart >= dateOverrideForm.partialEnd) {
+                    return toast.error('Partial closure end time must be later than start time.');
+                  }
+                  saveDateOverrideMutation.mutate({
+                    date: dateOverrideForm.date,
+                    mode: dateOverrideForm.mode,
+                    openTime: dateOverrideForm.openTime,
+                    closeTime: dateOverrideForm.closeTime,
+                    partialWindows:
+                      dateOverrideForm.mode === 'partial_closure'
+                        ? [{ start: dateOverrideForm.partialStart, end: dateOverrideForm.partialEnd }]
+                        : undefined,
+                    closurePolicy: dateOverrideForm.closurePolicy,
+                    reason: dateOverrideForm.reason.trim() || undefined,
+                    businessUnitId: orgScope.businessUnitId || undefined,
+                    cityId: orgScope.cityId || undefined,
+                    zoneId: orgScope.zoneId || undefined,
+                  });
+                }}
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <DatePicker
+                    label="Select Date (IST)"
+                    required
+                    clearable={false}
+                    value={dateOverrideForm.date}
+                    onChange={(val) =>
+                      setDateOverrideForm((f) => ({ ...f, date: val }))
+                    }
+                  />
+                  <Select
+                    label="Override Mode"
+                    value={dateOverrideForm.mode}
+                    options={[
+                      { value: 'custom_hours', label: 'Custom Hours' },
+                      { value: 'full_day_closure', label: 'Full-Day Closure' },
+                      { value: 'partial_closure', label: 'Partial-Day Closure' },
+                    ]}
+                    onChange={(e) =>
+                      setDateOverrideForm((f) => ({ ...f, mode: e.target.value }))
+                    }
+                  />
+                </div>
+
+                {dateOverrideQuery.data ? (
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs flex items-center justify-between gap-2">
+                    <div>
+                      <span className="font-semibold text-slate-800">Effective: </span>
+                      {dateOverrideQuery.data.isOpen
+                        ? (dateOverrideQuery.data.effectiveWindows || []).map((w) => `${w.open}–${w.close}`).join(', ')
+                        : `Closed (${dateOverrideQuery.data.reason || 'closure'})`}
+                    </div>
+                    <span
+                      className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                        dateOverrideQuery.data.source === 'weekly_default'
+                          ? 'bg-slate-200 text-slate-700'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {dateOverrideQuery.data.source === 'weekly_default' ? 'Weekly Default' : 'Date Override'}
+                    </span>
+                  </div>
+                ) : null}
+
+                {dateOverrideForm.mode === 'custom_hours' ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <TimePicker
+                      label="Custom Open (IST)"
+                      required
+                      clearable={false}
+                      value={dateOverrideForm.openTime}
+                      onChange={(val) =>
+                        setDateOverrideForm((f) => ({ ...f, openTime: val }))
+                      }
+                    />
+                    <TimePicker
+                      label="Custom Close (IST)"
+                      required
+                      clearable={false}
+                      value={dateOverrideForm.closeTime}
+                      onChange={(val) =>
+                        setDateOverrideForm((f) => ({ ...f, closeTime: val }))
+                      }
+                    />
+                  </div>
+                ) : dateOverrideForm.mode === 'partial_closure' ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <TimePicker
+                      label="Closed From (IST)"
+                      required
+                      clearable={false}
+                      value={dateOverrideForm.partialStart}
+                      onChange={(val) =>
+                        setDateOverrideForm((f) => ({ ...f, partialStart: val }))
+                      }
+                    />
+                    <TimePicker
+                      label="Closed Until (IST)"
+                      required
+                      clearable={false}
+                      value={dateOverrideForm.partialEnd}
+                      onChange={(val) =>
+                        setDateOverrideForm((f) => ({ ...f, partialEnd: val }))
+                      }
+                    />
+                  </div>
+                ) : null}
+
+                <Input
+                  label="Reason / Note"
+                  placeholder="e.g., Festival hours or Maintenance"
+                  value={dateOverrideForm.reason}
+                  onChange={(e) =>
+                    setDateOverrideForm((f) => ({ ...f, reason: e.target.value }))
+                  }
+                />
+
+                {canManageCalendar ? (
+                  <div className="flex flex-wrap justify-between gap-2 pt-1">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      icon="restart_alt"
+                      loading={restoreDateDefaultMutation.isPending}
+                      onClick={() => restoreDateDefaultMutation.mutate(dateOverrideForm.date)}
+                    >
+                      Restore Default
+                    </Button>
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      icon="edit_calendar"
+                      loading={saveDateOverrideMutation.isPending}
+                    >
+                      Apply Date Override
+                    </Button>
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500">
+                    Requires zone management permission to manage date overrides.
+                  </p>
+                )}
+              </form>
+            </Card>
+          </div>
+
+          <div className="grid grid-cols-1 gap-5">
+            <Card
+              title="Add Holiday / Range Closure"
+              subtitle="Block multi-day date ranges for holidays or mark special working days."
             >
               <form
                 className="space-y-3"
@@ -1600,22 +1887,22 @@ export default function BookingsPage() {
                   });
                 }}
               >
-                <div className="grid grid-cols-2 gap-3">
-                  <Input
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <DatePicker
                     label="Start Date (IST)"
-                    type="date"
                     required
+                    clearable={false}
                     value={closureForm.startDate}
-                    onChange={(e) =>
-                      setClosureForm((f) => ({ ...f, startDate: e.target.value }))
+                    onChange={(val) =>
+                      setClosureForm((f) => ({ ...f, startDate: val }))
                     }
                   />
-                  <Input
+                  <DatePicker
                     label="End Date (IST)"
-                    type="date"
                     value={closureForm.endDate}
-                    onChange={(e) =>
-                      setClosureForm((f) => ({ ...f, endDate: e.target.value }))
+                    minDate={closureForm.startDate}
+                    onChange={(val) =>
+                      setClosureForm((f) => ({ ...f, endDate: val }))
                     }
                   />
                 </div>
@@ -1768,8 +2055,8 @@ export default function BookingsPage() {
                 <strong>{selectedBooking.frequency || 'one_time'}</strong>
               </p>
               <p className="text-xs text-slate-700">
-                Validity: <strong>{extractIstDate(selectedBooking.start_date) || '—'}</strong> to{' '}
-                <strong>{extractIstDate(selectedBooking.end_date) || 'Open-ended'}</strong>
+                Validity: <strong>{formatIstDateDisplay(selectedBooking.start_date)}</strong> to{' '}
+                <strong>{selectedBooking.end_date ? formatIstDateDisplay(selectedBooking.end_date) : 'Open-ended'}</strong>
               </p>
               <p className="text-xs text-slate-700">
                 Route / Staff: <strong>{selectedBooking.route_name || 'No route'}</strong>{' '}
@@ -1971,18 +2258,18 @@ export default function BookingsPage() {
             ]}
             onChange={(e) => setEditForm((f) => ({ ...f, frequency: e.target.value }))}
           />
-          <div className="grid grid-cols-2 gap-3">
-            <Input
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <DatePicker
               label="Start Date (IST)"
-              type="date"
               value={editForm.startDate}
-              onChange={(e) => setEditForm((f) => ({ ...f, startDate: e.target.value }))}
+              clearable={false}
+              onChange={(val) => setEditForm((f) => ({ ...f, startDate: val }))}
             />
-            <Input
+            <DatePicker
               label="End Date (IST)"
-              type="date"
               value={editForm.endDate}
-              onChange={(e) => setEditForm((f) => ({ ...f, endDate: e.target.value }))}
+              minDate={editForm.startDate}
+              onChange={(val) => setEditForm((f) => ({ ...f, endDate: val }))}
             />
           </div>
           <Textarea
@@ -2173,11 +2460,11 @@ export default function BookingsPage() {
 
           {/* Section C: Date and Slot Selection */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Input
+            <DatePicker
               label="Scheduled Date (IST)"
-              type="date"
               value={scheduleJobForm.scheduledDate}
-              onChange={(e) => setScheduleJobForm((f) => ({ ...f, scheduledDate: e.target.value, scheduledTime: '' }))}
+              clearable={false}
+              onChange={(val) => setScheduleJobForm((f) => ({ ...f, scheduledDate: val, scheduledTime: '' }))}
             />
             <Select
               label="Assign Capable Staff (Optional)"
@@ -2303,18 +2590,17 @@ export default function BookingsPage() {
         }
       >
         <div className="space-y-3">
-          <div className="grid grid-cols-2 gap-3">
-            <Input
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <DatePicker
               label="New IST Date"
-              type="date"
               value={rescheduleForm.scheduledDate}
-              onChange={(e) => setRescheduleForm((f) => ({ ...f, scheduledDate: e.target.value }))}
+              clearable={false}
+              onChange={(val) => setRescheduleForm((f) => ({ ...f, scheduledDate: val }))}
             />
-            <Input
-              label="Preferred Time (HH:MM)"
-              placeholder="e.g. 09:30"
+            <TimePicker
+              label="Preferred Time (IST)"
               value={rescheduleForm.scheduledTime}
-              onChange={(e) => setRescheduleForm((f) => ({ ...f, scheduledTime: e.target.value }))}
+              onChange={(val) => setRescheduleForm((f) => ({ ...f, scheduledTime: val }))}
             />
           </div>
           <Select
@@ -2516,18 +2802,18 @@ export default function BookingsPage() {
             />
           ) : null}
 
-          <div className="grid grid-cols-2 gap-3">
-            <Input
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <DatePicker
               label="Start Date (IST)"
-              type="date"
               value={createForm.startDate}
-              onChange={(e) => setCreateForm((f) => ({ ...f, startDate: e.target.value }))}
+              clearable={false}
+              onChange={(val) => setCreateForm((f) => ({ ...f, startDate: val }))}
             />
-            <Input
-              label="End Date (Optional)"
-              type="date"
+            <DatePicker
+              label="End Date (Optional, IST)"
               value={createForm.endDate}
-              onChange={(e) => setCreateForm((f) => ({ ...f, endDate: e.target.value }))}
+              minDate={createForm.startDate}
+              onChange={(val) => setCreateForm((f) => ({ ...f, endDate: val }))}
             />
           </div>
 

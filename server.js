@@ -4370,8 +4370,13 @@ async function handleHttpRequest(req, res) {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify(result));
           } catch (err) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: err.message }));
+            res.writeHead(err.statusCode || 400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({
+              success: false,
+              error: err.message,
+              code: err.code || undefined,
+              geofence: err.details?.geofence || undefined
+            }));
           }
         }
 
@@ -4397,8 +4402,13 @@ async function handleHttpRequest(req, res) {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify(result));
           } catch (err) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: err.message }));
+            res.writeHead(err.statusCode || 400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({
+              success: false,
+              error: err.message,
+              code: err.code || undefined,
+              geofence: err.details?.geofence || undefined
+            }));
           }
         }
 

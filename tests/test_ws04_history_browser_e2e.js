@@ -12,21 +12,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
 const { chromium } = require('playwright');
-
-const envPath = path.resolve(__dirname, '..', '.env');
-if (fs.existsSync(envPath)) {
-  fs.readFileSync(envPath, 'utf8').split(/\r?\n/).forEach((l) => {
-    const i = l.indexOf('=');
-    if (i > 0 && !l.startsWith('#')) {
-      const k = l.slice(0, i).trim();
-      if (!process.env[k]) {
-        process.env[k] = l.slice(i + 1).trim().replace(/^['"]|['"]$/g, '');
-      }
-    }
-  });
-}
-
-const db = require('../db');
+const { resolveVerifiedTestDatabaseUrl, verifyDbDevBaseline, assertSafeTestServerEnv } = require('../lib/testDbGuard');
 const entSched = require('../services/entitlementEligibilityService');
 
 const TEST_PORT = 5998;
@@ -34,14 +20,28 @@ const BASE_URL = `http://127.0.0.1:${TEST_PORT}`;
 const ROOT_DIR = path.resolve(__dirname, '..');
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
-function waitForHealth(port, timeoutMs = 25000) {
+function waitForHealth(port, expectedDbName, timeoutMs = 25000) {
   const start = Date.now();
   return new Promise((resolve, reject) => {
     const check = () => {
       const req = http.get(`http://127.0.0.1:${port}/health`, (res) => {
-        if (res.statusCode === 200) return resolve();
-        if (Date.now() - start > timeoutMs) return reject(new Error('Health timeout'));
-        setTimeout(check, 250);
+        let raw = '';
+        res.on('data', (c) => { raw += c; });
+        res.on('end', () => {
+          if (res.statusCode === 200) {
+            try {
+              const body = JSON.parse(raw || '{}');
+              if (expectedDbName && body.database && body.database !== expectedDbName) {
+                return reject(new Error(`Server connected to unexpected DB '${body.database}', expected '${expectedDbName}'`));
+              }
+              return resolve(body);
+            } catch (_) {
+              return resolve({});
+            }
+          }
+          if (Date.now() - start > timeoutMs) return reject(new Error('Health timeout'));
+          setTimeout(check, 250);
+        });
       });
       req.on('error', () => {
         if (Date.now() - start > timeoutMs) return reject(new Error('Health timeout'));
@@ -69,6 +69,25 @@ async function loginInBrowser(page, username, password) {
 }
 
 async function main() {
+  let verifiedTarget;
+  try {
+    verifiedTarget = resolveVerifiedTestDatabaseUrl(process.env);
+  } catch (err) {
+    console.error(`❌ ${err.message}`);
+    process.exit(2);
+  }
+
+  process.env.DATABASE_URL = verifiedTarget.url;
+  process.env.DATABASE_URL_UNPOOLED = verifiedTarget.unpooledUrl || verifiedTarget.url;
+  process.env.NODE_ENV = 'test';
+  process.env.FORCE_NEON_IN_TEST = 'true';
+
+  const db = require('../db');
+  const baseline = await verifyDbDevBaseline(db, { minMigration: '063' });
+  const idCheck = await db.query(`SELECT current_database() AS db_name`);
+  assert.strictEqual(idCheck.rows[0].db_name, verifiedTarget.databaseName, 'Live DB name mismatch');
+  console.log(`✅ DB-DEV Verified: ${verifiedTarget.sanitizedHost} (schema ${baseline.maxVersion}, ${baseline.migrationCount} migrations)`);
+
   let serverProc = null;
   let browser = null;
 
@@ -159,18 +178,24 @@ async function main() {
     createdDccJobId = dccIns.rows[0].id;
 
     // Ensure test_superadmin exists or use ADMIN_PASSWORD fallback
+    const serverEnv = {
+      ...process.env,
+      DATABASE_URL: verifiedTarget.url,
+      DATABASE_URL_UNPOOLED: verifiedTarget.unpooledUrl || verifiedTarget.url,
+      PORT: String(TEST_PORT),
+      NODE_ENV: 'test',
+      FORCE_NEON_IN_TEST: 'true',
+      ADMIN_PASSWORD: 'Ws04TestAdmin@2026!',
+    };
+    assertSafeTestServerEnv(serverEnv);
+
     serverProc = spawn('node', ['server.js'], {
       cwd: ROOT_DIR,
-      env: {
-        ...process.env,
-        PORT: String(TEST_PORT),
-        NODE_ENV: 'test',
-        ADMIN_PASSWORD: 'Ws04TestAdmin@2026!',
-      },
+      env: serverEnv,
       stdio: 'pipe',
     });
 
-    await waitForHealth(TEST_PORT);
+    await waitForHealth(TEST_PORT, verifiedTarget.databaseName);
     console.log('✅ Server booted on port', TEST_PORT);
 
     const chromePaths = [

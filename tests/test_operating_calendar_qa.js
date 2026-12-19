@@ -6,23 +6,7 @@
 'use strict';
 
 const assert = require('assert');
-const fs = require('fs');
-const path = require('path');
-
-const envPath = path.resolve(__dirname, '..', '.env');
-if (fs.existsSync(envPath)) {
-  fs.readFileSync(envPath, 'utf8').split(/\r?\n/).forEach((l) => {
-    const i = l.indexOf('=');
-    if (i > 0 && !l.startsWith('#')) {
-      const k = l.slice(0, i).trim();
-      if (!process.env[k]) {
-        process.env[k] = l.slice(i + 1).trim().replace(/^['"]|['"]$/g, '');
-      }
-    }
-  });
-}
-
-const db = require('../db');
+const { resolveVerifiedTestDatabaseUrl, verifyDbDevBaseline } = require('../lib/testDbGuard');
 const calSvc = require('../services/operationalCalendarService');
 const slotSvc = require('../services/slotCapacityService');
 
@@ -121,6 +105,24 @@ async function run() {
     assert.strictEqual(s0830.available, false);
     assert.strictEqual(s0830.remainingCapacity, 0);
   });
+
+  if (process.argv.includes('--unit-only')) {
+    console.log(`\nSummary (unit-only): ${passed} passed, ${failed} failed.`);
+    process.exit(failed > 0 ? 1 : 0);
+  }
+  let verifiedTarget;
+  try {
+    verifiedTarget = resolveVerifiedTestDatabaseUrl(process.env);
+  } catch (err) {
+    console.error(`\n❌ ${err.message}`);
+    process.exit(2);
+  }
+  process.env.DATABASE_URL = verifiedTarget.url;
+  process.env.DATABASE_URL_UNPOOLED = verifiedTarget.unpooledUrl || verifiedTarget.url;
+  process.env.NODE_ENV = 'test';
+  process.env.FORCE_NEON_IN_TEST = 'true';
+  const db = require('../db');
+  await verifyDbDevBaseline(db, { minMigration: '062' });
 
   await testAsync('2.1 PostgreSQL DB-DEV: operating_hours, operational_closures, slot_reservations & rollback', async () => {
     const pool = db.getPool();

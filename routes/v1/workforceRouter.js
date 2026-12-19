@@ -37,6 +37,31 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
   const ops = deps.operationsService || defaultOperations;
 
   // --- Staff PWA Self-Scope (/api/v1/workforce/me/*) ---
+  if (subPath === '/me/geofence-status' && method === 'GET') {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    const staffId = scope.staffId || authContext.actor.staffId;
+    if (!staffId) {
+      return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    }
+    const today = (query && query.get('date')) || operationalCalendarService.formatIstDate();
+    if (usePg) {
+      const { createGeofencePgRepo } = require('../../db/repositories/geofencePgRepo');
+      const gfRepo = createGeofencePgRepo({ db });
+      const geofenceStatus = await gfRepo.getStaffGeofenceReadiness(staffId, today);
+      return sendSuccess(res, { geofenceStatus, date: today, persistenceMode: 'postgresql' });
+    }
+    return sendSuccess(res, {
+      date: today,
+      geofenceStatus: {
+        configured: false,
+        status: 'not_configured',
+        message: 'Your attendance location has not been configured. Please contact your supervisor.',
+        checkinConfigured: false,
+        checkoutConfigured: false
+      }
+    });
+  }
+
   if (subPath === '/me/today' && method === 'GET') {
     orgScopeService.assertPermission(scope, 'ops.attendance.self');
     const staffId = scope.staffId || authContext.actor.staffId;

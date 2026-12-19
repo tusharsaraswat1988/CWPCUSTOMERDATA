@@ -9,6 +9,52 @@ const crypto = require('crypto');
 
 const CLOSURE_POLICIES = Object.freeze(['exclude', 'reschedule', 'carry_forward']);
 const DEFAULT_TIMEZONE = 'Asia/Kolkata';
+const GLOBAL_DEFAULT_OPEN_TIME = '06:00';
+const GLOBAL_DEFAULT_CLOSE_TIME = '20:00';
+const GLOBAL_DEFAULT_SLOT_STEP_MINUTES = 15;
+const GLOBAL_DEFAULT_HOURLY_CAPACITY = 8;
+const GLOBAL_DEFAULT_WORKING_DAYS = Object.freeze([0, 1, 2, 3, 4, 5, 6]);
+
+const GLOBAL_DEFAULT_OPERATING_HOURS = Object.freeze({
+  scopeKey: 'default',
+  open_time: GLOBAL_DEFAULT_OPEN_TIME,
+  close_time: GLOBAL_DEFAULT_CLOSE_TIME,
+  openTime: GLOBAL_DEFAULT_OPEN_TIME,
+  closeTime: GLOBAL_DEFAULT_CLOSE_TIME,
+  slot_step_minutes: GLOBAL_DEFAULT_SLOT_STEP_MINUTES,
+  slotStepMinutes: GLOBAL_DEFAULT_SLOT_STEP_MINUTES,
+  hourly_capacity: GLOBAL_DEFAULT_HOURLY_CAPACITY,
+  hourlyCapacity: GLOBAL_DEFAULT_HOURLY_CAPACITY,
+  weekly_off_days: Object.freeze([]),
+  weeklyOffDays: Object.freeze([]),
+  working_days: GLOBAL_DEFAULT_WORKING_DAYS,
+  workingDays: GLOBAL_DEFAULT_WORKING_DAYS,
+  weekly_windows_json: Object.freeze({}),
+  timezone: DEFAULT_TIMEZONE,
+  is_default_policy: true,
+});
+
+function resolveEffectiveOperatingConfig(config) {
+  if (!config) {
+    return { ...GLOBAL_DEFAULT_OPERATING_HOURS };
+  }
+  const openTime = String(config.open_time || config.openTime || GLOBAL_DEFAULT_OPEN_TIME).slice(0, 5);
+  const closeTime = String(config.close_time || config.closeTime || GLOBAL_DEFAULT_CLOSE_TIME).slice(0, 5);
+  return {
+    ...config,
+    open_time: openTime,
+    close_time: closeTime,
+    openTime,
+    closeTime,
+    slot_step_minutes: Math.max(5, Number(config.slot_step_minutes ?? config.slotStepMinutes ?? GLOBAL_DEFAULT_SLOT_STEP_MINUTES)),
+    hourly_capacity: Math.max(1, Number(config.hourly_capacity ?? config.hourlyCapacity ?? GLOBAL_DEFAULT_HOURLY_CAPACITY)),
+    weekly_off_days: Array.isArray(config.weekly_off_days || config.weeklyOffDays) ? (config.weekly_off_days || config.weeklyOffDays).map(Number) : [],
+    working_days: Array.isArray(config.working_days || config.workingDays) ? (config.working_days || config.workingDays).map(Number) : [...GLOBAL_DEFAULT_WORKING_DAYS],
+    weekly_windows_json: config.weekly_windows_json || config.weeklyWindows || {},
+    timezone: config.timezone || DEFAULT_TIMEZONE,
+    is_default_policy: Boolean(config.is_default_policy),
+  };
+}
 
 function formatIstDate(date = new Date()) {
   const d = date instanceof Date ? date : new Date(date);
@@ -100,9 +146,11 @@ function resolveDayWindows({ dateStr, config, closures = [] }) {
     (c) => !(c.is_special_working_day || c.isSpecialWorkingDay) && (c.closure_type || c.closureType || 'full_day') !== 'partial_day'
   );
 
+  // Priority 1: Date-specific full-day closure (unless a special working day explicitly overrides a recurring/range closure)
   if (fullClosure && !specialDay) {
     return {
       isOpen: false,
+      source: 'full_day_closure',
       reason: fullClosure.reason || fullClosure.closure_name || 'closure',
       closurePolicy: fullClosure.closure_policy || fullClosure.closurePolicy || 'exclude',
       windows: []
@@ -110,30 +158,33 @@ function resolveDayWindows({ dateStr, config, closures = [] }) {
   }
 
   let baseWindows = [];
+  let source = 'weekly_default';
   if (specialDay) {
     const sw = specialDay.special_windows_json || specialDay.specialWindows || [];
     if (Array.isArray(sw) && sw.length > 0) {
       baseWindows = validateWorkingWindows(sw);
+      source = 'date_override';
     } else {
-      const openMin = parseTimeMinutes(config.open_time || config.openTime);
-      const closeMin = parseTimeMinutes(config.close_time || config.closeTime);
+      const openMin = parseTimeMinutes(config.open_time || config.openTime || GLOBAL_DEFAULT_OPEN_TIME);
+      const closeMin = parseTimeMinutes(config.close_time || config.closeTime || GLOBAL_DEFAULT_CLOSE_TIME);
       if (openMin !== null && closeMin !== null && closeMin > openMin) {
         baseWindows = [{ startMin: openMin, endMin: closeMin }];
       }
+      source = 'date_override';
     }
   } else {
     const weeklyOff = Array.isArray(config.weekly_off_days || config.weeklyOffDays) ? (config.weekly_off_days || config.weeklyOffDays).map(Number) : [];
-    const workingDays = Array.isArray(config.working_days || config.workingDays) ? (config.working_days || config.workingDays).map(Number) : [0, 1, 2, 3, 4, 5, 6];
+    const workingDays = Array.isArray(config.working_days || config.workingDays) ? (config.working_days || config.workingDays).map(Number) : [...GLOBAL_DEFAULT_WORKING_DAYS];
     if (weeklyOff.includes(dow) || !workingDays.includes(dow)) {
-      return { isOpen: false, reason: 'weekly_off', closurePolicy: 'reschedule', windows: [] };
+      return { isOpen: false, source: 'weekly_off', reason: 'weekly_off', closurePolicy: 'reschedule', windows: [] };
     }
     const wwJson = config.weekly_windows_json || config.weeklyWindows || {};
     const dayWins = wwJson[String(dow)];
     if (Array.isArray(dayWins) && dayWins.length > 0) {
       baseWindows = validateWorkingWindows(dayWins);
     } else {
-      const openMin = parseTimeMinutes(config.open_time || config.openTime);
-      const closeMin = parseTimeMinutes(config.close_time || config.closeTime);
+      const openMin = parseTimeMinutes(config.open_time || config.openTime || GLOBAL_DEFAULT_OPEN_TIME);
+      const closeMin = parseTimeMinutes(config.close_time || config.closeTime || GLOBAL_DEFAULT_CLOSE_TIME);
       if (openMin !== null && closeMin !== null && closeMin > openMin) {
         baseWindows = [{ startMin: openMin, endMin: closeMin }];
       }
@@ -155,11 +206,12 @@ function resolveDayWindows({ dateStr, config, closures = [] }) {
 
   const remaining = subtractUnavailableWindows(baseWindows, closedWins);
   if (remaining.length === 0) {
-    return { isOpen: false, reason: 'partial_closure_full_day', closurePolicy: 'exclude', windows: [] };
+    return { isOpen: false, source: 'partial_closure', reason: 'partial_closure_full_day', closurePolicy: 'exclude', windows: [] };
   }
 
   return {
     isOpen: true,
+    source: closedWins.length > 0 ? 'partial_closure' : source,
     reason: specialDay ? 'special_working_day' : 'open',
     closurePolicy: null,
     windows: remaining
@@ -179,12 +231,12 @@ function createCalendarEngine(store = createInMemoryCalendarStore()) {
     businessUnitId = null,
     cityId = null,
     zoneId = null,
-    openTime = '08:00',
-    closeTime = '18:00',
-    slotStepMinutes = 15,
-    hourlyCapacity = 8,
+    openTime = GLOBAL_DEFAULT_OPEN_TIME,
+    closeTime = GLOBAL_DEFAULT_CLOSE_TIME,
+    slotStepMinutes = GLOBAL_DEFAULT_SLOT_STEP_MINUTES,
+    hourlyCapacity = GLOBAL_DEFAULT_HOURLY_CAPACITY,
     weeklyOffDays = [], // e.g., [0] or [2] or []
-    workingDays = [0, 1, 2, 3, 4, 5, 6],
+    workingDays = [...GLOBAL_DEFAULT_WORKING_DAYS],
     timezone = DEFAULT_TIMEZONE
   }) {
     const scopeKey = zoneId ? `zone:${zoneId}` : cityId ? `city:${cityId}` : businessUnitId ? `bu:${businessUnitId}` : 'default';
@@ -212,12 +264,12 @@ function createCalendarEngine(store = createInMemoryCalendarStore()) {
       (businessUnitId && store.configs.get(`bu:${businessUnitId}`)) ||
       store.configs.get('default') || {
         scopeKey: 'default',
-        openTime: '08:00',
-        closeTime: '18:00',
-        slotStepMinutes: 15,
-        hourlyCapacity: 8,
+        openTime: GLOBAL_DEFAULT_OPEN_TIME,
+        closeTime: GLOBAL_DEFAULT_CLOSE_TIME,
+        slotStepMinutes: GLOBAL_DEFAULT_SLOT_STEP_MINUTES,
+        hourlyCapacity: GLOBAL_DEFAULT_HOURLY_CAPACITY,
         weeklyOffDays: [],
-        workingDays: [0, 1, 2, 3, 4, 5, 6],
+        workingDays: [...GLOBAL_DEFAULT_WORKING_DAYS],
         timezone: DEFAULT_TIMEZONE
       }
     );
@@ -342,6 +394,13 @@ function createCalendarEngine(store = createInMemoryCalendarStore()) {
 module.exports = {
   CLOSURE_POLICIES,
   DEFAULT_TIMEZONE,
+  GLOBAL_DEFAULT_OPEN_TIME,
+  GLOBAL_DEFAULT_CLOSE_TIME,
+  GLOBAL_DEFAULT_SLOT_STEP_MINUTES,
+  GLOBAL_DEFAULT_HOURLY_CAPACITY,
+  GLOBAL_DEFAULT_WORKING_DAYS,
+  GLOBAL_DEFAULT_OPERATING_HOURS,
+  resolveEffectiveOperatingConfig,
   formatIstDate,
   getDayOfWeekIst,
   addDaysIst,

@@ -4,7 +4,7 @@ import { Link } from 'wouter';
 import { restRequest, formatIstDate, formatCurrency } from '../lib/apiClient';
 import { useAuth } from '../lib/authContext';
 import { buildDrillDownHref } from '../lib/drillDown';
-import { Button, Card, StatusBadge } from '../components/ui';
+import { Button, Card, DatePicker, StatusBadge } from '../components/ui';
 
 const STATUS_BADGE_MAP = {
   available: { label: 'Live PG', tone: 'success' },
@@ -499,15 +499,14 @@ export default function DashboardPage() {
                 ))}
               </select>
             ) : null}
-            <label className="inline-flex items-center gap-1.5 text-xs text-slate-600">
-              <span className="sr-only">Operational Date (IST)</span>
-              <input
-                type="date"
-                value={selectedDate}
-                onChange={(e) => setSelectedDate(e.target.value || todayIst)}
-                className="h-8 px-2.5 rounded-lg border border-slate-300 text-xs text-slate-800 bg-white"
-              />
-            </label>
+            <DatePicker
+              aria-label="Operational Date (IST)"
+              value={selectedDate}
+              onChange={(val) => setSelectedDate(val || todayIst)}
+              clearable={false}
+              showRelative
+              className="min-w-[230px]"
+            />
             {selectedDate !== todayIst && (
               <Button variant="ghost" size="sm" onClick={() => setSelectedDate(todayIst)}>
                 Today

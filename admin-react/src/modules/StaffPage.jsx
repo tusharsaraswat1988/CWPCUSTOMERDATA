@@ -7,11 +7,14 @@ import {
   formatIstDateTime,
   extractIstDate,
 } from '../lib/apiClient';
+import { formatIstDateDisplay } from '../lib/dateTime';
 import { useAuth } from '../lib/authContext';
 import {
   Button,
   Card,
   DataTable,
+  DatePicker,
+  DateRangePicker,
   Dialog,
   Drawer,
   Input,
@@ -26,6 +29,7 @@ import {
   PersistenceStatusPill,
 } from '../components/OperationalStatePanel';
 import StaffFormDialog from './StaffFormDialog';
+import GeofenceConfigTab from './GeofenceConfigTab';
 
 function normalizeCapabilities(staff) {
   const raw = staff?.capabilities || staff?.serviceCapabilities || staff?.skills || [];
@@ -589,7 +593,7 @@ export default function StaffPage() {
     {
       key: 'date',
       label: 'Date (IST)',
-      render: (row) => <span className="font-mono text-xs">{extractIstDate(row.attendance_date || row.attendanceDate || row.date) || '—'}</span>,
+      render: (row) => <span className="text-xs font-medium text-slate-800">{formatIstDateDisplay(row.attendance_date || row.attendanceDate || row.date, { compact: true })}</span>,
     },
     {
       key: 'staff',
@@ -723,6 +727,7 @@ export default function StaffPage() {
         tabs={[
           { id: 'directory', label: 'Staff Directory', badge: staffRows.length },
           { id: 'attendance', label: 'Attendance & Exceptions', badge: exceptionRows.length || null },
+          { id: 'geofences', label: 'Geofence Configuration' },
           { id: 'leave', label: 'Leave Requests' },
           { id: 'routes', label: 'Routes & Teams' },
         ]}
@@ -779,9 +784,17 @@ export default function StaffPage() {
             title="Attendance Records & Verification"
             subtitle="Asia/Kolkata date window with geofence & exception verification."
           >
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
-              <Input label="Start Date (IST)" type="date" value={attStartDate} onChange={(e) => setAttStartDate(e.target.value)} />
-              <Input label="End Date (IST)" type="date" value={attEndDate} onChange={(e) => setAttEndDate(e.target.value)} />
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 mb-4">
+              <DateRangePicker
+                label="Date Range (IST)"
+                startDate={attStartDate}
+                endDate={attEndDate}
+                clearable={false}
+                onChange={({ startDate, endDate }) => {
+                  if (startDate) setAttStartDate(startDate);
+                  if (endDate) setAttEndDate(endDate);
+                }}
+              />
               <Select
                 label="Staff"
                 value={attStaffId}
@@ -817,7 +830,7 @@ export default function StaffPage() {
           {overrideTarget ? (
             <Card
               title={`Attendance Action: ${overrideTarget.staff_name || overrideTarget.staffName || overrideTarget.staffId || 'Staff'}`}
-              subtitle={`Date: ${extractIstDate(overrideTarget.attendance_date || overrideTarget.attendanceDate) || '—'}`}
+              subtitle={`Date: ${formatIstDateDisplay(overrideTarget.attendance_date || overrideTarget.attendanceDate)}`}
               actions={
                 <Button size="sm" variant="ghost" onClick={() => setOverrideTarget(null)}>
                   Cancel
@@ -932,6 +945,8 @@ export default function StaffPage() {
         </div>
       ) : null}
 
+      {activeTab === 'geofences' ? <GeofenceConfigTab /> : null}
+
       {activeTab === 'leave' ? (
         <div className="space-y-4">
           <Card
@@ -984,7 +999,7 @@ export default function StaffPage() {
                   label: 'Dates (IST)',
                   render: (r) => (
                     <div className="text-xs font-mono">
-                      {extractIstDate(r.startDate || r.start_date)} → {extractIstDate(r.endDate || r.end_date)}
+                      {formatIstDateDisplay(r.startDate || r.start_date, { compact: true })} → {formatIstDateDisplay(r.endDate || r.end_date, { compact: true })}
                       {r.daysCount || r.days_count ? <span className="text-slate-500 ml-1">({r.daysCount || r.days_count}d)</span> : null}
                     </div>
                   ),
@@ -1264,7 +1279,7 @@ export default function StaffPage() {
                           <div key={item.id || idx} className="p-2.5 rounded-xl border border-slate-200 text-xs flex justify-between items-center">
                             <div>
                               <div className="font-medium text-slate-800">{item.serviceName || item.service_name || item.customerName || item.customer_name || item.category || 'Service Job'}</div>
-                              <div className="text-slate-500">{extractIstDate(item.serviceDate || item.service_date || item.completed_at || item.date) || '—'}</div>
+                              <div className="text-slate-500">{formatIstDateDisplay(item.serviceDate || item.service_date || item.completed_at || item.date)}</div>
                             </div>
                             <StatusBadge label={item.status || 'completed'} tone={attendanceTone(item.status)} />
                           </div>
@@ -1492,18 +1507,21 @@ export default function StaffPage() {
               { value: 'unpaid', label: 'Unpaid Leave' },
             ]}
           />
-          <div className="grid grid-cols-2 gap-3">
-            <Input
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <DatePicker
               label="Start Date (IST)"
-              type="date"
               value={leaveForm.startDate}
-              onChange={(e) => setLeaveForm((p) => ({ ...p, startDate: e.target.value }))}
+              required
+              clearable={false}
+              onChange={(val) => setLeaveForm((p) => ({ ...p, startDate: val }))}
             />
-            <Input
+            <DatePicker
               label="End Date (IST)"
-              type="date"
               value={leaveForm.endDate}
-              onChange={(e) => setLeaveForm((p) => ({ ...p, endDate: e.target.value }))}
+              minDate={leaveForm.startDate}
+              required
+              clearable={false}
+              onChange={(val) => setLeaveForm((p) => ({ ...p, endDate: val }))}
             />
           </div>
           <Input
@@ -1522,7 +1540,7 @@ export default function StaffPage() {
         onClose={() => setReviewLeaveTarget(null)}
         size="sm"
         title={`${reviewLeaveDecision === 'approved' ? 'Approve' : 'Reject'} Leave Request`}
-        subtitle={reviewLeaveTarget ? `${extractIstDate(reviewLeaveTarget.startDate || reviewLeaveTarget.start_date)} → ${extractIstDate(reviewLeaveTarget.endDate || reviewLeaveTarget.end_date)}` : ''}
+        subtitle={reviewLeaveTarget ? `${formatIstDateDisplay(reviewLeaveTarget.startDate || reviewLeaveTarget.start_date, { compact: true })} → ${formatIstDateDisplay(reviewLeaveTarget.endDate || reviewLeaveTarget.end_date, { compact: true })}` : ''}
         footer={
           <div className="flex items-center gap-2">
             <Button variant="ghost" onClick={() => setReviewLeaveTarget(null)} disabled={reviewLeaveMutation.isPending}>

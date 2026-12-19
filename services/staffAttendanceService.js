@@ -7,6 +7,8 @@
 
 const repos = require('../db/repositories');
 const staffTrackingRepo = require('../db/repositories/staffTrackingRepo');
+const { createGeofencePgRepo } = require('../db/repositories/geofencePgRepo');
+const geofenceService = require('./geofenceService');
 
 function getTodayIstDate() {
   return staffTrackingRepo.getTodayIstDate();
@@ -14,9 +16,17 @@ function getTodayIstDate() {
 
 async function getStaffAttendanceStatus(staffId) {
   const todayDate = getTodayIstDate();
-  const [record, locations] = await Promise.all([
+  const geofenceRepo = createGeofencePgRepo();
+  const [record, locations, geofenceStatus] = await Promise.all([
     repos.staffAttendance.getTodayStatus(staffId, todayDate),
-    repos.staffAttendance.listLocations({ activeOnly: true })
+    repos.staffAttendance.listLocations({ activeOnly: true }),
+    geofenceRepo.getStaffGeofenceReadiness(staffId, todayDate).catch(() => ({
+      configured: false,
+      status: 'not_configured',
+      message: geofenceService.buildStaffStatusMessage(geofenceService.GEOFENCE_OUTCOMES.NOT_CONFIGURED, { configured: false }),
+      checkinConfigured: false,
+      checkoutConfigured: false
+    }))
   ]);
 
   const checkinLocations = locations.filter((l) => l.applies_to_checkin);
@@ -26,6 +36,7 @@ async function getStaffAttendanceStatus(staffId) {
     success: true,
     todayDate,
     record,
+    geofenceStatus,
     checkinLocations,
     checkoutLocations
   };
@@ -46,6 +57,21 @@ async function submitStaffCheckIn({
     throw new Error('Live camera photo is required for Check-In.');
   }
 
+  const todayDate = getTodayIstDate();
+  const geofenceRepo = createGeofencePgRepo();
+  const geofence = await geofenceRepo.evaluateStaffAttendance({
+    staffId,
+    attendanceDate: todayDate,
+    latitude,
+    longitude,
+    accuracyMeters,
+    mode: 'checkin'
+  });
+
+  if (geofence.shouldReject) {
+    throw geofenceService.createGeofenceError(geofence.message, geofence.httpStatus || 422, geofence.outcome, { geofence });
+  }
+
   let photoUrl = '';
   if (typeof uploadPhotoFn === 'function') {
     photoUrl = await uploadPhotoFn({ base64: photoBase64, mimeType });
@@ -53,10 +79,6 @@ async function submitStaffCheckIn({
   if (!photoUrl) {
     throw new Error('Failed to store Check-In photo.');
   }
-
-  const locations = await repos.staffAttendance.listLocations({ activeOnly: true });
-  const geofence = repos.staffAttendance.evaluateGeofence(latitude, longitude, locations, 'checkin');
-  const todayDate = getTodayIstDate();
 
   const record = await repos.staffAttendance.recordCheckIn({
     staffId,
@@ -93,6 +115,21 @@ async function submitStaffCheckOut({
     throw new Error('Live camera photo is required for Check-Out.');
   }
 
+  const todayDate = getTodayIstDate();
+  const geofenceRepo = createGeofencePgRepo();
+  const geofence = await geofenceRepo.evaluateStaffAttendance({
+    staffId,
+    attendanceDate: todayDate,
+    latitude,
+    longitude,
+    accuracyMeters,
+    mode: 'checkout'
+  });
+
+  if (geofence.shouldReject) {
+    throw geofenceService.createGeofenceError(geofence.message, geofence.httpStatus || 422, geofence.outcome, { geofence });
+  }
+
   let photoUrl = '';
   if (typeof uploadPhotoFn === 'function') {
     photoUrl = await uploadPhotoFn({ base64: photoBase64, mimeType });
@@ -100,10 +137,6 @@ async function submitStaffCheckOut({
   if (!photoUrl) {
     throw new Error('Failed to store Check-Out photo.');
   }
-
-  const locations = await repos.staffAttendance.listLocations({ activeOnly: true });
-  const geofence = repos.staffAttendance.evaluateGeofence(latitude, longitude, locations, 'checkout');
-  const todayDate = getTodayIstDate();
 
   const record = await repos.staffAttendance.recordCheckOut({
     staffId,

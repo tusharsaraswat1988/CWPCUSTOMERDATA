@@ -6,6 +6,8 @@
  * - Supports optional in-memory Bearer token (never persisted).
  */
 
+import { getCurrentIstDate, formatIstTime as formatIstTimeCore } from './dateTime';
+
 /**
  * @typedef {Object} StaffApiErrorOptions
  * @property {number} [status]
@@ -200,30 +202,11 @@ export async function restStaffRequest(path, { method = 'GET', body = undefined,
 }
 
 export function getTodayIst() {
-  try {
-    return new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Kolkata',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(new Date());
-  } catch {
-    return new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
-  }
+  return getCurrentIstDate();
 }
 
-export function formatIstTime(iso) {
-  if (!iso) return '—';
-  try {
-    return new Intl.DateTimeFormat('en-IN', {
-      timeZone: 'Asia/Kolkata',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true,
-    }).format(new Date(iso));
-  } catch {
-    return '—';
-  }
+export function formatIstTime(iso, options) {
+  return formatIstTimeCore(iso, options);
 }
 
 export function getOrCreateDeviceId() {

@@ -114,7 +114,7 @@ export default function TodayPage() {
       {/* Route Progress */}
       <Card
         title="Route Progress"
-        subtitle={roster?.source === 'offline_cache' ? `Cached offline (${roster.cachedAt?.slice(11, 16) || 'local'})` : "Today's authorized DCC & service roster"}
+        subtitle={roster?.source === 'offline_cache' ? `Cached offline (${roster.cachedAt ? formatIstTime(roster.cachedAt, { compact: true }) : 'local'})` : "Today's authorized DCC & service roster"}
         actions={<span className="text-sm font-bold text-slate-900">{completedDcc} / {totalDcc} ({pct}%)</span>}
       >
         <div className="w-full h-3 rounded-full bg-slate-100 overflow-hidden">

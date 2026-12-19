@@ -225,18 +225,20 @@ async function recordCheckIn({
       }
     }
 
-    const gf = geofence || { status: 'not_configured', locationId: null, locationName: null, distanceMeters: null };
+    const gf = geofence || { status: 'not_configured', locationId: null, locationName: null, distanceMeters: null, geofenceId: null, geofenceVersion: null, outcome: 'NOT_CONFIGURED' };
     const res = await runner.query(
       `INSERT INTO public.staff_attendance_logs (
          staff_id, attendance_date, status,
          checkin_at, checkin_photo_url, checkin_lat, checkin_lng, checkin_accuracy_m,
          checkin_device_id, checkin_device_mismatch,
-         checkin_location_id, checkin_location_name, checkin_distance_m, checkin_geofence_status
+         checkin_location_id, checkin_location_name, checkin_distance_m, checkin_geofence_status,
+         checkin_geofence_id, checkin_geofence_version, checkin_geofence_outcome, checkin_geofence_evaluated_at
        ) VALUES (
          $1, $2, 'present',
          CURRENT_TIMESTAMP, $3, $4, $5, $6,
          $7, $8,
-         $9, $10, $11, $12
+         $9, $10, $11, $12,
+         $13::uuid, $14, $15, CURRENT_TIMESTAMP
        )
        ON CONFLICT (staff_id, attendance_date) DO UPDATE SET
          status = CASE WHEN public.staff_attendance_logs.status IN ('absent', 'on_leave') THEN 'present' ELSE public.staff_attendance_logs.status END,
@@ -251,6 +253,10 @@ async function recordCheckIn({
          checkin_location_name = COALESCE(public.staff_attendance_logs.checkin_location_name, EXCLUDED.checkin_location_name),
          checkin_distance_m = COALESCE(public.staff_attendance_logs.checkin_distance_m, EXCLUDED.checkin_distance_m),
          checkin_geofence_status = CASE WHEN public.staff_attendance_logs.checkin_at IS NULL THEN EXCLUDED.checkin_geofence_status ELSE public.staff_attendance_logs.checkin_geofence_status END,
+         checkin_geofence_id = COALESCE(public.staff_attendance_logs.checkin_geofence_id, EXCLUDED.checkin_geofence_id),
+         checkin_geofence_version = COALESCE(public.staff_attendance_logs.checkin_geofence_version, EXCLUDED.checkin_geofence_version),
+         checkin_geofence_outcome = COALESCE(public.staff_attendance_logs.checkin_geofence_outcome, EXCLUDED.checkin_geofence_outcome),
+         checkin_geofence_evaluated_at = COALESCE(public.staff_attendance_logs.checkin_geofence_evaluated_at, EXCLUDED.checkin_geofence_evaluated_at),
          updated_at = CURRENT_TIMESTAMP
        RETURNING *`,
       [
@@ -265,7 +271,10 @@ async function recordCheckIn({
         gf.locationId || null,
         gf.locationName || null,
         gf.distanceMeters !== null && gf.distanceMeters !== undefined ? Number(gf.distanceMeters) : null,
-        gf.status || 'not_configured'
+        gf.status || 'not_configured',
+        gf.geofenceId || null,
+        gf.geofenceVersion || null,
+        gf.outcome || 'NOT_CONFIGURED'
       ]
     );
     return res.rows[0];
@@ -291,7 +300,7 @@ async function recordCheckOut({
 
     const cleanDeviceId = deviceId ? String(deviceId).trim() : null;
     const deviceMismatch = Boolean(cleanDeviceId && staffRow.primary_device_id && staffRow.primary_device_id !== cleanDeviceId);
-    const gf = geofence || { status: 'not_configured', locationId: null, locationName: null, distanceMeters: null };
+    const gf = geofence || { status: 'not_configured', locationId: null, locationName: null, distanceMeters: null, geofenceId: null, geofenceVersion: null, outcome: 'NOT_CONFIGURED' };
 
     const res = await runner.query(
       `INSERT INTO public.staff_attendance_logs (
@@ -299,12 +308,15 @@ async function recordCheckOut({
          checkout_at, checkout_photo_url, checkout_lat, checkout_lng, checkout_accuracy_m,
          checkout_device_id, checkout_device_mismatch,
          checkout_location_id, checkout_location_name, checkout_distance_m, checkout_geofence_status,
+         checkout_geofence_id, checkout_geofence_version, checkout_geofence_outcome, checkout_geofence_evaluated_at,
          checkout_outside_confirmed
        ) VALUES (
          $1, $2, 'present',
          CURRENT_TIMESTAMP, $3, $4, $5, $6,
          $7, $8,
-         $9, $10, $11, $12, $13
+         $9, $10, $11, $12,
+         $13::uuid, $14, $15, CURRENT_TIMESTAMP,
+         $16
        )
        ON CONFLICT (staff_id, attendance_date) DO UPDATE SET
          checkout_at = CURRENT_TIMESTAMP,
@@ -318,6 +330,10 @@ async function recordCheckOut({
          checkout_location_name = EXCLUDED.checkout_location_name,
          checkout_distance_m = EXCLUDED.checkout_distance_m,
          checkout_geofence_status = EXCLUDED.checkout_geofence_status,
+         checkout_geofence_id = EXCLUDED.checkout_geofence_id,
+         checkout_geofence_version = EXCLUDED.checkout_geofence_version,
+         checkout_geofence_outcome = EXCLUDED.checkout_geofence_outcome,
+         checkout_geofence_evaluated_at = EXCLUDED.checkout_geofence_evaluated_at,
          checkout_outside_confirmed = EXCLUDED.checkout_outside_confirmed,
          updated_at = CURRENT_TIMESTAMP
        RETURNING *`,
@@ -334,6 +350,9 @@ async function recordCheckOut({
         gf.locationName || null,
         gf.distanceMeters !== null && gf.distanceMeters !== undefined ? Number(gf.distanceMeters) : null,
         gf.status || 'not_configured',
+        gf.geofenceId || null,
+        gf.geofenceVersion || null,
+        gf.outcome || 'NOT_CONFIGURED',
         Boolean(outsideConfirmed)
       ]
     );

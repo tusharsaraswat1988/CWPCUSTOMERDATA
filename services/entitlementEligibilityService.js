@@ -128,6 +128,59 @@ async function getBookingEntitlementSummary(db, bookingId, targetDateStr = opera
   return { booking, entitlements, visits: visitsRes.rows };
 }
 
+async function resolveScopedSlotAvailability(client, {
+  businessUnitId = null,
+  cityId = null,
+  zoneId = null,
+  dateStr,
+  durationMinutes,
+  bufferBeforeMinutes = 0,
+  bufferAfterMinutes = 0,
+  excludeReservationId = null,
+}) {
+  const ohRes = await client.query(
+    `SELECT * FROM public.operating_hours
+     WHERE is_active = TRUE
+       AND ($1::uuid IS NULL OR business_unit_id IS NULL OR business_unit_id = $1)
+       AND ($2::uuid IS NULL OR city_id IS NULL OR city_id = $2)
+       AND ($3::uuid IS NULL OR zone_id IS NULL OR zone_id = $3)
+     ORDER BY (zone_id IS NOT NULL) DESC, (city_id IS NOT NULL) DESC, (business_unit_id IS NOT NULL) DESC, updated_at DESC
+     LIMIT 1`,
+    [businessUnitId, cityId, zoneId]
+  );
+  const effectiveOh = operationalCalendarService.resolveEffectiveOperatingConfig(ohRes.rows[0] || null);
+  const [clRes, resRes] = await Promise.all([
+    client.query(
+      `SELECT * FROM public.operational_closures
+       WHERE COALESCE(status, 'active') = 'active'
+         AND ($1::uuid IS NULL OR business_unit_id IS NULL OR business_unit_id = $1)
+         AND ($2::uuid IS NULL OR city_id IS NULL OR city_id = $2)
+         AND ($3::uuid IS NULL OR zone_id IS NULL OR zone_id = $3)
+         AND start_date <= $4::date AND end_date >= $4::date`,
+      [businessUnitId, cityId, zoneId, dateStr]
+    ),
+    client.query(
+      `SELECT * FROM public.slot_reservations
+       WHERE slot_date = $1::date
+         AND status IN ('reserved', 'confirmed')
+         AND ($2::uuid IS NULL OR id IS DISTINCT FROM $2::uuid)
+         AND ($3::uuid IS NULL OR business_unit_id IS NULL OR business_unit_id = $3)
+         AND ($4::uuid IS NULL OR city_id IS NULL OR city_id = $4)
+         AND ($5::uuid IS NULL OR zone_id IS NULL OR zone_id = $5)`,
+      [dateStr, excludeReservationId, businessUnitId, cityId, zoneId]
+    ),
+  ]);
+  return slotCapacityService.computeAvailableSlotsFromDb({
+    dateStr,
+    config: effectiveOh,
+    closures: clRes.rows,
+    reservations: resRes.rows,
+    durationMinutes,
+    bufferBeforeMinutes,
+    bufferAfterMinutes,
+  });
+}
+
 async function scheduleServiceVisit(db, {
   bookingId,
   consumableId,
@@ -188,32 +241,22 @@ async function scheduleServiceVisit(db, {
     // Serialize slot capacity check for date
     await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`slot:${scheduledDate}`]);
 
-    const ohRes = await client.query(
-      `SELECT * FROM public.operating_hours WHERE is_active = TRUE ORDER BY updated_at DESC LIMIT 1`
-    );
-    const oh = ohRes.rows[0] || null;
-    if (oh) {
-      const [clRes, resRes] = await Promise.all([
-        client.query(`SELECT * FROM public.operational_closures WHERE status = 'active' AND start_date <= $1::date AND end_date >= $1::date`, [scheduledDate]),
-        client.query(`SELECT * FROM public.slot_reservations WHERE slot_date = $1::date AND status IN ('reserved', 'confirmed')`, [scheduledDate])
-      ]);
-      const avail = slotCapacityService.computeAvailableSlotsFromDb({
-        dateStr: scheduledDate,
-        config: oh,
-        closures: clRes.rows,
-        reservations: resRes.rows,
-        durationMinutes: bc.duration_minutes,
-        bufferBeforeMinutes: bc.buffer_before_minutes || 0,
-        bufferAfterMinutes: bc.buffer_after_minutes || 0
-      });
-      const hhmm = String(scheduledTime || '').slice(0, 5);
-      const slot = (avail.slots || []).find((s) => s.time === hhmm);
-      if (!avail.isOpen || !slot || !slot.available) {
-        const err = new Error(`Selected slot ${hhmm} on ${scheduledDate} is not available`);
-        err.statusCode = 409;
-        err.code = 'SLOT_UNAVAILABLE';
-        throw err;
-      }
+    const avail = await resolveScopedSlotAvailability(client, {
+      businessUnitId: bc.business_unit_id || null,
+      cityId: bc.city_id || null,
+      zoneId: bc.zone_id || null,
+      dateStr: scheduledDate,
+      durationMinutes: bc.duration_minutes,
+      bufferBeforeMinutes: bc.buffer_before_minutes || 0,
+      bufferAfterMinutes: bc.buffer_after_minutes || 0,
+    });
+    const hhmm = String(scheduledTime || '').slice(0, 5);
+    const slot = (avail.slots || []).find((s) => s.time === hhmm);
+    if (!avail.isOpen || !slot || !slot.available) {
+      const err = new Error(`Selected slot ${hhmm} on ${scheduledDate} is not available`);
+      err.statusCode = 409;
+      err.code = 'SLOT_UNAVAILABLE';
+      throw err;
     }
 
     const slotRes = await client.query(
@@ -394,11 +437,44 @@ async function rescheduleServiceVisit(db, { serviceJobId, newDate, newTime, acto
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const jRes = await client.query(`SELECT * FROM public.service_jobs WHERE id = $1 FOR UPDATE`, [serviceJobId]);
+    const jRes = await client.query(
+      `SELECT sj.*, b.business_unit_id,
+              s.duration_minutes AS service_duration_minutes,
+              s.buffer_before_minutes, s.buffer_after_minutes
+       FROM public.service_jobs sj
+       LEFT JOIN public.bookings b ON b.id = sj.booking_id
+       LEFT JOIN public.services s ON s.id = sj.service_id
+       WHERE sj.id = $1 FOR UPDATE OF sj`,
+      [serviceJobId]
+    );
     const job = jRes.rows[0];
     if (!job) throw Object.assign(new Error('Service visit not found'), { statusCode: 404 });
     if (!['scheduled', 'assigned', 'enrolled'].includes(job.status)) {
       throw Object.assign(new Error(`Cannot reschedule visit in status '${job.status}'`), { statusCode: 409 });
+    }
+
+    const dur = job.duration_minutes || job.service_duration_minutes;
+    const bufBefore = Number(job.buffer_before_minutes || 0);
+    const bufAfter = Number(job.buffer_after_minutes || 0);
+
+    await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`slot:${newDate}`]);
+    const avail = await resolveScopedSlotAvailability(client, {
+      businessUnitId: job.business_unit_id || null,
+      cityId: job.city_id || null,
+      zoneId: job.zone_id || null,
+      dateStr: newDate,
+      durationMinutes: dur,
+      bufferBeforeMinutes: bufBefore,
+      bufferAfterMinutes: bufAfter,
+      excludeReservationId: job.slot_reservation_id || null,
+    });
+    const hhmm = String(newTime || '').slice(0, 5);
+    const slot = (avail.slots || []).find((s) => s.time === hhmm);
+    if (!avail.isOpen || !slot || !slot.available) {
+      const err = new Error(`Selected reschedule slot ${hhmm} on ${newDate} is not available`);
+      err.statusCode = 409;
+      err.code = 'SLOT_UNAVAILABLE';
+      throw err;
     }
 
     if (job.slot_reservation_id) {
@@ -407,10 +483,11 @@ async function rescheduleServiceVisit(db, { serviceJobId, newDate, newTime, acto
 
     const newSlotRes = await client.query(
       `INSERT INTO public.slot_reservations (
-         booking_id, slot_date, slot_time, duration_minutes, service_id, status, expires_at, confirmed_at
-       ) VALUES ($1, $2::date, $3::time, $4, $5, 'confirmed', CURRENT_TIMESTAMP + interval '365 days', CURRENT_TIMESTAMP)
+         business_unit_id, booking_id, slot_date, slot_time, duration_minutes, service_id,
+         buffer_before_minutes, buffer_after_minutes, status, expires_at, confirmed_at
+       ) VALUES ($1, $2, $3::date, $4::time, $5, $6, $7, $8, 'confirmed', CURRENT_TIMESTAMP + interval '365 days', CURRENT_TIMESTAMP)
        RETURNING *`,
-      [job.booking_id, newDate, newTime, job.duration_minutes || 30, job.service_id]
+      [job.business_unit_id || null, job.booking_id, newDate, newTime, dur || 30, job.service_id, bufBefore, bufAfter]
     );
 
     const upd = await client.query(

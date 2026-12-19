@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { restRequest, formatIstDate, formatIstDateTime } from '../lib/apiClient';
-import { Button, Dialog, Input, Select, StatusBadge } from './ui';
+import { restRequest, formatIstDateTime } from '../lib/apiClient';
+import { formatIstDateDisplay } from '../lib/dateTime';
+import { Button, DatePicker, Dialog, Input, Select, StatusBadge } from './ui';
 
 const EVENT_TYPE_OPTIONS = [
   { value: 'all', label: 'All Events' },
@@ -146,10 +147,10 @@ export function EntitlementHistoryModal({ open, bookingId, consumable, onClose }
                   <DetailField label="Booking Ref" value={summary.bookingRef} />
                   <DetailField label="Package" value={summary.packageName} />
                   <DetailField label="Service" value={`${summary.serviceName} (${summary.serviceCategory})`} />
-                  <DetailField label="Purchase Date" value={formatIstDate(summary.purchaseDate) || '—'} />
+                  <DetailField label="Purchase Date" value={formatIstDateDisplay(summary.purchaseDate) || '—'} />
                   <DetailField
                     label="Entitlement Validity"
-                    value={`${formatIstDate(summary.validFrom) || '—'} to ${formatIstDate(summary.validUntil) || 'Open-ended'}`}
+                    value={`${formatIstDateDisplay(summary.validFrom) || '—'} to ${formatIstDateDisplay(summary.validUntil) || 'Open-ended'}`}
                   />
                   <DetailField label="Frequency / Cadence" value={`${summary.frequency} · ${summary.cadenceMode}`} />
                   <div className="space-y-0.5">
@@ -238,21 +239,22 @@ export function EntitlementHistoryModal({ open, bookingId, consumable, onClose }
                   </option>
                 ))}
               </Select>
-              <Input
-                label="From Date"
-                type="date"
+              <DatePicker
+                label="From Date (IST)"
                 value={startDate}
-                onChange={(e) => {
-                  setStartDate(e.target.value);
+                compact
+                onChange={(val) => {
+                  setStartDate(val);
                   setPage(1);
                 }}
               />
-              <Input
-                label="To Date"
-                type="date"
+              <DatePicker
+                label="To Date (IST)"
                 value={endDate}
-                onChange={(e) => {
-                  setEndDate(e.target.value);
+                minDate={startDate}
+                compact
+                onChange={(val) => {
+                  setEndDate(val);
                   setPage(1);
                 }}
               />
@@ -318,7 +320,7 @@ export function EntitlementHistoryModal({ open, bookingId, consumable, onClose }
                           <DetailField
                             label="Scheduled"
                             value={[
-                              formatIstDate(detailQuery.data.serviceVisitDetails.scheduledDate),
+                              formatIstDateDisplay(detailQuery.data.serviceVisitDetails.scheduledDate),
                               detailQuery.data.serviceVisitDetails.scheduledTime,
                             ]
                               .filter(Boolean)
@@ -430,7 +432,7 @@ export function EntitlementHistoryModal({ open, bookingId, consumable, onClose }
                         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                           <DetailField label="DCC Job Ref" value={detailQuery.data.dccDetails.dccJobRef} />
                           <DetailField label="Entitlement Ref" value={detailQuery.data.dccDetails.entitlementRef} />
-                          <DetailField label="Service Date" value={formatIstDate(detailQuery.data.dccDetails.serviceDate)} />
+                          <DetailField label="Service Date" value={formatIstDateDisplay(detailQuery.data.dccDetails.serviceDate)} />
                           <DetailField label="Job Status" value={detailQuery.data.dccDetails.jobStatus} />
                           <DetailField label="Assigned Staff" value={detailQuery.data.dccDetails.assignedStaff || 'Unassigned'} />
                           <DetailField label="Actual Staff" value={detailQuery.data.dccDetails.actualStaff} />
@@ -479,7 +481,7 @@ export function EntitlementHistoryModal({ open, bookingId, consumable, onClose }
                         >
                           <td className="px-3.5 py-2.5 whitespace-nowrap text-slate-700">
                             <div className="font-medium">
-                              {ev.eventDate ? formatIstDate(ev.eventDate) : formatIstDateTime(ev.eventTimestamp) || '—'}
+                              {ev.eventDate ? formatIstDateDisplay(ev.eventDate, { compact: true }) : formatIstDateTime(ev.eventTimestamp) || '—'}
                             </div>
                             {ev.scheduledTime ? <div className="text-[11px] text-slate-400">{ev.scheduledTime}</div> : null}
                             {ev.timestampFallback ? (
