@@ -37,6 +37,7 @@ import {
   DrillDownScopeBanner,
   PersistenceStatusPill,
 } from '../components/OperationalStatePanel';
+import { EntitlementHistoryModal } from '../components/EntitlementHistoryModal';
 
 const BOOKING_STATUS_OPTIONS = [
   { value: 'all', label: 'All Booking Statuses' },
@@ -224,6 +225,7 @@ export default function BookingsPage() {
 
   // Selection & Modals
   const [selectedBooking, setSelectedBooking] = useState(null);
+  const [historyModalTarget, setHistoryModalTarget] = useState(null);
   const [editModalBooking, setEditModalBooking] = useState(null);
   const [editForm, setEditForm] = useState({ status: 'active', frequency: '', startDate: '', endDate: '', notes: '', reason: '' });
 
@@ -1805,22 +1807,44 @@ export default function BookingsPage() {
               ) : (
                 <div className="space-y-1.5">
                   {selectedBookingConsumables.map((c) => {
+                    const isDccItem = c.service_category === 'dcc' || c.cadence_mode === 'dcc_recurring';
                     const avail = Math.max(0, Number(c.total_qty || 0) - Number(c.reserved_qty || 0) - Number(c.consumed_qty || 0));
                     return (
-                      <div key={c.id} className="p-2.5 rounded-xl border border-slate-200 text-xs flex items-center justify-between">
-                        <div>
+                      <div key={c.id} className="p-2.5 rounded-xl border border-slate-200 text-xs flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
                           <p className="font-semibold text-slate-900">{c.service_name}</p>
                           <p className="text-slate-500">
                             {c.cadence_mode} ({c.frequency}) · Valid till {extractIstDate(c.valid_until) || '—'}
                           </p>
                         </div>
-                        <div className="text-right tabular-nums">
-                          <p className="font-semibold text-slate-900">
-                            {avail} avail / {c.total_qty}
-                          </p>
-                          <p className="text-slate-500">
-                            Used {c.consumed_qty} · Res {c.reserved_qty}
-                          </p>
+                        <div className="flex items-center gap-3">
+                          <div className="text-right tabular-nums">
+                            {isDccItem ? (
+                              <>
+                                <p className="font-semibold text-slate-900 capitalize">
+                                  Recurring · {c.status || 'active'}
+                                </p>
+                                <p className="text-slate-500">Daily / Alternate schedule</p>
+                              </>
+                            ) : (
+                              <>
+                                <p className="font-semibold text-slate-900">
+                                  {avail} avail / {c.total_qty}
+                                </p>
+                                <p className="text-slate-500">
+                                  Used {c.consumed_qty} · Res {c.reserved_qty}
+                                </p>
+                              </>
+                            )}
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            icon="history"
+                            onClick={() => setHistoryModalTarget({ bookingId: selectedBooking.id, consumable: c })}
+                          >
+                            View History
+                          </Button>
                         </div>
                       </div>
                     );
@@ -2514,6 +2538,13 @@ export default function BookingsPage() {
           />
         </form>
       </Dialog>
+
+      <EntitlementHistoryModal
+        open={Boolean(historyModalTarget)}
+        bookingId={historyModalTarget?.bookingId}
+        consumable={historyModalTarget?.consumable}
+        onClose={() => setHistoryModalTarget(null)}
+      />
     </div>
   );
 }

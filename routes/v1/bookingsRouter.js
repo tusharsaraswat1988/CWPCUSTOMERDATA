@@ -6,6 +6,7 @@ const orgScopeService = require('../../services/orgScopeService');
 const operationalCalendarService = require('../../services/operationalCalendarService');
 const slotCapacityService = require('../../services/slotCapacityService');
 const entitlementEligibilityService = require('../../services/entitlementEligibilityService');
+const entitlementHistoryService = require('../../services/entitlementHistoryService');
 const unifiedBookingService = require('../../services/unifiedBookingService');
 const entitlementService = require('../../services/entitlementService');
 const defaultDb = require('../../db');
@@ -452,6 +453,59 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
       return sendSuccess(res, { visit });
     }
     return sendError(res, 'PostgreSQL required', 503, 'PG_REQUIRED');
+  }
+
+  // GET /api/v1/bookings/:bookingId/consumables/:consumableId/history
+  const entHistMatch = subPath.match(/^\/([^/]+)\/consumables\/([^/]+)\/history$/);
+  if (method === 'GET' && entHistMatch) {
+    orgScopeService.assertPermission(scope, 'org.read');
+    const bookingId = decodeURIComponent(entHistMatch[1]);
+    const consumableId = decodeURIComponent(entHistMatch[2]);
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!uuidRe.test(bookingId) || !uuidRe.test(consumableId)) {
+      return sendError(res, 'Invalid bookingId or consumableId format', 400, 'VALIDATION_ERROR');
+    }
+    if (usePg) {
+      const filters = {
+        eventType: (query && query.get('eventType')) || 'all',
+        startDate: (query && query.get('startDate')) || null,
+        endDate: (query && query.get('endDate')) || null,
+        search: (query && query.get('search')) || '',
+        page: Number((query && query.get('page')) || 1),
+        pageSize: Number((query && query.get('pageSize')) || 25),
+      };
+      const result = await entitlementHistoryService.getConsumableHistory(db, {
+        bookingId,
+        consumableId,
+        scope,
+        filters,
+      });
+      return sendSuccess(res, result);
+    }
+    return sendError(res, 'PostgreSQL required for entitlement history', 503, 'PG_REQUIRED');
+  }
+
+  // GET /api/v1/bookings/:bookingId/consumables/:consumableId/history/:eventId
+  const entHistDetailMatch = subPath.match(/^\/([^/]+)\/consumables\/([^/]+)\/history\/([^/]+)$/);
+  if (method === 'GET' && entHistDetailMatch) {
+    orgScopeService.assertPermission(scope, 'org.read');
+    const bookingId = decodeURIComponent(entHistDetailMatch[1]);
+    const consumableId = decodeURIComponent(entHistDetailMatch[2]);
+    const eventId = decodeURIComponent(entHistDetailMatch[3]);
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!uuidRe.test(bookingId) || !uuidRe.test(consumableId)) {
+      return sendError(res, 'Invalid bookingId or consumableId format', 400, 'VALIDATION_ERROR');
+    }
+    if (usePg) {
+      const detail = await entitlementHistoryService.getConsumableEventDetail(db, {
+        bookingId,
+        consumableId,
+        eventId,
+        scope,
+      });
+      return sendSuccess(res, detail);
+    }
+    return sendError(res, 'PostgreSQL required for entitlement event detail', 503, 'PG_REQUIRED');
   }
 
   return false;

@@ -421,10 +421,14 @@ async function rescheduleServiceVisit(db, { serviceJobId, newDate, newTime, acto
     );
 
     if (job.consumable_id) {
+      const prevDate = job.scheduled_date instanceof Date
+        ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(job.scheduled_date)
+        : (job.scheduled_date ? String(job.scheduled_date).slice(0, 10) : null);
+      const prevTime = job.scheduled_time ? String(job.scheduled_time).slice(0, 5) : null;
       await client.query(
         `INSERT INTO public.entitlement_visit_events (booking_id, consumable_id, service_job_id, slot_reservation_id, event_type, actor, metadata)
          VALUES ($1, $2, $3, $4, 'rescheduled', $5, $6::jsonb)`,
-        [job.booking_id, job.consumable_id, job.id, newSlotRes.rows[0].id, actor, JSON.stringify({ newDate, newTime })]
+        [job.booking_id, job.consumable_id, job.id, newSlotRes.rows[0].id, actor, JSON.stringify({ previousDate: prevDate, previousTime: prevTime, newDate, newTime })]
       );
     }
 
