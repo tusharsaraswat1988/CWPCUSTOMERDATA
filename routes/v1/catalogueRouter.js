@@ -183,14 +183,25 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
     const versionId = decodeURIComponent(pubSvcMatch[1]);
     const body = await readJsonBody(req);
     if (usePg) {
-      const r = await db.query(
-        `UPDATE public.service_versions SET status = 'published', published_at = CURRENT_TIMESTAMP, published_by = $1 WHERE id = $2 RETURNING *`,
-        [actorName, versionId]
-      );
-      if (!r.rows[0]) return sendError(res, 'Service version not found', 404, 'NOT_FOUND');
-      return sendSuccess(res, { version: r.rows[0] });
+      const version = await db.withTransaction(async (client) => {
+        const cur = await client.query(`SELECT * FROM public.service_versions WHERE id = $1 FOR UPDATE`, [versionId]);
+        const row = cur.rows[0];
+        if (!row) return null;
+        await client.query(
+          `UPDATE public.service_versions SET status = 'retired'
+           WHERE service_id = $1 AND status = 'published' AND id <> $2`,
+          [row.service_id, versionId]
+        );
+        const r = await client.query(
+          `UPDATE public.service_versions SET status = 'published', published_at = CURRENT_TIMESTAMP, published_by = $1 WHERE id = $2 RETURNING *`,
+          [actorName, versionId]
+        );
+        return r.rows[0];
+      });
+      if (!version) return sendError(res, 'Service version not found', 404, 'NOT_FOUND');
+      return sendSuccess(res, { version });
     }
-    const version = cat.publishServiceVersion(versionId, { actor: actorName, supersedeOverlapping: !!body.supersedeOverlapping });
+    const version = cat.publishServiceVersion(versionId, { actor: actorName, supersedeOverlapping: true });
     return sendSuccess(res, { version });
   }
 
@@ -266,10 +277,17 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
         }
       }
 
-      const r = await db.query(
-        `UPDATE public.package_versions SET status = 'published', published_at = CURRENT_TIMESTAMP, published_by = $1 WHERE id = $2 RETURNING *`,
-        [actorName, versionId]
-      );
+      const r = await db.withTransaction(async (client) => {
+        await client.query(
+          `UPDATE public.package_versions SET status = 'retired'
+           WHERE package_id = $1 AND status = 'published' AND id <> $2`,
+          [curVer.package_id, versionId]
+        );
+        return client.query(
+          `UPDATE public.package_versions SET status = 'published', published_at = CURRENT_TIMESTAMP, published_by = $1 WHERE id = $2 RETURNING *`,
+          [actorName, versionId]
+        );
+      });
       return sendSuccess(res, { version: r.rows[0] });
     }
     const memVer = cat.store.packageVersions.get(versionId);
@@ -279,7 +297,7 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
         catalogueService.validateSolarPlanSlabs(memVer.solarSlabs);
       }
     }
-    const version = cat.publishPackageVersion(versionId, { actor: actorName, supersedeOverlapping: !!body.supersedeOverlapping });
+    const version = cat.publishPackageVersion(versionId, { actor: actorName, supersedeOverlapping: true });
     return sendSuccess(res, { version });
   }
 
@@ -323,15 +341,51 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
     const versionId = decodeURIComponent(pubAddonMatch[1]);
     const body = await readJsonBody(req);
     if (usePg) {
-      const r = await db.query(
-        `UPDATE public.addon_versions SET status = 'published', published_at = CURRENT_TIMESTAMP, published_by = $1 WHERE id = $2 RETURNING *`,
-        [actorName, versionId]
-      );
-      if (!r.rows[0]) return sendError(res, 'Add-on version not found', 404, 'NOT_FOUND');
-      return sendSuccess(res, { version: r.rows[0] });
+      const version = await db.withTransaction(async (client) => {
+        const cur = await client.query(`SELECT * FROM public.addon_versions WHERE id = $1 FOR UPDATE`, [versionId]);
+        const row = cur.rows[0];
+        if (!row) return null;
+        await client.query(
+          `UPDATE public.addon_versions SET status = 'retired'
+           WHERE addon_id = $1 AND status = 'published' AND id <> $2`,
+          [row.addon_id, versionId]
+        );
+        const r = await client.query(
+          `UPDATE public.addon_versions SET status = 'published', published_at = CURRENT_TIMESTAMP, published_by = $1 WHERE id = $2 RETURNING *`,
+          [actorName, versionId]
+        );
+        return r.rows[0];
+      });
+      if (!version) return sendError(res, 'Add-on version not found', 404, 'NOT_FOUND');
+      return sendSuccess(res, { version });
     }
-    const version = cat.publishAddonVersion(versionId, { actor: actorName, supersedeOverlapping: !!body.supersedeOverlapping });
+    const version = cat.publishAddonVersion(versionId, { actor: actorName, supersedeOverlapping: true });
     return sendSuccess(res, { version });
+  }
+
+  // POST /api/v1/catalogue/:kind/:id/archive (replaces hard-delete)
+  const archiveMatch = subPath.match(/^\/(packages|services|addons)\/([^/]+)\/archive$/);
+  if (method === 'POST' && archiveMatch) {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const kind = archiveMatch[1];
+    const entityId = decodeURIComponent(archiveMatch[2]);
+    if (usePg) {
+      const tbl = kind === 'packages' ? 'public.packages' : kind === 'services' ? 'public.services' : 'public.addons';
+      const verTbl = kind === 'packages' ? 'public.package_versions' : kind === 'services' ? 'public.service_versions' : 'public.addon_versions';
+      const fkCol = kind === 'packages' ? 'package_id' : kind === 'services' ? 'service_id' : 'addon_id';
+      const archived = await db.withTransaction(async (client) => {
+        const upd = await client.query(
+          `UPDATE ${tbl} SET is_active = FALSE, archived_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = $1 RETURNING *`,
+          [entityId]
+        );
+        if (!upd.rows[0]) return null;
+        await client.query(`UPDATE ${verTbl} SET status = 'retired' WHERE ${fkCol} = $1 AND status = 'published'`, [entityId]);
+        return upd.rows[0];
+      });
+      if (!archived) return sendError(res, 'Catalogue item not found', 404, 'NOT_FOUND');
+      return sendSuccess(res, { archived, persistenceMode: 'postgresql' });
+    }
+    return sendSuccess(res, { archived: { id: entityId, isActive: false } });
   }
 
   // POST /api/v1/catalogue/pricing/quote
@@ -423,6 +477,7 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
       panelCount: body.panelCount || null,
       coupon: body.coupon || null,
       manualOverride: body.manualOverride || null,
+      manualDiscount: body.manualDiscount || null,
       actorScope: scope,
       taxPolicy: effectiveTaxPolicy,
       solarPolicy: effectiveSolarPolicy,

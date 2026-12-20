@@ -415,7 +415,7 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
           zoneIds: row.zone_ids || [],
           effectiveFrom: row.effective_from,
           effectiveTo: row.effective_to,
-          taxDisplayMode: row.tax_display_mode || 'inclusive',
+          taxDisplayMode: row.tax_display_mode || 'exclusive',
           assetType: pj.assetType || 'vehicle',
           config: pj.planConfig || pj,
           pricing: {
