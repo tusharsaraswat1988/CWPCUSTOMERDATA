@@ -644,6 +644,293 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
     });
   }
 
+  const ALLOWED_BOOKING_TRANSITIONS = Object.freeze({
+    draft: ['quote_generated', 'pending_confirmation', 'confirmed', 'cancelled'],
+    quote_generated: ['pending_confirmation', 'confirmed', 'cancelled'],
+    pending_confirmation: ['confirmed', 'cancelled', 'failed'],
+    confirmed: ['scheduled', 'assigned', 'cancelled', 'failed'],
+    scheduled: ['assigned', 'in_progress', 'cancelled', 'failed'],
+    assigned: ['in_progress', 'scheduled', 'cancelled', 'failed'],
+    in_progress: ['completed', 'failed', 'cancelled'],
+    completed: [],
+    cancelled: [],
+    failed: ['scheduled'],
+  });
+
+  function resolveEffectiveBookingStatus(booking) {
+    return String(booking.booking_status || booking.status || 'confirmed');
+  }
+
+  async function recordBookingAudit(client, { bookingId, action, actor, beforeState, afterState }) {
+    await client.query(
+      `INSERT INTO public.audit_logs (entity_type, entity_id, action, changed_by, before_state, after_state)
+       VALUES ('booking', $1, $2, $3, $4::jsonb, $5::jsonb)`,
+      [String(bookingId), action, String(actor || 'system'), JSON.stringify(beforeState || null), JSON.stringify(afterState || null)]
+    );
+  }
+
+  async function checkAuditIdempotency(client, { bookingId, action, idempotencyKey }) {
+    if (!idempotencyKey) return false;
+    const dup = await client.query(
+      `SELECT id FROM public.audit_logs
+       WHERE entity_type = 'booking'
+         AND entity_id = $1
+         AND action = $2
+         AND after_state->>'idempotencyKey' = $3
+       LIMIT 1`,
+      [String(bookingId), action, String(idempotencyKey)]
+    );
+    return dup.rows.length > 0;
+  }
+
+  async function assignBookingStaffPg({
+    bookingId,
+    staff = null,
+    actor = 'admin',
+    idempotencyKey = null,
+    assertScope = null,
+  }) {
+    const staffId = staff && (staff.staffId || staff.id);
+    if (!staffId) {
+      throw createBookingError('staffId is required', 400, 'STAFF_REQUIRED');
+    }
+
+    return withTransaction(db, async (client) => {
+      await assertReady(client);
+      const cur = await client.query(`SELECT * FROM public.bookings WHERE id = $1 FOR UPDATE`, [bookingId]);
+      const booking = cur.rows[0];
+      if (!booking) throw createBookingError('Booking not found', 404, 'BOOKING_NOT_FOUND');
+      if (typeof assertScope === 'function') await assertScope(booking, client);
+
+      if (await checkAuditIdempotency(client, { bookingId, action: 'v1.booking.assign', idempotencyKey })) {
+        return { booking, idempotentReplay: true };
+      }
+
+      const currentStatus = resolveEffectiveBookingStatus(booking);
+      const allowed = ALLOWED_BOOKING_TRANSITIONS[currentStatus] || [];
+      if (!allowed.includes('assigned')) {
+        throw createBookingError(
+          `Cannot transition booking from '${currentStatus}' to 'assigned'`,
+          409,
+          'INVALID_STATE_TRANSITION'
+        );
+      }
+
+      const stRes = await client.query(
+        `SELECT id, name, city_id, is_active FROM public.staff WHERE id = $1 LIMIT 1`,
+        [staffId]
+      );
+      const staffRow = stRes.rows[0];
+      if (!staffRow || staffRow.is_active === false) {
+        throw createBookingError('Active staff member not found', 400, 'STAFF_NOT_FOUND');
+      }
+      if (booking.city_id && staffRow.city_id && String(staffRow.city_id) !== String(booking.city_id)) {
+        throw createBookingError('Cannot assign staff from a different city', 403, 'CROSS_CITY_STAFF_DENIED');
+      }
+
+      const upd = await client.query(
+        `UPDATE public.bookings
+         SET booking_status = 'assigned',
+             work_status = 'assigned',
+             assigned_dcc_staff_id = COALESCE(assigned_dcc_staff_id, $2),
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1
+         RETURNING *`,
+        [bookingId, staffRow.id]
+      );
+      const updatedBooking = upd.rows[0];
+
+      const occCur = await client.query(
+        `SELECT * FROM public.work_occurrences
+         WHERE booking_id = $1 AND work_status IN ('unassigned', 'assigned', 'rescheduled')
+         ORDER BY scheduled_date ASC
+         LIMIT 1
+         FOR UPDATE`,
+        [bookingId]
+      );
+      let occ = occCur.rows[0] || null;
+      if (occ) {
+        const occUpd = await client.query(
+          `UPDATE public.work_occurrences
+           SET assigned_staff_id = $2, work_status = 'assigned', updated_at = CURRENT_TIMESTAMP
+           WHERE id = $1
+           RETURNING *`,
+          [occ.id, staffRow.id]
+        );
+        occ = occUpd.rows[0];
+      } else {
+        const occIns = await client.query(
+          `INSERT INTO public.work_occurrences (
+             booking_id, customer_id, business_unit_id, city_id, zone_id,
+             scheduled_date, assigned_staff_id, work_status, contract_id
+           ) VALUES (
+             $1, $2, $3, $4, $5,
+             COALESCE($6::date, CURRENT_DATE), $7, 'assigned', $8
+           )
+           ON CONFLICT (booking_id, scheduled_date) DO UPDATE
+             SET assigned_staff_id = EXCLUDED.assigned_staff_id,
+                 work_status = 'assigned',
+                 updated_at = CURRENT_TIMESTAMP
+           RETURNING *`,
+          [
+            booking.id,
+            booking.customer_id,
+            booking.business_unit_id || null,
+            booking.city_id || null,
+            booking.zone_id || null,
+            booking.start_date || null,
+            staffRow.id,
+            booking.contract_id || null,
+          ]
+        );
+        occ = occIns.rows[0];
+      }
+
+      await client.query(
+        `INSERT INTO public.work_assignments (work_occurrence_id, staff_id, assignment_type, assigned_by)
+         VALUES ($1, $2, 'primary', $3)`,
+        [occ.id, staffRow.id, String(actor || 'admin')]
+      );
+
+      await recordBookingAudit(client, {
+        bookingId,
+        action: 'v1.booking.assign',
+        actor,
+        beforeState: { bookingStatus: currentStatus, workStatus: booking.work_status || null },
+        afterState: {
+          bookingStatus: 'assigned',
+          workStatus: 'assigned',
+          assignedStaffId: staffRow.id,
+          workOccurrenceId: occ.id,
+          idempotencyKey: idempotencyKey || null,
+        },
+      });
+
+      return { booking: updatedBooking, workOccurrence: occ, idempotentReplay: false };
+    });
+  }
+
+  async function startBookingWorkPg({
+    bookingId,
+    actor = 'staff',
+    idempotencyKey = null,
+    assertScope = null,
+  }) {
+    return withTransaction(db, async (client) => {
+      await assertReady(client);
+      const cur = await client.query(`SELECT * FROM public.bookings WHERE id = $1 FOR UPDATE`, [bookingId]);
+      const booking = cur.rows[0];
+      if (!booking) throw createBookingError('Booking not found', 404, 'BOOKING_NOT_FOUND');
+      if (typeof assertScope === 'function') await assertScope(booking, client);
+
+      if (await checkAuditIdempotency(client, { bookingId, action: 'v1.booking.start', idempotencyKey })) {
+        return { booking, idempotentReplay: true };
+      }
+
+      const currentStatus = resolveEffectiveBookingStatus(booking);
+      const allowed = ALLOWED_BOOKING_TRANSITIONS[currentStatus] || [];
+      if (!allowed.includes('in_progress')) {
+        throw createBookingError(
+          `Cannot transition booking from '${currentStatus}' to 'in_progress'`,
+          409,
+          'INVALID_STATE_TRANSITION'
+        );
+      }
+
+      const upd = await client.query(
+        `UPDATE public.bookings
+         SET booking_status = 'in_progress',
+             work_status = 'in_progress',
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1
+         RETURNING *`,
+        [bookingId]
+      );
+
+      await client.query(
+        `UPDATE public.work_occurrences
+         SET work_status = 'in_progress', updated_at = CURRENT_TIMESTAMP
+         WHERE booking_id = $1 AND work_status IN ('unassigned', 'assigned', 'rescheduled')`,
+        [bookingId]
+      );
+
+      await recordBookingAudit(client, {
+        bookingId,
+        action: 'v1.booking.start',
+        actor,
+        beforeState: { bookingStatus: currentStatus, workStatus: booking.work_status || null },
+        afterState: {
+          bookingStatus: 'in_progress',
+          workStatus: 'in_progress',
+          idempotencyKey: idempotencyKey || null,
+        },
+      });
+
+      return { booking: upd.rows[0], idempotentReplay: false };
+    });
+  }
+
+  async function completeBookingWorkPg({
+    bookingId,
+    actor = 'staff',
+    idempotencyKey = null,
+    assertScope = null,
+  }) {
+    return withTransaction(db, async (client) => {
+      await assertReady(client);
+      const cur = await client.query(`SELECT * FROM public.bookings WHERE id = $1 FOR UPDATE`, [bookingId]);
+      const booking = cur.rows[0];
+      if (!booking) throw createBookingError('Booking not found', 404, 'BOOKING_NOT_FOUND');
+      if (typeof assertScope === 'function') await assertScope(booking, client);
+
+      const currentStatus = resolveEffectiveBookingStatus(booking);
+      if (currentStatus === 'completed' || await checkAuditIdempotency(client, { bookingId, action: 'v1.booking.complete', idempotencyKey })) {
+        return { booking, idempotentReplay: true };
+      }
+
+      const allowed = ALLOWED_BOOKING_TRANSITIONS[currentStatus] || [];
+      if (!allowed.includes('completed')) {
+        throw createBookingError(
+          `Cannot transition booking from '${currentStatus}' to 'completed'`,
+          409,
+          'INVALID_STATE_TRANSITION'
+        );
+      }
+
+      const upd = await client.query(
+        `UPDATE public.bookings
+         SET status = 'completed',
+             booking_status = 'completed',
+             work_status = 'completed',
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1
+         RETURNING *`,
+        [bookingId]
+      );
+
+      await client.query(
+        `UPDATE public.work_occurrences
+         SET work_status = 'completed', updated_at = CURRENT_TIMESTAMP
+         WHERE booking_id = $1 AND work_status IN ('assigned', 'in_progress')`,
+        [bookingId]
+      );
+
+      await recordBookingAudit(client, {
+        bookingId,
+        action: 'v1.booking.complete',
+        actor,
+        beforeState: { bookingStatus: currentStatus, workStatus: booking.work_status || null },
+        afterState: {
+          bookingStatus: 'completed',
+          workStatus: 'completed',
+          idempotencyKey: idempotencyKey || null,
+        },
+      });
+
+      return { booking: upd.rows[0], idempotentReplay: false };
+    });
+  }
+
   return {
     checkReadiness,
     assertReady,
@@ -655,6 +942,9 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
     createBookingWithSlot,
     cancelBookingWithSlot,
     recordWorkOccurrenceOutcome,
+    assignBookingStaffPg,
+    startBookingWorkPg,
+    completeBookingWorkPg,
   };
 }
 

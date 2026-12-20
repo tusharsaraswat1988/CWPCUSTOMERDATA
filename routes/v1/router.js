@@ -18,6 +18,13 @@ const { handleNotificationsRoute } = require('./notificationsRouter');
 const { handleGeofenceRoute } = require('./geofenceRouter');
 const logger = require('../../lib/logger');
 const requestContext = require('../../lib/requestContext');
+const defaultDb = require('../../db');
+
+function resolveV1PgGuardMode() {
+  const raw = String(process.env.CWP_V1_PG_GUARD || '').trim().toLowerCase();
+  if (raw === 'off' || raw === 'warn' || raw === 'strict') return raw;
+  return process.env.NODE_ENV === 'production' ? 'warn' : 'off';
+}
 
 async function handleApiV1Request(req, res, parsedUrl, { resolveAuthContext, verifyCsrf, deps = {} } = {}) {
   const pathname = parsedUrl.pathname;
@@ -27,6 +34,26 @@ async function handleApiV1Request(req, res, parsedUrl, { resolveAuthContext, ver
 
   const method = String(req.method || 'GET').toUpperCase();
   const relPath = pathname.slice('/api/v1'.length); // e.g., /auth/session
+
+  // Env-flagged production guard for /api/v1 routers (warn/log-only by default in production; never process.exit)
+  const guardMode = resolveV1PgGuardMode();
+  if (guardMode !== 'off') {
+    const activeDb = deps.db || defaultDb;
+    const dbReady = activeDb && typeof activeDb.isConfigured === 'function' && activeDb.isConfigured();
+    const inMemOverride = Object.keys(deps || {}).filter((k) => k.endsWith('Engine') || k.endsWith('Service'));
+    if (!dbReady || inMemOverride.length > 0) {
+      logger.warn('v1_in_memory_guard', {
+        guardMode,
+        method,
+        pathname,
+        dbConfigured: Boolean(dbReady),
+        inMemoryDeps: inMemOverride
+      });
+      if (guardMode === 'strict' && !dbReady) {
+        return sendError(res, 'PostgreSQL is required for /api/v1 routes in strict guard mode', 503, 'PG_REQUIRED');
+      }
+    }
+  }
 
   try {
     const authContext = typeof resolveAuthContext === 'function' ? await resolveAuthContext(req) : null;

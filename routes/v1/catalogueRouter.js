@@ -8,6 +8,7 @@ const orgScopeService = require('../../services/orgScopeService');
 const catalogueService = require('../../services/catalogueService');
 const pricingService = require('../../services/pricingService');
 const entitlementService = require('../../services/entitlementService');
+const featureFlags = require('../../lib/featureFlags');
 const defaultDb = require('../../db');
 const { createCatalogueEntitlementsPgRepo } = require('../../db/repositories/catalogueEntitlementsPgRepo');
 
@@ -29,6 +30,117 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
   const catPg = usePg ? createCatalogueEntitlementsPgRepo({ db }) : null;
   const cat = deps.catalogueEngine || defaultCatalogueEngine;
   const ent = deps.entitlementEngine || defaultEntitlementEngine;
+
+  // GET /api/v1/catalogue/flags (read-only feature-flag status)
+  if (method === 'GET' && subPath === '/flags') {
+    orgScopeService.assertPermission(scope, 'org.read');
+    return sendSuccess(res, {
+      priceBookEnforced: featureFlags.isPriceBookEnforced(),
+      gstInQuotes: featureFlags.isGstInQuotesEnabled()
+    });
+  }
+
+  // GET /api/v1/catalogue/packages/:versionId/slabs or /services/:versionId/slabs
+  const getSlabsMatch = subPath.match(/^\/(packages|services)\/([^/]+)\/slabs$/);
+  if (method === 'GET' && getSlabsMatch) {
+    orgScopeService.assertPermission(scope, 'org.read');
+    const kind = getSlabsMatch[1];
+    const versionId = decodeURIComponent(getSlabsMatch[2]);
+    if (usePg) {
+      const col = kind === 'packages' ? 'package_version_id' : 'service_version_id';
+      const r = await db.query(
+        `SELECT * FROM public.solar_plan_slabs WHERE ${col} = $1 ORDER BY min_panels ASC`,
+        [versionId]
+      );
+      return sendSuccess(res, { slabs: r.rows, persistenceMode: 'postgresql' });
+    }
+    const map = kind === 'packages' ? cat.store.packageVersions : cat.store.serviceVersions;
+    const ver = map.get(versionId);
+    return sendSuccess(res, { slabs: ver?.solarSlabs || [] });
+  }
+
+  // PUT /api/v1/catalogue/packages/:versionId/slabs or /services/:versionId/slabs
+  const putSlabsMatch = subPath.match(/^\/(packages|services)\/([^/]+)\/slabs$/);
+  if (method === 'PUT' && putSlabsMatch) {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const kind = putSlabsMatch[1];
+    const versionId = decodeURIComponent(putSlabsMatch[2]);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const planConfig = body.planConfig ? catalogueService.validateSolarPackageConfig(body.planConfig) : null;
+    const slabs = catalogueService.validateSolarPlanSlabs(body.slabs);
+    const taxDisplayMode = body.taxDisplayMode === 'inclusive' ? 'inclusive' : body.taxDisplayMode === 'exclusive' ? 'exclusive' : null;
+    const effectiveFrom = body.effectiveFrom || null;
+    const effectiveTo = body.effectiveTo || null;
+
+    if (usePg) {
+      const tbl = kind === 'packages' ? 'public.package_versions' : 'public.service_versions';
+      const col = kind === 'packages' ? 'package_version_id' : 'service_version_id';
+      const saved = await db.withTransaction(async (client) => {
+        const cur = await client.query(`SELECT * FROM ${tbl} WHERE id = $1 FOR UPDATE`, [versionId]);
+        const row = cur.rows[0];
+        if (!row) return null;
+        if (row.status === 'published') {
+          const err = new Error('Published versions are immutable; create a new draft version to edit.');
+          err.statusCode = 409;
+          err.code = 'VERSION_IMMUTABLE';
+          throw err;
+        }
+        if (kind === 'packages') {
+          const nextPricing = { ...(row.pricing_json || {}), assetType: 'solar', ...(planConfig ? { planConfig } : {}) };
+          await client.query(
+            `UPDATE public.package_versions
+             SET pricing_json = $2::jsonb,
+                 validity_days = COALESCE($3, validity_days),
+                 tax_display_mode = COALESCE($4, tax_display_mode),
+                 effective_from = COALESCE($5, effective_from),
+                 effective_to = COALESCE($6, effective_to)
+             WHERE id = $1`,
+            [versionId, JSON.stringify(nextPricing), planConfig ? planConfig.validity_days : null, taxDisplayMode, effectiveFrom, effectiveTo]
+          );
+        } else {
+          await client.query(
+            `UPDATE public.service_versions
+             SET config_json = COALESCE($2::jsonb, config_json),
+                 tax_display_mode = COALESCE($3, tax_display_mode),
+                 effective_from = COALESCE($4, effective_from),
+                 effective_to = COALESCE($5, effective_to)
+             WHERE id = $1`,
+            [versionId, planConfig ? JSON.stringify(planConfig) : null, taxDisplayMode, effectiveFrom, effectiveTo]
+          );
+        }
+        await client.query(`DELETE FROM public.solar_plan_slabs WHERE ${col} = $1`, [versionId]);
+        const inserted = [];
+        for (const s of slabs) {
+          const ins = await client.query(
+            `INSERT INTO public.solar_plan_slabs (
+               ${col}, slab_label, min_panels, max_panels, per_panel_rate, requires_negotiated_quote, is_active
+             ) VALUES ($1, $2, $3, $4, $5, $6, TRUE)
+             RETURNING *`,
+            [
+              versionId,
+              s.slab_label || (s.max_panels ? `${s.min_panels}-${s.max_panels}` : `${s.min_panels}+`),
+              s.min_panels,
+              s.max_panels,
+              s.requires_negotiated_quote ? null : s.per_panel_rate,
+              Boolean(s.requires_negotiated_quote),
+            ]
+          );
+          inserted.push(ins.rows[0]);
+        }
+        return inserted;
+      });
+      if (!saved) return sendError(res, 'Catalogue version not found', 404, 'NOT_FOUND');
+      return sendSuccess(res, { slabs: saved, planConfig, persistenceMode: 'postgresql' });
+    }
+
+    const map = kind === 'packages' ? cat.store.packageVersions : cat.store.serviceVersions;
+    const ver = map.get(versionId);
+    if (!ver) return sendError(res, 'Catalogue version not found', 404, 'NOT_FOUND');
+    if (planConfig) ver.config = planConfig;
+    ver.solarSlabs = slabs;
+    if (taxDisplayMode) ver.taxDisplayMode = taxDisplayMode;
+    return sendSuccess(res, { slabs, planConfig });
+  }
 
   // GET /api/v1/catalogue/services
   if (method === 'GET' && subPath === '/services') {
@@ -123,12 +235,49 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
     const versionId = decodeURIComponent(pubPkgMatch[1]);
     const body = await readJsonBody(req);
     if (usePg) {
+      const curRes = await db.query(
+        `SELECT pv.*, p.name AS package_name
+         FROM public.package_versions pv
+         LEFT JOIN public.packages p ON p.id = pv.package_id
+         WHERE pv.id = $1 LIMIT 1`,
+        [versionId]
+      );
+      const curVer = curRes.rows[0];
+      if (!curVer) return sendError(res, 'Package version not found', 404, 'NOT_FOUND');
+
+      const pj = curVer.pricing_json || {};
+      const cfg = pj.planConfig || pj;
+      const isSolarPlan = Boolean(
+        cfg.plan_type || cfg.planType ||
+        (curVer.package_name && /solar/i.test(curVer.package_name))
+      );
+      if (isSolarPlan && (cfg.plan_type || cfg.planType || cfg.visits_count !== undefined || cfg.min_visit_charge !== undefined)) {
+        catalogueService.validateSolarPackageConfig(cfg);
+      }
+
+      const hasSlabsTbl = await db.query(`SELECT to_regclass('public.solar_plan_slabs') AS r`).catch(() => ({ rows: [{ r: null }] }));
+      if (hasSlabsTbl.rows[0]?.r) {
+        const slabsRes = await db.query(
+          `SELECT * FROM public.solar_plan_slabs WHERE package_version_id = $1 AND is_active = TRUE ORDER BY min_panels ASC`,
+          [versionId]
+        );
+        if (slabsRes.rows.length > 0) {
+          catalogueService.validateSolarPlanSlabs(slabsRes.rows);
+        }
+      }
+
       const r = await db.query(
         `UPDATE public.package_versions SET status = 'published', published_at = CURRENT_TIMESTAMP, published_by = $1 WHERE id = $2 RETURNING *`,
         [actorName, versionId]
       );
-      if (!r.rows[0]) return sendError(res, 'Package version not found', 404, 'NOT_FOUND');
       return sendSuccess(res, { version: r.rows[0] });
+    }
+    const memVer = cat.store.packageVersions.get(versionId);
+    if (memVer && memVer.assetType === 'solar' && memVer.config) {
+      catalogueService.validateSolarPackageConfig(memVer.config);
+      if (Array.isArray(memVer.solarSlabs) && memVer.solarSlabs.length > 0) {
+        catalogueService.validateSolarPlanSlabs(memVer.solarSlabs);
+      }
     }
     const version = cat.publishPackageVersion(versionId, { actor: actorName, supersedeOverlapping: !!body.supersedeOverlapping });
     return sendSuccess(res, { version });
@@ -196,6 +345,11 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
     let svcVer = null;
     let addonItems = [];
     let solarTiers = body.solarTiers || [];
+    let solarSlabs = body.solarSlabs || null;
+    let allowedApproverRoles = ['superadmin'];
+    const priceBookEnforced = featureFlags.isPriceBookEnforced();
+    const gstInQuotes = featureFlags.isGstInQuotesEnabled();
+
     if (usePg) {
       const loaded = await catPg.loadQuoteCatalogueEntities({
         packageVersionId: body.packageVersionId || null,
@@ -208,6 +362,23 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
       if (!solarTiers.length && loaded.solarTiers.length) {
         solarTiers = loaded.solarTiers;
       }
+      const hasSlabsTbl = await db.query(`SELECT to_regclass('public.solar_plan_slabs') AS r`).catch(() => ({ rows: [{ r: null }] }));
+      if (hasSlabsTbl.rows[0]?.r && (body.packageVersionId || body.serviceVersionId)) {
+        const sRes = await db.query(
+          `SELECT * FROM public.solar_plan_slabs
+           WHERE is_active = TRUE
+             AND (($1::uuid IS NOT NULL AND package_version_id = $1) OR ($2::uuid IS NOT NULL AND service_version_id = $2))
+           ORDER BY min_panels ASC`,
+          [body.packageVersionId || null, body.serviceVersionId || null]
+        );
+        if (sRes.rows.length > 0) solarSlabs = sRes.rows;
+      }
+      const roleSetting = await db.query(
+        `SELECT value FROM public.app_settings WHERE key = 'negotiated_quote_approver_roles' LIMIT 1`
+      ).catch(() => ({ rows: [] }));
+      if (Array.isArray(roleSetting.rows[0]?.value?.roles) && roleSetting.rows[0].value.roles.length > 0) {
+        allowedApproverRoles = roleSetting.rows[0].value.roles;
+      }
     } else {
       pkgVer = body.packageVersionId ? cat.store.packageVersions.get(body.packageVersionId) : null;
       svcVer = body.serviceVersionId ? cat.store.serviceVersions.get(body.serviceVersionId) : null;
@@ -215,6 +386,9 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
         version: cat.store.addonVersions.get(a.addonVersionId),
         quantity: a.quantity
       }));
+      if (!solarSlabs && (pkgVer?.solarSlabs || svcVer?.solarSlabs)) {
+        solarSlabs = pkgVer?.solarSlabs || svcVer?.solarSlabs;
+      }
     }
 
     const defaultSolarPolicy = pkgVer?.solarPolicyDefaults || {};
@@ -224,11 +398,25 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
       visitCount: body.solarPolicy?.visitCount ?? body.visitCount ?? defaultSolarPolicy.visitCount ?? 1
     };
 
+    // Never trust approver/approverRole from request body; pricingService derives them from actorScope
+    const negotiatedQuoteInput = body.negotiatedQuote
+      ? { amount: body.negotiatedQuote.amount, reason: body.negotiatedQuote.reason }
+      : null;
+
+    const effectiveTaxPolicy = gstInQuotes
+      ? (body.taxPolicy || { ratePct: 0, mode: 'exclusive' })
+      : { ratePct: 0, mode: 'exclusive' };
+
     const quote = pricingService.calculateQuote({
       packageVersion: pkgVer,
       serviceVersion: svcVer,
       addons: addonItems,
       solarTiers,
+      solarSlabs,
+      planConfig: pkgVer?.config || pkgVer?.config_json || svcVer?.config || svcVer?.config_json || null,
+      negotiatedQuote: negotiatedQuoteInput,
+      allowedApproverRoles,
+      priceBookEnforced,
       cityId: body.cityId || null,
       zoneId: body.zoneId || null,
       vehicleSegment: body.vehicleSegment || '5_seater',
@@ -236,11 +424,28 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
       coupon: body.coupon || null,
       manualOverride: body.manualOverride || null,
       actorScope: scope,
-      taxPolicy: body.taxPolicy || { ratePct: 0, mode: 'exclusive' },
+      taxPolicy: effectiveTaxPolicy,
       solarPolicy: effectiveSolarPolicy,
       clientSuppliedPrice: body.unitPrice ?? body.totalAmount ?? body.packagePrice
     });
-    return sendSuccess(res, { quote, persistenceMode: usePg ? 'postgresql' : 'memory' });
+
+    if (usePg && quote.solarMeta && quote.solarMeta.negotiatedQuote) {
+      await db.query(
+        `INSERT INTO public.audit_logs (entity_type, entity_id, action, changed_by, before_state, after_state)
+         VALUES ('pricing_quote', $1, 'v1.pricing.negotiated_quote', $2, NULL, $3::jsonb)`,
+        [
+          String(body.packageVersionId || body.serviceVersionId || 'quote'),
+          String(quote.solarMeta.negotiatedQuote.approver || actorName),
+          JSON.stringify({ ...quote.solarMeta.negotiatedQuote, panelCount: body.panelCount || null, totalAmount: quote.totalAmount })
+        ]
+      ).catch(() => {});
+    }
+
+    return sendSuccess(res, {
+      quote,
+      flags: { priceBookEnforced, gstInQuotes },
+      persistenceMode: usePg ? 'postgresql' : 'memory'
+    });
   }
 
   // GET /api/v1/catalogue/entitlements/customer/:customerId

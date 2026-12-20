@@ -9117,6 +9117,38 @@ async function handleHttpRequest(req, res) {
                   error: `totalAmount (₹${numTotal}) cannot be less than confirmed paid amount (₹${confirmedPaid}).`
                 }));
               }
+              const prevTotal = Number(existingBooking.total_amount || 0);
+              if (Math.abs(numTotal - prevTotal) > 0.001) {
+                const overrideReason = String(payload.reason || payload.priceOverrideReason || '').trim();
+                if (!overrideReason) {
+                  res.writeHead(400, { 'Content-Type': 'application/json' });
+                  return res.end(JSON.stringify({
+                    success: false,
+                    code: 'PRICE_OVERRIDE_REASON_REQUIRED',
+                    error: 'Changing totalAmount requires a reason (price override audit).'
+                  }));
+                }
+                const roleSetting = await repos.settings.get('negotiated_quote_approver_roles').catch(() => null);
+                const allowedRoles = Array.isArray(roleSetting?.roles) && roleSetting.roles.length > 0
+                  ? roleSetting.roles
+                  : ['superadmin'];
+                const actorRole = (adminScope && adminScope.role) || (adminSess && adminSess.role) || 'superadmin';
+                if (!(adminScope && adminScope.isSuperadmin) && !allowedRoles.includes(actorRole)) {
+                  res.writeHead(403, { 'Content-Type': 'application/json' });
+                  return res.end(JSON.stringify({
+                    success: false,
+                    code: 'PRICE_OVERRIDE_FORBIDDEN',
+                    error: `Role '${actorRole}' is not authorized to override booking price.`
+                  }));
+                }
+                updates._priceOverrideAudit = {
+                  beforeAmount: prevTotal,
+                  afterAmount: numTotal,
+                  reason: overrideReason,
+                  approver: (adminSess && (adminSess.username || adminSess.user)) || 'admin',
+                  approverRole: actorRole
+                };
+              }
               updates.totalAmount = numTotal;
             }
 
@@ -9225,7 +9257,8 @@ async function handleHttpRequest(req, res) {
                     startDate: bookingService.toYmdDate(row.start_date) || updates.startDate || null,
                     endDate: bookingService.toYmdDate(row.end_date) || updates.endDate || null,
                     status: row.status ?? updates.status ?? existingBooking.status,
-                    reason: payload.reason ? String(payload.reason).trim() : undefined
+                    reason: payload.reason ? String(payload.reason).trim() : undefined,
+                    priceOverride: updates._priceOverrideAudit || undefined
                   }
                 }, client);
               }
@@ -9399,6 +9432,24 @@ async function handleHttpRequest(req, res) {
               const unitPrice = Math.max(0, Number(catalogAddon.price ?? 0));
               addonsTotal += unitPrice * qty;
               resolvedAddons.push({ addonId: catalogAddon.id, quantity: qty, unitPrice });
+            }
+
+            // B2a Add-on Cap: total add-on units <= actual washes (DCC daily cleans excluded)
+            if (resolvedAddons.length > 0) {
+              const catalogueService = require('./services/catalogueService');
+              const actualWashCount = catalogueService.resolveActualWashCount({
+                items,
+                serviceCategory: svc ? svc.category : null
+              });
+              const totalAddonUnits = resolvedAddons.reduce((acc, a) => acc + Number(a.quantity || 0), 0);
+              if (actualWashCount !== null && totalAddonUnits > actualWashCount) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({
+                  success: false,
+                  code: 'ADDON_CAP_EXCEEDED',
+                  error: `Total add-on units (${totalAddonUnits}) cannot exceed actual wash count (${actualWashCount}). DCC daily cleans do not count as washes.`
+                }));
+              }
             }
 
             const nonDccCount = !pkg && svc && svc.category === 'solar' && resolvedSolarVisitCount

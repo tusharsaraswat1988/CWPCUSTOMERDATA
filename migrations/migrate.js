@@ -303,7 +303,55 @@ async function runMigration(options = {}) {
     let verifiedCount = 0;
     const driftWarnings = [];
 
-    for (const mig of migrations) {
+    const existingCountRes = await client.query('SELECT COUNT(*)::int AS cnt FROM meta.schema_migrations');
+    const existingMigrationCount = Number(existingCountRes.rows[0]?.cnt || 0);
+    const baselineMig = migrations.find((m) => m.version === '000');
+    const nonBaselineMigrations = migrations.filter((m) => m.version !== '000');
+
+    if (baselineMig && existingMigrationCount === 0) {
+      console.log(JSON.stringify({
+        event: 'migration_executing_baseline',
+        version: baselineMig.version,
+        file: baselineMig.file,
+        checksum: baselineMig.rawChecksum.slice(0, 12)
+      }));
+      const startTime = Date.now();
+      await client.query('BEGIN');
+      try {
+        await client.query(baselineMig.sqlContent);
+        await client.query(
+          `INSERT INTO meta.schema_migrations (version, name, checksum, applied_by)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (version) DO NOTHING`,
+          [baselineMig.version, baselineMig.file, baselineMig.rawChecksum, 'Automated Baseline Provisioner']
+        );
+        for (const m of nonBaselineMigrations) {
+          if (Number(m.version) <= 66) {
+            await client.query(
+              `INSERT INTO meta.schema_migrations (version, name, checksum, applied_by)
+               VALUES ($1, $2, $3, $4)
+               ON CONFLICT (version) DO NOTHING`,
+              [m.version, m.file, m.rawChecksum, 'Automated Baseline Provisioner']
+            );
+          }
+        }
+        await client.query('COMMIT');
+        appliedCount += 1;
+        console.log(JSON.stringify({
+          event: 'migration_baseline_applied',
+          version: baselineMig.version,
+          file: baselineMig.file,
+          durationMs: Date.now() - startTime
+        }));
+      } catch (e) {
+        try { await client.query('ROLLBACK'); } catch (_) {}
+        throw e;
+      }
+    } else if (baselineMig && existingMigrationCount > 0) {
+      console.log(`[Status]: Skipping ${baselineMig.file} (database already has ${existingMigrationCount} applied migrations).`);
+    }
+
+    for (const mig of nonBaselineMigrations) {
       const existing = await client.query('SELECT * FROM meta.schema_migrations WHERE version = $1', [mig.version]);
       if (existing.rows.length > 0) {
         const check = verifyAppliedMigrationChecksum(mig, existing.rows[0], { allowHistoricalDrift });

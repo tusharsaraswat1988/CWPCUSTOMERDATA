@@ -17,6 +17,7 @@ import {
   statusToneFor,
   useToast,
 } from '../components/ui';
+import SolarPriceBookPanel from './SolarPriceBookPanel';
 
 const DCC_FREQUENCIES = [
   { value: 'daily', label: 'Daily' },
@@ -154,6 +155,13 @@ export default function PricingPackagesPage() {
     queryFn: () => restRequest('/api/v1/catalogue/packages').catch(() => ({ packages: [] })),
     staleTime: 60_000,
   });
+
+  const flagsQuery = useQuery({
+    queryKey: ['catalogueFlags'],
+    queryFn: () => restRequest('/api/v1/catalogue/flags').catch(() => ({ priceBookEnforced: false, gstInQuotes: false })),
+    staleTime: 60_000,
+  });
+  const flagsData = flagsQuery.data || { priceBookEnforced: false, gstInQuotes: false };
 
   const packages = packagesQuery.data?.packages || packagesQuery.data?.data || [];
   const services = servicesQuery.data?.services || servicesQuery.data?.data || [];
@@ -525,16 +533,45 @@ export default function PricingPackagesPage() {
 
   return (
     <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-slate-100 border border-slate-200 text-xs text-slate-700">
+        <span className="font-semibold">B2 Feature Flags (Read-Only):</span>
+        <div className="flex flex-wrap gap-3">
+          <span>
+            <code>CWP_PRICE_BOOK_ENFORCED</code>:{' '}
+            <strong className={flagsData.priceBookEnforced ? 'text-emerald-700' : 'text-amber-700'}>
+              {flagsData.priceBookEnforced ? 'ON' : 'OFF (Legacy fallback active)'}
+            </strong>
+          </span>
+          <span>
+            <code>CWP_GST_IN_QUOTES</code>:{' '}
+            <strong className={flagsData.gstInQuotes ? 'text-emerald-700' : 'text-amber-700'}>
+              {flagsData.gstInQuotes ? 'ON' : 'OFF (Ex-GST totals)'}
+            </strong>
+          </span>
+        </div>
+      </div>
+
       <Tabs
         activeId={activeTab}
         onChange={setActiveTab}
         ariaLabel="Pricing and Packages Sections"
         tabs={[
           { id: 'packages', label: 'Packages & Plans', icon: 'inventory_2', badge: packages.length },
-          { id: 'solar', label: 'Solar Pricing Tiers', icon: 'solar_power', badge: solarTiers.length },
+          { id: 'solar_price_book', label: 'Solar Price Book', icon: 'table_chart' },
+          { id: 'solar', label: 'Solar Pricing Tiers (Legacy)', icon: 'solar_power', badge: solarTiers.length },
           { id: 'versions', label: 'Versions & City Scope', icon: 'layers', badge: flattenedVersions.length },
         ]}
       />
+
+      {activeTab === 'solar_price_book' && (
+        <SolarPriceBookPanel
+          packages={packages}
+          services={services}
+          versionedPackages={versionedPackages}
+          canManageCatalogue={canManageCatalogue}
+          canPublishCatalogue={canPublishCatalogue}
+        />
+      )}
 
       {activeTab === 'packages' && (
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

@@ -181,6 +181,9 @@ function run() {
           if (/SELECT current_database/.test(sql)) {
             return { rows: [{ current_database: 'neondb', current_user: 'mock', version: 'PostgreSQL 18' }] };
           }
+          if (/SELECT COUNT\(\*\)::int AS cnt FROM meta\.schema_migrations/.test(sql)) {
+            return { rows: [{ cnt: 66 }] };
+          }
           if (/SELECT \* FROM meta\.schema_migrations/.test(sql)) {
             const ver = params && params[0];
             const mig = require('../migrations/migrate').discoverMigrations().find(m => m.version === ver);
@@ -239,6 +242,27 @@ function run() {
       process.env = origEnv;
     }
   })();
+
+  // 4. B1.5(a): Explicit host allowlist (PROD_DB_HOSTS) & dev neondb recognition
+  {
+    const devNeondb = resolveDatabaseConfig('postgresql://u:p@ep-mute-breeze-bi93y919.c-5.ap-southeast-1.aws.neon.tech/neondb');
+    const devCls = startupSafety.classifyDatabaseTarget(devNeondb, { NODE_ENV: 'development' });
+    assert.strictEqual(devCls.classification, 'DEVELOPMENT');
+    assert.strictEqual(devCls.isProductionDb, false);
+
+    const customHost = resolveDatabaseConfig('postgresql://u:p@ep-custom-cluster-1.aws.neon.tech/neondb');
+    const unknownCls = startupSafety.classifyDatabaseTarget(customHost, { NODE_ENV: 'development' });
+    assert.strictEqual(unknownCls.classification, 'UNKNOWN');
+    assert.strictEqual(unknownCls.isProductionDb, false);
+
+    const allowlistedCls = startupSafety.classifyDatabaseTarget(customHost, {
+      NODE_ENV: 'development',
+      PROD_DB_HOSTS: 'ep-custom-cluster-1.aws.neon.tech'
+    });
+    assert.strictEqual(allowlistedCls.classification, 'PRODUCTION');
+    assert.strictEqual(allowlistedCls.isProductionDb, true);
+    console.log('PASS: B1.5(a) PROD_DB_HOSTS allowlist & dev neondb classification');
+  }
 }
 
 Promise.resolve(run()).catch((err) => {

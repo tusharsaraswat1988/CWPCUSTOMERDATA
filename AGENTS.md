@@ -48,3 +48,11 @@ If ownership cannot be verified:
 
 - `/admin` and `/admin/*` (and 302 redirects from `/admin-v2`, `/admin/v2`): served by `server.js` -> `public/admin-v2/index.html` (**Admin V2**).
 - `public/js/app.js` and `public/css/style.css`: **Legacy** portal scripts/styles (not loaded by `public/admin-v2/index.html`).
+
+## Database Safety & Environment Rules
+
+- `.env` is the **DEVELOPMENT** environment (`DATABASE_URL`, `DB_DEV_DATABASE_URL`, `DB_DEV_DATABASE_URL_UNPOOLED`, `TEST_DATABASE_URL`), pointing to the dev Neon branch (`ep-mute-breeze-bi93y919`, database `neondb`). Load them from `.env` for DB-DEV work.
+- `.env.prod.env` is **PRODUCTION**. Never read, open, print, or use it. Never run migrations, writes, or tests against production.
+- Before EVERY DB run (migrations, tests, scripts, local server): resolve the DB URL from env, print only the host, and assert it contains `ep-mute-breeze-bi93y919`. If the host contains `ep-gentle-flower` (production) or `ep-wild-wave` (stale), or is anything else, STOP and report; do not fall back to another variable.
+- Migrations run **only** via `DB_DEV_DATABASE_URL_UNPOOLED`. If it is missing in `.env`, stop and report instead of using the pooled URL.
+- Never print credentials or customer rows (use counts/aggregates only; mask personal data). Destructive changes (`DROP`/`TRUNCATE`/`DELETE` without `WHERE`) require owner approval even on DB-DEV.

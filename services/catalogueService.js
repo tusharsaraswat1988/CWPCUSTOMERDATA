@@ -106,6 +106,8 @@ function createCatalogueEngine(store = createInMemoryCatalogueStore()) {
     minQty = 1,
     maxQty = 10,
     validityDays = 30,
+    taxDisplayMode = 'exclusive',
+    solarSlabs = null,
     config = {},
     actor = 'admin'
   }) {
@@ -155,6 +157,8 @@ function createCatalogueEngine(store = createInMemoryCatalogueStore()) {
       minQty: Number(minQty) || 1,
       maxQty: Number(maxQty) || 10,
       validityDays: Number(validityDays) || 30,
+      taxDisplayMode: taxDisplayMode === 'inclusive' ? 'inclusive' : 'exclusive',
+      solarSlabs: Array.isArray(solarSlabs) ? JSON.parse(JSON.stringify(solarSlabs)) : null,
       config: JSON.parse(JSON.stringify(config || {})),
       createdBy: actor,
       createdAt: new Date().toISOString(),
@@ -276,14 +280,154 @@ function createCatalogueEngine(store = createInMemoryCatalogueStore()) {
   };
 }
 
+const SOLAR_PLAN_TYPES = Object.freeze(['one_time', '6_month', '12_month']);
+
+function validateSolarPackageConfig(config) {
+  if (!config || typeof config !== 'object' || Array.isArray(config)) {
+    throw createCatalogueError('Solar package config_json must be an object', 400, 'INVALID_SOLAR_PLAN_CONFIG');
+  }
+  const planType = config.plan_type || config.planType;
+  if (!SOLAR_PLAN_TYPES.includes(planType)) {
+    throw createCatalogueError(
+      `Invalid solar plan_type '${planType}'. Must be one of: ${SOLAR_PLAN_TYPES.join(', ')}`,
+      400,
+      'INVALID_SOLAR_PLAN_CONFIG'
+    );
+  }
+  const visitsCount = Number(config.visits_count ?? config.visitsCount);
+  if (!Number.isInteger(visitsCount) || visitsCount <= 0) {
+    throw createCatalogueError('Solar config_json.visits_count must be a positive integer', 400, 'INVALID_SOLAR_PLAN_CONFIG');
+  }
+  const validityDays = Number(config.validity_days ?? config.validityDays);
+  if (!Number.isInteger(validityDays) || validityDays <= 0) {
+    throw createCatalogueError('Solar config_json.validity_days must be a positive integer', 400, 'INVALID_SOLAR_PLAN_CONFIG');
+  }
+  const scheduleCfg = config.schedule_config ?? config.scheduleConfig;
+  if (!scheduleCfg || typeof scheduleCfg !== 'object' || Array.isArray(scheduleCfg)) {
+    throw createCatalogueError('Solar config_json.schedule_config must be an object', 400, 'INVALID_SOLAR_PLAN_CONFIG');
+  }
+  const minVisitCharge = Number(config.min_visit_charge ?? config.minVisitCharge);
+  if (!Number.isFinite(minVisitCharge) || minVisitCharge < 0) {
+    throw createCatalogueError('Solar config_json.min_visit_charge must be a non-negative number', 400, 'INVALID_SOLAR_PLAN_CONFIG');
+  }
+  return {
+    plan_type: planType,
+    visits_count: visitsCount,
+    validity_days: validityDays,
+    schedule_config: scheduleCfg,
+    min_visit_charge: minVisitCharge,
+  };
+}
+
+function validateSolarPlanSlabs(slabs) {
+  if (!Array.isArray(slabs) || slabs.length === 0) {
+    throw createCatalogueError('At least one solar panel slab is required', 400, 'INVALID_SOLAR_SLABS');
+  }
+  const sorted = slabs
+    .map((s) => ({
+      slab_label: String(s.slab_label || s.slabLabel || '').trim() || null,
+      min_panels: Number(s.min_panels ?? s.minPanels),
+      max_panels: (s.max_panels === null || s.max_panels === undefined || s.max_panels === '') &&
+                  (s.maxPanels === null || s.maxPanels === undefined || s.maxPanels === '')
+        ? null
+        : Number(s.max_panels ?? s.maxPanels),
+      per_panel_rate: (s.per_panel_rate === null || s.per_panel_rate === undefined || s.per_panel_rate === '') &&
+                      (s.perPanelRate === null || s.perPanelRate === undefined || s.perPanelRate === '')
+        ? null
+        : Number(s.per_panel_rate ?? s.perPanelRate),
+      requires_negotiated_quote: Boolean(s.requires_negotiated_quote ?? s.requiresNegotiatedQuote),
+    }))
+    .sort((a, b) => a.min_panels - b.min_panels);
+
+  if (!Number.isInteger(sorted[0].min_panels) || sorted[0].min_panels !== 1) {
+    throw createCatalogueError('Solar slabs must start at min_panels = 1 with no leading gap', 400, 'INVALID_SOLAR_SLABS');
+  }
+
+  for (let i = 0; i < sorted.length; i++) {
+    const cur = sorted[i];
+    if (!Number.isInteger(cur.min_panels) || cur.min_panels < 1) {
+      throw createCatalogueError(`Slab ${i + 1}: min_panels must be an integer >= 1`, 400, 'INVALID_SOLAR_SLABS');
+    }
+    if (cur.max_panels !== null) {
+      if (!Number.isInteger(cur.max_panels) || cur.max_panels < cur.min_panels) {
+        throw createCatalogueError(`Slab ${i + 1}: max_panels must be >= min_panels`, 400, 'INVALID_SOLAR_SLABS');
+      }
+    } else if (i !== sorted.length - 1) {
+      throw createCatalogueError('Only the final solar slab may have max_panels = null (unbounded)', 400, 'INVALID_SOLAR_SLABS');
+    }
+    if (!cur.requires_negotiated_quote) {
+      if (cur.per_panel_rate === null || !Number.isFinite(cur.per_panel_rate) || cur.per_panel_rate < 0) {
+        throw createCatalogueError(`Slab ${i + 1}: per_panel_rate must be >= 0 unless requires_negotiated_quote is true`, 400, 'INVALID_SOLAR_SLABS');
+      }
+    }
+    if (i > 0) {
+      const prev = sorted[i - 1];
+      if (cur.min_panels <= prev.max_panels) {
+        throw createCatalogueError(
+          `Solar slabs overlap: slab ${i} ends at ${prev.max_panels}, slab ${i + 1} starts at ${cur.min_panels}`,
+          400,
+          'INVALID_SOLAR_SLABS'
+        );
+      }
+      if (cur.min_panels !== prev.max_panels + 1) {
+        throw createCatalogueError(
+          `Solar slab gap detected between ${prev.max_panels} and ${cur.min_panels}`,
+          400,
+          'INVALID_SOLAR_SLABS'
+        );
+      }
+    }
+  }
+  return sorted;
+}
+
+function resolveActualWashCount({ items = [], serviceCategory = null } = {}) {
+  if (Array.isArray(items) && items.length > 0) {
+    let washes = 0;
+    let hasCarOrDcc = false;
+    for (const it of items) {
+      const cat = String(it.service_category || it.category || '').toLowerCase();
+      if (cat === 'dcc' || cat === 'car_wash' || cat === 'detailing') hasCarOrDcc = true;
+      // DCC daily cleans do NOT count as washes
+      if (cat === 'car_wash') {
+        washes += Math.max(1, parseInt(it.quantity || 1, 10));
+      }
+    }
+    return hasCarOrDcc ? washes : null;
+  }
+  const cat = String(serviceCategory || '').toLowerCase();
+  if (cat === 'car_wash') return 1;
+  if (cat === 'dcc') return 0;
+  return null;
+}
+
+function validateAddonCap({ totalAddonUnits = 0, washCount = null } = {}) {
+  if (washCount === null || washCount === undefined) return true;
+  const units = Number(totalAddonUnits || 0);
+  const maxWashes = Number(washCount || 0);
+  if (units > maxWashes) {
+    throw createCatalogueError(
+      `Total add-on units (${units}) cannot exceed actual wash count (${maxWashes}). DCC daily cleans do not count as washes.`,
+      400,
+      'ADDON_CAP_EXCEEDED'
+    );
+  }
+  return true;
+}
+
 module.exports = {
   SERVICE_CATEGORIES,
   SERVICE_MODELS,
   VERSION_STATUSES,
+  SOLAR_PLAN_TYPES,
   createCatalogueError,
   validateEffectiveDates,
   isWithinEffectiveWindow,
   isAvailableInLocation,
+  validateSolarPackageConfig,
+  validateSolarPlanSlabs,
+  resolveActualWashCount,
+  validateAddonCap,
   createInMemoryCatalogueStore,
   createCatalogueEngine
 };

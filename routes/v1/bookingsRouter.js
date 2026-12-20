@@ -39,26 +39,53 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     orgScopeService.assertPermission(scope, 'org.read');
     if (usePg) {
       await bookingPg.assertReady();
+      const rawLimit = query && query.get('limit') ? Number(query.get('limit')) : 250;
+      const rawOffset = query && query.get('offset') ? Number(query.get('offset')) : 0;
+      const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(500, Math.floor(rawLimit)) : 250;
+      const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0;
+
+      const where = [];
+      const params = [];
+      if (!scope.isSuperadmin) {
+        if (scope.role === 'customer') {
+          params.push(scope.customerId || null);
+          where.push(`b.customer_id = $${params.length}`);
+        } else {
+          if (scope.businessUnitIds && scope.businessUnitIds.size > 0) {
+            params.push(Array.from(scope.businessUnitIds).map(String));
+            where.push(`(c.business_unit_id IS NULL OR c.business_unit_id::text = ANY($${params.length}::text[]))`);
+          }
+          if (scope.cityIds && scope.cityIds.size > 0) {
+            params.push(Array.from(scope.cityIds).map(String));
+            where.push(`(c.city_id IS NULL OR c.city_id::text = ANY($${params.length}::text[]))`);
+          }
+        }
+      }
+      const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+      const countRes = await db.query(
+        `SELECT COUNT(*)::int AS total_count
+         FROM public.bookings b
+         LEFT JOIN public.customers c ON c.id = b.customer_id
+         ${whereSql}`,
+        params
+      );
+      const totalCount = Number(countRes.rows[0]?.total_count || 0);
       const r = await db.query(
         `SELECT b.*, c.name AS customer_name, c.phone AS customer_phone,
                 c.business_unit_id, c.city_id, c.zone_id
          FROM public.bookings b
          LEFT JOIN public.customers c ON c.id = b.customer_id
-         ORDER BY b.created_at DESC LIMIT 250`
+         ${whereSql}
+         ORDER BY b.created_at DESC
+         LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        [...params, limit, offset]
       );
-      const scopedRows = scope.isSuperadmin
-        ? r.rows
-        : r.rows.filter((row) => {
-            if (scope.role === 'customer') return scope.customerId && String(row.customer_id) === String(scope.customerId);
-            if (scope.businessUnitIds && scope.businessUnitIds.size > 0 && row.business_unit_id && !scope.businessUnitIds.has(String(row.business_unit_id))) {
-              return false;
-            }
-            if (scope.cityIds && scope.cityIds.size > 0 && row.city_id && !scope.cityIds.has(String(row.city_id))) {
-              return false;
-            }
-            return true;
-          });
-      return sendSuccess(res, { bookings: scopedRows, persistenceMode: 'postgresql' });
+      return sendSuccess(res, {
+        bookings: r.rows,
+        totalCount,
+        pagination: { limit, offset, totalCount },
+        persistenceMode: 'postgresql'
+      });
     }
     return sendSuccess(res, { bookings: Array.from(bookings.store?.bookings?.values?.() || []) });
   }
@@ -592,6 +619,22 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
       if (!scope.isSuperadmin && !body.businessUnitId && !body.cityId && scope.cityIds && scope.cityIds.size > 0) {
         orgScopeService.assertCityAccess(scope, null, null);
       }
+      if (Array.isArray(body.addons) && body.addons.length > 0) {
+        const catalogueService = require('../../services/catalogueService');
+        const totalAddonUnits = body.addons.reduce((acc, a) => acc + Math.max(1, parseInt(a.quantity || 1, 10)), 0);
+        let washCount = null;
+        if (body.packageId) {
+          const piRes = await db.query(
+            `SELECT pi.quantity, s.category FROM public.package_items pi JOIN public.services s ON s.id = pi.service_id WHERE pi.package_id = $1`,
+            [body.packageId]
+          ).catch(() => ({ rows: [] }));
+          if (piRes.rows.length > 0) washCount = catalogueService.resolveActualWashCount({ items: piRes.rows });
+        } else if (body.serviceId) {
+          const sRes = await db.query(`SELECT category FROM public.services WHERE id = $1 LIMIT 1`, [body.serviceId]).catch(() => ({ rows: [] }));
+          if (sRes.rows[0]) washCount = catalogueService.resolveActualWashCount({ serviceCategory: sRes.rows[0].category });
+        }
+        catalogueService.validateAddonCap({ totalAddonUnits, washCount });
+      }
       const result = await bookingPg.createBookingWithSlot({
         ...body,
         idempotencyKey,
@@ -615,6 +658,29 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     orgScopeService.assertPermission(scope, 'ops.bookings.manage');
     const bookingId = decodeURIComponent(assignMatch[1]);
     const body = await readJsonBody(req);
+    const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
+    if (usePg) {
+      const result = await bookingPg.assignBookingStaffPg({
+        bookingId,
+        staff: body.staff || (body.staffId ? { id: body.staffId } : null),
+        actor: actorName,
+        idempotencyKey,
+        assertScope: async (booking, client) => {
+          if (scope.isSuperadmin) return true;
+          const custRes = await client.query(
+            'SELECT business_unit_id, city_id FROM public.customers WHERE id = $1 LIMIT 1',
+            [booking.customer_id]
+          );
+          const cust = custRes.rows[0];
+          if (cust && cust.business_unit_id) orgScopeService.assertBusinessUnitAccess(scope, cust.business_unit_id);
+          if (cust && cust.city_id && ['city_manager', 'supervisor', 'cleaner'].includes(scope.role)) {
+            orgScopeService.assertCityAccess(scope, cust.city_id, cust.business_unit_id || null);
+          }
+          return true;
+        }
+      });
+      return sendSuccess(res, { ...result, persistenceMode: 'postgresql' });
+    }
     const booking = bookings.assignStaff(bookingId, body.staff, { actor: actorName, scope });
     return sendSuccess(res, { booking });
   }
@@ -624,6 +690,32 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
   if (method === 'POST' && startMatch) {
     orgScopeService.assertPermission(scope, 'ops.work.execute');
     const bookingId = decodeURIComponent(startMatch[1]);
+    const body = await readJsonBody(req).catch(() => ({}));
+    const idempotencyKey = (req.headers && req.headers['idempotency-key']) || (body && body.idempotencyKey) || null;
+    if (usePg) {
+      const result = await bookingPg.startBookingWorkPg({
+        bookingId,
+        actor: actorName,
+        idempotencyKey,
+        assertScope: async (booking, client) => {
+          if (scope.isSuperadmin) return true;
+          const custRes = await client.query(
+            'SELECT business_unit_id, city_id, zone_id FROM public.customers WHERE id = $1 LIMIT 1',
+            [booking.customer_id]
+          );
+          const cust = custRes.rows[0] || {};
+          orgScopeService.assertWorkAccess(scope, {
+            id: booking.id,
+            assigned_staff_id: booking.assigned_dcc_staff_id || null,
+            business_unit_id: booking.business_unit_id || cust.business_unit_id || null,
+            city_id: booking.city_id || cust.city_id || null,
+            zone_id: booking.zone_id || cust.zone_id || null
+          });
+          return true;
+        }
+      });
+      return sendSuccess(res, { ...result, persistenceMode: 'postgresql' });
+    }
     const booking = bookings.startWork(bookingId, { actorScope: scope });
     return sendSuccess(res, { booking });
   }
@@ -633,8 +725,32 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
   if (method === 'POST' && completeMatch) {
     orgScopeService.assertPermission(scope, 'ops.work.execute');
     const bookingId = decodeURIComponent(completeMatch[1]);
-    const body = await readJsonBody(req);
-    const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
+    const body = await readJsonBody(req).catch(() => ({}));
+    const idempotencyKey = (req.headers && req.headers['idempotency-key']) || (body && body.idempotencyKey) || null;
+    if (usePg) {
+      const result = await bookingPg.completeBookingWorkPg({
+        bookingId,
+        actor: actorName,
+        idempotencyKey,
+        assertScope: async (booking, client) => {
+          if (scope.isSuperadmin) return true;
+          const custRes = await client.query(
+            'SELECT business_unit_id, city_id, zone_id FROM public.customers WHERE id = $1 LIMIT 1',
+            [booking.customer_id]
+          );
+          const cust = custRes.rows[0] || {};
+          orgScopeService.assertWorkAccess(scope, {
+            id: booking.id,
+            assigned_staff_id: booking.assigned_dcc_staff_id || null,
+            business_unit_id: booking.business_unit_id || cust.business_unit_id || null,
+            city_id: booking.city_id || cust.city_id || null,
+            zone_id: booking.zone_id || cust.zone_id || null
+          });
+          return true;
+        }
+      });
+      return sendSuccess(res, { ...result, persistenceMode: 'postgresql' });
+    }
     const result = bookings.completeWork(bookingId, { idempotencyKey, actor: actorName, actorScope: scope });
     return sendSuccess(res, result);
   }

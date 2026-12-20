@@ -156,22 +156,26 @@ export async function restRequest(path, { method = 'GET', body, signal, skipUnau
 
   const data = await parseResponse(res);
 
+  const errObj = data?.error && typeof data.error === 'object' ? data.error : null;
+  const errMsg = (typeof data?.error === 'string' ? data.error : errObj?.message) || data?.message;
+  const errCode = errObj?.code || data?.code || null;
+
   if (res.status === 401 || res.status === 403 || data?.unauthorized === true) {
     if (!skipUnauthorizedHandler && res.status === 401) {
-      notifyUnauthorized(data?.error || 'Admin session expired.');
+      notifyUnauthorized(errMsg || 'Admin session expired.');
     }
-    throw new ApiError(data?.error || `Forbidden (${res.status})`, {
+    throw new ApiError(errMsg || `Forbidden (${res.status})`, {
       status: res.status,
-      code: data?.code || 'FORBIDDEN',
+      code: errCode || 'FORBIDDEN',
       data,
       unauthorized: res.status === 401,
     });
   }
 
   if (!res.ok || data?.success === false) {
-    throw new ApiError(data?.error || data?.message || `Request failed (${res.status})`, {
+    throw new ApiError(errMsg || `Request failed (${res.status})`, {
       status: res.status,
-      code: data?.code || null,
+      code: errCode,
       data,
     });
   }

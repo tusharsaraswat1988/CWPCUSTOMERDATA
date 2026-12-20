@@ -241,7 +241,9 @@ export default function BookingsPage() {
   const [selectedBooking, setSelectedBooking] = useState(null);
   const [historyModalTarget, setHistoryModalTarget] = useState(null);
   const [editModalBooking, setEditModalBooking] = useState(null);
-  const [editForm, setEditForm] = useState({ status: 'active', frequency: '', startDate: '', endDate: '', notes: '', reason: '' });
+  const [editForm, setEditForm] = useState({ status: 'active', frequency: '', startDate: '', endDate: '', totalAmount: '', notes: '', reason: '' });
+  const [editError, setEditError] = useState(null);
+  const [createError, setCreateError] = useState(null);
 
   const [cancelBookingTarget, setCancelBookingTarget] = useState(null);
   const [cancelForm, setCancelForm] = useState({ reason: '', remarks: '', settlementMode: 'keep', settledAmount: '' });
@@ -562,6 +564,7 @@ export default function BookingsPage() {
   const updateBookingMutation = useMutation({
     mutationFn: (body) => postAction('updateBooking', body),
     onSuccess: (res) => {
+      setEditError(null);
       toast.success('Booking updated in PostgreSQL.');
       queryClient.invalidateQueries({ queryKey: ['bookings'] });
       if (selectedBooking && res?.booking && selectedBooking.id === res.booking.id) {
@@ -569,7 +572,13 @@ export default function BookingsPage() {
       }
       setEditModalBooking(null);
     },
-    onError: (err) => toast.error(err?.message || 'Failed to update booking'),
+    onError: (err) => {
+      const msg = err?.code === 'PRICE_OVERRIDE_FORBIDDEN' || err?.status === 403
+        ? `Role denied: ${err?.message || 'Your role is not permitted to override booking price.'}`
+        : (err?.message || 'Failed to update booking');
+      setEditError(msg);
+      toast.error(msg);
+    },
   });
 
   const cancelBookingMutation = useMutation({
@@ -654,12 +663,19 @@ export default function BookingsPage() {
   const createBookingMutation = useMutation({
     mutationFn: (body) => postAction('createBooking', body),
     onSuccess: () => {
+      setCreateError(null);
       toast.success('Booking created in PostgreSQL (server-side pricing applied).');
       queryClient.invalidateQueries({ queryKey: ['bookings'] });
       queryClient.invalidateQueries({ queryKey: ['unassigned-dcc-vehicles'] });
       setCreateOpen(false);
     },
-    onError: (err) => toast.error(err?.message || 'Failed to create booking'),
+    onError: (err) => {
+      const msg = err?.code === 'ADDON_CAP_EXCEEDED'
+        ? `Add-on limit exceeded: ${err.message}`
+        : (err?.message || 'Failed to create booking');
+      setCreateError(msg);
+      toast.error(msg);
+    },
   });
 
   const saveCalendarConfigMutation = useMutation({
@@ -733,12 +749,14 @@ export default function BookingsPage() {
   });
 
   const openEditModal = (booking) => {
+    setEditError(null);
     setEditModalBooking(booking);
     setEditForm({
       status: booking.status || 'active',
       frequency: booking.frequency || '',
       startDate: extractIstDate(booking.start_date) || '',
       endDate: extractIstDate(booking.end_date) || '',
+      totalAmount: booking.total_amount !== undefined && booking.total_amount !== null ? String(booking.total_amount) : '',
       notes: booking.notes || '',
       reason: '',
     });
@@ -2239,17 +2257,27 @@ export default function BookingsPage() {
             <Button
               variant="primary"
               loading={updateBookingMutation.isPending}
-              onClick={() =>
+              onClick={() => {
+                const origTotal = Number(editModalBooking?.total_amount ?? 0);
+                const nextTotal = editForm.totalAmount === '' ? origTotal : Number(editForm.totalAmount);
+                const priceChanged = Number.isFinite(nextTotal) && Math.abs(nextTotal - origTotal) > 0.001;
+                if (priceChanged && !String(editForm.reason || '').trim()) {
+                  const msg = 'Changing booking price requires an audit reason.';
+                  setEditError(msg);
+                  return toast.error(msg);
+                }
+                setEditError(null);
                 updateBookingMutation.mutate({
                   bookingId: editModalBooking.id,
                   status: editForm.status,
                   frequency: editForm.frequency || null,
                   startDate: editForm.startDate || undefined,
                   endDate: editForm.endDate || null,
+                  ...(priceChanged ? { totalAmount: nextTotal } : {}),
                   notes: editForm.notes,
                   reason: editForm.reason || undefined,
-                })
-              }
+                });
+              }}
             >
               Save Changes
             </Button>
@@ -2293,16 +2321,32 @@ export default function BookingsPage() {
               onChange={(val) => setEditForm((f) => ({ ...f, endDate: val }))}
             />
           </div>
+          <Input
+            label="Total Amount (₹ — changing requires Reason & permitted role)"
+            type="number"
+            min="0"
+            value={editForm.totalAmount}
+            onChange={(e) => setEditForm((f) => ({ ...f, totalAmount: e.target.value }))}
+          />
           <Textarea
             label="Notes"
             value={editForm.notes}
             onChange={(e) => setEditForm((f) => ({ ...f, notes: e.target.value }))}
           />
           <Input
-            label="Audit Reason (if pausing/closing)"
+            label={
+              editModalBooking && Math.abs(Number(editForm.totalAmount || 0) - Number(editModalBooking.total_amount || 0)) > 0.001
+                ? 'Audit Reason (Required for price change)'
+                : 'Audit Reason (if pausing/closing/price change)'
+            }
             value={editForm.reason}
             onChange={(e) => setEditForm((f) => ({ ...f, reason: e.target.value }))}
           />
+          {editError && (
+            <div role="alert" className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs font-medium">
+              {editError}
+            </div>
+          )}
         </div>
       </Dialog>
 
@@ -2660,6 +2704,11 @@ export default function BookingsPage() {
         }
       >
         <form onSubmit={handleSubmitCreateBooking} className="space-y-3">
+          {createError && (
+            <div role="alert" className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs font-medium">
+              {createError}
+            </div>
+          )}
           <Input
             label="Search Customer"
             placeholder="Search by customer name, phone number, or vehicle reg…"

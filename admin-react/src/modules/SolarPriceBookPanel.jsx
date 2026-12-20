@@ -1,0 +1,685 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Button, Card, StatusBadge, useToast } from '../components/ui';
+import { restRequest } from '../lib/apiClient';
+
+function validateSlabsClient(slabs) {
+  if (!Array.isArray(slabs) || slabs.length === 0) {
+    return 'At least one panel slab is required.';
+  }
+  const parsed = slabs.map((s, idx) => ({
+    idx,
+    min_panels: s.min_panels === '' ? NaN : Number(s.min_panels),
+    max_panels: s.max_panels === '' || s.max_panels === null ? null : Number(s.max_panels),
+    per_panel_rate: s.per_panel_rate === '' || s.per_panel_rate === null ? null : Number(s.per_panel_rate),
+    requires_negotiated_quote: Boolean(s.requires_negotiated_quote),
+  }));
+  const sorted = [...parsed].sort((a, b) => a.min_panels - b.min_panels);
+
+  if (!Number.isInteger(sorted[0].min_panels) || sorted[0].min_panels !== 1) {
+    return 'Slabs must start at min_panels = 1 with no leading gap.';
+  }
+  for (let i = 0; i < sorted.length; i++) {
+    const cur = sorted[i];
+    if (!Number.isInteger(cur.min_panels) || cur.min_panels < 1) {
+      return `Row ${cur.idx + 1}: min_panels must be an integer >= 1.`;
+    }
+    if (cur.max_panels !== null) {
+      if (!Number.isInteger(cur.max_panels) || cur.max_panels < cur.min_panels) {
+        return `Row ${cur.idx + 1}: max_panels must be >= min_panels.`;
+      }
+    } else if (i !== sorted.length - 1) {
+      return 'Only the final slab may leave max_panels blank (unbounded).';
+    }
+    if (!cur.requires_negotiated_quote) {
+      if (cur.per_panel_rate === null || !Number.isFinite(cur.per_panel_rate) || cur.per_panel_rate < 0) {
+        return `Row ${cur.idx + 1}: per_panel_rate is required (>= 0) unless Negotiated Quote is checked.`;
+      }
+    }
+    if (i > 0) {
+      const prev = sorted[i - 1];
+      if (cur.min_panels <= prev.max_panels) {
+        return `Overlap detected: slab ending at ${prev.max_panels} overlaps with slab starting at ${cur.min_panels}.`;
+      }
+      if (cur.min_panels !== prev.max_panels + 1) {
+        return `Gap detected between ${prev.max_panels} and ${cur.min_panels} panels (expected ${prev.max_panels + 1}).`;
+      }
+    }
+  }
+  return null;
+}
+
+export default function SolarPriceBookPanel({
+  packages = [],
+  services = [],
+  versionedPackages = [],
+  canManageCatalogue = false,
+  canPublishCatalogue = false,
+}) {
+  const queryClient = useQueryClient();
+  const toast = useToast();
+
+  const solarPackages = useMemo(
+    () => packages.filter((p) => p.includes_solar || /solar/i.test(p.name || '')),
+    [packages]
+  );
+  const solarServices = useMemo(
+    () => services.filter((s) => s.category === 'solar' || /solar/i.test(s.name || '')),
+    [services]
+  );
+
+  const [targetKind, setTargetKind] = useState('packages'); // 'packages' | 'services'
+  const [selectedEntityId, setSelectedEntityId] = useState('');
+  const [selectedVersionId, setSelectedVersionId] = useState('');
+
+  // Zero pre-filled rates
+  const [planForm, setPlanForm] = useState({
+    plan_type: 'one_time',
+    visits_count: '1',
+    validity_days: '30',
+    schedule_interval: 'once',
+    min_visit_charge: '',
+    tax_display_mode: 'exclusive',
+    effectiveFrom: '',
+    effectiveTo: '',
+  });
+  const [slabs, setSlabs] = useState([
+    { slab_label: '', min_panels: '1', max_panels: '', per_panel_rate: '', requires_negotiated_quote: false },
+  ]);
+
+  // Quote tester state
+  const [quotePanels, setQuotePanels] = useState('10');
+  const [quoteResult, setQuoteResult] = useState(null);
+  const [quoteError, setQuoteError] = useState(null);
+  const [negAmount, setNegAmount] = useState('');
+  const [negReason, setNegReason] = useState('');
+
+  const versionedServicesQuery = useQuery({
+    queryKey: ['catalogueServiceVersions'],
+    queryFn: () => restRequest('/api/v1/catalogue/services').catch(() => ({ services: [] })),
+    staleTime: 60_000,
+  });
+  const versionedServices = versionedServicesQuery.data?.services || [];
+
+  const availableEntities = targetKind === 'packages' ? solarPackages : solarServices;
+
+  useEffect(() => {
+    if (!selectedEntityId && availableEntities.length > 0) {
+      setSelectedEntityId(availableEntities[0].id);
+    }
+  }, [availableEntities, selectedEntityId]);
+
+  const versionsForSelected = useMemo(() => {
+    const list = targetKind === 'packages' ? versionedPackages : versionedServices;
+    const match = list.find((e) => String(e.id) === String(selectedEntityId));
+    return Array.isArray(match?.versions) ? match.versions : [];
+  }, [targetKind, versionedPackages, versionedServices, selectedEntityId]);
+
+  useEffect(() => {
+    if (versionsForSelected.length > 0) {
+      const stillValid = versionsForSelected.some((v) => String(v.id) === String(selectedVersionId));
+      if (!stillValid) {
+        const draft = versionsForSelected.find((v) => v.status === 'draft');
+        setSelectedVersionId((draft || versionsForSelected[0]).id);
+      }
+    } else {
+      setSelectedVersionId('');
+    }
+  }, [versionsForSelected, selectedVersionId]);
+
+  const activeVersion = useMemo(
+    () => versionsForSelected.find((v) => String(v.id) === String(selectedVersionId)) || null,
+    [versionsForSelected, selectedVersionId]
+  );
+
+  const slabsQuery = useQuery({
+    queryKey: ['solarPlanSlabs', targetKind, selectedVersionId],
+    enabled: Boolean(selectedVersionId),
+    queryFn: () => restRequest(`/api/v1/catalogue/${targetKind}/${encodeURIComponent(selectedVersionId)}/slabs`),
+  });
+
+  useEffect(() => {
+    if (activeVersion) {
+      const pj = activeVersion.pricing_json || {};
+      const cfg = pj.planConfig || activeVersion.config_json || {};
+      setPlanForm({
+        plan_type: cfg.plan_type || 'one_time',
+        visits_count: cfg.visits_count !== undefined ? String(cfg.visits_count) : '1',
+        validity_days: String(cfg.validity_days ?? activeVersion.validity_days ?? 30),
+        schedule_interval: cfg.schedule_config?.interval || 'once',
+        min_visit_charge: cfg.min_visit_charge !== undefined && cfg.min_visit_charge !== null ? String(cfg.min_visit_charge) : '',
+        tax_display_mode: activeVersion.tax_display_mode || 'exclusive',
+        effectiveFrom: activeVersion.effective_from ? String(activeVersion.effective_from).slice(0, 10) : '',
+        effectiveTo: activeVersion.effective_to ? String(activeVersion.effective_to).slice(0, 10) : '',
+      });
+    }
+  }, [activeVersion]);
+
+  useEffect(() => {
+    const rows = slabsQuery.data?.slabs;
+    if (Array.isArray(rows) && rows.length > 0) {
+      setSlabs(
+        rows.map((r) => ({
+          slab_label: r.slab_label || '',
+          min_panels: r.min_panels !== null && r.min_panels !== undefined ? String(r.min_panels) : '',
+          max_panels: r.max_panels !== null && r.max_panels !== undefined ? String(r.max_panels) : '',
+          per_panel_rate: r.per_panel_rate !== null && r.per_panel_rate !== undefined ? String(r.per_panel_rate) : '',
+          requires_negotiated_quote: Boolean(r.requires_negotiated_quote),
+        }))
+      );
+    } else if (selectedVersionId && slabsQuery.isFetched) {
+      setSlabs([{ slab_label: '', min_panels: '1', max_panels: '', per_panel_rate: '', requires_negotiated_quote: false }]);
+    }
+  }, [slabsQuery.data, slabsQuery.isFetched, selectedVersionId]);
+
+  const slabValidationError = useMemo(() => validateSlabsClient(slabs), [slabs]);
+
+  const createDraftMutation = useMutation({
+    mutationFn: async () => {
+      const entity = availableEntities.find((e) => String(e.id) === String(selectedEntityId));
+      if (!entity) throw new Error('Select a solar plan or service first.');
+      const endpoint = targetKind === 'packages' ? '/api/v1/catalogue/packages' : '/api/v1/catalogue/services';
+      return restRequest(endpoint, {
+        method: 'POST',
+        body: {
+          ...(targetKind === 'packages' ? { packageId: entity.id } : { serviceId: entity.id }),
+          name: entity.name,
+          allCities: true,
+          validityDays: Number(planForm.validity_days || 30),
+          taxDisplayMode: planForm.tax_display_mode,
+          effectiveFrom: planForm.effectiveFrom || null,
+          effectiveTo: planForm.effectiveTo || null,
+          pricingJson: { assetType: 'solar' },
+        },
+      });
+    },
+    onSuccess: (res) => {
+      toast.success('New draft version created.');
+      queryClient.invalidateQueries({ queryKey: ['cataloguePackageVersions'] });
+      queryClient.invalidateQueries({ queryKey: ['catalogueServiceVersions'] });
+      if (res?.version?.id) setSelectedVersionId(res.version.id);
+    },
+    onError: (err) => toast.error(err.message || 'Failed to create draft version.'),
+  });
+
+  const saveSlabsMutation = useMutation({
+    mutationFn: () => {
+      if (!selectedVersionId) throw new Error('Create or select a draft version first.');
+      if (slabValidationError) throw new Error(slabValidationError);
+      return restRequest(`/api/v1/catalogue/${targetKind}/${encodeURIComponent(selectedVersionId)}/slabs`, {
+        method: 'PUT',
+        body: {
+          planConfig: {
+            plan_type: planForm.plan_type,
+            visits_count: Number(planForm.visits_count),
+            validity_days: Number(planForm.validity_days),
+            schedule_config: { interval: planForm.schedule_interval },
+            min_visit_charge: planForm.min_visit_charge === '' ? 0 : Number(planForm.min_visit_charge),
+          },
+          slabs: slabs.map((s) => ({
+            slab_label: s.slab_label || (s.max_panels ? `${s.min_panels}-${s.max_panels}` : `${s.min_panels}+`),
+            min_panels: Number(s.min_panels),
+            max_panels: s.max_panels === '' ? null : Number(s.max_panels),
+            per_panel_rate: s.requires_negotiated_quote || s.per_panel_rate === '' ? null : Number(s.per_panel_rate),
+            requires_negotiated_quote: Boolean(s.requires_negotiated_quote),
+          })),
+          taxDisplayMode: planForm.tax_display_mode,
+          effectiveFrom: planForm.effectiveFrom || null,
+          effectiveTo: planForm.effectiveTo || null,
+        },
+      });
+    },
+    onSuccess: () => {
+      toast.success('Solar plan & slabs saved.');
+      queryClient.invalidateQueries({ queryKey: ['solarPlanSlabs', targetKind, selectedVersionId] });
+      queryClient.invalidateQueries({ queryKey: ['cataloguePackageVersions'] });
+      queryClient.invalidateQueries({ queryKey: ['catalogueServiceVersions'] });
+    },
+    onError: (err) => toast.error(err.message || 'Failed to save solar slabs.'),
+  });
+
+  const publishMutation = useMutation({
+    mutationFn: () =>
+      restRequest(`/api/v1/catalogue/${targetKind}/${encodeURIComponent(selectedVersionId)}/publish`, {
+        method: 'POST',
+        body: {},
+      }),
+    onSuccess: () => {
+      toast.success('Solar price book version published.');
+      queryClient.invalidateQueries({ queryKey: ['cataloguePackageVersions'] });
+      queryClient.invalidateQueries({ queryKey: ['catalogueServiceVersions'] });
+    },
+    onError: (err) => toast.error(err.message || 'Failed to publish version.'),
+  });
+
+  const testQuoteMutation = useMutation({
+    mutationFn: (withNegotiated = false) =>
+      restRequest('/api/v1/catalogue/pricing/quote', {
+        method: 'POST',
+        body: {
+          ...(targetKind === 'packages' ? { packageVersionId: selectedVersionId } : { serviceVersionId: selectedVersionId }),
+          panelCount: Number(quotePanels),
+          ...(withNegotiated
+            ? { negotiatedQuote: { amount: Number(negAmount), reason: negReason.trim() } }
+            : {}),
+        },
+      }),
+    onSuccess: (res) => {
+      setQuoteError(null);
+      setQuoteResult(res.quote || res);
+    },
+    onError: (err) => {
+      setQuoteResult(null);
+      setQuoteError({ code: err.code || 'QUOTE_ERROR', message: err.message });
+    },
+  });
+
+  const isPublished = activeVersion?.status === 'published';
+
+  return (
+    <div className="space-y-6">
+      <Card
+        title="Solar Price Book (Plan Type × Panel Slab)"
+        subtitle="Configure versioned solar plans, per-visit minimums, and panel slabs. No rates are pre-filled; published versions are immutable."
+        actions={
+          canManageCatalogue && selectedEntityId ? (
+            <Button variant="tonal" size="sm" icon="add" loading={createDraftMutation.isPending} onClick={() => createDraftMutation.mutate()}>
+              New Draft Version
+            </Button>
+          ) : null
+        }
+      >
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">Catalogue Target</label>
+            <select
+              aria-label="Solar Catalogue Target"
+              value={targetKind}
+              onChange={(e) => {
+                setTargetKind(e.target.value);
+                setSelectedEntityId('');
+                setSelectedVersionId('');
+              }}
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+            >
+              <option value="packages">Solar AMC / Multi-Visit Packages</option>
+              <option value="services">Solar One-Time Service</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">Plan / Service</label>
+            <select
+              aria-label="Solar Plan or Service"
+              value={selectedEntityId}
+              onChange={(e) => setSelectedEntityId(e.target.value)}
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+            >
+              {availableEntities.length === 0 && <option value="">No solar items found</option>}
+              {availableEntities.map((e) => (
+                <option key={e.id} value={e.id}>{e.name}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">Version</label>
+            <div className="flex items-center gap-2">
+              <select
+                aria-label="Solar Version"
+                value={selectedVersionId}
+                onChange={(e) => setSelectedVersionId(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+              >
+                {versionsForSelected.length === 0 && <option value="">No versions — click New Draft Version</option>}
+                {versionsForSelected.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    v{v.version_number || 1} ({v.status})
+                  </option>
+                ))}
+              </select>
+              {activeVersion && (
+                <StatusBadge status={activeVersion.status} />
+              )}
+            </div>
+          </div>
+        </div>
+
+        {selectedVersionId && (
+          <>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 p-4 rounded-xl bg-slate-50 border border-slate-200 mb-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Plan Type</label>
+                <select
+                  aria-label="Plan Type"
+                  disabled={isPublished}
+                  value={planForm.plan_type}
+                  onChange={(e) => setPlanForm((f) => ({ ...f, plan_type: e.target.value }))}
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm bg-white"
+                >
+                  <option value="one_time">one_time</option>
+                  <option value="6_month">6_month</option>
+                  <option value="12_month">12_month</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Visits Count</label>
+                <input
+                  aria-label="Visits Count"
+                  type="number"
+                  min="1"
+                  disabled={isPublished}
+                  value={planForm.visits_count}
+                  onChange={(e) => setPlanForm((f) => ({ ...f, visits_count: e.target.value }))}
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Validity (Days)</label>
+                <input
+                  aria-label="Validity Days"
+                  type="number"
+                  min="1"
+                  disabled={isPublished}
+                  value={planForm.validity_days}
+                  onChange={(e) => setPlanForm((f) => ({ ...f, validity_days: e.target.value }))}
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Schedule</label>
+                <select
+                  aria-label="Schedule Interval"
+                  disabled={isPublished}
+                  value={planForm.schedule_interval}
+                  onChange={(e) => setPlanForm((f) => ({ ...f, schedule_interval: e.target.value }))}
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm bg-white"
+                >
+                  <option value="once">once</option>
+                  <option value="monthly">monthly</option>
+                  <option value="quarterly">quarterly</option>
+                  <option value="fortnightly">fortnightly</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Per-Visit Minimum (₹)</label>
+                <input
+                  aria-label="Per-Visit Minimum"
+                  type="number"
+                  min="0"
+                  step="1"
+                  placeholder="Enter ₹ minimum"
+                  disabled={isPublished}
+                  value={planForm.min_visit_charge}
+                  onChange={(e) => setPlanForm((f) => ({ ...f, min_visit_charge: e.target.value }))}
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Tax Display Mode</label>
+                <select
+                  aria-label="Tax Display Mode"
+                  disabled={isPublished}
+                  value={planForm.tax_display_mode}
+                  onChange={(e) => setPlanForm((f) => ({ ...f, tax_display_mode: e.target.value }))}
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm bg-white"
+                >
+                  <option value="exclusive">exclusive (Base + GST)</option>
+                  <option value="inclusive">inclusive (GST-inclusive display)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Effective From</label>
+                <input
+                  aria-label="Effective From"
+                  type="date"
+                  disabled={isPublished}
+                  value={planForm.effectiveFrom}
+                  onChange={(e) => setPlanForm((f) => ({ ...f, effectiveFrom: e.target.value }))}
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Effective To</label>
+                <input
+                  aria-label="Effective To"
+                  type="date"
+                  disabled={isPublished}
+                  value={planForm.effectiveTo}
+                  onChange={(e) => setPlanForm((f) => ({ ...f, effectiveTo: e.target.value }))}
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm bg-white"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h4 className="text-sm font-semibold text-slate-800">Panel Slabs (Must start at 1, no overlaps or gaps)</h4>
+                {!isPublished && canManageCatalogue && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    icon="add"
+                    onClick={() =>
+                      setSlabs((prev) => [
+                        ...prev,
+                        { slab_label: '', min_panels: '', max_panels: '', per_panel_rate: '', requires_negotiated_quote: false },
+                      ])
+                    }
+                  >
+                    Add Slab
+                  </Button>
+                )}
+              </div>
+
+              {slabValidationError && (
+                <div role="alert" className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs font-medium">
+                  {slabValidationError}
+                </div>
+              )}
+
+              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                    <tr>
+                      <th className="p-2.5">Label</th>
+                      <th className="p-2.5">Min Panels</th>
+                      <th className="p-2.5">Max Panels (blank = ∞)</th>
+                      <th className="p-2.5">Rate / Panel / Visit (₹)</th>
+                      <th className="p-2.5">Requires Negotiated Quote</th>
+                      <th className="p-2.5 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {slabs.map((row, idx) => (
+                      <tr key={idx} className="border-b border-slate-100">
+                        <td className="p-2">
+                          <input
+                            aria-label={`Slab ${idx + 1} Label`}
+                            disabled={isPublished}
+                            placeholder="e.g. 1-30"
+                            value={row.slab_label}
+                            onChange={(e) => setSlabs((prev) => prev.map((r, i) => (i === idx ? { ...r, slab_label: e.target.value } : r)))}
+                            className="w-full px-2 py-1 border border-slate-300 rounded bg-white"
+                          />
+                        </td>
+                        <td className="p-2">
+                          <input
+                            aria-label={`Slab ${idx + 1} Min Panels`}
+                            type="number"
+                            min="1"
+                            disabled={isPublished}
+                            value={row.min_panels}
+                            onChange={(e) => setSlabs((prev) => prev.map((r, i) => (i === idx ? { ...r, min_panels: e.target.value } : r)))}
+                            className="w-24 px-2 py-1 border border-slate-300 rounded bg-white"
+                          />
+                        </td>
+                        <td className="p-2">
+                          <input
+                            aria-label={`Slab ${idx + 1} Max Panels`}
+                            type="number"
+                            min="1"
+                            placeholder="∞"
+                            disabled={isPublished}
+                            value={row.max_panels}
+                            onChange={(e) => setSlabs((prev) => prev.map((r, i) => (i === idx ? { ...r, max_panels: e.target.value } : r)))}
+                            className="w-24 px-2 py-1 border border-slate-300 rounded bg-white"
+                          />
+                        </td>
+                        <td className="p-2">
+                          <input
+                            aria-label={`Slab ${idx + 1} Rate`}
+                            type="number"
+                            min="0"
+                            step="1"
+                            placeholder={row.requires_negotiated_quote ? 'Negotiated' : 'Enter ₹ rate'}
+                            disabled={isPublished || row.requires_negotiated_quote}
+                            value={row.requires_negotiated_quote ? '' : row.per_panel_rate}
+                            onChange={(e) => setSlabs((prev) => prev.map((r, i) => (i === idx ? { ...r, per_panel_rate: e.target.value } : r)))}
+                            className="w-28 px-2 py-1 border border-slate-300 rounded bg-white disabled:bg-slate-100"
+                          />
+                        </td>
+                        <td className="p-2">
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              aria-label={`Slab ${idx + 1} Negotiated Quote`}
+                              type="checkbox"
+                              disabled={isPublished}
+                              checked={row.requires_negotiated_quote}
+                              onChange={(e) =>
+                                setSlabs((prev) =>
+                                  prev.map((r, i) =>
+                                    i === idx
+                                      ? { ...r, requires_negotiated_quote: e.target.checked, per_panel_rate: e.target.checked ? '' : r.per_panel_rate }
+                                      : r
+                                  )
+                                )
+                              }
+                            />
+                            <span>Negotiated (101+)</span>
+                          </label>
+                        </td>
+                        <td className="p-2 text-right">
+                          {!isPublished && slabs.length > 1 && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => setSlabs((prev) => prev.filter((_, i) => i !== idx))}
+                            >
+                              Remove
+                            </Button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {!isPublished && (
+                <div className="flex flex-wrap gap-3 justify-end pt-2">
+                  {canManageCatalogue && (
+                    <Button
+                      variant="secondary"
+                      loading={saveSlabsMutation.isPending}
+                      disabled={Boolean(slabValidationError)}
+                      onClick={() => saveSlabsMutation.mutate()}
+                    >
+                      Save Draft Slabs
+                    </Button>
+                  )}
+                  {canPublishCatalogue && (
+                    <Button
+                      variant="primary"
+                      loading={publishMutation.isPending}
+                      disabled={Boolean(slabValidationError)}
+                      onClick={() => publishMutation.mutate()}
+                    >
+                      Publish Version
+                    </Button>
+                  )}
+                </div>
+              )}
+            </div>
+          </>
+        )}
+      </Card>
+
+      {selectedVersionId && (
+        <Card title="Solar Price Book Quote Tester" subtitle="Calls POST /api/v1/catalogue/pricing/quote against the selected version.">
+          <div className="flex flex-wrap items-end gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Panel Count</label>
+              <input
+                aria-label="Test Panel Count"
+                type="number"
+                min="1"
+                value={quotePanels}
+                onChange={(e) => setQuotePanels(e.target.value)}
+                className="w-36 px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+              />
+            </div>
+            <Button variant="primary" loading={testQuoteMutation.isPending} onClick={() => testQuoteMutation.mutate(false)}>
+              Get Quote
+            </Button>
+          </div>
+
+          {quoteError && (
+            <div className="mt-4 p-4 rounded-xl bg-amber-50 border border-amber-200 space-y-3">
+              <p className="text-sm font-semibold text-amber-900">
+                [{quoteError.code}] {quoteError.message}
+              </p>
+              {quoteError.code === 'NEGOTIATED_QUOTE_REQUIRED' && (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+                  <div>
+                    <label className="block text-xs font-medium text-amber-900 mb-1">Negotiated Total (₹)</label>
+                    <input
+                      aria-label="Negotiated Quote Amount"
+                      type="number"
+                      min="0"
+                      value={negAmount}
+                      onChange={(e) => setNegAmount(e.target.value)}
+                      className="w-full px-3 py-1.5 border border-amber-300 rounded-lg text-sm bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-amber-900 mb-1">Approval Reason (Session Approver)</label>
+                    <input
+                      aria-label="Negotiated Quote Reason"
+                      type="text"
+                      placeholder="Site visit verified"
+                      value={negReason}
+                      onChange={(e) => setNegReason(e.target.value)}
+                      className="w-full px-3 py-1.5 border border-amber-300 rounded-lg text-sm bg-white"
+                    />
+                  </div>
+                  <Button
+                    variant="primary"
+                    loading={testQuoteMutation.isPending}
+                    disabled={!negAmount || !negReason.trim()}
+                    onClick={() => testQuoteMutation.mutate(true)}
+                  >
+                    Approve Negotiated Quote
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {quoteResult && (
+            <div className="mt-4 p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-sm text-emerald-950 space-y-1">
+              <p>
+                <strong>Total:</strong> ₹{quoteResult.totalAmount} (Base ₹{quoteResult.baseAmount}, Tax ₹{quoteResult.taxAmount}, Display: <code>{quoteResult.taxDisplayMode}</code>)
+              </p>
+              {quoteResult.solarMeta && (
+                <p className="text-xs">
+                  Slab: <strong>{quoteResult.solarMeta.tierName}</strong> · Per Visit: ₹{quoteResult.solarMeta.perVisitAmount} × {quoteResult.solarMeta.visitCount} visits
+                  {quoteResult.solarMeta.minFloorApplied ? ' (Per-visit minimum applied)' : ''}
+                  {quoteResult.solarMeta.negotiatedQuote ? ` · Approved by ${quoteResult.solarMeta.negotiatedQuote.approver} (${quoteResult.solarMeta.negotiatedQuote.approverRole})` : ''}
+                </p>
+              )}
+            </div>
+          )}
+        </Card>
+      )}
+    </div>
+  );
+}

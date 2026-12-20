@@ -107,7 +107,9 @@ async function run() {
     assert.strictEqual(isValidSlotStep('09:10', 15), false);
 
     const db = makeMockDb(async (sql, params) => {
-      if (sql.includes('FROM public.operational_closures')) return { rows: [{ reason: 'Holiday' }] };
+      if (sql.includes('FROM public.operational_closures')) {
+        return { rows: [{ id: 'cl-1', start_date: '2026-12-16', end_date: '2026-12-16', status: 'active', closure_type: 'full_day', is_special_working_day: false, reason: 'Holiday' }] };
+      }
       if (sql.startsWith('UPDATE public.work_occurrences')) {
         return { rows: [{ id: params[0], booking_id: 'b-1', scheduled_date: '2026-12-16', work_status: params[1] }] };
       }

@@ -81,6 +81,111 @@ function calculateSolarPrice({ panelCount, tiers = [], mode = 'single_slab', isA
   };
 }
 
+/**
+ * B2a: Catalogue-driven Solar Plan Price Book calculation.
+ * Reads ONLY from configured planConfig + solarSlabs; fails closed if missing.
+ * Enforces negotiated quote for slabs with requires_negotiated_quote = true (e.g. 101+ panels).
+ */
+function calculateSolarPlanPrice({
+  panelCount,
+  planConfig = null,
+  slabs = [],
+  negotiatedQuote = null,
+  actorScope = null,
+  allowedApproverRoles = ['superadmin'],
+} = {}) {
+  const panels = Number(panelCount);
+  if (!Number.isInteger(panels) || panels <= 0) {
+    throw createPricingError('panelCount must be a positive integer', 400, 'INVALID_PANEL_COUNT');
+  }
+  if (!Array.isArray(slabs) || slabs.length === 0) {
+    throw createPricingError('Solar price book slabs are not configured for this plan', 400, 'SOLAR_PRICE_NOT_CONFIGURED');
+  }
+
+  const activeSlabs = slabs
+    .filter((s) => s && s.is_active !== false)
+    .slice()
+    .sort((a, b) => Number(a.min_panels) - Number(b.min_panels));
+
+  const matched = activeSlabs.find((s) => {
+    const minP = Number(s.min_panels);
+    const maxP = s.max_panels !== null && s.max_panels !== undefined ? Number(s.max_panels) : Infinity;
+    return panels >= minP && panels <= maxP;
+  });
+
+  if (!matched) {
+    throw createPricingError(`No solar price slab configured for ${panels} panels`, 400, 'SOLAR_PRICE_NOT_CONFIGURED');
+  }
+
+  const visits = Math.max(1, parseInt(planConfig?.visits_count ?? planConfig?.visitsCount ?? 1, 10) || 1);
+  const minVisitCharge = Number(planConfig?.min_visit_charge ?? planConfig?.minVisitCharge ?? 0);
+
+  if (matched.requires_negotiated_quote) {
+    if (!negotiatedQuote || negotiatedQuote.amount === undefined || negotiatedQuote.amount === null) {
+      throw createPricingError(
+        `Panel count (${panels}) requires a site-visit negotiated quote`,
+        400,
+        'NEGOTIATED_QUOTE_REQUIRED',
+        { slabLabel: matched.slab_label || null, panelCount: panels }
+      );
+    }
+    const reason = String(negotiatedQuote.reason || '').trim();
+    if (!reason) {
+      throw createPricingError('Negotiated quote requires an approval reason', 400, 'NEGOTIATED_QUOTE_REASON_REQUIRED');
+    }
+    const sessionRole = String((actorScope && actorScope.role) || '').trim();
+    const sessionActor = (actorScope && (actorScope.username || actorScope.actorId || actorScope.id)) || null;
+    const allowedRoles = Array.isArray(allowedApproverRoles) && allowedApproverRoles.length > 0
+      ? allowedApproverRoles
+      : ['superadmin'];
+    if (!actorScope || (!actorScope.isSuperadmin && !allowedRoles.includes(sessionRole))) {
+      throw createPricingError(
+        `Role '${sessionRole || 'unknown'}' is not authorized to approve negotiated solar quotes`,
+        403,
+        'NEGOTIATED_QUOTE_FORBIDDEN'
+      );
+    }
+    const negAmount = round2(negotiatedQuote.amount);
+    if (!Number.isFinite(negAmount) || negAmount < 0) {
+      throw createPricingError('Negotiated quote amount must be a non-negative number', 400, 'INVALID_NEGOTIATED_AMOUNT');
+    }
+    return {
+      baseAmount: negAmount,
+      perVisitAmount: round2(negAmount / visits),
+      visitCount: visits,
+      minFloorApplied: false,
+      tierName: matched.slab_label || 'Negotiated',
+      planType: planConfig?.plan_type || planConfig?.planType || null,
+      requiresNegotiatedQuote: true,
+      negotiatedQuote: {
+        amount: negAmount,
+        reason,
+        approver: sessionActor,
+        approverRole: sessionRole || (actorScope.isSuperadmin ? 'superadmin' : null),
+        slabLabel: matched.slab_label || null
+      }
+    };
+  }
+
+  const rate = Number(matched.per_panel_rate);
+  if (!Number.isFinite(rate) || rate < 0) {
+    throw createPricingError('Matched solar slab has no valid per_panel_rate configured', 400, 'SOLAR_PRICE_NOT_CONFIGURED');
+  }
+  const rawPerVisit = panels * rate;
+  const perVisitAmount = round2(Math.max(rawPerVisit, Number.isFinite(minVisitCharge) ? minVisitCharge : 0));
+
+  return {
+    baseAmount: round2(perVisitAmount * visits),
+    perVisitAmount,
+    visitCount: visits,
+    minFloorApplied: rawPerVisit < minVisitCharge,
+    tierName: matched.slab_label || null,
+    planType: planConfig?.plan_type || planConfig?.planType || null,
+    requiresNegotiatedQuote: false,
+    negotiatedQuote: null
+  };
+}
+
 function resolveSegmentOrCityBasePrice(version, { cityId = null, vehicleSegment = '5_seater' } = {}) {
   const pricing = version.pricing || {};
   const cityOverride = (cityId && pricing.cityPricing && pricing.cityPricing[String(cityId)]) || null;
@@ -116,6 +221,11 @@ function calculateQuote({
   serviceVersion = null,
   addons = [], // [{ version, quantity }]
   solarTiers = [],
+  solarSlabs = null, // B2a versioned slabs (preferred when provided)
+  planConfig = null,
+  negotiatedQuote = null,
+  allowedApproverRoles = ['superadmin'],
+  priceBookEnforced = false,
   cityId = null,
   zoneId = null,
   vehicleSegment = '5_seater',
@@ -149,14 +259,40 @@ function calculateQuote({
   let baseAmount = resolveSegmentOrCityBasePrice(primary, { cityId, vehicleSegment });
   let solarMeta = null;
   if (baseAmount === null && primary.assetType === 'solar') {
-    solarMeta = calculateSolarPrice({
-      panelCount,
-      tiers: solarTiers,
-      mode: solarPolicy.mode || 'single_slab',
-      isAmc: !!solarPolicy.isAmc,
-      visitCount: solarPolicy.visitCount || 1
-    });
+    if (Array.isArray(solarSlabs) && solarSlabs.length > 0) {
+      solarMeta = calculateSolarPlanPrice({
+        panelCount,
+        planConfig: planConfig || primary.config || primary.config_json || null,
+        slabs: solarSlabs,
+        negotiatedQuote,
+        actorScope,
+        allowedApproverRoles
+      });
+    } else if (priceBookEnforced) {
+      throw createPricingError('Solar price book is not configured for this plan', 400, 'SOLAR_PRICE_NOT_CONFIGURED');
+    } else {
+      solarMeta = calculateSolarPrice({
+        panelCount,
+        tiers: solarTiers,
+        mode: solarPolicy.mode || 'single_slab',
+        isAmc: !!solarPolicy.isAmc,
+        visitCount: solarPolicy.visitCount || 1
+      });
+    }
     baseAmount = solarMeta.baseAmount;
+  }
+
+  // B2a Add-on Cap: total add-on units <= actual washes (DCC daily cleans excluded)
+  const totalAddonUnits = (addons || []).reduce((acc, it) => acc + Number((it && it.quantity) ?? 1), 0);
+  const explicitWashCount = primary.washCount ?? primary.config?.washCount ?? null;
+  const resolvedWashCount = explicitWashCount !== null && explicitWashCount !== undefined
+    ? Number(explicitWashCount)
+    : catalogueService.resolveActualWashCount({
+        items: primary.items || primary.entitlements || [],
+        serviceCategory: primary.category || (primary.assetType === 'vehicle' && !packageVersion ? 'car_wash' : null)
+      });
+  if (totalAddonUnits > 0 && resolvedWashCount !== null) {
+    catalogueService.validateAddonCap({ totalAddonUnits, washCount: resolvedWashCount });
   }
 
   // Add-on pricing & applicability
@@ -242,6 +378,7 @@ function calculateQuote({
     }
   }
 
+  const taxDisplayMode = primary.taxDisplayMode || primary.tax_display_mode || 'exclusive';
   const breakdown = {
     catalogueEntityCode: primary.entityCode,
     catalogueVersionId: primary.id,
@@ -258,6 +395,7 @@ function calculateQuote({
     taxableSubtotal,
     taxRatePct,
     taxMode,
+    taxDisplayMode,
     taxAmount,
     totalAmount
   };
@@ -273,5 +411,6 @@ function calculateQuote({
 module.exports = {
   createPricingError,
   calculateSolarPrice,
+  calculateSolarPlanPrice,
   calculateQuote
 };

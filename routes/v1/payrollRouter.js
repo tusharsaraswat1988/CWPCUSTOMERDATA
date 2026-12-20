@@ -111,6 +111,9 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
   // --- D-10 Fuel Claims ---
   if (method === 'GET' && subPath === '/fuel-claims') {
     if (scope.role !== 'cleaner') orgScopeService.assertPermission(scope, 'workforce.payroll.view');
+    if (usePg) {
+      return sendError(res, 'Fuel claims are disabled (D-10) and not backed by PostgreSQL', 501, 'D10_FUEL_CLAIMS_DISABLED');
+    }
     const businessUnitId = query && query.get('businessUnitId');
     if (businessUnitId && scope.role !== 'cleaner') orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
     const claims = payroll.listFuelClaims({
@@ -124,6 +127,9 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
 
   if (method === 'POST' && subPath === '/fuel-claims') {
     if (scope.role !== 'cleaner') orgScopeService.assertPermission(scope, 'workforce.payroll.view');
+    if (usePg) {
+      return sendError(res, 'Fuel claims are disabled (D-10) and not backed by PostgreSQL', 501, 'D10_FUEL_CLAIMS_DISABLED');
+    }
     const body = await readJsonBody(req);
     const claim = payroll.submitFuelClaim({
       ...body,
@@ -136,6 +142,9 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
 
   if (method === 'POST' && subPath.startsWith('/fuel-claims/') && subPath.endsWith('/approve')) {
     orgScopeService.assertPermission(scope, 'workforce.fuel.approve');
+    if (usePg) {
+      return sendError(res, 'Fuel claims are disabled (D-10) and not backed by PostgreSQL', 501, 'D10_FUEL_CLAIMS_DISABLED');
+    }
     const claimId = subPath.slice('/fuel-claims/'.length, -'/approve'.length);
     const body = await readJsonBody(req);
     const claim = payroll.approveFuelClaim({ claimId, approvedKilometers: body.approvedKilometers, actor: actorName, scope });
@@ -144,6 +153,9 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
 
   if (method === 'POST' && subPath.startsWith('/fuel-claims/') && subPath.endsWith('/reject')) {
     orgScopeService.assertPermission(scope, 'workforce.fuel.approve');
+    if (usePg) {
+      return sendError(res, 'Fuel claims are disabled (D-10) and not backed by PostgreSQL', 501, 'D10_FUEL_CLAIMS_DISABLED');
+    }
     const claimId = subPath.slice('/fuel-claims/'.length, -'/reject'.length);
     const body = await readJsonBody(req);
     const claim = payroll.rejectFuelClaim({ claimId, reason: body.reason, actor: actorName, scope });

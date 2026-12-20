@@ -356,6 +356,19 @@ async function savePackage({
       return svc && ['dcc', 'car_wash', 'detailing'].includes(svc.category);
     });
 
+    // B2a Add-on Cap on package save (if bundled add-on count/items provided)
+    const rawBundledAddons = Array.isArray(arguments[0]?.addons) ? arguments[0].addons : [];
+    if (rawBundledAddons.length > 0) {
+      const catalogueService = require('../../services/catalogueService');
+      const itemsWithCats = items.map(i => ({
+        ...i,
+        category: svcMap.get(i.serviceId || i.service_id)?.category || null
+      }));
+      const washCount = catalogueService.resolveActualWashCount({ items: itemsWithCats });
+      const totalAddonUnits = rawBundledAddons.reduce((acc, a) => acc + Math.max(1, parseInt(a.quantity || 1, 10)), 0);
+      catalogueService.validateAddonCap({ totalAddonUnits, washCount });
+    }
+
     const p5 = price5Seater !== undefined && price5Seater !== null && price5Seater !== '' ? Number(price5Seater) : null;
     const p5p = price5PlusSeater !== undefined && price5PlusSeater !== null && price5PlusSeater !== '' ? Number(price5PlusSeater) : null;
 

@@ -88,52 +88,90 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
   async function createServiceVersion(input, client = null) {
     const runner = client || db;
     await assertReady(runner);
-    const res = await runner.query(
-      `INSERT INTO public.service_versions (
-         service_id, version_number, status, all_cities, city_ids, zone_ids,
-         effective_from, effective_to, pricing_json, config_json
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb)
-       RETURNING *`,
-      [
-        input.serviceId,
-        input.versionNumber,
-        input.status || 'draft',
-        Boolean(input.allCities),
-        input.cityIds || [],
-        input.zoneIds || [],
-        input.effectiveFrom || null,
-        input.effectiveTo || null,
-        JSON.stringify(input.pricingJson || {}),
-        JSON.stringify(input.configJson || {}),
-      ]
-    );
-    return res.rows[0];
+    const maxRetries = 3;
+    for (let attempt = 0; attempt < maxRetries; attempt++) {
+      let versionNumber = input.versionNumber;
+      if (!versionNumber) {
+        const maxRes = await runner.query(
+          `SELECT COALESCE(MAX(version_number), 0)::int + 1 AS next_ver FROM public.service_versions WHERE service_id = $1`,
+          [input.serviceId]
+        );
+        versionNumber = maxRes.rows[0]?.next_ver || 1;
+      }
+      try {
+        const res = await runner.query(
+          `INSERT INTO public.service_versions (
+             service_id, version_number, status, all_cities, city_ids, zone_ids,
+             effective_from, effective_to, pricing_json, config_json, tax_display_mode
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11)
+           RETURNING *`,
+          [
+            input.serviceId,
+            versionNumber,
+            input.status || 'draft',
+            Boolean(input.allCities),
+            input.cityIds || [],
+            input.zoneIds || [],
+            input.effectiveFrom || null,
+            input.effectiveTo || null,
+            JSON.stringify(input.pricingJson || {}),
+            JSON.stringify(input.configJson || {}),
+            input.taxDisplayMode === 'inclusive' ? 'inclusive' : 'exclusive',
+          ]
+        );
+        return res.rows[0];
+      } catch (err) {
+        if (err && err.code === '23505' && !input.versionNumber && attempt < maxRetries - 1) {
+          continue;
+        }
+        throw err;
+      }
+    }
   }
 
   async function createPackageVersion(input, client = null) {
     const runner = client || db;
     await assertReady(runner);
-    const res = await runner.query(
-      `INSERT INTO public.package_versions (
-         package_id, version_number, status, all_cities, city_ids, zone_ids,
-         effective_from, effective_to, validity_days, pricing_json, included_services_json
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb)
-       RETURNING *`,
-      [
-        input.packageId,
-        input.versionNumber,
-        input.status || 'draft',
-        Boolean(input.allCities),
-        input.cityIds || [],
-        input.zoneIds || [],
-        input.effectiveFrom || null,
-        input.effectiveTo || null,
-        Number(input.validityDays || 30),
-        JSON.stringify(input.pricingJson || {}),
-        JSON.stringify(input.includedServicesJson || []),
-      ]
-    );
-    return res.rows[0];
+    const maxRetries = 3;
+    for (let attempt = 0; attempt < maxRetries; attempt++) {
+      let versionNumber = input.versionNumber;
+      if (!versionNumber) {
+        const maxRes = await runner.query(
+          `SELECT COALESCE(MAX(version_number), 0)::int + 1 AS next_ver FROM public.package_versions WHERE package_id = $1`,
+          [input.packageId]
+        );
+        versionNumber = maxRes.rows[0]?.next_ver || 1;
+      }
+      try {
+        const res = await runner.query(
+          `INSERT INTO public.package_versions (
+             package_id, version_number, status, all_cities, city_ids, zone_ids,
+             effective_from, effective_to, validity_days, pricing_json, included_services_json, tax_display_mode
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12)
+           RETURNING *`,
+          [
+            input.packageId,
+            versionNumber,
+            input.status || 'draft',
+            Boolean(input.allCities),
+            input.cityIds || [],
+            input.zoneIds || [],
+            input.effectiveFrom || null,
+            input.effectiveTo || null,
+            Number(input.validityDays || 30),
+            JSON.stringify(input.pricingJson || {}),
+            JSON.stringify(input.includedServicesJson || []),
+            input.taxDisplayMode === 'exclusive' ? 'exclusive' : 'inclusive',
+          ]
+        );
+        return res.rows[0];
+      } catch (err) {
+        if (err && err.code === '23505' && !input.versionNumber && attempt < maxRetries - 1) {
+          continue;
+        }
+        throw err;
+      }
+    }
   }
 
   async function createAddonVersion(input, client = null) {
@@ -377,7 +415,9 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
           zoneIds: row.zone_ids || [],
           effectiveFrom: row.effective_from,
           effectiveTo: row.effective_to,
+          taxDisplayMode: row.tax_display_mode || 'inclusive',
           assetType: pj.assetType || 'vehicle',
+          config: pj.planConfig || pj,
           pricing: {
             ...pj,
             price5Seater: pj.price5Seater ?? pj.price_5_seater ?? (row.pkg_p5 != null ? Number(row.pkg_p5) : undefined),
@@ -460,7 +500,9 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
           zoneIds: row.zone_ids || [],
           effectiveFrom: row.effective_from,
           effectiveTo: row.effective_to,
+          taxDisplayMode: row.tax_display_mode || 'exclusive',
           assetType: row.svc_asset_type || pj.assetType || 'vehicle',
+          config: row.config_json || pj.planConfig || {},
           pricing: {
             ...pj,
             price5Seater: pj.price5Seater ?? pj.price_5_seater ?? (row.svc_p5 != null ? Number(row.svc_p5) : undefined),

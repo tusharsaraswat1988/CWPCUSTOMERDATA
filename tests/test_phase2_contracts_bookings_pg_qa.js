@@ -383,10 +383,19 @@ const CUSTOMER_1 = { username: 'cust1', role: 'customer', customerId: CUST_1 };
         };
       }
       if (sql.includes('FROM public.operational_closures')) {
-        return closureActive ? { rows: [{ id: 'cl-1', is_special_working_day: false, reason: 'Holi' }] } : { rows: [] };
+        return closureActive
+          ? { rows: [{ id: 'cl-1', start_date: '2026-12-20', end_date: '2026-12-20', status: 'active', closure_type: 'full_day', is_special_working_day: false, reason: 'Holi' }] }
+          : { rows: [] };
       }
       if (sql.includes('FROM public.slot_reservations') && sql.includes('FOR UPDATE')) {
-        return { rows: Array.from({ length: existingSlotCount }, (_, i) => ({ id: `sr-${i}` })) };
+        return {
+          rows: Array.from({ length: existingSlotCount }, (_, i) => ({
+            id: `sr-${i}`,
+            slot_date: '2026-12-20',
+            slot_time: '09:15',
+            duration_minutes: 30,
+          })),
+        };
       }
       if (sql.startsWith('INSERT INTO public.bookings')) {
         return { rows: [{ id: 'bkg-1', customer_id: params[0], status: 'active' }] };
@@ -491,7 +500,7 @@ const CUSTOMER_1 = { username: 'cust1', role: 'customer', customerId: CUST_1 };
       if (sql.includes('FROM public.operating_hours')) return { rows: [] };
       if (sql.includes('FROM public.operational_closures')) return { rows: [] };
       if (sql.includes('FROM public.slot_reservations') && sql.includes('FOR UPDATE')) {
-        return { rows: [{ id: 'sr-1', booking_id: 'bkg-existing' }] };
+        return { rows: [{ id: 'sr-1', booking_id: 'bkg-existing', slot_date: '2026-12-20', slot_time: '10:00', duration_minutes: 30 }] };
       }
       return { rows: [] };
     });
