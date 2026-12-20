@@ -281,6 +281,83 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
     return sendSuccess(res, { events });
   }
 
+  // --- B4: Staff Advances, Attendance Policy & Day Overrides ---
+  if (method === 'GET' && subPath === '/advances') {
+    orgScopeService.assertPermission(scope, 'workforce.payroll.view');
+    if (usePg) {
+      const advances = await wfPg.listStaffAdvancesPg({
+        businessUnitId: query && query.get('businessUnitId'),
+        staffId: query && query.get('staffId'),
+        status: query && query.get('status'),
+      });
+      return sendSuccess(res, { advances, persistenceMode: 'postgresql' });
+    }
+    return sendSuccess(res, { advances: [] });
+  }
+
+  if (method === 'POST' && subPath === '/advances') {
+    orgScopeService.assertPermission(scope, 'workforce.payroll.approve');
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    if (usePg) {
+      const advance = await wfPg.createStaffAdvancePg({
+        staffId: body.staffId,
+        businessUnitId: body.businessUnitId || null,
+        amount: body.amount,
+        recoveryPerPeriod: body.recoveryPerPeriod || 0,
+        issuedDate: body.issuedDate || null,
+        approvedBy: actorName,
+      });
+      return sendSuccess(res, { advance, persistenceMode: 'postgresql' }, 201);
+    }
+    return sendError(res, 'PostgreSQL required for staff advances', 503, 'PERSISTENCE_UNAVAILABLE');
+  }
+
+  if (method === 'POST' && subPath.startsWith('/advances/') && subPath.endsWith('/cancel')) {
+    orgScopeService.assertPermission(scope, 'workforce.payroll.approve');
+    const advanceId = subPath.slice('/advances/'.length, -'/cancel'.length);
+    const body = await readJsonBody(req);
+    if (usePg) {
+      const advance = await wfPg.cancelStaffAdvancePg({ advanceId, actor: actorName, reason: body.reason || null });
+      return sendSuccess(res, { advance, persistenceMode: 'postgresql' });
+    }
+    return sendError(res, 'PostgreSQL required for staff advances', 503, 'PERSISTENCE_UNAVAILABLE');
+  }
+
+  if (method === 'GET' && subPath === '/attendance-policy') {
+    orgScopeService.assertPermission(scope, 'workforce.payroll.view');
+    if (usePg) {
+      const policy = await wfPg.getPayrollAttendancePolicyPg();
+      return sendSuccess(res, { policy, persistenceMode: 'postgresql' });
+    }
+    return sendSuccess(res, { policy: {} });
+  }
+
+  if (method === 'PUT' && subPath === '/attendance-policy') {
+    orgScopeService.assertPermission(scope, 'workforce.compensation.manage');
+    const body = await readJsonBody(req);
+    if (usePg) {
+      const policy = await wfPg.savePayrollAttendancePolicyPg(body.policy || body, actorName);
+      return sendSuccess(res, { policy, persistenceMode: 'postgresql' });
+    }
+    return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+  }
+
+  if (method === 'POST' && subPath === '/attendance-overrides') {
+    orgScopeService.assertPermission(scope, 'workforce.attendance.override');
+    const body = await readJsonBody(req);
+    if (usePg) {
+      const override = await wfPg.upsertAttendanceDayOverridePg({
+        staffId: body.staffId,
+        attendanceDate: body.attendanceDate,
+        dayStatus: body.dayStatus,
+        reason: body.reason,
+        actor: actorName,
+      });
+      return sendSuccess(res, { override, persistenceMode: 'postgresql' });
+    }
+    return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+  }
+
   return false;
 }
 

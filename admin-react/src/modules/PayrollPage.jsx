@@ -25,6 +25,7 @@ import {
   NotIntegratedNotice,
   PersistenceStatusPill,
 } from '../components/OperationalStatePanel';
+import PayrollAdvancesPanel from './PayrollAdvancesPanel';
 
 function runTone(status) {
   const s = String(status || '').toLowerCase();
@@ -230,9 +231,14 @@ export default function PayrollPage() {
           { id: 'overview', label: 'Payroll Overview & Policies' },
           { id: 'compensation', label: 'Compensation Structures', badge: rules.length || null },
           { id: 'runs', label: 'Payroll Runs & Settlement', badge: runs.length || null },
+          { id: 'advances', label: 'Advances & Attendance Policy' },
           { id: 'permissions', label: 'Role & Approval Matrix' },
         ]}
       />
+
+      {activeTab === 'advances' ? (
+        <PayrollAdvancesPanel canApprove={canApprove} canManageComp={canManageComp} />
+      ) : null}
 
       {activeTab === 'overview' ? (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
