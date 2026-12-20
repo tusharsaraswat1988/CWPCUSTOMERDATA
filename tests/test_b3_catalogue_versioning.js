@@ -127,6 +127,32 @@ async function test(name, fn) {
       } finally {
         client.release();
       }
+
+      // Test add-on cap enforced from backfilled package_versions (DCC + 1 Wash -> max 1 add-on unit)
+      const { createCatalogueEntitlementsPgRepo } = require('../db/repositories/catalogueEntitlementsPgRepo');
+      const catPg = createCatalogueEntitlementsPgRepo({ db: pool });
+      const dcc1WashPkg = (await pool.query(
+        `SELECT pv.id FROM public.package_versions pv
+         JOIN public.packages p ON p.id = pv.package_id
+         WHERE p.name ILIKE '%Daily Car Cleaning + 1 Wash%' AND pv.status = 'published'
+         LIMIT 1`
+      )).rows[0];
+      const addonVer = (await pool.query(
+        `SELECT id FROM public.addon_versions WHERE status = 'published' LIMIT 1`
+      )).rows[0];
+      if (dcc1WashPkg && addonVer) {
+        const loaded = await catPg.loadQuoteCatalogueEntities({
+          packageVersionId: dcc1WashPkg.id,
+          addons: [{ addonVersionId: addonVer.id, quantity: 2 }]
+        });
+        assert.throws(
+          () => pricingService.calculateQuote({
+            packageVersion: loaded.packageVersion,
+            addons: loaded.addons
+          }),
+          (err) => err.code === 'ADDON_CAP_EXCEEDED'
+        );
+      }
     } finally {
       await pool.end();
     }
