@@ -25,6 +25,7 @@ import {
   NotIntegratedNotice,
   PersistenceStatusPill,
 } from '../components/OperationalStatePanel';
+import PayrollAdvancesPanel from './PayrollAdvancesPanel';
 
 function runTone(status) {
   const s = String(status || '').toLowerCase();
@@ -54,7 +55,14 @@ export default function PayrollPage() {
   const [runStartDate, setRunStartDate] = useState(() => `${getCurrentIstMonthKey()}-01`);
   const [runEndDate, setRunEndDate] = useState(() => getCurrentIstDate());
   const [settleTargetRun, setSettleTargetRun] = useState(null);
-  const [settleForm, setSettleForm] = useState({ paymentMode: 'bank_transfer', referenceNumber: '', notes: '' });
+  const [settleForm, setSettleForm] = useState({
+    staffId: '',
+    amount: '',
+    paymentMode: 'bank_transfer',
+    paymentDate: getCurrentIstDate(),
+    referenceNumber: '',
+    notes: '',
+  });
 
   // D-09 Training Pay Configuration form state (UUID-backed via /api/v1/org/business-units)
   const [tpBuId, setTpBuId] = useState('');
@@ -177,7 +185,14 @@ export default function PayrollPage() {
       }
       if (vars.action === 'settle') {
         setSettleTargetRun(null);
-        setSettleForm({ paymentMode: 'bank_transfer', referenceNumber: '', notes: '' });
+        setSettleForm({
+          staffId: '',
+          amount: '',
+          paymentMode: 'bank_transfer',
+          paymentDate: getCurrentIstDate(),
+          referenceNumber: '',
+          notes: '',
+        });
       }
     },
     onError: (err) => toast.error(err.message || 'Payroll action failed.'),
@@ -230,9 +245,14 @@ export default function PayrollPage() {
           { id: 'overview', label: 'Payroll Overview & Policies' },
           { id: 'compensation', label: 'Compensation Structures', badge: rules.length || null },
           { id: 'runs', label: 'Payroll Runs & Settlement', badge: runs.length || null },
+          { id: 'advances', label: 'Advances & Attendance Policy' },
           { id: 'permissions', label: 'Role & Approval Matrix' },
         ]}
       />
+
+      {activeTab === 'advances' ? (
+        <PayrollAdvancesPanel canApprove={canApprove} canManageComp={canManageComp} />
+      ) : null}
 
       {activeTab === 'overview' ? (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -527,13 +547,21 @@ export default function PayrollPage() {
                             Finalize
                           </Button>
                         ) : null}
-                        {canSettle && st === 'finalized' ? (
+                        {canSettle && ['finalized', 'partially_settled'].includes(st) ? (
                           <Button
                             size="sm"
                             variant="primary"
                             onClick={() => {
+                              setSelectedRunId(r.id);
                               setSettleTargetRun(r);
-                              setSettleForm({ paymentMode: 'bank_transfer', referenceNumber: '', notes: '' });
+                              setSettleForm({
+                                staffId: '',
+                                amount: '',
+                                paymentMode: 'bank_transfer',
+                                paymentDate: getCurrentIstDate(),
+                                referenceNumber: '',
+                                notes: '',
+                              });
                             }}
                           >
                             Settle
@@ -643,13 +671,17 @@ export default function PayrollPage() {
             <Button
               variant="primary"
               loading={runActionMutation.isPending}
+              disabled={!settleForm.staffId || !settleForm.amount || Number(settleForm.amount) <= 0}
               onClick={() =>
                 runActionMutation.mutate({
                   runId: settleTargetRun.id,
                   action: 'settle',
                   body: {
-                    paymentMode: settleForm.paymentMode,
-                    referenceNumber: settleForm.referenceNumber.trim() || null,
+                    staffId: settleForm.staffId,
+                    amount: Number(settleForm.amount),
+                    paymentMethod: settleForm.paymentMode,
+                    paymentDate: settleForm.paymentDate,
+                    referenceUtr: settleForm.referenceNumber.trim() || null,
                     notes: settleForm.notes.trim() || null,
                   },
                 })
@@ -662,6 +694,39 @@ export default function PayrollPage() {
       >
         <div className="space-y-3">
           <Select
+            label="Staff Member"
+            value={settleForm.staffId}
+            onChange={(e) => {
+              const sid = e.target.value;
+              const summaryRow = (runDetailQuery.data?.run?.staffSummary || []).find((s) => String(s.staffId) === String(sid));
+              const remaining = summaryRow ? Math.max(0, Number(summaryRow.netPayable || 0) - Number(summaryRow.settledAmount || 0)) : '';
+              setSettleForm((f) => ({ ...f, staffId: sid, amount: remaining !== '' ? String(remaining) : f.amount }));
+            }}
+            options={[
+              { value: '', label: 'Select staff...' },
+              ...((runDetailQuery.data?.run?.staffSummary || []).map((s) => ({
+                value: s.staffId,
+                label: `${s.staffName} (${s.staffCode || ''}) — Net ${formatCurrency(s.netPayable)}`,
+              }))),
+            ]}
+          />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Input
+              label="Settlement Amount (₹)"
+              type="number"
+              min="1"
+              step="0.01"
+              value={settleForm.amount}
+              onChange={(e) => setSettleForm((f) => ({ ...f, amount: e.target.value }))}
+            />
+            <Input
+              label="Payment Date"
+              type="date"
+              value={settleForm.paymentDate}
+              onChange={(e) => setSettleForm((f) => ({ ...f, paymentDate: e.target.value }))}
+            />
+          </div>
+          <Select
             label="Settlement Mode"
             value={settleForm.paymentMode}
             onChange={(e) => setSettleForm((f) => ({ ...f, paymentMode: e.target.value }))}
@@ -669,6 +734,7 @@ export default function PayrollPage() {
               { value: 'bank_transfer', label: 'Bank Transfer / NEFT / IMPS' },
               { value: 'upi', label: 'UPI' },
               { value: 'cash', label: 'Cash' },
+              { value: 'other', label: 'Other' },
             ]}
           />
           <Input
@@ -693,15 +759,15 @@ export default function PayrollPage() {
       >
         <div className="space-y-5">
           <div>
-            <h4 className="text-xs font-semibold uppercase text-slate-500 mb-2">Line Items &amp; Payslip Summary</h4>
+            <h4 className="text-xs font-semibold uppercase text-slate-500 mb-2">Month-End Per-Staff Payroll Summary</h4>
             {runDetailQuery.isLoading ? (
               <div className="text-xs text-slate-500">Loading run line items...</div>
             ) : runDetailQuery.isError ? (
               <div className="text-xs text-rose-700">Failed to load run details: {runDetailQuery.error?.message}</div>
             ) : (() => {
               const detail = runDetailQuery.data?.run || {};
-              const items = detail.lineItems || detail.items || detail.staffLines || [];
-              if (items.length === 0) {
+              const summaryRows = detail.staffSummary || [];
+              if (summaryRows.length === 0) {
                 return (
                   <div className="p-3 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-600">
                     No calculated line items yet. Run <strong>Calculate</strong> on a draft run to generate staff payslip lines.
@@ -710,30 +776,53 @@ export default function PayrollPage() {
               }
               return (
                 <div className="space-y-2">
-                  {items.map((item, idx) => (
-                    <div key={item.id || item.staffId || idx} className="p-2.5 rounded-xl border border-slate-200 text-xs space-y-1">
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold text-slate-900">
-                          {item.staffName || item.staff_name || item.staffId || item.staff_id || `Staff #${idx + 1}`}
-                        </span>
-                        <span className="font-bold text-emerald-700">
-                          {formatCurrency(item.netPay ?? item.net_pay ?? item.totalAmount ?? item.amount ?? 0)}
-                        </span>
+                  {summaryRows.map((row) => {
+                    const remaining = Math.max(0, Number(row.netPayable || 0) - Number(row.settledAmount || 0));
+                    return (
+                      <div key={row.staffId} className="p-3 rounded-xl border border-slate-200 text-xs space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <span className="font-semibold text-slate-900">{row.staffName}</span>{' '}
+                            <span className="font-mono text-slate-500">({row.staffCode || '—'})</span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <StatusBadge label={row.settlementStatus || row.status} tone={runTone(row.settlementStatus)} />
+                            {canSettle && ['finalized', 'partially_settled'].includes(String(detail.status || '').toLowerCase()) && remaining > 0 ? (
+                              <Button
+                                size="sm"
+                                variant="primary"
+                                onClick={() => {
+                                  setSettleTargetRun(detail);
+                                  setSettleForm({
+                                    staffId: row.staffId,
+                                    amount: String(remaining),
+                                    paymentMode: 'bank_transfer',
+                                    paymentDate: getCurrentIstDate(),
+                                    referenceNumber: '',
+                                    notes: '',
+                                  });
+                                }}
+                              >
+                                Mark Paid
+                              </Button>
+                            ) : null}
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
+                          <div><span className="text-slate-500">Gross:</span> <strong>{formatCurrency(row.gross)}</strong></div>
+                          <div><span className="text-slate-500">Deductions:</span> <strong className="text-rose-600">-{formatCurrency(row.deductions)}</strong></div>
+                          <div><span className="text-slate-500">Adv. Recovery:</span> <strong className="text-amber-700">-{formatCurrency(row.advanceRecovery)}</strong></div>
+                          <div><span className="text-slate-500">Net Payable:</span> <strong className="text-emerald-700">{formatCurrency(row.netPayable)}</strong></div>
+                          <div><span className="text-slate-500">Settled:</span> <strong>{formatCurrency(row.settledAmount)}</strong></div>
+                        </div>
+                        {row.shiftNotConfiguredDays > 0 ? (
+                          <div className="text-[11px] text-amber-700 font-medium">
+                            Flagged: {row.shiftNotConfiguredDays} day(s) with shift not configured (no deduction)
+                          </div>
+                        ) : null}
                       </div>
-                      <div className="flex flex-wrap gap-3 text-[11px] text-slate-500">
-                        <span>Base: {formatCurrency(item.baseAmount ?? item.base_amount ?? 0)}</span>
-                        {Number(item.trainingPay ?? item.training_pay ?? 0) > 0 ? (
-                          <span>Training: {formatCurrency(item.trainingPay ?? item.training_pay)}</span>
-                        ) : null}
-                        {Number(item.deductions ?? item.deductionAmount ?? 0) > 0 ? (
-                          <span className="text-rose-600">Deductions: -{formatCurrency(item.deductions ?? item.deductionAmount)}</span>
-                        ) : null}
-                        {item.jobsCount != null || item.jobs_count != null ? (
-                          <span>Jobs: {item.jobsCount ?? item.jobs_count}</span>
-                        ) : null}
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               );
             })()}

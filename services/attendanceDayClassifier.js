@@ -1,0 +1,248 @@
+'use strict';
+
+/**
+ * Attendance Day Classifier (Hours-Worked in Configurable Blocks, IST)
+ *
+ * All policy parameters are configurable (per-org via app_settings + per-staff shift):
+ * - blockMinutes (default 30)
+ * - roundingMode ('floor' | 'ceil' | 'nearest', default 'floor')
+ * - graceMinutes (default 60; full day iff shortfall < graceMinutes)
+ * - halfDayThresholdRatio (default 0.5; half day iff worked >= half of scheduled)
+ * - weeklyOffPaid (default true)
+ * - hourlyProration (default false)
+ */
+
+const IST_OFFSET_MS = 330 * 60 * 1000;
+
+function round4(n) {
+  return Math.round((Number(n) + Number.EPSILON) * 10000) / 10000;
+}
+
+function parseTimeToMinutes(timeStr) {
+  if (!timeStr) return null;
+  const m = String(timeStr).trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+  if (!m) return null;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (hh < 0 || hh > 24 || mm < 0 || mm > 59) return null;
+  return hh * 60 + mm;
+}
+
+/**
+ * Converts a timestamp (ISO string or Date) or HH:MM into minutes relative to IST midnight of dateStr.
+ */
+function toIstMinutesOnDate(val, dateStr) {
+  if (val === null || val === undefined || val === '') return null;
+  if (typeof val === 'string' && /^\d{1,2}:\d{2}(:\d{2})?$/.test(val.trim())) {
+    return parseTimeToMinutes(val.trim());
+  }
+  const dt = val instanceof Date ? val : new Date(val);
+  if (Number.isNaN(dt.getTime())) return null;
+  const dayStartUtcMs = Date.parse(`${dateStr}T00:00:00+05:30`);
+  if (Number.isNaN(dayStartUtcMs)) {
+    const istMs = dt.getTime() + IST_OFFSET_MS;
+    const istDate = new Date(istMs);
+    return istDate.getUTCHours() * 60 + istDate.getUTCMinutes();
+  }
+  return Math.floor((dt.getTime() - dayStartUtcMs) / 60000);
+}
+
+function roundToBlocks(minutes, blockMinutes = 30, roundingMode = 'floor') {
+  const blk = Math.max(1, Number(blockMinutes) || 30);
+  const val = Math.max(0, Number(minutes) || 0);
+  if (roundingMode === 'ceil') return Math.ceil(val / blk) * blk;
+  if (roundingMode === 'nearest') return Math.round(val / blk) * blk;
+  return Math.floor(val / blk) * blk;
+}
+
+function resolveDefaultPolicy(policy = {}) {
+  return {
+    blockMinutes: Number(policy.blockMinutes ?? 30),
+    roundingMode: ['floor', 'ceil', 'nearest'].includes(policy.roundingMode) ? policy.roundingMode : 'floor',
+    graceMinutes: Number(policy.graceMinutes ?? 60),
+    halfDayThresholdRatio: Number(policy.halfDayThresholdRatio ?? 0.5),
+    weeklyOffPaid: policy.weeklyOffPaid !== undefined ? Boolean(policy.weeklyOffPaid) : true,
+    hourlyProration: Boolean(policy.hourlyProration),
+    absentDeductionBasis: policy.absentDeductionBasis || 'fixed_30_days',
+    advanceRecoveryMode: policy.advanceRecoveryMode || 'full_balance',
+  };
+}
+
+function classifyAttendanceDay({
+  dateStr,
+  punches = [],
+  shiftStart = null,
+  shiftEnd = null,
+  policy = {},
+  isWeeklyOff = false,
+  approvedLeave = null,
+  adminOverride = null,
+} = {}) {
+  const cfg = resolveDefaultPolicy(policy);
+
+  // 1. Admin Override takes precedence
+  if (adminOverride && ['full', 'half', 'absent'].includes(adminOverride.day_status || adminOverride.dayStatus)) {
+    const st = adminOverride.day_status || adminOverride.dayStatus;
+    const frac = st === 'full' ? 1.0 : st === 'half' ? 0.5 : 0.0;
+    return {
+      dateStr,
+      dayStatus: st,
+      payableFraction: frac,
+      rawWorkedMinutes: null,
+      workedMinutes: null,
+      scheduledMinutes: null,
+      shortfallMinutes: null,
+      flaggedForAdmin: false,
+      overridden: true,
+      overrideReason: adminOverride.reason || null,
+    };
+  }
+
+  // 2. Weekly off
+  if (isWeeklyOff) {
+    return {
+      dateStr,
+      dayStatus: 'weekly_off',
+      payableFraction: cfg.weeklyOffPaid ? 1.0 : 0.0,
+      rawWorkedMinutes: 0,
+      workedMinutes: 0,
+      scheduledMinutes: 0,
+      shortfallMinutes: 0,
+      flaggedForAdmin: false,
+      overridden: false,
+    };
+  }
+
+  // 3. Approved leave
+  if (approvedLeave) {
+    const isPaid = Boolean(approvedLeave.is_paid ?? approvedLeave.isPaid);
+    return {
+      dateStr,
+      dayStatus: isPaid ? 'paid_leave' : 'unpaid_leave',
+      payableFraction: isPaid ? 1.0 : 0.0,
+      rawWorkedMinutes: 0,
+      workedMinutes: 0,
+      scheduledMinutes: 0,
+      shortfallMinutes: 0,
+      flaggedForAdmin: false,
+      overridden: false,
+    };
+  }
+
+  const shiftStartMin = parseTimeToMinutes(shiftStart);
+  const shiftEndMin = parseTimeToMinutes(shiftEnd);
+
+  // Fail closed when shift_start/end is NULL or invalid: do not deduct, flag for admin
+  if (shiftStartMin === null || shiftEndMin === null || shiftEndMin <= shiftStartMin) {
+    return {
+      dateStr,
+      dayStatus: 'shift not configured',
+      payableFraction: 1.0,
+      rawWorkedMinutes: null,
+      workedMinutes: null,
+      scheduledMinutes: null,
+      shortfallMinutes: null,
+      flaggedForAdmin: true,
+      overridden: false,
+    };
+  }
+
+  // 4. Collect check-in / check-out punches
+  const ins = [];
+  const outs = [];
+  for (const p of punches || []) {
+    if (!p) continue;
+    const ci = toIstMinutesOnDate(p.check_in_at || p.checkInAt || p.in, dateStr);
+    const co = toIstMinutesOnDate(p.check_out_at || p.checkOutAt || p.out, dateStr);
+    if (ci !== null) ins.push(ci);
+    if (co !== null) outs.push(co);
+  }
+
+  if (ins.length === 0 && outs.length === 0) {
+    return {
+      dateStr,
+      dayStatus: 'absent',
+      payableFraction: 0.0,
+      rawWorkedMinutes: 0,
+      workedMinutes: 0,
+      scheduledMinutes: null,
+      shortfallMinutes: null,
+      flaggedForAdmin: false,
+      overridden: false,
+    };
+  }
+
+  // Missing check-out or single punch -> incomplete, flagged for admin, DO NOT auto-deduct
+  if (ins.length === 0 || outs.length === 0) {
+    return {
+      dateStr,
+      dayStatus: 'incomplete',
+      payableFraction: 1.0,
+      rawWorkedMinutes: null,
+      workedMinutes: null,
+      scheduledMinutes: null,
+      shortfallMinutes: null,
+      flaggedForAdmin: true,
+      overridden: false,
+    };
+  }
+
+  const firstIn = Math.min(...ins);
+  const lastOut = Math.max(...outs);
+
+  const clippedIn = Math.max(firstIn, shiftStartMin);
+  const clippedOut = Math.min(lastOut, shiftEndMin);
+  const rawWorkedMinutes = Math.max(0, clippedOut - clippedIn);
+  const workedMinutes = roundToBlocks(rawWorkedMinutes, cfg.blockMinutes, cfg.roundingMode);
+  const scheduledMinutes = shiftEndMin - shiftStartMin;
+  const shortfallMinutes = Math.max(0, scheduledMinutes - workedMinutes);
+
+  if (cfg.hourlyProration) {
+    const frac = round4(Math.min(1, workedMinutes / scheduledMinutes));
+    const st = frac >= 1 ? 'full' : frac > 0 ? 'prorated' : 'absent';
+    return {
+      dateStr,
+      dayStatus: st,
+      payableFraction: frac,
+      rawWorkedMinutes,
+      workedMinutes,
+      scheduledMinutes,
+      shortfallMinutes,
+      flaggedForAdmin: false,
+      overridden: false,
+    };
+  }
+
+  let dayStatus;
+  let payableFraction;
+  if (shortfallMinutes < cfg.graceMinutes) {
+    dayStatus = 'full';
+    payableFraction = 1.0;
+  } else if (workedMinutes >= scheduledMinutes * cfg.halfDayThresholdRatio) {
+    dayStatus = 'half';
+    payableFraction = 0.5;
+  } else {
+    dayStatus = 'absent';
+    payableFraction = 0.0;
+  }
+
+  return {
+    dateStr,
+    dayStatus,
+    payableFraction,
+    rawWorkedMinutes,
+    workedMinutes,
+    scheduledMinutes,
+    shortfallMinutes,
+    flaggedForAdmin: false,
+    overridden: false,
+  };
+}
+
+module.exports = {
+  parseTimeToMinutes,
+  toIstMinutesOnDate,
+  roundToBlocks,
+  resolveDefaultPolicy,
+  classifyAttendanceDay,
+};
