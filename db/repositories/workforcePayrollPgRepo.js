@@ -66,6 +66,7 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
       trainingPayMode: adj.trainingPayMode || null,
       trainingStipendRate: adj.trainingStipendRate != null ? Number(adj.trainingStipendRate) : 0,
       replaceBasePayOnTrainingDays: adj.replaceBasePayOnTrainingDays !== false,
+      jobTypeRates: (adj.jobTypeRates && typeof adj.jobTypeRates === 'object') ? adj.jobTypeRates : {},
       effectiveFrom: r.effective_from ? String(r.effective_from).slice(0, 10) : null,
       effectiveTo: r.effective_to ? String(r.effective_to).slice(0, 10) : null,
       versionNumber: Number(r.version_number || 1),
@@ -195,7 +196,8 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
       ...existingAdj,
       ...(input.trainingPayMode ? { trainingPayMode: input.trainingPayMode } : {}),
       ...(input.trainingStipendRate !== undefined ? { trainingStipendRate: Number(input.trainingStipendRate || 0) } : {}),
-      ...(input.replaceBasePayOnTrainingDays !== undefined ? { replaceBasePayOnTrainingDays: Boolean(input.replaceBasePayOnTrainingDays) } : {})
+      ...(input.replaceBasePayOnTrainingDays !== undefined ? { replaceBasePayOnTrainingDays: Boolean(input.replaceBasePayOnTrainingDays) } : {}),
+      ...(input.jobTypeRates && typeof input.jobTypeRates === 'object' ? { jobTypeRates: input.jobTypeRates } : {})
     };
     const verRes = await runner.query(
       `SELECT COALESCE(MAX(version_number), 0)::int AS max_ver
@@ -304,6 +306,23 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
         throw err;
       }
 
+      const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+      const amt = round2(input.amount);
+      if (!Number.isFinite(amt) || amt <= 0) {
+        const err = new Error('Positive settlement amount is required');
+        err.code = 'INVALID_SETTLEMENT_AMOUNT';
+        err.statusCode = 400;
+        throw err;
+      }
+      const nextTotalSettled = round2(Number(run.total_settled || 0) + amt);
+      const totalNet = round2(Number(run.total_net_payable || 0));
+      if (nextTotalSettled > totalNet + 0.01) {
+        const err = new Error(`Settlement of ${amt} would exceed remaining payable balance (${round2(totalNet - Number(run.total_settled || 0))})`);
+        err.code = 'SETTLEMENT_EXCEEDS_NET';
+        err.statusCode = 409;
+        throw err;
+      }
+
       const settledRes = await client.query(
         `INSERT INTO public.salary_settlements (
            payroll_run_id, staff_id, business_unit_id, payout_account_id,
@@ -314,11 +333,11 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
         [
           input.payrollRunId,
           input.staffId,
-          input.businessUnitId,
+          input.businessUnitId || run.business_unit_id,
           input.payoutAccountId || null,
-          input.paymentMethod,
-          Number(input.amount),
-          input.paymentDate,
+          input.paymentMethod || 'bank_transfer',
+          amt,
+          input.paymentDate || new Date().toISOString().slice(0, 10),
           input.referenceUtr || null,
           input.actor,
           input.evidenceRef || null,
@@ -328,19 +347,31 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
         ]
       );
 
+      const nextStatus = nextTotalSettled >= totalNet - 0.01 ? 'settled' : 'partially_settled';
+      const runUpd = await client.query(
+        `UPDATE public.payroll_runs
+         SET total_settled = $2,
+             status = $3,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1
+         RETURNING *`,
+        [input.payrollRunId, nextTotalSettled, nextStatus]
+      );
+
       await client.query(
-        `INSERT INTO public.payroll_audit_events (payroll_run_id, staff_id, action, after_state, actor, reason)
-         VALUES ($1, $2, 'settlement_recorded', $3::jsonb, $4, $5)`,
+        `INSERT INTO public.payroll_audit_events (payroll_run_id, staff_id, action, before_state, after_state, actor, reason)
+         VALUES ($1, $2, 'settlement_recorded', $3::jsonb, $4::jsonb, $5, $6)`,
         [
           input.payrollRunId,
           input.staffId,
-          JSON.stringify({ amount: Number(input.amount), payment_method: input.paymentMethod }),
+          JSON.stringify({ status: run.status, total_settled: Number(run.total_settled || 0) }),
+          JSON.stringify({ status: nextStatus, total_settled: nextTotalSettled, amount: amt, payment_method: input.paymentMethod || 'bank_transfer' }),
           input.actor,
           input.notes || 'Salary settlement recorded',
         ]
       );
 
-      return { settlement: settledRes.rows[0], idempotentReplay: false };
+      return { settlement: settledRes.rows[0], run: normalizeRunRow(runUpd.rows[0]), idempotentReplay: false };
     });
   }
 
@@ -393,13 +424,70 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
       throw err;
     }
     const [itemsRes, setRes] = await Promise.all([
-      runner.query(`SELECT * FROM public.payroll_items WHERE payroll_run_id = $1 AND status = 'active' ORDER BY created_at ASC`, [payrollRunId]),
+      runner.query(
+        `SELECT pi.*, s.name AS staff_name, s.staff_code
+         FROM public.payroll_items pi
+         LEFT JOIN public.staff s ON s.id = pi.staff_id
+         WHERE pi.payroll_run_id = $1 AND pi.status = 'active'
+         ORDER BY s.staff_code ASC, pi.created_at ASC`,
+        [payrollRunId]
+      ),
       runner.query(`SELECT * FROM public.salary_settlements WHERE payroll_run_id = $1 ORDER BY created_at ASC`, [payrollRunId])
     ]);
+
+    const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+    const settledByStaff = new Map();
+    for (const st of setRes.rows) {
+      const sid = String(st.staff_id);
+      settledByStaff.set(sid, round2((settledByStaff.get(sid) || 0) + Number(st.amount || 0)));
+    }
+    const staffMap = new Map();
+    for (const it of itemsRes.rows) {
+      const sid = String(it.staff_id);
+      if (!staffMap.has(sid)) {
+        staffMap.set(sid, {
+          staffId: it.staff_id,
+          staffName: it.staff_name || 'Staff',
+          staffCode: it.staff_code || '',
+          gross: 0,
+          deductions: 0,
+          advanceRecovery: 0,
+          netPayable: 0,
+          settledAmount: settledByStaff.get(sid) || 0,
+          status: r.rows[0].status,
+          incompleteDays: Number(it.metadata?.incompleteDays || 0),
+          shiftNotConfiguredDays: Number(it.metadata?.shiftNotConfiguredDays || 0),
+        });
+      }
+      const entry = staffMap.get(sid);
+      const amt = Number(it.amount || 0);
+      if (it.is_deduction) {
+        if (it.earning_component_type === 'advance_recovery') {
+          entry.advanceRecovery = round2(entry.advanceRecovery + amt);
+        } else {
+          entry.deductions = round2(entry.deductions + amt);
+        }
+      } else {
+        entry.gross = round2(entry.gross + amt);
+      }
+    }
+    const staffSummary = Array.from(staffMap.values()).map((entry) => {
+      const netPayable = Math.max(0, round2(entry.gross - entry.deductions - entry.advanceRecovery));
+      let settlementStatus = entry.status;
+      if (['finalized', 'partially_settled', 'settled'].includes(r.rows[0].status)) {
+        if (entry.settledAmount >= netPayable - 0.01 && netPayable > 0) settlementStatus = 'paid';
+        else if (entry.settledAmount > 0) settlementStatus = 'partial';
+        else if (netPayable === 0) settlementStatus = 'paid';
+        else settlementStatus = 'unpaid';
+      }
+      return { ...entry, netPayable, settlementStatus };
+    });
+
     return {
       ...normalizeRunRow(r.rows[0]),
       items: itemsRes.rows,
-      settlements: setRes.rows
+      settlements: setRes.rows,
+      staffSummary,
     };
   }
 
@@ -591,6 +679,55 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
     });
   }
 
+  async function listAttendanceDayOverridesPg({ staffId = null, startDate = null, endDate = null } = {}, client = null) {
+    const runner = client || db;
+    await assertReady(runner);
+    const where = ['1=1'];
+    const params = [];
+    if (staffId) {
+      params.push(staffId);
+      where.push(`o.staff_id = $${params.length}`);
+    }
+    if (startDate) {
+      params.push(startDate);
+      where.push(`o.attendance_date >= $${params.length}::date`);
+    }
+    if (endDate) {
+      params.push(endDate);
+      where.push(`o.attendance_date <= $${params.length}::date`);
+    }
+    const res = await runner.query(
+      `SELECT o.*, s.name AS staff_name, s.staff_code
+       FROM public.staff_attendance_day_overrides o
+       JOIN public.staff s ON s.id = o.staff_id
+       WHERE ${where.join(' AND ')}
+       ORDER BY o.attendance_date DESC, o.created_at DESC
+       LIMIT 200`,
+      params
+    );
+    return res.rows;
+  }
+
+  async function deleteAttendanceDayOverridePg({ overrideId, actor = 'admin', reason = 'Admin removed override' }) {
+    return withTransaction(db, async (client) => {
+      const cur = await client.query(`SELECT * FROM public.staff_attendance_day_overrides WHERE id = $1 FOR UPDATE`, [overrideId]);
+      const row = cur.rows[0];
+      if (!row) {
+        const err = new Error('Attendance override not found');
+        err.code = 'NOT_FOUND';
+        err.statusCode = 404;
+        throw err;
+      }
+      await client.query(`DELETE FROM public.staff_attendance_day_overrides WHERE id = $1`, [overrideId]);
+      await client.query(
+        `INSERT INTO public.attendance_audit_events (staff_id, attendance_date, action, before_state, actor, reason)
+         VALUES ($1, $2::date, 'day_status_override_removed', $3::jsonb, $4, $5)`,
+        [row.staff_id, row.attendance_date, JSON.stringify({ dayStatus: row.day_status, reason: row.reason }), String(actor), String(reason || 'Removed')]
+      ).catch(() => {});
+      return row;
+    });
+  }
+
   function listDatesInRange(startStr, endStr) {
     const out = [];
     let curMs = Date.parse(`${String(startStr).slice(0, 10)}T00:00:00Z`);
@@ -642,16 +779,32 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
         [payrollRunId]
       );
 
-      // Load active staff scoped to the BU
+      // Count excluded active staff with NULL business_unit_id (do NOT log names)
+      const nullBuRes = await client.query(
+        `SELECT COUNT(*)::int AS cnt
+         FROM public.staff
+         WHERE deleted_at IS NULL
+           AND COALESCE(is_active, TRUE) = TRUE
+           AND business_unit_id IS NULL`
+      );
+      const excludedNullBuCount = Number(nullBuRes.rows[0]?.cnt || 0);
+      const warnings = [];
+      if (excludedNullBuCount > 0) {
+        const warnMsg = `Excluded ${excludedNullBuCount} active staff member(s) with NULL business_unit_id from BU-scoped payroll run`;
+        warnings.push(warnMsg);
+        console.warn(`[Payroll] ${warnMsg}`);
+      }
+
+      // Load active staff strictly scoped to the BU (exclude business_unit_id IS NULL)
       const staffRes = await client.query(
         `SELECT s.id, s.staff_code, s.name, s.business_unit_id, s.city_id, s.employment_status, s.is_active,
-                s.shift_start_time, s.shift_end_time,
+                s.shift_start_time, s.shift_end_time, s.weekly_off,
                 d.role_key AS designation_role_key
          FROM public.staff s
          LEFT JOIN public.designations d ON d.id::text = s.designation_id::text
          WHERE s.deleted_at IS NULL
            AND COALESCE(s.is_active, TRUE) = TRUE
-           AND (s.business_unit_id = $1 OR s.business_unit_id IS NULL)
+           AND s.business_unit_id = $1
          ORDER BY s.staff_code ASC`,
         [run.business_unit_id]
       );
@@ -714,10 +867,16 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
         const weeklyOffDays = new Set(
           woRes.rows.flatMap((w) => (Array.isArray(w.weekly_off_days) ? w.weekly_off_days.map(Number) : []))
         );
+        if (weeklyOffDays.size === 0 && st.weekly_off) {
+          const dayNames = { sunday: 0, sun: 0, monday: 1, mon: 1, tuesday: 2, tue: 2, wednesday: 3, wed: 3, thursday: 4, thu: 4, friday: 5, fri: 5, saturday: 6, sat: 6 };
+          const mapped = dayNames[String(st.weekly_off).trim().toLowerCase()];
+          if (mapped !== undefined) weeklyOffDays.add(mapped);
+        }
         const overridesByDate = new Map(ovrRes.rows.map((o) => [toYmd(o.attendance_date), o]));
 
         let payableDays = 0;
         let incompleteDays = 0;
+        let shiftNotConfiguredDays = 0;
         let absentOrHalfShortfall = 0;
         let workingDayBasisCount = 0;
 
@@ -740,35 +899,113 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
           });
           payableDays += cls.payableFraction;
           if (cls.dayStatus === 'incomplete') incompleteDays += 1;
+          if (cls.dayStatus === 'shift not configured') shiftNotConfiguredDays += 1;
           if (cls.payableFraction < 1.0 && !isWeeklyOff) {
             absentOrHalfShortfall += (1.0 - cls.payableFraction);
           }
         }
+        if (shiftNotConfiguredDays > 0) {
+          warnings.push(`Staff ${st.staff_code || st.id} has ${shiftNotConfiguredDays} day(s) with 'shift not configured' (no auto-deduction, flagged for admin)`);
+        }
 
-        let gross = 0;
+        let baseGross = 0;
         let absenceDeduction = 0;
         let compType = 'base_salary';
         let qty = 1;
         let rate = Number(cfg.baseAmount || 0);
 
-        if (cfg.modelType === 'fixed_monthly') {
-          gross = round2(rate);
+        if (cfg.modelType === 'fixed_monthly' || cfg.modelType === 'hybrid_fixed_variable') {
+          baseGross = round2(rate);
           compType = 'base_salary';
           const basisDays = policy.absentDeductionBasis === 'fixed_30_days'
             ? 30
             : policy.absentDeductionBasis === 'working_days'
               ? Math.max(1, workingDayBasisCount)
               : periodDays;
-          absenceDeduction = round2((gross / basisDays) * absentOrHalfShortfall);
+          absenceDeduction = round2((baseGross / basisDays) * absentOrHalfShortfall);
         } else if (cfg.modelType === 'per_day') {
           qty = round2(payableDays);
           rate = Number(cfg.perUnitRate || cfg.baseAmount || 0);
-          gross = round2(qty * rate);
+          baseGross = round2(qty * rate);
           compType = 'daily_wage';
         }
 
-        if (gross > 0) {
-          totalGross = round2(totalGross + gross);
+        let jobGross = 0;
+        if (['per_job', 'per_cleaning', 'per_service', 'hybrid_fixed_variable'].includes(cfg.modelType)) {
+          const sjRes = await client.query(
+            `SELECT COALESCE(NULLIF(service_category_id, ''), NULLIF(service_category, ''), NULLIF(service_type, ''), 'standard_job') AS job_type,
+                    COUNT(*)::int AS job_count
+             FROM public.service_jobs
+             WHERE assigned_staff_id = $1
+               AND deleted_at IS NULL
+               AND status IN ('completed', 'verified')
+               AND COALESCE((completed_at AT TIME ZONE 'Asia/Kolkata')::date, scheduled_date) >= $2::date
+               AND COALESCE((completed_at AT TIME ZONE 'Asia/Kolkata')::date, scheduled_date) <= $3::date
+             GROUP BY 1`,
+            [st.id, startStr, endStr]
+          );
+          const jobTypeRates = cfg.jobTypeRates || {};
+          const defaultRate = Number(cfg.perUnitRate || 0);
+          for (const jr of sjRes.rows) {
+            const jType = String(jr.job_type || 'standard_job');
+            const jCount = Number(jr.job_count || 0);
+            const jRate = jobTypeRates[jType] !== undefined ? Number(jobTypeRates[jType]) : defaultRate;
+            const jAmt = round2(jCount * jRate);
+            if (jAmt > 0 && jCount > 0) {
+              jobGross = round2(jobGross + jAmt);
+              totalGross = round2(totalGross + jAmt);
+              await client.query(
+                `INSERT INTO public.payroll_items (
+                   payroll_run_id, staff_id, compensation_config_id, compensation_version,
+                   earning_component_code, earning_component_type, description,
+                   quantity, rate, amount, is_deduction, status, metadata
+                 ) VALUES ($1, $2, $3, $4, $5, 'per_job_fee', $6, $7, $8, $9, FALSE, 'active', $10::jsonb)`,
+                [
+                  payrollRunId, st.id, cfg.id, cfg.versionNumber,
+                  `PER_JOB_${jType.toUpperCase().replace(/[^A-Z0-9_]/g, '_')}`.slice(0, 60),
+                  `Per-job earnings: ${jType} (${jCount} x ${jRate})`,
+                  jCount, jRate, jAmt,
+                  JSON.stringify({ jobType: jType, jobCount: jCount, rate: jRate })
+                ]
+              );
+            }
+          }
+          if (cfg.modelType === 'per_cleaning') {
+            const dccRes = await client.query(
+              `SELECT COUNT(*)::int AS cnt
+               FROM public.dcc_daily_jobs
+               WHERE COALESCE(actual_staff_id, assigned_staff_id) = $1
+                 AND status IN ('completed', 'verified')
+                 AND job_date >= $2::date AND job_date <= $3::date`,
+              [st.id, startStr, endStr]
+            ).catch(() => ({ rows: [{ cnt: 0 }] }));
+            const dccCnt = Number(dccRes.rows[0]?.cnt || 0);
+            const dccRate = jobTypeRates.daily_car_cleaning !== undefined ? Number(jobTypeRates.daily_car_cleaning) : defaultRate;
+            const dccAmt = round2(dccCnt * dccRate);
+            if (dccAmt > 0 && dccCnt > 0) {
+              jobGross = round2(jobGross + dccAmt);
+              totalGross = round2(totalGross + dccAmt);
+              await client.query(
+                `INSERT INTO public.payroll_items (
+                   payroll_run_id, staff_id, compensation_config_id, compensation_version,
+                   earning_component_code, earning_component_type, description,
+                   quantity, rate, amount, is_deduction, status, metadata
+                 ) VALUES ($1, $2, $3, $4, 'PER_CLEANING_DCC', 'per_car_fee', $5, $6, $7, $8, FALSE, 'active', $9::jsonb)`,
+                [
+                  payrollRunId, st.id, cfg.id, cfg.versionNumber,
+                  `DCC cleanings (${dccCnt} x ${dccRate})`,
+                  dccCnt, dccRate, dccAmt,
+                  JSON.stringify({ jobType: 'daily_car_cleaning', jobCount: dccCnt, rate: dccRate })
+                ]
+              );
+            }
+          }
+        }
+
+        const gross = round2(baseGross + jobGross);
+
+        if (baseGross > 0) {
+          totalGross = round2(totalGross + baseGross);
           await client.query(
             `INSERT INTO public.payroll_items (
                payroll_run_id, staff_id, compensation_config_id, compensation_version,
@@ -779,8 +1016,8 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
               payrollRunId, st.id, cfg.id, cfg.versionNumber,
               `${cfg.modelType.toUpperCase()}_BASE`, compType,
               `${cfg.ruleName} (${round2(payableDays)} payable days)`,
-              qty, rate, gross,
-              JSON.stringify({ payableDays: round2(payableDays), incompleteDays, d10FuelAndProrationIntegrated: false })
+              qty, rate, baseGross,
+              JSON.stringify({ payableDays: round2(payableDays), incompleteDays, shiftNotConfiguredDays, d10FuelAndProrationIntegrated: false })
             ]
           );
         }
@@ -853,12 +1090,16 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
         [
           payrollRunId,
           JSON.stringify({ status: run.status }),
-          JSON.stringify({ status: 'calculated', totalGross, totalDeductions, totalNetPayable }),
+          JSON.stringify({ status: 'calculated', totalGross, totalDeductions, totalNetPayable, warnings }),
           actor,
           'Payroll calculated in PostgreSQL'
         ]
       );
-      return normalizeRunRow(upd.rows[0]);
+      return {
+        ...normalizeRunRow(upd.rows[0]),
+        warnings,
+        excludedNullBuCount,
+      };
     });
   }
 
@@ -999,7 +1240,9 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
     listStaffAdvancesPg,
     createStaffAdvancePg,
     cancelStaffAdvancePg,
+    listAttendanceDayOverridesPg,
     upsertAttendanceDayOverridePg,
+    deleteAttendanceDayOverridePg,
   };
 }
 

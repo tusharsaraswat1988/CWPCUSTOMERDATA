@@ -397,12 +397,8 @@
         emailWrap.style.display = 'none';
       }
 
-      const salEl = document.getElementById('staffPortalSalaryDisplay');
       const salWrap = document.getElementById('staffPortalSalaryWrap');
-      if (data.salary !== undefined && data.salary !== null && data.salary !== '') {
-        salEl.textContent = '₹' + data.salary;
-        if (salWrap) salWrap.style.display = 'flex';
-      } else if (salWrap) {
+      if (salWrap) {
         salWrap.style.display = 'none';
       }
     }

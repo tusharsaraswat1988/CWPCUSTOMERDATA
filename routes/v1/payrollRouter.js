@@ -262,8 +262,8 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
     const payrollRunId = subPath.slice('/runs/'.length, -'/settle'.length);
     const body = await readJsonBody(req);
     if (usePg) {
-      const settlement = await wfPg.recordSalarySettlement({ ...body, payrollRunId, actor: actorName });
-      return sendSuccess(res, { settlement }, 201);
+      const result = await wfPg.recordSalarySettlement({ ...body, payrollRunId, actor: actorName });
+      return sendSuccess(res, result, 201);
     }
     const settlement = payroll.recordSettlement({ ...body, payrollRunId, actor: actorName, scope });
     return sendSuccess(res, { settlement }, 201);
@@ -342,6 +342,19 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
     return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
   }
 
+  if (method === 'GET' && subPath === '/attendance-overrides') {
+    orgScopeService.assertPermission(scope, 'workforce.payroll.view');
+    if (usePg) {
+      const overrides = await wfPg.listAttendanceDayOverridesPg({
+        staffId: query && query.get('staffId'),
+        startDate: query && query.get('startDate'),
+        endDate: query && query.get('endDate'),
+      });
+      return sendSuccess(res, { overrides, persistenceMode: 'postgresql' });
+    }
+    return sendSuccess(res, { overrides: [] });
+  }
+
   if (method === 'POST' && subPath === '/attendance-overrides') {
     orgScopeService.assertPermission(scope, 'workforce.attendance.override');
     const body = await readJsonBody(req);
@@ -354,6 +367,16 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
         actor: actorName,
       });
       return sendSuccess(res, { override, persistenceMode: 'postgresql' });
+    }
+    return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+  }
+
+  if (method === 'DELETE' && subPath.startsWith('/attendance-overrides/')) {
+    orgScopeService.assertPermission(scope, 'workforce.attendance.override');
+    const overrideId = subPath.slice('/attendance-overrides/'.length);
+    if (usePg) {
+      const removed = await wfPg.deleteAttendanceDayOverridePg({ overrideId, actor: actorName });
+      return sendSuccess(res, { removed, persistenceMode: 'postgresql' });
     }
     return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
   }

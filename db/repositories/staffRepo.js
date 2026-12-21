@@ -43,6 +43,8 @@ function normalizeStaffRow(row) {
     emergency_contact_name: row.emergency_contact_name || null,
     emergency_contact_phone: row.emergency_contact_phone || null,
     emergency_contact_relation: row.emergency_contact_relation || null,
+    shift_start_time: row.shift_start_time ? String(row.shift_start_time).slice(0, 5) : null,
+    shift_end_time: row.shift_end_time ? String(row.shift_end_time).slice(0, 5) : null,
     capabilities: {
       dcc: Boolean(row.can_dcc),
       car_wash: Boolean(row.can_car_wash),
@@ -177,7 +179,11 @@ async function createStaff({
   emergencyContactPhone = null,
   emergency_contact_phone,
   emergencyContactRelation = null,
-  emergency_contact_relation
+  emergency_contact_relation,
+  shiftStartTime = null,
+  shift_start_time,
+  shiftEndTime = null,
+  shift_end_time
 }, client = null) {
   const runner = client || db;
   const code = String(staffCode || '').trim().toUpperCase();
@@ -216,6 +222,10 @@ async function createStaff({
   const effEmgPhone = rawEmgPhone ? String(rawEmgPhone).trim() : null;
   const rawEmgRel = emergency_contact_relation !== undefined ? emergency_contact_relation : emergencyContactRelation;
   const effEmgRel = rawEmgRel ? String(rawEmgRel).trim() : null;
+  const rawShiftStart = shift_start_time !== undefined ? shift_start_time : shiftStartTime;
+  const effShiftStart = rawShiftStart ? String(rawShiftStart).trim().slice(0, 5) : null;
+  const rawShiftEnd = shift_end_time !== undefined ? shift_end_time : shiftEndTime;
+  const effShiftEnd = rawShiftEnd ? String(rawShiftEnd).trim().slice(0, 5) : null;
 
   const res = await runner.query(
     `INSERT INTO public.staff (
@@ -223,8 +233,9 @@ async function createStaff({
        status, photo_url, weekly_off, salary_amount, joining_date, address, documents,
        designation_id, reports_to_id, team_name,
        business_unit_id, city_id, zone_id, employment_type, employment_status,
-       emergency_contact_name, emergency_contact_phone, emergency_contact_relation
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
+       emergency_contact_name, emergency_contact_phone, emergency_contact_relation,
+       shift_start_time, shift_end_time
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26::time, $27::time)
      RETURNING *`,
     [
       code,
@@ -251,7 +262,9 @@ async function createStaff({
       effEmpStatus,
       effEmgName,
       effEmgPhone,
-      effEmgRel
+      effEmgRel,
+      effShiftStart,
+      effShiftEnd
     ]
   );
   return normalizeStaffRow(res.rows[0]);
@@ -298,6 +311,10 @@ async function updateStaff(id, updateData = {}, client = null) {
     city_id,
     zoneId,
     zone_id,
+    shiftStartTime,
+    shift_start_time,
+    shiftEndTime,
+    shift_end_time,
     employmentType,
     employment_type,
     employmentStatus,
@@ -424,6 +441,16 @@ async function updateStaff(id, updateData = {}, client = null) {
   if (effEmgRel !== undefined) {
     params.push(effEmgRel ? String(effEmgRel).trim() : null);
     updates.push(`emergency_contact_relation = $${params.length}`);
+  }
+  const effShiftStart = shift_start_time !== undefined ? shift_start_time : shiftStartTime;
+  if (effShiftStart !== undefined) {
+    params.push(effShiftStart ? String(effShiftStart).trim().slice(0, 5) : null);
+    updates.push(`shift_start_time = $${params.length}::time`);
+  }
+  const effShiftEnd = shift_end_time !== undefined ? shift_end_time : shiftEndTime;
+  if (effShiftEnd !== undefined) {
+    params.push(effShiftEnd ? String(effShiftEnd).trim().slice(0, 5) : null);
+    updates.push(`shift_end_time = $${params.length}::time`);
   }
 
   updates.push('updated_at = CURRENT_TIMESTAMP');

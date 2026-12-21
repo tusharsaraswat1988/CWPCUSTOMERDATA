@@ -319,7 +319,7 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
     email: staff.email || '',
     dateOfJoining: staff.date_of_joining ? (staff.date_of_joining.toISOString ? staff.date_of_joining.toISOString().split('T')[0] : String(staff.date_of_joining).split('T')[0]) : '',
     weeklyOff: staff.weekly_off || '',
-    salary: (staff.salary !== null && staff.salary !== undefined) ? staff.salary : '',
+    // Salary amounts are strictly excluded from the staff app (D-18)
     aadharNumber: mediaSecurityService.maskTail(staff.aadhar_number || '', 4),
     panNumber: mediaSecurityService.maskTail(staff.pan_number || '', 4),
     drivingLicenseNumber: mediaSecurityService.maskTail(staff.driving_license_number || '', 4),

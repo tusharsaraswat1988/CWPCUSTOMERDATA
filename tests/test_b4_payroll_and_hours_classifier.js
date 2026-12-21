@@ -212,6 +212,34 @@ async function runUnitTests() {
     assert.strictEqual(res.payableFraction, 0.75);
     assert.strictEqual(res.dayStatus, 'prorated');
   });
+
+  await check('8b. Default policy: absentDeductionBasis = fixed_30_days, advanceRecoveryMode = full_balance', () => {
+    const def = resolveDefaultPolicy({});
+    assert.strictEqual(def.absentDeductionBasis, 'fixed_30_days');
+    assert.strictEqual(def.advanceRecoveryMode, 'full_balance');
+  });
+
+  await check('8c. NULL shift_start/end fails closed: "shift not configured", no deduction, flaggedForAdmin', () => {
+    const res = classifyAttendanceDay({
+      dateStr: '2026-12-10',
+      shiftStart: null,
+      shiftEnd: null,
+      punches: [{ check_in_at: '2026-12-10T09:00:00+05:30', check_out_at: '2026-12-10T17:00:00+05:30' }],
+    });
+    assert.strictEqual(res.dayStatus, 'shift not configured');
+    assert.strictEqual(res.payableFraction, 1.0);
+    assert.strictEqual(res.flaggedForAdmin, true);
+
+    const resNoPunch = classifyAttendanceDay({
+      dateStr: '2026-12-10',
+      shiftStart: '09:00',
+      shiftEnd: null,
+      punches: [],
+    });
+    assert.strictEqual(resNoPunch.dayStatus, 'shift not configured');
+    assert.strictEqual(resNoPunch.payableFraction, 1.0);
+    assert.strictEqual(resNoPunch.flaggedForAdmin, true);
+  });
 }
 
 async function runPgTests() {
@@ -347,23 +375,13 @@ async function runPgTests() {
       const calc = await repo.calculatePayrollRunPg({
         payrollRunId: payrollRun.id,
         actor: 'superadmin',
-        policyOverride: {
-          blockMinutes: 30,
-          roundingMode: 'floor',
-          graceMinutes: 60,
-          halfDayThresholdRatio: 0.5,
-          weeklyOffPaid: true,
-          hourlyProration: false,
-          absentDeductionBasis: 'calendar_days',
-          advanceRecoveryMode: 'installment',
-        },
       });
 
-      // Hand-calculable check for our fixture staffId:
+      // Hand-calculable check for our fixture staffId (using default fixed_30_days & full_balance):
       // Base salary = 30,000
       // Absence/half-day deduction = 2.0 * (30,000 / 30) = 2,000
-      // Advance recovery (installment) = 2,000
-      // Net payable for staffId = 30,000 - 2,000 - 2,000 = 26,000
+      // Advance recovery (default full_balance) = 5,000
+      // Net payable for staffId = 30,000 - 2,000 - 5,000 = 23,000
       const staffItemsRes = await client.query(
         `SELECT earning_component_type, amount, is_deduction
          FROM public.payroll_items
@@ -377,9 +395,9 @@ async function runPgTests() {
         else staffGross += Number(it.amount);
       }
       assert.strictEqual(staffGross, 30000);
-      assert.strictEqual(staffDed, 4000);
-      assert.strictEqual(staffGross - staffDed, 26000);
-      assert(calc.totalNetPayable >= 26000);
+      assert.strictEqual(staffDed, 7000);
+      assert.strictEqual(staffGross - staffDed, 23000);
+      assert(calc.totalNetPayable >= 23000);
 
       // Submit -> Approve -> Finalize
       await repo.transitionPayrollRunStatusPg({ payrollRunId: payrollRun.id, action: 'submit', actor: 'admin' });
@@ -387,10 +405,10 @@ async function runPgTests() {
       const finalized = await repo.transitionPayrollRunStatusPg({ payrollRunId: payrollRun.id, action: 'finalize', actor: 'superadmin' });
       assert.strictEqual(finalized.status, 'finalized');
 
-      // Advance remaining balance must now be 5,000 - 2,000 = 3,000
+      // Advance remaining balance must now be 5,000 - 5,000 = 0 (recovered)
       const advAfterFin = await client.query(`SELECT remaining_balance, status FROM public.staff_advances WHERE id = $1`, [adv.id]);
-      assert.strictEqual(Number(advAfterFin.rows[0].remaining_balance), 3000);
-      assert.strictEqual(advAfterFin.rows[0].status, 'active');
+      assert.strictEqual(Number(advAfterFin.rows[0].remaining_balance), 0);
+      assert.strictEqual(advAfterFin.rows[0].status, 'recovered');
 
       // Month-lock check: calculating a finalized run must throw PAYROLL_IMMUTABLE (409)
       let lockErr = null;
@@ -415,6 +433,330 @@ async function runPgTests() {
       const advAfterRev = await client.query(`SELECT remaining_balance, status FROM public.staff_advances WHERE id = $1`, [adv.id]);
       assert.strictEqual(Number(advAfterRev.rows[0].remaining_balance), 5000);
       assert.strictEqual(advAfterRev.rows[0].status, 'active');
+    });
+
+    await check('10. Fixed 30-day deduction basis on 28-day (Feb 2026), 29-day (Feb 2024), and 31-day (Dec 2026) months', async () => {
+      const buRes = await client.query(
+        `INSERT INTO public.business_units (code, name, legal_entity_name, city, state_name, state_code)
+         VALUES ('b4_30d_bu', 'B4 30d Unit', 'B4 30d Legal', 'Test City', 'Test State', 'TS')
+         RETURNING id`
+      );
+      const buId = buRes.rows[0].id;
+      const stRes = await client.query(
+        `INSERT INTO public.staff (staff_code, name, phone, business_unit_id, shift_start_time, shift_end_time, is_active)
+         VALUES ('B4-30D-01', 'B4 30d Staff', '9999000002', $1, '09:00', '17:00', TRUE)
+         RETURNING id`,
+        [buId]
+      );
+      const staffId = stRes.rows[0].id;
+      await repo.createCompensationConfig({
+        businessUnitId: buId,
+        designationCode: 'cleaner',
+        ruleName: '30k Monthly',
+        modelType: 'fixed_monthly',
+        baseAmount: 30000,
+        effectiveFrom: '2024-01-01',
+        actor: 'b4_test',
+      });
+
+      const months = [
+        { code: '2026-02', start: '2026-02-01', end: '2026-02-28', days: 28 },
+        { code: '2024-02', start: '2024-02-01', end: '2024-02-29', days: 29 },
+        { code: '2026-12', start: '2026-12-01', end: '2026-12-31', days: 31 },
+      ];
+      for (const m of months) {
+        // Mark days 2..days as full; day 1 has no punches -> 1 absent day
+        for (let d = 2; d <= m.days; d += 1) {
+          const dd = String(d).padStart(2, '0');
+          const dStr = `${m.code}-${dd}`;
+          await client.query(
+            `INSERT INTO public.staff_attendance_logs (staff_id, attendance_date, checkin_at, checkout_at, status)
+             VALUES ($1, $2::date, $3::timestamptz, $4::timestamptz, 'present')`,
+            [staffId, dStr, `${dStr}T09:00:00+05:30`, `${dStr}T17:00:00+05:30`]
+          );
+        }
+        const run = await repo.createPayrollRun({
+          businessUnitId: buId,
+          periodCode: m.code,
+          periodType: 'monthly',
+          startDate: m.start,
+          endDate: m.end,
+          actor: 'superadmin',
+        });
+        const calc = await repo.calculatePayrollRunPg({ payrollRunId: run.id, actor: 'superadmin' });
+        assert.strictEqual(calc.totalGross, 30000, `${m.code} gross should be 30000`);
+        assert.strictEqual(calc.totalDeductions, 1000, `${m.code} (${m.days}d) 1 absent day must deduct 30000/30 = 1000`);
+        assert.strictEqual(calc.totalNetPayable, 29000, `${m.code} net should be 29000`);
+      }
+    });
+
+    await check('11. BU scoping excludes NULL business_unit_id staff + emits count warning without names + NULL shift fails closed', async () => {
+      const buRes = await client.query(
+        `INSERT INTO public.business_units (code, name, legal_entity_name, city, state_name, state_code)
+         VALUES ('b4_scope_bu', 'B4 Scope Unit', 'B4 Scope Legal', 'Test City', 'Test State', 'TS')
+         RETURNING id`
+      );
+      const buId = buRes.rows[0].id;
+      const nullStaffRes = await client.query(
+        `INSERT INTO public.staff (staff_code, name, phone, business_unit_id, shift_start_time, shift_end_time, is_active)
+         VALUES ('B4-NULL-BU', 'Secret Excluded Name', '9999000003', NULL, '09:00', '17:00', TRUE)
+         RETURNING id`
+      );
+      const nullStaffId = nullStaffRes.rows[0].id;
+
+      const noShiftStaffRes = await client.query(
+        `INSERT INTO public.staff (staff_code, name, phone, business_unit_id, shift_start_time, shift_end_time, is_active)
+         VALUES ('B4-NOSHIFT', 'No Shift Staff', '9999000004', $1, NULL, NULL, TRUE)
+         RETURNING id`,
+        [buId]
+      );
+      const noShiftStaffId = noShiftStaffRes.rows[0].id;
+
+      await repo.createCompensationConfig({
+        businessUnitId: buId,
+        designationCode: 'cleaner',
+        ruleName: '15k Monthly',
+        modelType: 'fixed_monthly',
+        baseAmount: 15000,
+        effectiveFrom: '2026-11-01',
+        actor: 'b4_test',
+      });
+
+      const run = await repo.createPayrollRun({
+        businessUnitId: buId,
+        periodCode: '2026-11-SCOPE',
+        periodType: 'monthly',
+        startDate: '2026-11-01',
+        endDate: '2026-11-30',
+        actor: 'superadmin',
+      });
+      const calc = await repo.calculatePayrollRunPg({ payrollRunId: run.id, actor: 'superadmin' });
+
+      // NULL BU staff must NOT be in payroll_items
+      const nullItems = await client.query(
+        `SELECT * FROM public.payroll_items WHERE payroll_run_id = $1 AND staff_id = $2`,
+        [run.id, nullStaffId]
+      );
+      assert.strictEqual(nullItems.rows.length, 0);
+      assert(calc.excludedNullBuCount >= 1);
+      assert(Array.isArray(calc.warnings) && calc.warnings.some((w) => w.includes('NULL business_unit_id')));
+      assert(!calc.warnings.some((w) => w.includes('Secret Excluded Name')), 'Warning must NOT log staff names');
+
+      // NULL shift staff must have 0 deduction (fail closed: shift not configured)
+      const noShiftDed = await client.query(
+        `SELECT * FROM public.payroll_items WHERE payroll_run_id = $1 AND staff_id = $2 AND is_deduction = TRUE`,
+        [run.id, noShiftStaffId]
+      );
+      assert.strictEqual(noShiftDed.rows.length, 0, 'NULL shift staff must have no absence deduction');
+      assert(calc.warnings.some((w) => w.includes('shift not configured')));
+    });
+
+    await check('12. Owner fixture (15k monthly, 1 absent -500, 1 half -250, 3k adv -> 11250; + 10 jobs x 100 -> 12250) + settlements & reverse guard', async () => {
+      const buRes = await client.query(
+        `INSERT INTO public.business_units (code, name, legal_entity_name, city, state_name, state_code)
+         VALUES ('b4_owner_bu', 'B4 Owner Unit', 'B4 Owner Legal', 'Test City', 'Test State', 'TS')
+         RETURNING id`
+      );
+      const buId = buRes.rows[0].id;
+      const custRes = await client.query(
+        `INSERT INTO public.customers (customer_code, name, phone) VALUES ('B4-OWN-C1', 'Owner Fixture Cust', '9888000001') RETURNING id`
+      );
+      const locRes = await client.query(
+        `INSERT INTO public.service_locations (customer_id, address_text) VALUES ($1, 'Test Addr') RETURNING id`,
+        [custRes.rows[0].id]
+      );
+
+      // Staff A: fixed_monthly 15000
+      const stA = (await client.query(
+        `INSERT INTO public.staff (staff_code, name, phone, business_unit_id, shift_start_time, shift_end_time, is_active)
+         VALUES ('OWN-A', 'Owner Fixture Fixed', '9999000005', $1, '09:00', '17:00', TRUE)
+         RETURNING id`,
+        [buId]
+      )).rows[0].id;
+
+      // Staff B: hybrid_fixed_variable 15000 + 100/job
+      const stB = (await client.query(
+        `INSERT INTO public.staff (staff_code, name, phone, business_unit_id, shift_start_time, shift_end_time, is_active)
+         VALUES ('OWN-B', 'Owner Fixture Hybrid', '9999000006', $1, '09:00', '17:00', TRUE)
+         RETURNING id`,
+        [buId]
+      )).rows[0].id;
+
+      await repo.createCompensationConfig({
+        businessUnitId: buId,
+        staffId: stA,
+        ruleName: 'Owner Fixed 15k',
+        modelType: 'fixed_monthly',
+        baseAmount: 15000,
+        effectiveFrom: '2026-11-01',
+        actor: 'b4_test',
+      });
+      await repo.createCompensationConfig({
+        businessUnitId: buId,
+        staffId: stB,
+        ruleName: 'Owner Hybrid 15k + 100/job',
+        modelType: 'hybrid_fixed_variable',
+        baseAmount: 15000,
+        perUnitRate: 100,
+        jobTypeRates: { car_washing: 100 },
+        effectiveFrom: '2026-11-01',
+        actor: 'b4_test',
+      });
+
+      // Attendance for Nov 2026 (30 days): day 1 absent, day 2 half (10:30-15:30), days 3..30 full
+      for (const sid of [stA, stB]) {
+        for (let d = 2; d <= 30; d += 1) {
+          const dd = String(d).padStart(2, '0');
+          const dStr = `2026-11-${dd}`;
+          const inTs = d === 2 ? `${dStr}T10:30:00+05:30` : `${dStr}T09:00:00+05:30`;
+          const outTs = d === 2 ? `${dStr}T15:30:00+05:30` : `${dStr}T17:00:00+05:30`;
+          await client.query(
+            `INSERT INTO public.staff_attendance_logs (staff_id, attendance_date, checkin_at, checkout_at, status)
+             VALUES ($1, $2::date, $3::timestamptz, $4::timestamptz, 'present')`,
+            [sid, dStr, inTs, outTs]
+          );
+        }
+        await repo.createStaffAdvancePg({
+          staffId: sid,
+          businessUnitId: buId,
+          amount: 3000,
+          issuedDate: '2026-11-10',
+          approvedBy: 'superadmin',
+        });
+      }
+
+      // 10 completed jobs x 100 for Staff B
+      for (let j = 1; j <= 10; j += 1) {
+        await client.query(
+          `INSERT INTO public.service_jobs (customer_id, location_id, assigned_staff_id, service_category_id, scheduled_date, status, completed_at)
+           VALUES ($1, $2, $3, 'car_washing', '2026-11-15', 'completed', '2026-11-15T12:00:00+05:30')`,
+          [custRes.rows[0].id, locRes.rows[0].id, stB]
+        );
+      }
+
+      // Also add an advance exceeding net for Staff A? No, keep exact owner fixture first:
+      const run = await repo.createPayrollRun({
+        businessUnitId: buId,
+        periodCode: '2026-11-OWNER',
+        periodType: 'monthly',
+        startDate: '2026-11-01',
+        endDate: '2026-11-30',
+        actor: 'superadmin',
+      });
+      await repo.calculatePayrollRunPg({ payrollRunId: run.id, actor: 'superadmin' });
+      const summary = await repo.getPayrollRunSummaryPg(run.id);
+      const rowA = summary.staffSummary.find((r) => r.staffId === stA);
+      const rowB = summary.staffSummary.find((r) => r.staffId === stB);
+      assert.strictEqual(rowA.gross, 15000);
+      assert.strictEqual(rowA.deductions, 750);
+      assert.strictEqual(rowA.advanceRecovery, 3000);
+      assert.strictEqual(rowA.netPayable, 11250);
+
+      assert.strictEqual(rowB.gross, 16000);
+      assert.strictEqual(rowB.deductions, 750);
+      assert.strictEqual(rowB.advanceRecovery, 3000);
+      assert.strictEqual(rowB.netPayable, 12250);
+
+      // Finalize and test partial & full salary_settlements
+      await repo.transitionPayrollRunStatusPg({ payrollRunId: run.id, action: 'submit', actor: 'admin' });
+      await repo.transitionPayrollRunStatusPg({ payrollRunId: run.id, action: 'approve', actor: 'superadmin' });
+      await repo.transitionPayrollRunStatusPg({ payrollRunId: run.id, action: 'finalize', actor: 'superadmin' });
+
+      const s1 = await repo.recordSalarySettlement({
+        payrollRunId: run.id,
+        staffId: stA,
+        businessUnitId: buId,
+        paymentMethod: 'bank_transfer',
+        amount: 11250,
+        paymentDate: '2026-12-01',
+        referenceUtr: 'UTR-A-01',
+        actor: 'finance',
+      });
+      assert.strictEqual(s1.run.status, 'partially_settled');
+      assert.strictEqual(s1.run.totalSettled, 11250);
+
+      // Attempting to reverse after partial settlement must fail closed
+      let revErr = null;
+      try {
+        await repo.transitionPayrollRunStatusPg({ payrollRunId: run.id, action: 'reverse', actor: 'superadmin', reason: 'Should fail' });
+      } catch (e) {
+        revErr = e;
+      }
+      assert(revErr && revErr.code === 'INVALID_PAYROLL_TRANSITION' && revErr.statusCode === 409);
+
+      const s2 = await repo.recordSalarySettlement({
+        payrollRunId: run.id,
+        staffId: stB,
+        businessUnitId: buId,
+        paymentMethod: 'upi',
+        amount: 12250,
+        paymentDate: '2026-12-01',
+        referenceUtr: 'UTR-B-01',
+        actor: 'finance',
+      });
+      assert.strictEqual(s2.run.status, 'settled');
+      assert.strictEqual(s2.run.totalSettled, 23500);
+    });
+
+    await check('13. Advance recovery caps at net earnings and carries remainder forward', async () => {
+      const buRes = await client.query(
+        `INSERT INTO public.business_units (code, name, legal_entity_name, city, state_name, state_code)
+         VALUES ('b4_cap_bu', 'B4 Cap Unit', 'B4 Cap Legal', 'Test City', 'Test State', 'TS')
+         RETURNING id`
+      );
+      const buId = buRes.rows[0].id;
+      const stId = (await client.query(
+        `INSERT INTO public.staff (staff_code, name, phone, business_unit_id, shift_start_time, shift_end_time, is_active)
+         VALUES ('B4-CAP-01', 'B4 Cap Staff', '9999000007', $1, '09:00', '17:00', TRUE)
+         RETURNING id`,
+        [buId]
+      )).rows[0].id;
+      await repo.createCompensationConfig({
+        businessUnitId: buId,
+        staffId: stId,
+        ruleName: '10k Monthly',
+        modelType: 'fixed_monthly',
+        baseAmount: 10000,
+        effectiveFrom: '2026-11-01',
+        actor: 'b4_test',
+      });
+      const adv = await repo.createStaffAdvancePg({
+        staffId: stId,
+        businessUnitId: buId,
+        amount: 14000,
+        issuedDate: '2026-11-05',
+        approvedBy: 'superadmin',
+      });
+      // All 30 days full
+      for (let d = 1; d <= 30; d += 1) {
+        const dd = String(d).padStart(2, '0');
+        await client.query(
+          `INSERT INTO public.staff_attendance_logs (staff_id, attendance_date, checkin_at, checkout_at, status)
+           VALUES ($1, $2::date, $3::timestamptz, $4::timestamptz, 'present')`,
+          [stId, `2026-11-${dd}`, `2026-11-${dd}T09:00:00+05:30`, `2026-11-${dd}T17:00:00+05:30`]
+        );
+      }
+      const run = await repo.createPayrollRun({
+        businessUnitId: buId,
+        periodCode: '2026-11-CAP',
+        periodType: 'monthly',
+        startDate: '2026-11-01',
+        endDate: '2026-11-30',
+        actor: 'superadmin',
+      });
+      await repo.calculatePayrollRunPg({ payrollRunId: run.id, actor: 'superadmin' });
+      await repo.transitionPayrollRunStatusPg({ payrollRunId: run.id, action: 'submit', actor: 'admin' });
+      await repo.transitionPayrollRunStatusPg({ payrollRunId: run.id, action: 'approve', actor: 'superadmin' });
+      await repo.transitionPayrollRunStatusPg({ payrollRunId: run.id, action: 'finalize', actor: 'superadmin' });
+
+      const summary = await repo.getPayrollRunSummaryPg(run.id);
+      const row = summary.staffSummary.find((r) => r.staffId === stId);
+      assert.strictEqual(row.advanceRecovery, 10000);
+      assert.strictEqual(row.netPayable, 0);
+
+      const advAfter = await client.query(`SELECT remaining_balance, status FROM public.staff_advances WHERE id = $1`, [adv.id]);
+      assert.strictEqual(Number(advAfter.rows[0].remaining_balance), 4000);
+      assert.strictEqual(advAfter.rows[0].status, 'active');
     });
   } finally {
     await client.query('ROLLBACK').catch(() => {});

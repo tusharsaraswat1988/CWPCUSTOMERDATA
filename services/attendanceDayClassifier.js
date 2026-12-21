@@ -63,8 +63,8 @@ function resolveDefaultPolicy(policy = {}) {
     halfDayThresholdRatio: Number(policy.halfDayThresholdRatio ?? 0.5),
     weeklyOffPaid: policy.weeklyOffPaid !== undefined ? Boolean(policy.weeklyOffPaid) : true,
     hourlyProration: Boolean(policy.hourlyProration),
-    absentDeductionBasis: policy.absentDeductionBasis || 'calendar_days',
-    advanceRecoveryMode: policy.advanceRecoveryMode || 'installment',
+    absentDeductionBasis: policy.absentDeductionBasis || 'fixed_30_days',
+    advanceRecoveryMode: policy.advanceRecoveryMode || 'full_balance',
   };
 }
 
@@ -129,6 +129,24 @@ function classifyAttendanceDay({
     };
   }
 
+  const shiftStartMin = parseTimeToMinutes(shiftStart);
+  const shiftEndMin = parseTimeToMinutes(shiftEnd);
+
+  // Fail closed when shift_start/end is NULL or invalid: do not deduct, flag for admin
+  if (shiftStartMin === null || shiftEndMin === null || shiftEndMin <= shiftStartMin) {
+    return {
+      dateStr,
+      dayStatus: 'shift not configured',
+      payableFraction: 1.0,
+      rawWorkedMinutes: null,
+      workedMinutes: null,
+      scheduledMinutes: null,
+      shortfallMinutes: null,
+      flaggedForAdmin: true,
+      overridden: false,
+    };
+  }
+
   // 4. Collect check-in / check-out punches
   const ins = [];
   const outs = [];
@@ -171,25 +189,6 @@ function classifyAttendanceDay({
 
   const firstIn = Math.min(...ins);
   const lastOut = Math.max(...outs);
-  const shiftStartMin = parseTimeToMinutes(shiftStart);
-  const shiftEndMin = parseTimeToMinutes(shiftEnd);
-
-  // If staff has no shift configured yet, treat complete punch pair as full day without fabricating shift hours
-  if (shiftStartMin === null || shiftEndMin === null || shiftEndMin <= shiftStartMin) {
-    const raw = Math.max(0, lastOut - firstIn);
-    const rounded = roundToBlocks(raw, cfg.blockMinutes, cfg.roundingMode);
-    return {
-      dateStr,
-      dayStatus: 'full',
-      payableFraction: 1.0,
-      rawWorkedMinutes: raw,
-      workedMinutes: rounded,
-      scheduledMinutes: null,
-      shortfallMinutes: 0,
-      flaggedForAdmin: false,
-      overridden: false,
-    };
-  }
 
   const clippedIn = Math.max(firstIn, shiftStartMin);
   const clippedOut = Math.min(lastOut, shiftEndMin);

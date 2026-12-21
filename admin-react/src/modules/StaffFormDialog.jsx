@@ -98,6 +98,8 @@ function buildInitialForm(staff) {
       teamName: '',
       employmentType: 'full_time',
       weeklyOff: '',
+      shiftStartTime: '',
+      shiftEndTime: '',
       aadharNumber: '',
       panNumber: '',
       drivingLicenseNumber: '',
@@ -131,6 +133,8 @@ function buildInitialForm(staff) {
     teamName: staff.teamName || '',
     employmentType: staff.employmentType || 'full_time',
     weeklyOff: staff.weeklyOff || '',
+    shiftStartTime: staff.shiftStartTime || '',
+    shiftEndTime: staff.shiftEndTime || '',
     aadharNumber: '',
     panNumber: '',
     drivingLicenseNumber: '',
@@ -322,6 +326,8 @@ export default function StaffFormDialog({
         cityId: form.cityId || null,
         zoneId: form.zoneId || null,
         weeklyOff: form.weeklyOff || null,
+        shiftStartTime: form.shiftStartTime || null,
+        shiftEndTime: form.shiftEndTime || null,
         can_dcc: isSupervisor ? false : Boolean(form.can_dcc),
         can_car_wash: isSupervisor ? false : Boolean(form.can_car_wash),
         can_solar: isSupervisor ? false : Boolean(form.can_solar),
@@ -674,6 +680,18 @@ export default function StaffFormDialog({
                 value={form.weeklyOff}
                 options={WEEKLY_OFF_OPTIONS}
                 onChange={(e) => updateField('weeklyOff', e.target.value)}
+              />
+              <Input
+                label="Shift Start (IST)"
+                type="time"
+                value={form.shiftStartTime}
+                onChange={(e) => updateField('shiftStartTime', e.target.value)}
+              />
+              <Input
+                label="Shift End (IST)"
+                type="time"
+                value={form.shiftEndTime}
+                onChange={(e) => updateField('shiftEndTime', e.target.value)}
               />
             </div>
 

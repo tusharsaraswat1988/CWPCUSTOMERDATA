@@ -2096,6 +2096,8 @@ async function getStaffList({ isAdmin = true } = {}) {
         dateOfJoining: s.date_of_joining ? (s.date_of_joining.toISOString ? s.date_of_joining.toISOString().split('T')[0] : String(s.date_of_joining).split('T')[0]) : '',
         salary: s.salary !== null && s.salary !== undefined ? Number(s.salary) : '',
         weeklyOff: s.weekly_off || '',
+        shiftStartTime: s.shift_start_time ? String(s.shift_start_time).slice(0, 5) : '',
+        shiftEndTime: s.shift_end_time ? String(s.shift_end_time).slice(0, 5) : '',
         address: s.address || '',
         businessUnitId: s.business_unit_id || null,
         businessUnitName: s.business_unit_id ? (buNameById.get(String(s.business_unit_id)) || '') : '',
@@ -2225,6 +2227,10 @@ async function saveStaffMember({
   salary_amount,
   weeklyOff,
   weekly_off,
+  shiftStartTime,
+  shift_start_time,
+  shiftEndTime,
+  shift_end_time,
   can_dcc,
   can_car_wash,
   can_solar,
@@ -2327,6 +2333,12 @@ async function saveStaffMember({
     const effSalary = salary_amount !== undefined ? salary_amount : salary;
     const effJoining = joining_date !== undefined ? joining_date : dateOfJoining;
     const effWeeklyOff = weekly_off !== undefined ? weekly_off : weeklyOff;
+    const hasShiftStart = shift_start_time !== undefined || shiftStartTime !== undefined;
+    const rawShiftStart = shift_start_time !== undefined ? shift_start_time : shiftStartTime;
+    const effShiftStart = hasShiftStart ? (rawShiftStart ? String(rawShiftStart).trim().slice(0, 5) : null) : undefined;
+    const hasShiftEnd = shift_end_time !== undefined || shiftEndTime !== undefined;
+    const rawShiftEnd = shift_end_time !== undefined ? shift_end_time : shiftEndTime;
+    const effShiftEnd = hasShiftEnd ? (rawShiftEnd ? String(rawShiftEnd).trim().slice(0, 5) : null) : undefined;
 
     const rawDesignation = designation_id !== undefined ? designation_id : designationId;
     let effDesignationId = staff ? (staff.designation_id || 'cleaner') : 'cleaner';
@@ -2576,7 +2588,9 @@ async function saveStaffMember({
         employmentStatus: effEmpStatus,
         emergencyContactName: effEmgName !== undefined ? effEmgName : null,
         emergencyContactPhone: effEmgPhone !== undefined ? effEmgPhone : null,
-        emergencyContactRelation: effEmgRel !== undefined ? effEmgRel : null
+        emergencyContactRelation: effEmgRel !== undefined ? effEmgRel : null,
+        shiftStartTime: effShiftStart !== undefined ? effShiftStart : null,
+        shiftEndTime: effShiftEnd !== undefined ? effShiftEnd : null
       }, client);
     } else {
       const updateData = {
@@ -2606,6 +2620,8 @@ async function saveStaffMember({
       if (effEmgName !== undefined) updateData.emergencyContactName = effEmgName;
       if (effEmgPhone !== undefined) updateData.emergencyContactPhone = effEmgPhone;
       if (effEmgRel !== undefined) updateData.emergencyContactRelation = effEmgRel;
+      if (effShiftStart !== undefined) updateData.shiftStartTime = effShiftStart;
+      if (effShiftEnd !== undefined) updateData.shiftEndTime = effShiftEnd;
 
       staff = await repos.staff.updateStaff(staff.id, updateData, client);
     }

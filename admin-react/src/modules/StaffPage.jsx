@@ -116,6 +116,8 @@ export function maskSensitiveStaffView(staff = {}) {
     routeName: staff.routeName || staff.assignedRoute || '',
     dateOfJoining: staff.dateOfJoining || '',
     weeklyOff: staff.weeklyOff || '',
+    shiftStartTime: staff.shiftStartTime || staff.shift_start_time || '',
+    shiftEndTime: staff.shiftEndTime || staff.shift_end_time || '',
     address: staff.address || '',
     employmentType: staff.employmentType || 'full_time',
     employmentStatus: staff.employmentStatus || (isStaffActive(staff) ? 'active' : 'inactive'),
@@ -1187,9 +1189,12 @@ export default function StaffPage() {
                     <div className="mt-1 text-slate-800">{selectedStaff.dateOfJoining || '—'}</div>
                   </div>
                   <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                    <div className="text-[11px] text-slate-500 uppercase font-semibold">Employment / Weekly Off</div>
+                    <div className="text-[11px] text-slate-500 uppercase font-semibold">Employment / Weekly Off / Shift</div>
                     <div className="mt-1 text-slate-800">
                       {selectedStaff.employmentType} · {selectedStaff.weeklyOff || 'None'}
+                      {selectedStaff.shiftStartTime && selectedStaff.shiftEndTime
+                        ? ` · ${selectedStaff.shiftStartTime}–${selectedStaff.shiftEndTime} IST`
+                        : ' · Shift not configured'}
                     </div>
                   </div>
                 </div>
