@@ -415,8 +415,9 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
           zoneIds: row.zone_ids || [],
           effectiveFrom: row.effective_from,
           effectiveTo: row.effective_to,
-          taxDisplayMode: row.tax_display_mode || 'inclusive',
+          taxDisplayMode: row.tax_display_mode || 'exclusive',
           assetType: pj.assetType || 'vehicle',
+          items: Array.isArray(row.included_services_json) ? row.included_services_json : [],
           config: pj.planConfig || pj,
           pricing: {
             ...pj,
@@ -502,6 +503,7 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
           effectiveTo: row.effective_to,
           taxDisplayMode: row.tax_display_mode || 'exclusive',
           assetType: row.svc_asset_type || pj.assetType || 'vehicle',
+          category: (row.config_json && row.config_json.category) || null,
           config: row.config_json || pj.planConfig || {},
           pricing: {
             ...pj,

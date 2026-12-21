@@ -232,6 +232,7 @@ function calculateQuote({
   panelCount = null,
   coupon = null,
   manualOverride = null, // { amount, reason }
+  manualDiscount = null, // { amount, reason }
   actorScope = null,
   taxPolicy = { ratePct: 0, mode: 'exclusive' }, // D-12 default 0% until configured
   solarPolicy = { mode: 'single_slab', isAmc: false },
@@ -363,18 +364,44 @@ function calculateQuote({
   }
 
   const taxableSubtotal = round2(subtotal - discountAmount);
+
+  // Separate recorded manual discount line (for renewals / superadmin billing adjustments)
+  let manualDiscountLine = null;
+  let postDiscountSubtotal = taxableSubtotal;
+  if (manualDiscount && manualDiscount.amount !== undefined && manualDiscount.amount !== null) {
+    const discAmt = round2(manualDiscount.amount);
+    if (!Number.isFinite(discAmt) || discAmt < 0) {
+      throw createPricingError('Manual discount amount must be non-negative', 400, 'INVALID_DISCOUNT_AMOUNT');
+    }
+    const reason = String(manualDiscount.reason || '').trim();
+    if (!reason) {
+      throw createPricingError('Manual discount requires an audit reason', 400, 'DISCOUNT_REASON_REQUIRED');
+    }
+    if (!actorScope || !actorScope.isSuperadmin) {
+      throw createPricingError('Manual discount requires superadmin authorization', 403, 'DISCOUNT_FORBIDDEN');
+    }
+    const applied = Math.min(discAmt, taxableSubtotal);
+    postDiscountSubtotal = round2(taxableSubtotal - applied);
+    manualDiscountLine = {
+      amount: applied,
+      reason,
+      approver: actorScope.username || actorScope.actorId || 'admin',
+      approverRole: actorScope.role || 'superadmin'
+    };
+  }
+
   const taxRatePct = Math.max(0, Number((taxPolicy && taxPolicy.ratePct) || 0));
   const taxMode = (taxPolicy && taxPolicy.mode) || 'exclusive';
 
   let taxAmount = 0;
-  let totalAmount = taxableSubtotal;
+  let totalAmount = postDiscountSubtotal;
   if (taxRatePct > 0) {
     if (taxMode === 'inclusive') {
-      taxAmount = round2(taxableSubtotal - (taxableSubtotal / (1 + taxRatePct / 100)));
-      totalAmount = taxableSubtotal;
+      taxAmount = round2(postDiscountSubtotal - (postDiscountSubtotal / (1 + taxRatePct / 100)));
+      totalAmount = postDiscountSubtotal;
     } else {
-      taxAmount = round2(taxableSubtotal * (taxRatePct / 100));
-      totalAmount = round2(taxableSubtotal + taxAmount);
+      taxAmount = round2(postDiscountSubtotal * (taxRatePct / 100));
+      totalAmount = round2(postDiscountSubtotal + taxAmount);
     }
   }
 
@@ -383,6 +410,7 @@ function calculateQuote({
     catalogueEntityCode: primary.entityCode,
     catalogueVersionId: primary.id,
     catalogueVersionNumber: primary.versionNumber,
+    ratePolicy: 'renewal_uses_current_published_with_manual_discount',
     cityId: cityId || null,
     vehicleSegment: primary.assetType === 'solar' ? null : vehicleSegment,
     panelCount: primary.assetType === 'solar' ? panelCount : null,
@@ -392,7 +420,8 @@ function calculateQuote({
     addonsSubtotal,
     overrideApplied,
     discountAmount,
-    taxableSubtotal,
+    manualDiscount: manualDiscountLine,
+    taxableSubtotal: postDiscountSubtotal,
     taxRatePct,
     taxMode,
     taxDisplayMode,

@@ -246,14 +246,20 @@ async function saveService({
 
 async function deleteService(id, client = null) {
   const runner = client || db;
-  // Soft-retire instead of hard DELETE so historical bookings/invoices stay intact (GAP-006)
+  // Soft-retire & archive instead of hard DELETE so historical bookings/invoices stay intact (GAP-006 / B3)
   const res = await runner.query(
     `UPDATE public.services
-     SET is_active = FALSE, updated_at = CURRENT_TIMESTAMP
+     SET is_active = FALSE, archived_at = COALESCE(archived_at, CURRENT_TIMESTAMP), updated_at = CURRENT_TIMESTAMP
      WHERE id = $1
      RETURNING *`,
     [id]
   );
+  if (res.rows[0]) {
+    await runner.query(
+      `UPDATE public.service_versions SET status = 'retired' WHERE service_id = $1 AND status = 'published'`,
+      [id]
+    ).catch(() => {});
+  }
   return normalizeServiceRow(res.rows[0] || null);
 }
 
@@ -426,6 +432,49 @@ async function savePackage({
       );
     }
 
+    // B3: Create a new published package_version snapshot (retiring any prior published version)
+    const verCheck = await runner.query(`SELECT to_regclass('public.package_versions') AS tbl`);
+    if (verCheck.rows[0]?.tbl) {
+      const nextVerRes = await runner.query(
+        `SELECT COALESCE(MAX(version_number), 0)::int + 1 AS next_ver FROM public.package_versions WHERE package_id = $1`,
+        [pkgRow.id]
+      );
+      const nextVer = nextVerRes.rows[0]?.next_ver || 1;
+      await runner.query(
+        `UPDATE public.package_versions SET status = 'retired' WHERE package_id = $1 AND status = 'published'`,
+        [pkgRow.id]
+      );
+      const includedJson = items.map((i) => ({
+        serviceId: i.serviceId || i.service_id,
+        category: svcMap.get(i.serviceId || i.service_id)?.category || null,
+        quantity: Math.max(1, parseInt(i.quantity || 1, 10)),
+        frequency: i.frequency || null,
+        durationMonths: i.durationMonths || i.duration_months || null
+      }));
+      const pricingJson = {
+        assetType: hasCarService ? 'vehicle' : 'solar',
+        ...(p5 !== null ? { price5Seater: p5 } : {}),
+        ...(p5p !== null ? { price5PlusSeater: p5p } : {}),
+        ratePolicy: 'renewal_uses_current_published_with_manual_discount'
+      };
+      await runner.query(
+        `INSERT INTO public.package_versions (
+           package_id, version_number, status, all_cities, city_ids, zone_ids,
+           validity_days, pricing_json, included_services_json, tax_display_mode, published_at, published_by
+         ) VALUES ($1, $2, $3, TRUE, '{}'::uuid[], '{}'::uuid[], $4, $5::jsonb, $6::jsonb, 'exclusive', $7, $8)`,
+        [
+          pkgRow.id,
+          nextVer,
+          Boolean(isActive) ? 'published' : 'retired',
+          vDays,
+          JSON.stringify(pricingJson),
+          JSON.stringify(includedJson),
+          Boolean(isActive) ? new Date().toISOString() : null,
+          Boolean(isActive) ? 'catalog_save' : null
+        ]
+      );
+    }
+
     // Package edits never mutate historical booking_consumables or bookings snapshots (GAP-002).
     // New purchases use the updated definition; prior purchases retain their immutable terms.
     return findPackageById(pkgRow.id, runner);
@@ -436,17 +485,22 @@ async function savePackage({
 
 async function deletePackage(id, client = null) {
   const runner = client || db;
-  const refRes = await runner.query(
-    'SELECT 1 FROM public.bookings WHERE package_id = $1 LIMIT 1',
+  // B3: Archive/retire instead of hard-delete
+  const res = await runner.query(
+    `UPDATE public.packages
+     SET is_active = FALSE,
+         archived_at = COALESCE(archived_at, CURRENT_TIMESTAMP),
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = $1
+     RETURNING *`,
     [id]
   );
-  if (refRes.rows.length > 0) {
-    const err = new Error('Cannot delete a package that is referenced by existing bookings. Deactivate it instead.');
-    err.statusCode = 409;
-    err.code = 'PACKAGE_IN_USE';
-    throw err;
+  if (res.rows[0]) {
+    await runner.query(
+      `UPDATE public.package_versions SET status = 'retired' WHERE package_id = $1 AND status = 'published'`,
+      [id]
+    ).catch(() => {});
   }
-  const res = await runner.query('DELETE FROM public.packages WHERE id = $1 RETURNING *', [id]);
   return res.rows[0] || null;
 }
 
@@ -633,14 +687,20 @@ async function saveAddon({
 
 async function deleteAddon(id, client = null) {
   const runner = client || db;
-  // Soft-retire instead of hard DELETE to preserve historical references (GAP-006)
+  // Soft-retire & archive instead of hard DELETE to preserve historical references (GAP-006 / B3)
   const res = await runner.query(
     `UPDATE public.addons
-     SET is_active = FALSE, updated_at = CURRENT_TIMESTAMP
+     SET is_active = FALSE, archived_at = COALESCE(archived_at, CURRENT_TIMESTAMP), updated_at = CURRENT_TIMESTAMP
      WHERE id = $1
      RETURNING *`,
     [id]
   );
+  if (res.rows[0]) {
+    await runner.query(
+      `UPDATE public.addon_versions SET status = 'retired' WHERE addon_id = $1 AND status = 'published'`,
+      [id]
+    ).catch(() => {});
+  }
   return normalizeAddonRow(res.rows[0] || null);
 }
 
