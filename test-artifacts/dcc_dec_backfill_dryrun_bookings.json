@@ -1,0 +1,405 @@
+{
+  "generatedAt": "2026-12-21T05:00:02.456Z",
+  "bookingsToChangeCount": 43,
+  "bookingsToChange": [
+    {
+      "booking_id": "0a4c9415-17c7-462b-8f61-42884698d07f",
+      "old_start_date": "2026-11-29",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF04",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 6
+    },
+    {
+      "booking_id": "0d62643f-382f-4520-9672-894c06af747d",
+      "old_start_date": "2026-11-29",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF04",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 9
+    },
+    {
+      "booking_id": "0ee04883-dae8-4178-8c75-61a71ecdd984",
+      "old_start_date": "2026-11-29",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF04",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 13
+    },
+    {
+      "booking_id": "115dfdc0-814d-4521-a2be-c3d55fe1eb42",
+      "old_start_date": "2026-11-29",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF04",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 9
+    },
+    {
+      "booking_id": "118b453d-8d0d-46cd-8af9-c3cd7fc56ce8",
+      "old_start_date": "2026-11-29",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF04",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 9
+    },
+    {
+      "booking_id": "11c22457-55b0-48f3-a716-a35fae050f3c",
+      "old_start_date": "2026-11-29",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF04",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 6
+    },
+    {
+      "booking_id": "1896df36-cd35-44fc-82b1-72ab290e5e38",
+      "old_start_date": "2026-11-29",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF04",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 7
+    },
+    {
+      "booking_id": "263ea584-072b-4370-b3b9-b1a222669bed",
+      "old_start_date": "2026-11-29",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF04",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 9
+    },
+    {
+      "booking_id": "2d6693c1-c5e0-40c1-bb20-8994e40ae02f",
+      "old_start_date": "2026-11-29",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF04",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 9
+    },
+    {
+      "booking_id": "2def2d86-daf6-4209-9ebe-db7b99148bca",
+      "old_start_date": "2026-11-29",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF04",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 6
+    },
+    {
+      "booking_id": "2e9ff7b4-e010-4419-8d3c-9851227cb464",
+      "old_start_date": "2026-11-29",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF04",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 7
+    },
+    {
+      "booking_id": "311d7259-765c-4bb6-b2c6-47cfa1294faa",
+      "old_start_date": "2026-11-29",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF04",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 9
+    },
+    {
+      "booking_id": "3524d1f1-d1e0-4ebc-bfdc-38538eac4ca1",
+      "old_start_date": "2026-11-29",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF04",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 6
+    },
+    {
+      "booking_id": "3cb9e2a0-1798-4489-ac1a-f6e862faa183",
+      "old_start_date": "2026-11-29",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF04",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 7
+    },
+    {
+      "booking_id": "4d34b84a-af3c-4bb9-8586-6148970665c2",
+      "old_start_date": "2026-11-29",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF04",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 6
+    },
+    {
+      "booking_id": "878c1f09-b499-41dc-b98a-f8e495c3088b",
+      "old_start_date": "2026-11-29",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF04",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 6
+    },
+    {
+      "booking_id": "8aefa0a0-b0a7-41ce-977b-95d2c7fedd3e",
+      "old_start_date": "2026-11-29",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF04",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 6
+    },
+    {
+      "booking_id": "b20c24ef-90be-4bad-b120-3abec3f248b0",
+      "old_start_date": "2026-11-29",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF04",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 9
+    },
+    {
+      "booking_id": "bcedb0da-e70c-4bcf-bd40-b2bef1627d9e",
+      "old_start_date": "2026-11-29",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF04",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 9
+    },
+    {
+      "booking_id": "c0081bde-7b3d-4170-bffc-dc9edb371d15",
+      "old_start_date": "2026-11-29",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF01",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 5
+    },
+    {
+      "booking_id": "c454fb91-3153-4f20-86ec-be603f8d6b50",
+      "old_start_date": "2026-11-29",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF04",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 9
+    },
+    {
+      "booking_id": "e4ad8ffa-a641-4b87-afc0-017cb00766d1",
+      "old_start_date": "2026-11-29",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF01",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 8
+    },
+    {
+      "booking_id": "e55d7781-2a10-43ee-a592-4e5ccb62870c",
+      "old_start_date": "2026-11-29",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF04",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 9
+    },
+    {
+      "booking_id": "e7d155e3-d2ba-4a94-b144-527ee165b699",
+      "old_start_date": "2026-11-29",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF04",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 7
+    },
+    {
+      "booking_id": "1067f6d5-ad32-4c3a-9d29-c542395dcafa",
+      "old_start_date": "2026-11-30",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF01",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 5
+    },
+    {
+      "booking_id": "1cfdf751-2b3d-4914-b843-9364c4fcd967",
+      "old_start_date": "2026-11-30",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF01",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 5
+    },
+    {
+      "booking_id": "33584381-ec3d-465f-82a7-a4a45115ce30",
+      "old_start_date": "2026-11-30",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF01",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 5
+    },
+    {
+      "booking_id": "3dbd966d-b069-4ade-8eef-9661a28156f2",
+      "old_start_date": "2026-11-30",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF01",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 5
+    },
+    {
+      "booking_id": "434b0cde-3428-4e94-9f7f-ae610998e5e9",
+      "old_start_date": "2026-11-30",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF01",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 6
+    },
+    {
+      "booking_id": "4a2f3441-bfec-44f8-b5a8-47206f8f71d5",
+      "old_start_date": "2026-11-30",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF01",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 6
+    },
+    {
+      "booking_id": "4b6eab77-9dae-489a-9c45-d7b19eb5b07d",
+      "old_start_date": "2026-11-30",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF01",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 5
+    },
+    {
+      "booking_id": "4c8d7737-bab3-402e-aca7-78f0197b5229",
+      "old_start_date": "2026-11-30",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF04",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 10
+    },
+    {
+      "booking_id": "78947308-13fc-4500-bfe1-4c5f2668571e",
+      "old_start_date": "2026-11-30",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF01",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 5
+    },
+    {
+      "booking_id": "7e09dc98-93ff-405a-b816-66504832e5da",
+      "old_start_date": "2026-11-30",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF01",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 5
+    },
+    {
+      "booking_id": "7e764404-a60f-49e0-b39c-0530c5fdb3b0",
+      "old_start_date": "2026-11-30",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF01",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 5
+    },
+    {
+      "booking_id": "89aa2a83-b589-4702-8468-a96402715e9e",
+      "old_start_date": "2026-11-30",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF01",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 5
+    },
+    {
+      "booking_id": "9bc093b3-94ad-4cd1-a044-fd93f241f070",
+      "old_start_date": "2026-11-30",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF01",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 5
+    },
+    {
+      "booking_id": "be1e9d89-d0ef-4fef-9d19-ef01070bf8ee",
+      "old_start_date": "2026-11-30",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF01",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 5
+    },
+    {
+      "booking_id": "c335a2a8-5ba0-437c-9cb8-ed3968d16f0b",
+      "old_start_date": "2026-11-30",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF01",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 5
+    },
+    {
+      "booking_id": "c4632a90-55a2-469c-84c7-ea776ae53736",
+      "old_start_date": "2026-11-30",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF01",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 5
+    },
+    {
+      "booking_id": "ce32eb88-e1da-464c-a2fa-2a6d2a33d1c8",
+      "old_start_date": "2026-11-30",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF01",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 5
+    },
+    {
+      "booking_id": "d3eacc5f-0e1e-4cf2-92f1-c8780ba97d37",
+      "old_start_date": "2026-11-30",
+      "new_start_date": "2026-12-01",
+      "old_end_date": null,
+      "staff_code": "STF01",
+      "jobs_to_insert": 0,
+      "jobs_to_convert_from_auto_generated": 5
+    },
+    {
+      "booking_id": "26bd472f-daa4-4536-880d-6741c903ee02",
+      "old_start_date": "2026-12-05",
+      "new_start_date": "2026-12-05",
+      "old_end_date": null,
+      "staff_code": "STF01",
+      "jobs_to_insert": 2,
+      "jobs_to_convert_from_auto_generated": 2
+    }
+  ],
+  "afterDec1Bookings": [
+    {
+      "booking_id": "26bd472f-daa4-4536-880d-6741c903ee02",
+      "start_date": "2026-12-05",
+      "staff_code": "STF01"
+    },
+    {
+      "booking_id": "8e682461-2dff-40c6-89a2-4b79431cbf39",
+      "start_date": "2026-12-15",
+      "staff_code": "STF01"
+    }
+  ]
+}

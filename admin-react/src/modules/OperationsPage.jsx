@@ -9,7 +9,7 @@ import {
   shiftIstDate,
   formatIstDateTime,
 } from '../lib/apiClient';
-import { formatIstDateDisplay, formatIstTime } from '../lib/dateTime';
+import { formatIstDateDisplay, formatIstTime, getCurrentIstMonthKey } from '../lib/dateTime';
 import { useAuth } from '../lib/authContext';
 import {
   matchesOrgScopeParams,
@@ -119,7 +119,7 @@ export default function OperationsPage() {
   const todayIst = formatIstDate();
 
   const [activeTab, setActiveTab] = useState(urlParams.tab || 'dcc');
-  const [startDate, setStartDate] = useState(urlParams.startDate || urlParams.date || todayIst);
+  const [startDate, setStartDate] = useState(urlParams.startDate || urlParams.date || `${getCurrentIstMonthKey()}-01`);
   const [endDate, setEndDate] = useState(urlParams.endDate || urlParams.date || todayIst);
   const [dccStatusFilter, setDccStatusFilter] = useState(urlParams.status || 'all');
   const [dccRouteFilter, setDccRouteFilter] = useState(urlParams.routeId || 'all');
@@ -199,7 +199,7 @@ export default function OperationsPage() {
       postAction('getDailyCleanReports', {
         startDate,
         endDate,
-        limit: 400,
+        limit: 2000,
       }),
     staleTime: 20_000,
   });

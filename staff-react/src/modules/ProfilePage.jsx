@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { postStaffAction, formatIstTime } from '../lib/apiClient';
-import { formatIstDateDisplay } from '../lib/dateTime';
+import { formatIstDateDisplay, getCurrentIstMonthKey } from '../lib/dateTime';
 import { useStaffAuth } from '../lib/staffAuthContext';
 import { useSync } from '../lib/syncEngine';
 import { Button, Card, StatusBadge } from '../components/ui';
@@ -25,7 +25,8 @@ export default function ProfilePage() {
       postStaffAction('getStaffServiceHistory', {
         staffId: staff.staffId,
         serviceCategory: historyCategory === 'all' ? null : historyCategory,
-        limit: 25,
+        dateFrom: `${getCurrentIstMonthKey()}-01`,
+        limit: 500,
       }),
     enabled: Boolean(staff?.staffId),
     staleTime: 60_000,
@@ -136,7 +137,7 @@ export default function ProfilePage() {
       </Card>
 
       {/* Completed Service History */}
-      <Card title="Recent Completed History" subtitle="Last 25 server-recorded jobs">
+      <Card title="Recent Completed History" subtitle="Server-recorded jobs from 1st of month onward">
         <div className="flex flex-wrap gap-1.5 mb-3">
           {HISTORY_FILTERS.map((f) => (
             <button
