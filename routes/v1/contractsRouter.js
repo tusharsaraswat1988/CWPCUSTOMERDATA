@@ -15,6 +15,7 @@ const dccRecurrenceService = require('../../services/dccRecurrenceService');
 const entitlementService = require('../../services/entitlementService');
 const defaultDb = require('../../db');
 const { createContractsPgRepo } = require('../../db/repositories/contractsPgRepo');
+const { createDccEntitlementService } = require('../../services/dccEntitlementService');
 
 const defaultEntitlementEngine = entitlementService.createEntitlementEngine();
 const defaultCalendarEngine = operationalCalendarService.createCalendarEngine();
@@ -205,21 +206,42 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
       }
       if (!body.customerId) return sendError(res, 'customerId is required', 400, 'VALIDATION_ERROR');
       const buId = body.businessUnitId || (await db.query('SELECT id FROM public.business_units WHERE is_active = TRUE LIMIT 1')).rows[0]?.id || null;
-      if (buId) orgScopeService.assertBusinessUnitAccess(scope, buId);
+      if (buId) {
+        orgScopeService.assertBusinessUnitAccess(scope, buId);
+      } else if (!scope.isSuperadmin) {
+        return sendError(res, 'Forbidden: Business unit scope is required', 403, 'SCOPE_FORBIDDEN');
+      }
       if (body.cityId) orgScopeService.assertCityAccess(scope, body.cityId, buId);
       const startDate = body.startDate || new Date().toISOString().slice(0, 10);
       const endDate = body.endDate || startDate;
-      const resData = await contractsPg.createContract({
+      const contractInput = {
         ...body,
         businessUnitId: buId,
         contractNumber: body.contractNumber || `CNT-${Date.now()}`,
         contractType: body.contractType || 'dcc',
-        status: body.autoActivate ? 'active' : (body.status || 'draft'),
+        status: body.autoActivate ? 'draft' : (body.status || 'draft'),
         startDate,
         endDate,
         idempotencyKey,
         actor: actorName
-      });
+      };
+      const resData = body.autoActivate
+        ? await db.withTransaction(async (client) => {
+            const created = await contractsPg.createContract(contractInput, client);
+            if (created.idempotentReplay && created.contract?.status === 'active') {
+              return created;
+            }
+            return contractsPg.activateContract({
+              contractId: created.contract.id,
+              entitlementQuantity: body.entitlementQuantity,
+              serviceId: body.serviceId || null,
+              packageVersionId: body.packageVersionId || null,
+              validTo: body.validTo || null,
+              idempotencyKey: idempotencyKey ? `${idempotencyKey}:activate` : null,
+              actor: actorName
+            }, client);
+          })
+        : await contractsPg.createContract(contractInput);
       return sendSuccess(res, resData, 201);
     }
     const clientSuppliedFields = {
@@ -337,6 +359,21 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
     const body = await readJsonBody(req);
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
     if (usePg) {
+      const { contract: existingContract } = await contractsPg.getContractById(contractId, {
+        assertScope: (c) => assertPgContractScope(c, scope)
+      });
+      if (existingContract && existingContract.contract_type === 'dcc') {
+        const dccEntSvc = createDccEntitlementService({ db });
+        const result = await dccEntSvc.cancelDccContractAndEntitlements({
+          contractId,
+          actor: actorName,
+          reason: body.reason !== undefined ? body.reason : 'Cancelled by admin',
+          reconcileReservationMismatch: Boolean(body.reconcileReservationMismatch),
+          isSuperadmin: Boolean(scope && scope.isSuperadmin),
+          assertScope: (c) => assertPgContractScope(c, scope)
+        });
+        return sendSuccess(res, result);
+      }
       const result = await contractsPg.transitionContractStatus({
         contractId,
         targetStatus: 'cancelled',

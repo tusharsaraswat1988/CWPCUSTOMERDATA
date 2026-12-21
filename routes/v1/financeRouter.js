@@ -662,44 +662,107 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
         const pRes = await client.query('SELECT * FROM public.payments WHERE id = $1 FOR UPDATE', [paymentId]);
         const payment = pRes.rows[0];
         if (!payment) { const e = new Error('Payment not found'); e.statusCode = 404; throw e; }
+
+        if (payment.business_unit_id) {
+          orgScopeService.assertBusinessUnitAccess(scope, payment.business_unit_id);
+        } else if (!scope.isSuperadmin && scope.businessUnitIds && scope.businessUnitIds.size > 0) {
+          const e = new Error('Forbidden: Payment is outside assigned business unit scope');
+          e.statusCode = 403;
+          e.code = 'SCOPE_FORBIDDEN';
+          throw e;
+        }
+
         if (!financePg.isConfirmedVerificationStatus(payment.verification_status)) {
           const e = new Error('Cannot allocate unverified payment');
           e.statusCode = 409;
           e.code = 'PAYMENT_NOT_VERIFIED';
           throw e;
         }
+
+        const lockedAllocsRes = await client.query(
+          `SELECT id, allocated_amount
+           FROM public.payment_allocations
+           WHERE payment_id = $1 AND status = 'active'
+           ORDER BY id
+           FOR UPDATE`,
+          [paymentId]
+        );
+        const alreadyAllocated = lockedAllocsRes.rows.reduce(
+          (sum, r) => sum + Number(r.allocated_amount || 0),
+          0
+        );
+        const {
+          normalizeAllocationItems,
+          lockAndValidateAllocationTargets,
+        } = require('../../services/paymentAllocationIntegrity');
+        const normalizedItems = normalizeAllocationItems(allocations, payment);
+        const requestedTotal = normalizedItems.reduce((sum, i) => sum + i.amt, 0);
+        if (alreadyAllocated + requestedTotal > Number(payment.amount) + 0.001) {
+          const e = new Error('Total allocations exceed available unallocated payment amount');
+          e.statusCode = 409;
+          e.code = 'ALLOCATION_EXCEEDS_PAYMENT_AMOUNT';
+          throw e;
+        }
+
+        const { contractMap, bookingMap, invoiceMap } = await lockAndValidateAllocationTargets(client, {
+          payment,
+          items: normalizedItems,
+        });
+
+        const paymentsRepo = require('../../db/repositories/paymentsRepo');
         const created = [];
-        for (const alloc of allocations) {
-          const amt = Number(alloc.amount);
-          if (!Number.isFinite(amt) || amt <= 0) continue;
-          if (alloc.invoiceId) {
-            const invRes = await client.query('SELECT * FROM public.invoices WHERE id = $1 FOR UPDATE', [alloc.invoiceId]);
-            const inv = invRes.rows[0];
-            if (!inv) { const e = new Error('Invoice not found'); e.statusCode = 404; throw e; }
-            if (amt > Number(inv.outstanding_balance)) {
-              const e = new Error('Allocation exceeds invoice outstanding balance');
-              e.statusCode = 409;
-              throw e;
-            }
+        for (const item of normalizedItems) {
+          const contract = item.contractId ? contractMap.get(String(item.contractId)) : null;
+          const booking = item.bookingId ? bookingMap.get(String(item.bookingId)) : null;
+          const inv = item.invoiceId ? invoiceMap.get(String(item.invoiceId)) : null;
+
+          if (inv) {
             await client.query(
               `UPDATE public.invoices
                SET allocated_amount = allocated_amount + $1,
                    outstanding_balance = outstanding_balance - $1
                WHERE id = $2`,
-              [amt, inv.id]
+              [item.amt, inv.id]
             );
           }
-          const bookingId = alloc.bookingId || payment.booking_id;
-          if (bookingId) {
-            const paRes = await client.query(
-              `INSERT INTO public.payment_allocations (
-                 payment_id, booking_id, invoice_id, contract_id, allocated_amount, status, allocated_by, idempotency_key
-               ) VALUES ($1, $2, $3, $4, $5, 'active', $6, $7)
-               RETURNING *`,
-              [paymentId, bookingId, alloc.invoiceId || null, alloc.contractId || null, amt, actorName, idempotencyKey || null]
-            );
-            created.push(paRes.rows[0]);
+
+          const allocIdem = idempotencyKey ? `${idempotencyKey}:${item.idx}` : null;
+          const paRes = await client.query(
+            `INSERT INTO public.payment_allocations (
+               payment_id, booking_id, invoice_id, contract_id, allocated_amount, status, allocated_by, idempotency_key
+             ) VALUES ($1, $2, $3, $4, $5, 'active', $6, $7)
+             RETURNING *`,
+            [paymentId, item.bookingId || null, item.invoiceId || null, item.contractId || null, item.amt, actorName, allocIdem]
+          );
+          const createdAlloc = paRes.rows[0];
+          created.push(createdAlloc);
+
+          if (item.bookingId && typeof paymentsRepo.recalculateBookingPaymentSummary === 'function') {
+            await paymentsRepo.recalculateBookingPaymentSummary(item.bookingId, client);
           }
+
+          await financePg.appendLedgerEntry({
+            transactionRef: `PALL-${String(createdAlloc.id).slice(0, 8)}-${Date.now()}`,
+            businessUnitId: payment.business_unit_id,
+            cityId: booking?.city_id || inv?.city_id || contract?.city_id || null,
+            customerId: payment.customer_id,
+            sourceDocumentType: item.invoiceId ? 'invoice' : (item.contractId ? 'contract' : 'booking'),
+            sourceDocumentId: item.invoiceId || item.contractId || item.bookingId,
+            entryType: 'payment_allocation',
+            direction: 'credit',
+            amount: item.amt,
+            effectiveDate: new Date().toISOString().slice(0, 10),
+            actor: actorName,
+            auditRef: payment.receipt_number || paymentId,
+            idempotencyKey: allocIdem ? `${allocIdem}:ledger` : `alloc-ledger-${createdAlloc.id}`,
+            metadata: {
+              paymentId,
+              allocationId: createdAlloc.id,
+              bookingId: item.bookingId || null,
+              invoiceId: item.invoiceId || null,
+              contractId: item.contractId || null,
+            }
+          }, client);
         }
         return { paymentId, allocations: created };
       });
@@ -716,7 +779,21 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     const allocationId = decodeURIComponent(revAllocMatch[1]);
     const body = await readJsonBody(req);
     if (usePg) {
-      const resData = await financePg.reverseAllocationPg({ allocationId, reason: body.reason, actor: actorName });
+      const resData = await financePg.reverseAllocationPg({
+        allocationId,
+        reason: body.reason,
+        actor: actorName,
+        assertScope: (payment) => {
+          if (payment.business_unit_id) {
+            orgScopeService.assertBusinessUnitAccess(scope, payment.business_unit_id);
+          } else if (!scope.isSuperadmin && scope.businessUnitIds && scope.businessUnitIds.size > 0) {
+            const e = new Error('Forbidden: Payment is outside assigned business unit scope');
+            e.statusCode = 403;
+            e.code = 'SCOPE_FORBIDDEN';
+            throw e;
+          }
+        },
+      });
       return sendSuccess(res, { ...resData, persistenceMode: 'postgresql' });
     }
     const resData = receivables.reverseAllocation(allocationId, { reason: body.reason, actor: actorName, scope });
@@ -729,9 +806,38 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     const businessUnitId = query && query.get('businessUnitId');
     if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
     if (usePg) {
+      if (!scope.isSuperadmin && (!scope.businessUnitIds || scope.businessUnitIds.size === 0)) {
+        return sendError(res, 'Forbidden: Business unit scope required for receivables summary', 403, 'SCOPE_FORBIDDEN');
+      }
+      const invConds = [`status = 'issued'`];
+      const invParams = [];
+      const bConds = [`due_amount > 0`];
+      const bParams = [];
+
+      if (businessUnitId) {
+        invParams.push(businessUnitId);
+        invConds.push(`business_unit_id = $${invParams.length}`);
+        bParams.push(businessUnitId);
+        bConds.push(`business_unit_id = $${bParams.length}`);
+      } else if (!scope.isSuperadmin) {
+        const buList = Array.from(scope.businessUnitIds);
+        invParams.push(buList);
+        invConds.push(`business_unit_id = ANY($${invParams.length}::uuid[])`);
+        bParams.push(buList);
+        bConds.push(`business_unit_id = ANY($${bParams.length}::uuid[])`);
+      }
+
+      if (!scope.isSuperadmin && scope.cityIds && scope.cityIds.size > 0) {
+        const cityList = Array.from(scope.cityIds);
+        invParams.push(cityList);
+        invConds.push(`(city_id IS NULL OR city_id = ANY($${invParams.length}::uuid[]))`);
+        bParams.push(cityList);
+        bConds.push(`(city_id IS NULL OR city_id = ANY($${bParams.length}::uuid[]))`);
+      }
+
       const [invAgg, bAgg] = await Promise.all([
-        db.query(`SELECT COUNT(*)::int AS cnt, COALESCE(SUM(outstanding_balance),0)::numeric AS outstanding FROM public.invoices WHERE status = 'issued'`),
-        db.query(`SELECT COUNT(*)::int AS cnt, COALESCE(SUM(due_amount),0)::numeric AS due_total FROM public.bookings WHERE due_amount > 0`)
+        db.query(`SELECT COUNT(*)::int AS cnt, COALESCE(SUM(outstanding_balance),0)::numeric AS outstanding FROM public.invoices WHERE ${invConds.join(' AND ')}`, invParams),
+        db.query(`SELECT COUNT(*)::int AS cnt, COALESCE(SUM(due_amount),0)::numeric AS due_total FROM public.bookings WHERE ${bConds.join(' AND ')}`, bParams)
       ]);
       const invOut = Number(invAgg.rows[0]?.outstanding || 0);
       const bookDue = Number(bAgg.rows[0]?.due_total || 0);

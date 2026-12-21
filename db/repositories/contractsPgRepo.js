@@ -61,8 +61,8 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
     return status;
   }
 
-  async function createContract(input) {
-    return withTransaction(db, async (client) => {
+  async function createContract(input, externalClient = null) {
+    const exec = async (client) => {
       await assertReady(client);
       if (input.idempotencyKey) {
         const dup = await client.query(
@@ -127,7 +127,8 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
       );
 
       return { contract, idempotentReplay: false };
-    });
+    };
+    return externalClient ? exec(externalClient) : withTransaction(db, exec);
   }
 
   async function appendAmendment(input) {
@@ -225,14 +226,15 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
   async function activateContract({
     contractId,
     entitlementQuantity = null,
+    cycleNumber = null,
     serviceId = null,
     packageVersionId = null,
     validTo = null,
     idempotencyKey = null,
     actor = 'admin',
     assertScope = null,
-  }) {
-    return withTransaction(db, async (client) => {
+  }, externalClient = null) {
+    const exec = async (client) => {
       await assertReady(client);
 
       if (idempotencyKey) {
@@ -285,26 +287,74 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
         snapshotRow = insSnap.rows[0];
       }
 
+      const resolvedCycleNumber = (cycleNumber !== null && cycleNumber !== undefined)
+        ? Number(cycleNumber)
+        : 1;
+      if (!Number.isInteger(resolvedCycleNumber) || resolvedCycleNumber < 1) {
+        throw createRepoError('cycleNumber must be a positive integer', 400, 'INVALID_CYCLE_NUMBER');
+      }
+
+      const isDccContract = String(contract.contract_type || '').toLowerCase() === 'dcc';
       const qty = Number(
         entitlementQuantity != null
           ? entitlementQuantity
-          : (contract.commercial_snapshot?.entitlementQuantity || 1)
+          : (contract.commercial_snapshot?.entitlementQuantity != null
+              ? contract.commercial_snapshot.entitlementQuantity
+              : (isDccContract ? 26 : 1))
       );
+
+      let effectiveServiceId = serviceId || contract.service_id || null;
+      if (!effectiveServiceId && contract.package_id) {
+        const piRes = await client.query(
+          `SELECT pi.service_id
+           FROM public.package_items pi
+           JOIN public.services s ON s.id = pi.service_id
+           WHERE pi.package_id = $1
+           ORDER BY CASE WHEN s.category = 'dcc' THEN 0 ELSE 1 END, pi.created_at ASC
+           LIMIT 1`,
+          [contract.package_id]
+        );
+        effectiveServiceId = piRes.rows[0]?.service_id || null;
+      }
+      if (!effectiveServiceId && isDccContract) {
+        const dccSvcRes = await client.query(
+          `SELECT id FROM public.services WHERE category = 'dcc' AND is_active = TRUE LIMIT 1`
+        );
+        effectiveServiceId = dccSvcRes.rows[0]?.id || null;
+      }
+
+      const toIstYmd = (val) => {
+        if (!val) return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+        if (val instanceof Date) return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(val);
+        return String(val).slice(0, 10);
+      };
+      const startYmd = toIstYmd(contract.start_date);
+      const endYmd = toIstYmd(contract.end_date || contract.start_date);
       const entitlementAccounts = [];
       if (qty > 0) {
-        const effectiveValidTo = validTo || `${contract.end_date}T23:59:59+05:30`;
+        const effectiveValidFrom = `${startYmd}T00:00:00+05:30`;
+        const effectiveValidTo = validTo || `${endYmd}T23:59:59+05:30`;
+        const entitlementKind = isDccContract ? 'dcc_daily' : 'wash_credit';
         const accRes = await client.query(
           `INSERT INTO public.entitlement_accounts (
-             purchase_snapshot_id, customer_id, service_id, asset_id,
-             purchased_qty, remaining_qty, valid_to, status
-           ) VALUES ($1, $2, $3, $4, $5, $5, $6::timestamptz, 'active')
+             purchase_snapshot_id, contract_id, cycle_number, customer_id,
+             business_unit_id, city_id, vehicle_id, service_id, asset_id,
+             entitlement_kind, purchased_qty, remaining_qty, valid_from, valid_to, status
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, $12::timestamptz, $13::timestamptz, 'active')
            RETURNING *`,
           [
             snapshotRow.id,
+            contract.id,
+            resolvedCycleNumber,
             contract.customer_id,
-            serviceId || contract.service_id || null,
+            contract.business_unit_id || null,
+            contract.city_id || null,
+            contract.asset_type === 'vehicle' ? (contract.asset_id || null) : null,
+            effectiveServiceId,
             contract.asset_id || null,
+            entitlementKind,
             qty,
+            effectiveValidFrom,
             effectiveValidTo,
           ]
         );
@@ -313,15 +363,17 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
 
         await client.query(
           `INSERT INTO public.entitlement_ledger (
-             entitlement_account_id, event_type, quantity, balance_after,
-             idempotency_key, actor, reason
-           ) VALUES ($1, 'issue', $2, $2, $3, $4, $5)`,
+             entitlement_account_id, entry_type, event_type, quantity, balance_after,
+             reference_type, reference_id, sale_reference, idempotency_key, actor, reason
+           ) VALUES ($1, 'purchase', 'issue', $2, $2, 'contract', $3, $4, $5, $6, $7)`,
           [
             acc.id,
             qty,
-            idempotencyKey || `issue:${saleReference}`,
+            String(contract.id),
+            saleReference,
+            idempotencyKey || `issue:${saleReference}:c${resolvedCycleNumber}`,
             actor,
-            'Contract activation entitlement issuance',
+            isDccContract ? `DCC Cycle ${resolvedCycleNumber} (26 cleans) entitlement issuance` : 'Contract activation entitlement issuance',
           ]
         );
       }
@@ -356,7 +408,8 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
         entitlementAccounts,
         idempotentReplay: false,
       };
-    });
+    };
+    return externalClient ? exec(externalClient) : withTransaction(db, exec);
   }
 
   async function transitionContractStatus({

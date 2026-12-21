@@ -18,9 +18,13 @@ const { URL } = require('url');
 
 // Production identifiers that must NEVER be used in tests.
 const PRODUCTION_HOSTNAMES = [
-  'ep-wild-wave-b3b9l7xf',   // Production Neon pooler hostname (from .env)
+  'ep-round-glitter-bias6ik4', // Live Production Neon hostname (NO-TOUCH)
+  'ep-round-glitter-bias6ik4-pooler',
+  'ep-gentle-flower-aoym4u09', // Frozen DB-A Neon hostname
+  'ep-gentle-flower-aoym4u09-pooler',
+  'ep-wild-wave-b3b9l7xf',    // Stale DB-C Neon hostname
   'ep-wild-wave-b3b9l7xf-pooler',
-  'cwpdata.up.railway.app',   // Production Railway domain
+  'cwpdata.up.railway.app',    // Production Railway domain
 ];
 
 const PRODUCTION_DATABASE_NAMES = [

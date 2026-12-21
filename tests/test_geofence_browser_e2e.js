@@ -8,7 +8,7 @@ const { spawn } = require('node:child_process');
 const path = require('node:path');
 const { Pool } = require('pg');
 const { chromium } = require('@playwright/test');
-const { assertSafeTestDatabaseUrl } = require('../lib/testDbGuard');
+const { resolveVerifiedTestDatabaseUrl, assertSafeTestServerEnv } = require('../lib/testDbGuard');
 
 const ROOT = path.resolve(__dirname, '..');
 const PORT = 5998;
@@ -29,11 +29,8 @@ async function waitForHealth(url, timeoutMs = 20000) {
 }
 
 async function run() {
-  const dbUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL;
-  const parsed = assertSafeTestDatabaseUrl(dbUrl);
-  if (!parsed.host.includes('ep-royal-moon-bipdfo5t')) {
-    throw new Error(`BLOCKED: Expected DB-DEV ep-royal-moon-bipdfo5t, got ${parsed.host}`);
-  }
+  const verified = resolveVerifiedTestDatabaseUrl(process.env);
+  const dbUrl = verified.url;
 
   const pool = new Pool({ connectionString: dbUrl, ssl: { rejectUnauthorized: true } });
   let testBuId = null;
@@ -80,18 +77,20 @@ async function run() {
     );
 
     // Start real server.js against DB-DEV
+    const serverEnv = {
+      ...process.env,
+      PORT: String(PORT),
+      DATABASE_URL: dbUrl,
+      DATABASE_URL_UNPOOLED: verified.unpooledUrl || dbUrl,
+      ADMIN_PASSWORD: ADMIN_PASS,
+      NODE_ENV: 'test',
+      FORCE_NEON_IN_TEST: '1',
+      CLOUDINARY_CLOUD_NAME: '',
+    };
+    assertSafeTestServerEnv(serverEnv);
     serverProc = spawn('node', ['server.js'], {
       cwd: ROOT,
-      env: {
-        ...process.env,
-        PORT: String(PORT),
-        DATABASE_URL: dbUrl,
-        DATABASE_URL_UNPOOLED: dbUrl,
-        ADMIN_PASSWORD: ADMIN_PASS,
-        NODE_ENV: 'test',
-        FORCE_NEON_IN_TEST: '1',
-        CLOUDINARY_CLOUD_NAME: '',
-      },
+      env: serverEnv,
       stdio: ['ignore', 'pipe', 'pipe']
     });
     serverProc.stdout.on('data', (d) => process.stdout.write('[SERVER] ' + d));

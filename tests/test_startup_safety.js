@@ -202,6 +202,9 @@ function run() {
       // 4a. Local startup with AUTO_MIGRATE unset -> skipped before connecting
       process.env.NODE_ENV = 'development';
       delete process.env.AUTO_MIGRATE;
+      delete process.env.DB_ENVIRONMENT;
+      delete process.env.PROD_DB_HOSTS;
+      delete process.env.DEV_DB_HOSTS;
       process.env.DATABASE_URL = 'postgresql://u:p@ep-wild-1.c-4.ap-southeast-1.aws.neon.tech/cwp_customer_db';
       delete process.env.RAILWAY_ENVIRONMENT;
       const r1 = await migrate.runMigration({ source: 'server_startup' });
@@ -245,7 +248,7 @@ function run() {
 
   // 4. B1.5(a): Explicit host allowlist (PROD_DB_HOSTS) & dev neondb recognition
   {
-    const devNeondb = resolveDatabaseConfig('postgresql://u:p@ep-mute-breeze-bi93y919.c-5.ap-southeast-1.aws.neon.tech/neondb');
+    const devNeondb = resolveDatabaseConfig('postgresql://u:p@ep-weathered-frost-bi6gwflo.c-5.ap-southeast-1.aws.neon.tech/neondb');
     const devCls = startupSafety.classifyDatabaseTarget(devNeondb, { NODE_ENV: 'development' });
     assert.strictEqual(devCls.classification, 'DEVELOPMENT');
     assert.strictEqual(devCls.isProductionDb, false);

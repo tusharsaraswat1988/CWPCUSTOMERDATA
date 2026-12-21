@@ -12,7 +12,7 @@
  * 6. IST day boundary (+05:30 UTC crossing 18:30Z)
  * 7. Weekly off & approved paid/unpaid leave interaction
  * 8. Optional hourlyProration = true mode
- * 9. Real PostgreSQL (DB-DEV ep-mute-breeze-bi93y919) hand-calculable payroll run:
+ * 9. Real PostgreSQL (DB-DEV ep-weathered-frost-bi6gwflo) hand-calculable payroll run:
  *    - staff_advances issuance -> calculatePayrollRunPg -> finalize (balance decremented + recovery recorded)
  *    - reverse (balance restored + recovery reversed)
  *    - month-lock (re-calculating finalized run throws PAYROLL_IMMUTABLE 409)
@@ -20,20 +20,8 @@
  */
 
 const assert = require('assert');
-const fs = require('fs');
-const path = require('path');
 const { Pool } = require('pg');
-
-// Load .env if DB URL not already in env
-const envPath = path.resolve(__dirname, '..', '.env');
-if (fs.existsSync(envPath)) {
-  for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
-    const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/);
-    if (m && !process.env[m[1]]) {
-      process.env[m[1]] = m[2].replace(/^['"]|['"]$/g, '');
-    }
-  }
-}
+const { resolveVerifiedTestDatabaseUrl } = require('../lib/testDbGuard');
 
 const {
   classifyAttendanceDay,
@@ -243,13 +231,9 @@ async function runUnitTests() {
 }
 
 async function runPgTests() {
-  const dbUrl = process.env.TEST_DATABASE_URL || process.env.DB_DEV_DATABASE_URL || process.env.DATABASE_URL;
-  if (!dbUrl) {
-    throw new Error('No DB_DEV/TEST database URL found in environment');
-  }
-  const host = new URL(dbUrl).hostname;
-  console.log(`\n[B4 PG] Target DB host: ${host}`);
-  assert(host.includes('ep-mute-breeze-bi93y919'), `Refusing to run PG tests on non-DB-DEV host: ${host}`);
+  const verified = resolveVerifiedTestDatabaseUrl(process.env);
+  const dbUrl = verified.url;
+  console.log(`\n[B4 PG] Target DB host: ${verified.host}`);
 
   const pool = new Pool({ connectionString: dbUrl, ssl: { rejectUnauthorized: false } });
   const client = await pool.connect();

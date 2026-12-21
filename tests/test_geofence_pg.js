@@ -5,17 +5,14 @@
 
 const assert = require('assert');
 const { Pool } = require('pg');
-const { assertSafeTestDatabaseUrl } = require('../lib/testDbGuard');
+const { resolveVerifiedTestDatabaseUrl } = require('../lib/testDbGuard');
 const { createGeofencePgRepo } = require('../db/repositories/geofencePgRepo');
 const { createWorkforcePgRepo } = require('../db/repositories/workforcePgRepo');
 const orgScopeService = require('../services/orgScopeService');
 
 async function run() {
-  const url = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL;
-  const parsed = assertSafeTestDatabaseUrl(url);
-  if (!parsed.host.includes('ep-royal-moon-bipdfo5t')) {
-    throw new Error(`BLOCKED: Expected DB-DEV ep-royal-moon-bipdfo5t, got ${parsed.host}`);
-  }
+  const verified = resolveVerifiedTestDatabaseUrl(process.env);
+  const url = verified.url;
 
   const pool = new Pool({ connectionString: url, ssl: { rejectUnauthorized: true } });
   const dbAdapter = {

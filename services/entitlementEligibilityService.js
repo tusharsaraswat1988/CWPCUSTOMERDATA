@@ -416,6 +416,18 @@ async function cancelServiceVisit(db, { serviceJobId, reason = null, actor = 'ad
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    // Hierarchy 1 lock order: entitlement_accounts -> work_occurrences -> service_jobs -> slot_reservations
+    const preJob = await client.query(
+      `SELECT entitlement_account_id FROM public.service_jobs WHERE id = $1 LIMIT 1`,
+      [serviceJobId]
+    );
+    const preAccId = preJob.rows[0]?.entitlement_account_id || null;
+    if (preAccId) {
+      await client.query(
+        `SELECT id FROM public.entitlement_accounts WHERE id = $1 FOR UPDATE`,
+        [preAccId]
+      );
+    }
     const jRes = await client.query(`SELECT * FROM public.service_jobs WHERE id = $1 FOR UPDATE`, [serviceJobId]);
     const job = jRes.rows[0];
     if (!job) throw Object.assign(new Error('Service visit not found'), { statusCode: 404 });

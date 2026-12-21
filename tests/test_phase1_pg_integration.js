@@ -1,48 +1,31 @@
 /**
  * Phase 1 Real PostgreSQL Integration Verification Suite
  *
- * Strictly executes ONLY against an isolated DB-DEV Neon branch cloned from
- * current production DB-B (schema baseline >= 058).
+ * Strictly executes ONLY against the verified DB-DEV Neon branch (`ep-weathered-frost-bi6gwflo`).
  *
  * Refuses DB-A (ep-gentle-flower-aoym4u09), DB-B (ep-round-glitter-bias6ik4),
- * and DB-C (ep-wild-wave-b3b9l7xf) via lib/testDbGuard.js.
+ * DB-C (ep-wild-wave-b3b9l7xf), and retired dev branches via lib/testDbGuard.js.
  *
- * Never silently falls back to mocks; exits with code 2 (BLOCKED) if DB-DEV is absent.
+ * Never silently falls back to mocks; exits with code 2 (BLOCKED) if TEST_DATABASE_URL is absent.
  */
 'use strict';
 
 const assert = require('node:assert');
-const fs = require('node:fs');
-const path = require('node:path');
 const { Pool } = require('pg');
-const { assertSafeTestDatabaseUrl, verifyDbDevBaseline } = require('../lib/testDbGuard');
-
-function readEnvDatabaseUrl() {
-  if (process.env.TEST_DATABASE_URL) return process.env.TEST_DATABASE_URL;
-  if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
-  const envPath = path.resolve(__dirname, '..', '.env');
-  if (fs.existsSync(envPath)) {
-    const raw = fs.readFileSync(envPath, 'utf8');
-    for (const line of raw.split(/\r?\n/)) {
-      const m = line.match(/^\s*DATABASE_URL\s*=\s*(.+?)\s*$/);
-      if (m) return m[1].replace(/^['"]|['"]$/g, '');
-    }
-  }
-  return '';
-}
+const { resolveVerifiedTestDatabaseUrl, verifyDbDevBaseline } = require('../lib/testDbGuard');
 
 async function run() {
   console.log('\n=== CWP Phase 1 Real PostgreSQL Integration Suite ===\n');
 
-  const rawUrl = readEnvDatabaseUrl();
   let parsedTarget;
   try {
-    parsedTarget = assertSafeTestDatabaseUrl(rawUrl);
+    parsedTarget = resolveVerifiedTestDatabaseUrl(process.env);
   } catch (err) {
     console.error(`  ${err.message}`);
-    console.error('\nStatus: BLOCKED (DB-DEV branch not provisioned).\n');
+    console.error('\nStatus: BLOCKED (DB-DEV TEST_DATABASE_URL not configured or invalid).\n');
     process.exit(2);
   }
+  const rawUrl = parsedTarget.url;
 
   const pool = new Pool({
     connectionString: rawUrl,

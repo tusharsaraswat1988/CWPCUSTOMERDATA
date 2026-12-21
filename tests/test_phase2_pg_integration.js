@@ -2,8 +2,8 @@
  * CWP Phase 2 — Real PostgreSQL Integration & Acceptance Suite (DB-DEV ONLY)
  *
  * Strictly guarded by lib/testDbGuard.js:
- *   - Refuses DB-A, DB-B, DB-C, and any schema < 058.
- *   - Requires TEST_DATABASE_URL (or isolated DB-DEV DATABASE_URL).
+ *   - Refuses DB-A, DB-B, DB-C, retired dev hosts, and any schema < 058.
+ *   - Requires explicit TEST_DATABASE_URL targeting ep-weathered-frost-bi6gwflo.
  *   - Verifies migrations 059 & 060 idempotency, Org/Notifications, Booking Slots,
  *     Contracts, Workforce/Leave, Finance/Reconcile, and D-17 cross-BU isolation
  *     against real PostgreSQL inside ROLLBACK-isolated transactions.
@@ -15,25 +15,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { Pool } = require('pg');
 
-const { assertSafeTestDatabaseUrl, verifyDbDevBaseline } = require('../lib/testDbGuard');
+const { resolveVerifiedTestDatabaseUrl, verifyDbDevBaseline } = require('../lib/testDbGuard');
 const { createNotificationsRepo } = require('../db/repositories/notificationsRepo');
 const { createBookingCalendarPgRepo } = require('../db/repositories/bookingCalendarPgRepo');
 const { createWorkforcePgRepo } = require('../db/repositories/workforcePgRepo');
 const { createContractsPgRepo } = require('../db/repositories/contractsPgRepo');
-
-function readEnvDatabaseUrl() {
-  if (process.env.TEST_DATABASE_URL) return process.env.TEST_DATABASE_URL;
-  if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
-  const envPath = path.resolve(__dirname, '..', '.env');
-  if (fs.existsSync(envPath)) {
-    const raw = fs.readFileSync(envPath, 'utf8');
-    for (const line of raw.split(/\r?\n/)) {
-      const m = line.match(/^\s*DATABASE_URL\s*=\s*(.+)\s*$/);
-      if (m) return m[1].trim().replace(/^['"]|['"]$/g, '');
-    }
-  }
-  return '';
-}
 
 function createClientDbAdapter(client) {
   return {
@@ -44,12 +30,12 @@ function createClientDbAdapter(client) {
 }
 
 (async () => {
-  const targetUrl = readEnvDatabaseUrl();
   console.log('\n=== CWP Phase 2 Real PostgreSQL Acceptance Suite (DB-DEV) ===\n');
 
   let pool;
   try {
-    const parsedTarget = assertSafeTestDatabaseUrl(targetUrl);
+    const parsedTarget = resolveVerifiedTestDatabaseUrl(process.env);
+    const targetUrl = parsedTarget.url;
     pool = new Pool({
       connectionString: targetUrl,
       ssl: ['localhost', '127.0.0.1', '::1'].includes(parsedTarget.host) ? false : { rejectUnauthorized: true },

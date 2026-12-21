@@ -31,6 +31,7 @@ export default function TodayPage() {
   }
 
   const isDccStopped = (j) => Boolean(j.isStopped || String(j.serviceStatus || '').toLowerCase() === 'stopped');
+  const isDccCancelled = (j) => String(j.status || '').toLowerCase() === 'cancelled';
 
   const isDccHandled = (j) => {
     const st = String(j.status || '').toLowerCase();
@@ -42,13 +43,14 @@ export default function TodayPage() {
       st === 'car_not_present' ||
       st === 'customer_skipped' ||
       st === 'missed' ||
+      st === 'cancelled' ||
       Boolean(j.completedToday) ||
       Boolean(j.carNotAvailable) ||
       Boolean(qItem && qItem.syncStatus !== 'sync_failed')
     );
   };
 
-  const activeDccJobs = dccJobs.filter((j) => !isDccStopped(j));
+  const activeDccJobs = dccJobs.filter((j) => !isDccStopped(j) && !isDccCancelled(j));
   const completedDcc = activeDccJobs.filter(isDccHandled).length;
   const totalDcc = activeDccJobs.length;
   const pct = totalDcc > 0 ? Math.round((completedDcc / totalDcc) * 100) : 0;

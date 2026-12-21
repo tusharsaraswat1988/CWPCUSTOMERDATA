@@ -57,6 +57,9 @@ export function classifyDccStatus(record) {
   ) {
     return { code: 'car_not_available', label: 'Customer Unavailable', tone: 'warning' };
   }
+  if (raw === 'cancelled') {
+    return { code: 'cancelled', label: 'Cancelled', tone: 'neutral' };
+  }
   if (raw === 'completed') {
     return { code: 'completed', label: 'Work Completed', tone: 'success' };
   }
@@ -74,6 +77,9 @@ export function classifyServiceJobStatus(job, todayIst = formatIstDate()) {
 
   let label = raw.replace(/_/g, ' ').replace(/\b\w/g, (m) => m.toUpperCase());
   let tone = statusToneFor(raw);
+  if (raw === 'cancelled') {
+    return { code: 'cancelled', label: 'Cancelled', tone: 'neutral' };
+  }
   if (raw === 'completed') {
     label = 'Awaiting Verification';
     tone = 'warning';
@@ -313,7 +319,7 @@ export default function OperationsPage() {
   const summaryStats = useMemo(() => {
     const scopedDcc = rawDccRecords.filter((r) => matchesOrgScopeParams(r, orgScope));
     const scopedJobs = rawJobs.filter((j) => matchesOrgScopeParams(j, orgScope));
-    const dccCounts = { auto_generated: 0, completed: 0, car_not_available: 0, missed: 0, customer_skipped: 0 };
+    const dccCounts = { auto_generated: 0, completed: 0, car_not_available: 0, missed: 0, customer_skipped: 0, cancelled: 0 };
     for (const r of scopedDcc) {
       const cls = classifyDccStatus(r);
       dccCounts[cls.code] = (dccCounts[cls.code] || 0) + 1;
@@ -617,6 +623,7 @@ export default function OperationsPage() {
                 { value: 'car_not_available', label: 'Customer Unavailable' },
                 { value: 'missed', label: 'Company Missed Work' },
                 { value: 'customer_skipped', label: 'Customer Skipped' },
+                { value: 'cancelled', label: 'Cancelled' },
               ]}
               onChange={(e) => setDccStatusFilter(e.target.value)}
             />
@@ -1148,6 +1155,7 @@ export default function OperationsPage() {
                     { value: 'car_not_available', label: 'Customer Unavailable (Car Not Present)' },
                     { value: 'customer_skipped', label: 'Customer Skipped' },
                     { value: 'missed', label: 'Company Missed Work' },
+                    { value: 'cancelled', label: 'Cancelled' },
                     { value: 'auto_generated', label: 'Reset to Pending (Auto-Generated)' },
                   ]}
                   onChange={(e) => setDccVerifyStatus(e.target.value)}

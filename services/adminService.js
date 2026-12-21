@@ -4790,10 +4790,10 @@ async function stopCustomerService({ customerId, reason = 'Customer requested se
     );
 
     // 1b. Cancel active bookings & deallocate DCC route stops / pending daily jobs
-    const custBookings = await repos.bookings.findAll({ customerId: customer.id, client }).catch(() => []);
+    const custBookings = await repos.bookings.findAll({ customerId: customer.id, client });
     for (const b of custBookings) {
       if (b.status === 'active') {
-        await repos.bookings.cancelBooking(b.id, { notes: `Service stopped: ${reason}` }, client).catch(() => null);
+        await repos.bookings.cancelBooking(b.id, { notes: `Service stopped: ${reason}` }, client);
         await bookingService.deallocateBookingOperationalState({
           bookingId: b.id,
           vehicleId: b.vehicle_id,
@@ -4801,10 +4801,10 @@ async function stopCustomerService({ customerId, reason = 'Customer requested se
           reason: `Service stopped: ${reason}`,
           actor: adminUser,
           targetStatus: 'cancelled'
-        }, client).catch(() => null);
+        }, client);
       }
     }
-    await bookingService.deallocateDccVehicleOperationalState({ customerId: customer.id }, client).catch(() => null);
+    await bookingService.deallocateDccVehicleOperationalState({ customerId: customer.id }, client);
 
     // 2. Lock and cancel pending / requested / booked / assigned jobs, releasing any SEE reservations atomically
     const openJobsRes = await client.query(

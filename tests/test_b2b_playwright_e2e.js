@@ -12,22 +12,11 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { chromium } = require('@playwright/test');
 const { Pool } = require('pg');
+const { resolveVerifiedTestDatabaseUrl, assertSafeTestServerEnv } = require('../lib/testDbGuard');
 
-// Load .env
-const envPath = path.resolve(__dirname, '..', '.env');
-if (fs.existsSync(envPath)) {
-  for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
-    const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/);
-    if (m && !process.env[m[1]]) process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
-  }
-}
-
-const dbUrl = process.env.DB_DEV_DATABASE_URL || process.env.DATABASE_URL;
-const host = new URL(dbUrl).hostname;
-console.log('DB-DEV Host:', host);
-if (!host.includes('ep-mute-breeze-bi93y919')) {
-  throw new Error('REFUSED: unsafe DB host ' + host);
-}
+const verifiedTarget = resolveVerifiedTestDatabaseUrl(process.env);
+const dbUrl = verifiedTarget.url;
+console.log('DB-DEV Host:', verifiedTarget.host);
 
 const PORT = 3199;
 const BASE_URL = `http://127.0.0.1:${PORT}`;
@@ -53,16 +42,19 @@ async function waitForHealth() {
 }
 
 (async () => {
+  const serverEnv = {
+    ...process.env,
+    PORT: String(PORT),
+    NODE_ENV: 'development',
+    ADMIN_PASSWORD,
+    DATABASE_URL: dbUrl,
+    DATABASE_URL_UNPOOLED: verifiedTarget.unpooledUrl || dbUrl,
+    AUTO_MIGRATE: 'false',
+  };
+  assertSafeTestServerEnv(serverEnv);
   const serverProc = spawn('node', ['server.js'], {
     cwd: path.resolve(__dirname, '..'),
-    env: {
-      ...process.env,
-      PORT: String(PORT),
-      NODE_ENV: 'development',
-      ADMIN_PASSWORD,
-      DATABASE_URL: dbUrl,
-      AUTO_MIGRATE: 'false',
-    },
+    env: serverEnv,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   serverProc.stderr.on('data', (d) => console.error('[server stderr]', String(d).trim()));

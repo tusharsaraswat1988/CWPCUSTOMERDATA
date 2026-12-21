@@ -76,23 +76,26 @@ async function test(name, fn) {
   });
 
   await test('3. Legacy POST /api createBooking (car_wash, dcc, solar) & updateBooking price-override rules on DB-DEV', async () => {
-    const envPath = path.resolve(__dirname, '..', '.env');
-    if (fs.existsSync(envPath)) {
-      for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
-        const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/);
-        if (m && !process.env[m[1]]) process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
-      }
-    }
-    const dbUrl = process.env.DB_DEV_DATABASE_URL || process.env.DATABASE_URL;
-    const host = new URL(dbUrl).hostname;
-    assert(host.includes('ep-mute-breeze-bi93y919'), 'Must run against DB-DEV');
+    const { resolveVerifiedTestDatabaseUrl, assertSafeTestServerEnv } = require('../lib/testDbGuard');
+    const verified = resolveVerifiedTestDatabaseUrl(process.env);
+    const dbUrl = verified.url;
 
     const { spawn } = require('node:child_process');
     const PORT = 3198;
     const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'E2eTestAdmin@2026!';
+    const serverEnv = {
+      ...process.env,
+      PORT: String(PORT),
+      NODE_ENV: 'development',
+      ADMIN_PASSWORD,
+      DATABASE_URL: dbUrl,
+      DATABASE_URL_UNPOOLED: verified.unpooledUrl || dbUrl,
+      AUTO_MIGRATE: 'false',
+    };
+    assertSafeTestServerEnv(serverEnv);
     const serverProc = spawn('node', ['server.js'], {
       cwd: path.resolve(__dirname, '..'),
-      env: { ...process.env, PORT: String(PORT), NODE_ENV: 'development', ADMIN_PASSWORD, DATABASE_URL: dbUrl, AUTO_MIGRATE: 'false' },
+      env: serverEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 

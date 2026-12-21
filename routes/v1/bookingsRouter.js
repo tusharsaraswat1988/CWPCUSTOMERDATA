@@ -150,8 +150,25 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
   if (method === 'GET' && subPath === '/calendar/history') {
     orgScopeService.assertPermission(scope, 'org.read');
     if (usePg) {
+      if (!scope.isSuperadmin && (!scope.businessUnitIds || scope.businessUnitIds.size === 0) && (!scope.cityIds || scope.cityIds.size === 0)) {
+        return sendError(res, 'Forbidden: Org scope required for calendar history', 403, 'SCOPE_FORBIDDEN');
+      }
+      const conds = [];
+      const params = [];
+      if (!scope.isSuperadmin) {
+        if (scope.businessUnitIds && scope.businessUnitIds.size > 0) {
+          params.push(Array.from(scope.businessUnitIds));
+          conds.push(`(business_unit_id IS NULL OR business_unit_id = ANY($${params.length}::uuid[]))`);
+        }
+        if (scope.cityIds && scope.cityIds.size > 0) {
+          params.push(Array.from(scope.cityIds));
+          conds.push(`(city_id IS NULL OR city_id = ANY($${params.length}::uuid[]))`);
+        }
+      }
+      const whereSql = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
       const r = await db.query(
-        `SELECT * FROM public.operating_calendar_audit_logs ORDER BY created_at DESC LIMIT 50`
+        `SELECT * FROM public.operating_calendar_audit_logs ${whereSql} ORDER BY created_at DESC LIMIT 50`,
+        params
       );
       return sendSuccess(res, { history: r.rows });
     }
@@ -614,10 +631,26 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
       taxAmount: body.taxAmount
     };
     if (usePg) {
-      if (body.businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, body.businessUnitId);
-      if (body.cityId) orgScopeService.assertCityAccess(scope, body.cityId, body.businessUnitId || null);
-      if (!scope.isSuperadmin && !body.businessUnitId && !body.cityId && scope.cityIds && scope.cityIds.size > 0) {
-        orgScopeService.assertCityAccess(scope, null, null);
+      let effectiveBuId = body.businessUnitId || null;
+      let effectiveCityId = body.cityId || null;
+      if (body.customerId) {
+        const cScopeRes = await db.query('SELECT business_unit_id, city_id FROM public.customers WHERE id = $1 LIMIT 1', [body.customerId]);
+        const cRow = cScopeRes.rows[0];
+        if (!cRow) return sendError(res, 'Customer not found', 404, 'NOT_FOUND');
+        effectiveBuId = effectiveBuId || cRow.business_unit_id || null;
+        effectiveCityId = effectiveCityId || cRow.city_id || null;
+      }
+      if (body.locationId && !effectiveCityId) {
+        const lScopeRes = await db.query('SELECT city_id FROM public.service_locations WHERE id = $1 LIMIT 1', [body.locationId]);
+        if (lScopeRes.rows[0]?.city_id) effectiveCityId = lScopeRes.rows[0].city_id;
+      }
+      if (effectiveBuId) orgScopeService.assertBusinessUnitAccess(scope, effectiveBuId);
+      if (effectiveCityId) orgScopeService.assertCityAccess(scope, effectiveCityId, effectiveBuId);
+      if (!scope.isSuperadmin && !effectiveBuId && !effectiveCityId) {
+        return sendError(res, 'Forbidden: businessUnitId or cityId scope is required for non-superadmin booking creation', 403, 'SCOPE_FORBIDDEN');
+      }
+      if (!scope.isSuperadmin && !effectiveCityId && scope.cityIds && scope.cityIds.size > 0) {
+        return sendError(res, 'Forbidden: cityId is required for city-scoped booking creation', 403, 'SCOPE_FORBIDDEN');
       }
       if (Array.isArray(body.addons) && body.addons.length > 0) {
         const catalogueService = require('../../services/catalogueService');

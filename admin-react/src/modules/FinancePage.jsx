@@ -131,7 +131,7 @@ export default function FinancePage() {
   const [billContractForm, setBillContractForm] = useState({
     contractId: '',
     billingTrigger: 'advance',
-    docType: 'non_tax_receipt',
+    docType: 'advance_receipt',
     amount: '',
   });
   const [refundOpen, setRefundOpen] = useState(false);
@@ -417,7 +417,7 @@ export default function FinancePage() {
         body: {
           contractId: form.contractId.trim(),
           billingTrigger: form.billingTrigger || 'advance',
-          docType: form.docType || 'non_tax_receipt',
+          docType: form.docType || 'advance_receipt',
           ...(form.amount !== '' ? { amount: Number(form.amount) } : {}),
           idempotencyKey: `bill-${form.contractId.trim()}-${Date.now()}`,
         },
@@ -425,7 +425,7 @@ export default function FinancePage() {
     onSuccess: () => {
       toast.success('Contract billed successfully.');
       setBillContractOpen(false);
-      setBillContractForm({ contractId: '', billingTrigger: 'advance', docType: 'non_tax_receipt', amount: '' });
+      setBillContractForm({ contractId: '', billingTrigger: 'advance', docType: 'advance_receipt', amount: '' });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-invoices'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-reconcile'] });
     },
@@ -1499,7 +1499,7 @@ export default function FinancePage() {
             value={billContractForm.docType}
             onChange={(e) => setBillContractForm((f) => ({ ...f, docType: e.target.value }))}
             options={[
-              { value: 'non_tax_receipt', label: 'Non-Tax Receipt' },
+              { value: 'advance_receipt', label: 'Advance Receipt' },
               { value: 'tax_invoice', label: 'Tax Invoice (Requires D-12 GST Policy)' },
             ]}
           />

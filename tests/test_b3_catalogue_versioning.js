@@ -84,16 +84,9 @@ async function test(name, fn) {
   });
 
   await test('3. DB-DEV migration 069 state: exclusive everywhere, 8 package_versions, 2 draft service_versions, legacy tiers intact', async () => {
-    const envPath = path.resolve(__dirname, '..', '.env');
-    if (fs.existsSync(envPath)) {
-      for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
-        const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/);
-        if (m && !process.env[m[1]]) process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
-      }
-    }
-    const dbUrl = process.env.DB_DEV_DATABASE_URL_UNPOOLED || process.env.DB_DEV_DATABASE_URL;
-    const host = new URL(dbUrl).hostname;
-    assert(host.includes('ep-mute-breeze-bi93y919'), 'Must run against DB-DEV');
+    const { resolveVerifiedTestDatabaseUrl } = require('../lib/testDbGuard');
+    const verified = resolveVerifiedTestDatabaseUrl(process.env);
+    const dbUrl = verified.unpooledUrl || verified.url;
 
     const pool = new Pool({ connectionString: dbUrl, ssl: { rejectUnauthorized: false } });
     try {

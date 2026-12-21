@@ -109,7 +109,9 @@ export default function JobsPage() {
   const [excRemarks, setExcRemarks] = useState('');
   const [exceptionError, setExceptionError] = useState('');
 
-  const dccJobs = roster?.dailyCarCleaning || [];
+  const dccJobs = (roster?.dailyCarCleaning || []).filter(
+    (j) => String(j.status || '').toLowerCase() !== 'cancelled'
+  );
   const otherJobs = roster?.otherJobs || [];
 
   // Reconcile optimistic local proof state whenever a fresh server roster arrives

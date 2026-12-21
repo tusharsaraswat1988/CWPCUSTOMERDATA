@@ -242,9 +242,9 @@ async function updatePaymentVerificationStatus(paymentId, nextStatus, client) {
 async function insertAllocation(data, client) {
   const res = await client.query(
     `INSERT INTO public.payment_allocations (
-       payment_id, booking_id, invoice_id, allocated_amount, status, allocated_by, idempotency_key
-     ) VALUES ($1,$2,$3,$4,'active',$5,$6) RETURNING *`,
-    [data.paymentId, data.bookingId, data.invoiceId || null, data.allocatedAmount, data.allocatedBy, data.idempotencyKey || null]
+       payment_id, booking_id, invoice_id, contract_id, allocated_amount, status, allocated_by, idempotency_key
+     ) VALUES ($1,$2,$3,$4,$5,'active',$6,$7) RETURNING *`,
+    [data.paymentId, data.bookingId || null, data.invoiceId || null, data.contractId || null, data.allocatedAmount, data.allocatedBy, data.idempotencyKey || null]
   );
   return res.rows[0];
 }
@@ -308,7 +308,7 @@ async function listEffectivePayments({
   return res.rows;
 }
 
-async function listAllocations({ paymentId = null, bookingId = null, includeReversed = false, client = null } = {}) {
+async function listAllocations({ paymentId = null, bookingId = null, invoiceId = null, contractId = null, includeReversed = false, client = null } = {}) {
   const runner = client || db;
   const conds = [];
   const params = [];
@@ -320,16 +320,26 @@ async function listAllocations({ paymentId = null, bookingId = null, includeReve
     params.push(bookingId);
     conds.push(`pa.booking_id = $${params.length}`);
   }
+  if (invoiceId) {
+    params.push(invoiceId);
+    conds.push(`pa.invoice_id = $${params.length}`);
+  }
+  if (contractId) {
+    params.push(contractId);
+    conds.push(`pa.contract_id = $${params.length}`);
+  }
   if (!includeReversed) {
     conds.push(`pa.status = 'active'`);
   }
   const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
   const res = await runner.query(
     `SELECT pa.*, p.receipt_number, p.payment_mode, p.payment_date, p.verification_status,
-            b.total_amount AS booking_total_amount, b.status AS booking_status
+            b.total_amount AS booking_total_amount, b.status AS booking_status,
+            inv.invoice_number, inv.outstanding_balance AS invoice_outstanding_balance
      FROM public.payment_allocations pa
      JOIN public.payments p ON pa.payment_id = p.id
-     JOIN public.bookings b ON pa.booking_id = b.id
+     LEFT JOIN public.bookings b ON pa.booking_id = b.id
+     LEFT JOIN public.invoices inv ON pa.invoice_id = inv.id
      ${where}
      ORDER BY pa.allocated_at DESC`,
     params
@@ -356,6 +366,7 @@ async function listPaymentEvents(paymentId, client = null) {
 }
 
 async function recalculateBookingPaymentSummary(bookingId, client) {
+  if (!bookingId) return null;
   const bRes = await client.query('SELECT * FROM public.bookings WHERE id = $1 FOR UPDATE', [bookingId]);
   const booking = bRes.rows[0];
   if (!booking) return null;

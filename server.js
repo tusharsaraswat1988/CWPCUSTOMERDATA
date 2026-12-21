@@ -73,6 +73,8 @@ const seoConfig = require('./services/seoConfig');
 const bookingService = require('./services/bookingService');
 const paymentService = require('./services/paymentService');
 const dccService = require('./services/dccService');
+const { createDccEntitlementService } = require('./services/dccEntitlementService');
+const dccEntitlementService = createDccEntitlementService({ db });
 const routeService = require('./services/routeService');
 const staffCapabilityService = require('./services/staffCapabilityService');
 const adminPushService = require('./services/adminPushService');
@@ -6656,26 +6658,10 @@ async function handleHttpRequest(req, res) {
               const punchVerified = punchLoc.gpsVerified;
 
               const outcome = await db.withTransaction(async (client) => {
-                const existingByMut = await repos.dccDailyJobs.findByClientMutationId(mutationId, client);
-                if (existingByMut) {
-                  if (String(existingByMut.vehicle_id || '') !== String(vehicle.id)) {
-                    throw Object.assign(
-                      new Error(`clientMutationId '${mutationId}' has already been used for another vehicle.`),
-                      { statusCode: 400 }
-                    );
-                  }
-                  return { log: existingByMut, job: existingByMut, idempotent: true };
-                }
-
-                if (existingDaily && existingDaily.status === 'completed' && mappedDccStatus !== 'completed' && !adminSess) {
-                  throw Object.assign(
-                    new Error('Cannot overwrite already completed daily clean without admin authorization'),
-                    { statusCode: 400 }
-                  );
-                }
-
-                const punchRes = await repos.dccDailyJobs.punchDccJob({
-                  jobDate: istDate,
+                return dccEntitlementService.punchDccJobWithEntitlement(client, {
+                  jobDateIst: istDate,
+                  completedAt,
+                  mutationId,
                   bookingId: payload.bookingId || existingDaily?.booking_id || null,
                   routeId: activeStop?.route_id || existingDaily?.route_id || null,
                   routeStopId: activeStop?.id || existingDaily?.route_stop_id || null,
@@ -6692,11 +6678,10 @@ async function handleHttpRequest(req, res) {
                   gpsAccuracy: punchLoc.gpsAccuracy,
                   gpsDistanceMeters: punchDistMeters,
                   gpsVerified: punchVerified,
-                  clientMutationId: mutationId,
                   notes: effectiveNotes,
-                  completedAt
-                }, client);
-                return { log: punchRes.job, job: punchRes.job, idempotent: punchRes.idempotent };
+                  isAdmin: Boolean(adminSess),
+                  actor: staff.staff_code || staff.id || 'staff',
+                });
               });
 
               if (!outcome.idempotent) {
@@ -6728,7 +6713,11 @@ async function handleHttpRequest(req, res) {
               console.error('Neon punchDccJob error:', neonErr.message);
               const statusCode = neonErr.statusCode || (/not found/i.test(neonErr.message) ? 404 : (/ineligible|cannot overwrite|required|already been used/i.test(neonErr.message) ? 400 : 500));
               res.writeHead(statusCode, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ success: false, error: neonErr.message }));
+              return res.end(JSON.stringify({
+                success: false,
+                ...(neonErr.code ? { code: neonErr.code } : {}),
+                error: neonErr.message
+              }));
             }
           }
 
@@ -6960,7 +6949,7 @@ async function handleHttpRequest(req, res) {
 
           if (isNeonConfigured()) {
             try {
-              const allowed = ['auto_generated', 'completed', 'car_not_available', 'customer_skipped', 'missed'];
+              const allowed = ['auto_generated', 'completed', 'car_not_available', 'customer_skipped', 'missed', 'cancelled'];
               if (!allowed.includes(payload.status)) {
                 res.writeHead(400, { 'Content-Type': 'application/json' });
                 return res.end(JSON.stringify({ success: false, error: `Invalid DCC status '${payload.status}'.` }));
@@ -6987,11 +6976,15 @@ async function handleHttpRequest(req, res) {
                 return res.end(JSON.stringify({ success: false, code: 'ORG_SCOPE_DENIED', error: 'Forbidden: DCC job is outside your assigned organizational or route scope' }));
               }
               const overrideActor = getAdminActor();
-              const updated = await db.withTransaction(async (client) => {
-                const row = await repos.dccDailyJobs.updateStatusByAdmin(targetReportId, {
-                  status: payload.status,
-                  adminNotes: overrideReason
-                }, client);
+              const overrideOutcome = await db.withTransaction(async (client) => {
+                const resObj = await dccEntitlementService.overrideDccJobStatusWithEntitlement(client, {
+                  jobId: targetReportId,
+                  targetStatus: payload.status,
+                  reason: overrideReason,
+                  actor: overrideActor,
+                  completedAt: payload.completedAt || null,
+                });
+                const row = resObj ? resObj.job : null;
                 if (row && repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
                   await repos.auditLogs.logChange({
                     entityType: 'dcc_daily_job',
@@ -7001,19 +6994,25 @@ async function handleHttpRequest(req, res) {
                     beforeState: {
                       status: existingRow.status,
                       completedAt: existingRow.completed_at,
+                      entitlementAccountId: existingRow.entitlement_account_id || null,
+                      entitlementLedgerId: existingRow.entitlement_ledger_id || null,
                       adminNotes: existingRow.admin_notes || null
                     },
                     afterState: {
                       status: row.status,
                       completedAt: row.completed_at,
+                      entitlementAccountId: row.entitlement_account_id || null,
+                      entitlementLedgerId: row.entitlement_ledger_id || null,
+                      ledgerEventId: resObj.ledgerEntry ? resObj.ledgerEntry.id : null,
                       reason: overrideReason,
                       overrideActor,
                       isManualOverride: true
                     }
                   }, client);
                 }
-                return row;
+                return resObj;
               });
+              const updated = overrideOutcome ? overrideOutcome.job : null;
               if (!updated) {
                 res.writeHead(404, { 'Content-Type': 'application/json' });
                 return res.end(JSON.stringify({ success: false, error: 'DCC job not found' }));
@@ -7027,8 +7026,12 @@ async function handleHttpRequest(req, res) {
               return res.end(JSON.stringify({ success: true, job: updated, report: updated }));
             } catch (err) {
               console.error('updateDailyCleanReportStatus error:', err.message);
-              res.writeHead(400, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ success: false, error: err.message }));
+              res.writeHead(err.statusCode || 400, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({
+                success: false,
+                ...(err.code ? { code: err.code } : {}),
+                error: err.message
+              }));
             }
           }
 
@@ -7832,9 +7835,22 @@ async function handleHttpRequest(req, res) {
           }
 
           try {
-            const adminUser = 'admin';
+            const adminScope = await resolvePostApiAdminScope(adminSess);
+            const adminUser = adminSess.username || 'admin';
             if (isNeonConfigured()) {
-              const result = await adminService.stopCustomerService(payload.data || payload, adminUser);
+              const reqData = payload.data || payload || {};
+              const targetCust = reqData.customerId
+                ? (await repos.customers.findById(reqData.customerId).catch(() => null))
+                : (reqData.customerCode ? (await repos.customers.findByCode(reqData.customerCode).catch(() => null)) : null);
+              if (targetCust && isRecordOutsideAdminScope(adminScope, targetCust)) {
+                res.writeHead(403, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({
+                  success: false,
+                  error: 'Forbidden: Customer is outside assigned business unit/city scope',
+                  code: 'ORG_SCOPE_DENIED'
+                }));
+              }
+              const result = await adminService.stopCustomerService(reqData, adminUser);
               invalidateLiveCustomersCache();
               res.writeHead(200, { 'Content-Type': 'application/json' });
               return res.end(JSON.stringify(result));
@@ -7844,8 +7860,8 @@ async function handleHttpRequest(req, res) {
             return res.end(JSON.stringify({ success: true, message: 'Service stopped successfully (local mode)' }));
           } catch (err) {
             console.error('stopCustomerService error:', err.message);
-            res.writeHead(500, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: err.message }));
+            res.writeHead(err.statusCode || 500, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message, code: err.code || undefined }));
           }
         }
 
@@ -8688,7 +8704,17 @@ async function handleHttpRequest(req, res) {
         }
 
         if (payload.action === 'generateDccDailyJobs') {
+          const adminSess = await resolveAdminSession(token);
+          if (!adminSess) {
+            res.writeHead(401, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin privileges required', unauthorized: true }));
+          }
           try {
+            const adminScope = await resolvePostApiAdminScope(adminSess);
+            if (isNeonConfigured() && adminScope && !adminScope.isSuperadmin && (!adminScope.businessUnitIds || adminScope.businessUnitIds.size === 0)) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ success: false, error: 'Forbidden: Business unit scope required', code: 'ORG_SCOPE_DENIED' }));
+            }
             const targetDate = payload.date || repos.routes.getTodayIstDate();
             const inserted = isNeonConfigured()
               ? await repos.dccDailyJobs.generateForDate(targetDate, {
@@ -8699,8 +8725,8 @@ async function handleHttpRequest(req, res) {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ success: true, date: targetDate, generatedCount: inserted.length, jobs: inserted }));
           } catch (err) {
-            res.writeHead(500, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: err.message }));
+            res.writeHead(err.statusCode || 500, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message, code: err.code || undefined }));
           }
         }
 
@@ -10409,11 +10435,15 @@ async function handleHttpRequest(req, res) {
           }
         }
 
-        // Admin: Renew Customer DCC Subscription
+        // Admin: Renew Customer DCC Subscription (Legacy Containment)
         if (payload.action === 'renewCustomerDccSubscription') {
+          const adminSess = await resolveAdminSession(token);
+          if (!adminSess) {
+            res.writeHead(401, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin privileges required', unauthorized: true }));
+          }
           try {
-            const adminSess = await resolveAdminSession(token);
-            const adminUser = adminSess?.username || 'admin';
+            const adminUser = adminSess.username || 'admin';
             const subId = payload.subscriptionId || payload.id;
             const result = await dccService.renewSubscription({
               subscriptionId: subId,
@@ -10429,16 +10459,20 @@ async function handleHttpRequest(req, res) {
             return res.end(JSON.stringify(result));
           } catch (err) {
             console.error('renewCustomerDccSubscription error:', err.message);
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: err.message }));
+            res.writeHead(err.statusCode || 400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message, code: err.code || undefined }));
           }
         }
 
-        // Admin: Stop Customer DCC Subscription
+        // Admin: Stop Customer DCC Subscription (Legacy Containment)
         if (payload.action === 'stopCustomerDccSubscription') {
+          const adminSess = await resolveAdminSession(token);
+          if (!adminSess) {
+            res.writeHead(401, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin privileges required', unauthorized: true }));
+          }
           try {
-            const adminSess = await resolveAdminSession(token);
-            const adminUser = adminSess?.username || 'admin';
+            const adminUser = adminSess.username || 'admin';
             const subId = payload.subscriptionId || payload.id;
             const result = await dccService.stopSubscription({
               subscriptionId: subId,
@@ -10451,16 +10485,20 @@ async function handleHttpRequest(req, res) {
             return res.end(JSON.stringify(result));
           } catch (err) {
             console.error('stopCustomerDccSubscription error:', err.message);
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: err.message }));
+            res.writeHead(err.statusCode || 400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message, code: err.code || undefined }));
           }
         }
 
-        // Admin: Cancel Customer DCC Subscription
+        // Admin: Cancel Customer DCC Subscription (Legacy Containment)
         if (payload.action === 'cancelCustomerDccSubscription') {
+          const adminSess = await resolveAdminSession(token);
+          if (!adminSess) {
+            res.writeHead(401, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin privileges required', unauthorized: true }));
+          }
           try {
-            const adminSess = await resolveAdminSession(token);
-            const adminUser = adminSess?.username || 'admin';
+            const adminUser = adminSess.username || 'admin';
             const subId = payload.subscriptionId || payload.id;
             const result = await dccService.cancelSubscription({
               subscriptionId: subId,
@@ -10473,8 +10511,8 @@ async function handleHttpRequest(req, res) {
             return res.end(JSON.stringify(result));
           } catch (err) {
             console.error('cancelCustomerDccSubscription error:', err.message);
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: err.message }));
+            res.writeHead(err.statusCode || 400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: err.message, code: err.code || undefined }));
           }
         }
 
@@ -11943,9 +11981,13 @@ if (require.main === module) {
             await jobRunnerService.runTrackedJob('dcc_daily_generation', async () => {
               const todayIst = repos.routes.getTodayIstDate();
               const expired = await repos.bookings.expireEndedBookings(todayIst);
+              const entExpiry = await dccEntitlementService.expireElapsedDccEntitlements({
+                asOfIst: todayIst,
+                actor: 'system_scheduler',
+              });
               const reconciled = await bookingService.reconcileInactiveDccOperationalState();
               const generated = await repos.dccDailyJobs.generateForDate(todayIst);
-              console.log(`[Scheduler] DCC 05:00 IST cycle (expired=${expired.length}, reconciledStops=${reconciled.removedStops}, purgedJobs=${reconciled.purgedDailyJobs}, generated=${generated.length})`);
+              console.log(`[Scheduler] DCC 05:00 IST cycle (expired=${expired.length}, entExpired=${entExpiry.expiredAccounts.length}, entExhausted=${entExpiry.exhaustedAccounts.length}, reconciledStops=${reconciled.removedStops}, purgedJobs=${reconciled.purgedDailyJobs}, generated=${generated.length})`);
               return { recordsProcessed: generated.length };
             });
           } catch (e) { console.error('[Scheduler] DCC generation error:', e.message); }
@@ -11958,9 +12000,13 @@ if (require.main === module) {
           await jobRunnerService.runTrackedJob('dcc_startup_catchup', async () => {
             const todayIst = repos.routes.getTodayIstDate();
             const expired = await repos.bookings.expireEndedBookings(todayIst);
+            const entExpiry = await dccEntitlementService.expireElapsedDccEntitlements({
+              asOfIst: todayIst,
+              actor: 'system_scheduler',
+            });
             const reconciled = await bookingService.reconcileInactiveDccOperationalState();
             const generated = await repos.dccDailyJobs.generateForDate(todayIst);
-            console.log(`[Scheduler] DCC startup catch-up complete (expired=${expired.length}, reconciledStops=${reconciled.removedStops}, purgedJobs=${reconciled.purgedDailyJobs}, generated=${generated.length})`);
+            console.log(`[Scheduler] DCC startup catch-up complete (expired=${expired.length}, entExpired=${entExpiry.expiredAccounts.length}, entExhausted=${entExpiry.exhaustedAccounts.length}, reconciledStops=${reconciled.removedStops}, purgedJobs=${reconciled.purgedDailyJobs}, generated=${generated.length})`);
             return { recordsProcessed: generated.length };
           });
         } catch (e) {

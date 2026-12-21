@@ -9,16 +9,17 @@
  * 3. routeService syncs bookings.assigned_dcc_staff_id on assignStaffToRoute, unassignStaffFromRoute,
  *    addStopToRoute, removeStopFromRoute, moveStopBetweenRoutes, deleteRoute
  * 4. server.js updateBooking prevents split-brain (409) when mutating staff on a route-managed DCC booking
- * 5. v2-bookings.js adaptDccBooking maps routeId/routeName/cancelled status and routes DCC route-managed actions
- * 6. Cache-busting version bumped in public/admin-v2/index.html
- * 7. Optional --live-db end-to-end DB verification (addStopToRoute, Non-DCC isolation, moveStopBetweenRoutes,
- *    removeStopFromRoute, assignStaffToRoute from NULL) with full cleanup.
+ * 5. React Admin (/admin -> admin-react/) BookingsPage & RoutesPage map route_id/route_name/assigned_dcc_staff_name and wire route actions
+ * 6. server.js serves public/admin-react/index.html at /admin (retiring /admin-v2)
+ * 7. Optional --live-db end-to-end DB verification (guarded strictly by lib/testDbGuard.js, never reading .env DATABASE_URL directly)
+ *    with full cleanup of rows created by this test.
  */
 
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { resolveVerifiedTestDatabaseUrl, verifyDbDevBaseline } = require('../lib/testDbGuard');
 
 const ROOT = path.resolve(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -45,83 +46,69 @@ assert(routeServiceSrc.includes('resolveActiveDccBookingIdForVehicle'), 'routeSe
 
 const serverSrc = read('server.js');
 assert(serverSrc.includes("code: 'ROUTE_MANAGED_BOOKING'"), 'server.js updateBooking must guard against route-managed DCC split-brain');
+assert(serverSrc.includes("path.join(__dirname, 'public', 'admin-react', 'index.html')"), 'server.js must serve React Admin at /admin');
 
-const v2BookingsSrc = read('public/admin-v2/js/v2-bookings.js');
-assert(v2BookingsSrc.includes('routeId: b.route_id || b.routeId || null') || v2BookingsSrc.includes('const routeId = b.route_id || b.routeId || null;'), 'v2-bookings.js must map routeId');
-assert(v2BookingsSrc.includes('data-bk-action="manage-route"'), 'v2-bookings.js must route route-managed DCC actions to DCC Route Plan');
+const bookingsPageSrc = read('admin-react/src/modules/BookingsPage.jsx');
+assert(bookingsPageSrc.includes('b.route_id || b.assigned_dcc_staff_id'), 'BookingsPage.jsx isBookingAssigned must check route_id and assigned_dcc_staff_id');
+assert(bookingsPageSrc.includes('b.route_name'), 'BookingsPage.jsx must render route_name');
+assert(bookingsPageSrc.includes('assigned_dcc_staff_name'), 'BookingsPage.jsx must render assigned_dcc_staff_name');
+assert(bookingsPageSrc.includes("buildDrillDownHref('/operations', { tab: 'routes' })") || bookingsPageSrc.includes('/admin/routes'), 'BookingsPage.jsx must direct unassigned/route-managed DCC to Route Planning');
 
-const indexHtml = read('public/admin-v2/index.html');
-const verMatch = indexHtml.match(/v2-bookings\.js\?v=([0-9.]+)/);
-assert(verMatch && verMatch[1] >= '2.3.5', `v2-bookings.js cache-buster must be >= 2.3.5, got ${verMatch && verMatch[1]}`);
+const routesPageSrc = read('admin-react/src/modules/RoutesPage.jsx');
+assert(routesPageSrc.includes("postAction('getAllRoutes'"), 'RoutesPage.jsx must fetch getAllRoutes');
+assert(routesPageSrc.includes("postAction('getUnassignedDccVehicles'"), 'RoutesPage.jsx must fetch getUnassignedDccVehicles');
+assert(routesPageSrc.includes("postAction('addStopToRoute', { routeId, vehicleId, bookingId })"), 'RoutesPage.jsx must wire addStopToRoute with bookingId');
+assert(routesPageSrc.includes("postAction('removeStopFromRoute', { routeId, stopId })"), 'RoutesPage.jsx must wire removeStopFromRoute');
+assert(routesPageSrc.includes("postAction('reorderRouteStops', { routeId, orderedStopIds })"), 'RoutesPage.jsx must wire reorderRouteStops');
 
-// 2. Unit test v2-bookings.js adaptDccBooking logic in sandbox
+// 2. Unit test React Admin BookingsPage.jsx helper logic (isBookingAssigned & getBookingCategory) in sandbox
 {
-  const fnMatch = v2BookingsSrc.match(/function adaptDccBooking\(b\)\s*\{[\s\S]*?\n  \}/);
-  assert(fnMatch, 'adaptDccBooking must exist in v2-bookings.js');
+  const catFnMatch = bookingsPageSrc.match(/function normalizeCategory[\s\S]*?function getBookingCategory\(b\)\s*\{[\s\S]*?\n\}/);
+  const assignFnMatch = bookingsPageSrc.match(/function isBookingAssigned\(b\)\s*\{[\s\S]*?\n\}/);
+  assert(catFnMatch, 'getBookingCategory must exist in BookingsPage.jsx');
+  assert(assignFnMatch, 'isBookingAssigned must exist in BookingsPage.jsx');
   const ctx = {};
   vm.createContext(ctx);
-  vm.runInContext(`${fnMatch[0]}\nthis.adaptDccBooking = adaptDccBooking;`, ctx);
+  vm.runInContext(`${catFnMatch[0]}\n${assignFnMatch[0]}\nthis.getBookingCategory = getBookingCategory;\nthis.isBookingAssigned = isBookingAssigned;`, ctx);
 
-  const routed = ctx.adaptDccBooking({
-    id: 'bk-1',
-    customer_id: 'cust-1',
-    customer_name: 'Tushar Saraswat',
-    customer_phone: '8707488250',
-    registration_no: 'UP65FQ0948',
-    package_name: 'Daily Car Cleaning Only',
-    start_date: '2026-11-30',
-    address_text: 'Location via Google Maps Link',
-    assigned_dcc_staff_id: 'stf-2',
-    assigned_dcc_staff_name: 'Gaurav Kr Gupta',
-    route_id: 'rt-1',
-    route_name: 'Naria to Kamachha',
-    route_sequence_order: 12,
-    status: 'active'
-  });
-  assert.strictEqual(routed.staffId, 'stf-2');
-  assert.strictEqual(routed.staffName, 'Gaurav Kr Gupta');
-  assert.strictEqual(routed.status, 'assigned');
-  assert.strictEqual(routed.routeId, 'rt-1');
-  assert.strictEqual(routed.routeName, 'Naria to Kamachha');
-
-  const cancelled = ctx.adaptDccBooking({
-    id: 'bk-2',
-    customer_id: 'cust-2',
-    customer_name: 'Cancelled Customer',
-    assigned_dcc_staff_id: null,
-    status: 'cancelled'
-  });
-  assert.strictEqual(cancelled.status, 'cancelled');
-  assert.strictEqual(cancelled.staffName, 'Unassigned');
+  assert.strictEqual(ctx.getBookingCategory({ resolved_category: 'dcc' }), 'dcc');
+  assert.strictEqual(ctx.getBookingCategory({ frequency: 'daily' }), 'dcc');
+  assert.strictEqual(ctx.isBookingAssigned({ route_id: 'rt-1', assigned_dcc_staff_id: null }), true);
+  assert.strictEqual(ctx.isBookingAssigned({ route_id: null, assigned_dcc_staff_id: 'stf-2' }), true);
+  assert.strictEqual(ctx.isBookingAssigned({ route_id: null, assigned_dcc_staff_id: null }), false);
 }
 
 console.log('Static & unit checks passed.');
 
 async function runLiveDbChecks() {
-  if (fs.existsSync(path.join(ROOT, '.env'))) {
-    for (const l of fs.readFileSync(path.join(ROOT, '.env'), 'utf8').split(/\r?\n/)) {
-      const i = l.indexOf('=');
-      if (i > 0) {
-        const k = l.slice(0, i).trim();
-        if (!k.startsWith('#') && !process.env[k]) {
-          process.env[k] = l.slice(i + 1).trim().replace(/^['"]|['"]$/g, '');
-        }
-      }
-    }
+  let verifiedTarget;
+  try {
+    verifiedTarget = resolveVerifiedTestDatabaseUrl(process.env);
+  } catch (err) {
+    console.error(`BLOCKED: ${err.message}`);
+    process.exit(2);
   }
+
+  process.env.DATABASE_URL = verifiedTarget.url;
+  process.env.DATABASE_URL_UNPOOLED = verifiedTarget.unpooledUrl || verifiedTarget.url;
+  process.env.NODE_ENV = 'development';
+  process.env.FORCE_NEON_IN_TEST = 'true';
+
   const db = require('../db/index');
+  await verifyDbDevBaseline(db, { minMigration: '070' });
   const repos = require('../db/repositories/index');
   const routeService = require('../services/routeService');
   const adminService = require('../services/adminService');
 
-  const suffix = Date.now().toString(36);
+  const suffix = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const randDigits = () => String(Math.floor(10000000 + Math.random() * 89999999));
   const created = { custId: null, locId: null, vehId: null, staff1Id: null, staff2Id: null, route1Id: null, route2Id: null, dccBookingId: null, washBookingId: null };
 
   try {
     const cust = await repos.customers.createCustomer({
       customerCode: `SYNCQA-${suffix}`,
       name: `Sync QA Customer ${suffix}`,
-      phone: `99${String(Date.now()).slice(-8)}`,
+      phone: `90${randDigits()}`,
       interestedService: 'Daily Car Cleaning',
       isActive: true
     });
@@ -138,7 +125,7 @@ async function runLiveDbChecks() {
     const veh = await repos.vehicles.createVehicle({
       customerId: cust.id,
       locationId: loc.id,
-      registrationNo: `UP65QA${String(Date.now()).slice(-4)}`,
+      registrationNo: `UP65QA${String(Math.floor(1000 + Math.random() * 8999))}`,
       carModel: 'Swift',
       seaterType: '5_seater'
     });
@@ -147,7 +134,7 @@ async function runLiveDbChecks() {
     const s1 = await repos.staff.createStaff({
       staffCode: `SQ1${suffix.slice(-4).toUpperCase()}`,
       name: `Sync Staff One ${suffix}`,
-      phone: `98${String(Date.now()).slice(-8)}`,
+      phone: `91${randDigits()}`,
       pinHash: '000000',
       canDcc: true,
       status: 'Active'
@@ -157,7 +144,7 @@ async function runLiveDbChecks() {
     const s2 = await repos.staff.createStaff({
       staffCode: `SQ2${suffix.slice(-4).toUpperCase()}`,
       name: `Sync Staff Two ${suffix}`,
-      phone: `97${String(Date.now()).slice(-8)}`,
+      phone: `92${randDigits()}`,
       pinHash: '000000',
       canDcc: true,
       status: 'Active'

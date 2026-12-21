@@ -51,8 +51,8 @@ If ownership cannot be verified:
 
 ## Database Safety & Environment Rules
 
-- `.env` is the **DEVELOPMENT** environment (`DATABASE_URL`, `DB_DEV_DATABASE_URL`, `DB_DEV_DATABASE_URL_UNPOOLED`, `TEST_DATABASE_URL`), pointing to the dev Neon branch (`ep-mute-breeze-bi93y919`, database `neondb`). Load them from `.env` for DB-DEV work.
-- `.env.prod.env` is **PRODUCTION**. Never read, open, print, or use it. Never run migrations, writes, or tests against production.
-- Before EVERY DB run (migrations, tests, scripts, local server): resolve the DB URL from env, print only the host, and assert it contains `ep-mute-breeze-bi93y919`. If the host contains `ep-gentle-flower` (production) or `ep-wild-wave` (stale), or is anything else, STOP and report; do not fall back to another variable.
+- `.env` is the **DEVELOPMENT** environment (`DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `DB_DEV_DATABASE_URL`, `DB_DEV_DATABASE_URL_UNPOOLED`, `TEST_DATABASE_URL`, `TEST_DATABASE_URL_UNPOOLED`), pointing to the owner-approved shared Neon replica branch (`ep-weathered-frost-bi6gwflo`, database `neondb`). Load them from `.env` for DB-DEV work. Note: this replica contains historical Production data; tests MUST NOT assume empty or isolated test data.
+- `.env.prod.env` (and `.env.prod*`) is **PRODUCTION** (`ep-round-glitter-bias6ik4`). Never read, open, print, or use it. Production is OFFLINE / NO-TOUCH during active development — never run migrations, writes, or tests against production.
+- Before EVERY DB run (migrations, tests, scripts, local server): resolve the DB URL from env, print only the host, and assert it contains `ep-weathered-frost-bi6gwflo`. If the host contains `ep-round-glitter` (production), `ep-gentle-flower` (frozen DB-A), `ep-wild-wave` (stale DB-C), retired dev hosts (`ep-mute-breeze`, `ep-royal-moon`), or anything else, STOP and report; do not fall back to another variable.
 - Migrations run **only** via `DB_DEV_DATABASE_URL_UNPOOLED`. If it is missing in `.env`, stop and report instead of using the pooled URL.
-- Never print credentials or customer rows (use counts/aggregates only; mask personal data). Destructive changes (`DROP`/`TRUNCATE`/`DELETE` without `WHERE`) require owner approval even on DB-DEV.
+- Never print credentials or customer rows (use counts/aggregates only; mask personal data). Destructive changes (`DROP`/`TRUNCATE`/`DELETE` without `WHERE`, or bulk reset of historical replica data) require owner approval even on DB-DEV.

@@ -34,6 +34,19 @@ function isNeonActive() {
   return Boolean(isNeonConf && process.env.NODE_ENV !== 'test' && !process.env.USE_LOCAL_DCC_TEST);
 }
 
+function assertLegacyDccPgContained(operationName) {
+  if (!isNeonActive()) return;
+  if (!repos.subscriptions || !repos.subscriptionVehicles || !repos.staffAssignments || !repos.serviceLogs) {
+    const err = new Error(
+      `Legacy DCC subscription operation '${operationName}' is deprecated in PostgreSQL mode; use canonical bookings/contracts/dccDailyJobs workflows.`
+    );
+    err.statusCode = 410;
+    err.code = 'LEGACY_DCC_SUBSCRIPTION_DEPRECATED';
+    console.warn(`[Legacy DCC Containment] Blocked '${operationName}' in PG mode (legacy subscription repositories removed).`);
+    throw err;
+  }
+}
+
 /**
  * Valid operational outcomes / statuses for a Daily Clean
  */
@@ -74,6 +87,7 @@ function getIstDate(dateObjOrString = null) {
  * - Vehicle must be linked to the subscription
  */
 async function validateDccEligibility({ subscriptionId, vehicleId = null, customerId = null, operationalDate = null }) {
+  assertLegacyDccPgContained('validateDccEligibility');
   const targetDate = operationalDate || getIstDate();
 
   if (!subscriptionId) {
@@ -157,6 +171,7 @@ async function validateDccEligibility({ subscriptionId, vehicleId = null, custom
  * Create a new DCC Subscription for a Customer
  */
 async function createSubscription(params = {}, actor = 'admin', externalClient = null) {
+  assertLegacyDccPgContained('createSubscription');
   const customerId = params.customerId;
   if (!customerId) {
     throw new Error('Customer ID is required to create a DCC subscription.');
@@ -289,6 +304,7 @@ async function createSubscription(params = {}, actor = 'admin', externalClient =
  * Renew an existing DCC subscription cleanly
  */
 async function renewSubscription({ subscriptionId, newEndDate = null, durationMonths = 1, newPackageName = null, notes = null, actor = 'admin' }, externalClient = null) {
+  assertLegacyDccPgContained('renewSubscription');
   if (!subscriptionId) {
     throw new Error('Subscription ID is required to renew.');
   }
@@ -373,6 +389,7 @@ async function renewSubscription({ subscriptionId, newEndDate = null, durationMo
  * Stop a DCC subscription (e.g. customer on vacation or pause)
  */
 async function stopSubscription({ subscriptionId, reason = 'Customer requested service stop', actor = 'admin' }) {
+  assertLegacyDccPgContained('stopSubscription');
   if (!subscriptionId) throw new Error('Subscription ID is required.');
 
   if (isNeonActive()) {
@@ -424,6 +441,7 @@ async function stopSubscription({ subscriptionId, reason = 'Customer requested s
  * Cancel a DCC subscription permanently
  */
 async function cancelSubscription(arg1, arg2 = 'Subscription cancelled', arg3 = 'admin', externalClient = null) {
+  assertLegacyDccPgContained('cancelSubscription');
   const subscriptionId = typeof arg1 === 'object' && arg1 !== null ? arg1.subscriptionId : arg1;
   const reason = typeof arg1 === 'object' && arg1 !== null ? (arg1.reason || 'Subscription cancelled') : arg2;
   const actor = typeof arg1 === 'object' && arg1 !== null ? (arg1.actor || 'admin') : arg3;
@@ -515,6 +533,7 @@ async function recordDailyClean({
   bypassAuthCheck = false,
   actor = 'staff'
 } = {}) {
+  assertLegacyDccPgContained('recordDailyClean');
   if (!subscriptionId) {
     throw new Error('Subscription ID is required to record a daily cleaning event.');
   }
@@ -829,6 +848,7 @@ async function recordDailyClean({
  * Get customer DCC subscriptions and vehicle enrollments
  */
 async function getCustomerDccDetails(customerId) {
+  assertLegacyDccPgContained('getCustomerDccDetails');
   if (!customerId) return { subscriptions: [], vehicles: [] };
 
   if (isNeonActive()) {
@@ -871,6 +891,7 @@ async function getCustomerDccDetails(customerId) {
  * Query daily cleaning service logs for an operational date
  */
 async function getDailyLogsForDate(operationalDate = null, staffId = null) {
+  assertLegacyDccPgContained('getDailyLogsForDate');
   const targetDate = operationalDate || getIstDate();
   if (isNeonActive()) {
     if (staffId) {
@@ -891,6 +912,7 @@ async function getDailyLogsForDate(operationalDate = null, staffId = null) {
  * Find daily cleaning log for a specific subscription and vehicle on an operational date
  */
 async function findDailyLog({ subscriptionId, vehicleId, operationalDate = null }) {
+  assertLegacyDccPgContained('findDailyLog');
   const targetDate = operationalDate || getIstDate();
   if (!subscriptionId || !vehicleId) return null;
 

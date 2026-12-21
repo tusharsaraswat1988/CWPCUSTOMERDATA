@@ -275,11 +275,19 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
     eventType,
     quantity,
     workOccurrenceId = null,
+    entryType = null,
+    referenceType = null,
+    referenceId = null,
+    executionReference = null,
+    saleReference = null,
     idempotencyKey = null,
     actor = null,
     reason = null,
     consumeFromReserved = true,
     reverseToReserved = false,
+    adjustDelta = null,
+    nonMonetaryCancel = false,
+    reconcileReservationMismatch = false,
     client: externalClient = null,
   }) {
     const qty = Number(quantity);
@@ -287,10 +295,17 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
       throw createConflictError('Entitlement event quantity must be a positive integer', 'INVALID_QTY');
     }
 
-    const ALLOWED_EVENTS = new Set(['issue', 'reserve', 'consume', 'release', 'reverse', 'adjust', 'expire', 'cancel']);
+    const ALLOWED_EVENTS = new Set(['issue', 'reserve', 'consume', 'release', 'reverse', 'adjust', 'expire', 'cancel', 'entitlement_cancelled']);
     if (!ALLOWED_EVENTS.has(eventType)) {
       throw createConflictError(`Unsupported entitlement event_type: ${eventType}`, 'INVALID_EVENT_TYPE');
     }
+    const resolvedEntryType = entryType || (
+      eventType === 'issue'
+        ? 'purchase'
+        : (eventType === 'entitlement_cancelled'
+          ? 'adjust'
+          : (eventType === 'cancel' ? (nonMonetaryCancel ? 'adjust' : 'refund') : eventType))
+    );
 
     const runInTx = externalClient ? (fn) => fn(externalClient) : (fn) => withTransaction(db, fn);
     return runInTx(async (client) => {
@@ -333,17 +348,30 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
         reserved -= fromRes;
         consumed += qty;
       } else if (eventType === 'release') {
-        reserved = Math.max(0, reserved - qty);
+        if (reserved < qty) {
+          throw createConflictError('Cannot release more entitlement credits than reserved', 'INVALID_RELEASE_QUANTITY');
+        }
+        reserved -= qty;
       } else if (eventType === 'reverse') {
-        const revQty = Math.min(consumed, qty);
-        consumed = Math.max(0, consumed - revQty);
-        if (reverseToReserved && revQty > 0) {
-          reserved += revQty;
+        if (consumed < qty) {
+          throw createConflictError('Cannot reverse more entitlement credits than consumed', 'INVALID_REVERSAL_QUANTITY');
+        }
+        consumed -= qty;
+        if (reverseToReserved) {
+          reserved += qty;
         }
       } else if (eventType === 'adjust') {
-        adjusted += qty;
+        adjusted += (adjustDelta !== null && adjustDelta !== undefined) ? Number(adjustDelta) : qty;
       } else if (eventType === 'expire') {
+        if (reserved > 0 && !reconcileReservationMismatch) {
+          throw createConflictError('Active reserved credits must be released before expiring entitlement account', 'ENTITLEMENT_RESERVATION_ACTIVE');
+        }
         expired += qty;
+      } else if (eventType === 'entitlement_cancelled' || (eventType === 'cancel' && nonMonetaryCancel)) {
+        if (reserved > 0 && !reconcileReservationMismatch) {
+          throw createConflictError('Active reserved credits must be released before cancelling entitlement account', 'ENTITLEMENT_RESERVATION_ACTIVE');
+        }
+        adjusted -= qty;
       } else if (eventType === 'cancel') {
         const releasedRes = Math.min(reserved, qty);
         reserved -= releasedRes;
@@ -355,13 +383,16 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
         throw createConflictError('Insufficient entitlement balance for operation', 'ENTITLEMENT_OVERDRAWN');
       }
 
-      const nextStatus = eventType === 'cancel'
+      const nextStatus = (eventType === 'cancel' || eventType === 'entitlement_cancelled')
         ? 'cancelled'
-        : (balanceAfter === 0 && reserved === 0 ? 'exhausted' : 'active');
+        : (eventType === 'expire'
+          ? 'expired'
+          : (balanceAfter === 0 && reserved === 0 ? 'exhausted' : 'active'));
       const updated = await client.query(
         `UPDATE public.entitlement_accounts
          SET reserved_qty = $2, consumed_qty = $3, adjusted_qty = $4,
-             expired_qty = $5, refunded_qty = $6, remaining_qty = $7, status = $8
+             expired_qty = $5, refunded_qty = $6, remaining_qty = $7, status = $8,
+             updated_at = CURRENT_TIMESTAMP
          WHERE id = $1
          RETURNING *`,
         [entitlementAccountId, reserved, consumed, adjusted, expired, refunded, balanceAfter, nextStatus]
@@ -370,11 +401,26 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
       // Append-only ledger insert — never updates or deletes existing rows
       const ledgerRes = await client.query(
         `INSERT INTO public.entitlement_ledger (
-           entitlement_account_id, event_type, quantity, balance_after,
+           entitlement_account_id, entry_type, event_type, quantity, balance_after,
+           reference_type, reference_id, sale_reference, execution_reference,
            work_occurrence_id, idempotency_key, actor, reason
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
          RETURNING *`,
-        [entitlementAccountId, eventType, qty, balanceAfter, workOccurrenceId, idempotencyKey, actor, reason]
+        [
+          entitlementAccountId,
+          resolvedEntryType,
+          eventType,
+          qty,
+          balanceAfter,
+          referenceType || null,
+          referenceId ? String(referenceId) : null,
+          saleReference || null,
+          executionReference ? String(executionReference) : null,
+          workOccurrenceId || null,
+          idempotencyKey || null,
+          actor || 'system',
+          reason || null
+        ]
       );
 
       return { ledgerEntry: ledgerRes.rows[0], account: updated.rows[0], idempotentReplay: false };

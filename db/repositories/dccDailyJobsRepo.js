@@ -1,7 +1,7 @@
 /**
  * Repository for table: dcc_daily_jobs (BRD v1.0)
  * Replaces legacy DCC service_logs checkoff & daily report queries.
- * Statuses: auto_generated | completed | car_not_available | missed
+ * Statuses: auto_generated | completed | car_not_available | customer_skipped | missed | cancelled
  * Frequencies: daily | alternate
  */
 
@@ -198,6 +198,7 @@ async function findByStaffAndDate(staffId, istDate = null, client = null) {
      LEFT JOIN public.bookings b ON dj.booking_id = b.id
      LEFT JOIN public.packages p ON b.package_id = p.id
      WHERE dj.job_date = $1::date
+       AND dj.status <> 'cancelled'
        AND (dj.assigned_staff_id = $2 OR dj.actual_staff_id = $2)
        AND (
          dj.status <> 'auto_generated'
@@ -455,6 +456,8 @@ async function queryDailyJobs({
       COUNT(CASE WHEN dj.status = 'car_not_available' THEN 1 END)::int AS car_not_available_count,
       COUNT(CASE WHEN dj.status = 'auto_generated' THEN 1 END)::int AS pending_count,
       COUNT(CASE WHEN dj.status = 'missed' THEN 1 END)::int AS missed_count,
+      COUNT(CASE WHEN dj.status = 'customer_skipped' THEN 1 END)::int AS customer_skipped_count,
+      COUNT(CASE WHEN dj.status = 'cancelled' THEN 1 END)::int AS cancelled_count,
       COUNT(CASE WHEN dj.photo_url IS NOT NULL AND TRIM(dj.photo_url) <> '' THEN 1 END)::int AS with_photo_count,
       COUNT(CASE WHEN dj.status = 'completed' AND dj.photo_url IS NOT NULL AND TRIM(dj.photo_url) <> '' THEN 1 END)::int AS completed_with_photo_count,
       COUNT(DISTINCT COALESCE(dj.actual_staff_id, dj.assigned_staff_id))::int AS active_staff_count,
@@ -490,6 +493,8 @@ async function queryDailyJobs({
       pendingCount: summary.pending_count || 0,
       totalPending: summary.pending_count || 0,
       missedCount: summary.missed_count || 0,
+      customerSkippedCount: summary.customer_skipped_count || 0,
+      cancelledCount: summary.cancelled_count || 0,
       withPhotoCount: summary.with_photo_count || 0,
       completedWithPhotoCount,
       withoutPhotoCount,
@@ -512,6 +517,9 @@ async function queryDailyJobs({
 async function punchDccJob({
   jobDate = null,
   bookingId = null,
+  contractId = null,
+  entitlementAccountId = null,
+  entitlementLedgerId = null,
   routeId = null,
   routeStopId = null,
   vehicleId,
@@ -545,12 +553,19 @@ async function punchDccJob({
 
   const res = await runner.query(
     `INSERT INTO public.dcc_daily_jobs (
-       job_date, booking_id, route_id, route_stop_id, vehicle_id, customer_id, location_id,
+       job_date, booking_id, contract_id, entitlement_account_id, entitlement_ledger_id,
+       route_id, route_stop_id, vehicle_id, customer_id, location_id,
        assigned_staff_id, actual_staff_id, frequency, status, photo_url,
        gps_lat, gps_lng, gps_accuracy, gps_distance_meters, gps_verified,
        client_mutation_id, notes, completed_at
-     ) VALUES ($1::date, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+     ) VALUES ($1::date, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
      ON CONFLICT (job_date, vehicle_id) DO UPDATE SET
+       contract_id = COALESCE(EXCLUDED.contract_id, public.dcc_daily_jobs.contract_id),
+       entitlement_account_id = COALESCE(EXCLUDED.entitlement_account_id, public.dcc_daily_jobs.entitlement_account_id),
+       entitlement_ledger_id = CASE
+         WHEN EXCLUDED.status = 'completed' THEN COALESCE(public.dcc_daily_jobs.entitlement_ledger_id, EXCLUDED.entitlement_ledger_id)
+         ELSE NULL
+       END,
        actual_staff_id = COALESCE(EXCLUDED.actual_staff_id, public.dcc_daily_jobs.actual_staff_id),
        status = EXCLUDED.status,
        photo_url = COALESCE(EXCLUDED.photo_url, public.dcc_daily_jobs.photo_url),
@@ -561,12 +576,23 @@ async function punchDccJob({
        gps_verified = COALESCE(EXCLUDED.gps_verified, public.dcc_daily_jobs.gps_verified),
        client_mutation_id = COALESCE(EXCLUDED.client_mutation_id, public.dcc_daily_jobs.client_mutation_id),
        notes = COALESCE(EXCLUDED.notes, public.dcc_daily_jobs.notes),
-       completed_at = EXCLUDED.completed_at,
+       completed_at = CASE
+         WHEN EXCLUDED.status <> 'completed' THEN NULL
+         WHEN public.dcc_daily_jobs.status = 'completed' AND EXCLUDED.status = 'completed'
+           THEN COALESCE(public.dcc_daily_jobs.completed_at, EXCLUDED.completed_at)
+         ELSE EXCLUDED.completed_at
+       END,
+       cancelled_at = NULL,
+       cancelled_by = NULL,
+       cancellation_reason = NULL,
        updated_at = CURRENT_TIMESTAMP
      RETURNING *`,
     [
       effJobDate,
       bookingId || null,
+      contractId || null,
+      entitlementAccountId || null,
+      status === 'completed' ? (entitlementLedgerId || null) : null,
       routeId || null,
       routeStopId || null,
       vehicleId,
@@ -584,7 +610,7 @@ async function punchDccJob({
       gpsVerified !== null && gpsVerified !== undefined ? Boolean(gpsVerified) : null,
       clientMutationId || null,
       notes ? String(notes).trim() : null,
-      effCompletedAt.toISOString()
+      status === 'completed' ? effCompletedAt.toISOString() : null
     ]
   );
 
@@ -599,25 +625,80 @@ async function markCarNotAvailable(params, client = null) {
   return punchDccJob({ ...params, status: 'car_not_available' }, client);
 }
 
-async function updateStatusByAdmin(id, { status, adminNotes = null } = {}, client = null) {
+async function updateStatusByAdmin(id, {
+  status,
+  adminNotes = null,
+  cancelledBy = null,
+  cancellationReason = null,
+  completedAt = null,
+  contractId = undefined,
+  entitlementAccountId = undefined,
+  entitlementLedgerId = undefined
+} = {}, client = null) {
   const runner = client || db;
-  const allowed = ['auto_generated', 'completed', 'car_not_available', 'customer_skipped', 'missed'];
+  const allowed = ['auto_generated', 'completed', 'car_not_available', 'customer_skipped', 'missed', 'cancelled'];
   if (!allowed.includes(status)) {
     throw new Error(`Invalid DCC job status '${status}'.`);
   }
+  const cleanNotes = adminNotes ? String(adminNotes).trim() : null;
+  const cleanCancelBy = cancelledBy ? String(cancelledBy).trim() : null;
+  const cleanCancelReason = (cancellationReason || cleanNotes) ? String(cancellationReason || cleanNotes).trim() : null;
+  if (status === 'cancelled' && (!cleanCancelBy || !cleanCancelReason)) {
+    const err = new Error('cancelledBy and cancellationReason are required when cancelling a DCC daily job.');
+    err.statusCode = 400;
+    err.code = 'CANCELLATION_AUDIT_REQUIRED';
+    throw err;
+  }
+
+  const updateContract = contractId !== undefined;
+  const updateEntAcc = entitlementAccountId !== undefined;
+  const updateEntLed = entitlementLedgerId !== undefined;
+  const effCompletedAt = completedAt ? new Date(completedAt).toISOString() : null;
+
   const res = await runner.query(
     `UPDATE public.dcc_daily_jobs
      SET status = $2::varchar,
          admin_notes = COALESCE($3, admin_notes),
          completed_at = CASE
-           WHEN $2::varchar IN ('completed', 'car_not_available', 'customer_skipped') THEN COALESCE(completed_at, CURRENT_TIMESTAMP)
-           WHEN $2::varchar IN ('auto_generated', 'missed') THEN NULL
-           ELSE completed_at
+           WHEN $2::varchar = 'completed' THEN COALESCE(completed_at, $4::timestamptz, CURRENT_TIMESTAMP)
+           ELSE NULL
+         END,
+         cancelled_at = CASE
+           WHEN $2::varchar = 'cancelled' THEN COALESCE(cancelled_at, CURRENT_TIMESTAMP)
+           ELSE NULL
+         END,
+         cancelled_by = CASE
+           WHEN $2::varchar = 'cancelled' THEN $5::varchar
+           ELSE NULL
+         END,
+         cancellation_reason = CASE
+           WHEN $2::varchar = 'cancelled' THEN $6::text
+           ELSE NULL
+         END,
+         contract_id = CASE WHEN $7::boolean THEN $8::uuid ELSE contract_id END,
+         entitlement_account_id = CASE WHEN $9::boolean THEN $10::uuid ELSE entitlement_account_id END,
+         entitlement_ledger_id = CASE
+           WHEN $2::varchar <> 'completed' THEN NULL
+           WHEN $11::boolean THEN $12::uuid
+           ELSE entitlement_ledger_id
          END,
          updated_at = CURRENT_TIMESTAMP
      WHERE id = $1
      RETURNING *`,
-    [id, status, adminNotes ? String(adminNotes).trim() : null]
+    [
+      id,
+      status,
+      cleanNotes,
+      effCompletedAt,
+      status === 'cancelled' ? cleanCancelBy : null,
+      status === 'cancelled' ? cleanCancelReason : null,
+      updateContract,
+      updateContract ? (contractId || null) : null,
+      updateEntAcc,
+      updateEntAcc ? (entitlementAccountId || null) : null,
+      updateEntLed,
+      updateEntLed ? (entitlementLedgerId || null) : null
+    ]
   );
   return res.rows[0] || null;
 }

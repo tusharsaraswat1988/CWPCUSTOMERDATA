@@ -8,6 +8,18 @@
 
 const db = require('../db/index');
 const repos = require('../db/repositories/index');
+const {
+  normalizeAllocationItems,
+  lockAndValidateAllocationTargets,
+  lockAllocationTargetsForReversal,
+} = require('./paymentAllocationIntegrity');
+
+function getFinancePgRepo() {
+  if (repos && repos.financeGstPg && typeof repos.financeGstPg.createFinanceGstPgRepo === 'function') {
+    return repos.financeGstPg.createFinanceGstPgRepo({ db });
+  }
+  return null;
+}
 
 const VALID_MODES = ['cash', 'upi', 'netbanking', 'bank_transfer', 'online'];
 const REVERSAL_TYPES = ['false_confirmation_reversal', 'bank_upi_bounce', 'data_entry_reversal'];
@@ -228,51 +240,94 @@ async function allocatePayment({ paymentId, allocations = [], idempotencyKey = n
       }
     }
 
+    // Global Finance Hierarchy 2: payments -> payment_allocations -> contracts -> bookings -> invoices
     const pRes = await client.query('SELECT * FROM public.payments WHERE id = $1 FOR UPDATE', [paymentId]);
     const payment = pRes.rows[0];
-    if (!payment) throw new Error('Payment not found.');
+    if (!payment) throw Object.assign(new Error('Payment not found.'), { statusCode: 404, code: 'NOT_FOUND' });
     if (payment.verification_status !== 'confirmed') {
-      throw new Error(`Cannot allocate payment in '${payment.verification_status}' status.`);
+      throw Object.assign(new Error(`Cannot allocate payment in '${payment.verification_status}' status.`), { statusCode: 409, code: 'PAYMENT_NOT_VERIFIED' });
     }
 
-    const existingAllocRes = await client.query(
-      `SELECT COALESCE(SUM(allocated_amount), 0)::NUMERIC(12,2) AS used
+    const lockedAllocs = await client.query(
+      `SELECT id, allocated_amount
        FROM public.payment_allocations
-       WHERE payment_id = $1 AND status = 'active'`,
+       WHERE payment_id = $1 AND status = 'active'
+       ORDER BY id
+       FOR UPDATE`,
       [paymentId]
     );
-    const alreadyAllocated = Number(existingAllocRes.rows[0]?.used || 0);
-    const requestedTotal = allocations.reduce((acc, it) => acc + (Number(it.amount || it.allocatedAmount) || 0), 0);
+    const alreadyAllocated = lockedAllocs.rows.reduce((sum, r) => sum + Number(r.allocated_amount || 0), 0);
+    const normalizedItems = normalizeAllocationItems(allocations, payment);
+    const requestedTotal = normalizedItems.reduce((acc, it) => acc + it.amt, 0);
     if (alreadyAllocated + requestedTotal > Number(payment.amount) + 0.001) {
-      throw new Error('Total allocations cannot exceed payment unallocated credit.');
+      throw Object.assign(new Error('Total allocations cannot exceed payment unallocated credit.'), {
+        statusCode: 409,
+        code: 'ALLOCATION_EXCEEDS_PAYMENT_AMOUNT',
+      });
     }
 
+    const { contractMap, bookingMap, invoiceMap } = await lockAndValidateAllocationTargets(client, {
+      payment,
+      items: normalizedItems,
+    });
+    const financePg = getFinancePgRepo();
+
     const created = [];
-    for (const item of allocations) {
-      const bookingId = item.bookingId || item.booking_id;
-      const allocAmt = Number(item.amount || item.allocatedAmount);
-      if (!isValidUuid(bookingId)) throw new Error('Valid bookingId is required.');
-      if (!Number.isFinite(allocAmt) || allocAmt <= 0) throw new Error('Allocation amount must be positive.');
+    for (const item of normalizedItems) {
+      const contract = item.contractId ? contractMap.get(String(item.contractId)) : null;
+      const booking = item.bookingId ? bookingMap.get(String(item.bookingId)) : null;
+      const inv = item.invoiceId ? invoiceMap.get(String(item.invoiceId)) : null;
 
-      const bRes = await client.query('SELECT id, customer_id, business_unit_id FROM public.bookings WHERE id = $1 FOR UPDATE', [bookingId]);
-      const booking = bRes.rows[0];
-      if (!booking) throw new Error('Target booking not found.');
-      if (booking.customer_id !== payment.customer_id) {
-        throw new Error('Customer mismatch between payment and booking.');
-      }
-      if (booking.business_unit_id && booking.business_unit_id !== payment.business_unit_id) {
-        throw new Error('Business unit mismatch between payment and booking.');
+      if (inv) {
+        await client.query(
+          `UPDATE public.invoices
+           SET allocated_amount = allocated_amount + $1,
+               outstanding_balance = outstanding_balance - $1
+           WHERE id = $2`,
+          [item.amt, inv.id]
+        );
       }
 
+      const allocIdem = allocations.length === 1 && isValidUuid(idempotencyKey) ? idempotencyKey.trim() : null;
       const row = await repos.payments.insertAllocation({
         paymentId,
-        bookingId,
-        allocatedAmount: Number(allocAmt.toFixed(2)),
+        bookingId: item.bookingId,
+        invoiceId: item.invoiceId,
+        contractId: item.contractId,
+        allocatedAmount: item.amt,
         allocatedBy: actor,
-        idempotencyKey: allocations.length === 1 && isValidUuid(idempotencyKey) ? idempotencyKey.trim() : null
+        idempotencyKey: allocIdem,
       }, client);
       created.push(row);
-      await repos.payments.recalculateBookingPaymentSummary(bookingId, client);
+
+      if (item.bookingId) {
+        await repos.payments.recalculateBookingPaymentSummary(item.bookingId, client);
+      }
+
+      if ((item.invoiceId || item.contractId) && financePg) {
+        await financePg.appendLedgerEntry({
+          transactionRef: `PALL-${String(row.id).slice(0, 8)}-${Date.now()}`,
+          businessUnitId: payment.business_unit_id,
+          cityId: booking?.city_id || inv?.city_id || contract?.city_id || null,
+          customerId: payment.customer_id,
+          sourceDocumentType: item.invoiceId ? 'invoice' : 'contract',
+          sourceDocumentId: item.invoiceId || item.contractId,
+          entryType: 'payment_allocation',
+          direction: 'credit',
+          amount: item.amt,
+          effectiveDate: new Date().toISOString().slice(0, 10),
+          actor,
+          auditRef: payment.receipt_number || paymentId,
+          idempotencyKey: allocIdem ? `${allocIdem}:ledger` : `alloc-ledger-${row.id}`,
+          metadata: {
+            paymentId,
+            allocationId: row.id,
+            bookingId: item.bookingId || null,
+            invoiceId: item.invoiceId || null,
+            contractId: item.contractId || null,
+          }
+        }, client);
+      }
     }
 
     if (repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
@@ -284,7 +339,12 @@ async function allocatePayment({ paymentId, allocations = [], idempotencyKey = n
         afterState: {
           businessUnitId: payment.business_unit_id,
           customerId: payment.customer_id,
-          allocations: created.map(c => ({ bookingId: c.booking_id, amount: c.allocated_amount }))
+          allocations: created.map(c => ({
+            bookingId: c.booking_id || null,
+            invoiceId: c.invoice_id || null,
+            contractId: c.contract_id || null,
+            amount: c.allocated_amount,
+          }))
         }
       }, client);
     }
@@ -298,16 +358,69 @@ async function reverseAllocation({ allocationId, reason }, actor = 'admin') {
   if (!isValidUuid(allocationId)) throw new Error('Valid allocationId is required.');
   if (!reason || !String(reason).trim()) throw new Error('Reversal reason is required.');
 
+  // Step 1: Non-locking lookup to resolve parent payment_id
+  const lookup = await db.query('SELECT id, payment_id FROM public.payment_allocations WHERE id = $1 LIMIT 1', [allocationId]);
+  const lookupRow = lookup.rows[0];
+  if (!lookupRow) throw Object.assign(new Error('Allocation not found.'), { statusCode: 404, code: 'NOT_FOUND' });
+
+  const financePg = getFinancePgRepo();
+
   return db.withTransaction(async (client) => {
+    // Step 2: Lock payments FIRST (Global Hierarchy 2)
+    const pRes = await client.query('SELECT * FROM public.payments WHERE id = $1 FOR UPDATE', [lookupRow.payment_id]);
+    const payment = pRes.rows[0];
+    if (!payment) throw Object.assign(new Error('Parent payment not found.'), { statusCode: 404, code: 'NOT_FOUND' });
+
+    // Step 3: Lock & re-read payment_allocations SECOND
     const aRes = await client.query('SELECT * FROM public.payment_allocations WHERE id = $1 FOR UPDATE', [allocationId]);
     const alloc = aRes.rows[0];
-    if (!alloc) throw new Error('Allocation not found.');
-    if (alloc.status !== 'active') throw new Error('Allocation is already reversed.');
+    if (!alloc) throw Object.assign(new Error('Allocation not found.'), { statusCode: 404, code: 'NOT_FOUND' });
+    if (String(alloc.payment_id) !== String(payment.id)) {
+      throw Object.assign(new Error('Allocation payment ownership mismatch.'), { statusCode: 409, code: 'ALLOCATION_PAYMENT_MISMATCH' });
+    }
+    if (alloc.status !== 'active') throw Object.assign(new Error('Allocation is already reversed.'), { statusCode: 409, code: 'ALREADY_REVERSED' });
 
-    const reversed = await repos.payments.reverseAllocation(allocationId, actor, String(reason).trim(), client);
-    await repos.payments.recalculateBookingPaymentSummary(alloc.booking_id, client);
-    const pInfo = await client.query('SELECT business_unit_id, customer_id FROM public.payments WHERE id = $1', [alloc.payment_id]);
-    const buId = pInfo.rows[0]?.business_unit_id || null;
+    // Step 4: Lock targets in Hierarchy 2 order: contracts -> bookings -> invoices
+    await lockAllocationTargetsForReversal(client, [alloc]);
+
+    const cleanReason = String(reason).trim();
+    const reversed = await repos.payments.reverseAllocation(allocationId, actor, cleanReason, client);
+    if (alloc.invoice_id) {
+      await client.query(
+        `UPDATE public.invoices
+         SET allocated_amount = GREATEST(0, allocated_amount - $2),
+             outstanding_balance = outstanding_balance + $2
+         WHERE id = $1`,
+        [alloc.invoice_id, Number(alloc.allocated_amount)]
+      );
+    }
+    if (alloc.booking_id) {
+      await repos.payments.recalculateBookingPaymentSummary(alloc.booking_id, client);
+    }
+    if ((alloc.invoice_id || alloc.contract_id) && financePg) {
+      await financePg.appendLedgerEntry({
+        transactionRef: `AREV-${String(allocationId).slice(0, 8)}-${Date.now()}`,
+        businessUnitId: payment.business_unit_id,
+        customerId: payment.customer_id,
+        sourceDocumentType: 'payment',
+        sourceDocumentId: alloc.payment_id,
+        entryType: 'allocation_reversal',
+        direction: 'debit',
+        amount: Number(alloc.allocated_amount),
+        effectiveDate: new Date().toISOString().slice(0, 10),
+        actor,
+        auditRef: cleanReason,
+        idempotencyKey: `alloc-rev-${allocationId}`,
+        metadata: {
+          allocationId,
+          bookingId: alloc.booking_id || null,
+          invoiceId: alloc.invoice_id || null,
+          contractId: alloc.contract_id || null,
+        }
+      }, client);
+    }
+
+    const buId = payment.business_unit_id || null;
 
     if (repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
       await repos.auditLogs.logChange({
@@ -315,8 +428,15 @@ async function reverseAllocation({ allocationId, reason }, actor = 'admin') {
         entityId: allocationId,
         action: 'ALLOCATION_REVERSED',
         changedBy: actor,
-        beforeState: { status: 'active', amount: alloc.allocated_amount, bookingId: alloc.booking_id, businessUnitId: buId },
-        afterState: { status: 'reversed', businessUnitId: buId, reason: String(reason).trim() }
+        beforeState: {
+          status: 'active',
+          amount: alloc.allocated_amount,
+          bookingId: alloc.booking_id || null,
+          invoiceId: alloc.invoice_id || null,
+          contractId: alloc.contract_id || null,
+          businessUnitId: buId
+        },
+        afterState: { status: 'reversed', businessUnitId: buId, reason: cleanReason }
       }, client);
     }
 
@@ -375,15 +495,51 @@ async function correctOrReversePayment({ paymentId, eventType, effectiveReceivin
     const reversedBookingIds = [];
     if (REVERSAL_TYPES.includes(cleanType)) {
       const activeAllocs = await client.query(
-        `SELECT * FROM public.payment_allocations WHERE payment_id = $1 AND status = 'active' FOR UPDATE`,
+        `SELECT * FROM public.payment_allocations WHERE payment_id = $1 AND status = 'active' ORDER BY id FOR UPDATE`,
         [paymentId]
       );
+      await lockAllocationTargetsForReversal(client, activeAllocs.rows);
+      const financePg = getFinancePgRepo();
       for (const al of activeAllocs.rows) {
-        await repos.payments.reverseAllocation(al.id, actor, `Payment reversed (${cleanType}): ${reason}`, client);
-        reversedBookingIds.push(al.booking_id);
+        const revReason = `Payment reversed (${cleanType}): ${reason}`;
+        await repos.payments.reverseAllocation(al.id, actor, revReason, client);
+        if (al.invoice_id) {
+          await client.query(
+            `UPDATE public.invoices
+             SET allocated_amount = GREATEST(0, allocated_amount - $2),
+                 outstanding_balance = outstanding_balance + $2
+             WHERE id = $1`,
+            [al.invoice_id, Number(al.allocated_amount)]
+          );
+        }
+        if (al.booking_id) {
+          reversedBookingIds.push(al.booking_id);
+        }
+        if ((al.invoice_id || al.contract_id) && financePg) {
+          await financePg.appendLedgerEntry({
+            transactionRef: `AREV-${String(al.id).slice(0, 8)}-${Date.now()}`,
+            businessUnitId: payment.business_unit_id,
+            customerId: payment.customer_id,
+            sourceDocumentType: 'payment',
+            sourceDocumentId: paymentId,
+            entryType: 'allocation_reversal',
+            direction: 'debit',
+            amount: Number(al.allocated_amount),
+            effectiveDate: new Date().toISOString().slice(0, 10),
+            actor,
+            auditRef: revReason,
+            idempotencyKey: `alloc-rev-${al.id}`,
+            metadata: {
+              allocationId: al.id,
+              bookingId: al.booking_id || null,
+              invoiceId: al.invoice_id || null,
+              contractId: al.contract_id || null,
+            }
+          }, client);
+        }
       }
       await repos.payments.updatePaymentVerificationStatus(paymentId, 'reversed', client);
-      for (const bId of [...new Set(reversedBookingIds)]) {
+      for (const bId of [...new Set(reversedBookingIds.filter(Boolean))]) {
         await repos.payments.recalculateBookingPaymentSummary(bId, client);
       }
     }

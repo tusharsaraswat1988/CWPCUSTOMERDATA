@@ -25,7 +25,8 @@ process.env.USE_LOCAL_PACKAGES_TEST = 'true';
 process.env.USE_LOCAL_JOBS_TEST = 'true';
 
 const dccService = require('../services/dccService');
-const packageService = require('../services/packageService');
+const catalogueService = require('../services/catalogueService');
+const entitlementService = require('../services/entitlementService');
 const bookingService = require('../services/bookingService');
 const adminService = require('../services/adminService');
 
@@ -315,9 +316,33 @@ async function runDccCoreOperationsTestSuite() {
   assert.strictEqual(dccJobs.length, 0, 'DCC daily cleans must NEVER create service_jobs entries');
   pass('Zero service_jobs created for daily car cleaning execution (Strict Decoupling)');
 
-  // 18. Verify DCC cleaning does not deduct package balances
-  const custPackages = await packageService.getCustomerPackages(custA);
-  const remainingTotal = (custPackages.packages || []).reduce((sum, p) => sum + (p.remaining_count || 0), 0);
+  // 18. Verify DCC cleaning does not deduct canonical package entitlement balances
+  const catEngine = catalogueService.createCatalogueEngine();
+  const washPkgDraft = catEngine.createPackageDraft({
+    code: 'PKG-WASH-4',
+    name: '4-Wash Isolation Pack',
+    category: 'Car Washing',
+    allCities: true,
+    validityDays: 60,
+    pricing: { price5Seater: 1500, price5PlusSeater: 1900 },
+    includedServices: [{ serviceCode: 'SVC-WASH', quantity: 4, frequency: 'one_time' }]
+  });
+  const publishedWashPkg = catEngine.publishPackageVersion(washPkgDraft.id, { actor: 'test_admin' });
+
+  const entStore = entitlementService.createInMemoryEntitlementStore();
+  const entEngine = entitlementService.createEntitlementEngine(entStore);
+  const issuedWash = entEngine.issueEntitlements({
+    saleReference: `dcc-iso-${custA}`,
+    customerId: custA,
+    assetId: vehA1,
+    packageVersion: publishedWashPkg,
+    pricingQuote: { subtotal: 1500, total: 1500 },
+    validFrom: '2026-11-01T00:00:00.000Z',
+    actor: 'test_admin'
+  });
+  const remainingTotal = issuedWash.accounts.reduce((sum, a) => sum + Number(a.remainingQty || 0), 0);
+  assert.strictEqual(remainingTotal, 4, 'Canonical wash package entitlement must start with 4 remaining credits');
+
   // Perform another daily clean
   await dccService.recordDailyClean({
     customerId: custA,
@@ -330,10 +355,12 @@ async function runDccCoreOperationsTestSuite() {
     notes: 'Sunday cleaning',
     source: 'staff_portal'
   });
-  const custPackagesAfter = await packageService.getCustomerPackages(custA);
-  const remainingAfter = (custPackagesAfter.packages || []).reduce((sum, p) => sum + (p.remaining_count || 0), 0);
-  assert.strictEqual(remainingTotal, remainingAfter, 'Package balance must remain unchanged after DCC clean');
-  pass('Zero deduction from customer package entitlements upon DCC daily cleaning');
+
+  const accountsAfter = entEngine.getCustomerEntitlements(custA);
+  const remainingAfter = accountsAfter.reduce((sum, a) => sum + Number(a.remainingQty || 0), 0);
+  assert.strictEqual(remainingTotal, remainingAfter, 'Canonical package entitlement balance must remain unchanged after DCC clean');
+  assert.strictEqual(entStore.ledger.filter((e) => e.eventType === 'consume').length, 0, 'DCC daily clean must write 0 consume entries to canonical entitlement ledger');
+  pass('Zero deduction from canonical customer package entitlements upon DCC daily cleaning');
 
   // 19. Verify selling an on-demand service does NOT cancel active DCC subscriptions
   // (Testing remediation of defect in adminService.assignCustomerService)

@@ -117,8 +117,8 @@ function createFinanceGstPgRepo({ db = defaultDb } = {}) {
    * Issues an invoice header and lines inside one transaction, enforcing
    * default billingTrigger = 'advance' (with explicit 'periodic_contract' supported).
    */
-  async function issueInvoice({ header, lines = [] }) {
-    return withTransaction(db, async (client) => {
+  async function issueInvoice({ header, lines = [] }, externalClient = null) {
+    const exec = async (client) => {
       await assertReady(client);
       if (header.idempotencyKey) {
         const dup = await client.query(
@@ -206,7 +206,8 @@ function createFinanceGstPgRepo({ db = defaultDb } = {}) {
       }
 
       return { invoice, lines: insertedLines, idempotentReplay: false };
-    });
+    };
+    return externalClient ? exec(externalClient) : withTransaction(db, exec);
   }
 
   /**
@@ -426,7 +427,7 @@ function createFinanceGstPgRepo({ db = defaultDb } = {}) {
    * Reverses an active payment_allocation in PG, recalculates linked invoice & booking balances,
    * and appends an immutable debit reversal entry to financial_ledger_entries.
    */
-  async function reverseAllocationPg({ allocationId, reason, actor = 'finance' }) {
+  async function reverseAllocationPg({ allocationId, reason, actor = 'finance', assertScope = null }) {
     if (!reason || !String(reason).trim()) {
       const err = new Error('Reversal reason is required');
       err.code = 'REASON_REQUIRED';
@@ -434,13 +435,38 @@ function createFinanceGstPgRepo({ db = defaultDb } = {}) {
       throw err;
     }
     const paymentsRepo = require('./paymentsRepo');
+    const { lockAllocationTargetsForReversal } = require('../../services/paymentAllocationIntegrity');
+    // Step 1: Non-locking lookup to resolve payment_id before acquiring Hierarchy 2 locks
+    const lookupRes = await db.query(
+      `SELECT id, payment_id FROM public.payment_allocations WHERE id = $1 LIMIT 1`,
+      [allocationId]
+    );
+    const lookupRow = lookupRes.rows[0];
+    if (!lookupRow) {
+      const err = new Error('Allocation not found');
+      err.code = 'NOT_FOUND';
+      err.statusCode = 404;
+      throw err;
+    }
+
     return withTransaction(db, async (client) => {
       await assertReady(client);
+      // Step 2: Lock payments FIRST (Global Hierarchy 2)
+      const pRes = await client.query(`SELECT * FROM public.payments WHERE id = $1 FOR UPDATE`, [lookupRow.payment_id]);
+      const payment = pRes.rows[0];
+      if (!payment) {
+        const err = new Error('Parent payment not found');
+        err.code = 'NOT_FOUND';
+        err.statusCode = 404;
+        throw err;
+      }
+      if (typeof assertScope === 'function') {
+        assertScope(payment);
+      }
+
+      // Step 3: Lock & re-read payment_allocations SECOND
       const aRes = await client.query(
-        `SELECT pa.*, p.business_unit_id, p.customer_id
-         FROM public.payment_allocations pa
-         JOIN public.payments p ON p.id = pa.payment_id
-         WHERE pa.id = $1 FOR UPDATE`,
+        `SELECT * FROM public.payment_allocations WHERE id = $1 FOR UPDATE`,
         [allocationId]
       );
       const alloc = aRes.rows[0];
@@ -450,12 +476,22 @@ function createFinanceGstPgRepo({ db = defaultDb } = {}) {
         err.statusCode = 404;
         throw err;
       }
+      if (String(alloc.payment_id) !== String(payment.id)) {
+        const err = new Error('Allocation payment ownership mismatch');
+        err.code = 'ALLOCATION_PAYMENT_MISMATCH';
+        err.statusCode = 409;
+        throw err;
+      }
       if (alloc.status !== 'active') {
         const err = new Error('Allocation is already reversed');
         err.code = 'ALREADY_REVERSED';
         err.statusCode = 409;
         throw err;
       }
+
+      // Step 4: Lock targets in Hierarchy 2 order: contracts -> bookings -> invoices
+      await lockAllocationTargetsForReversal(client, [alloc]);
+
       const cleanReason = String(reason).trim();
       const revRes = await client.query(
         `UPDATE public.payment_allocations
@@ -478,8 +514,8 @@ function createFinanceGstPgRepo({ db = defaultDb } = {}) {
       }
       const ledgerRes = await appendLedgerEntry({
         transactionRef: `AREV-${allocationId.slice(0, 8)}-${Date.now()}`,
-        businessUnitId: alloc.business_unit_id,
-        customerId: alloc.customer_id,
+        businessUnitId: payment.business_unit_id,
+        customerId: payment.customer_id,
         sourceDocumentType: 'payment',
         sourceDocumentId: alloc.payment_id,
         entryType: 'allocation_reversal',
@@ -488,7 +524,13 @@ function createFinanceGstPgRepo({ db = defaultDb } = {}) {
         effectiveDate: new Date().toISOString().slice(0, 10),
         actor,
         auditRef: cleanReason,
-        idempotencyKey: `alloc-rev-${allocationId}`
+        idempotencyKey: `alloc-rev-${allocationId}`,
+        metadata: {
+          allocationId,
+          bookingId: alloc.booking_id || null,
+          invoiceId: alloc.invoice_id || null,
+          contractId: alloc.contract_id || null,
+        }
       }, client);
       return { allocation: revRes.rows[0], ledgerEntry: ledgerRes.entry };
     });
@@ -595,7 +637,7 @@ function createFinanceGstPgRepo({ db = defaultDb } = {}) {
         err.statusCode = 404;
         throw err;
       }
-      const trigger = billingTrigger || contract.billing_frequency === 'monthly' ? (billingTrigger || 'advance') : (billingTrigger || 'advance');
+      const trigger = billingTrigger || 'advance';
       const snap = contract.commercial_snapshot && typeof contract.commercial_snapshot === 'object' ? contract.commercial_snapshot : {};
       const billAmt = Number(amount ?? snap.totalAmount ?? snap.amount ?? 0);
       if (!Number.isFinite(billAmt) || billAmt <= 0) {
@@ -640,7 +682,7 @@ function createFinanceGstPgRepo({ db = defaultDb } = {}) {
           actor
         },
         lines: [{ description: `Contract ${contract.contract_number} (${trigger})`, quantity: 1, unitPrice: billAmt, taxableValue: billAmt, lineTotal: billAmt }]
-      });
+      }, client);
       await appendLedgerEntry({
         transactionRef: `CBIL-${contractId.slice(0, 8)}-${Date.now()}`,
         businessUnitId: buId,
