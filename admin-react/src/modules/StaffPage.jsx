@@ -21,6 +21,7 @@ import {
   Select,
   StatusBadge,
   Tabs,
+  Textarea,
   useToast,
 } from '../components/ui';
 import {
@@ -30,6 +31,7 @@ import {
 import StaffFormDialog from './StaffFormDialog';
 import GeofenceConfigTab from './GeofenceConfigTab';
 import WorkforceRosterTrainingTab from './WorkforceRosterTrainingTab';
+import { WorkforceOpsPanel } from './WorkforceOpsPanel';
 
 function normalizeCapabilities(staff) {
   const raw = staff?.capabilities || staff?.serviceCapabilities || staff?.skills || [];
@@ -48,7 +50,7 @@ function normalizeCapabilities(staff) {
 }
 
 function isStaffActive(staff) {
-  const val = staff?.active ?? staff?.isActive;
+  const val = staff?.active ?? staff?.isActive ?? staff?.is_active ?? staff?.status;
   if (typeof val === 'boolean') return val;
   const str = String(val || '').toLowerCase().trim();
   return str === 'yes' || str === 'true' || str === 'active' || str === '1';
@@ -141,6 +143,7 @@ export default function StaffPage() {
   const canManageStaff = hasPermission('staff.manage');
   const canResetPin = hasPermission('staff.pin.reset');
   const canViewKyc = hasPermission('workforce.staff.kyc.read');
+  const canTransferStaff = hasPermission('workforce.staff.transfer');
   const canVerifyOnly = hasPermission(['workforce.attendance.verify', 'ops.attendance.manage']);
   const canOverrideAttendance = hasPermission(['workforce.attendance.override', 'ops.attendance.manage']);
   const canVerifyAttendance = canVerifyOnly || canOverrideAttendance;
@@ -184,6 +187,23 @@ export default function StaffPage() {
   const [newPinInput, setNewPinInput] = useState('');
   const [confirmPinInput, setConfirmPinInput] = useState('');
   const [deactivateTarget, setDeactivateTarget] = useState(null);
+
+  // Staff Transfer & KYC state
+  const [transferModalOpen, setTransferModalOpen] = useState(false);
+  const [transferForm, setTransferForm] = useState({
+    toBusinessUnitId: '',
+    toCityId: '',
+    toZoneId: '',
+    toDesignationCode: '',
+    effectiveDate: todayIst,
+    reason: 'Operational transfer',
+  });
+  const [kycForm, setKycForm] = useState({
+    docType: 'aadhaar',
+    docNumberMasked: '',
+    storageKey: '',
+    expiresAt: '',
+  });
 
   // --- Staff Directory ---
   const staffQuery = useQuery({
@@ -275,7 +295,7 @@ export default function StaffPage() {
   const routesQuery = useQuery({
     queryKey: ['admin-staff-routes'],
     queryFn: () => restRequest('/api/v1/ops/routes'),
-    enabled: activeTab === 'routes',
+    enabled: activeTab === 'routes' || activeTab === 'workforce_ops',
   });
 
   const hierarchyQuery = useQuery({
@@ -302,6 +322,65 @@ export default function StaffPage() {
         `/api/v1/org/audit-logs?entityType=staff&entityId=${encodeURIComponent(selectedStaff?.dbId || selectedStaff?.id || '')}&limit=25`
       ),
     enabled: Boolean(selectedStaff && detailTab === 'audit'),
+  });
+
+  // --- Staff KYC Documents (canonical /api/v1/workforce/staff/:id/kyc) ---
+  const kycQuery = useQuery({
+    queryKey: ['admin-staff-kyc', selectedStaff?.dbId || selectedStaff?.staffCode],
+    queryFn: () =>
+      restRequest(
+        `/api/v1/workforce/staff/${encodeURIComponent(selectedStaff?.dbId || selectedStaff?.staffCode || '')}/kyc`
+      ),
+    enabled: Boolean(selectedStaff && detailTab === 'documents' && canViewKyc),
+  });
+
+  const orgBusQuery = useQuery({
+    queryKey: ['admin-staff-org-bus'],
+    queryFn: () => restRequest('/api/v1/org/business-units'),
+    enabled: transferModalOpen,
+    staleTime: 120_000,
+  });
+
+  const orgCitiesQuery = useQuery({
+    queryKey: ['admin-staff-org-cities'],
+    queryFn: () => restRequest('/api/v1/org/cities'),
+    enabled: transferModalOpen,
+    staleTime: 120_000,
+  });
+
+  const orgZonesQuery = useQuery({
+    queryKey: ['admin-staff-org-zones'],
+    queryFn: () => restRequest('/api/v1/org/zones'),
+    enabled: transferModalOpen,
+    staleTime: 120_000,
+  });
+
+  const addKycMutation = useMutation({
+    mutationFn: ({ staffId, payload }) =>
+      restRequest(`/api/v1/workforce/staff/${encodeURIComponent(staffId)}/kyc`, {
+        method: 'POST',
+        body: payload,
+      }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['admin-staff-kyc'] });
+      setKycForm({ docType: 'aadhaar', docNumberMasked: '', storageKey: '', expiresAt: '' });
+      toast.success('KYC document recorded.');
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to record KYC document.'),
+  });
+
+  const transferStaffMutation = useMutation({
+    mutationFn: ({ staffId, payload }) =>
+      restRequest(`/api/v1/workforce/staff/${encodeURIComponent(staffId)}/transfer`, {
+        method: 'POST',
+        body: payload,
+      }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['admin-staff-list'] });
+      setTransferModalOpen(false);
+      toast.success('Staff member transferred.');
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to transfer staff member.'),
   });
 
   // --- Mutations ---
@@ -679,7 +758,7 @@ export default function StaffPage() {
       {/* Header status strip */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <PersistenceStatusPill persistenceMode={staffPersistenceMode} sourceLabel="POST /api" />
+          <PersistenceStatusPill persistenceMode={staffPersistenceMode} sourceLabel="/api/v1/workforce" />
           <StatusBadge label="Sensitive PIN/KYC Masked" tone="info" dot />
         </div>
         <div className="flex items-center gap-2">
@@ -715,6 +794,7 @@ export default function StaffPage() {
           { id: 'geofences', label: 'Geofence Configuration' },
           { id: 'leave', label: 'Leave Requests' },
           { id: 'roster_training', label: 'Roster & Training' },
+          { id: 'workforce_ops', label: 'Workforce Operations' },
           { id: 'routes', label: 'Routes & Teams' },
         ]}
       />
@@ -934,6 +1014,12 @@ export default function StaffPage() {
       {activeTab === 'geofences' ? <GeofenceConfigTab /> : null}
       {activeTab === 'roster_training' ? (
         <WorkforceRosterTrainingTab staffList={staffRows} />
+      ) : null}
+      {activeTab === 'workforce_ops' ? (
+        <WorkforceOpsPanel
+          staffRows={staffRows}
+          routes={Array.isArray(routesQuery.data?.routes) ? routesQuery.data.routes : (Array.isArray(routesQuery.data) ? routesQuery.data : [])}
+        />
       ) : null}
 
       {activeTab === 'leave' ? (
@@ -1256,6 +1342,29 @@ export default function StaffPage() {
                   </div>
                 </div>
 
+                {canTransferStaff ? (
+                  <div className="flex justify-end">
+                    <Button
+                      size="sm"
+                      variant="tonal"
+                      icon="swap_horiz"
+                      onClick={() => {
+                        setTransferForm({
+                          toBusinessUnitId: selectedStaff.businessUnitId || '',
+                          toCityId: selectedStaff.cityId || '',
+                          toZoneId: selectedStaff.zoneId || '',
+                          toDesignationCode: selectedStaff.designationCode || '',
+                          effectiveDate: todayIst,
+                          reason: 'Operational transfer',
+                        });
+                        setTransferModalOpen(true);
+                      }}
+                    >
+                      Transfer Staff (BU / City / Zone)
+                    </Button>
+                  </div>
+                ) : null}
+
                 <div>
                   <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500 mb-2">Recent Service & Job History</h4>
                   {historyQuery.isLoading ? (
@@ -1315,6 +1424,98 @@ export default function StaffPage() {
                         )}
                       </div>
                     ))}
+
+                    <div className="pt-3 border-t border-slate-200 space-y-2.5">
+                      <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                        Canonical KYC Document Ledger
+                      </div>
+                      {kycQuery.isLoading ? (
+                        <div className="text-xs text-slate-500">Loading KYC records...</div>
+                      ) : kycQuery.isError ? (
+                        <div className="text-xs text-rose-700">Failed to load KYC records: {kycQuery.error?.message}</div>
+                      ) : (kycQuery.data?.documents || []).length === 0 ? (
+                        <div className="text-xs text-slate-500">No KYC documents recorded in canonical ledger yet.</div>
+                      ) : (
+                        <div className="space-y-2">
+                          {(kycQuery.data?.documents || []).map((doc) => (
+                            <div key={doc.id} className="p-2.5 rounded-xl border border-slate-200 bg-white flex items-center justify-between gap-2 text-xs">
+                              <div>
+                                <div className="font-semibold text-slate-900 uppercase">{String(doc.doc_type || '').replace(/_/g, ' ')}</div>
+                                <div className="text-slate-500">
+                                  Masked: {doc.doc_number_masked || '—'} · Key: <span className="font-mono">{doc.storage_key}</span>
+                                </div>
+                              </div>
+                              <StatusBadge label={doc.verification_status || 'pending'} tone={doc.verification_status === 'verified' ? 'success' : 'warning'} />
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {canManageStaff ? (
+                        <div className="p-3 rounded-xl border border-slate-200 bg-slate-50 space-y-2.5">
+                          <div className="text-xs font-semibold text-slate-800">Add Private KYC Document</div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <Select
+                              label="Document Type"
+                              value={kycForm.docType}
+                              onChange={(e) => setKycForm((f) => ({ ...f, docType: e.target.value }))}
+                              options={[
+                                { value: 'aadhaar', label: 'Aadhaar' },
+                                { value: 'pan', label: 'PAN' },
+                                { value: 'driving_license', label: 'Driving License' },
+                                { value: 'police_verification', label: 'Police Verification' },
+                                { value: 'bank_passbook', label: 'Bank Passbook' },
+                                { value: 'other', label: 'Other' },
+                              ]}
+                            />
+                            <Input
+                              label="Masked Number *"
+                              placeholder="e.g. XXXX-XXXX-1234"
+                              value={kycForm.docNumberMasked}
+                              onChange={(e) => setKycForm((f) => ({ ...f, docNumberMasked: e.target.value }))}
+                            />
+                            <Input
+                              label="Private Storage Key *"
+                              placeholder="e.g. private/kyc/stf01/aadhaar.pdf"
+                              value={kycForm.storageKey}
+                              onChange={(e) => setKycForm((f) => ({ ...f, storageKey: e.target.value }))}
+                            />
+                            <DatePicker
+                              label="Expires At (optional)"
+                              value={kycForm.expiresAt}
+                              onChange={(val) => setKycForm((f) => ({ ...f, expiresAt: val || '' }))}
+                            />
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            loading={addKycMutation.isPending}
+                            onClick={() => {
+                              const key = kycForm.storageKey.trim();
+                              if (!key) {
+                                toast.error('Private storageKey is required.');
+                                return;
+                              }
+                              if (/^https?:\/\//i.test(key) || key.startsWith('/uploads/') || key.includes('public/')) {
+                                toast.error('KYC documents must use private storage keys, never public URLs.');
+                                return;
+                              }
+                              addKycMutation.mutate({
+                                staffId: selectedStaff.dbId || selectedStaff.staffCode,
+                                payload: {
+                                  docType: kycForm.docType,
+                                  docNumberMasked: kycForm.docNumberMasked.trim() || 'XXXX',
+                                  storageKey: key,
+                                  expiresAt: kycForm.expiresAt || null,
+                                },
+                              });
+                            }}
+                          >
+                            Save KYC Document
+                          </Button>
+                        </div>
+                      ) : null}
+                    </div>
                   </div>
                 )}
               </div>
@@ -1348,6 +1549,93 @@ export default function StaffPage() {
           </div>
         ) : null}
       </Drawer>
+
+      {/* Transfer Staff Dialog */}
+      <Dialog
+        open={transferModalOpen}
+        onClose={() => setTransferModalOpen(false)}
+        size="md"
+        title={`Transfer Staff: ${selectedStaff?.name || ''}`}
+        subtitle={`${selectedStaff?.staffCode || ''} · Updates org assignment and closes current employment period`}
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" onClick={() => setTransferModalOpen(false)} disabled={transferStaffMutation.isPending}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              loading={transferStaffMutation.isPending}
+              onClick={() => {
+                if (!transferForm.toBusinessUnitId) {
+                  toast.error('Destination Business Unit is required.');
+                  return;
+                }
+                transferStaffMutation.mutate({
+                  staffId: selectedStaff.dbId || selectedStaff.id,
+                  payload: {
+                    toBusinessUnitId: transferForm.toBusinessUnitId,
+                    toCityId: transferForm.toCityId || null,
+                    toZoneId: transferForm.toZoneId || null,
+                    toDesignationCode: transferForm.toDesignationCode || null,
+                    effectiveDate: transferForm.effectiveDate || todayIst,
+                    reason: transferForm.reason.trim() || 'Operational transfer',
+                  },
+                });
+              }}
+            >
+              Confirm Transfer
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Select
+              label="Destination Business Unit *"
+              value={transferForm.toBusinessUnitId}
+              onChange={(e) => setTransferForm((f) => ({ ...f, toBusinessUnitId: e.target.value, toCityId: '', toZoneId: '' }))}
+              options={[
+                { value: '', label: 'Select BU...' },
+                ...((orgBusQuery.data?.businessUnits || []).map((b) => ({ value: b.id, label: b.name || b.code || b.id }))),
+              ]}
+            />
+            <Select
+              label="Destination City"
+              value={transferForm.toCityId}
+              onChange={(e) => setTransferForm((f) => ({ ...f, toCityId: e.target.value, toZoneId: '' }))}
+              options={[
+                { value: '', label: 'Keep / None' },
+                ...((orgCitiesQuery.data?.cities || [])
+                  .filter((c) => !transferForm.toBusinessUnitId || String(c.business_unit_id || c.businessUnitId || '') === String(transferForm.toBusinessUnitId))
+                  .map((c) => ({ value: c.id, label: c.name || c.code || c.id }))),
+              ]}
+            />
+            <Select
+              label="Destination Zone"
+              value={transferForm.toZoneId}
+              onChange={(e) => setTransferForm((f) => ({ ...f, toZoneId: e.target.value }))}
+              options={[
+                { value: '', label: 'Keep / None' },
+                ...((orgZonesQuery.data?.zones || [])
+                  .filter((z) => !transferForm.toCityId || String(z.city_id || z.cityId || '') === String(transferForm.toCityId))
+                  .map((z) => ({ value: z.id, label: z.name || z.code || z.id }))),
+              ]}
+            />
+            <DatePicker
+              label="Effective Date (IST)"
+              value={transferForm.effectiveDate}
+              onChange={(val) => setTransferForm((f) => ({ ...f, effectiveDate: val || todayIst }))}
+            />
+          </div>
+          <Textarea
+            label="Transfer Reason *"
+            rows={2}
+            value={transferForm.reason}
+            onChange={(e) => setTransferForm((f) => ({ ...f, reason: e.target.value }))}
+            placeholder="Reason for BU/city/zone transfer..."
+          />
+        </div>
+      </Dialog>
 
       {/* Add / Edit Staff Dialog */}
       <StaffFormDialog

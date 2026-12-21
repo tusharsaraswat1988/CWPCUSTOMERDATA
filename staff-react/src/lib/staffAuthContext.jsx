@@ -1,6 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
-  postStaffAction,
   restStaffRequest,
   setStaffAuthRevokedHandler,
   setStaffCsrfToken,
@@ -41,6 +40,7 @@ export function StaffAuthProvider({ children }) {
           dateOfJoining: data.dateOfJoining || '',
           email: data.email || '',
           photoUrl: data.photoUrl || '',
+          businessUnitId: data.businessUnitId || data.business_unit_id || null,
         });
         setLockReason('');
         setInactiveNotice(false);
@@ -154,6 +154,7 @@ export function StaffAuthProvider({ children }) {
                 dateOfJoining: profileData.dateOfJoining || '',
                 email: profileData.email || '',
                 photoUrl: profileData.photoUrl || '',
+                businessUnitId: profileData.businessUnitId || res.businessUnitId || null,
               });
             }
           })

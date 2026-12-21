@@ -314,6 +314,7 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
     staffId: staff.staff_code,
     staffName: staff.name,
     staffPhone: staff.phone,
+    businessUnitId: staff.business_unit_id || null,
     staffPhotoUrl: staff.photo_url || '',
     photoUrl: staff.photo_url || '',
     email: staff.email || '',

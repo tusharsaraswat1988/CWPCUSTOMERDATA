@@ -455,6 +455,9 @@ async function run() {
         (err) => err.code === 'PAYROLL_IMMUTABLE' || err.statusCode === 409
       );
     } finally {
+      if (advId) {
+        await db.query(`DELETE FROM public.staff_advance_recoveries WHERE advance_id = $1`, [advId]).catch(() => {});
+      }
       if (runId) {
         await db.query(`DELETE FROM public.payroll_run_audit_events WHERE payroll_run_id = $1`, [runId]).catch(() => {});
         await db.query(`DELETE FROM public.payroll_items WHERE payroll_run_id = $1`, [runId]).catch(() => {});

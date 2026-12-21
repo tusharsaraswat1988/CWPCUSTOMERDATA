@@ -11,19 +11,19 @@ export default function SolarContractsVisitsTab({ canManageContracts = false }) 
 
   const quotesQuery = useQuery({
     queryKey: ['solarQuotes'],
-    queryFn: () => restRequest('/api/v1/catalogue/quotes').catch(() => ({ quotes: [] })),
+    queryFn: () => restRequest('/api/v1/catalogue/quotes'),
   });
   const contractsQuery = useQuery({
     queryKey: ['solarContracts'],
-    queryFn: () => restRequest('/api/v1/contracts?contractType=solar_amc').catch(() => ({ contracts: [] })),
+    queryFn: () => restRequest('/api/v1/contracts?contractType=solar_amc'),
   });
   const visitsQuery = useQuery({
     queryKey: ['solarVisits'],
-    queryFn: () => restRequest('/api/v1/contracts/solar/visits').catch(() => ({ visits: [] })),
+    queryFn: () => restRequest('/api/v1/contracts/solar/visits'),
   });
   const staffQuery = useQuery({
     queryKey: ['workforceStaffForSolar'],
-    queryFn: () => restRequest('/api/v1/workforce/staff').catch(() => ({ staff: [] })),
+    queryFn: () => restRequest('/api/v1/workforce/staff'),
   });
 
   const acceptQuoteMutation = useMutation({
@@ -32,10 +32,12 @@ export default function SolarContractsVisitsTab({ canManageContracts = false }) 
         method: 'POST',
         body: { quoteId },
       }),
-    onSuccess: () => {
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['solarQuotes'] }),
+        queryClient.invalidateQueries({ queryKey: ['solarContracts'] }),
+      ]);
       toast.success('Quote accepted and solar contract created.');
-      queryClient.invalidateQueries({ queryKey: ['solarQuotes'] });
-      queryClient.invalidateQueries({ queryKey: ['solarContracts'] });
     },
     onError: (err) => toast.error(err.message || 'Failed to accept quote.'),
   });
@@ -46,12 +48,30 @@ export default function SolarContractsVisitsTab({ canManageContracts = false }) 
         method: 'POST',
         body: { issueAdvanceInvoice: true },
       }),
-    onSuccess: () => {
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['solarContracts'] }),
+        queryClient.invalidateQueries({ queryKey: ['solarVisits'] }),
+      ]);
       toast.success('Solar contract activated and visits scheduled.');
-      queryClient.invalidateQueries({ queryKey: ['solarContracts'] });
-      queryClient.invalidateQueries({ queryKey: ['solarVisits'] });
     },
     onError: (err) => toast.error(err.message || 'Failed to activate solar contract.'),
+  });
+
+  const expireContractMutation = useMutation({
+    mutationFn: (contractId) =>
+      restRequest(`/api/v1/contracts/${encodeURIComponent(contractId)}/solar-expire`, {
+        method: 'POST',
+        body: { reason: 'Admin manual solar expiry' },
+      }),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['solarContracts'] }),
+        queryClient.invalidateQueries({ queryKey: ['solarVisits'] }),
+      ]);
+      toast.success('Solar contract marked expired.');
+    },
+    onError: (err) => toast.error(err.message || 'Failed to expire solar contract.'),
   });
 
   const visitActionMutation = useMutation({
@@ -60,10 +80,12 @@ export default function SolarContractsVisitsTab({ canManageContracts = false }) 
         method: 'POST',
         body,
       }),
-    onSuccess: () => {
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['solarVisits'] }),
+        queryClient.invalidateQueries({ queryKey: ['solarContracts'] }),
+      ]);
       toast.success('Solar visit updated.');
-      queryClient.invalidateQueries({ queryKey: ['solarVisits'] });
-      queryClient.invalidateQueries({ queryKey: ['solarContracts'] });
     },
     onError: (err) => toast.error(err.message || 'Failed to update solar visit.'),
   });
@@ -175,6 +197,16 @@ export default function SolarContractsVisitsTab({ canManageContracts = false }) 
                           onClick={() => activateContractMutation.mutate(c.id)}
                         >
                           Activate & Schedule Visits
+                        </Button>
+                      )}
+                      {canManageContracts && c.status === 'active' && (
+                        <Button
+                          size="xs"
+                          variant="danger"
+                          loading={expireContractMutation.isPending}
+                          onClick={() => expireContractMutation.mutate(c.id)}
+                        >
+                          Expire
                         </Button>
                       )}
                     </td>

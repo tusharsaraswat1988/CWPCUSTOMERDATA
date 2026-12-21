@@ -133,6 +133,18 @@ export default function ContractsPage() {
   const [lifecycleReason, setLifecycleReason] = useState('');
   const [stopRenewalBlockedInv, setStopRenewalBlockedInv] = useState(null);
   const [renewDates, setRenewDates] = useState({ startDate: '', endDate: '' });
+  const [issueModalOpen, setIssueModalOpen] = useState(false);
+  const [issueIdempotencyKey, setIssueIdempotencyKey] = useState('');
+  const [issueForm, setIssueForm] = useState({
+    customerId: '',
+    serviceId: '',
+    packageId: '',
+    purchasedQty: '1',
+    validityDays: '30',
+    saleReference: '',
+    reason: 'Manual entitlement issuance',
+  });
+  const [lastIssuedResult, setLastIssuedResult] = useState(null);
   const [inspectionTarget, setInspectionTarget] = useState(null);
   const [inspectionForm, setInspectionForm] = useState({
     inspectionDate: formatIstDate(),
@@ -198,6 +210,48 @@ export default function ContractsPage() {
     queryFn: () => restRequest(`/api/v1/contracts/${encodeURIComponent(selectedV1Contract.id)}/events`),
     enabled: Boolean(selectedV1Contract?.id),
     retry: false,
+  });
+
+  const v1ContractReconcileQuery = useQuery({
+    queryKey: ['v1-contract-reconcile', selectedV1Contract?.id],
+    queryFn: () => restRequest(`/api/v1/contracts/${encodeURIComponent(selectedV1Contract.id)}/reconcile`),
+    enabled: Boolean(selectedV1Contract?.id),
+    retry: false,
+  });
+
+  const issueCustomersQuery = useQuery({
+    queryKey: ['contracts-issue-customers'],
+    queryFn: () => restRequest('/api/v1/crm/customers'),
+    enabled: issueModalOpen && canReadCustomers,
+    staleTime: 60_000,
+  });
+
+  const issueServicesQuery = useQuery({
+    queryKey: ['contracts-issue-services'],
+    queryFn: () => restRequest('/api/v1/catalogue/services'),
+    enabled: issueModalOpen,
+    staleTime: 60_000,
+  });
+
+  const issuePackagesQuery = useQuery({
+    queryKey: ['contracts-issue-packages'],
+    queryFn: () => restRequest('/api/v1/catalogue/packages'),
+    enabled: issueModalOpen,
+    staleTime: 60_000,
+  });
+
+  const issueEntitlementMutation = useMutation({
+    mutationFn: (payload) =>
+      restRequest('/api/v1/catalogue/entitlements/issue', {
+        method: 'POST',
+        body: payload,
+      }),
+    onSuccess: async (res) => {
+      setLastIssuedResult(res);
+      await queryClient.invalidateQueries({ queryKey: ['v1-customer-entitlements'] });
+      toast.success('Entitlement issued successfully.');
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to issue entitlement.'),
   });
 
   const customerEntitlementsQuery = useQuery({
@@ -438,12 +492,25 @@ export default function ContractsPage() {
             Customer packages, visit-credit balances, independent frequency & validity, add-ons, and Solar AMC visibility.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Link href={buildDrillDownHref('/bookings', {})}>
             <Button variant="secondary" icon="event_note">
               Bookings & Calendar
             </Button>
           </Link>
+          {canManageBookings ? (
+            <Button
+              variant="tonal"
+              icon="confirmation_number"
+              onClick={() => {
+                setIssueIdempotencyKey(`ent-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+                setLastIssuedResult(null);
+                setIssueModalOpen(true);
+              }}
+            >
+              Issue Entitlement
+            </Button>
+          ) : null}
         </div>
       </div>
 
@@ -1274,34 +1341,221 @@ export default function ContractsPage() {
         ) : null}
       </Drawer>
 
-      {/* Canonical Contract Events Drawer */}
+      {/* Canonical Contract Events & Reconciliation Drawer */}
       <Drawer
         open={Boolean(selectedV1Contract)}
         onClose={() => setSelectedV1Contract(null)}
-        title={selectedV1Contract ? `Contract Events — ${selectedV1Contract.contract_number || selectedV1Contract.id}` : 'Contract Events'}
+        title={selectedV1Contract ? `Contract Detail — ${selectedV1Contract.contract_number || selectedV1Contract.id}` : 'Contract Detail'}
         subtitle={selectedV1Contract ? `Status: ${selectedV1Contract.status || 'active'}` : ''}
       >
-        <div className="space-y-3">
-          {v1ContractEventsQuery.isLoading ? (
-            <div className="text-xs text-slate-500">Loading contract events…</div>
-          ) : v1ContractEventsQuery.isError ? (
-            <div className="text-xs text-rose-700">Failed to load events: {v1ContractEventsQuery.error?.message}</div>
-          ) : (v1ContractEventsQuery.data?.events || []).length === 0 ? (
-            <div className="text-xs text-slate-500">No lifecycle events recorded for this contract.</div>
-          ) : (
-            (v1ContractEventsQuery.data?.events || []).map((ev, idx) => (
-              <div key={ev.id || idx} className="p-2.5 rounded-xl border border-slate-200 text-xs space-y-1">
-                <div className="flex justify-between">
-                  <StatusBadge label={ev.event_type || ev.action || 'event'} tone="info" />
-                  <span className="text-slate-500 font-mono">{formatIstDateTime(ev.created_at || ev.timestamp)}</span>
+        <div className="space-y-5">
+          {/* Reconciliation Summary (/api/v1/contracts/:id/reconcile) */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Entitlement Reconciliation
+              </p>
+              {v1ContractReconcileQuery.data ? (
+                <StatusBadge
+                  label={v1ContractReconcileQuery.data.healthy ? 'Healthy' : 'Discrepancy'}
+                  tone={v1ContractReconcileQuery.data.healthy ? 'success' : 'danger'}
+                  dot
+                />
+              ) : null}
+            </div>
+            {v1ContractReconcileQuery.isLoading ? (
+              <div className="text-xs text-slate-500">Reconciling contract entitlements…</div>
+            ) : v1ContractReconcileQuery.isError ? (
+              <div className="text-xs text-rose-700">Reconciliation unavailable: {v1ContractReconcileQuery.error?.message}</div>
+            ) : v1ContractReconcileQuery.data ? (
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
+                <div className="grid grid-cols-3 gap-2 tabular-nums">
+                  <div className="p-2 rounded-lg bg-white border border-slate-200">
+                    <div className="text-slate-500">Purchased</div>
+                    <div className="font-bold text-slate-900">{v1ContractReconcileQuery.data.summary?.totalPurchased ?? 0}</div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-white border border-slate-200">
+                    <div className="text-slate-500">Consumed</div>
+                    <div className="font-bold text-slate-900">{v1ContractReconcileQuery.data.summary?.totalConsumed ?? 0}</div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-white border border-slate-200">
+                    <div className="text-slate-500">Remaining</div>
+                    <div className="font-bold text-emerald-700">{v1ContractReconcileQuery.data.summary?.totalRemaining ?? 0}</div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-white border border-slate-200">
+                    <div className="text-slate-500">Reserved</div>
+                    <div className="font-bold text-slate-900">{v1ContractReconcileQuery.data.summary?.totalReserved ?? 0}</div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-white border border-slate-200">
+                    <div className="text-slate-500">Adjusted / Exp</div>
+                    <div className="font-bold text-slate-900">
+                      {v1ContractReconcileQuery.data.summary?.totalAdjusted ?? 0} / {v1ContractReconcileQuery.data.summary?.totalExpired ?? 0}
+                    </div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-white border border-slate-200">
+                    <div className="text-slate-500">Ledger Events</div>
+                    <div className="font-bold text-slate-900">{v1ContractReconcileQuery.data.ledgerCount ?? 0}</div>
+                  </div>
                 </div>
-                {ev.reason || ev.notes ? <p className="text-slate-700">{ev.reason || ev.notes}</p> : null}
-                {ev.actor || ev.performed_by ? <p className="text-[11px] text-slate-500">By: {ev.actor || ev.performed_by}</p> : null}
+                {Array.isArray(v1ContractReconcileQuery.data.discrepancies) && v1ContractReconcileQuery.data.discrepancies.length > 0 ? (
+                  <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 space-y-1">
+                    <div className="font-semibold">Discrepancies</div>
+                    {v1ContractReconcileQuery.data.discrepancies.map((d, i) => (
+                      <div key={i} className="font-mono text-[11px]">{typeof d === 'string' ? d : JSON.stringify(d)}</div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="text-emerald-700 font-medium">No discrepancies detected across entitlement accounts and ledger.</div>
+                )}
               </div>
-            ))
-          )}
+            ) : null}
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Lifecycle Events</p>
+            {v1ContractEventsQuery.isLoading ? (
+              <div className="text-xs text-slate-500">Loading contract events…</div>
+            ) : v1ContractEventsQuery.isError ? (
+              <div className="text-xs text-rose-700">Failed to load events: {v1ContractEventsQuery.error?.message}</div>
+            ) : (v1ContractEventsQuery.data?.events || []).length === 0 ? (
+              <div className="text-xs text-slate-500">No lifecycle events recorded for this contract.</div>
+            ) : (
+              (v1ContractEventsQuery.data?.events || []).map((ev, idx) => (
+                <div key={ev.id || idx} className="p-2.5 rounded-xl border border-slate-200 text-xs space-y-1">
+                  <div className="flex justify-between">
+                    <StatusBadge label={ev.event_type || ev.action || 'event'} tone="info" />
+                    <span className="text-slate-500 font-mono">{formatIstDateTime(ev.created_at || ev.timestamp)}</span>
+                  </div>
+                  {ev.reason || ev.notes ? <p className="text-slate-700">{ev.reason || ev.notes}</p> : null}
+                  {ev.actor || ev.performed_by ? <p className="text-[11px] text-slate-500">By: {ev.actor || ev.performed_by}</p> : null}
+                </div>
+              ))
+            )}
+          </div>
         </div>
       </Drawer>
+
+      {/* Manual Entitlement Issue Dialog (/api/v1/catalogue/entitlements/issue) */}
+      <Dialog
+        open={issueModalOpen}
+        onClose={() => setIssueModalOpen(false)}
+        size="md"
+        title="Manual Entitlement Issuance"
+        subtitle="Idempotent issuance of service credits into customer entitlement ledger"
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" onClick={() => setIssueModalOpen(false)} disabled={issueEntitlementMutation.isPending}>
+              Close
+            </Button>
+            <Button
+              variant="primary"
+              loading={issueEntitlementMutation.isPending}
+              disabled={Boolean(lastIssuedResult)}
+              onClick={() => {
+                if (!issueForm.customerId) {
+                  toast.error('Please select a customer.');
+                  return;
+                }
+                if (!issueForm.serviceId && !issueForm.packageId) {
+                  toast.error('Please select a service or package.');
+                  return;
+                }
+                const qty = Number(issueForm.purchasedQty || 0);
+                const days = Number(issueForm.validityDays || 0);
+                if (!Number.isFinite(qty) || qty < 1) {
+                  toast.error('Quantity must be at least 1.');
+                  return;
+                }
+                if (!Number.isFinite(days) || days < 1) {
+                  toast.error('Validity days must be at least 1.');
+                  return;
+                }
+                issueEntitlementMutation.mutate({
+                  customerId: issueForm.customerId,
+                  serviceId: issueForm.serviceId || null,
+                  packageId: issueForm.packageId || null,
+                  purchasedQty: qty,
+                  validityDays: days,
+                  saleReference: issueForm.saleReference.trim() || `MANUAL-${Date.now()}`,
+                  reason: issueForm.reason.trim() || 'Manual entitlement issuance',
+                  idempotencyKey: issueIdempotencyKey,
+                });
+              }}
+            >
+              Issue Entitlement
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Select
+              label="Customer *"
+              value={issueForm.customerId}
+              onChange={(e) => setIssueForm((f) => ({ ...f, customerId: e.target.value }))}
+              options={[
+                { value: '', label: 'Select customer...' },
+                ...((Array.isArray(issueCustomersQuery.data) ? issueCustomersQuery.data : issueCustomersQuery.data?.customers || [])
+                  .slice(0, 150)
+                  .map((c) => ({ value: c.id, label: `${c.name || c.customerName} (${c.phone || c.customerCode || ''})` }))),
+              ]}
+            />
+            <Select
+              label="Service"
+              value={issueForm.serviceId}
+              onChange={(e) => setIssueForm((f) => ({ ...f, serviceId: e.target.value }))}
+              options={[
+                { value: '', label: 'Select service...' },
+                ...((issueServicesQuery.data?.services || []).map((s) => ({ value: s.id, label: s.name || s.service_name || s.code }))),
+              ]}
+            />
+            <Select
+              label="Package (optional)"
+              value={issueForm.packageId}
+              onChange={(e) => setIssueForm((f) => ({ ...f, packageId: e.target.value }))}
+              options={[
+                { value: '', label: 'None / Service-level' },
+                ...((issuePackagesQuery.data?.packages || []).map((p) => ({ value: p.id, label: p.name || p.package_name || p.package_code }))),
+              ]}
+            />
+            <Input
+              label="Sale Reference"
+              placeholder="e.g. INV-2026-001"
+              value={issueForm.saleReference}
+              onChange={(e) => setIssueForm((f) => ({ ...f, saleReference: e.target.value }))}
+            />
+            <Input
+              label="Purchased Quantity *"
+              type="number"
+              min="1"
+              value={issueForm.purchasedQty}
+              onChange={(e) => setIssueForm((f) => ({ ...f, purchasedQty: e.target.value }))}
+            />
+            <Input
+              label="Validity (Days) *"
+              type="number"
+              min="1"
+              value={issueForm.validityDays}
+              onChange={(e) => setIssueForm((f) => ({ ...f, validityDays: e.target.value }))}
+            />
+          </div>
+          <Input
+            label="Audit Reason *"
+            value={issueForm.reason}
+            onChange={(e) => setIssueForm((f) => ({ ...f, reason: e.target.value }))}
+            placeholder="Reason for manual entitlement issuance..."
+          />
+          {lastIssuedResult ? (
+            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 space-y-1">
+              <div className="font-semibold">Entitlement Issued</div>
+              <div>
+                Account ID: <span className="font-mono">{lastIssuedResult.account?.id || lastIssuedResult.id || 'Created'}</span> ·
+                Remaining Units: <strong>{lastIssuedResult.account?.remaining_units ?? issueForm.purchasedQty}</strong>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      </Dialog>
 
       {/* Contract Lifecycle Action Dialog (Suspend / Cancel / Renew) */}
       <Dialog

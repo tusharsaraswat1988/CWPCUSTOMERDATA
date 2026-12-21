@@ -243,14 +243,18 @@ export default function OperationsPage() {
     staleTime: 60_000,
   });
 
-  const rawDccRecords = dccQuery.data?.records || [];
+  const rawDccRecords = Array.isArray(dccQuery.data?.records) ? dccQuery.data.records : [];
   const dccPersistence = dccQuery.data?.persistenceMode || (dccQuery.isSuccess ? 'postgresql' : 'unknown');
-  const rawJobs = jobsQuery.data?.jobs || [];
+  const rawJobs = Array.isArray(jobsQuery.data?.jobs) ? jobsQuery.data.jobs : [];
   const jobsPersistence = jobsQuery.data?.persistenceMode || (jobsQuery.isSuccess ? 'postgresql' : 'unknown');
-  const routes = routesQuery.data?.routes || [];
-  const tempCovers = tempCoversQuery.data?.assignments || [];
-  const unassignedDccVehicles = unassignedDccQuery.data?.vehicles || [];
-  const staffList = staffQuery.data?.staff || staffQuery.data?.staffList || [];
+  const routes = Array.isArray(routesQuery.data?.routes) ? routesQuery.data.routes : (Array.isArray(routesQuery.data) ? routesQuery.data : []);
+  const tempCovers = Array.isArray(tempCoversQuery.data?.assignments) ? tempCoversQuery.data.assignments : [];
+  const unassignedDccVehicles = Array.isArray(unassignedDccQuery.data?.unassigned)
+    ? unassignedDccQuery.data.unassigned
+    : (Array.isArray(unassignedDccQuery.data?.vehicles) ? unassignedDccQuery.data.vehicles : []);
+  const staffList = Array.isArray(staffQuery.data?.staff)
+    ? staffQuery.data.staff
+    : (Array.isArray(staffQuery.data?.staffList) ? staffQuery.data.staffList : []);
 
   const pendingMigrations = readinessQuery.data?.readiness?.pendingMigrations || [];
   const migration054Pending = pendingMigrations.includes('054');

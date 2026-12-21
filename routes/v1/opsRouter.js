@@ -83,8 +83,10 @@ async function handleOpsRoute({ method, subPath, query, req, res, authContext, d
   if (method === 'GET' && subPath === '/routes/temp-assignments') {
     orgScopeService.assertPermission(scope, 'ops.routes.manage');
     const activeOnly = query ? query.get('activeOnly') === 'true' : false;
-    const assignments = await repos.routes.listTempAssignments({ activeOnly });
-    return sendSuccess(res, { assignments });
+    const assignments = typeof repos.routes.listTempAssignments === 'function'
+      ? await repos.routes.listTempAssignments({ activeOnly })
+      : await repos.routes.findActiveTempAssignments({});
+    return sendSuccess(res, { assignments: Array.isArray(assignments) ? assignments : [] });
   }
 
   if (method === 'POST' && subPath === '/routes/temp-assignments') {
@@ -122,7 +124,7 @@ async function handleOpsRoute({ method, subPath, query, req, res, authContext, d
     const routeId = (query && query.get('routeId')) || null;
     const status = (query && query.get('status')) || null;
     const limit = query && query.get('limit') ? Number(query.get('limit')) : 500;
-    const records = await repos.dccDailyJobs.queryDailyJobs({
+    const qRes = await repos.dccDailyJobs.queryDailyJobs({
       startDate,
       endDate,
       staffId,
@@ -130,6 +132,7 @@ async function handleOpsRoute({ method, subPath, query, req, res, authContext, d
       status,
       limit
     });
+    const records = Array.isArray(qRes) ? qRes : (Array.isArray(qRes?.records) ? qRes.records : []);
     const scoped = scope.isSuperadmin
       ? records
       : records.filter((rec) => {

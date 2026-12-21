@@ -33,8 +33,9 @@ export default function StaffSolarVisitsPanel() {
 
   const visitsQuery = useQuery({
     queryKey: ['staffSolarVisits'],
-    queryFn: () => restStaffRequest('/api/v1/workforce/me/solar-visits').catch(() => ({ visits: [] })),
+    queryFn: () => restStaffRequest('/api/v1/workforce/me/solar-visits'),
     staleTime: 30_000,
+    retry: 1,
   });
 
   async function handleCompleteSubmit() {
@@ -91,6 +92,19 @@ export default function StaffSolarVisitsPanel() {
 
   if (visitsQuery.isLoading) {
     return <Card title="Solar Visits"><p className="text-xs text-slate-500">Loading assigned solar visits...</p></Card>;
+  }
+
+  if (visitsQuery.isError) {
+    return (
+      <Card title="Solar Visits">
+        <div role="alert" className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-2">
+          <span>Unable to load solar visits ({visitsQuery.error?.message || 'Network or server error'}).</span>
+          <Button size="sm" variant="secondary" onClick={() => visitsQuery.refetch()}>
+            Retry
+          </Button>
+        </div>
+      </Card>
+    );
   }
 
   if (visits.length === 0) {

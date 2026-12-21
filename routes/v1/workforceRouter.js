@@ -63,7 +63,7 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     const serviceCategory = query ? (query.get('serviceCategory') || null) : null;
     const dateFrom = query ? (query.get('dateFrom') || null) : null;
     const limit = query && query.get('limit') ? Number(query.get('limit')) : 500;
-    const histRes = await staffPortalService.getStaffServiceHistory({ staffId, serviceCategory, dateFrom, limit });
+    const histRes = await staffPortalService.getStaffServiceHistory(staffId, { serviceCategory, dateFrom, limit });
     return sendSuccess(res, histRes);
   }
 
@@ -451,7 +451,7 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     const serviceCategory = query ? (query.get('serviceCategory') || null) : null;
     const dateFrom = query ? (query.get('dateFrom') || null) : null;
     const limit = query && query.get('limit') ? Number(query.get('limit')) : 25;
-    const histRes = await staffPortalService.getStaffServiceHistory({ staffId, serviceCategory, dateFrom, limit });
+    const histRes = await staffPortalService.getStaffServiceHistory(staffId, { serviceCategory, dateFrom, limit });
     return sendSuccess(res, histRes);
   }
 

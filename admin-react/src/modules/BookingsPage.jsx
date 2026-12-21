@@ -381,6 +381,51 @@ export default function BookingsPage() {
     staleTime: 10_000,
   });
 
+  const calendarHistoryQuery = useQuery({
+    queryKey: ['booking-calendar-history', orgScope],
+    queryFn: () => {
+      const params = new URLSearchParams({ limit: '25' });
+      if (orgScope.businessUnitId) params.set('businessUnitId', orgScope.businessUnitId);
+      if (orgScope.cityId) params.set('cityId', orgScope.cityId);
+      if (orgScope.zoneId) params.set('zoneId', orgScope.zoneId);
+      return restRequest(`/api/v1/bookings/calendar/history?${params.toString()}`);
+    },
+    enabled: activeTab === 'slots',
+    staleTime: 30_000,
+  });
+
+  const [closurePreview, setClosurePreview] = useState(null);
+  const [reserveTargetSlot, setReserveTargetSlot] = useState(null);
+  const [reserveIdempotencyKey, setReserveIdempotencyKey] = useState('');
+  const [lastReservation, setLastReservation] = useState(null);
+
+  const reserveSlotMutation = useMutation({
+    mutationFn: (payload) =>
+      restRequest('/api/v1/bookings/slots/reserve', {
+        method: 'POST',
+        body: payload,
+      }),
+    onSuccess: async (res) => {
+      setLastReservation(res?.reservation || res);
+      await queryClient.invalidateQueries({ queryKey: ['booking-slots'] });
+      toast.success('15-minute slot hold reserved.');
+    },
+    onError: (err) => toast.error(err?.message || 'Unable to reserve slot.'),
+  });
+
+  const previewClosureMutation = useMutation({
+    mutationFn: (payload) =>
+      restRequest('/api/v1/bookings/calendar/closures/preview', {
+        method: 'POST',
+        body: payload,
+      }),
+    onSuccess: (res) => {
+      setClosurePreview(res);
+      toast.info('Closure impact preview calculated.');
+    },
+    onError: (err) => toast.error(err?.message || 'Unable to preview closure impact.'),
+  });
+
   useEffect(() => {
     const oh = slotsQuery.data?.operatingHours;
     if (!oh) return;
@@ -1612,15 +1657,25 @@ export default function BookingsPage() {
                     : 'border-emerald-200 bg-emerald-50/70 text-emerald-900';
 
                   return (
-                    <div
+                    <button
+                      type="button"
                       key={timeLabel}
-                      className={`rounded-xl border px-2.5 py-2 text-center ${toneClasses}`}
+                      disabled={!canManageBookings || isClosed || isFull}
+                      onClick={() => {
+                        setReserveIdempotencyKey(`res-${slotDate}-${timeLabel}-${Date.now()}`);
+                        setLastReservation(null);
+                        setReserveTargetSlot({ timeLabel, booked, cap, avail });
+                      }}
+                      className={`rounded-xl border px-2.5 py-2 text-center transition-shadow ${toneClasses} ${
+                        canManageBookings && !isClosed && !isFull ? 'hover:ring-2 hover:ring-blue-500/40 cursor-pointer' : 'cursor-default'
+                      }`}
+                      title={canManageBookings && !isClosed && !isFull ? 'Click to place 15-min slot hold' : undefined}
                     >
                       <p className="text-xs font-bold tabular-nums">{timeLabel}</p>
                       <p className="text-[11px] mt-0.5 tabular-nums">
                         {isClosed ? 'Closed' : `${booked}/${cap} booked`}
                       </p>
-                    </div>
+                    </button>
                   );
                 })}
               </div>
@@ -1998,7 +2053,26 @@ export default function BookingsPage() {
                   Mark as Special Working Day (override closure)
                 </label>
                 {canManageCalendar ? (
-                  <div className="flex justify-end pt-1">
+                  <div className="flex justify-end gap-2 pt-1">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      icon="preview"
+                      loading={previewClosureMutation.isPending}
+                      onClick={() =>
+                        previewClosureMutation.mutate({
+                          closureDate: closureForm.closureDate,
+                          startDate: closureForm.closureDate,
+                          endDate: closureForm.closureDate,
+                          closurePolicy: closureForm.closurePolicy,
+                          businessUnitId: orgScope.businessUnitId || undefined,
+                          cityId: orgScope.cityId || undefined,
+                          zoneId: orgScope.zoneId || undefined,
+                        })
+                      }
+                    >
+                      Preview Impact
+                    </Button>
                     <Button
                       type="submit"
                       variant="primary"
@@ -2013,11 +2087,94 @@ export default function BookingsPage() {
                     Requires zone management permission to add closures.
                   </p>
                 )}
+                {closurePreview ? (
+                  <div className="p-3 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-900 space-y-1">
+                    <div className="font-semibold">Closure Impact Preview</div>
+                    <div>
+                      Affected bookings: <strong>{closurePreview.affectedBookingsCount ?? closurePreview.affectedCount ?? 0}</strong>
+                      {closurePreview.affectedOccurrencesCount !== undefined
+                        ? ` · Occurrences: ${closurePreview.affectedOccurrencesCount}`
+                        : ''}
+                    </div>
+                  </div>
+                ) : null}
               </form>
             </Card>
           </div>
+
+          <Card
+            title="Calendar Change History"
+            subtitle="Recent operating hours, date override, and closure audit events"
+          >
+            <DataTable
+              columns={[
+                { key: 'when', label: 'Time (IST)', render: (r) => <span className="text-xs font-mono">{formatIstDateTime(r.created_at || r.changed_at || r.updated_at)}</span> },
+                { key: 'type', label: 'Change', render: (r) => <StatusBadge label={String(r.change_type || r.action || r.entity_type || 'update').replace(/_/g, ' ')} tone="info" /> },
+                { key: 'actor', label: 'Actor', render: (r) => <span className="text-xs font-medium">{r.changed_by || r.created_by || r.actor || '—'}</span> },
+                { key: 'summary', label: 'Details', render: (r) => <span className="text-xs text-slate-600">{r.reason || r.notes || r.summary || r.effective_date || '—'}</span> },
+              ]}
+              rows={Array.isArray(calendarHistoryQuery.data?.history) ? calendarHistoryQuery.data.history : (Array.isArray(calendarHistoryQuery.data?.events) ? calendarHistoryQuery.data.events : [])}
+              loading={calendarHistoryQuery.isLoading}
+              error={calendarHistoryQuery.isError ? calendarHistoryQuery.error : null}
+              onRetry={() => calendarHistoryQuery.refetch()}
+              emptyTitle="No calendar change history recorded yet."
+              keyField="id"
+            />
+          </Card>
         </div>
       ) : null}
+
+      {/* Slot Hold Reservation Dialog (/api/v1/bookings/slots/reserve) */}
+      <Dialog
+        open={Boolean(reserveTargetSlot)}
+        onClose={() => setReserveTargetSlot(null)}
+        size="sm"
+        title="Reserve 15-Minute Slot Hold"
+        subtitle={reserveTargetSlot ? `${formatIstDateDisplay(slotDate)} · ${reserveTargetSlot.timeLabel} IST (${slotDuration} min)` : ''}
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" onClick={() => setReserveTargetSlot(null)} disabled={reserveSlotMutation.isPending}>
+              Close
+            </Button>
+            <Button
+              variant="primary"
+              loading={reserveSlotMutation.isPending}
+              disabled={Boolean(lastReservation)}
+              onClick={() => {
+                reserveSlotMutation.mutate({
+                  slotDate,
+                  slotTime: reserveTargetSlot.timeLabel,
+                  durationMinutes: slotDuration,
+                  businessUnitId: orgScope.businessUnitId || undefined,
+                  cityId: orgScope.cityId || undefined,
+                  zoneId: orgScope.zoneId || undefined,
+                  idempotencyKey: reserveIdempotencyKey,
+                });
+              }}
+            >
+              Confirm Slot Hold
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-3 text-xs text-slate-700">
+          <p>
+            Available capacity: <strong>{reserveTargetSlot?.avail ?? 0}</strong> of <strong>{reserveTargetSlot?.cap ?? 0}</strong> slots.
+            Holds expire automatically after 15 minutes if not converted to a booking.
+          </p>
+          {lastReservation ? (
+            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 space-y-1">
+              <div className="font-semibold">Slot Reserved</div>
+              <div>
+                Hold ID: <span className="font-mono">{lastReservation.id || 'Active'}</span>
+              </div>
+              {lastReservation.expires_at ? (
+                <div>Expires: {formatIstDateTime(lastReservation.expires_at)}</div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      </Dialog>
 
       {/* Booking Detail Drawer */}
       <Drawer

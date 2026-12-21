@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { restStaffRequest, formatIstTime } from '../lib/apiClient';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { restStaffRequest, formatIstTime, getTodayIst } from '../lib/apiClient';
 import { formatIstDateDisplay, getCurrentIstMonthKey } from '../lib/dateTime';
+import { DatePicker } from '../components/DateTimeControls';
 import { useStaffAuth } from '../lib/staffAuthContext';
 import { useSync } from '../lib/syncEngine';
-import { Button, Card, StatusBadge } from '../components/ui';
+import { Button, Card, Input, StatusBadge, useToast } from '../components/ui';
 
 const HISTORY_FILTERS = [
   { id: 'all', label: 'All' },
@@ -17,7 +18,43 @@ const HISTORY_FILTERS = [
 export default function ProfilePage() {
   const { staff, logout } = useStaffAuth();
   const { queue, recentConfirmed, retryItem, dismissFailedItem, flushQueue, isOnline, syncing } = useSync();
+  const queryClient = useQueryClient();
+  const toast = useToast();
   const [historyCategory, setHistoryCategory] = useState('all');
+
+  const [claimDate, setClaimDate] = useState(() => getTodayIst());
+  const [distanceKm, setDistanceKm] = useState('');
+  const [ratePerKm, setRatePerKm] = useState('5');
+  const [claimNotes, setClaimNotes] = useState('');
+  const [submittingFuel, setSubmittingFuel] = useState(false);
+
+  const fuelClaimsQuery = useQuery({
+    queryKey: ['staff-fuel-claims', staff?.staffId],
+    queryFn: () => restStaffRequest('/api/v1/payroll/fuel-claims'),
+    enabled: Boolean(staff?.staffId),
+    staleTime: 30_000,
+    retry: 1,
+  });
+
+  async function submitFuelClaim(payload) {
+    setSubmittingFuel(true);
+    try {
+      await restStaffRequest('/api/v1/payroll/fuel-claims', {
+        method: 'POST',
+        body: payload,
+      });
+      toast.success('Fuel claim submitted for approval.');
+      setDistanceKm('');
+      setClaimNotes('');
+      await queryClient.invalidateQueries({ queryKey: ['staff-fuel-claims'] });
+    } catch (/** @type {any} */ err) {
+      toast.error(err?.message || 'Unable to submit fuel claim.');
+    } finally {
+      setSubmittingFuel(false);
+    }
+  }
+
+  const fuelClaims = fuelClaimsQuery.data?.claims || [];
 
   const historyQuery = useQuery({
     queryKey: ['staff-history', staff?.staffId, historyCategory],
@@ -183,6 +220,108 @@ export default function ProfilePage() {
                 <StatusBadge label={h.status || 'completed'} tone="success" />
               </div>
             ))}
+          </div>
+        )}
+      </Card>
+
+      {/* Fuel Claims Self-Service */}
+      <Card title="Fuel & Travel Claims" subtitle="Submit field travel distance for supervisor approval">
+        <form
+          className="space-y-2.5 mb-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const km = Number(distanceKm);
+            const rate = Number(ratePerKm || 0);
+            if (!Number.isFinite(km) || km <= 0) {
+              toast.error('Please enter a valid distance in km.');
+              return;
+            }
+            if (!staff?.businessUnitId) {
+              toast.error('Business unit is not linked to your staff profile.');
+              return;
+            }
+            submitFuelClaim({
+              businessUnitId: staff.businessUnitId,
+              claimDate,
+              distanceKm: km,
+              ratePerKm: Number.isFinite(rate) && rate >= 0 ? rate : 0,
+              notes: claimNotes.trim() || null,
+            });
+          }}
+        >
+          <div className="grid grid-cols-2 gap-2">
+            <DatePicker
+              label="Claim Date"
+              value={claimDate}
+              maxDate={getTodayIst()}
+              onChange={(val) => setClaimDate(val || getTodayIst())}
+            />
+            <Input
+              label="Distance (km)"
+              type="number"
+              min="0.5"
+              step="0.5"
+              placeholder="e.g. 12"
+              value={distanceKm}
+              onChange={(e) => setDistanceKm(e.target.value)}
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <Input
+              label="Rate / km (INR)"
+              type="number"
+              min="0"
+              step="0.5"
+              value={ratePerKm}
+              onChange={(e) => setRatePerKm(e.target.value)}
+            />
+            <Input
+              label="Notes"
+              placeholder="Route / site travel..."
+              value={claimNotes}
+              onChange={(e) => setClaimNotes(e.target.value)}
+            />
+          </div>
+          <Button
+            type="submit"
+            size="sm"
+            variant="primary"
+            className="w-full"
+            loading={submittingFuel}
+            disabled={!isOnline}
+          >
+            Submit Fuel Claim
+          </Button>
+        </form>
+
+        {fuelClaimsQuery.isLoading ? (
+          <div className="h-12 rounded-xl bg-slate-100 animate-pulse" />
+        ) : fuelClaimsQuery.isError ? (
+          <div role="alert" className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-2">
+            <span>Unable to load fuel claims.</span>
+            <Button size="sm" variant="secondary" onClick={() => fuelClaimsQuery.refetch()}>
+              Retry
+            </Button>
+          </div>
+        ) : fuelClaims.length === 0 ? (
+          <p className="text-xs text-slate-500">No fuel claims submitted yet.</p>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {fuelClaims.slice(0, 10).map((fc) => {
+              const st = String(fc.status || 'pending').toLowerCase();
+              const tone = st === 'approved' ? 'success' : st === 'rejected' ? 'danger' : 'warning';
+              return (
+                <div key={fc.id} className="py-2 flex items-center justify-between gap-2 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-slate-900">
+                      {formatIstDateDisplay(fc.claim_date, { compact: true })} · {Number(fc.distance_km || 0)} km
+                    </div>
+                    {fc.notes && <div className="text-slate-500 truncate">{fc.notes}</div>}
+                  </div>
+                  <StatusBadge label={st} tone={tone} />
+                </div>
+              );
+            })}
           </div>
         )}
       </Card>

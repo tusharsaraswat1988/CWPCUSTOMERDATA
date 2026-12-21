@@ -1,16 +1,18 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Link } from 'wouter';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { restStaffRequest, formatIstTime } from '../lib/apiClient';
 import { useStaffAuth } from '../lib/staffAuthContext';
 import { useSync } from '../lib/syncEngine';
 import { useStaffRoster } from '../hooks/useStaffRoster';
-import { Button, Card, StatusBadge } from '../components/ui';
+import { Button, Card, StatusBadge, useToast } from '../components/ui';
 
 export default function TodayPage() {
   const { staff } = useStaffAuth();
   const { roster, isLoading, error, refetch, meToday } = useStaffRoster();
   const { queue, pendingCount, failedCount, recentConfirmed, syncing, flushQueue, isOnline } = useSync();
+  const queryClient = useQueryClient();
+  const toast = useToast();
 
   const attQuery = useQuery({
     queryKey: ['staff-attendance', staff?.staffId],
@@ -18,6 +20,35 @@ export default function TodayPage() {
     staleTime: 30_000,
     retry: false,
   });
+
+  const assignmentsQuery = useQuery({
+    queryKey: ['staff-assignments', staff?.staffId],
+    queryFn: () => restStaffRequest('/api/v1/workforce/me/assignments'),
+    staleTime: 30_000,
+    retry: false,
+  });
+
+  const [acceptingId, setAcceptingId] = useState(null);
+
+  async function acceptAssignment(assignmentId) {
+    setAcceptingId(assignmentId);
+    try {
+      await restStaffRequest(`/api/v1/workforce/me/assignments/${encodeURIComponent(assignmentId)}/accept`, {
+        method: 'POST',
+        body: {},
+      });
+      toast.success('Assignment accepted.');
+      await queryClient.invalidateQueries({ queryKey: ['staff-assignments'] });
+    } catch (/** @type {any} */ err) {
+      toast.error(err?.message || 'Unable to accept assignment.');
+    } finally {
+      setAcceptingId(null);
+    }
+  }
+
+  const pendingAssignments = (assignmentsQuery.data?.assignments || []).filter(
+    (a) => String(a.acceptance_status || a.acceptanceStatus || '').toLowerCase() === 'pending'
+  );
 
   const dccJobs = roster?.dailyCarCleaning || [];
   const otherJobs = roster?.otherJobs || [];
@@ -89,7 +120,7 @@ export default function TodayPage() {
       {/* Staff Identity & Attendance Status */}
       <Card
         title={staff?.staffName || 'Field Operations'}
-        subtitle={`ID: ${staff?.staffId || '—'}${meToday?.profile?.zoneId ? ` · Zone: ${meToday.profile.zoneId}` : ''}`}
+        subtitle={`ID: ${staff?.staffId || '—'}${meToday?.profile?.zoneName ? ` · Zone: ${meToday.profile.zoneName}` : ''}`}
         actions={
           <StatusBadge
             label={checkedIn ? (pendingCheckin ? 'Checked In (Queued)' : 'Checked In') : 'Check-In Required'}
@@ -112,6 +143,34 @@ export default function TodayPage() {
           </Link>
         </div>
       </Card>
+
+      {/* Pending Operational Assignments */}
+      {pendingAssignments.length > 0 && (
+        <Card title="New Shift / Route Assignments" subtitle="Tap accept to confirm receipt">
+          <div className="space-y-2">
+            {pendingAssignments.map((a) => (
+              <div key={a.id} className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-2 text-xs">
+                <div>
+                  <div className="font-semibold text-slate-900">
+                    {a.team_name || a.assignment_type || 'Operational Assignment'}
+                  </div>
+                  <div className="text-slate-500">
+                    Date: {String(a.assignment_date || '').slice(0, 10)}
+                  </div>
+                </div>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  loading={acceptingId === a.id}
+                  onClick={() => acceptAssignment(a.id)}
+                >
+                  Accept
+                </Button>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
 
       {/* Route Progress */}
       <Card

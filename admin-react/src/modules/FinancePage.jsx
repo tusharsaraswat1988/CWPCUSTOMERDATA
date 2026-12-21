@@ -224,6 +224,56 @@ export default function FinancePage() {
     enabled: activeTab === 'audit',
   });
 
+  const ledgerEntriesQuery = useQuery({
+    queryKey: ['admin-finance-subledger', businessUnitId],
+    queryFn: () =>
+      restRequest(
+        `/api/v1/finance/ledger${businessUnitId !== 'all' ? `?businessUnitId=${encodeURIComponent(businessUnitId)}` : ''}`
+      ),
+    enabled: activeTab === 'audit',
+  });
+
+  const receivablesQuery = useQuery({
+    queryKey: ['admin-finance-receivables', businessUnitId],
+    queryFn: () =>
+      restRequest(
+        `/api/v1/finance/receivables${businessUnitId !== 'all' ? `?businessUnitId=${encodeURIComponent(businessUnitId)}` : ''}`
+      ),
+    enabled: activeTab === 'audit',
+  });
+
+  const [newAccountForm, setNewAccountForm] = useState({
+    businessUnitId: '',
+    name: '',
+    accountType: 'bank',
+    accountIdentifier: '',
+    ifscCode: '',
+    upiId: '',
+    isDefault: false,
+  });
+
+  const createReceivingAccountMutation = useMutation({
+    mutationFn: (payload) =>
+      restRequest('/api/v1/finance/receiving-accounts', {
+        method: 'POST',
+        body: payload,
+      }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['admin-finance-bootstrap'] });
+      setNewAccountForm({
+        businessUnitId: '',
+        name: '',
+        accountType: 'bank',
+        accountIdentifier: '',
+        ifscCode: '',
+        upiId: '',
+        isDefault: false,
+      });
+      toast.success('Receiving account added.');
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to add receiving account.'),
+  });
+
   const customerSummaryQuery = useQuery({
     queryKey: ['admin-finance-customer-summary', refundSearchId],
     queryFn: () => restRequest(`/api/v1/finance/customer/${encodeURIComponent(refundSearchId)}/summary`),
@@ -1267,6 +1317,79 @@ export default function FinancePage() {
                 </ul>
               </Card>
             )}
+            {canManageGst ? (
+              <Card title="Receiving Accounts" subtitle="Active cash/bank/UPI accounts used for manual payment recording">
+                <div className="space-y-3">
+                  <div className="max-h-36 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200 px-3">
+                    {receivingAccounts.length === 0 ? (
+                      <div className="py-3 text-xs text-slate-500">No receiving accounts configured.</div>
+                    ) : (
+                      receivingAccounts.map((acc) => (
+                        <div key={acc.id} className="py-2 flex items-center justify-between gap-2 text-xs">
+                          <div>
+                            <div className="font-semibold text-slate-900">{acc.name}</div>
+                            <div className="text-[11px] text-slate-500">
+                              {acc.account_type || acc.accountType} {acc.upi_id || acc.upiId ? `· ${acc.upi_id || acc.upiId}` : ''}
+                            </div>
+                          </div>
+                          {acc.is_default || acc.isDefault ? <StatusBadge label="Default" tone="success" /> : null}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <Select
+                      label="Business Unit"
+                      value={newAccountForm.businessUnitId || (businessUnitId !== 'all' ? businessUnitId : businessUnits[0]?.id || '')}
+                      onChange={(e) => setNewAccountForm((f) => ({ ...f, businessUnitId: e.target.value }))}
+                      options={businessUnits.map((b) => ({ value: b.id, label: b.name || b.code || b.id }))}
+                    />
+                    <Input
+                      label="Account Name *"
+                      placeholder="e.g. HDFC Main UPI"
+                      value={newAccountForm.name}
+                      onChange={(e) => setNewAccountForm((f) => ({ ...f, name: e.target.value }))}
+                    />
+                    <Select
+                      label="Account Type"
+                      value={newAccountForm.accountType}
+                      onChange={(e) => setNewAccountForm((f) => ({ ...f, accountType: e.target.value }))}
+                      options={[
+                        { value: 'bank', label: 'Bank' },
+                        { value: 'upi', label: 'UPI' },
+                        { value: 'cash', label: 'Cash' },
+                        { value: 'card', label: 'Card / POS' },
+                        { value: 'wallet', label: 'Wallet' },
+                      ]}
+                    />
+                    <Input
+                      label="UPI ID / Account Ref"
+                      placeholder="e.g. cwp@hdfcbank"
+                      value={newAccountForm.upiId}
+                      onChange={(e) => setNewAccountForm((f) => ({ ...f, upiId: e.target.value }))}
+                    />
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    loading={createReceivingAccountMutation.isPending}
+                    onClick={() => {
+                      const buId = newAccountForm.businessUnitId || (businessUnitId !== 'all' ? businessUnitId : businessUnits[0]?.id || '');
+                      if (!newAccountForm.name.trim()) {
+                        toast.error('Account name is required.');
+                        return;
+                      }
+                      createReceivingAccountMutation.mutate({
+                        ...newAccountForm,
+                        businessUnitId: buId,
+                      });
+                    }}
+                  >
+                    Add Receiving Account
+                  </Button>
+                </div>
+              </Card>
+            ) : null}
             <Card title="Authorization Gates" subtitle="D-17 Finance Permissions">
               <div className="space-y-2 text-xs text-slate-700">
                 <div className="flex justify-between">
@@ -1325,6 +1448,41 @@ export default function FinancePage() {
               </div>
             )}
           </Card>
+          <Card title="Financial Subledger Entries" subtitle="Live /api/v1/finance/ledger immutable debit/credit entries">
+            <DataTable
+              columns={[
+                { key: 'time', label: 'Recorded (IST)', render: (e) => <span className="text-xs font-mono">{formatIstDateTime(e.recorded_at || e.created_at)}</span> },
+                { key: 'type', label: 'Entry Type', render: (e) => <StatusBadge label={String(e.entry_type || e.entryType || 'entry').replace(/_/g, ' ')} tone="info" /> },
+                { key: 'dir', label: 'Direction', render: (e) => <span className="text-xs font-semibold uppercase">{e.direction || e.dc || '—'}</span> },
+                { key: 'amt', label: 'Amount', render: (e) => <span className="text-xs font-semibold">{formatCurrency(e.amount)}</span> },
+                { key: 'ref', label: 'Reference', render: (e) => <span className="text-xs font-mono text-slate-600">{e.reference_id || e.invoice_id || e.payment_id || '—'}</span> },
+              ]}
+              rows={Array.isArray(ledgerEntriesQuery.data?.entries) ? ledgerEntriesQuery.data.entries.slice(0, 50) : []}
+              loading={ledgerEntriesQuery.isLoading}
+              error={ledgerEntriesQuery.isError ? ledgerEntriesQuery.error : null}
+              onRetry={() => ledgerEntriesQuery.refetch()}
+              emptyTitle="No financial ledger entries recorded yet."
+              keyField="id"
+            />
+          </Card>
+
+          <Card title="Outstanding Receivables" subtitle="Live /api/v1/finance/receivables">
+            <DataTable
+              columns={[
+                { key: 'cust', label: 'Customer', render: (r) => <span className="text-xs font-semibold text-slate-900">{r.customer_name || r.customerName || r.customer_id || '—'}</span> },
+                { key: 'doc', label: 'Booking / Invoice', render: (r) => <span className="text-xs font-mono">{r.invoice_number || r.booking_id || r.id || '—'}</span> },
+                { key: 'total', label: 'Total', render: (r) => <span className="text-xs">{formatCurrency(r.total_amount ?? r.amount ?? 0)}</span> },
+                { key: 'due', label: 'Due Amount', render: (r) => <span className="text-xs font-bold text-rose-700">{formatCurrency(r.due_amount ?? r.outstanding_amount ?? 0)}</span> },
+              ]}
+              rows={Array.isArray(receivablesQuery.data?.receivables) ? receivablesQuery.data.receivables.slice(0, 50) : []}
+              loading={receivablesQuery.isLoading}
+              error={receivablesQuery.isError ? receivablesQuery.error : null}
+              onRetry={() => receivablesQuery.refetch()}
+              emptyTitle="No outstanding receivables."
+              keyField="id"
+            />
+          </Card>
+
           <Card title="Payment Audit Logs" subtitle="PostgreSQL immutable payment audit trail">
             {auditQuery.isError ? (
               <div className="p-4 rounded-xl border border-rose-200 bg-rose-50 text-sm text-rose-800">
