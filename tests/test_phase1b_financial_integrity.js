@@ -494,7 +494,7 @@ async function run() {
           if (/FROM public\.payments WHERE id/i.test(sql)) {
             return { rows: [{ id: makeUuid(200), customer_id: makeUuid(2), business_unit_id: makeUuid(1), amount: 500, verification_status: 'confirmed' }] };
           }
-          if (/FROM public\.payment_allocations/i.test(sql)) return { rows: [{ used: 300 }] };
+          if (/FROM public\.payment_allocations/i.test(sql)) return { rows: [{ id: makeUuid(201), allocated_amount: 300 }] };
           return { rows: [] };
         }
       });

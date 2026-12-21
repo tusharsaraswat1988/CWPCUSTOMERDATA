@@ -1,7 +1,7 @@
 import React from 'react';
 import { Link } from 'wouter';
 import { useQuery } from '@tanstack/react-query';
-import { postStaffAction, formatIstTime } from '../lib/apiClient';
+import { restStaffRequest, formatIstTime } from '../lib/apiClient';
 import { useStaffAuth } from '../lib/staffAuthContext';
 import { useSync } from '../lib/syncEngine';
 import { useStaffRoster } from '../hooks/useStaffRoster';
@@ -14,7 +14,7 @@ export default function TodayPage() {
 
   const attQuery = useQuery({
     queryKey: ['staff-attendance', staff?.staffId],
-    queryFn: () => postStaffAction('getStaffAttendanceStatus', {}),
+    queryFn: () => restStaffRequest('/api/v1/workforce/me/attendance'),
     staleTime: 30_000,
     retry: false,
   });

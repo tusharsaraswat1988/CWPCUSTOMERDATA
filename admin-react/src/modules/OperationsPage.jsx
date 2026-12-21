@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useSearch } from 'wouter';
 import {
-  postAction,
   restRequest,
   formatIstDate,
   extractIstDate,
@@ -202,41 +201,39 @@ export default function OperationsPage() {
   const dccQuery = useQuery({
     queryKey: ['dcc-reports', startDate, endDate],
     queryFn: () =>
-      postAction('getDailyCleanReports', {
-        startDate,
-        endDate,
-        limit: 2000,
-      }),
+      restRequest(
+        `/api/v1/ops/dcc/reports?startDate=${encodeURIComponent(startDate || '')}&endDate=${encodeURIComponent(endDate || '')}&limit=2000`
+      ),
     staleTime: 20_000,
   });
 
   const jobsQuery = useQuery({
     queryKey: ['special-jobs', 'operations'],
-    queryFn: () => postAction('getSpecialJobs', {}),
+    queryFn: () => restRequest('/api/v1/bookings/special-jobs'),
     staleTime: 20_000,
   });
 
   const routesQuery = useQuery({
     queryKey: ['routes', 'operations'],
-    queryFn: () => postAction('getAllRoutes', {}),
+    queryFn: () => restRequest('/api/v1/ops/routes'),
     staleTime: 45_000,
   });
 
   const tempCoversQuery = useQuery({
     queryKey: ['route-temp-assignments'],
-    queryFn: () => postAction('getTempRouteAssignments', { activeOnly: true }),
+    queryFn: () => restRequest('/api/v1/ops/routes/temp-assignments?activeOnly=true'),
     staleTime: 30_000,
   });
 
   const unassignedDccQuery = useQuery({
     queryKey: ['unassigned-dcc-vehicles'],
-    queryFn: () => postAction('getUnassignedDccVehicles', {}),
+    queryFn: () => restRequest('/api/v1/ops/routes/unassigned-vehicles'),
     staleTime: 30_000,
   });
 
   const staffQuery = useQuery({
     queryKey: ['staff-list', 'operations'],
-    queryFn: () => postAction('getStaffList', { activeOnly: true }),
+    queryFn: () => restRequest('/api/v1/workforce/staff?status=active'),
     staleTime: 120_000,
   });
 
@@ -354,7 +351,11 @@ export default function OperationsPage() {
 
   // Mutations
   const updateDccStatusMutation = useMutation({
-    mutationFn: (body) => postAction('updateDailyCleanReportStatus', body),
+    mutationFn: (body) =>
+      restRequest(`/api/v1/ops/dcc/reports/${encodeURIComponent(body.reportId || body.id)}/status`, {
+        method: 'POST',
+        body,
+      }),
     onSuccess: () => {
       toast.success('DCC status verified/updated in PostgreSQL.');
       queryClient.invalidateQueries({ queryKey: ['dcc-reports'] });
@@ -364,7 +365,7 @@ export default function OperationsPage() {
   });
 
   const generateDccMutation = useMutation({
-    mutationFn: (body) => postAction('generateDccDailyJobs', body),
+    mutationFn: (body) => restRequest('/api/v1/ops/dcc/daily-jobs/generate', { method: 'POST', body }),
     onSuccess: (res) => {
       toast.success(`Generated ${res?.generatedCount ?? 0} DCC daily jobs for ${res?.date || startDate}.`);
       queryClient.invalidateQueries({ queryKey: ['dcc-reports'] });
@@ -373,7 +374,11 @@ export default function OperationsPage() {
   });
 
   const verifyJobMutation = useMutation({
-    mutationFn: (body) => postAction('verifySpecialJob', body),
+    mutationFn: (body) =>
+      restRequest(`/api/v1/bookings/special-jobs/${encodeURIComponent(body.jobId || body.id)}/verify`, {
+        method: 'POST',
+        body,
+      }),
     onSuccess: () => {
       toast.success('Service job verified.');
       queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
@@ -386,8 +391,14 @@ export default function OperationsPage() {
   const assignOrReassignMutation = useMutation({
     mutationFn: ({ job, staffId }) =>
       job.assigned_staff_id
-        ? postAction('reassignSpecialJob', { jobId: job.id, newStaffId: staffId, toStaffId: staffId })
-        : postAction('assignSpecialJob', { jobId: job.id, staffId }),
+        ? restRequest(`/api/v1/bookings/special-jobs/${encodeURIComponent(job.id)}/reassign`, {
+            method: 'POST',
+            body: { newStaffId: staffId, toStaffId: staffId },
+          })
+        : restRequest(`/api/v1/bookings/special-jobs/${encodeURIComponent(job.id)}/assign`, {
+            method: 'POST',
+            body: { staffId },
+          }),
     onSuccess: () => {
       toast.success('Job assignment updated.');
       queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
@@ -398,7 +409,11 @@ export default function OperationsPage() {
   });
 
   const cancelJobMutation = useMutation({
-    mutationFn: (body) => postAction('cancelSpecialJob', body),
+    mutationFn: (body) =>
+      restRequest(`/api/v1/bookings/special-jobs/${encodeURIComponent(body.jobId || body.id)}/cancel`, {
+        method: 'POST',
+        body,
+      }),
     onSuccess: () => {
       toast.success('Service job cancelled.');
       queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
@@ -410,7 +425,11 @@ export default function OperationsPage() {
   });
 
   const manualCompleteMutation = useMutation({
-    mutationFn: (body) => postAction('completeSpecialJob', { ...body, adminManualOverride: true }),
+    mutationFn: (body) =>
+      restRequest(`/api/v1/bookings/special-jobs/${encodeURIComponent(body.jobId || body.id)}/complete`, {
+        method: 'POST',
+        body: { ...body, adminManualOverride: true },
+      }),
     onSuccess: () => {
       toast.success('Service job manually completed and audited.');
       queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
@@ -424,7 +443,11 @@ export default function OperationsPage() {
   });
 
   const reopenJobMutation = useMutation({
-    mutationFn: (body) => postAction('reopenSpecialJob', body),
+    mutationFn: (body) =>
+      restRequest(`/api/v1/bookings/special-jobs/${encodeURIComponent(body.jobId || body.id)}/reopen`, {
+        method: 'POST',
+        body,
+      }),
     onSuccess: () => {
       toast.success('Service job reopened for execution.');
       queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
@@ -436,7 +459,7 @@ export default function OperationsPage() {
   });
 
   const createTempCoverMutation = useMutation({
-    mutationFn: (body) => postAction('createTempRouteAssignment', body),
+    mutationFn: (body) => restRequest('/api/v1/ops/routes/temp-assignments', { method: 'POST', body }),
     onSuccess: () => {
       toast.success('Temporary route cover created.');
       queryClient.invalidateQueries({ queryKey: ['route-temp-assignments'] });
@@ -447,7 +470,11 @@ export default function OperationsPage() {
   });
 
   const endTempCoverMutation = useMutation({
-    mutationFn: (body) => postAction('endTempRouteAssignment', body),
+    mutationFn: (body) =>
+      restRequest(`/api/v1/ops/routes/temp-assignments/${encodeURIComponent(body.assignmentId || body.id)}/end`, {
+        method: 'POST',
+        body,
+      }),
     onSuccess: () => {
       toast.success('Temporary route cover ended.');
       queryClient.invalidateQueries({ queryKey: ['route-temp-assignments'] });
@@ -672,6 +699,11 @@ export default function OperationsPage() {
                   <div>
                     <p className="font-semibold text-slate-900">{r.registration_no || '—'}</p>
                     <p className="text-xs text-slate-500">{r.customer_name || '—'}</p>
+                    {r.cycle_number ? (
+                      <p className="text-[11px] font-medium text-indigo-700">
+                        Cycle #{r.cycle_number} · {r.entitlement_consumed_qty ?? 0}/{r.entitlement_purchased_qty ?? 26} ({r.entitlement_status || 'active'})
+                      </p>
+                    ) : null}
                   </div>
                 ),
               },

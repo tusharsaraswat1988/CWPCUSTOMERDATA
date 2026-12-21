@@ -215,26 +215,27 @@ async function run() {
       const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
       const csrfMatch = document.cookie.match(/(?:^|;\s*)cwp_stf_csrf=([^;]+)/);
       const csrfToken = csrfMatch ? decodeURIComponent(csrfMatch[1]) : '';
-      const callApi = async (action, extra) => {
-        const res = await fetch('/api', {
+      const callCheckIn = async (extra) => {
+        const res = await fetch('/api/v1/workforce/me/attendance/checkin', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             ...(csrfToken ? { 'X-CSRF-Token': csrfToken } : {})
           },
-          body: JSON.stringify({ action, ...extra })
+          body: JSON.stringify(extra)
         });
-        return { status: res.status, body: await res.json() };
+        const body = await res.json();
+        return { status: res.status, code: body?.error?.code || body?.code || null, body };
       };
 
-      const outsideRes = await callApi('submitStaffCheckIn', {
+      const outsideRes = await callCheckIn({
         photoBase64: tinyPng,
         latitude: 25.4500,
         longitude: 83.1000,
         accuracyMeters: 15
       });
 
-      const poorAccRes = await callApi('submitStaffCheckIn', {
+      const poorAccRes = await callCheckIn({
         photoBase64: tinyPng,
         latitude: 25.3176,
         longitude: 82.9739,
@@ -248,11 +249,11 @@ async function run() {
     });
 
     assert.strictEqual(staffEval.outsideRes.status, 422);
-    assert.strictEqual(staffEval.outsideRes.body.code, 'OUTSIDE_GEOFENCE');
+    assert.strictEqual(staffEval.outsideRes.code, 'OUTSIDE_GEOFENCE');
     console.log('8. Outside-geofence check-in rejected (422 OUTSIDE_GEOFENCE)');
 
     assert.strictEqual(staffEval.poorAccRes.status, 422);
-    assert.strictEqual(staffEval.poorAccRes.body.code, 'LOCATION_INACCURATE');
+    assert.strictEqual(staffEval.poorAccRes.code, 'LOCATION_INACCURATE');
     console.log('9. Poor GPS accuracy rejected (422 LOCATION_INACCURATE)');
 
     assert.strictEqual(staffEval.unauthAdminStatus, 403);

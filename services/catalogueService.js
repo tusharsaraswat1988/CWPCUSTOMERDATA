@@ -281,6 +281,8 @@ function createCatalogueEngine(store = createInMemoryCatalogueStore()) {
 }
 
 const SOLAR_PLAN_TYPES = Object.freeze(['one_time', '6_month', '12_month']);
+const SOLAR_PRICING_MODELS = Object.freeze(['annual_panel', 'per_visit_panel', 'negotiated_fixed']);
+const SOLAR_SLAB_CALCULATION_METHODS = Object.freeze(['single_slab', 'progressive']);
 
 function validateSolarPackageConfig(config) {
   if (!config || typeof config !== 'object' || Array.isArray(config)) {
@@ -290,6 +292,22 @@ function validateSolarPackageConfig(config) {
   if (!SOLAR_PLAN_TYPES.includes(planType)) {
     throw createCatalogueError(
       `Invalid solar plan_type '${planType}'. Must be one of: ${SOLAR_PLAN_TYPES.join(', ')}`,
+      400,
+      'INVALID_SOLAR_PLAN_CONFIG'
+    );
+  }
+  const pricingModel = config.pricing_model || config.pricingModel || 'per_visit_panel';
+  if (!SOLAR_PRICING_MODELS.includes(pricingModel)) {
+    throw createCatalogueError(
+      `Invalid solar pricing_model '${pricingModel}'. Must be one of: ${SOLAR_PRICING_MODELS.join(', ')}`,
+      400,
+      'INVALID_SOLAR_PLAN_CONFIG'
+    );
+  }
+  const slabMethod = config.slab_calculation_method || config.slabCalculationMethod || 'single_slab';
+  if (!SOLAR_SLAB_CALCULATION_METHODS.includes(slabMethod)) {
+    throw createCatalogueError(
+      `Invalid slab_calculation_method '${slabMethod}'. Must be one of: ${SOLAR_SLAB_CALCULATION_METHODS.join(', ')}`,
       400,
       'INVALID_SOLAR_PLAN_CONFIG'
     );
@@ -306,16 +324,34 @@ function validateSolarPackageConfig(config) {
   if (!scheduleCfg || typeof scheduleCfg !== 'object' || Array.isArray(scheduleCfg)) {
     throw createCatalogueError('Solar config_json.schedule_config must be an object', 400, 'INVALID_SOLAR_PLAN_CONFIG');
   }
-  const minVisitCharge = Number(config.min_visit_charge ?? config.minVisitCharge);
+  const minVisitCharge = Number(config.min_visit_charge ?? config.minVisitCharge ?? 0);
   if (!Number.isFinite(minVisitCharge) || minVisitCharge < 0) {
     throw createCatalogueError('Solar config_json.min_visit_charge must be a non-negative number', 400, 'INVALID_SOLAR_PLAN_CONFIG');
   }
+  const minAnnualChargeRaw = config.min_annual_charge ?? config.minAnnualCharge;
+  let minAnnualCharge = null;
+  if (minAnnualChargeRaw !== undefined && minAnnualChargeRaw !== null && minAnnualChargeRaw !== '') {
+    minAnnualCharge = Number(minAnnualChargeRaw);
+    if (!Number.isFinite(minAnnualCharge) || minAnnualCharge < 0) {
+      throw createCatalogueError('Solar config_json.min_annual_charge must be a non-negative number', 400, 'INVALID_SOLAR_PLAN_CONFIG');
+    }
+  }
+  const cityMinBilling = config.city_min_billing || config.cityMinBilling || null;
+  const buMinBilling = config.bu_min_billing || config.buMinBilling || null;
+  const allowCustomVisitCount = Boolean(config.allow_custom_visit_count ?? config.allowCustomVisitCount ?? false);
+
   return {
     plan_type: planType,
+    pricing_model: pricingModel,
+    slab_calculation_method: slabMethod,
     visits_count: visitsCount,
     validity_days: validityDays,
     schedule_config: scheduleCfg,
     min_visit_charge: minVisitCharge,
+    ...(minAnnualCharge !== null ? { min_annual_charge: minAnnualCharge } : {}),
+    ...(cityMinBilling && typeof cityMinBilling === 'object' ? { city_min_billing: cityMinBilling } : {}),
+    ...(buMinBilling && typeof buMinBilling === 'object' ? { bu_min_billing: buMinBilling } : {}),
+    allow_custom_visit_count: allowCustomVisitCount,
   };
 }
 
@@ -420,6 +456,8 @@ module.exports = {
   SERVICE_MODELS,
   VERSION_STATUSES,
   SOLAR_PLAN_TYPES,
+  SOLAR_PRICING_MODELS,
+  SOLAR_SLAB_CALCULATION_METHODS,
   createCatalogueError,
   validateEffectiveDates,
   isWithinEffectiveWindow,

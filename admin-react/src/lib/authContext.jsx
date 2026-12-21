@@ -1,6 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
-  postAction,
   restRequest,
   resetUnauthorizedLock,
   setMemoryCsrfToken,
@@ -52,12 +51,18 @@ export function AuthProvider({ children }) {
     purgeLegacyStorage();
     setStatus('checking');
     try {
-      const data = await postAction('verifyAdminSession', {}, { skipUnauthorizedHandler: true });
-      if (data?.valid) {
-        if (data.csrfToken) setMemoryCsrfToken(data.csrfToken);
+      const v1Session = await restRequest('/api/v1/auth/session', { skipUnauthorizedHandler: true });
+      if (v1Session && (v1Session.valid !== false) && v1Session.actorType === 'admin') {
+        if (v1Session.csrfToken) setMemoryCsrfToken(v1Session.csrfToken);
         resetUnauthorizedLock();
-        const baseUser = { username: 'admin', role: 'superadmin', userType: 'admin', ...(data.user || {}) };
-        await hydrateSessionScope(baseUser);
+        setPermissions(Array.isArray(v1Session.permissions) ? v1Session.permissions : []);
+        setUser({
+          username: v1Session.username || 'admin',
+          role: v1Session.role || 'superadmin',
+          userType: 'admin',
+          isSuperadmin: Boolean(v1Session.isSuperadmin ?? (v1Session.role === 'superadmin')),
+          scope: v1Session.scope || null,
+        });
         setLockReason('');
         setStatus('authenticated');
         return true;
@@ -70,7 +75,7 @@ export function AuthProvider({ children }) {
       setStatus('unauthenticated');
       return false;
     }
-  }, [hydrateSessionScope]);
+  }, []);
 
   useEffect(() => {
     setUnauthorizedHandler((reason) => {
@@ -96,11 +101,11 @@ export function AuthProvider({ children }) {
     }
 
     try {
-      const res = await fetch('/api', {
+      const res = await fetch('/api/v1/auth/admin/login', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'verifyAdminPassword', ...payload }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => ({}));
 
@@ -128,15 +133,23 @@ export function AuthProvider({ children }) {
 
   const fetchCaptcha = useCallback(async (username = 'admin') => {
     try {
-      return await postAction('getAdminCaptcha', { username }, { skipAuth: true, skipUnauthorizedHandler: true });
-    } catch {
-      return {};
+      return await restRequest('/api/v1/auth/admin/captcha', {
+        method: 'POST',
+        body: { username },
+        skipUnauthorizedHandler: true,
+      });
+    } catch (err) {
+      return err?.data || {};
     }
   }, []);
 
   const logout = useCallback(async () => {
     try {
-      await postAction('logoutAdmin', {}, { skipUnauthorizedHandler: true });
+      await restRequest('/api/v1/auth/admin/logout', {
+        method: 'POST',
+        body: {},
+        skipUnauthorizedHandler: true,
+      });
     } catch {
       // ignore network error on logout
     }

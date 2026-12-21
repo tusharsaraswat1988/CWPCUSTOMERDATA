@@ -61,6 +61,16 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
           }
         }
       }
+      const customerIdFilter = query && query.get('customerId');
+      if (customerIdFilter) {
+        params.push(customerIdFilter);
+        where.push(`b.customer_id = $${params.length}`);
+      }
+      const categoryFilter = query && query.get('category');
+      if (categoryFilter) {
+        params.push(categoryFilter);
+        where.push(`b.service_category = $${params.length}`);
+      }
       const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
       const countRes = await db.query(
         `SELECT COUNT(*)::int AS total_count
@@ -972,6 +982,129 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
       return sendSuccess(res, detail);
     }
     return sendError(res, 'PostgreSQL required for entitlement event detail', 503, 'PG_REQUIRED');
+  }
+
+  // --- Canonical Bookings & Special Jobs v1 Endpoints (B7-B1 — Zero opsBridge) ---
+  const bookingLifecycleService = deps.bookingLifecycleService || require('../../services/bookingLifecycleService');
+  const specialJobsService = deps.specialJobsService || require('../../services/specialJobsService');
+  const bookingService = deps.bookingService || require('../../services/bookingService');
+  const rtSvc = deps.realtimeEventService || require('../../services/realtimeEventService');
+  const repos = deps.repos || require('../../db/repositories');
+
+  if (method === 'POST' && subPath === '/legacy-create') {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const body = await readJsonBody(req);
+    const idempotencyKey = (req && req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
+    const result = await bookingLifecycleService.createBooking(body, { actor: actorName, scope, idempotencyKey });
+    deps.invalidateLiveCustomersCache?.();
+    return sendSuccess(res, result);
+  }
+
+  const patchBookingMatch = subPath.match(/^\/([^/]+)$/);
+  if (method === 'PATCH' && patchBookingMatch) {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const bookingId = decodeURIComponent(patchBookingMatch[1]);
+    const body = await readJsonBody(req);
+    const result = await bookingLifecycleService.updateBooking(bookingId, body, { actor: actorName, scope });
+    deps.invalidateLiveCustomersCache?.();
+    return sendSuccess(res, result);
+  }
+
+  const cancelPreviewMatch = subPath.match(/^\/([^/]+)\/cancellation-preview$/);
+  if (method === 'GET' && cancelPreviewMatch) {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const bookingId = decodeURIComponent(cancelPreviewMatch[1]);
+    if (!scope.isSuperadmin && repos && repos.bookings) {
+      const targetBooking = await repos.bookings.findById(bookingId);
+      if (targetBooking) {
+        orgScopeService.assertPermission(scope, 'ops.bookings.manage', {
+          businessUnitId: targetBooking.business_unit_id || null,
+          cityId: targetBooking.city_id || null
+        });
+      }
+    }
+    const preview = await bookingService.getBookingCancellationPreview({ bookingId });
+    return sendSuccess(res, preview);
+  }
+
+  const cancelSettleMatch = subPath.match(/^\/([^/]+)\/cancel-and-settle$/);
+  if (method === 'POST' && cancelSettleMatch) {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const bookingId = decodeURIComponent(cancelSettleMatch[1]);
+    const body = await readJsonBody(req);
+    if (!scope.isSuperadmin && repos && repos.bookings) {
+      const targetBooking = await repos.bookings.findById(bookingId);
+      if (targetBooking) {
+        orgScopeService.assertPermission(scope, 'ops.bookings.manage', {
+          businessUnitId: targetBooking.business_unit_id || null,
+          cityId: targetBooking.city_id || null
+        });
+      }
+    }
+    const result = await bookingService.cancelAndSettleCentralBooking({
+      bookingId,
+      reason: body.reason || body.cancellationReason || body.notes,
+      remarks: body.remarks || body.cancellationRemarks,
+      settlementMode: body.settlementMode || 'keep',
+      settledAmount: body.settledAmount,
+      effectiveEndDate: body.effectiveEndDate
+    }, actorName);
+    deps.invalidateLiveCustomersCache?.();
+    rtSvc.broadcastAdminRealtimeEvent('CUSTOMER_ASSIGNMENT_CHANGED', { action: 'cancelled', bookingId });
+    return sendSuccess(res, result);
+  }
+
+  if (method === 'POST' && subPath === '/service-jobs') {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const body = await readJsonBody(req);
+    const result = await specialJobsService.createServiceJob(body, { scope });
+    return sendSuccess(res, result);
+  }
+
+  if (method === 'GET' && subPath === '/special-jobs') {
+    orgScopeService.assertPermission(scope, 'ops.work.verify');
+    const filters = query ? Object.fromEntries(query.entries()) : {};
+    const result = await specialJobsService.listSpecialJobs(filters, { scope });
+    return sendSuccess(res, result);
+  }
+
+  const specialJobActionMatch = subPath.match(/^\/special-jobs\/([^/]+)\/(assign|reassign|reschedule|start|proof-photos|complete|verify|reopen|cancel|fail)$/);
+  if (method === 'POST' && specialJobActionMatch) {
+    const jobId = decodeURIComponent(specialJobActionMatch[1]);
+    const op = specialJobActionMatch[2];
+    const body = await readJsonBody(req);
+    const isStaff = authContext.actorType === 'staff';
+    const isStaffAllowed = ['start', 'proof-photos', 'complete', 'cancel', 'fail'].includes(op);
+    if (isStaff) {
+      if (!isStaffAllowed) return sendError(res, 'Admin session required', 403, 'FORBIDDEN');
+      orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    } else if (op === 'verify' || op === 'reopen') {
+      orgScopeService.assertPermission(scope, 'ops.work.verify');
+    } else if (op === 'assign' || op === 'reassign') {
+      orgScopeService.assertPermission(scope, 'workforce.operations.assign');
+    } else {
+      orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    }
+
+    const staffId = isStaff ? (scope.staffId || authContext.actor.staffId || authContext.actor.staffCode) : null;
+    const ctxOpts = { actor: actorName, isStaff, staffId, scope };
+
+    let result;
+    if (op === 'assign') result = await specialJobsService.assignSpecialJob({ ...body, jobId, id: jobId }, ctxOpts);
+    else if (op === 'reassign') result = await specialJobsService.reassignSpecialJob({ ...body, jobId, id: jobId }, ctxOpts);
+    else if (op === 'reschedule') result = await specialJobsService.rescheduleServiceJob({ ...body, jobId, id: jobId }, ctxOpts);
+    else if (op === 'start') result = await specialJobsService.startSpecialJob(jobId, body, ctxOpts);
+    else if (op === 'proof-photos') result = await specialJobsService.uploadSpecialJobProofPhotos(jobId, body, ctxOpts);
+    else if (op === 'complete') result = await specialJobsService.completeSpecialJob(jobId, body, ctxOpts);
+    else if (op === 'verify') result = await specialJobsService.verifySpecialJob(jobId, body, ctxOpts);
+    else if (op === 'reopen') result = await specialJobsService.reopenSpecialJob(jobId, body, ctxOpts);
+    else if (op === 'cancel') result = await specialJobsService.cancelSpecialJob(jobId, body, ctxOpts);
+    else if (op === 'fail') result = await specialJobsService.failServiceJob(jobId, body, ctxOpts);
+
+    if (['assign', 'reassign', 'reschedule', 'start', 'complete', 'verify', 'reopen', 'cancel', 'fail'].includes(op)) {
+      deps.invalidateLiveCustomersCache?.();
+    }
+    return sendSuccess(res, result);
   }
 
   return false;

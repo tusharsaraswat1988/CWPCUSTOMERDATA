@@ -67,6 +67,8 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
       trainingStipendRate: adj.trainingStipendRate != null ? Number(adj.trainingStipendRate) : 0,
       replaceBasePayOnTrainingDays: adj.replaceBasePayOnTrainingDays !== false,
       jobTypeRates: (adj.jobTypeRates && typeof adj.jobTypeRates === 'object') ? adj.jobTypeRates : {},
+      fixedFuelAllowance: Number(adj.fixedFuelAllowance || 0),
+      attendanceAdjustmentRules: adj,
       effectiveFrom: r.effective_from ? String(r.effective_from).slice(0, 10) : null,
       effectiveTo: r.effective_to ? String(r.effective_to).slice(0, 10) : null,
       versionNumber: Number(r.version_number || 1),
@@ -798,7 +800,7 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
       // Load active staff strictly scoped to the BU (exclude business_unit_id IS NULL)
       const staffRes = await client.query(
         `SELECT s.id, s.staff_code, s.name, s.business_unit_id, s.city_id, s.employment_status, s.is_active,
-                s.shift_start_time, s.shift_end_time, s.weekly_off,
+                s.shift_start_time, s.shift_end_time, s.weekly_off, s.joining_date, s.exit_date,
                 d.role_key AS designation_role_key
          FROM public.staff s
          LEFT JOIN public.designations d ON d.id::text = s.designation_id::text
@@ -825,7 +827,7 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
         }, client);
         if (!cfg) continue;
 
-        const [logsRes, woRes, leaveRes, ovrRes, advRes] = await Promise.all([
+        const [logsRes, woRes, woSubRes, leaveRes, trainRes, ovrRes, advRes, fuelRes] = await Promise.all([
           client.query(
             `SELECT attendance_date, checkin_at AS check_in_at, checkout_at AS check_out_at, status
              FROM public.staff_attendance_logs
@@ -838,10 +840,26 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
             [st.id, endStr, startStr]
           ).catch(() => ({ rows: [] })),
           client.query(
+            `SELECT original_off_date, substitute_off_date
+             FROM public.staff_weekly_off_substitutions
+             WHERE staff_id = $1
+               AND ((original_off_date >= $2::date AND original_off_date <= $3::date)
+                 OR (substitute_off_date >= $2::date AND substitute_off_date <= $3::date))`,
+            [st.id, startStr, endStr]
+          ).catch(() => ({ rows: [] })),
+          client.query(
             `SELECT lr.start_date, lr.end_date, COALESCE(lt.is_paid, FALSE) AS is_paid
              FROM public.leave_requests lr
              LEFT JOIN public.leave_types lt ON lt.code = lr.leave_type_code
              WHERE lr.staff_id = $1 AND lr.status = 'approved' AND lr.start_date <= $3::date AND lr.end_date >= $2::date`,
+            [st.id, startStr, endStr]
+          ).catch(() => ({ rows: [] })),
+          client.query(
+            `SELECT ts.training_date, ts.pay_treatment, ts.stipend_amount
+             FROM public.training_attendance ta
+             JOIN public.training_sessions ts ON ts.id = ta.training_session_id
+             WHERE ta.staff_id = $1 AND ta.attendance_status = 'attended'
+               AND ts.training_date >= $2::date AND ts.training_date <= $3::date`,
             [st.id, startStr, endStr]
           ).catch(() => ({ rows: [] })),
           client.query(
@@ -855,6 +873,13 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
              WHERE staff_id = $1 AND status = 'active' AND remaining_balance > 0 AND issued_date <= $2::date
              ORDER BY issued_date ASC, created_at ASC`,
             [st.id, endStr]
+          ).catch(() => ({ rows: [] })),
+          client.query(
+            `SELECT id, amount, claim_date, distance_km
+             FROM public.fuel_claims
+             WHERE staff_id = $1 AND status = 'approved'
+               AND claim_date >= $2::date AND claim_date <= $3::date`,
+            [st.id, startStr, endStr]
           ).catch(() => ({ rows: [] }))
         ]);
 
@@ -872,21 +897,38 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
           const mapped = dayNames[String(st.weekly_off).trim().toLowerCase()];
           if (mapped !== undefined) weeklyOffDays.add(mapped);
         }
+        const substitutedOutDates = new Set(woSubRes.rows.map((s) => toYmd(s.original_off_date)));
+        const substitutedInDates = new Set(woSubRes.rows.map((s) => toYmd(s.substitute_off_date)));
+        const trainingByDate = new Map(trainRes.rows.map((t) => [toYmd(t.training_date), t]));
         const overridesByDate = new Map(ovrRes.rows.map((o) => [toYmd(o.attendance_date), o]));
 
+        const joiningYmd = st.joining_date ? toYmd(st.joining_date) : null;
+        const exitYmd = st.exit_date ? toYmd(st.exit_date) : null;
+
         let payableDays = 0;
+        let eligibleDays = 0;
         let incompleteDays = 0;
         let shiftNotConfiguredDays = 0;
         let absentOrHalfShortfall = 0;
         let workingDayBasisCount = 0;
+        let trainingStipendTotal = 0;
 
         for (const dStr of allDates) {
+          if (joiningYmd && dStr < joiningYmd) continue;
+          if (exitYmd && dStr > exitYmd) continue;
+          eligibleDays += 1;
+
           const dow = new Date(`${dStr}T00:00:00Z`).getUTCDay();
-          const isWeeklyOff = weeklyOffDays.has(dow);
+          const isWeeklyOff = substitutedInDates.has(dStr)
+            ? true
+            : substitutedOutDates.has(dStr)
+              ? false
+              : weeklyOffDays.has(dow);
           if (!isWeeklyOff) workingDayBasisCount += 1;
           const approvedLeave = leaveRes.rows.find(
             (lv) => dStr >= toYmd(lv.start_date) && dStr <= toYmd(lv.end_date)
           ) || null;
+          const trainingDay = trainingByDate.get(dStr) || null;
           const cls = classifyAttendanceDay({
             dateStr: dStr,
             punches: logsByDate.get(dStr) || [],
@@ -895,15 +937,20 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
             policy,
             isWeeklyOff,
             approvedLeave,
+            trainingDay,
             adminOverride: overridesByDate.get(dStr) || null,
           });
           payableDays += cls.payableFraction;
+          if (cls.stipendAmount && cls.stipendAmount > 0) {
+            trainingStipendTotal = round2(trainingStipendTotal + cls.stipendAmount);
+          }
           if (cls.dayStatus === 'incomplete') incompleteDays += 1;
           if (cls.dayStatus === 'shift not configured') shiftNotConfiguredDays += 1;
-          if (cls.payableFraction < 1.0 && !isWeeklyOff) {
+          if (cls.payableFraction < 1.0 && !isWeeklyOff && cls.dayStatus !== 'training_stipend') {
             absentOrHalfShortfall += (1.0 - cls.payableFraction);
           }
         }
+        if (eligibleDays === 0) continue;
         if (shiftNotConfiguredDays > 0) {
           warnings.push(`Staff ${st.staff_code || st.id} has ${shiftNotConfiguredDays} day(s) with 'shift not configured' (no auto-deduction, flagged for admin)`);
         }
@@ -913,16 +960,17 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
         let compType = 'base_salary';
         let qty = 1;
         let rate = Number(cfg.baseAmount || 0);
+        const prorationRatio = eligibleDays < periodDays ? (eligibleDays / Math.max(1, periodDays)) : 1;
 
         if (cfg.modelType === 'fixed_monthly' || cfg.modelType === 'hybrid_fixed_variable') {
-          baseGross = round2(rate);
+          baseGross = round2(rate * prorationRatio);
           compType = 'base_salary';
           const basisDays = policy.absentDeductionBasis === 'fixed_30_days'
             ? 30
             : policy.absentDeductionBasis === 'working_days'
               ? Math.max(1, workingDayBasisCount)
               : periodDays;
-          absenceDeduction = round2((baseGross / basisDays) * absentOrHalfShortfall);
+          absenceDeduction = round2((rate / basisDays) * absentOrHalfShortfall);
         } else if (cfg.modelType === 'per_day') {
           qty = round2(payableDays);
           rate = Number(cfg.perUnitRate || cfg.baseAmount || 0);
@@ -970,6 +1018,37 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
               );
             }
           }
+            const solarOccRes = await client.query(
+              `SELECT COUNT(*)::int AS cnt
+               FROM public.work_occurrences wo
+               JOIN public.contracts c ON c.id = wo.contract_id
+               WHERE wo.assigned_staff_id = $1
+                 AND c.contract_type = 'solar_amc'
+                 AND wo.work_status = 'completed'
+                 AND COALESCE((wo.completed_at AT TIME ZONE 'Asia/Kolkata')::date, wo.scheduled_date) >= $2::date
+                 AND COALESCE((wo.completed_at AT TIME ZONE 'Asia/Kolkata')::date, wo.scheduled_date) <= $3::date`,
+              [st.id, startStr, endStr]
+            ).catch(() => ({ rows: [{ cnt: 0 }] }));
+            const solarCnt = Number(solarOccRes.rows[0]?.cnt || 0);
+            const solarRate = jobTypeRates.solar_visit !== undefined ? Number(jobTypeRates.solar_visit) : defaultRate;
+            const solarAmt = round2(solarCnt * solarRate);
+            if (solarAmt > 0 && solarCnt > 0) {
+              jobGross = round2(jobGross + solarAmt);
+              totalGross = round2(totalGross + solarAmt);
+              await client.query(
+                `INSERT INTO public.payroll_items (
+                   payroll_run_id, staff_id, compensation_config_id, compensation_version,
+                   earning_component_code, earning_component_type, description,
+                   quantity, rate, amount, is_deduction, status, metadata
+                 ) VALUES ($1, $2, $3, $4, 'PER_JOB_SOLAR_VISIT', 'per_job_fee', $5, $6, $7, $8, FALSE, 'active', $9::jsonb)`,
+                [
+                  payrollRunId, st.id, cfg.id, cfg.versionNumber,
+                  `Solar visits (${solarCnt} x ${solarRate})`,
+                  solarCnt, solarRate, solarAmt,
+                  JSON.stringify({ jobType: 'solar_visit', jobCount: solarCnt, rate: solarRate })
+                ]
+              );
+            }
           if (cfg.modelType === 'per_cleaning') {
             const dccRes = await client.query(
               `SELECT COUNT(*)::int AS cnt
@@ -1002,7 +1081,52 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
           }
         }
 
-        const gross = round2(baseGross + jobGross);
+        let allowanceGross = 0;
+        if (trainingStipendTotal > 0) {
+          allowanceGross = round2(allowanceGross + trainingStipendTotal);
+          totalGross = round2(totalGross + trainingStipendTotal);
+          await client.query(
+            `INSERT INTO public.payroll_items (
+               payroll_run_id, staff_id, compensation_config_id, compensation_version,
+               earning_component_code, earning_component_type, description,
+               quantity, rate, amount, is_deduction, status, metadata
+             ) VALUES ($1, $2, $3, $4, 'TRAINING_STIPEND', 'adjustment', $5, 1, $6, $6, FALSE, 'active', '{}'::jsonb)`,
+            [payrollRunId, st.id, cfg.id, cfg.versionNumber, 'Training day stipend', trainingStipendTotal]
+          );
+        }
+
+        // Approved per-km fuel claims
+        const fuelClaimTotal = round2(fuelRes.rows.reduce((acc, f) => acc + Number(f.amount || 0), 0));
+        if (fuelClaimTotal > 0) {
+          allowanceGross = round2(allowanceGross + fuelClaimTotal);
+          totalGross = round2(totalGross + fuelClaimTotal);
+          await client.query(
+            `INSERT INTO public.payroll_items (
+               payroll_run_id, staff_id, compensation_config_id, compensation_version,
+               earning_component_code, earning_component_type, description,
+               quantity, rate, amount, is_deduction, status, metadata
+             ) VALUES ($1, $2, $3, $4, 'FUEL_CLAIM_KM', 'reimbursement', $5, $6, 1, $7, FALSE, 'active', '{}'::jsonb)`,
+            [payrollRunId, st.id, cfg.id, cfg.versionNumber, `Approved fuel claims (${fuelRes.rows.length})`, fuelRes.rows.length, fuelClaimTotal]
+          );
+        }
+
+        // Fixed fuel allowance from compensation policy
+        const fixedFuelRaw = Number(cfg.fuelPolicy?.fixedAllowance ?? cfg.fixedFuelAllowance ?? cfg.attendanceAdjustmentRules?.fixedFuelAllowance ?? 0);
+        const fixedFuelAmt = round2(fixedFuelRaw * prorationRatio);
+        if (fixedFuelAmt > 0) {
+          allowanceGross = round2(allowanceGross + fixedFuelAmt);
+          totalGross = round2(totalGross + fixedFuelAmt);
+          await client.query(
+            `INSERT INTO public.payroll_items (
+               payroll_run_id, staff_id, compensation_config_id, compensation_version,
+               earning_component_code, earning_component_type, description,
+               quantity, rate, amount, is_deduction, status, metadata
+             ) VALUES ($1, $2, $3, $4, 'FUEL_FIXED_ALLOWANCE', 'reimbursement', 'Fixed fuel allowance', 1, $5, $5, FALSE, 'active', '{}'::jsonb)`,
+            [payrollRunId, st.id, cfg.id, cfg.versionNumber, fixedFuelAmt]
+          );
+        }
+
+        const gross = round2(baseGross + jobGross + allowanceGross);
 
         if (baseGross > 0) {
           totalGross = round2(totalGross + baseGross);

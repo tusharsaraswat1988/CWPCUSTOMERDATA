@@ -76,6 +76,7 @@ function classifyAttendanceDay({
   policy = {},
   isWeeklyOff = false,
   approvedLeave = null,
+  trainingDay = null,
   adminOverride = null,
 } = {}) {
   const cfg = resolveDefaultPolicy(policy);
@@ -120,6 +121,38 @@ function classifyAttendanceDay({
       dateStr,
       dayStatus: isPaid ? 'paid_leave' : 'unpaid_leave',
       payableFraction: isPaid ? 1.0 : 0.0,
+      rawWorkedMinutes: 0,
+      workedMinutes: 0,
+      scheduledMinutes: 0,
+      shortfallMinutes: 0,
+      flaggedForAdmin: false,
+      overridden: false,
+    };
+  }
+
+  // 3b. Attended training day with configurable pay treatment
+  if (trainingDay) {
+    const treatment = String(trainingDay.pay_treatment || trainingDay.payTreatment || 'paid_full');
+    let dayStatus = 'training_paid';
+    let payableFraction = 1.0;
+    let stipendAmount = 0;
+    if (treatment === 'paid_half') {
+      dayStatus = 'training_half';
+      payableFraction = 0.5;
+    } else if (treatment === 'unpaid') {
+      dayStatus = 'training_unpaid';
+      payableFraction = 0.0;
+    } else if (treatment === 'stipend') {
+      dayStatus = 'training_stipend';
+      payableFraction = 0.0;
+      stipendAmount = Number(trainingDay.stipend_amount ?? trainingDay.stipendAmount ?? 0);
+    }
+    return {
+      dateStr,
+      dayStatus,
+      payableFraction,
+      stipendAmount,
+      trainingTreatment: treatment,
       rawWorkedMinutes: 0,
       workedMinutes: 0,
       scheduledMinutes: 0,

@@ -108,14 +108,30 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
     return sendSuccess(res, { rule }, 201);
   }
 
-  // --- D-10 Fuel Claims ---
+  // --- B6-C Fuel Claims (PostgreSQL + In-Memory) ---
   if (method === 'GET' && subPath === '/fuel-claims') {
     if (scope.role !== 'cleaner') orgScopeService.assertPermission(scope, 'workforce.payroll.view');
-    if (usePg) {
-      return sendError(res, 'Fuel claims are disabled (D-10) and not backed by PostgreSQL', 501, 'D10_FUEL_CLAIMS_DISABLED');
-    }
     const businessUnitId = query && query.get('businessUnitId');
     if (businessUnitId && scope.role !== 'cleaner') orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
+    if (usePg) {
+      const staffId = scope.role === 'cleaner' ? (scope.staffId || scope.actorId) : (query && query.get('staffId'));
+      const status = query && query.get('status');
+      const params = [];
+      const where = [];
+      if (businessUnitId) { params.push(businessUnitId); where.push(`fc.business_unit_id = $${params.length}`); }
+      if (staffId) { params.push(staffId); where.push(`fc.staff_id = $${params.length}`); }
+      if (status) { params.push(status); where.push(`fc.status = $${params.length}`); }
+      const r = await db.query(
+        `SELECT fc.*, s.name AS staff_name, s.staff_code
+         FROM public.fuel_claims fc
+         JOIN public.staff s ON s.id = fc.staff_id
+         ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+         ORDER BY fc.claim_date DESC, fc.created_at DESC
+         LIMIT 200`,
+        params
+      );
+      return sendSuccess(res, { claims: r.rows });
+    }
     const claims = payroll.listFuelClaims({
       businessUnitId,
       staffId: query && query.get('staffId'),
@@ -127,13 +143,27 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
 
   if (method === 'POST' && subPath === '/fuel-claims') {
     if (scope.role !== 'cleaner') orgScopeService.assertPermission(scope, 'workforce.payroll.view');
-    if (usePg) {
-      return sendError(res, 'Fuel claims are disabled (D-10) and not backed by PostgreSQL', 501, 'D10_FUEL_CLAIMS_DISABLED');
-    }
     const body = await readJsonBody(req);
+    const effectiveStaffId = scope.role === 'cleaner' ? (scope.staffId || scope.actorId) : body.staffId;
+    if (usePg) {
+      if (!effectiveStaffId || !body.businessUnitId || !body.claimDate) {
+        return sendError(res, 'businessUnitId, staffId, and claimDate are required', 400, 'VALIDATION_ERROR');
+      }
+      const distanceKm = Number(body.distanceKm ?? body.distance_km ?? 0);
+      const ratePerKm = Number(body.ratePerKm ?? body.rate_per_km ?? 0);
+      const amount = body.amount !== undefined ? Number(body.amount) : Math.round((distanceKm * ratePerKm + Number.EPSILON) * 100) / 100;
+      const ins = await db.query(
+        `INSERT INTO public.fuel_claims (
+           business_unit_id, staff_id, claim_date, distance_km, rate_per_km, amount, notes, created_by
+         ) VALUES ($1, $2, $3::date, $4, $5, $6, $7, $8)
+         RETURNING *`,
+        [body.businessUnitId, effectiveStaffId, String(body.claimDate).slice(0, 10), distanceKm, ratePerKm, amount, body.notes || null, actorName]
+      );
+      return sendSuccess(res, { claim: ins.rows[0] }, 201);
+    }
     const claim = payroll.submitFuelClaim({
       ...body,
-      staffId: scope.role === 'cleaner' ? (scope.staffId || scope.actorId) : body.staffId,
+      staffId: effectiveStaffId,
       actor: actorName,
       scope
     });
@@ -142,22 +172,38 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
 
   if (method === 'POST' && subPath.startsWith('/fuel-claims/') && subPath.endsWith('/approve')) {
     orgScopeService.assertPermission(scope, 'workforce.fuel.approve');
-    if (usePg) {
-      return sendError(res, 'Fuel claims are disabled (D-10) and not backed by PostgreSQL', 501, 'D10_FUEL_CLAIMS_DISABLED');
-    }
     const claimId = subPath.slice('/fuel-claims/'.length, -'/approve'.length);
     const body = await readJsonBody(req);
+    if (usePg) {
+      const upd = await db.query(
+        `UPDATE public.fuel_claims
+         SET status = 'approved', approved_by = $2, approved_at = CURRENT_TIMESTAMP
+         WHERE id = $1 AND status = 'pending'
+         RETURNING *`,
+        [claimId, actorName]
+      );
+      if (!upd.rows[0]) return sendError(res, 'Fuel claim not found or already processed', 404, 'NOT_FOUND');
+      return sendSuccess(res, { claim: upd.rows[0] });
+    }
     const claim = payroll.approveFuelClaim({ claimId, approvedKilometers: body.approvedKilometers, actor: actorName, scope });
     return sendSuccess(res, { claim });
   }
 
   if (method === 'POST' && subPath.startsWith('/fuel-claims/') && subPath.endsWith('/reject')) {
     orgScopeService.assertPermission(scope, 'workforce.fuel.approve');
-    if (usePg) {
-      return sendError(res, 'Fuel claims are disabled (D-10) and not backed by PostgreSQL', 501, 'D10_FUEL_CLAIMS_DISABLED');
-    }
     const claimId = subPath.slice('/fuel-claims/'.length, -'/reject'.length);
     const body = await readJsonBody(req);
+    if (usePg) {
+      const upd = await db.query(
+        `UPDATE public.fuel_claims
+         SET status = 'rejected', rejection_reason = $2, approved_by = $3, approved_at = CURRENT_TIMESTAMP
+         WHERE id = $1 AND status = 'pending'
+         RETURNING *`,
+        [claimId, body.reason || 'Rejected', actorName]
+      );
+      if (!upd.rows[0]) return sendError(res, 'Fuel claim not found or already processed', 404, 'NOT_FOUND');
+      return sendSuccess(res, { claim: upd.rows[0] });
+    }
     const claim = payroll.rejectFuelClaim({ claimId, reason: body.reason, actor: actorName, scope });
     return sendSuccess(res, { claim });
   }

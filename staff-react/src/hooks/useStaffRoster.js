@@ -14,7 +14,7 @@ export function useStaffRoster() {
     retry: 1,
     queryFn: async () => {
       try {
-        const data = await postStaffAction('getStaffData', { staffId: staff.staffId, date: today });
+        const data = await restStaffRequest(`/api/v1/workforce/me/roster?date=${encodeURIComponent(today)}`);
         const clean = await saveAuthorizedRoster(staff.staffId, data);
         return { ...clean, source: 'server' };
       } catch (err) {

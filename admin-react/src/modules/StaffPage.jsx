@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  postAction,
   restRequest,
   formatIstDate,
   formatIstDateTime,
@@ -30,6 +29,7 @@ import {
 } from '../components/OperationalStatePanel';
 import StaffFormDialog from './StaffFormDialog';
 import GeofenceConfigTab from './GeofenceConfigTab';
+import WorkforceRosterTrainingTab from './WorkforceRosterTrainingTab';
 
 function normalizeCapabilities(staff) {
   const raw = staff?.capabilities || staff?.serviceCapabilities || staff?.skills || [];
@@ -188,7 +188,7 @@ export default function StaffPage() {
   // --- Staff Directory ---
   const staffQuery = useQuery({
     queryKey: ['admin-staff-list'],
-    queryFn: () => postAction('getStaffList', {}),
+    queryFn: () => restRequest('/api/v1/workforce/staff'),
   });
 
   const staffPersistenceMode = staffQuery.data?.persistenceMode || (staffQuery.isError ? 'unavailable' : 'postgresql');
@@ -221,13 +221,14 @@ export default function StaffPage() {
   // --- Attendance ---
   const attendanceQuery = useQuery({
     queryKey: ['admin-staff-attendance', attStartDate, attEndDate, attStaffId, attGeofence],
-    queryFn: () =>
-      postAction('adminGetStaffAttendance', {
-        startDate: attStartDate || null,
-        endDate: attEndDate || null,
-        staffId: attStaffId || 'all',
-        geofenceFilter: attGeofence || 'all',
-      }),
+    queryFn: () => {
+      const qs = new URLSearchParams();
+      if (attStartDate) qs.set('startDate', attStartDate);
+      if (attEndDate) qs.set('endDate', attEndDate);
+      if (attStaffId && attStaffId !== 'all') qs.set('staffId', attStaffId);
+      const qStr = qs.toString();
+      return restRequest(`/api/v1/workforce/attendance${qStr ? `?${qStr}` : ''}`);
+    },
     enabled: activeTab === 'attendance' || activeTab === 'directory',
   });
 
@@ -273,13 +274,13 @@ export default function StaffPage() {
   // --- Routes / Teams ---
   const routesQuery = useQuery({
     queryKey: ['admin-staff-routes'],
-    queryFn: () => postAction('getAllRoutes', {}),
+    queryFn: () => restRequest('/api/v1/ops/routes'),
     enabled: activeTab === 'routes',
   });
 
   const hierarchyQuery = useQuery({
     queryKey: ['admin-staff-hierarchy'],
-    queryFn: () => postAction('getStaffHierarchy', {}),
+    queryFn: () => restRequest('/api/v1/workforce/hierarchy'),
     enabled: activeTab === 'routes',
   });
 
@@ -287,10 +288,9 @@ export default function StaffPage() {
   const historyQuery = useQuery({
     queryKey: ['admin-staff-history', selectedStaff?.staffCode || selectedStaff?.id],
     queryFn: () =>
-      postAction('getStaffServiceHistory', {
-        staffId: selectedStaff?.staffCode || selectedStaff?.id,
-        limit: 25,
-      }),
+      restRequest(
+        `/api/v1/workforce/staff/${encodeURIComponent(selectedStaff?.staffCode || selectedStaff?.id || '')}/history?limit=25`
+      ),
     enabled: Boolean(selectedStaff),
   });
 
@@ -298,21 +298,22 @@ export default function StaffPage() {
   const auditQuery = useQuery({
     queryKey: ['admin-staff-audit', selectedStaff?.dbId || selectedStaff?.id],
     queryFn: () =>
-      postAction('getAuditLogs', {
-        entityType: 'staff',
-        entityId: selectedStaff?.dbId || selectedStaff?.id,
-        limit: 25,
-      }),
+      restRequest(
+        `/api/v1/org/audit-logs?entityType=staff&entityId=${encodeURIComponent(selectedStaff?.dbId || selectedStaff?.id || '')}&limit=25`
+      ),
     enabled: Boolean(selectedStaff && detailTab === 'audit'),
   });
 
   // --- Mutations ---
   const toggleActiveMutation = useMutation({
     mutationFn: ({ staff, nextActive }) =>
-      postAction('toggleStaffActive', {
-        staffId: staff.dbId || staff.id || staff.staffCode,
-        staffCode: staff.staffCode,
-        active: nextActive,
+      restRequest(`/api/v1/workforce/staff/${encodeURIComponent(staff.dbId || staff.id || staff.staffCode)}/status`, {
+        method: 'POST',
+        body: {
+          employmentStatus: nextActive ? 'active' : 'inactive',
+          status: nextActive ? 'active' : 'inactive',
+          active: nextActive,
+        },
       }),
     onSuccess: (_res, vars) => {
       toast.success(`${vars.staff.name} marked ${vars.nextActive ? 'active' : 'inactive'}.`);
@@ -326,7 +327,11 @@ export default function StaffPage() {
   });
 
   const resetPinMutation = useMutation({
-    mutationFn: ({ staffId, newPin }) => postAction('resetStaffPin', { staffId, newPin }),
+    mutationFn: ({ staffId, newPin }) =>
+      restRequest(`/api/v1/workforce/staff/${encodeURIComponent(staffId)}/reset-pin`, {
+        method: 'POST',
+        body: { newPin },
+      }),
     onSuccess: (res) => {
       toast.success(res?.message || 'Staff PIN reset successfully. Existing sessions revoked.');
       setPinModalStaff(null);
@@ -338,7 +343,11 @@ export default function StaffPage() {
   });
 
   const unlockMutation = useMutation({
-    mutationFn: (staff) => postAction('unlockStaff', { staffId: staff.dbId || staff.staffCode || staff.id }),
+    mutationFn: (staff) =>
+      restRequest(`/api/v1/workforce/staff/${encodeURIComponent(staff.dbId || staff.staffCode || staff.id)}/unlock`, {
+        method: 'POST',
+        body: {},
+      }),
     onSuccess: (res, staff) => {
       toast.success(res?.message || `${staff.name}'s account unlocked.`);
       queryClient.invalidateQueries({ queryKey: ['admin-staff-list'] });
@@ -350,24 +359,11 @@ export default function StaffPage() {
   });
 
   const verifyAttendanceMutation = useMutation({
-    mutationFn: async ({ staffId, attendanceDate, decision = 'verified', reason = '' }) => {
-      try {
-        return await restRequest('/api/v1/workforce/attendance/verify', {
-          method: 'POST',
-          body: { staffId, attendanceDate, decision, reason: reason || null },
-        });
-      } catch (err) {
-        if (err?.status === 404 || err?.status === 501) {
-          return postAction('adminUpdateAttendanceStatus', {
-            staffId,
-            attendanceDate,
-            status: decision === 'verified' ? 'present' : 'absent',
-            adminNote: reason || `Attendance ${decision}`,
-          });
-        }
-        throw err;
-      }
-    },
+    mutationFn: async ({ staffId, attendanceDate, decision = 'verified', reason = '' }) =>
+      restRequest('/api/v1/workforce/attendance/verify', {
+        method: 'POST',
+        body: { staffId, attendanceDate, decision, reason: reason || null },
+      }),
     onSuccess: (_data, vars) => {
       toast.success(`Attendance ${vars.decision === 'rejected' ? 'rejected' : 'verified'}.`);
       setOverrideTarget(null);
@@ -378,29 +374,16 @@ export default function StaffPage() {
   });
 
   const updateAttendanceMutation = useMutation({
-    mutationFn: async ({ staffId, attendanceDate, status, adminNote }) => {
-      try {
-        return await restRequest('/api/v1/workforce/attendance/override', {
-          method: 'POST',
-          body: {
-            staffId,
-            attendanceDate,
-            newStatus: status === 'leave' ? 'on_leave' : status,
-            reason: String(adminNote || '').trim(),
-          },
-        });
-      } catch (err) {
-        if (err?.status === 404 || err?.status === 501) {
-          return postAction('adminUpdateAttendanceStatus', {
-            staffId,
-            attendanceDate,
-            status,
-            adminNote,
-          });
-        }
-        throw err;
-      }
-    },
+    mutationFn: async ({ staffId, attendanceDate, status, adminNote }) =>
+      restRequest('/api/v1/workforce/attendance/override', {
+        method: 'POST',
+        body: {
+          staffId,
+          attendanceDate,
+          newStatus: status === 'leave' ? 'on_leave' : status,
+          reason: String(adminNote || '').trim(),
+        },
+      }),
     onSuccess: () => {
       toast.success('Attendance override saved.');
       setOverrideTarget(null);
@@ -731,6 +714,7 @@ export default function StaffPage() {
           { id: 'attendance', label: 'Attendance & Exceptions', badge: exceptionRows.length || null },
           { id: 'geofences', label: 'Geofence Configuration' },
           { id: 'leave', label: 'Leave Requests' },
+          { id: 'roster_training', label: 'Roster & Training' },
           { id: 'routes', label: 'Routes & Teams' },
         ]}
       />
@@ -948,6 +932,9 @@ export default function StaffPage() {
       ) : null}
 
       {activeTab === 'geofences' ? <GeofenceConfigTab /> : null}
+      {activeTab === 'roster_training' ? (
+        <WorkforceRosterTrainingTab staffList={staffRows} />
+      ) : null}
 
       {activeTab === 'leave' ? (
         <div className="space-y-4">

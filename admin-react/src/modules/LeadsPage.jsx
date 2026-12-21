@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { postAction } from '../lib/apiClient';
+import { restRequest } from '../lib/apiClient';
 import { useAuth } from '../lib/authContext';
 import {
   Button,
@@ -64,7 +64,7 @@ export default function LeadsPage() {
 
   const leadsQuery = useQuery({
     queryKey: ['leads'],
-    queryFn: () => postAction('getLeads', {}),
+    queryFn: () => restRequest('/api/v1/crm/leads'),
     staleTime: 30_000,
   });
 
@@ -106,8 +106,8 @@ export default function LeadsPage() {
         notes: data.notes.trim(),
       };
       return data.id
-        ? postAction('updateLead', { leadId: data.id, leadData })
-        : postAction('saveLead', { customerData: leadData });
+        ? restRequest(`/api/v1/crm/leads/${encodeURIComponent(data.id)}`, { method: 'PATCH', body: { leadData } })
+        : restRequest('/api/v1/crm/leads', { method: 'POST', body: { customerData: leadData } });
     },
     onSuccess: (_, vars) => {
       toast.success(vars.id ? 'Lead updated.' : 'Lead added to pipeline.');
@@ -118,7 +118,11 @@ export default function LeadsPage() {
   });
 
   const stageMutation = useMutation({
-    mutationFn: ({ leadId, stage }) => postAction('updateLeadStage', { leadId, stage }),
+    mutationFn: ({ leadId, stage }) =>
+      restRequest(`/api/v1/crm/leads/${encodeURIComponent(leadId)}/transition`, {
+        method: 'POST',
+        body: { nextStage: stage },
+      }),
     onSuccess: () => {
       toast.success('Lead stage updated.');
       queryClient.invalidateQueries({ queryKey: ['leads'] });
@@ -127,7 +131,11 @@ export default function LeadsPage() {
   });
 
   const noteMutation = useMutation({
-    mutationFn: ({ leadId, note }) => postAction('addLeadNote', { leadId, note }),
+    mutationFn: ({ leadId, note }) =>
+      restRequest(`/api/v1/crm/leads/${encodeURIComponent(leadId)}/notes`, {
+        method: 'POST',
+        body: { note },
+      }),
     onSuccess: () => {
       toast.success('Note added.');
       setNoteTarget(null);
@@ -138,7 +146,11 @@ export default function LeadsPage() {
   });
 
   const convertMutation = useMutation({
-    mutationFn: (lead) => postAction('convertLead', { leadId: lead.id }),
+    mutationFn: (lead) =>
+      restRequest(`/api/v1/crm/leads/${encodeURIComponent(lead.id)}/convert`, {
+        method: 'POST',
+        body: {},
+      }),
     onSuccess: () => {
       toast.success('Lead converted to customer!');
       queryClient.invalidateQueries({ queryKey: ['leads'] });

@@ -13,7 +13,7 @@ import {
   statusToneFor,
   useToast,
 } from '../components/ui';
-import { restRequest as getV1, postAction as postApi } from '../lib/apiClient';
+import { restRequest as getV1 } from '../lib/apiClient';
 import { formatIstDateDisplay } from '../lib/dateTime';
 import { useAuth } from '../lib/authContext';
 
@@ -82,7 +82,7 @@ export function CustomerProfileDrawer({
     setLoading(true);
     setError('');
     try {
-      const res = await postApi('getCustomerProfile', { customerId });
+      const res = await restRequest(`/api/v1/crm/customers/${encodeURIComponent(customerId)}/profile`);
       if (!res || res.success === false || !res.profile) {
         throw new Error(res?.error || 'Failed to load customer profile.');
       }
@@ -145,7 +145,7 @@ export function CustomerProfileDrawer({
     }
     if (activeTab === 'audit' && !auditData.loaded && !auditData.loading) {
       setAuditData((prev) => ({ ...prev, loading: true, error: '' }));
-      postApi('getAuditLogs', { entityType: 'customer', entityId: customerId, limit: 100 })
+      restRequest(`/api/v1/org/audit-logs?entityType=customer&entityId=${encodeURIComponent(customerId)}&limit=100`)
         .then((res) => {
           setAuditData({ loaded: true, loading: false, logs: res?.logs || res || [], error: '' });
         })
@@ -214,15 +214,18 @@ export function CustomerProfileDrawer({
     }
     setLocModal((p) => ({ ...p, saving: true, error: '' }));
     try {
-      const res = await postApi('saveCustomerLocation', {
-        location: {
-          id: locModal.editing?.id || undefined,
-          customerId,
-          label: locModal.label || 'Home',
-          addressText: locModal.addressText.trim(),
-          parkingDetails: locModal.parkingDetails.trim() || null,
-          googleMapsUrl: locModal.googleMapsUrl.trim() || null,
-          isPrimary: Boolean(locModal.isPrimary),
+      const res = await restRequest('/api/v1/crm/locations', {
+        method: 'POST',
+        body: {
+          location: {
+            id: locModal.editing?.id || undefined,
+            customerId,
+            label: locModal.label || 'Home',
+            addressText: locModal.addressText.trim(),
+            parkingDetails: locModal.parkingDetails.trim() || null,
+            googleMapsUrl: locModal.googleMapsUrl.trim() || null,
+            isPrimary: Boolean(locModal.isPrimary),
+          },
         },
       });
       if (!res || res.success === false) throw new Error(res?.error || 'Failed to save location.');
@@ -238,8 +241,9 @@ export function CustomerProfileDrawer({
 
   const handleSetPrimaryLocation = async (loc) => {
     try {
-      const res = await postApi('saveCustomerLocation', {
-        location: { id: loc.id, customerId, isPrimary: true },
+      const res = await restRequest('/api/v1/crm/locations', {
+        method: 'POST',
+        body: { location: { id: loc.id, customerId, isPrimary: true } },
       });
       if (!res || res.success === false) throw new Error(res?.error || 'Failed to set primary location.');
       toast.success(`${loc.label || 'Location'} set as primary`);
@@ -280,15 +284,18 @@ export function CustomerProfileDrawer({
     }
     setVehModal((p) => ({ ...p, saving: true, error: '' }));
     try {
-      const res = await postApi('saveVehicle', {
-        vehicle: {
-          id: vehModal.editing?.id || undefined,
-          customerId,
-          locationId: vehModal.locationId,
-          registrationNo: vehModal.registrationNo.trim().toUpperCase(),
-          carModel: vehModal.carModel.trim() || null,
-          seaterType: vehModal.seaterType,
-          carColor: vehModal.carColor.trim() || null,
+      const res = await restRequest('/api/v1/crm/vehicles', {
+        method: 'POST',
+        body: {
+          vehicle: {
+            id: vehModal.editing?.id || undefined,
+            customerId,
+            locationId: vehModal.locationId,
+            registrationNo: vehModal.registrationNo.trim().toUpperCase(),
+            carModel: vehModal.carModel.trim() || null,
+            seaterType: vehModal.seaterType,
+            carColor: vehModal.carColor.trim() || null,
+          },
         },
       });
       if (!res || res.success === false) throw new Error(res?.error || 'Failed to save vehicle.');
@@ -331,14 +338,17 @@ export function CustomerProfileDrawer({
     }
     setSolarModal((p) => ({ ...p, saving: true, error: '' }));
     try {
-      const res = await postApi('saveSolarInstallation', {
-        solarInstallation: {
-          id: solarModal.editing?.id || undefined,
-          customerId,
-          locationId: solarModal.locationId,
-          panelCount: panels,
-          kwLoad: solarModal.kwLoad !== '' ? Number(solarModal.kwLoad) : null,
-          notes: solarModal.notes.trim() || null,
+      const res = await restRequest('/api/v1/crm/solar-installations', {
+        method: 'POST',
+        body: {
+          solarInstallation: {
+            id: solarModal.editing?.id || undefined,
+            customerId,
+            locationId: solarModal.locationId,
+            panelCount: panels,
+            kwLoad: solarModal.kwLoad !== '' ? Number(solarModal.kwLoad) : null,
+            notes: solarModal.notes.trim() || null,
+          },
         },
       });
       if (!res || res.success === false) throw new Error(res?.error || 'Failed to save solar site.');
@@ -358,11 +368,11 @@ export function CustomerProfileDrawer({
     try {
       let res = null;
       if (deleteConfirm.kind === 'vehicle') {
-        res = await postApi('deleteVehicle', { vehicleId: deleteConfirm.item.id });
+        res = await restRequest(`/api/v1/crm/vehicles/${encodeURIComponent(deleteConfirm.item.id)}`, { method: 'DELETE' });
       } else if (deleteConfirm.kind === 'location') {
-        res = await postApi('deleteCustomerLocation', { locationId: deleteConfirm.item.id });
+        res = await restRequest(`/api/v1/crm/locations/${encodeURIComponent(deleteConfirm.item.id)}`, { method: 'DELETE' });
       } else if (deleteConfirm.kind === 'solar') {
-        res = await postApi('deleteSolarInstallation', { solarId: deleteConfirm.item.id });
+        res = await restRequest(`/api/v1/crm/solar-installations/${encodeURIComponent(deleteConfirm.item.id)}`, { method: 'DELETE' });
       }
       if (!res || res.success === false) {
         throw new Error(res?.error || 'Deletion blocked.');

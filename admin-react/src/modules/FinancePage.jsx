@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  postAction,
   restRequest,
   formatCurrency,
   formatIstDateTime,
@@ -119,6 +118,7 @@ export default function FinancePage() {
   });
   const [verifyNote, setVerifyNote] = useState('');
   const [allocBookingId, setAllocBookingId] = useState('');
+  const [allocInvoiceId, setAllocInvoiceId] = useState('');
   const [allocAmount, setAllocAmount] = useState('');
   const [reverseReason, setReverseReason] = useState('');
 
@@ -163,7 +163,10 @@ export default function FinancePage() {
   // --- Bootstrap (BUs, Receiving Accounts, KPIs) ---
   const bootstrapQuery = useQuery({
     queryKey: ['admin-finance-bootstrap', businessUnitId],
-    queryFn: () => postAction('getFinanceBootstrap', { businessUnitId }),
+    queryFn: () =>
+      restRequest(
+        `/api/v1/finance/bootstrap${businessUnitId !== 'all' ? `?businessUnitId=${encodeURIComponent(businessUnitId)}` : ''}`
+      ),
   });
 
   const persistenceMode = bootstrapQuery.data?.persistenceMode || (bootstrapQuery.isError ? 'unavailable' : 'postgresql');
@@ -174,13 +177,14 @@ export default function FinancePage() {
   // --- Payments Ledger ---
   const paymentsQuery = useQuery({
     queryKey: ['admin-finance-payments', businessUnitId, verificationFilter, search],
-    queryFn: () =>
-      postAction('getPayments', {
-        businessUnitId: businessUnitId === 'all' ? null : businessUnitId,
-        verificationStatus: verificationFilter === 'all' ? null : verificationFilter,
-        search: search.trim() || null,
-        limit: 200,
-      }),
+    queryFn: () => {
+      const qs = new URLSearchParams();
+      if (businessUnitId !== 'all') qs.set('businessUnitId', businessUnitId);
+      if (verificationFilter !== 'all') qs.set('verificationStatus', verificationFilter);
+      if (search.trim()) qs.set('search', search.trim());
+      const qStr = qs.toString();
+      return restRequest(`/api/v1/finance/payments${qStr ? `?${qStr}` : ''}`);
+    },
   });
 
   const payments = useMemo(() => paymentsQuery.data?.payments || [], [paymentsQuery.data]);
@@ -190,14 +194,14 @@ export default function FinancePage() {
   // --- Payment Details Drawer ---
   const detailQuery = useQuery({
     queryKey: ['admin-finance-payment-detail', selectedPaymentId],
-    queryFn: () => postAction('getPaymentDetails', { paymentId: selectedPaymentId }),
+    queryFn: () => restRequest(`/api/v1/finance/payments/${encodeURIComponent(selectedPaymentId)}`),
     enabled: Boolean(selectedPaymentId),
   });
 
   // --- Payment Audit History ---
   const auditQuery = useQuery({
     queryKey: ['admin-finance-audit-logs'],
-    queryFn: () => postAction('getAuditLogs', { entityType: 'payment', limit: 60 }),
+    queryFn: () => restRequest('/api/v1/org/audit-logs?entityType=payment&limit=60'),
     enabled: activeTab === 'audit',
   });
 
@@ -240,7 +244,7 @@ export default function FinancePage() {
 
   const customersQuery = useQuery({
     queryKey: ['admin-finance-customers'],
-    queryFn: () => postAction('getAllCustomers', {}),
+    queryFn: () => restRequest('/api/v1/crm/customers'),
     enabled: Boolean(canRecordPayment),
     staleTime: 60_000,
   });
@@ -261,7 +265,7 @@ export default function FinancePage() {
 
   const selectedCustomerBookingsQuery = useQuery({
     queryKey: ['admin-finance-customer-bookings', recordForm.customerId],
-    queryFn: () => postAction('getBookings', { customerId: recordForm.customerId }),
+    queryFn: () => restRequest(`/api/v1/bookings?customerId=${encodeURIComponent(recordForm.customerId)}`),
     enabled: Boolean(canRecordPayment && recordForm.customerId),
     staleTime: 30_000,
   });
@@ -287,16 +291,19 @@ export default function FinancePage() {
       const allocations = recordForm.bookingId && amt > 0
         ? [{ bookingId: recordForm.bookingId, amount: amt }]
         : [];
-      return postAction('recordPayment', {
-        customerId: recordForm.customerId.trim(),
-        businessUnitId: recordForm.businessUnitId || (businessUnitId !== 'all' ? businessUnitId : ''),
-        amount: amt,
-        paymentDate: recordForm.paymentDate || extractIstDate(new Date()),
-        paymentMode: recordForm.paymentMode,
-        receivingAccountId: recordForm.receivingAccountId || null,
-        referenceNumber: recordForm.referenceNumber.trim() || null,
-        notes: recordForm.notes.trim() || null,
-        allocations,
+      return restRequest('/api/v1/finance/payments', {
+        method: 'POST',
+        body: {
+          customerId: recordForm.customerId.trim(),
+          businessUnitId: recordForm.businessUnitId || (businessUnitId !== 'all' ? businessUnitId : ''),
+          amount: amt,
+          paymentDate: recordForm.paymentDate || extractIstDate(new Date()),
+          paymentMode: recordForm.paymentMode,
+          receivingAccountId: recordForm.receivingAccountId || null,
+          referenceNumber: recordForm.referenceNumber.trim() || null,
+          notes: recordForm.notes.trim() || null,
+          allocations,
+        },
       });
     },
     onSuccess: () => {
@@ -322,7 +329,10 @@ export default function FinancePage() {
 
   const verifyMutation = useMutation({
     mutationFn: ({ paymentId, decision, note }) =>
-      postAction('verifyStaffPayment', { paymentId, decision, note }),
+      restRequest(`/api/v1/finance/payments/${encodeURIComponent(paymentId)}/verify`, {
+        method: 'POST',
+        body: { decision, note },
+      }),
     onSuccess: (_res, vars) => {
       toast.success(`Payment ${vars.decision === 'confirm' ? 'confirmed' : 'rejected'}.`);
       setVerifyNote('');
@@ -336,30 +346,46 @@ export default function FinancePage() {
   });
 
   const allocateMutation = useMutation({
-    mutationFn: ({ payment, bookingId, amount }) => {
+    mutationFn: ({ payment, bookingId, invoiceId, amount }) => {
       if (!isPaymentConfirmed(payment)) {
         return Promise.reject(new Error('Unconfirmed payments cannot be allocated. Confirm verification first.'));
       }
-      return postAction('allocatePayment', {
-        paymentId: payment.id,
-        bookingId,
-        amount: Number(amount),
+      if (invoiceId) {
+        return restRequest(`/api/v1/finance/payments/${encodeURIComponent(payment.id)}/allocate`, {
+          method: 'POST',
+          body: {
+            allocations: [{ invoiceId, ...(bookingId ? { bookingId } : {}), amount: Number(amount) }],
+            idempotencyKey: `fin-alloc-${payment.id}-${Date.now()}`,
+          },
+        });
+      }
+      return restRequest(`/api/v1/finance/payments/${encodeURIComponent(payment.id)}/allocate`, {
+        method: 'POST',
+        body: {
+          allocations: [{ bookingId, amount: Number(amount) }],
+          idempotencyKey: `fin-alloc-${payment.id}-${Date.now()}`,
+        },
       });
     },
     onSuccess: () => {
       toast.success('Payment allocated.');
       setAllocBookingId('');
+      setAllocInvoiceId('');
       setAllocAmount('');
       queryClient.invalidateQueries({ queryKey: ['admin-finance-payments'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-payment-detail', selectedPaymentId] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-bootstrap'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-invoices'] });
     },
     onError: (err) => toast.error(err.message || 'Allocation failed.'),
   });
 
   const reverseAllocationMutation = useMutation({
     mutationFn: ({ allocationId, reason }) =>
-      postAction('reversePaymentAllocation', { allocationId, reason }),
+      restRequest(`/api/v1/finance/allocations/${encodeURIComponent(allocationId)}/reverse`, {
+        method: 'POST',
+        body: { reason },
+      }),
     onSuccess: () => {
       toast.success('Allocation reversed with audit trail.');
       setReverseReason('');
@@ -942,14 +968,80 @@ export default function FinancePage() {
                 Failed to load invoices: {invoicesQuery.error?.message}
               </div>
             ) : (
-              <DataTable
-                columns={[
-                  { key: 'invoice_number', label: 'Invoice #', render: (inv) => <span className="font-mono text-xs font-semibold text-slate-900">{inv.invoice_number || inv.id}</span> },
-                  { key: 'doc_type', label: 'Document Type', render: (inv) => <StatusBadge label={String(inv.doc_type || 'invoice').replace(/_/g, ' ')} tone="info" /> },
-                  { key: 'total_amount', label: 'Total', render: (inv) => <span className="font-semibold">{formatCurrency(inv.total_amount)}</span> },
-                  { key: 'outstanding_balance', label: 'Outstanding', render: (inv) => <span className="font-semibold text-rose-700">{formatCurrency(inv.outstanding_balance)}</span> },
-                  { key: 'status', label: 'Status', render: (inv) => <StatusBadge label={inv.status || 'draft'} tone={paymentVerificationTone(inv.status)} dot /> },
-                  {
+              <div className="space-y-3">
+                <div className="p-3 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-900">
+                  Service continues while renewal invoice is unpaid. Canonical contract invoices are tracked separately from legacy uninvoiced booking dues.
+                </div>
+                <DataTable
+                  columns={[
+                    {
+                      key: 'invoice_number',
+                      label: 'Invoice & Contract',
+                      render: (inv) => (
+                        <div>
+                          <div className="font-mono text-xs font-semibold text-slate-900">{inv.invoice_number || inv.id}</div>
+                          <div className="text-[11px] text-slate-500">
+                            {inv.customer_name || '—'}{inv.contract_number ? ` · ${inv.contract_number}` : ''}
+                          </div>
+                        </div>
+                      ),
+                    },
+                    {
+                      key: 'cycle_number',
+                      label: 'Cycle & Period',
+                      render: (inv) => (
+                        <div className="text-xs">
+                          <div className="font-semibold text-slate-800">
+                            {inv.cycle_number ? `Cycle #${inv.cycle_number}` : String(inv.doc_type || 'invoice').replace(/_/g, ' ')}
+                          </div>
+                          {inv.billing_cycle_start ? (
+                            <div className="text-[11px] text-slate-500">
+                              {formatIstDateDisplay(inv.billing_cycle_start, { compact: true })} → {formatIstDateDisplay(inv.billing_cycle_end, { compact: true })}
+                            </div>
+                          ) : null}
+                        </div>
+                      ),
+                    },
+                    {
+                      key: 'dates',
+                      label: 'Issue / Due',
+                      render: (inv) => (
+                        <div className="text-[11px] text-slate-600">
+                          <div>Iss: {formatIstDateDisplay(inv.issue_date, { compact: true })}</div>
+                          <div>Due: {formatIstDateDisplay(inv.due_date, { compact: true })}</div>
+                        </div>
+                      ),
+                    },
+                    {
+                      key: 'total_amount',
+                      label: 'Total & Tax',
+                      render: (inv) => {
+                        const tax = Number(inv.cgst_amount || 0) + Number(inv.sgst_amount || 0) + Number(inv.igst_amount || 0);
+                        return (
+                          <div className="text-xs">
+                            <div className="font-semibold">{formatCurrency(inv.total_amount)}</div>
+                            <div className="text-[11px] text-slate-500">Tax: {formatCurrency(tax)}</div>
+                          </div>
+                        );
+                      },
+                    },
+                    {
+                      key: 'outstanding_balance',
+                      label: 'Outstanding',
+                      render: (inv) => <span className="font-semibold text-rose-700">{formatCurrency(inv.outstanding_balance)}</span>,
+                    },
+                    {
+                      key: 'status',
+                      label: 'Status',
+                      render: (inv) => (
+                        <StatusBadge
+                          label={String(inv.derived_status || inv.status || 'draft').replace(/_/g, ' ')}
+                          tone={inv.derived_status === 'paid' ? 'success' : String(inv.derived_status || '').includes('overdue') ? 'danger' : paymentVerificationTone(inv.status)}
+                          dot
+                        />
+                      ),
+                    },
+                    {
                     key: 'actions',
                     label: '',
                     render: (inv) => {
@@ -996,6 +1088,7 @@ export default function FinancePage() {
                 emptyTitle="No GST invoices or credit notes issued yet (D-12 fail-closed while GST policy is incomplete)"
                 keyField="id"
               />
+              </div>
             )}
           </Card>
 
@@ -1282,10 +1375,16 @@ export default function FinancePage() {
             {canRecordPayment && isPaymentConfirmed(activePayment) ? (
               <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
                 <h4 className="text-xs font-semibold uppercase text-slate-600">Allocate Confirmed Payment</h4>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-3 gap-2">
                   <Input
-                    label="Booking ID"
-                    placeholder="Booking ID"
+                    label="Invoice ID (Canonical)"
+                    placeholder="Invoice UUID"
+                    value={allocInvoiceId}
+                    onChange={(e) => setAllocInvoiceId(e.target.value)}
+                  />
+                  <Input
+                    label="Booking ID (Optional)"
+                    placeholder="Booking UUID"
                     value={allocBookingId}
                     onChange={(e) => setAllocBookingId(e.target.value)}
                   />
@@ -1299,8 +1398,13 @@ export default function FinancePage() {
                 </div>
                 <Button
                   size="sm"
-                  disabled={allocateMutation.isPending || !allocBookingId.trim() || !allocAmount}
-                  onClick={() => allocateMutation.mutate({ payment: activePayment, bookingId: allocBookingId.trim(), amount: allocAmount })}
+                  disabled={allocateMutation.isPending || (!allocBookingId.trim() && !allocInvoiceId.trim()) || !allocAmount}
+                  onClick={() => allocateMutation.mutate({
+                    payment: activePayment,
+                    bookingId: allocBookingId.trim() || null,
+                    invoiceId: allocInvoiceId.trim() || null,
+                    amount: allocAmount,
+                  })}
                 >
                   Allocate
                 </Button>

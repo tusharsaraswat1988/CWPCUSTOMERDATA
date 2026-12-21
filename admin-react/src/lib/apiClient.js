@@ -1,6 +1,6 @@
 /**
  * CWP React Admin V2 API Client
- * Preserves existing /api (action-based) and /api/v1/* (REST) contracts.
+ * Uses canonical /api/v1/* REST endpoints exclusively (B7-C).
  * Injects X-CSRF-Token from memory or cwp_csrf cookie and coordinates 401/403 lockout.
  */
 
@@ -10,7 +10,7 @@ import {
   extractIstDate as extractIstDateCore,
   shiftIstDate as shiftIstDateCore,
   formatIstDateTime as formatIstDateTimeCore,
-} from './dateTime';
+} from './dateTime.js';
 
 export class ApiError extends Error {
   constructor(message, { status = 0, code = null, data = null, unauthorized = false } = {}) {
@@ -68,68 +68,6 @@ async function parseResponse(res) {
     return JSON.parse(rawText);
   } catch {
     return { success: false, error: rawText || `Unexpected HTTP ${res.status}` };
-  }
-}
-
-/**
- * Legacy/canonical action-based POST /api transport.
- */
-export async function postAction(action, payload = {}, opts = {}) {
-  const bodyObj = { ...(payload || {}), action };
-  const headers = { 'Content-Type': 'application/json' };
-  if (!opts.skipAuth) {
-    const csrf = getCsrfToken();
-    if (csrf) headers['X-CSRF-Token'] = csrf;
-  }
-
-  const controller = opts.signal ? null : new AbortController();
-  const timeoutId = opts.timeoutMs > 0 && controller
-    ? setTimeout(() => controller.abort(), opts.timeoutMs)
-    : null;
-
-  try {
-    const res = await fetch('/api', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers,
-      body: JSON.stringify(bodyObj),
-      signal: opts.signal || (controller ? controller.signal : undefined),
-    });
-
-    const data = await parseResponse(res);
-
-    if (res.status === 401 || data?.unauthorized === true) {
-      if (!opts.skipUnauthorizedHandler) {
-        notifyUnauthorized(data?.error || 'Admin session expired. Please sign in again.');
-      }
-      throw new ApiError(data?.error || `Unauthorized (${res.status})`, {
-        status: res.status,
-        code: data?.code || 'UNAUTHORIZED',
-        data,
-        unauthorized: true,
-      });
-    }
-
-    if (res.status === 403) {
-      throw new ApiError(data?.error || `Forbidden (${res.status})`, {
-        status: res.status,
-        code: data?.code || 'FORBIDDEN',
-        data,
-        unauthorized: false,
-      });
-    }
-
-    if (!res.ok || (data && typeof data === 'object' && !Array.isArray(data) && data.success === false)) {
-      throw new ApiError(data?.error || data?.message || `Operation ${action} failed (${res.status})`, {
-        status: res.status,
-        code: data?.code || null,
-        data,
-      });
-    }
-
-    return data;
-  } finally {
-    if (timeoutId) clearTimeout(timeoutId);
   }
 }
 

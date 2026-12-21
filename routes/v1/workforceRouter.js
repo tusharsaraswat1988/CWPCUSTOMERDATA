@@ -37,6 +37,93 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
   const ops = deps.operationsService || defaultOperations;
 
   // --- Staff PWA Self-Scope (/api/v1/workforce/me/*) ---
+  if (subPath === '/me/attendance' && method === 'GET') {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    const staffId = scope.staffId || authContext.actor.staffCode || authContext.actor.staffId;
+    if (!staffId) return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    const staffAttendanceService = deps.staffAttendanceService || require('../../services/staffAttendanceService');
+    const statusRes = await staffAttendanceService.getStaffAttendanceStatus(staffId);
+    return sendSuccess(res, statusRes);
+  }
+
+  if (subPath === '/me/roster' && method === 'GET') {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    const staffId = scope.staffId || authContext.actor.staffCode || authContext.actor.staffId;
+    if (!staffId) return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    const staffPortalService = deps.staffPortalService || require('../../services/staffPortalService');
+    const staffData = await staffPortalService.getStaffData(staffId);
+    return sendSuccess(res, { ...staffData, unchanged: false });
+  }
+
+  if (subPath === '/me/history' && method === 'GET') {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    const staffId = scope.staffId || authContext.actor.staffCode || authContext.actor.staffId;
+    if (!staffId) return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    const staffPortalService = deps.staffPortalService || require('../../services/staffPortalService');
+    const serviceCategory = query ? (query.get('serviceCategory') || null) : null;
+    const dateFrom = query ? (query.get('dateFrom') || null) : null;
+    const limit = query && query.get('limit') ? Number(query.get('limit')) : 500;
+    const histRes = await staffPortalService.getStaffServiceHistory({ staffId, serviceCategory, dateFrom, limit });
+    return sendSuccess(res, histRes);
+  }
+
+  if (subPath === '/me/dcc-completions' && method === 'POST') {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    const staffId = scope.staffId || authContext.actor.staffCode || authContext.actor.staffId;
+    if (!staffId) return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    const body = await readJsonBody(req);
+    const dccExec = deps.dccExecutionService || require('../../services/dccExecutionService');
+    const result = await dccExec.recordDailyCleanWithPhoto({
+      payload: body,
+      staffCode: staffId,
+      isAdmin: authContext.actorType === 'admin'
+    });
+    return sendSuccess(res, result);
+  }
+
+  if (subPath === '/me/sync-completions' && method === 'POST') {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    const staffId = scope.staffId || authContext.actor.staffCode || authContext.actor.staffId;
+    if (!staffId) return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    const body = await readJsonBody(req);
+    const offlineSyncService = deps.offlineSyncService || require('../../services/offlineSyncService');
+    const mediaUploadService = deps.mediaUploadService || require('../../services/mediaUploadService');
+    const realtimeEventService = deps.realtimeEventService || require('../../services/realtimeEventService');
+    const result = typeof offlineSyncService.processCompletionBatch === 'function'
+      ? await offlineSyncService.processCompletionBatch({
+          staffCodeOrId: staffId,
+          completions: body.completions || [],
+          clientIp: (req && req.headers && req.headers['x-forwarded-for']) ? String(req.headers['x-forwarded-for']).split(',')[0].trim() : (req && req.socket && req.socket.remoteAddress) || 'unknown',
+          uploadPhotoFn: mediaUploadService.uploadToCloudinary
+        })
+      : await offlineSyncService.processSyncBatch(body.completions || [], staffId);
+
+    if (result && Array.isArray(result.results)) {
+      for (const r of result.results) {
+        if (r && r.status === 'synced' && !r.idempotent) {
+          if (r.jobId) {
+            await realtimeEventService.broadcastAuthoritativeSpecialJobEvent('completed', {
+              jobId: r.jobId,
+              logId: r.logId,
+              clientMutationId: r.mutationId,
+              staffCode: staffId,
+              isStaffAction: true
+            });
+          } else if (r.logId) {
+            await realtimeEventService.broadcastAuthoritativeDailyCleanEvent(r.status === 'car_not_present' ? 'car_not_present' : 'completed', {
+              logId: r.logId,
+              clientMutationId: r.mutationId,
+              staffCode: staffId,
+              serviceDate: r.serviceDate,
+              isStaffAction: true
+            });
+          }
+        }
+      }
+    }
+    return sendSuccess(res, result);
+  }
+
   if (subPath === '/me/geofence-status' && method === 'GET') {
     orgScopeService.assertPermission(scope, 'ops.attendance.self');
     const staffId = scope.staffId || authContext.actor.staffId;
@@ -121,12 +208,102 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     return sendSuccess(res, { assignment: updated });
   }
 
+  // B6-B/D: Staff-scoped Solar Visits (no financial data exposed; strict IDOR)
+  if (method === 'GET' && subPath === '/me/solar-visits') {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    const staffId = scope.staffId || authContext.actor.staffId;
+    if (!staffId) {
+      return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    }
+    if (!usePg) return sendSuccess(res, { visits: [] });
+    const r = await db.query(
+      `SELECT wo.id, wo.contract_id, wo.contract_visit_number, wo.scheduled_date, wo.scheduled_time,
+              wo.work_status, wo.rescheduled_from_date, wo.reschedule_reason, wo.outcome_notes,
+              wo.completed_at,
+              c.contract_number, c.panel_count_snapshot,
+              cust.name AS customer_name, cust.phone AS customer_phone,
+              si.site_label, si.panel_count AS current_panel_count, si.kw_load,
+              loc.label AS location_label, loc.address_text, loc.google_maps_url
+       FROM public.work_occurrences wo
+       JOIN public.contracts c ON c.id = wo.contract_id
+       JOIN public.customers cust ON cust.id = wo.customer_id
+       LEFT JOIN public.solar_installations si ON si.id = wo.solar_installation_id
+       LEFT JOIN public.service_locations loc ON loc.id = si.location_id
+       WHERE wo.assigned_staff_id = $1
+         AND c.contract_type = 'solar_amc'
+       ORDER BY wo.scheduled_date ASC, wo.contract_visit_number ASC
+       LIMIT 100`,
+      [staffId]
+    );
+    return sendSuccess(res, { visits: r.rows, persistenceMode: 'postgresql' });
+  }
+
+  const meSolarMatch = subPath.match(/^\/me\/solar-visits\/([^/]+)\/(complete|outcome)$/);
+  if (method === 'POST' && meSolarMatch) {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    const staffId = scope.staffId || authContext.actor.staffId;
+    if (!staffId) {
+      return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    }
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const visitId = decodeURIComponent(meSolarMatch[1]);
+    const action = meSolarMatch[2];
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const { createSolarContractLifecycleService } = require('../../services/solarContractLifecycleService');
+    const solarLifecycle = createSolarContractLifecycleService({ db });
+
+    const assertStaffOwnsVisit = (occ) => {
+      if (String(occ.assigned_staff_id || '') !== String(staffId)) {
+        const err = new Error('Forbidden: Solar visit is not assigned to you');
+        err.statusCode = 403;
+        err.code = 'STAFF_IDOR_FORBIDDEN';
+        throw err;
+      }
+    };
+
+    if (action === 'complete') {
+      const data = await solarLifecycle.completeVisit({
+        workOccurrenceId: visitId,
+        completionProof: body.completionProof,
+        inspection: body.inspection || {},
+        performedAddonIds: body.performedAddonIds || [],
+        idempotencyKey: (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null,
+        actor: actorName,
+        assertScope: assertStaffOwnsVisit
+      });
+      return sendSuccess(res, data);
+    }
+    const data = await solarLifecycle.markVisitOutcome({
+      workOccurrenceId: visitId,
+      outcome: body.outcome,
+      notes: body.notes || null,
+      actor: actorName,
+      assertScope: assertStaffOwnsVisit
+    });
+    return sendSuccess(res, data);
+  }
+
   if (method === 'POST' && subPath === '/me/attendance/checkin') {
     orgScopeService.assertPermission(scope, 'ops.attendance.self');
     const body = await readJsonBody(req);
     const staffId = scope.staffId || authContext.actor.staffId;
     if (!staffId) {
       return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    }
+    if (body.photoBase64) {
+      const staffAttendanceService = deps.staffAttendanceService || require('../../services/staffAttendanceService');
+      const mediaUploadService = deps.mediaUploadService || require('../../services/mediaUploadService');
+      const result = await staffAttendanceService.submitStaffCheckIn({
+        staffId,
+        photoBase64: body.photoBase64,
+        mimeType: body.mimeType || 'image/jpeg',
+        latitude: body.latitude ?? body.lat ?? null,
+        longitude: body.longitude ?? body.lng ?? null,
+        accuracyMeters: body.accuracyMeters ?? null,
+        deviceId: body.deviceId || authContext.actor?.deviceId || null,
+        uploadPhotoFn: mediaUploadService.uploadToCloudinary
+      });
+      return sendSuccess(res, result);
     }
     if (usePg) {
       const record = await wfPg.checkIn({
@@ -162,6 +339,22 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     const staffId = scope.staffId || authContext.actor.staffId;
     if (!staffId) {
       return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    }
+    if (body.photoBase64) {
+      const staffAttendanceService = deps.staffAttendanceService || require('../../services/staffAttendanceService');
+      const mediaUploadService = deps.mediaUploadService || require('../../services/mediaUploadService');
+      const result = await staffAttendanceService.submitStaffCheckOut({
+        staffId,
+        photoBase64: body.photoBase64,
+        mimeType: body.mimeType || 'image/jpeg',
+        latitude: body.latitude ?? body.lat ?? null,
+        longitude: body.longitude ?? body.lng ?? null,
+        accuracyMeters: body.accuracyMeters ?? null,
+        deviceId: body.deviceId || authContext.actor?.deviceId || null,
+        outsideConfirmed: Boolean(body.outsideConfirmed),
+        uploadPhotoFn: mediaUploadService.uploadToCloudinary
+      });
+      return sendSuccess(res, result);
     }
     if (usePg) {
       const record = await wfPg.checkOut({
@@ -214,6 +407,66 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     }
     const created = wf.registerStaff({ ...body, actor: actorName, scope });
     return sendSuccess(res, created, 201);
+  }
+
+  if (method === 'POST' && subPath === '/staff/save') {
+    orgScopeService.assertPermission(scope, 'staff.manage');
+    const body = await readJsonBody(req);
+    const staffData = body.staffData || body;
+    const adminService = deps.adminService || require('../../services/adminService');
+    const result = await adminService.saveStaffMember(staffData, actorName);
+    if (!result || result.success === false) {
+      return sendError(res, result?.error || 'Failed to save staff member.', result?.statusCode || 400, 'SAVE_FAILED');
+    }
+    return sendSuccess(res, result);
+  }
+
+  if (method === 'POST' && subPath.startsWith('/staff/') && subPath.endsWith('/reset-pin')) {
+    orgScopeService.assertPermission(scope, 'staff.pin.reset');
+    const staffId = decodeURIComponent(subPath.slice('/staff/'.length, -'/reset-pin'.length));
+    const body = await readJsonBody(req);
+    const authService = deps.authService || require('../../services/authService');
+    const result = await authService.resetStaffPin(staffId, body.newPin, actorName);
+    if (!result || result.success === false) {
+      return sendError(res, result?.error || 'Failed to reset PIN.', result?.statusCode || 400, 'PIN_RESET_FAILED');
+    }
+    return sendSuccess(res, result);
+  }
+
+  if (method === 'POST' && subPath.startsWith('/staff/') && subPath.endsWith('/unlock')) {
+    orgScopeService.assertPermission(scope, 'staff.manage');
+    const staffId = decodeURIComponent(subPath.slice('/staff/'.length, -'/unlock'.length));
+    const authService = deps.authService || require('../../services/authService');
+    const result = await authService.unlockStaff(staffId, actorName);
+    if (!result || result.success === false) {
+      return sendError(res, result?.error || 'Failed to unlock staff.', result?.statusCode || 400, 'UNLOCK_FAILED');
+    }
+    return sendSuccess(res, result);
+  }
+
+  if (method === 'GET' && subPath.startsWith('/staff/') && subPath.endsWith('/history')) {
+    orgScopeService.assertPermission(scope, 'workforce.staff.read');
+    const staffId = decodeURIComponent(subPath.slice('/staff/'.length, -'/history'.length));
+    const staffPortalService = deps.staffPortalService || require('../../services/staffPortalService');
+    const serviceCategory = query ? (query.get('serviceCategory') || null) : null;
+    const dateFrom = query ? (query.get('dateFrom') || null) : null;
+    const limit = query && query.get('limit') ? Number(query.get('limit')) : 25;
+    const histRes = await staffPortalService.getStaffServiceHistory({ staffId, serviceCategory, dateFrom, limit });
+    return sendSuccess(res, histRes);
+  }
+
+  if (method === 'GET' && subPath === '/designations') {
+    orgScopeService.assertPermission(scope, 'workforce.staff.read');
+    const adminService = deps.adminService || require('../../services/adminService');
+    const designations = await adminService.getDesignationsList();
+    return sendSuccess(res, { designations });
+  }
+
+  if (method === 'GET' && subPath === '/hierarchy') {
+    orgScopeService.assertPermission(scope, 'workforce.staff.read');
+    const adminService = deps.adminService || require('../../services/adminService');
+    const hierarchy = await adminService.getStaffHierarchy();
+    return sendSuccess(res, hierarchy);
   }
 
   if (method === 'GET' && subPath.startsWith('/staff/') && subPath.endsWith('/kyc')) {
@@ -446,6 +699,187 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     }
     const workload = ops.getWorkloadSummary(params);
     return sendSuccess(res, { workload });
+  }
+
+  // -------------------------------------------------------------------------
+  // B6-C: Weekly-Off Roster, Substitutions & Training Sessions
+  // -------------------------------------------------------------------------
+  if (method === 'GET' && subPath === '/weekly-off-roster') {
+    orgScopeService.assertPermission(scope, 'workforce.staff.read');
+    if (!usePg) return sendSuccess(res, { roster: [] });
+    const staffId = query && query.get('staffId');
+    const businessUnitId = query && query.get('businessUnitId');
+    const params = [];
+    const where = [];
+    if (staffId) { params.push(staffId); where.push(`w.staff_id = $${params.length}`); }
+    if (businessUnitId) { params.push(businessUnitId); where.push(`s.business_unit_id = $${params.length}`); }
+    if (!scope.isSuperadmin && scope.businessUnitIds && scope.businessUnitIds.size > 0) {
+      params.push(Array.from(scope.businessUnitIds));
+      where.push(`s.business_unit_id = ANY($${params.length}::uuid[])`);
+    }
+    const r = await db.query(
+      `SELECT w.*, s.name AS staff_name, s.staff_code, s.business_unit_id
+       FROM public.staff_weekly_off_schedules w
+       JOIN public.staff s ON s.id = w.staff_id
+       ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+       ORDER BY w.effective_from DESC, s.staff_code ASC
+       LIMIT 200`,
+      params
+    );
+    return sendSuccess(res, { roster: r.rows });
+  }
+
+  if (method === 'POST' && subPath === '/weekly-off-roster') {
+    orgScopeService.assertPermission(scope, 'workforce.attendance.override');
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    if (!body.staffId || !Array.isArray(body.weeklyOffDays) || !body.effectiveFrom) {
+      return sendError(res, 'staffId, weeklyOffDays[], and effectiveFrom are required', 400, 'VALIDATION_ERROR');
+    }
+    const stRes = await db.query(`SELECT id, business_unit_id FROM public.staff WHERE id = $1 LIMIT 1`, [body.staffId]);
+    if (!stRes.rows[0]) return sendError(res, 'Staff not found', 404, 'NOT_FOUND');
+    if (stRes.rows[0].business_unit_id) orgScopeService.assertBusinessUnitAccess(scope, stRes.rows[0].business_unit_id);
+
+    const ins = await db.query(
+      `INSERT INTO public.staff_weekly_off_schedules (
+         staff_id, shift_id, weekly_off_days, effective_from, effective_to, created_by
+       ) VALUES ($1, $2, $3::int[], $4::date, $5::date, $6)
+       RETURNING *`,
+      [
+        body.staffId,
+        body.shiftId || null,
+        body.weeklyOffDays.map(Number),
+        String(body.effectiveFrom).slice(0, 10),
+        body.effectiveTo ? String(body.effectiveTo).slice(0, 10) : null,
+        actorName
+      ]
+    );
+    return sendSuccess(res, { schedule: ins.rows[0] }, 201);
+  }
+
+  if (method === 'GET' && subPath === '/weekly-off-substitutions') {
+    orgScopeService.assertPermission(scope, 'workforce.staff.read');
+    if (!usePg) return sendSuccess(res, { substitutions: [] });
+    const staffId = query && query.get('staffId');
+    const params = [];
+    const where = [];
+    if (staffId) { params.push(staffId); where.push(`sub.staff_id = $${params.length}`); }
+    const r = await db.query(
+      `SELECT sub.*, s.name AS staff_name, s.staff_code
+       FROM public.staff_weekly_off_substitutions sub
+       JOIN public.staff s ON s.id = sub.staff_id
+       ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+       ORDER BY sub.original_off_date DESC
+       LIMIT 200`,
+      params
+    );
+    return sendSuccess(res, { substitutions: r.rows });
+  }
+
+  if (method === 'POST' && subPath === '/weekly-off-substitutions') {
+    orgScopeService.assertPermission(scope, 'workforce.attendance.override');
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    if (!body.staffId || !body.originalOffDate || !body.substituteOffDate || !String(body.reason || '').trim()) {
+      return sendError(res, 'staffId, originalOffDate, substituteOffDate, and reason are required', 400, 'VALIDATION_ERROR');
+    }
+    const ins = await db.query(
+      `INSERT INTO public.staff_weekly_off_substitutions (
+         staff_id, original_off_date, substitute_off_date, reason, authorized_by
+       ) VALUES ($1, $2::date, $3::date, $4, $5)
+       ON CONFLICT (staff_id, original_off_date) DO UPDATE
+         SET substitute_off_date = EXCLUDED.substitute_off_date,
+             reason = EXCLUDED.reason,
+             authorized_by = EXCLUDED.authorized_by
+       RETURNING *`,
+      [
+        body.staffId,
+        String(body.originalOffDate).slice(0, 10),
+        String(body.substituteOffDate).slice(0, 10),
+        String(body.reason).trim(),
+        actorName
+      ]
+    );
+    return sendSuccess(res, { substitution: ins.rows[0] }, 201);
+  }
+
+  if (method === 'GET' && subPath === '/training-sessions-v2') {
+    orgScopeService.assertPermission(scope, 'workforce.staff.read');
+    if (!usePg) return sendSuccess(res, { sessions: [] });
+    const businessUnitId = query && query.get('businessUnitId');
+    const params = [];
+    const where = [];
+    if (businessUnitId) { params.push(businessUnitId); where.push(`ts.business_unit_id = $${params.length}`); }
+    const r = await db.query(
+      `SELECT ts.*,
+              COALESCE((
+                SELECT jsonb_agg(jsonb_build_object(
+                  'id', ta.id, 'staff_id', ta.staff_id, 'staff_name', st.name, 'attendance_status', ta.attendance_status
+                ))
+                FROM public.training_attendance ta
+                JOIN public.staff st ON st.id = ta.staff_id
+                WHERE ta.training_session_id = ts.id
+              ), '[]'::jsonb) AS attendees
+       FROM public.training_sessions ts
+       ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+       ORDER BY ts.training_date DESC
+       LIMIT 100`,
+      params
+    );
+    return sendSuccess(res, { sessions: r.rows });
+  }
+
+  if (method === 'POST' && subPath === '/training-sessions-v2') {
+    orgScopeService.assertPermission(scope, 'workforce.attendance.override');
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    if (!body.businessUnitId || !body.title || !body.trainingDate) {
+      return sendError(res, 'businessUnitId, title, and trainingDate are required', 400, 'VALIDATION_ERROR');
+    }
+    orgScopeService.assertBusinessUnitAccess(scope, body.businessUnitId);
+    const ins = await db.query(
+      `INSERT INTO public.training_sessions (
+         business_unit_id, city_id, title, training_date, start_time, end_time,
+         pay_treatment, stipend_amount, notes, created_by
+       ) VALUES ($1, $2, $3, $4::date, $5, $6, $7, $8, $9, $10)
+       RETURNING *`,
+      [
+        body.businessUnitId,
+        body.cityId || null,
+        String(body.title).trim(),
+        String(body.trainingDate).slice(0, 10),
+        body.startTime || null,
+        body.endTime || null,
+        body.payTreatment || 'paid_full',
+        Number(body.stipendAmount || 0),
+        body.notes || null,
+        actorName
+      ]
+    );
+    return sendSuccess(res, { session: ins.rows[0] }, 201);
+  }
+
+  const trainAttMatch = subPath.match(/^\/training-sessions-v2\/([^/]+)\/attendance$/);
+  if (method === 'POST' && trainAttMatch) {
+    orgScopeService.assertPermission(scope, 'workforce.attendance.override');
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const sessionId = decodeURIComponent(trainAttMatch[1]);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    if (!body.staffId || !body.attendanceStatus) {
+      return sendError(res, 'staffId and attendanceStatus are required', 400, 'VALIDATION_ERROR');
+    }
+    const ins = await db.query(
+      `INSERT INTO public.training_attendance (
+         training_session_id, staff_id, attendance_status, marked_by, marked_at
+       ) VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP)
+       ON CONFLICT (training_session_id, staff_id) DO UPDATE
+         SET attendance_status = EXCLUDED.attendance_status,
+             marked_by = EXCLUDED.marked_by,
+             marked_at = CURRENT_TIMESTAMP
+       RETURNING *`,
+      [sessionId, body.staffId, body.attendanceStatus, actorName]
+    );
+    return sendSuccess(res, { attendance: ins.rows[0] });
   }
 
   return false;

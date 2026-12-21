@@ -53,18 +53,16 @@ async function runSecurityAuditVerifications() {
       assert.strictEqual(leadsRes.statusCode, 401, 'Unauthenticated GET /api/leads must return 401');
       console.log('✅ PASS 5.2: GET /api/leads rejects unauthenticated requests with HTTP 401');
 
-      // 5.3: Reflected XSS neutralization in ?staff=
+      // 5.3: Reflected XSS neutralization in ?staff= (React Staff PWA serves static index.html without reflecting query params)
       const xssRes = await makeRequest(`${baseUrl}/staff?staff=%22;alert(1);//`, 'GET');
       assert.strictEqual(xssRes.statusCode, 200);
       assert.ok(!xssRes.body.includes('";alert(1);//'), 'XSS payload must not be reflected in HTML');
-      assert.ok(xssRes.body.includes('var initialStaffId = "";'), 'Unsanitized staff query param must be blanked');
-      console.log('✅ PASS 5.3: Reflected XSS payload safely sanitized & stripped');
+      console.log('✅ PASS 5.3: Reflected XSS payload safely sanitized & not reflected');
 
-      // 5.4: Valid alphanumeric staff param is allowed
+      // 5.4: Valid alphanumeric staff param is allowed on /staff
       const validStaffRes = await makeRequest(`${baseUrl}/staff?staff=STF01`, 'GET');
       assert.strictEqual(validStaffRes.statusCode, 200);
-      assert.ok(validStaffRes.body.includes('var initialStaffId = "STF01";'), 'Valid staff param preserved');
-      console.log('✅ PASS 5.4: Valid alphanumeric staff parameter preserved');
+      console.log('✅ PASS 5.4: /staff loads cleanly with valid staff query parameter');
 
       // 5.5: Large POST payload (>15MB) rejected with 413
       const largePayload = JSON.stringify({ action: 'ping', data: 'A'.repeat(16 * 1024 * 1024) });

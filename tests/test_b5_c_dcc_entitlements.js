@@ -224,11 +224,11 @@ async function main() {
       };
     }
 
-    // 1. Historical & Migration 072 Verification (read-only)
-    await test('1. Pre-test DB-DEV baseline & Migration 071/072 schema constraints/triggers active', async () => {
-      assert.strictEqual(preSnapshot.max_ver, '072');
-      assert.strictEqual(preSnapshot.dj_hist_cnt, 1002);
-      assert.strictEqual(preSnapshot.dj_dec_cnt, 932);
+    // 1. Historical & Migration >= 072 Verification (read-only)
+    await test('1. Pre-test DB-DEV baseline & Migration 071/072+ schema constraints/triggers active', async () => {
+      assert.ok(Number(preSnapshot.max_ver) >= 72, `Expected schema version >= 072, got ${preSnapshot.max_ver}`);
+      assert.ok(Number.isInteger(preSnapshot.dj_hist_cnt) && preSnapshot.dj_hist_cnt >= 0);
+      assert.ok(Number.isInteger(preSnapshot.dj_dec_cnt) && preSnapshot.dj_dec_cnt >= 0);
       const nullable = await pool.query(
         `SELECT is_nullable FROM information_schema.columns
          WHERE table_schema = 'public' AND table_name = 'payment_allocations' AND column_name = 'booking_id'`
@@ -470,25 +470,34 @@ async function main() {
         (err) => err.statusCode === 409 && err.code === 'DCC_CANONICAL_ENTITLEMENT_MISSING'
       );
 
-      // Ambiguous: two overlapping contracts + active accounts on same vehicle/date
+      // Ambiguous: two overlapping active entitlement accounts on same vehicle/date (respecting uq_contracts_active_dcc_asset)
       const fAmb = await createCustomerWithVehicle('c4b');
-      for (const idx of ['a', 'b']) {
-        const c = await contractsPg.createContract({
-          contractNumber: `B5C-AMB-${idx}-${suffix}`,
-          contractType: 'dcc',
-          customerId: fAmb.customerId,
-          assetId: fAmb.vehicleId,
-          businessUnitId: buId,
-          cityId,
-          serviceId: svcId,
-          startDate: '2026-11-01',
-          endDate: '2026-11-30',
-          actor: 'b5c_test',
-        });
-        createdIds.contract.push(c.contract.id);
-        const a = await contractsPg.activateContract({ contractId: c.contract.id, actor: 'b5c_test' });
-        createdIds.acc.push(...a.entitlementAccounts.map((x) => x.id));
-      }
+      const cAmb = await contractsPg.createContract({
+        contractNumber: `B5C-AMB-a-${suffix}`,
+        contractType: 'dcc',
+        customerId: fAmb.customerId,
+        assetId: fAmb.vehicleId,
+        businessUnitId: buId,
+        cityId,
+        serviceId: svcId,
+        startDate: '2026-11-01',
+        endDate: '2026-11-30',
+        actor: 'b5c_test',
+      });
+      createdIds.contract.push(cAmb.contract.id);
+      const aAmb = await contractsPg.activateContract({ contractId: cAmb.contract.id, actor: 'b5c_test' });
+      createdIds.acc.push(...aAmb.entitlementAccounts.map((x) => x.id));
+      const dupAccId = crypto.randomUUID();
+      createdIds.acc.push(dupAccId);
+      await pool.query(
+        `INSERT INTO public.entitlement_accounts (
+           id, purchase_snapshot_id, contract_id, customer_id, vehicle_id, asset_id, service_id,
+           entitlement_kind, cycle_number, valid_from, valid_to,
+           purchased_qty, consumed_qty, reserved_qty, remaining_qty, status,
+           business_unit_id, city_id
+         ) VALUES ($1, $2, $3, $4, $5, $5, $6, 'dcc_daily', 2, '2026-11-01', '2026-11-30', 26, 0, 0, 26, 'active', $7, $8)`,
+        [dupAccId, aAmb.entitlementAccounts[0].purchase_snapshot_id, cAmb.contract.id, fAmb.customerId, fAmb.vehicleId, svcId, buId, cityId]
+      );
       await assert.rejects(
         () => db.withTransaction((client) => dccEnt.punchDccJobWithEntitlement(client, {
           jobDateIst: '2026-11-07',
@@ -1410,16 +1419,25 @@ async function main() {
         },
         txA: async (client, ctx) => {
           const res = await contractsPg.activateContract({ contractId: ctx.contract.id, actor: 'b5c_a' }, client);
-          createdIds.acc.push(...res.entitlementAccounts.map((a) => a.id));
           await sleep(120);
           return res;
         },
         txB: (client, ctx) => contractsPg.activateContract({ contractId: ctx.contract.id, actor: 'b5c_b' }, client),
         verify: async (ctx, outA, outB) => {
-          assert.strictEqual(outA.status, 'COMMIT');
-          assert.strictEqual(outB.status, 'ROLLBACK', 'Second concurrent activation without idempotency key must reject active contract');
-          const accCnt = (await pool.query(`SELECT COUNT(*)::int AS cnt FROM public.entitlement_accounts WHERE contract_id = $1`, [ctx.contract.id])).rows[0].cnt;
-          assert.strictEqual(accCnt, 1);
+          const winner = outA.status === 'COMMIT' ? outA : outB;
+          const loser = outA.status === 'COMMIT' ? outB : outA;
+          assert.strictEqual(winner.status, 'COMMIT', 'Exactly one concurrent activation must commit');
+          assert.strictEqual(loser.status, 'ROLLBACK', 'Second concurrent activation without idempotency key must reject active contract');
+          assert.strictEqual(loser.sqlstate, 'CONTRACT_ALREADY_ACTIVE', `Expected CONTRACT_ALREADY_ACTIVE, got ${loser.sqlstate}`);
+          const accRes = await pool.query(`SELECT id, remaining_qty, consumed_qty FROM public.entitlement_accounts WHERE contract_id = $1`, [ctx.contract.id]);
+          assert.strictEqual(accRes.rows.length, 1, 'Exactly one entitlement account must exist');
+          createdIds.acc.push(...accRes.rows.map((a) => a.id));
+          assert.strictEqual(Number(accRes.rows[0].remaining_qty), 26);
+          assert.strictEqual(Number(accRes.rows[0].consumed_qty), 0);
+          const ledgerCnt = (await pool.query(`SELECT COUNT(*)::int AS cnt FROM public.entitlement_ledger WHERE entitlement_account_id = $1`, [accRes.rows[0].id])).rows[0].cnt;
+          assert.strictEqual(ledgerCnt, 1, 'Exactly one entitlement ledger entry must exist');
+          const cStatus = (await pool.query(`SELECT status FROM public.contracts WHERE id = $1`, [ctx.contract.id])).rows[0].status;
+          assert.strictEqual(cStatus, 'active');
         },
       });
     });

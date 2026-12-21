@@ -232,9 +232,8 @@ async function runTests() {
       }
     }
 
-    // Confirm Vanilla ui-lab implementation was NOT deleted
-    const vanillaHtml = fs.readFileSync(path.join(ROOT, 'public', 'admin-v2', 'index.html'), 'utf8');
-    assert.ok(vanillaHtml.includes('id="v2View_ui-lab"'), 'Vanilla ui-lab implementation must remain intact');
+    // B7-C: Vanilla public/admin-v2 has been retired; React Admin serves /admin
+    assert.ok(!fs.existsSync(path.join(ROOT, 'public', 'admin-v2', 'index.html')), 'Legacy public/admin-v2/index.html must be retired in B7-C');
 
     // Confirm AdminShell & App share the exact same ROUTE_REGISTRY permission checks
     const shellSrc = fs.readFileSync(path.join(ROOT, 'admin-react', 'src', 'shell', 'AdminShell.jsx'), 'utf8');
@@ -247,26 +246,30 @@ async function runTests() {
     const { ROUTE_REGISTRY } = parseRouteRegistryFromSource();
     const visibleFor = (role) => ROUTE_REGISTRY.filter((r) => hasRoutePerm(role, r.permission)).map((r) => r.id);
 
+    // Route Registry includes 13 routes: 'routes' (/routes, ['ops.routes.manage', 'ops.work.verify'])
+    // was added as a dedicated Route Planning module under Bookings & Operations.
+    // Superadmin, BU Admin, City Manager, Supervisor, and Team Lead hold at least one of those
+    // D-17 permissions; Finance Admin, Cleaner, Field Staff, and Customer do not.
     assert.deepStrictEqual(visibleFor('superadmin'), [
       'dashboard', 'customers', 'leads', 'catalogue', 'pricing', 'contracts',
-      'bookings', 'operations', 'staff', 'finance', 'payroll', 'security'
+      'bookings', 'routes', 'operations', 'staff', 'finance', 'payroll', 'security'
     ]);
     assert.deepStrictEqual(visibleFor('business_unit_admin'), [
       'dashboard', 'customers', 'leads', 'catalogue', 'pricing', 'contracts',
-      'bookings', 'operations', 'staff', 'payroll'
+      'bookings', 'routes', 'operations', 'staff', 'payroll'
     ]);
     assert.deepStrictEqual(visibleFor('city_manager'), [
       'dashboard', 'customers', 'leads', 'catalogue', 'pricing', 'contracts',
-      'bookings', 'operations', 'staff', 'payroll'
+      'bookings', 'routes', 'operations', 'staff', 'payroll'
     ]);
     assert.deepStrictEqual(visibleFor('finance_admin'), [
       'dashboard', 'customers', 'contracts', 'finance', 'payroll'
     ]);
     assert.deepStrictEqual(visibleFor('supervisor'), [
-      'dashboard', 'leads', 'contracts', 'operations', 'staff'
+      'dashboard', 'leads', 'contracts', 'routes', 'operations', 'staff'
     ]);
     assert.deepStrictEqual(visibleFor('team_lead'), [
-      'dashboard', 'leads', 'contracts', 'operations', 'staff'
+      'dashboard', 'leads', 'contracts', 'routes', 'operations', 'staff'
     ]);
     assert.deepStrictEqual(visibleFor('cleaner'), []);
     assert.deepStrictEqual(visibleFor('field_staff'), []);

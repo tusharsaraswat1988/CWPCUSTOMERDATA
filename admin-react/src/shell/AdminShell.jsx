@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation } from 'wouter';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../lib/authContext';
-import { postAction, restRequest, formatIstDateTime } from '../lib/apiClient';
+import { restRequest, formatIstDateTime } from '../lib/apiClient';
 import { NAV_GROUPS, ROUTE_REGISTRY } from './routeRegistry';
 import { Button, Dialog, Drawer, Input, StatusBadge, useToast } from '../components/ui';
 
@@ -121,8 +121,8 @@ export function AdminShell({ activeRoute, children }) {
     setSearching(true);
     try {
       const [custRes, leadRes] = await Promise.all([
-        canSearchCustomers ? postAction('getAllCustomers', {}).catch(() => ({ customers: [] })) : Promise.resolve({ customers: [] }),
-        canSearchLeads ? postAction('getLeads', {}).catch(() => ({ leads: [] })) : Promise.resolve({ leads: [] }),
+        canSearchCustomers ? restRequest('/api/v1/crm/customers').catch(() => ({ customers: [] })) : Promise.resolve({ customers: [] }),
+        canSearchLeads ? restRequest('/api/v1/crm/leads').catch(() => ({ leads: [] })) : Promise.resolve({ leads: [] }),
       ]);
       const customers = canSearchCustomers
         ? (custRes.customers || custRes.data || [])

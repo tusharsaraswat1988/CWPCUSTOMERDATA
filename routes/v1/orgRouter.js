@@ -250,6 +250,74 @@ async function handleOrgRoute({ method, subPath, query, req, res, authContext, d
     }
   }
 
+  // --- Operational Settings (getAdminSettings / saveAdminSettings parity) ---
+  if (method === 'GET' && subPath === '/settings') {
+    orgScopeService.assertPermission(scope, 'org.read');
+    const settingsRepo = deps.settingsRepo || require('../../db/repositories').settings;
+    try {
+      const allSettings = (settingsRepo && typeof settingsRepo.getAllAppSettings === 'function')
+        ? await settingsRepo.getAllAppSettings()
+        : {};
+      const rawH = allSettings.auto_verify_hours;
+      const parsedH = (rawH && typeof rawH === 'object') ? Number(rawH.hours ?? rawH.value ?? 24) : Number(rawH ?? 24);
+      const effectiveHours = (Number.isFinite(parsedH) && parsedH > 0) ? parsedH : 24;
+      return sendSuccess(res, { settings: { ...allSettings, auto_verify_hours: effectiveHours } });
+    } catch (_) {
+      return sendSuccess(res, { settings: { auto_verify_hours: 24 } });
+    }
+  }
+
+  if (method === 'PUT' && subPath === '/settings') {
+    orgScopeService.assertPermission(scope, 'admin.users.manage');
+    const body = req ? await readJsonBody(req) : {};
+    const hours = Number(body.auto_verify_hours);
+    if (!Number.isFinite(hours) || hours <= 0 || hours > 720) {
+      return sendError(res, 'auto_verify_hours must be between 1 and 720', 400, 'VALIDATION_ERROR');
+    }
+    const settingsRepo = deps.settingsRepo || require('../../db/repositories').settings;
+    if (settingsRepo && typeof settingsRepo.setAppSetting === 'function') {
+      await settingsRepo.setAppSetting('auto_verify_hours', hours, scope.username || 'admin');
+    }
+    return sendSuccess(res, { settings: { auto_verify_hours: hours } });
+  }
+
+  // --- Audit Logs (getAuditLogs parity) ---
+  if (method === 'GET' && subPath === '/audit-logs') {
+    const entityType = query ? (query.get('entityType') || null) : null;
+    const entityId = query ? (query.get('entityId') || null) : null;
+    const rawLimit = query ? Number(query.get('limit') || 100) : 100;
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 500) : 100;
+
+    if (entityType === 'customer' && entityId) {
+      orgScopeService.assertPermission(scope, 'crm.customers.read');
+      if (!scope.isSuperadmin) {
+        const custRepo = deps.customersRepo || require('../../db/repositories').customers;
+        const existing = custRepo && typeof custRepo.findById === 'function'
+          ? await custRepo.findById(String(entityId).trim())
+          : null;
+        if (existing) {
+          const missingBu = scope.businessUnitIds && scope.businessUnitIds.size > 0 && !existing.business_unit_id;
+          const missingCity = scope.role === 'city_manager' && !existing.city_id;
+          if (missingBu || missingCity) {
+            return sendError(res, 'Forbidden: Customer is outside your assigned organizational scope', 403, 'ORG_SCOPE_DENIED');
+          }
+          orgScopeService.assertPermission(scope, 'crm.customers.read', {
+            businessUnitId: existing.business_unit_id || null,
+            cityId: existing.city_id || null
+          });
+        }
+      }
+    } else {
+      orgScopeService.assertPermission(scope, 'org.read');
+    }
+
+    const auditRepo = deps.auditLogsRepo || require('../../db/repositories').auditLogs;
+    const logs = (auditRepo && typeof auditRepo.queryLogs === 'function')
+      ? await auditRepo.queryLogs({ entityType, entityId, limit })
+      : [];
+    return sendSuccess(res, { logs });
+  }
+
   return false;
 }
 

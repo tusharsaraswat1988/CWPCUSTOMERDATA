@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useSearch } from 'wouter';
 import {
-  postAction,
   restRequest,
   formatCurrency,
   formatIstDate,
@@ -284,68 +283,72 @@ export default function BookingsPage() {
   // Primary Data Queries
   const bookingsQuery = useQuery({
     queryKey: ['bookings'],
-    queryFn: () => postAction('getBookings', {}),
+    queryFn: () => restRequest('/api/v1/bookings'),
     staleTime: 25_000,
   });
 
   const bookingsRegistryQuery = useQuery({
     queryKey: ['bookings', 'registry', categoryFilter],
-    queryFn: () => postAction('getBookings', categoryFilter !== 'all' ? { category: categoryFilter } : {}),
+    queryFn: () =>
+      restRequest(
+        `/api/v1/bookings${categoryFilter !== 'all' ? `?category=${encodeURIComponent(categoryFilter)}` : ''}`
+      ),
     staleTime: 25_000,
   });
 
   const jobsQuery = useQuery({
     queryKey: ['special-jobs', 'bookings-view'],
-    queryFn: () => postAction('getSpecialJobs', {}),
+    queryFn: () => restRequest('/api/v1/bookings/special-jobs'),
     staleTime: 25_000,
   });
 
   const unassignedDccQuery = useQuery({
     queryKey: ['unassigned-dcc-vehicles'],
-    queryFn: () => postAction('getUnassignedDccVehicles', {}),
+    queryFn: () => restRequest('/api/v1/ops/routes/unassigned-vehicles'),
     staleTime: 30_000,
   });
 
   const staffQuery = useQuery({
     queryKey: ['staff-list', 'active'],
-    queryFn: () => postAction('getStaffList', { activeOnly: true }),
+    queryFn: () => restRequest('/api/v1/workforce/staff?status=active'),
     staleTime: 120_000,
   });
 
   const packagesQuery = useQuery({
     queryKey: ['package-catalog'],
-    queryFn: () => postAction('getPackageCatalog', {}),
+    queryFn: () => restRequest('/api/v1/catalogue/packages'),
     staleTime: 120_000,
   });
 
   const servicesQuery = useQuery({
     queryKey: ['services-catalog'],
-    queryFn: () => postAction('getServices', {}),
+    queryFn: () => restRequest('/api/v1/catalogue/services'),
     staleTime: 120_000,
   });
 
   const customersQuery = useQuery({
     queryKey: ['customers', 'booking-picker'],
-    queryFn: () => postAction('getAllCustomers', {}),
+    queryFn: () => restRequest('/api/v1/crm/customers'),
     enabled: canReadCustomers && createOpen,
     staleTime: 60_000,
   });
 
   const createCustomerProfileQuery = useQuery({
     queryKey: ['customer-profile', createForm.customerId],
-    queryFn: () => postAction('getCustomerProfile', { customerId: createForm.customerId }),
+    queryFn: () => restRequest(`/api/v1/crm/customers/${encodeURIComponent(createForm.customerId)}/profile`),
     enabled: canReadCustomers && createOpen && Boolean(createForm.customerId),
   });
 
   const selectedCustomerProfileQuery = useQuery({
     queryKey: ['customer-profile', selectedBooking?.customer_id],
-    queryFn: () => postAction('getCustomerProfile', { customerId: selectedBooking.customer_id }),
+    queryFn: () => restRequest(`/api/v1/crm/customers/${encodeURIComponent(selectedBooking.customer_id)}/profile`),
     enabled: canReadCustomers && Boolean(selectedBooking?.customer_id),
   });
 
   const cancelPreviewQuery = useQuery({
     queryKey: ['booking-cancel-preview', cancelBookingTarget?.id],
-    queryFn: () => postAction('getBookingCancellationPreview', { bookingId: cancelBookingTarget.id }),
+    queryFn: () =>
+      restRequest(`/api/v1/bookings/${encodeURIComponent(cancelBookingTarget.id)}/cancellation-preview`),
     enabled: Boolean(cancelBookingTarget?.id) && canManageBookings,
   });
 
@@ -562,7 +565,11 @@ export default function BookingsPage() {
 
   // Mutations
   const updateBookingMutation = useMutation({
-    mutationFn: (body) => postAction('updateBooking', body),
+    mutationFn: (body) =>
+      restRequest(`/api/v1/bookings/${encodeURIComponent(body.bookingId || body.id)}`, {
+        method: 'PATCH',
+        body,
+      }),
     onSuccess: (res) => {
       setEditError(null);
       toast.success('Booking updated in PostgreSQL.');
@@ -582,7 +589,11 @@ export default function BookingsPage() {
   });
 
   const cancelBookingMutation = useMutation({
-    mutationFn: (body) => postAction('cancelAndSettleBooking', body),
+    mutationFn: (body) =>
+      restRequest(`/api/v1/bookings/${encodeURIComponent(body.bookingId || body.id)}/cancel-and-settle`, {
+        method: 'POST',
+        body,
+      }),
     onSuccess: () => {
       toast.success('Booking cancelled & settled cleanly.');
       queryClient.invalidateQueries({ queryKey: ['bookings'] });
@@ -629,7 +640,7 @@ export default function BookingsPage() {
   });
 
   const createServiceJobMutation = useMutation({
-    mutationFn: (body) => postAction('createServiceJob', body),
+    mutationFn: (body) => restRequest('/api/v1/bookings/service-jobs', { method: 'POST', body }),
     onSuccess: () => {
       toast.success('Service visit scheduled.');
       queryClient.invalidateQueries({ queryKey: ['bookings'] });
@@ -640,7 +651,11 @@ export default function BookingsPage() {
   });
 
   const assignJobMutation = useMutation({
-    mutationFn: (body) => postAction('assignSpecialJob', body),
+    mutationFn: (body) =>
+      restRequest(`/api/v1/bookings/special-jobs/${encodeURIComponent(body.jobId || body.id)}/assign`, {
+        method: 'POST',
+        body,
+      }),
     onSuccess: () => {
       toast.success('Staff assigned to service job.');
       queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
@@ -651,7 +666,11 @@ export default function BookingsPage() {
   });
 
   const rescheduleJobMutation = useMutation({
-    mutationFn: (body) => postAction('rescheduleServiceJob', body),
+    mutationFn: (body) =>
+      restRequest(`/api/v1/bookings/special-jobs/${encodeURIComponent(body.jobId || body.id)}/reschedule`, {
+        method: 'POST',
+        body,
+      }),
     onSuccess: () => {
       toast.success('Service job rescheduled.');
       queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
@@ -661,7 +680,7 @@ export default function BookingsPage() {
   });
 
   const createBookingMutation = useMutation({
-    mutationFn: (body) => postAction('createBooking', body),
+    mutationFn: (body) => restRequest('/api/v1/bookings/legacy-create', { method: 'POST', body }),
     onSuccess: () => {
       setCreateError(null);
       toast.success('Booking created in PostgreSQL (server-side pricing applied).');

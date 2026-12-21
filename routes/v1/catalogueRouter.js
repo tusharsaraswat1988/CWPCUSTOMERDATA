@@ -11,6 +11,8 @@ const entitlementService = require('../../services/entitlementService');
 const featureFlags = require('../../lib/featureFlags');
 const defaultDb = require('../../db');
 const { createCatalogueEntitlementsPgRepo } = require('../../db/repositories/catalogueEntitlementsPgRepo');
+const { createFinanceGstPgRepo } = require('../../db/repositories/financeGstPgRepo');
+const solarInstallationsRepo = require('../../db/repositories/solarInstallationsRepo');
 
 const defaultCatalogueEngine = catalogueService.createCatalogueEngine();
 const defaultEntitlementEngine = entitlementService.createEntitlementEngine();
@@ -146,13 +148,14 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
   if (method === 'GET' && subPath === '/services') {
     orgScopeService.assertPermission(scope, 'org.read');
     const cityId = query && query.get('cityId');
+    const includeInactive = query && query.get('includeInactive') === 'true';
     if (cityId) orgScopeService.assertCityAccess(scope, cityId, query.get('businessUnitId') || null);
     if (usePg) {
       const r = await db.query(
         `SELECT s.*, COALESCE(json_agg(sv.*) FILTER (WHERE sv.id IS NOT NULL), '[]') AS versions
          FROM public.services s
          LEFT JOIN public.service_versions sv ON sv.service_id = s.id
-         WHERE s.is_active = TRUE
+         ${includeInactive ? '' : 'WHERE s.is_active = TRUE'}
          GROUP BY s.id
          ORDER BY s.sort_order ASC, s.name ASC`
       );
@@ -160,6 +163,15 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
     }
     const items = cat.listPublishedServices({ cityId: cityId || null });
     return sendSuccess(res, { services: items });
+  }
+
+  // POST /api/v1/catalogue/services/upsert (catalogue entity upsert)
+  if (method === 'POST' && subPath === '/services/upsert') {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const catalogRepo = deps.catalogRepo || require('../../db/repositories').catalog;
+    const service = await catalogRepo.saveService(body.service || body);
+    return sendSuccess(res, { service });
   }
 
   // POST /api/v1/catalogue/services (create draft)
@@ -223,6 +235,32 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
     }
     const items = cat.listPublishedPackages({ cityId: cityId || null });
     return sendSuccess(res, { packages: items });
+  }
+
+  // POST /api/v1/catalogue/packages/upsert (catalogue entity upsert)
+  if (method === 'POST' && subPath === '/packages/upsert') {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const catalogRepo = deps.catalogRepo || require('../../db/repositories').catalog;
+    const pkg = await catalogRepo.savePackage(body.packageData || body);
+    return sendSuccess(res, { package: pkg });
+  }
+
+  // GET /api/v1/catalogue/solar-pricing-tiers
+  if (method === 'GET' && subPath === '/solar-pricing-tiers') {
+    orgScopeService.assertPermission(scope, 'org.read');
+    const catalogRepo = deps.catalogRepo || require('../../db/repositories').catalog;
+    const tiers = await catalogRepo.findAllSolarTiers();
+    return sendSuccess(res, { tiers });
+  }
+
+  // POST /api/v1/catalogue/solar-pricing-tiers
+  if (method === 'POST' && subPath === '/solar-pricing-tiers') {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const catalogRepo = deps.catalogRepo || require('../../db/repositories').catalog;
+    const tier = await catalogRepo.saveSolarTier(body.tier || body);
+    return sendSuccess(res, { tier });
   }
 
   // POST /api/v1/catalogue/packages (create draft)
@@ -318,6 +356,15 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
     }
     const items = cat.listPublishedAddons({ cityId: cityId || null });
     return sendSuccess(res, { addons: items });
+  }
+
+  // POST /api/v1/catalogue/addons/upsert (catalogue entity upsert)
+  if (method === 'POST' && subPath === '/addons/upsert') {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const catalogRepo = deps.catalogRepo || require('../../db/repositories').catalog;
+    const addon = await catalogRepo.saveAddon(body.addon || body);
+    return sendSuccess(res, { addon });
   }
 
   // POST /api/v1/catalogue/addons (create draft)
@@ -457,9 +504,73 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
       ? { amount: body.negotiatedQuote.amount, reason: body.negotiatedQuote.reason }
       : null;
 
-    const effectiveTaxPolicy = gstInQuotes
-      ? (body.taxPolicy || { ratePct: 0, mode: 'exclusive' })
-      : { ratePct: 0, mode: 'exclusive' };
+    let resolvedCustomerId = body.customerId || null;
+    let resolvedSolarInstallationId = body.solarInstallationId || null;
+    let resolvedBusinessUnitId = body.businessUnitId || null;
+    let resolvedCityId = body.cityId || null;
+    let resolvedZoneId = body.zoneId || null;
+    let resolvedPanelCount = body.panelCount ?? null;
+
+    if (usePg && resolvedSolarInstallationId) {
+      const site = await solarInstallationsRepo.findById(resolvedSolarInstallationId, db);
+      if (!site) {
+        return sendError(res, 'Solar site not found', 404, 'SOLAR_SITE_NOT_FOUND');
+      }
+      if (resolvedCustomerId && String(site.customer_id) !== String(resolvedCustomerId)) {
+        return sendError(res, 'Solar site does not belong to customerId', 400, 'SITE_CUSTOMER_MISMATCH');
+      }
+      resolvedCustomerId = resolvedCustomerId || site.customer_id;
+      const custRes = await db.query(
+        'SELECT id, business_unit_id, city_id, zone_id FROM public.customers WHERE id = $1 LIMIT 1',
+        [resolvedCustomerId]
+      );
+      const cust = custRes.rows[0];
+      if (cust) {
+        if (cust.business_unit_id) orgScopeService.assertBusinessUnitAccess(scope, cust.business_unit_id);
+        if (cust.city_id) orgScopeService.assertCityAccess(scope, cust.city_id, cust.business_unit_id || null);
+        resolvedBusinessUnitId = resolvedBusinessUnitId || site.business_unit_id || cust.business_unit_id || null;
+        resolvedCityId = resolvedCityId || site.city_id || cust.city_id || null;
+        resolvedZoneId = resolvedZoneId || site.zone_id || cust.zone_id || null;
+      }
+      if (resolvedPanelCount === null || resolvedPanelCount === undefined || body.saveQuote) {
+        resolvedPanelCount = site.panel_count;
+      }
+    }
+
+    let effectiveTaxPolicy = { ratePct: 0, mode: 'exclusive' };
+    if (gstInQuotes) {
+      if (body.taxPolicy) {
+        effectiveTaxPolicy = body.taxPolicy;
+      } else if (usePg && resolvedBusinessUnitId) {
+        const finRepo = createFinanceGstPgRepo({ db });
+        const gstRow = await finRepo.getGstPolicy({
+          businessUnitId: resolvedBusinessUnitId,
+          serviceCode: 'solar'
+        });
+        if (!gstRow) {
+          return sendError(
+            res,
+            'No active GST tax policy configured for this business unit',
+            409,
+            'TAX_POLICY_MISSING'
+          );
+        }
+        if (gstRow.tax_enabled) {
+          if (gstRow.rate_pct === null || gstRow.rate_pct === undefined || !gstRow.seller_gstin || !gstRow.seller_state_code) {
+            return sendError(
+              res,
+              'GST tax policy is incomplete for this business unit',
+              409,
+              'TAX_POLICY_INCOMPLETE'
+            );
+          }
+          effectiveTaxPolicy = {
+            ratePct: Number(gstRow.rate_pct),
+            mode: gstRow.tax_mode || 'exclusive'
+          };
+        }
+      }
+    }
 
     const quote = pricingService.calculateQuote({
       packageVersion: pkgVer,
@@ -471,10 +582,16 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
       negotiatedQuote: negotiatedQuoteInput,
       allowedApproverRoles,
       priceBookEnforced,
-      cityId: body.cityId || null,
-      zoneId: body.zoneId || null,
+      customerId: resolvedCustomerId,
+      solarInstallationId: resolvedSolarInstallationId,
+      businessUnitId: resolvedBusinessUnitId,
+      cityId: resolvedCityId,
+      zoneId: resolvedZoneId,
       vehicleSegment: body.vehicleSegment || '5_seater',
-      panelCount: body.panelCount || null,
+      panelCount: resolvedPanelCount,
+      pricingModel: body.pricingModel || null,
+      slabCalculationMethod: body.slabCalculationMethod || null,
+      visitCount: body.visitCount ?? null,
       coupon: body.coupon || null,
       manualOverride: body.manualOverride || null,
       manualDiscount: body.manualDiscount || null,
@@ -491,16 +608,117 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
         [
           String(body.packageVersionId || body.serviceVersionId || 'quote'),
           String(quote.solarMeta.negotiatedQuote.approver || actorName),
-          JSON.stringify({ ...quote.solarMeta.negotiatedQuote, panelCount: body.panelCount || null, totalAmount: quote.totalAmount })
+          JSON.stringify({ ...quote.solarMeta.negotiatedQuote, panelCount: resolvedPanelCount, totalAmount: quote.totalAmount })
         ]
       ).catch(() => {});
     }
 
+    let savedQuote = null;
+    if (usePg && body.saveQuote) {
+      if (!resolvedCustomerId || !resolvedSolarInstallationId) {
+        return sendError(res, 'customerId and solarInstallationId are required when saveQuote=true', 400, 'QUOTE_SITE_REQUIRED');
+      }
+      const quoteNumber = `SQ-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+      const validUntil = body.validUntil || null;
+      const ins = await db.query(
+        `INSERT INTO public.solar_quotes (
+           quote_number, customer_id, solar_installation_id, business_unit_id, city_id, zone_id,
+           package_version_id, service_version_id, panel_count_snapshot, pricing_model,
+           slab_calculation_method, visit_count, base_amount, addons_subtotal, discount_amount,
+           taxable_subtotal, tax_rate_pct, tax_amount, total_amount, pricing_hash,
+           quote_snapshot, status, valid_until, created_by
+         ) VALUES (
+           $1, $2, $3, $4, $5, $6,
+           $7, $8, $9, $10,
+           $11, $12, $13, $14, $15,
+           $16, $17, $18, $19, $20,
+           $21::jsonb, 'quoted', $22::date, $23
+         ) RETURNING *`,
+        [
+          quoteNumber,
+          resolvedCustomerId,
+          resolvedSolarInstallationId,
+          resolvedBusinessUnitId,
+          resolvedCityId,
+          resolvedZoneId,
+          pkgVer ? pkgVer.id : null,
+          svcVer ? svcVer.id : null,
+          Number(resolvedPanelCount),
+          quote.pricingModel || 'per_visit_panel',
+          quote.slabCalculationMethod || 'single_slab',
+          Number(quote.visitCount || 1),
+          Number(quote.baseAmount || 0),
+          Number(quote.addonsSubtotal || 0),
+          Number((quote.discountAmount || 0) + (quote.manualDiscount?.amount || 0)),
+          Number(quote.taxableSubtotal || 0),
+          Number(quote.taxRatePct || 0),
+          Number(quote.taxAmount || 0),
+          Number(quote.totalAmount || 0),
+          quote.pricingHash,
+          JSON.stringify(quote),
+          validUntil,
+          actorName
+        ]
+      );
+      savedQuote = ins.rows[0];
+    }
+
     return sendSuccess(res, {
       quote,
+      ...(savedQuote ? { savedQuote } : {}),
       flags: { priceBookEnforced, gstInQuotes },
       persistenceMode: usePg ? 'postgresql' : 'memory'
     });
+  }
+
+  // GET /api/v1/catalogue/quotes
+  if (method === 'GET' && subPath === '/quotes') {
+    orgScopeService.assertPermission(scope, 'org.read');
+    if (!usePg) return sendSuccess(res, { quotes: [] });
+    const customerId = query && query.get('customerId');
+    const solarInstallationId = query && query.get('solarInstallationId');
+    const status = query && query.get('status');
+    const params = [];
+    const where = [];
+    if (customerId) { params.push(customerId); where.push(`sq.customer_id = $${params.length}`); }
+    if (solarInstallationId) { params.push(solarInstallationId); where.push(`sq.solar_installation_id = $${params.length}`); }
+    if (status) { params.push(status); where.push(`sq.status = $${params.length}`); }
+    if (!scope.isSuperadmin && scope.businessUnitIds && scope.businessUnitIds.size > 0) {
+      params.push(Array.from(scope.businessUnitIds));
+      where.push(`sq.business_unit_id = ANY($${params.length}::uuid[])`);
+    }
+    const sql = `
+      SELECT sq.*, c.name AS customer_name, si.site_label, si.panel_count AS current_panel_count
+      FROM public.solar_quotes sq
+      JOIN public.customers c ON c.id = sq.customer_id
+      JOIN public.solar_installations si ON si.id = sq.solar_installation_id
+      ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+      ORDER BY sq.created_at DESC
+      LIMIT 100
+    `;
+    const r = await db.query(sql, params);
+    return sendSuccess(res, { quotes: r.rows });
+  }
+
+  // GET /api/v1/catalogue/quotes/:id
+  const getQuoteMatch = subPath.match(/^\/quotes\/([^/]+)$/);
+  if (method === 'GET' && getQuoteMatch) {
+    orgScopeService.assertPermission(scope, 'org.read');
+    if (!usePg) return sendError(res, 'Quote not found', 404, 'NOT_FOUND');
+    const quoteId = decodeURIComponent(getQuoteMatch[1]);
+    const r = await db.query(
+      `SELECT sq.*, c.name AS customer_name, si.site_label, si.panel_count AS current_panel_count
+       FROM public.solar_quotes sq
+       JOIN public.customers c ON c.id = sq.customer_id
+       JOIN public.solar_installations si ON si.id = sq.solar_installation_id
+       WHERE sq.id = $1 LIMIT 1`,
+      [quoteId]
+    );
+    const qRow = r.rows[0];
+    if (!qRow) return sendError(res, 'Quote not found', 404, 'NOT_FOUND');
+    if (qRow.business_unit_id) orgScopeService.assertBusinessUnitAccess(scope, qRow.business_unit_id);
+    if (qRow.city_id) orgScopeService.assertCityAccess(scope, qRow.city_id, qRow.business_unit_id || null);
+    return sendSuccess(res, { quote: qRow });
   }
 
   // GET /api/v1/catalogue/entitlements/customer/:customerId

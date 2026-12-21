@@ -1610,9 +1610,25 @@ async function reconcileInactiveDccOperationalState(client = null) {
            OR v.is_active = FALSE
            OR c.id IS NULL
            OR c.deleted_at IS NOT NULL
-           OR (b.id IS NOT NULL AND b.status <> 'active')
+           OR (
+             (b.id IS NOT NULL AND b.status <> 'active')
+             AND NOT EXISTS (
+               SELECT 1 FROM public.contracts cnt
+               WHERE cnt.asset_id = rs.vehicle_id
+                 AND cnt.contract_type = 'dcc'
+                 AND cnt.status = 'active'
+                 AND cnt.end_date >= $1::date
+             )
+           )
            OR (
              b.id IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM public.contracts cnt
+               WHERE cnt.asset_id = rs.vehicle_id
+                 AND cnt.contract_type = 'dcc'
+                 AND cnt.status = 'active'
+                 AND cnt.end_date >= $1::date
+             )
              AND NOT EXISTS (
                SELECT 1 FROM public.bookings b2
                WHERE b2.vehicle_id = rs.vehicle_id
@@ -1629,7 +1645,7 @@ async function reconcileInactiveDccOperationalState(client = null) {
              )
            )
          )`
-    );
+    , [istToday]);
     let removedStops = 0;
     for (const st of orphanStopsRes.rows) {
       if (repos.routes && typeof repos.routes.removeStopFromRoute === 'function') {
@@ -1652,12 +1668,30 @@ async function reconcileInactiveDccOperationalState(client = null) {
              WHERE v.id = dj.vehicle_id
                AND (v.deleted_at IS NOT NULL OR v.is_active = FALSE OR c.deleted_at IS NOT NULL)
            )
-           OR EXISTS (
-             SELECT 1 FROM public.bookings b
-             WHERE b.id = dj.booking_id AND b.status <> 'active'
+           OR (
+             EXISTS (
+               SELECT 1 FROM public.bookings b
+               WHERE b.id = dj.booking_id AND b.status <> 'active'
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM public.contracts cnt
+               WHERE cnt.asset_id = dj.vehicle_id
+                 AND cnt.contract_type = 'dcc'
+                 AND cnt.status = 'active'
+                 AND cnt.start_date <= $1::date
+                 AND cnt.end_date >= $1::date
+             )
            )
            OR (
              dj.booking_id IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM public.contracts cnt
+               WHERE cnt.asset_id = dj.vehicle_id
+                 AND cnt.contract_type = 'dcc'
+                 AND cnt.status = 'active'
+                 AND cnt.start_date <= $1::date
+                 AND cnt.end_date >= $1::date
+             )
              AND NOT EXISTS (
                SELECT 1 FROM public.bookings b2
                WHERE b2.vehicle_id = dj.vehicle_id

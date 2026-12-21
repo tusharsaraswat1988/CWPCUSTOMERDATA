@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Button, Dialog, Input, Select, StatusBadge, Textarea } from '../components/ui';
-import { restRequest as getV1, postAction as postApi } from '../lib/apiClient';
+import { restRequest as getV1 } from '../lib/apiClient';
 import { useAuth } from '../lib/authContext';
 
 const SEATER_OPTIONS = [
@@ -201,10 +201,9 @@ export function CustomerFormDialog({
     const timer = setTimeout(async () => {
       setCheckingPhone(true);
       try {
-        const res = await postApi('lookupPhoneMatch', {
-          phone: norm,
-          excludeId: isEdit ? initialCustomer?.id : null,
-        });
+        const res = await getV1(
+          `/api/v1/crm/customers/lookup-phone?phone=${encodeURIComponent(norm)}${isEdit && initialCustomer?.id ? `&excludeId=${encodeURIComponent(initialCustomer.id)}` : ''}`
+        );
         if (!cancelled && res && res.success) {
           setPhoneMatch(res.customer || res.lead ? res : null);
         }
@@ -322,7 +321,10 @@ export function CustomerFormDialog({
           zoneId: zoneId || null,
           isActive,
         };
-        const res = await postApi('updateCustomer', { customerData: payload });
+        const res = await getV1(`/api/v1/crm/customers/${encodeURIComponent(initialCustomer.id)}`, {
+          method: 'PATCH',
+          body: { customerData: payload },
+        });
         if (!res || res.success === false) {
           throw new Error(res?.error || 'Failed to update customer profile.');
         }
@@ -379,7 +381,10 @@ export function CustomerFormDialog({
           vehicles: cleanedVehicles,
         };
 
-        const res = await postApi('saveCustomer', { customerData: payload });
+        const res = await getV1('/api/v1/crm/customers', {
+          method: 'POST',
+          body: { customerData: payload },
+        });
         if (!res || res.success === false) {
           throw new Error(res?.error || 'Failed to create customer.');
         }

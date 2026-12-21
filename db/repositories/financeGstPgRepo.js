@@ -15,6 +15,7 @@
 
 const defaultDb = require('../index');
 const { withTransaction, createPersistenceUnavailableError } = require('./catalogueEntitlementsPgRepo');
+const { getIndianFinancialYear, toIstDateStr } = require('../../services/cycleCalendarService');
 
 function isConfirmedVerificationStatus(status) {
   const s = String(status || '').toLowerCase().trim();
@@ -661,11 +662,11 @@ function createFinanceGstPgRepo({ db = defaultDb } = {}) {
           throw err;
         }
       }
-      const today = new Date().toISOString().slice(0, 10);
+      const today = toIstDateStr();
       const issued = await issueInvoice({
         header: {
           invoiceNumber: `${targetDocType === 'tax_invoice' ? 'INV' : 'ADV'}-${Date.now()}`,
-          financialYear: '2026-27',
+          financialYear: getIndianFinancialYear(today),
           docType: targetDocType,
           billingTrigger: trigger,
           businessUnitId: buId,

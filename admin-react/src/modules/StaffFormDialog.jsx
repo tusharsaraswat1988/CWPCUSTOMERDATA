@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { postAction, restRequest } from '../lib/apiClient';
+import { restRequest } from '../lib/apiClient';
 import {
   Button,
   DatePicker,
@@ -174,7 +174,7 @@ export default function StaffFormDialog({
 
   const designationsQuery = useQuery({
     queryKey: ['admin-staff-designations'],
-    queryFn: () => postAction('getDesignationsList', {}),
+    queryFn: () => restRequest('/api/v1/workforce/designations'),
     enabled: open,
   });
 
@@ -351,7 +351,7 @@ export default function StaffFormDialog({
       if (form.panFile) staffData.panFile = form.panFile;
       if (form.drivingLicenseFile) staffData.drivingLicenseFile = form.drivingLicenseFile;
 
-      return postAction('saveStaffMember', { staffData });
+      return restRequest('/api/v1/workforce/staff/save', { method: 'POST', body: { staffData } });
     },
     onSuccess: (res) => {
       toast.success(res?.message || (isEdit ? 'Staff profile updated.' : 'Staff member created.'));

@@ -190,12 +190,14 @@ async function run() {
   assert.strictEqual((await checkPostApiAuth('verifySpecialJob', 'cleaner')).status, 403);
   console.log('  PASS: 3. Canonical 7-role D-17 enforcement on Stage 10.2 POST /api actions verified');
 
-  // 4. Verify BU/City/Zone/Route scope isolation & server.js wiring
+  // 4. Verify BU/City/Zone/Route scope isolation & canonical /api/v1/* wiring (B7-C)
   const serverSrc = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
-  assert.ok(serverSrc.includes('resolvePostApiAdminScope'), 'server.js must resolve admin org/route scope');
-  assert.ok(serverSrc.includes('filterRecordsByAdminScope'), 'server.js must filter operational lists by D-17 org/route scope');
-  assert.ok(serverSrc.includes('ORG_SCOPE_DENIED'), 'server.js must fail closed on out-of-scope record mutations');
-  assert.ok(serverSrc.includes("persistenceMode: neonOk ? 'postgresql' : 'unavailable'"), 'server.js must emit explicit persistenceMode');
+  const bookingsRouterSrc = fs.readFileSync(path.join(ROOT, 'routes', 'v1', 'bookingsRouter.js'), 'utf8');
+  const bookingLifecycleSrc = fs.readFileSync(path.join(ROOT, 'services', 'bookingLifecycleService.js'), 'utf8');
+  assert.ok(serverSrc.includes('resolveActorScopeFromDb'), 'server.js must resolve admin org/route scope for /api/v1/*');
+  assert.ok(serverSrc.includes('handleApiV1Request'), 'server.js must dispatch to /api/v1/* router');
+  assert.ok(bookingLifecycleSrc.includes('ORG_SCOPE_DENIED'), 'bookingLifecycleService must fail closed on out-of-scope record mutations');
+  assert.ok(bookingsRouterSrc.includes("persistenceMode: 'postgresql'"), 'bookingsRouter must emit explicit persistenceMode');
 
   // Verify orgScopeService cross-BU fail-closed behavior directly
   const bu1Scope = orgScopeService.buildActorScope({ role: 'business_unit_admin', businessUnitIds: ['bu-1'] });
@@ -217,22 +219,14 @@ async function run() {
   const contractsSrc = fs.readFileSync(path.join(ROOT, 'admin-react', 'src', 'modules', 'ContractsPage.jsx'), 'utf8');
   const dashSrc = fs.readFileSync(path.join(ROOT, 'admin-react', 'src', 'modules', 'DashboardPage.jsx'), 'utf8');
 
-  assert.ok(bookingsSrc.includes('Migration 053 Pending') && bookingsSrc.includes('DatabaseUnavailableCard'));
-  assert.ok(opsSrc.includes('Migration 054 Pending') && opsSrc.includes('DatabaseUnavailableCard'));
-  assert.ok(contractsSrc.includes('Migration 052 Pending') && contractsSrc.includes('Migration 054 Pending'));
+  assert.ok(bookingsSrc.includes("'/api/v1/bookings'") && bookingsSrc.includes("'/api/v1/bookings/special-jobs'") && bookingsSrc.includes('DatabaseUnavailableCard'));
+  assert.ok(opsSrc.includes('/api/v1/ops/dcc/reports') && opsSrc.includes('DatabaseUnavailableCard'));
+  assert.ok(contractsSrc.includes("'/api/v1/contracts'") && contractsSrc.includes('/api/v1/catalogue/entitlements/customer/') && contractsSrc.includes('DatabaseUnavailableCard'));
   assert.ok(dashSrc.includes('buildDrillDownHref') && dashSrc.includes('/api/v1/org/business-units'));
 
-  // Vanilla coexistence files untouched and present
-  for (const rel of [
-    'public/admin-v2/index.html',
-    'public/admin-v2/js/v2-bookings.js',
-    'public/admin-v2/js/v2-clean-reports.js',
-    'public/admin-v2/js/v2-special-jobs.js',
-    'public/admin-v2/js/v2-contracts.js',
-  ]) {
-    assert.ok(fs.existsSync(path.join(ROOT, rel)), `Legacy/Vanilla Admin V2 file must be preserved: ${rel}`);
-  }
-  console.log('  PASS: 5. Stage 10.2 React routes, 052/053/054 Not Integrated guards, drill-downs & Vanilla coexistence verified');
+  // B7-C: Legacy public/admin-v2 retired; React Admin owns /admin
+  assert.ok(!fs.existsSync(path.join(ROOT, 'public/admin-v2/index.html')), 'Legacy public/admin-v2/index.html must be retired in B7-C');
+  console.log('  PASS: 5. Stage 10.2 React routes, canonical /api/v1/* endpoints, drill-downs & B7-C retirement verified');
 
   console.log('\nPhase 10 Stage 10.2 Suite Summary: 5 passed, 0 failed.\n');
 }

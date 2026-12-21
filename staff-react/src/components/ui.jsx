@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { Component, createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { formatFileSize, prepareUploadPhoto } from '../lib/imageUpload';
 
 /* ---------------- Toast Context ---------------- */
@@ -67,8 +67,7 @@ export function useToast() {
  */
 
 /* ---------------- Error Boundary ---------------- */
-/** @extends {React.Component<{ children?: any, key?: any }, { hasError: boolean, error: any }>} */
-export class ErrorBoundary extends React.Component {
+export class ErrorBoundary extends Component {
   /** @param {{ children?: any, key?: any }} props */
   constructor(props) {
     super(props);

@@ -4501,3 +4501,149 @@ CREATE OR REPLACE VIEW public."v_payments_effective" AS
      LEFT JOIN LATERAL ( SELECT sum(pa.allocated_amount) AS allocated_total
            FROM payment_allocations pa
           WHERE ((pa.payment_id = p.id) AND ((pa.status)::text = 'active'::text))) alloc ON (true));
+
+-- Custom Functions & Immutability/Validation Triggers (Baseline 066)
+CREATE OR REPLACE FUNCTION public.fn_prevent_append_only_mutation()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+BEGIN
+    RAISE EXCEPTION 'Table % is append-only: % is forbidden', TG_TABLE_NAME, TG_OP;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.fn_prevent_payments_mutation()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'payments table is immutable: DELETE is forbidden';
+    END IF;
+    IF OLD.id IS DISTINCT FROM NEW.id
+       OR OLD.business_unit_id IS DISTINCT FROM NEW.business_unit_id
+       OR OLD.receipt_number IS DISTINCT FROM NEW.receipt_number
+       OR OLD.customer_id IS DISTINCT FROM NEW.customer_id
+       OR OLD.booking_id IS DISTINCT FROM NEW.booking_id
+       OR OLD.currency_code IS DISTINCT FROM NEW.currency_code
+       OR OLD.amount IS DISTINCT FROM NEW.amount
+       OR OLD.payment_mode IS DISTINCT FROM NEW.payment_mode
+       OR OLD.receiving_account_id IS DISTINCT FROM NEW.receiving_account_id
+       OR OLD.payment_date IS DISTINCT FROM NEW.payment_date
+       OR OLD.reference_no IS DISTINCT FROM NEW.reference_no
+       OR OLD.collected_by_staff_id IS DISTINCT FROM NEW.collected_by_staff_id
+       OR OLD.recorded_by IS DISTINCT FROM NEW.recorded_by
+       OR OLD.recorded_at IS DISTINCT FROM NEW.recorded_at THEN
+        RAISE EXCEPTION 'payments original facts are immutable; use payment_correction_events';
+    END IF;
+    IF OLD.verification_status IS DISTINCT FROM NEW.verification_status THEN
+        IF NOT (
+            (OLD.verification_status = 'pending_verification' AND NEW.verification_status IN ('confirmed', 'rejected'))
+            OR (OLD.verification_status = 'confirmed' AND NEW.verification_status = 'reversed')
+        ) THEN
+            RAISE EXCEPTION 'Invalid payment verification_status transition: % -> %', OLD.verification_status, NEW.verification_status;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.fn_validate_payment_allocation()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+BEGIN
+    RETURN NEW;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.prevent_entitlement_ledger_mutation()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+BEGIN
+    RAISE EXCEPTION 'entitlement_ledger is append-only and immutable';
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.prevent_purchase_snapshot_mutation()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'purchase_snapshots cannot be deleted; commercial history is immutable';
+    END IF;
+    IF OLD.package_id IS DISTINCT FROM NEW.package_id
+       OR OLD.package_version IS DISTINCT FROM NEW.package_version
+       OR OLD.package_code IS DISTINCT FROM NEW.package_code
+       OR OLD.package_name IS DISTINCT FROM NEW.package_name
+       OR OLD.service_definitions IS DISTINCT FROM NEW.service_definitions
+       OR OLD.addon_definitions IS DISTINCT FROM NEW.addon_definitions
+       OR OLD.quantities IS DISTINCT FROM NEW.quantities
+       OR OLD.frequencies IS DISTINCT FROM NEW.frequencies
+       OR OLD.validity IS DISTINCT FROM NEW.validity
+       OR OLD.base_price IS DISTINCT FROM NEW.base_price
+       OR OLD.discount_amount IS DISTINCT FROM NEW.discount_amount
+       OR OLD.final_price IS DISTINCT FROM NEW.final_price
+       OR OLD.terms IS DISTINCT FROM NEW.terms THEN
+        RAISE EXCEPTION 'purchase_snapshots terms and pricing are immutable after purchase';
+    END IF;
+    RETURN NEW;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.trg_protect_audit_logs()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+BEGIN
+    RAISE EXCEPTION 'Security Violation: audit_logs entries are immutable and cannot be updated or deleted.';
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.trg_protect_staff_assignments()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'Security Violation: staff_assignments history is immutable and cannot be deleted.';
+    END IF;
+
+    IF TG_OP = 'UPDATE' THEN
+        IF NEW.id <> OLD.id OR
+           NEW.staff_id <> OLD.staff_id OR
+           NEW.subscription_id IS DISTINCT FROM OLD.subscription_id OR
+           NEW.job_id IS DISTINCT FROM OLD.job_id OR
+           NEW.assigned_at <> OLD.assigned_at OR
+           NEW.assigned_by <> OLD.assigned_by OR
+           NEW.created_at <> OLD.created_at THEN
+            RAISE EXCEPTION 'Security Violation: Assignment identity and provenance fields are strictly immutable.';
+        END IF;
+
+        IF OLD.is_active = FALSE AND NEW.is_active = TRUE THEN
+            RAISE EXCEPTION 'Security Violation: Reactivating a deactivated assignment is prohibited. Create a new assignment.';
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$function$;
+
+DROP TRIGGER IF EXISTS prevent_audit_logs_mutation ON public.audit_logs;
+CREATE TRIGGER prevent_audit_logs_mutation BEFORE DELETE OR UPDATE ON public.audit_logs FOR EACH ROW EXECUTE FUNCTION public.trg_protect_audit_logs();
+DROP TRIGGER IF EXISTS trg_immutable_entitlement_ledger ON public.entitlement_ledger;
+CREATE TRIGGER trg_immutable_entitlement_ledger BEFORE DELETE OR UPDATE ON public.entitlement_ledger FOR EACH ROW EXECUTE FUNCTION public.prevent_entitlement_ledger_mutation();
+DROP TRIGGER IF EXISTS trg_validate_payment_allocation ON public.payment_allocations;
+CREATE TRIGGER trg_validate_payment_allocation BEFORE INSERT OR UPDATE ON public.payment_allocations FOR EACH ROW EXECUTE FUNCTION public.fn_validate_payment_allocation();
+DROP TRIGGER IF EXISTS prevent_pce_mutation ON public.payment_correction_events;
+CREATE TRIGGER prevent_pce_mutation BEFORE DELETE OR UPDATE ON public.payment_correction_events FOR EACH ROW EXECUTE FUNCTION public.fn_prevent_append_only_mutation();
+DROP TRIGGER IF EXISTS prevent_pve_mutation ON public.payment_verification_events;
+CREATE TRIGGER prevent_pve_mutation BEFORE DELETE OR UPDATE ON public.payment_verification_events FOR EACH ROW EXECUTE FUNCTION public.fn_prevent_append_only_mutation();
+DROP TRIGGER IF EXISTS prevent_payments_mutation ON public.payments;
+CREATE TRIGGER prevent_payments_mutation BEFORE DELETE OR UPDATE ON public.payments FOR EACH ROW EXECUTE FUNCTION public.fn_prevent_payments_mutation();
+DROP TRIGGER IF EXISTS trg_immutable_purchase_snapshot ON public.purchase_snapshots;
+CREATE TRIGGER trg_immutable_purchase_snapshot BEFORE DELETE OR UPDATE ON public.purchase_snapshots FOR EACH ROW EXECUTE FUNCTION public.prevent_purchase_snapshot_mutation();
+DROP TRIGGER IF EXISTS trg_staff_assignments_immutability ON public.staff_assignments;
+CREATE TRIGGER trg_staff_assignments_immutability BEFORE DELETE OR UPDATE ON public.staff_assignments FOR EACH ROW EXECUTE FUNCTION public.trg_protect_staff_assignments();

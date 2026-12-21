@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
   postStaffAction,
+  restStaffRequest,
   setStaffAuthRevokedHandler,
   setStaffCsrfToken,
   getOrCreateDeviceId,
@@ -21,10 +22,9 @@ export function StaffAuthProvider({ children }) {
     setStatus('checking');
     try {
       // Gate first on a strictly staff-scoped endpoint so an admin cookie in the same browser never causes false staff session hits
-      await postStaffAction('getStaffAttendanceStatus', {}, { skipAuthRevokedHandler: true });
-      const data = await postStaffAction(
-        'getStaffData',
-        { date: getTodayIst() },
+      await restStaffRequest('/api/v1/workforce/me/attendance', { skipAuthRevokedHandler: true });
+      const data = await restStaffRequest(
+        `/api/v1/workforce/me/roster?date=${encodeURIComponent(getTodayIst())}`,
         { skipAuthRevokedHandler: true }
       );
       if (data && data.staffId) {
@@ -111,11 +111,11 @@ export function StaffAuthProvider({ children }) {
     }
 
     try {
-      const res = await postStaffAction(
-        'verifyStaffPin',
-        { phone: cleanPhone, pin: cleanPin, deviceId: getOrCreateDeviceId() },
-        { skipCsrf: true, skipAuthRevokedHandler: true }
-      );
+      const res = await restStaffRequest('/api/v1/auth/staff/login', {
+        method: 'POST',
+        body: { phone: cleanPhone, pin: cleanPin, deviceId: getOrCreateDeviceId() },
+        skipAuthRevokedHandler: true,
+      });
       if (res && res.success) {
         if (res.csrfToken) setStaffCsrfToken(res.csrfToken);
         const sId = res.staffCode || res.staffId;
@@ -138,7 +138,7 @@ export function StaffAuthProvider({ children }) {
         setInactiveNotice(false);
         setStatus('authenticated');
         // Hydrate full non-sensitive profile & offline roster cache immediately after PIN login
-        postStaffAction('getStaffData', { date: getTodayIst() }, { skipAuthRevokedHandler: true })
+        restStaffRequest(`/api/v1/workforce/me/roster?date=${encodeURIComponent(getTodayIst())}`, { skipAuthRevokedHandler: true })
           .then(async (profileData) => {
             if (profileData && profileData.staffId) {
               await saveAuthorizedRoster(profileData.staffId, profileData);
@@ -173,7 +173,11 @@ export function StaffAuthProvider({ children }) {
   const logout = useCallback(async () => {
     const currentId = staff?.staffId;
     try {
-      await postStaffAction('logoutStaff', {}, { skipAuthRevokedHandler: true });
+      await restStaffRequest('/api/v1/auth/staff/logout', {
+        method: 'POST',
+        body: {},
+        skipAuthRevokedHandler: true,
+      });
     } catch {
       // allow client logout even if offline; queue remains durable!
     }

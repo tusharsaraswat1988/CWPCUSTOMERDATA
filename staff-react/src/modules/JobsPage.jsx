@@ -2,13 +2,14 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useSearch } from 'wouter';
 import { useQueryClient } from '@tanstack/react-query';
 import { formatIstDateDisplay } from '../lib/dateTime';
-import { postStaffAction } from '../lib/apiClient';
+import { restStaffRequest } from '../lib/apiClient';
 import { getFastSoftGps, prewarmSoftGps } from '../lib/geolocation';
 import { useStaffAuth } from '../lib/staffAuthContext';
 import { useSync } from '../lib/syncEngine';
 import { useStaffRoster } from '../hooks/useStaffRoster';
 import { Button, Card, Dialog, Input, PhotoCaptureField, Select, StatusBadge, useToast } from '../components/ui';
 import { WhatsAppShareDialog } from '../components/WhatsAppShareDialog';
+import StaffSolarVisitsPanel from './StaffSolarVisitsPanel';
 import {
   buildDccShareCaption,
   buildPhotoFileFromBase64,
@@ -342,7 +343,10 @@ export default function JobsPage() {
         label: `${targetSnapshot.customerName} (${targetSnapshot.vehicle || 'DCC'})`,
         payload,
         onlineExecutor: (clientMutationId) =>
-          postStaffAction('recordDailyCleanWithPhoto', { ...payload, clientMutationId }),
+          restStaffRequest('/api/v1/workforce/me/dcc-completions', {
+            method: 'POST',
+            body: { ...payload, clientMutationId },
+          }),
       });
 
       if (existingQueued && existingQueued.syncStatus === 'sync_failed') {
@@ -396,7 +400,17 @@ export default function JobsPage() {
     if (busyJobId) return;
     setBusyJobId(jId);
     try {
-      await postStaffAction(actionName, { jobId: jId, staffId: staff.staffId });
+      const opMap = {
+        startSpecialJob: 'start',
+        completeSpecialJob: 'complete',
+        failServiceJob: 'fail',
+        cancelSpecialJob: 'cancel',
+      };
+      const op = opMap[actionName] || actionName;
+      await restStaffRequest(`/api/v1/bookings/special-jobs/${encodeURIComponent(jId)}/${op}`, {
+        method: 'POST',
+        body: { jobId: jId, staffId: staff.staffId },
+      });
       toast.success(successMsg);
       queryClient.invalidateQueries({ queryKey: ['staff-data'] });
     } catch (/** @type {any} */ err) {
@@ -441,7 +455,10 @@ export default function JobsPage() {
         label: `Start: ${specialStartTarget.customerName || jId}`,
         payload,
         onlineExecutor: (clientMutationId) =>
-          postStaffAction('startSpecialJob', { ...payload, clientMutationId }),
+          restStaffRequest(`/api/v1/bookings/special-jobs/${encodeURIComponent(jId)}/start`, {
+            method: 'POST',
+            body: { ...payload, clientMutationId },
+          }),
       });
       setSpecialStartTarget(null);
       setSpecialBeforePhoto(null);
@@ -516,30 +533,33 @@ export default function JobsPage() {
         onlineExecutor: async (clientMutationId) => {
           // Step 1: Upload and verify proof photo(s) while job remains in_progress.
           // If upload fails, completeSpecialJob is never invoked.
-          const proofRes = await postStaffAction('uploadSpecialJobProofPhotos', {
-            jobId: jId,
-            photos: photosList,
+          const proofRes = await restStaffRequest(`/api/v1/bookings/special-jobs/${encodeURIComponent(jId)}/proof-photos`, {
+            method: 'POST',
+            body: { photos: photosList },
           });
           const uploadedUrls = Array.isArray(proofRes?.afterPhotos) ? proofRes.afterPhotos : [];
           if (uploadedUrls.length === 0) {
             throw new Error('Photo upload did not return a confirmed image URL.');
           }
           // Step 2: Complete job using the confirmed uploaded URL(s).
-          return postStaffAction('completeSpecialJob', {
-            jobId: jId,
-            staffId: staff.staffId,
-            outcome: 'completed',
-            afterPhotoUrls: uploadedUrls,
-            notes,
-            completedAtDevice,
-            clientMutationId,
-            latitude: gps.latitude,
-            longitude: gps.longitude,
-            accuracyMeters: gps.accuracyMeters,
-            punchLatitude: gps.punchLatitude,
-            punchLongitude: gps.punchLongitude,
-            punchAccuracyMeters: gps.punchAccuracyMeters,
-            punchLocationStatus: gps.punchLocationStatus,
+          return restStaffRequest(`/api/v1/bookings/special-jobs/${encodeURIComponent(jId)}/complete`, {
+            method: 'POST',
+            body: {
+              jobId: jId,
+              staffId: staff.staffId,
+              outcome: 'completed',
+              afterPhotoUrls: uploadedUrls,
+              notes,
+              completedAtDevice,
+              clientMutationId,
+              latitude: gps.latitude,
+              longitude: gps.longitude,
+              accuracyMeters: gps.accuracyMeters,
+              punchLatitude: gps.punchLatitude,
+              punchLongitude: gps.punchLongitude,
+              punchAccuracyMeters: gps.punchAccuracyMeters,
+              punchLocationStatus: gps.punchLocationStatus,
+            },
           });
         },
       });
@@ -602,7 +622,11 @@ export default function JobsPage() {
         kind: 'special_fail',
         label: `Exception: ${exceptionTarget.customerName}`,
         payload,
-        onlineExecutor: () => postStaffAction('failServiceJob', payload),
+        onlineExecutor: () =>
+          restStaffRequest(`/api/v1/bookings/special-jobs/${encodeURIComponent(jId)}/fail`, {
+            method: 'POST',
+            body: payload,
+          }),
       });
 
       setExceptionTarget(null);
@@ -693,6 +717,15 @@ export default function JobsPage() {
               Service Jobs ({otherJobs.length})
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setSegment('solar')}
+            className={`min-h-11 px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer ${
+              segment === 'solar' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-700'
+            }`}
+          >
+            Solar Visits
+          </button>
         </div>
         <Button size="sm" variant="secondary" icon="refresh" onClick={() => refetch()} disabled={!isOnline}>
           Refresh
@@ -705,7 +738,9 @@ export default function JobsPage() {
         onChange={(e) => setSearch(e.target.value)}
       />
 
-      {isLoading ? (
+      {segment === 'solar' ? (
+        <StaffSolarVisitsPanel />
+      ) : isLoading ? (
         <div className="space-y-3" aria-busy="true">
           {[1, 2, 3].map((i) => <div key={i} className="h-28 rounded-2xl bg-slate-200 animate-pulse" />)}
         </div>

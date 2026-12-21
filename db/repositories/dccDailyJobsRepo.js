@@ -53,7 +53,8 @@ async function generateForDate(istDate = null, { staffId = null, vehicleId = nul
     'c.deleted_at IS NULL',
     'COALESCE(rta.cover_staff_id, r.staff_id) IS NOT NULL',
     `(
-      (b.id IS NOT NULL AND b.status = 'active' AND b.start_date <= $1::date AND (b.end_date IS NULL OR b.end_date >= $1::date))
+      (cnt.id IS NOT NULL AND ea.id IS NOT NULL)
+      OR (b.id IS NOT NULL AND b.status = 'active' AND b.start_date <= $1::date AND (b.end_date IS NULL OR b.end_date >= $1::date))
       OR (
         b.id IS NULL
         AND (
@@ -121,13 +122,36 @@ async function generateForDate(istDate = null, { staffId = null, vehicleId = nul
               v.location_id
             ) AS location_id,
             COALESCE(rta.cover_staff_id, r.staff_id) AS effective_staff_id,
-            COALESCE(b.frequency, 'daily') AS frequency,
-            b.start_date::text AS booking_start_date
+            COALESCE(cnt.service_frequency, b.frequency, 'daily') AS frequency,
+            COALESCE(cnt.start_date::text, b.start_date::text) AS booking_start_date,
+            cnt.id AS contract_id,
+            ea.id AS entitlement_account_id
      FROM public.route_stops rs
      JOIN public.routes r ON rs.route_id = r.id
      JOIN public.vehicles v ON rs.vehicle_id = v.id
      JOIN public.customers c ON v.customer_id = c.id
      LEFT JOIN public.bookings b ON rs.booking_id = b.id
+     LEFT JOIN LATERAL (
+       SELECT c2.id, c2.service_frequency, c2.start_date
+       FROM public.contracts c2
+       WHERE c2.asset_id = v.id
+         AND c2.contract_type = 'dcc'
+         AND c2.status = 'active'
+         AND c2.start_date <= $1::date
+         AND c2.end_date >= $1::date
+       ORDER BY c2.cycle_number DESC, c2.created_at DESC
+       LIMIT 1
+     ) cnt ON TRUE
+     LEFT JOIN LATERAL (
+       SELECT ea2.id
+       FROM public.entitlement_accounts ea2
+       WHERE ea2.contract_id = cnt.id
+         AND ea2.entitlement_kind = 'dcc_daily'
+         AND ea2.status = 'active'
+         AND ea2.remaining_qty > 0
+       ORDER BY ea2.cycle_number DESC, ea2.created_at DESC
+       LIMIT 1
+     ) ea ON cnt.id IS NOT NULL
      LEFT JOIN public.route_temp_assignments rta
        ON rta.route_id = r.id
       AND rta.is_active = TRUE
@@ -147,11 +171,14 @@ async function generateForDate(istDate = null, { staffId = null, vehicleId = nul
 
     const insRes = await runner.query(
       `INSERT INTO public.dcc_daily_jobs (
-         job_date, booking_id, route_id, route_stop_id, vehicle_id, customer_id, location_id,
+         job_date, booking_id, contract_id, entitlement_account_id,
+         route_id, route_stop_id, vehicle_id, customer_id, location_id,
          assigned_staff_id, frequency, status
-       ) VALUES ($1::date, $2, $3, $4, $5, $6, $7, $8, $9, 'auto_generated')
+       ) VALUES ($1::date, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'auto_generated')
        ON CONFLICT (job_date, vehicle_id) DO UPDATE
          SET status = 'auto_generated',
+             contract_id = COALESCE(EXCLUDED.contract_id, public.dcc_daily_jobs.contract_id),
+             entitlement_account_id = COALESCE(EXCLUDED.entitlement_account_id, public.dcc_daily_jobs.entitlement_account_id),
              location_id = EXCLUDED.location_id,
              assigned_staff_id = EXCLUDED.assigned_staff_id,
              route_id = EXCLUDED.route_id,
@@ -164,6 +191,8 @@ async function generateForDate(istDate = null, { staffId = null, vehicleId = nul
       [
         targetDate,
         row.booking_id || null,
+        row.contract_id || null,
+        row.entitlement_account_id || null,
         row.route_id,
         row.route_stop_id,
         row.vehicle_id,
@@ -233,6 +262,18 @@ async function findByStaffAndDate(staffId, istDate = null, client = null) {
                    AND s.deleted_at IS NULL
                    AND s.status = 'active'
                    AND s.service_category_id = 'daily_car_cleaning'
+               )
+               OR EXISTS (
+                 SELECT 1 FROM public.contracts cnt
+                 JOIN public.entitlement_accounts ea ON ea.contract_id = cnt.id
+                 WHERE cnt.id = dj.contract_id
+                   AND cnt.status = 'active'
+                   AND cnt.contract_type = 'dcc'
+                   AND ea.status = 'active'
+                   AND ea.entitlement_kind = 'dcc_daily'
+                   AND ea.valid_from <= $1::date
+                   AND ea.valid_to >= $1::date
+                   AND ea.remaining_qty > 0
                )
              )
            )
@@ -316,7 +357,14 @@ async function queryDailyJobs({
   conditions.push(`(
     dj.status <> 'auto_generated'
     OR (
-      (b.id IS NOT NULL AND LOWER(COALESCE(b.status, '')) = 'active')
+      dj.contract_id IS NOT NULL
+      OR EXISTS (
+        SELECT 1 FROM public.contracts cnt
+        WHERE cnt.asset_id = dj.vehicle_id
+          AND cnt.contract_type = 'dcc'
+          AND cnt.status = 'active'
+      )
+      OR (b.id IS NOT NULL AND LOWER(COALESCE(b.status, '')) = 'active')
       OR (
         b.id IS NULL
         AND (
@@ -424,7 +472,12 @@ async function queryDailyJobs({
            END AS google_maps_url,
            r.name AS route_name,
            rs.sequence_order,
-           p.name AS package_name
+           COALESCE(p.name, cp.name) AS package_name,
+           cnt.cycle_number,
+           ea.purchased_qty AS entitlement_purchased_qty,
+           ea.consumed_qty AS entitlement_consumed_qty,
+           ea.remaining_qty AS entitlement_remaining_qty,
+           ea.status AS entitlement_status
     FROM public.dcc_daily_jobs dj
     JOIN public.staff s ON dj.assigned_staff_id = s.id
     LEFT JOIN public.staff act ON dj.actual_staff_id = act.id
@@ -442,6 +495,9 @@ async function queryDailyJobs({
     LEFT JOIN public.route_stops rs ON dj.route_stop_id = rs.id
     LEFT JOIN public.bookings b ON dj.booking_id = b.id
     LEFT JOIN public.packages p ON b.package_id = p.id
+    LEFT JOIN public.contracts cnt ON cnt.id = dj.contract_id
+    LEFT JOIN public.packages cp ON cp.id = cnt.package_id
+    LEFT JOIN public.entitlement_accounts ea ON ea.id = dj.entitlement_account_id
     ${whereClause}
     ORDER BY dj.job_date DESC, rs.sequence_order ASC NULLS LAST, dj.completed_at DESC NULLS LAST
     LIMIT $${params.length + 1} OFFSET $${params.length + 2}

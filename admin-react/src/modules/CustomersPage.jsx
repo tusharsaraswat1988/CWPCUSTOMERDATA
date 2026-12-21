@@ -10,7 +10,7 @@ import {
   statusToneFor,
   useToast,
 } from '../components/ui';
-import { restRequest as getV1, postAction as postApi } from '../lib/apiClient';
+import { restRequest as getV1 } from '../lib/apiClient';
 import { formatIstDateDisplay } from '../lib/dateTime';
 import { useAuth } from '../lib/authContext';
 import { CustomerArchiveDialog } from './CustomerArchiveDialog';
@@ -57,7 +57,7 @@ export default function CustomersPage() {
     setLoading(true);
     setError('');
     try {
-      const data = await postApi('getAllCustomers', forceRefresh ? { forceRefresh: true } : {});
+      const data = await getV1('/api/v1/crm/customers');
       const list = Array.isArray(data) ? data : (Array.isArray(data?.customers) ? data.customers : null);
       if (!list) {
         throw new Error(data?.error || 'Failed to load customers.');

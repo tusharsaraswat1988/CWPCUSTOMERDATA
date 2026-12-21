@@ -29,7 +29,7 @@ function normalizeStaffRow(row) {
   return {
     ...row,
     documents: docs,
-    is_active: row.status === 'Active',
+    is_active: String(row.status || '').trim().toLowerCase() === 'active' && row.is_active !== false,
     salary: row.salary_amount !== undefined ? row.salary_amount : null,
     date_of_joining: row.joining_date || null,
     designation_id: row.designation_id ? String(row.designation_id).trim().toLowerCase() : 'cleaner',

@@ -609,6 +609,13 @@ async function runPgTests() {
         });
       }
 
+      // Ensure service_category 'car_washing' exists inside rolled-back tx
+      await client.query(
+        `INSERT INTO public.service_categories (id, display_name, is_active)
+         VALUES ('car_washing', 'Car Washing', TRUE)
+         ON CONFLICT (id) DO NOTHING`
+      );
+
       // 10 completed jobs x 100 for Staff B
       for (let j = 1; j <= 10; j += 1) {
         await client.query(

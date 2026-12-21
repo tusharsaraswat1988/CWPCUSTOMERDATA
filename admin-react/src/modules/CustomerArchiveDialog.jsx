@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Button, Dialog, StatusBadge, Textarea } from '../components/ui';
-import { postAction as postApi } from '../lib/apiClient';
+import { restRequest } from '../lib/apiClient';
 
 export function CustomerArchiveDialog({
   open,
@@ -41,9 +41,9 @@ export function CustomerArchiveDialog({
     setSubmitting(true);
     try {
       if (selectedAction === 'archive') {
-        const res = await postApi('archiveCustomer', {
-          id: customer.id,
-          reason: trimmedReason,
+        const res = await restRequest(`/api/v1/crm/customers/${encodeURIComponent(customer.id)}/archive`, {
+          method: 'POST',
+          body: { reason: trimmedReason },
         });
         if (!res || res.success === false) {
           if (res?.blockers) setBlockers(res.blockers);
@@ -52,10 +52,9 @@ export function CustomerArchiveDialog({
         onCompleted?.({ action: 'archive', customerId: customer.id });
       } else {
         const targetActive = selectedAction === 'reactivate';
-        const res = await postApi('setCustomerActiveStatus', {
-          id: customer.id,
-          isActive: targetActive,
-          reason: trimmedReason,
+        const res = await restRequest(`/api/v1/crm/customers/${encodeURIComponent(customer.id)}/status`, {
+          method: 'POST',
+          body: { isActive: targetActive, reason: trimmedReason },
         });
         if (!res || res.success === false) {
           throw new Error(res?.error || 'Failed to update customer status.');

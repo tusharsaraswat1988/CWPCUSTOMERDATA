@@ -16,6 +16,9 @@ const entitlementService = require('../../services/entitlementService');
 const defaultDb = require('../../db');
 const { createContractsPgRepo } = require('../../db/repositories/contractsPgRepo');
 const { createDccEntitlementService } = require('../../services/dccEntitlementService');
+const { createDccRenewalService } = require('../../services/dccRenewalService');
+const { createSolarContractLifecycleService } = require('../../services/solarContractLifecycleService');
+const { createDccCutoverService } = require('../../services/dccCutoverService');
 
 const defaultEntitlementEngine = entitlementService.createEntitlementEngine();
 const defaultCalendarEngine = operationalCalendarService.createCalendarEngine();
@@ -76,6 +79,129 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
   const contracts = deps.contractEngine || defaultContractEngine;
   const dccSvc = deps.dccContractService || defaultDccContractService;
   const solarSvc = deps.solarAmcService || defaultSolarAmcService;
+
+  // GET /api/v1/contracts/admin/renewals/runs
+  if (method === 'GET' && subPath === '/admin/renewals/runs') {
+    orgScopeService.assertPermission(scope, 'ops.contracts.read');
+    if (!usePg) return sendSuccess(res, { runs: [] });
+    const statusFilter = query && query.get('status');
+    const params = [];
+    const where = [];
+    if (statusFilter && statusFilter !== 'all') {
+      params.push(statusFilter);
+      where.push(`r.status = $${params.length}`);
+    }
+    if (!scope.isSuperadmin && scope.businessUnitIds && scope.businessUnitIds.size > 0) {
+      params.push(Array.from(scope.businessUnitIds));
+      where.push(`c.business_unit_id = ANY($${params.length}::uuid[])`);
+    }
+    if (!scope.isSuperadmin && scope.cityIds && scope.cityIds.size > 0) {
+      params.push(Array.from(scope.cityIds));
+      where.push(`(c.city_id IS NULL OR c.city_id = ANY($${params.length}::uuid[]))`);
+    }
+    const sql = `
+      SELECT r.*,
+             c.contract_number AS parent_contract_number,
+             c.customer_id,
+             c.asset_id,
+             c.package_id,
+             c.business_unit_id,
+             c.city_id,
+             cust.name AS customer_name,
+             cust.phone AS customer_phone,
+             v.registration_no AS vehicle_registration_no,
+             pkg.name AS package_name,
+             inv.invoice_number,
+             inv.total_amount AS invoice_total_amount,
+             inv.outstanding_balance AS invoice_outstanding_balance,
+             inv.status AS invoice_status
+      FROM public.contract_renewal_runs r
+      JOIN public.contracts c ON c.id = r.parent_contract_id
+      LEFT JOIN public.customers cust ON cust.id = c.customer_id
+      LEFT JOIN public.vehicles v ON v.id = c.asset_id
+      LEFT JOIN public.packages pkg ON pkg.id = COALESCE(r.replacement_package_id, c.package_id)
+      LEFT JOIN public.invoices inv ON inv.id = r.invoice_id
+      ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+      ORDER BY r.created_at DESC
+      LIMIT 200
+    `;
+    const rRes = await db.query(sql, params);
+    return sendSuccess(res, { runs: rRes.rows });
+  }
+
+  // POST /api/v1/contracts/admin/renewals/run-now
+  if (method === 'POST' && subPath === '/admin/renewals/run-now') {
+    orgScopeService.assertPermission(scope, 'ops.contracts.manage');
+    if (!scope.isSuperadmin) {
+      return sendError(res, 'Forbidden: Superadmin required to trigger global renewal batch', 403, 'FORBIDDEN');
+    }
+    if (!usePg) return sendSuccess(res, { skipped: true });
+    const body = await readJsonBody(req);
+    const renewalSvc = createDccRenewalService({ db });
+    const asOfIst = body.asOfIst || undefined;
+    const stageB = await renewalSvc.activateDueRenewalContracts({ asOfIst, actor: actorName });
+    const expired = await renewalSvc.expireStoppedContracts({ asOfIst, actor: actorName });
+    const stageA = await renewalSvc.generateDueRenewals({ asOfIst, actor: actorName });
+    return sendSuccess(res, { stageA, stageB, expired });
+  }
+
+  // POST /api/v1/contracts/admin/renewals/:runId/map-package
+  const mapPkgMatch = subPath.match(/^\/admin\/renewals\/([^/]+)\/map-package$/);
+  if (method === 'POST' && mapPkgMatch) {
+    orgScopeService.assertPermission(scope, 'ops.contracts.manage');
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const runId = decodeURIComponent(mapPkgMatch[1]);
+    const body = await readJsonBody(req);
+    const renewalSvc = createDccRenewalService({ db });
+    const result = await renewalSvc.mapReplacementPackage({
+      runId,
+      replacementPackageId: body.replacementPackageId,
+      reason: body.reason,
+      actor: actorName,
+      assertScope: (c) => assertPgContractScope(c, scope),
+    });
+    return sendSuccess(res, result);
+  }
+
+  // POST /api/v1/contracts/admin/renewals/:runId/retry
+  const retryRunMatch = subPath.match(/^\/admin\/renewals\/([^/]+)\/retry$/);
+  if (method === 'POST' && retryRunMatch) {
+    orgScopeService.assertPermission(scope, 'ops.contracts.manage');
+    if (!usePg) return sendSuccess(res, { skipped: true });
+    const runId = decodeURIComponent(retryRunMatch[1]);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const renewalSvc = createDccRenewalService({ db });
+    const result = await renewalSvc.retryFailedRenewalRun({
+      runId,
+      asOfIst: body.asOfIst || undefined,
+      actor: actorName,
+      actorScope: scope,
+      manualDiscount: body.manualDiscount || null,
+      docType: body.docType || null,
+      assertScope: (c) => assertPgContractScope(c, scope),
+    });
+    return sendSuccess(res, result);
+  }
+
+  // POST /api/v1/contracts/admin/dcc-cutover (DRY-RUN ONLY per D-06)
+  if (method === 'POST' && subPath === '/admin/dcc-cutover') {
+    orgScopeService.assertPermission(scope, 'ops.contracts.manage');
+    if (!scope.isSuperadmin) {
+      return sendError(res, 'Forbidden: Superadmin required for DCC cutover inspection', 403, 'FORBIDDEN');
+    }
+    const body = await readJsonBody(req);
+    if (body.dryRun === false || body.execute === true) {
+      return sendError(
+        res,
+        'Legacy DCC cutover execution is not authorized; dryRun=true only (D-06).',
+        403,
+        'CUTOVER_EXECUTION_NOT_AUTHORIZED'
+      );
+    }
+    const cutoverSvc = createDccCutoverService({ db });
+    const manifest = await cutoverSvc.generateCutoverDryRun({ asOfIst: body.asOfIst || undefined });
+    return sendSuccess(res, manifest);
+  }
 
   // GET /api/v1/contracts/my (Customer self-scope portal view)
   if (method === 'GET' && subPath === '/my') {
@@ -145,6 +271,204 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
     }
     const items = contracts.listContracts({ scope, status, contractType, customerId, cityId });
     return sendSuccess(res, { contracts: items });
+  }
+
+  // -------------------------------------------------------------------------
+  // B6-B: Solar Contract & Visit Lifecycle Endpoints
+  // -------------------------------------------------------------------------
+  // POST /api/v1/contracts/solar/from-quote
+  if (method === 'POST' && subPath === '/solar/from-quote') {
+    orgScopeService.assertPermission(scope, 'ops.contracts.manage');
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    if (!body.quoteId) return sendError(res, 'quoteId is required', 400, 'VALIDATION_ERROR');
+    const solarLifecycle = createSolarContractLifecycleService({ db });
+    const data = await solarLifecycle.createContractFromQuote({
+      quoteId: body.quoteId,
+      startDate: body.startDate || null,
+      endDate: body.endDate || null,
+      billingFrequency: body.billingFrequency || 'annual',
+      serviceFrequency: body.serviceFrequency || 'quarterly',
+      billingModel: body.billingModel || 'advance',
+      idempotencyKey: (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null,
+      actor: actorName,
+      assertScope: (q) => assertPgContractScope(q, scope)
+    });
+    return sendSuccess(res, data, 201);
+  }
+
+  // POST /api/v1/contracts/:id/solar-activate
+  const solarActMatch = subPath.match(/^\/([^/]+)\/solar-activate$/);
+  if (method === 'POST' && solarActMatch) {
+    orgScopeService.assertPermission(scope, 'ops.contracts.manage');
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const contractId = decodeURIComponent(solarActMatch[1]);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const solarLifecycle = createSolarContractLifecycleService({ db });
+    const data = await solarLifecycle.activateSolarContract({
+      contractId,
+      customVisitDates: body.customVisitDates || null,
+      issueAdvanceInvoice: body.issueAdvanceInvoice !== false,
+      idempotencyKey: (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null,
+      actor: actorName,
+      assertScope: (c) => assertPgContractScope(c, scope)
+    });
+    return sendSuccess(res, data);
+  }
+
+  // POST /api/v1/contracts/:id/solar-evaluate-expiry
+  const solarExpMatch = subPath.match(/^\/([^/]+)\/solar-evaluate-expiry$/);
+  if (method === 'POST' && solarExpMatch) {
+    orgScopeService.assertPermission(scope, 'ops.contracts.manage');
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const contractId = decodeURIComponent(solarExpMatch[1]);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const solarLifecycle = createSolarContractLifecycleService({ db });
+    const data = await solarLifecycle.evaluateExpiry({
+      contractId,
+      asOfDate: body.asOfDate || undefined,
+      actor: actorName
+    });
+    return sendSuccess(res, data);
+  }
+
+  // GET /api/v1/contracts/consumables/due
+  if (method === 'GET' && subPath === '/consumables/due') {
+    orgScopeService.assertPermission(scope, 'ops.contracts.read');
+    const bookingService = deps.bookingService || require('../../services/bookingService');
+    const result = await bookingService.getDueConsumables();
+    const filterByScope = (rows) => (scope.isSuperadmin || !Array.isArray(rows)) ? rows : rows.filter((r) => {
+      const buId = r.business_unit_id || r.businessUnitId || null;
+      const cityId = r.city_id || r.cityId || null;
+      if (scope.businessUnitIds?.size > 0 && buId && !scope.businessUnitIds.has(String(buId))) return false;
+      if (scope.role === 'city_manager' && cityId && !scope.cityIds.has(String(cityId))) return false;
+      return true;
+    });
+    return sendSuccess(res, {
+      ...result,
+      ...(Array.isArray(result?.items) ? { items: filterByScope(result.items) } : {})
+    });
+  }
+
+  // GET /api/v1/contracts/consumables/watchlist
+  if (method === 'GET' && subPath === '/consumables/watchlist') {
+    orgScopeService.assertPermission(scope, 'ops.contracts.read');
+    const bookingService = deps.bookingService || require('../../services/bookingService');
+    const result = await bookingService.getConsumablesWatchlist();
+    const filterByScope = (rows) => (scope.isSuperadmin || !Array.isArray(rows)) ? rows : rows.filter((r) => {
+      const buId = r.business_unit_id || r.businessUnitId || null;
+      const cityId = r.city_id || r.cityId || null;
+      if (scope.businessUnitIds?.size > 0 && buId && !scope.businessUnitIds.has(String(buId))) return false;
+      if (scope.role === 'city_manager' && cityId && !scope.cityIds.has(String(cityId))) return false;
+      return true;
+    });
+    return sendSuccess(res, {
+      ...result,
+      ...(Array.isArray(result?.items) ? { items: filterByScope(result.items) } : {})
+    });
+  }
+
+  // GET /api/v1/contracts/solar/visits
+  if (method === 'GET' && subPath === '/solar/visits') {
+    orgScopeService.assertPermission(scope, 'ops.contracts.read');
+    if (!usePg) return sendSuccess(res, { visits: [] });
+    const contractId = query && query.get('contractId');
+    const customerId = query && query.get('customerId');
+    const workStatus = query && query.get('workStatus');
+    const assignedStaffId = query && query.get('assignedStaffId');
+    const params = [];
+    const where = [`c.contract_type = 'solar_amc'`];
+    if (contractId) { params.push(contractId); where.push(`wo.contract_id = $${params.length}`); }
+    if (customerId) { params.push(customerId); where.push(`wo.customer_id = $${params.length}`); }
+    if (workStatus) { params.push(workStatus); where.push(`wo.work_status = $${params.length}`); }
+    if (assignedStaffId) { params.push(assignedStaffId); where.push(`wo.assigned_staff_id = $${params.length}`); }
+    if (!scope.isSuperadmin && scope.businessUnitIds && scope.businessUnitIds.size > 0) {
+      params.push(Array.from(scope.businessUnitIds));
+      where.push(`wo.business_unit_id = ANY($${params.length}::uuid[])`);
+    }
+    const r = await db.query(
+      `SELECT wo.*,
+              c.contract_number, c.panel_count_snapshot, c.pricing_model,
+              cust.name AS customer_name, cust.phone AS customer_phone,
+              si.site_label, si.panel_count AS current_panel_count,
+              loc.address_text,
+              st.name AS assigned_staff_name
+       FROM public.work_occurrences wo
+       JOIN public.contracts c ON c.id = wo.contract_id
+       JOIN public.customers cust ON cust.id = wo.customer_id
+       LEFT JOIN public.solar_installations si ON si.id = wo.solar_installation_id
+       LEFT JOIN public.service_locations loc ON loc.id = si.location_id
+       LEFT JOIN public.staff st ON st.id = wo.assigned_staff_id
+       WHERE ${where.join(' AND ')}
+       ORDER BY wo.scheduled_date ASC, wo.contract_visit_number ASC
+       LIMIT 200`,
+      params
+    );
+    return sendSuccess(res, { visits: r.rows });
+  }
+
+  // POST /api/v1/contracts/solar/visits/:visitId/:action
+  const solarVisitActionMatch = subPath.match(/^\/solar\/visits\/([^/]+)\/(assign|reschedule|cancel|outcome|complete)$/);
+  if (method === 'POST' && solarVisitActionMatch) {
+    orgScopeService.assertPermission(scope, 'ops.contracts.manage');
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const visitId = decodeURIComponent(solarVisitActionMatch[1]);
+    const action = solarVisitActionMatch[2];
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const solarLifecycle = createSolarContractLifecycleService({ db });
+    const assertVisitScope = (occ) => assertPgContractScope(occ, scope);
+
+    if (action === 'assign') {
+      const data = await solarLifecycle.assignVisitStaff({
+        workOccurrenceId: visitId,
+        staffId: body.staffId,
+        reason: body.reason || 'Admin staff assignment',
+        actor: actorName,
+        assertScope: assertVisitScope
+      });
+      return sendSuccess(res, data);
+    }
+    if (action === 'reschedule') {
+      const data = await solarLifecycle.rescheduleVisit({
+        workOccurrenceId: visitId,
+        newDate: body.newDate,
+        reason: body.reason,
+        actor: actorName,
+        assertScope: assertVisitScope
+      });
+      return sendSuccess(res, data);
+    }
+    if (action === 'cancel') {
+      const data = await solarLifecycle.cancelVisit({
+        workOccurrenceId: visitId,
+        reason: body.reason,
+        actor: actorName,
+        assertScope: assertVisitScope
+      });
+      return sendSuccess(res, data);
+    }
+    if (action === 'outcome') {
+      const data = await solarLifecycle.markVisitOutcome({
+        workOccurrenceId: visitId,
+        outcome: body.outcome,
+        notes: body.notes || null,
+        actor: actorName,
+        assertScope: assertVisitScope
+      });
+      return sendSuccess(res, data);
+    }
+    if (action === 'complete') {
+      const data = await solarLifecycle.completeVisit({
+        workOccurrenceId: visitId,
+        completionProof: body.completionProof,
+        inspection: body.inspection || {},
+        performedAddonIds: body.performedAddonIds || [],
+        idempotencyKey: (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null,
+        actor: actorName,
+        assertScope: assertVisitScope
+      });
+      return sendSuccess(res, data);
+    }
   }
 
   // GET /api/v1/contracts/:id/events
@@ -428,6 +752,62 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
     }
     const result = contracts.generateRenewalQuote(contractId, { ...body, actor: actorName, scope });
     return sendSuccess(res, result);
+  }
+
+  // POST /api/v1/contracts/:id/stop-renewal (End-of-cycle auto-renew stop; separate from immediate cancel)
+  const stopRenMatch = subPath.match(/^\/([^/]+)\/stop-renewal$/);
+  if (method === 'POST' && stopRenMatch) {
+    const contractId = decodeURIComponent(stopRenMatch[1]);
+    if (scope.role === 'customer') {
+      orgScopeService.assertPermission(scope, 'portal.self.read');
+    } else {
+      orgScopeService.assertPermission(scope, 'ops.contracts.manage');
+    }
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const body = await readJsonBody(req);
+    const renewalSvc = createDccRenewalService({ db });
+    const result = await renewalSvc.stopAutoRenewal({
+      contractId,
+      stopSource: scope.role === 'customer' ? 'customer' : (body.stopSource || 'admin'),
+      reason: body.reason,
+      actor: actorName,
+      assertScope: (c) => assertPgContractScope(c, scope),
+    });
+    return sendSuccess(res, result);
+  }
+
+  // POST /api/v1/contracts/:id/resume-renewal
+  const resumeRenMatch = subPath.match(/^\/([^/]+)\/resume-renewal$/);
+  if (method === 'POST' && resumeRenMatch) {
+    orgScopeService.assertPermission(scope, 'ops.contracts.manage');
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const contractId = decodeURIComponent(resumeRenMatch[1]);
+    const body = await readJsonBody(req);
+    const renewalSvc = createDccRenewalService({ db });
+    const result = await renewalSvc.resumeAutoRenewal({
+      contractId,
+      reason: body.reason,
+      actor: actorName,
+      assertScope: (c) => assertPgContractScope(c, scope),
+    });
+    return sendSuccess(res, result);
+  }
+
+  // GET /api/v1/contracts/:id/renewal-history
+  const renHistMatch = subPath.match(/^\/([^/]+)\/renewal-history$/);
+  if (method === 'GET' && renHistMatch) {
+    const contractId = decodeURIComponent(renHistMatch[1]);
+    if (scope.role === 'customer') {
+      orgScopeService.assertPermission(scope, 'portal.self.read');
+    } else {
+      orgScopeService.assertPermission(scope, 'ops.contracts.read');
+    }
+    if (!usePg) return sendSuccess(res, { contractId, cycles: [], renewalRuns: [], entitlementAccounts: [], invoices: [] });
+    const renewalSvc = createDccRenewalService({ db });
+    const history = await renewalSvc.getRenewalHistory(contractId, {
+      assertScope: (c) => assertPgContractScope(c, scope),
+    });
+    return sendSuccess(res, history);
   }
 
   // POST /api/v1/contracts/:id/renew

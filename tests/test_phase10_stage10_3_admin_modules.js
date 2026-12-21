@@ -39,72 +39,63 @@ const payrollSrc = fs.readFileSync(path.join(SRC, 'modules', 'PayrollPage.jsx'),
 const securitySrc = fs.readFileSync(path.join(SRC, 'modules', 'SecuritySettingsPage.jsx'), 'utf8');
 const assetFiles = fs.existsSync(ASSETS) ? fs.readdirSync(ASSETS) : [];
 
-test('12/12 routes in routeRegistry.js are native React (zero vanilla engine routes)', () => {
-  const reactMatches = routeRegistrySrc.match(/engine:\s*'react'/g) || [];
+test('All 13 routes in routeRegistry.js are native React (zero vanilla engine routes)', () => {
+  const componentMatches = routeRegistrySrc.match(/component:\s*[A-Z]\w+Page/g) || [];
   const vanillaMatches = routeRegistrySrc.match(/engine:\s*'vanilla'/g) || [];
-  assert.strictEqual(reactMatches.length, 12, `Expected 12 React routes, got ${reactMatches.length}`);
+  assert.strictEqual(componentMatches.length, 13, `Expected 13 React routes, got ${componentMatches.length}`);
   assert.strictEqual(vanillaMatches.length, 0, `Expected 0 Vanilla-only routes, got ${vanillaMatches.length}`);
 });
 
-test('All 4 Stage 10.3 modules are lazy-loaded and preserve vanillaTab coexistence metadata', () => {
+test('All 4 Stage 10.3 modules are lazy-loaded with built assets', () => {
   for (const mod of ['StaffPage', 'FinancePage', 'PayrollPage', 'SecuritySettingsPage']) {
     assert(routeRegistrySrc.includes(`import('../modules/${mod}')`), `Missing lazy import for ${mod}`);
     assert(assetFiles.some((f) => f.startsWith(`${mod}-`) && f.endsWith('.js')), `Missing built chunk for ${mod}`);
   }
-  for (const tab of ["vanillaTab: 'staff'", "vanillaTab: 'financeSuite'", "vanillaTab: 'workforcePayroll'", "vanillaTab: 'security'"]) {
-    assert(routeRegistrySrc.includes(tab), `Missing coexistence ${tab}`);
-  }
 });
 
-test('Vanilla Admin V2 index.html remains intact for coexistence', () => {
-  assert(fs.existsSync(path.join(ROOT, 'public', 'admin-v2', 'index.html')), 'public/admin-v2/index.html missing');
+test('B7-C: Legacy public/admin-v2/index.html is retired', () => {
+  assert(!fs.existsSync(path.join(ROOT, 'public', 'admin-v2', 'index.html')), 'Legacy public/admin-v2/index.html must be retired in B7-C');
 });
 
-test('Module A (StaffPage): uses real APIs, masks sensitive data, marks leave as Not Integrated (056)', () => {
-  assert(staffSrc.includes("postAction('getStaffList'"));
-  assert(staffSrc.includes("postAction('adminGetStaffAttendance'"));
-  assert(staffSrc.includes("postAction('adminUpdateAttendanceStatus'"));
-  assert(staffSrc.includes("postAction('toggleStaffActive'"));
-  assert(staffSrc.includes("postAction('getStaffServiceHistory'"));
+test('Module A (StaffPage): uses canonical /api/v1/workforce/* APIs, masks sensitive data, never exposes hashes', () => {
+  assert(staffSrc.includes("'/api/v1/workforce/staff'"));
+  assert(staffSrc.includes('/api/v1/workforce/attendance'));
+  assert(staffSrc.includes("'/api/v1/workforce/attendance/override'"));
+  assert(staffSrc.includes('/api/v1/workforce/leave-requests'));
+  assert(staffSrc.includes('/api/v1/workforce/hierarchy'));
   assert(staffSrc.includes('maskSensitiveStaffView'));
-  assert(staffSrc.includes('NotIntegratedNotice'));
-  assert(staffSrc.includes('056'));
+  assert(staffSrc.includes('DatabaseUnavailableCard'));
   assert(!/pinHash|passwordHash|kycNumber\s*\}/.test(staffSrc), 'StaffPage must not render raw pinHash/passwordHash/kycNumber');
 });
 
-test('Module B (FinancePage): separates pending_verification, blocks unverified allocation, manual modes only', () => {
-  assert(financeSrc.includes("postAction('getFinanceBootstrap'"));
-  assert(financeSrc.includes("postAction('getPayments'"));
-  assert(financeSrc.includes("postAction('getPaymentDetails'"));
-  assert(financeSrc.includes("postAction('recordPayment'"));
-  assert(financeSrc.includes("postAction('verifyStaffPayment'"));
-  assert(financeSrc.includes("postAction('allocatePayment'"));
-  assert(financeSrc.includes("postAction('reversePaymentAllocation'"));
+test('Module B (FinancePage): uses canonical /api/v1/finance/* APIs, separates pending_verification, blocks unverified allocation, manual modes only', () => {
+  assert(financeSrc.includes('/api/v1/finance/bootstrap'));
+  assert(financeSrc.includes('/api/v1/finance/payments'));
+  assert(financeSrc.includes('/api/v1/finance/invoices'));
+  assert(financeSrc.includes('/api/v1/finance/refunds'));
   assert(financeSrc.includes('pending_verification'));
   assert(financeSrc.includes('isPaymentConfirmed'));
   assert(financeSrc.includes('Unconfirmed payments cannot be allocated'));
   assert(financeSrc.includes('No Payment Gateway'));
   assert(financeSrc.includes('advance') && financeSrc.includes('periodic_contract'));
-  assert(financeSrc.includes('055'));
 });
 
-test('Module C (PayrollPage): enforces workforce.payroll.view, honest Not Integrated notices, no invented formulas', () => {
+test('Module C (PayrollPage): enforces workforce.payroll.view, uses /api/v1/payroll/*, no invented formulas', () => {
   assert(payrollSrc.includes("hasPermission('workforce.payroll.view')"));
   assert(payrollSrc.includes("'/api/v1/payroll/compensation-rules'"));
   assert(payrollSrc.includes("'/api/v1/payroll/runs'"));
-  assert(payrollSrc.includes('Not Integrated'));
+  assert(payrollSrc.includes('PostgreSQL Live'));
   assert(payrollSrc.includes('056'));
   assert(payrollSrc.includes('Payroll Access Restricted'));
 });
 
-test('Module D (SecuritySettingsPage): uses opaque refs, approved D-17 7-role matrix, bounded settings', () => {
-  assert(securitySrc.includes("postAction('getAdminSecurityOverview'"));
-  assert(securitySrc.includes("postAction('revokeAdminDevice'"));
-  assert(securitySrc.includes("postAction('logoutAdminSession'"));
-  assert(securitySrc.includes("postAction('logoutOtherAdminSessions'"));
-  assert(securitySrc.includes("postAction('getAuditLogs'"));
-  assert(securitySrc.includes("postAction('getAdminSettings'"));
-  assert(securitySrc.includes("postAction('saveAdminSettings'"));
+test('Module D (SecuritySettingsPage): uses canonical /api/v1/auth/* & /org/* APIs, opaque refs, approved D-17 7-role matrix', () => {
+  assert(securitySrc.includes("'/api/v1/auth/admin/security-overview'"));
+  assert(securitySrc.includes("'/api/v1/auth/admin/devices/revoke'"));
+  assert(securitySrc.includes("'/api/v1/auth/admin/sessions/logout'"));
+  assert(securitySrc.includes("'/api/v1/auth/admin/sessions/logout-others'"));
+  assert(securitySrc.includes("'/api/v1/org/audit-logs?limit=100'"));
+  assert(securitySrc.includes("'/api/v1/org/settings'"));
   assert(securitySrc.includes('team_lead'));
   assert(securitySrc.includes('Opaque Ref'));
   for (const role of orgScopeService.APPROVED_ROLES) {

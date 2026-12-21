@@ -4,6 +4,54 @@
 const { sendSuccess, sendError, readJsonBody } = require('./apiResponse');
 const defaultCrmService = require('../../services/crmService');
 const orgScopeService = require('../../services/orgScopeService');
+const defaultDb = require('../../db');
+
+function normalizePhone10(raw) {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length === 10) return digits;
+  if (digits.length === 12 && digits.startsWith('91')) return digits.slice(2);
+  if (digits.length === 11 && digits.startsWith('0')) return digits.slice(1);
+  return digits.slice(-10);
+}
+
+function isValidMobile10(raw) {
+  return /^[6-9]\d{9}$/.test(normalizePhone10(raw));
+}
+
+function filterRecordsByScope(scope, records) {
+  if (!Array.isArray(records)) return [];
+  if (!scope || scope.isSuperadmin) return records;
+  return records.filter((rec) => {
+    const buId = rec.businessUnitId || rec.business_unit_id || null;
+    const cityId = rec.cityId || rec.city_id || null;
+    if (scope.businessUnitIds && scope.businessUnitIds.size > 0 && (!buId || !scope.businessUnitIds.has(String(buId)))) {
+      return false;
+    }
+    if (scope.role === 'city_manager' && (!cityId || !scope.cityIds.has(String(cityId)))) {
+      return false;
+    }
+    return true;
+  });
+}
+
+async function assertTargetCustomerScope(scope, permission, customerId, repos) {
+  if (!customerId || !scope || scope.isSuperadmin) return null;
+  const existing = await repos.customers.findById(String(customerId).trim());
+  if (!existing) return null;
+  const missingBu = scope.businessUnitIds && scope.businessUnitIds.size > 0 && !existing.business_unit_id;
+  const missingCity = scope.role === 'city_manager' && !existing.city_id;
+  if (missingBu || missingCity) {
+    const err = new Error('Forbidden: Customer is outside your assigned organizational scope');
+    err.statusCode = 403;
+    err.code = 'ORG_SCOPE_DENIED';
+    throw err;
+  }
+  orgScopeService.assertPermission(scope, permission, {
+    businessUnitId: existing.business_unit_id || null,
+    cityId: existing.city_id || null
+  });
+  return existing;
+}
 
 async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {} }) {
   if (!authContext || !authContext.actor) {
@@ -112,6 +160,441 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
       deps: deps.crmDeps || {}
     });
     return sendSuccess(res, result, 200);
+  }
+
+  const adminService = deps.adminService || require('../../services/adminService');
+  const bookingService = deps.bookingService || require('../../services/bookingService');
+  const repos = deps.repos || require('../../db/repositories');
+  const db = deps.db || defaultDb;
+  const urlObj = new URL(req.url, 'http://localhost');
+
+  // GET /api/v1/crm/customers
+  if (method === 'GET' && subPath === '/customers') {
+    const buFilter = urlObj.searchParams.get('businessUnitId') || null;
+    const cityFilter = urlObj.searchParams.get('cityId') || null;
+    orgScopeService.assertPermission(scope, 'crm.customers.read', { businessUnitId: buFilter, cityId: cityFilter });
+    const all = await adminService.getAllCustomers();
+    const scoped = filterRecordsByScope(scope, all);
+    return sendSuccess(res, { customers: scoped });
+  }
+
+  // GET /api/v1/crm/customers/lookup-phone
+  if (method === 'GET' && subPath === '/customers/lookup-phone') {
+    orgScopeService.assertPermission(scope, 'crm.customers.read');
+    const rawPhone = (urlObj.searchParams.get('phone') || '').trim();
+    const excludeId = urlObj.searchParams.get('excludeId') || null;
+    if (!rawPhone || !isValidMobile10(rawPhone)) {
+      return sendSuccess(res, { valid: false, phone: '', customer: null, lead: null });
+    }
+    const matchRes = await adminService.lookupPhoneMatch(rawPhone, { excludeId });
+    return sendSuccess(res, matchRes);
+  }
+
+  // POST /api/v1/crm/customers
+  if (method === 'POST' && subPath === '/customers') {
+    const raw = await readJsonBody(req);
+    const cust = raw.customerData || raw;
+    const isLeadSave = Boolean(cust.isLead || cust.tag === 'lead');
+    orgScopeService.assertPermission(scope, isLeadSave ? 'crm.leads.write' : 'crm.customers.write', {
+      businessUnitId: cust.businessUnitId || cust.business_unit_id || null,
+      cityId: cust.cityId || cust.city_id || null
+    });
+    if (!scope.isSuperadmin) {
+      if (!cust.businessUnitId && !cust.business_unit_id && scope.businessUnitIds?.size > 0) {
+        cust.businessUnitId = Array.from(scope.businessUnitIds)[0];
+      }
+      if (scope.role === 'city_manager' && !cust.cityId && !cust.city_id && scope.cityIds?.size > 0) {
+        cust.cityId = Array.from(scope.cityIds)[0];
+      }
+    }
+    const rawName = String(cust.customerName || cust.name || '').trim();
+    if (!rawName) return sendError(res, 'Customer name is required.', 400, 'VALIDATION_ERROR');
+    const rawPhone = String(cust.customerNumber || cust.phone || cust.custPhone || cust.mobile || '').trim();
+    if (rawPhone) {
+      if (!isValidMobile10(rawPhone)) return sendError(res, 'Please enter a valid 10-digit Indian mobile number.', 400, 'VALIDATION_ERROR');
+      const norm = normalizePhone10(rawPhone);
+      cust.customerNumber = norm;
+      if (cust.phone !== undefined) cust.phone = norm;
+    } else if (!isLeadSave) {
+      return sendError(res, 'Please enter a valid 10-digit Indian mobile number.', 400, 'VALIDATION_ERROR');
+    }
+    const resObj = await adminService.saveCustomer(cust, actorName);
+    if (!resObj || resObj.success === false) {
+      return sendError(res, resObj?.error || 'Failed to save customer.', resObj?.statusCode || 400, 'SAVE_FAILED');
+    }
+    deps.invalidateLiveCustomersCache?.();
+    return sendSuccess(res, resObj, 201);
+  }
+
+  // PATCH /api/v1/crm/customers/:id
+  const custPatchMatch = subPath.match(/^\/customers\/([^/]+)$/);
+  if (method === 'PATCH' && custPatchMatch) {
+    const custId = decodeURIComponent(custPatchMatch[1]);
+    const raw = await readJsonBody(req);
+    const cust = { ...(raw.customerData || raw), id: custId };
+    orgScopeService.assertPermission(scope, 'crm.customers.write', {
+      businessUnitId: cust.businessUnitId || cust.business_unit_id || null,
+      cityId: cust.cityId || cust.city_id || null
+    });
+    await assertTargetCustomerScope(scope, 'crm.customers.write', custId, repos);
+    const resObj = await adminService.updateCustomer(cust, actorName);
+    if (!resObj || resObj.success === false) {
+      return sendError(res, resObj?.error || 'Failed to update customer.', resObj?.statusCode || 400, 'UPDATE_FAILED');
+    }
+    deps.invalidateLiveCustomersCache?.();
+    return sendSuccess(res, resObj);
+  }
+
+  // POST /api/v1/crm/customers/:id/status
+  const custStatusMatch = subPath.match(/^\/customers\/([^/]+)\/status$/);
+  if (method === 'POST' && custStatusMatch) {
+    const custId = decodeURIComponent(custStatusMatch[1]);
+    const body = await readJsonBody(req);
+    orgScopeService.assertPermission(scope, 'crm.customers.write');
+    await assertTargetCustomerScope(scope, 'crm.customers.write', custId, repos);
+    const resObj = await adminService.toggleCustomerActive(custId, {
+      isActive: body.isActive,
+      reason: body.reason || null,
+      adminUser: actorName
+    });
+    if (!resObj || resObj.success === false) {
+      return sendError(res, resObj?.error || 'Failed to update status.', resObj?.statusCode || 400, resObj?.code || 'STATUS_FAILED');
+    }
+    deps.invalidateLiveCustomersCache?.();
+    return sendSuccess(res, resObj);
+  }
+
+  // POST /api/v1/crm/customers/:id/archive
+  const custArchiveMatch = subPath.match(/^\/customers\/([^/]+)\/archive$/);
+  if (method === 'POST' && custArchiveMatch) {
+    const custId = decodeURIComponent(custArchiveMatch[1]);
+    const body = await readJsonBody(req);
+    orgScopeService.assertPermission(scope, 'crm.asset.delete');
+    await assertTargetCustomerScope(scope, 'crm.asset.delete', custId, repos);
+    const resObj = await adminService.archiveCustomer(custId, {
+      reason: body.reason || 'Archived by administrator',
+      adminUser: actorName
+    });
+    if (!resObj || resObj.success === false) {
+      return sendError(res, resObj?.error || 'Failed to archive customer.', resObj?.statusCode || 400, resObj?.code || 'ARCHIVE_FAILED');
+    }
+    deps.invalidateLiveCustomersCache?.();
+    return sendSuccess(res, resObj);
+  }
+
+  // GET /api/v1/crm/customers/:id/profile
+  const custProfileMatch = subPath.match(/^\/customers\/([^/]+)\/profile$/);
+  if (method === 'GET' && custProfileMatch) {
+    const customerId = decodeURIComponent(custProfileMatch[1]);
+    orgScopeService.assertPermission(scope, 'crm.customers.read');
+    const customer = await repos.customers.findById(customerId);
+    if (!customer) return sendError(res, 'Customer not found', 404, 'NOT_FOUND');
+    await assertTargetCustomerScope(scope, 'crm.customers.read', customer.id, repos);
+    const tblFlagsRes = await db.query(
+      `SELECT (to_regclass('public.entitlement_accounts') IS NOT NULL) AS ent_ready,
+              (to_regclass('public.contracts') IS NOT NULL) AS contracts_ready`
+    ).catch(() => ({ rows: [{}] }));
+    const tblFlags = tblFlagsRes.rows[0] || {};
+    const [addresses, vehicles, solarInstallations, bookings, serviceJobs, consumables, contracts, entitlements] = await Promise.all([
+      repos.serviceLocations.findByCustomerId(customer.id),
+      repos.vehicles.findByCustomerId(customer.id),
+      repos.solarInstallations.findByCustomerId(customer.id),
+      repos.bookings.findAll({ customerId: customer.id }),
+      repos.serviceJobs.findByCustomerId(customer.id),
+      repos.bookingConsumables ? repos.bookingConsumables.findByCustomerId(customer.id).catch(() => []) : Promise.resolve([]),
+      tblFlags.contracts_ready
+        ? db.query('SELECT * FROM public.contracts WHERE customer_id = $1 ORDER BY created_at DESC', [customer.id]).then((r) => r.rows).catch(() => [])
+        : Promise.resolve([]),
+      tblFlags.ent_ready
+        ? db.query(
+            `SELECT ea.*, ps.sale_reference, ps.pricing_snapshot, p.name AS package_name, s.name AS service_name
+             FROM public.entitlement_accounts ea
+             LEFT JOIN public.purchase_snapshots ps ON ps.id = ea.purchase_snapshot_id
+             LEFT JOIN public.packages p ON p.id = ps.package_id
+             LEFT JOIN public.services s ON s.id = ea.service_id
+             WHERE ea.customer_id = $1
+             ORDER BY ea.created_at DESC`,
+            [customer.id]
+          ).then((r) => r.rows).catch(() => [])
+        : Promise.resolve([])
+    ]);
+    return sendSuccess(res, {
+      persistenceMode: 'postgresql',
+      profile: { viewOnly: true, customer, addresses, vehicles, solarInstallations, bookings, serviceJobs, consumables, contracts, entitlements }
+    });
+  }
+
+  // GET /api/v1/crm/customers/:id/timeline
+  const custTimelineMatch = subPath.match(/^\/customers\/([^/]+)\/timeline$/);
+  if (method === 'GET' && custTimelineMatch) {
+    const customerId = decodeURIComponent(custTimelineMatch[1]);
+    orgScopeService.assertPermission(scope, 'crm.customers.read');
+    await assertTargetCustomerScope(scope, 'crm.customers.read', customerId, repos);
+    const limitParam = urlObj.searchParams.get('limit');
+    const result = await bookingService.getCustomerTimeline(customerId, { limit: limitParam ? Number(limitParam) : undefined });
+    return sendSuccess(res, { ...result, persistenceMode: 'postgresql' });
+  }
+
+  // POST /api/v1/crm/locations
+  if (method === 'POST' && subPath === '/locations') {
+    orgScopeService.assertPermission(scope, 'crm.customers.write');
+    const raw = await readJsonBody(req);
+    const d = raw.location || raw;
+    const customerId = d.customerId || d.customer_id || raw.customerId;
+    const cust = customerId ? await repos.customers.findById(customerId) : null;
+    if (!cust) return sendError(res, 'Customer not found', 404, 'NOT_FOUND');
+    await assertTargetCustomerScope(scope, 'crm.customers.write', cust.id, repos);
+    const addressText = String(d.addressText || d.address_text || '').trim();
+    const locId = d.locationId || d.id || null;
+    if (!addressText && !locId) return sendError(res, 'addressText is required', 400, 'VALIDATION_ERROR');
+    let location = null;
+    if (locId) {
+      location = await repos.serviceLocations.updateLocation(locId, {
+        label: d.label,
+        addressText: addressText || undefined,
+        addressTextHi: d.addressTextHi !== undefined ? d.addressTextHi : d.address_text_hi,
+        parkingDetails: d.parkingDetails !== undefined ? d.parkingDetails : d.parking_details,
+        googleMapsUrl: d.googleMapsUrl !== undefined ? d.googleMapsUrl : d.google_maps_url,
+        latitude: d.latitude,
+        longitude: d.longitude,
+        cityId: d.cityId !== undefined ? d.cityId : d.city_id,
+        zoneId: d.zoneId !== undefined ? d.zoneId : d.zone_id,
+        isPrimary: d.isPrimary ?? d.is_primary
+      });
+      if (!location) return sendError(res, 'Location not found', 404, 'NOT_FOUND');
+    } else {
+      location = await repos.serviceLocations.createLocation({
+        customerId: cust.id,
+        label: d.label || 'Primary',
+        addressText,
+        addressTextHi: d.addressTextHi || d.address_text_hi || null,
+        parkingDetails: d.parkingDetails || d.parking_details || null,
+        googleMapsUrl: d.googleMapsUrl || d.google_maps_url || null,
+        latitude: d.latitude ?? null,
+        longitude: d.longitude ?? null,
+        cityId: d.cityId || d.city_id || cust.city_id || null,
+        zoneId: d.zoneId || d.zone_id || cust.zone_id || null,
+        isPrimary: Boolean(d.isPrimary ?? d.is_primary)
+      });
+    }
+    await repos.auditLogs.logChange({
+      entityType: 'customer',
+      entityId: cust.id,
+      action: locId ? 'LOCATION_UPDATED' : 'LOCATION_ADDED',
+      changedBy: actorName,
+      oldValues: null,
+      newValues: { locationId: location.id, label: location.label, addressText: location.address_text }
+    }).catch(() => null);
+    deps.invalidateLiveCustomersCache?.();
+    return sendSuccess(res, { location });
+  }
+
+  // DELETE /api/v1/crm/locations/:id
+  const delLocMatch = subPath.match(/^\/locations\/([^/]+)$/);
+  if (method === 'DELETE' && delLocMatch) {
+    orgScopeService.assertPermission(scope, 'crm.asset.delete');
+    const locId = decodeURIComponent(delLocMatch[1]);
+    const loc = await repos.serviceLocations.findById(locId);
+    if (!loc) return sendError(res, 'Location not found', 404, 'NOT_FOUND');
+    await assertTargetCustomerScope(scope, 'crm.asset.delete', loc.customer_id, repos);
+    const [vehicles, solars] = await Promise.all([
+      repos.vehicles.findByCustomerId(loc.customer_id),
+      repos.solarInstallations.findByCustomerId(loc.customer_id)
+    ]);
+    if (vehicles.some((v) => String(v.location_id) === String(loc.id)) || solars.some((s) => String(s.location_id) === String(loc.id))) {
+      return sendError(res, 'Cannot delete location referenced by active vehicles or solar installations', 409, 'LOCATION_IN_USE');
+    }
+    await repos.serviceLocations.softDelete(loc.id);
+    await repos.auditLogs.logChange({
+      entityType: 'customer',
+      entityId: loc.customer_id,
+      action: 'LOCATION_DELETED',
+      changedBy: actorName,
+      oldValues: { locationId: loc.id, label: loc.label, addressText: loc.address_text },
+      newValues: null
+    }).catch(() => null);
+    deps.invalidateLiveCustomersCache?.();
+    return sendSuccess(res, { deleted: true });
+  }
+
+  // POST /api/v1/crm/vehicles
+  if (method === 'POST' && subPath === '/vehicles') {
+    orgScopeService.assertPermission(scope, 'crm.customers.write');
+    const raw = await readJsonBody(req);
+    const d = raw.vehicle || raw;
+    const customerId = d.customerId || d.customer_id || raw.customerId;
+    const cust = customerId ? await repos.customers.findById(customerId) : null;
+    if (!cust) return sendError(res, 'Customer not found', 404, 'NOT_FOUND');
+    await assertTargetCustomerScope(scope, 'crm.customers.write', cust.id, repos);
+    const locationId = d.locationId || d.location_id || null;
+    const loc = locationId ? await repos.serviceLocations.findById(locationId) : null;
+    if (!loc || String(loc.customer_id) !== String(cust.id)) {
+      return sendError(res, 'Valid locationId belonging to customer is required', 400, 'VALIDATION_ERROR');
+    }
+    const seaterType = d.seaterType || d.seater_type || d.carType || d.car_type;
+    if (!['5_seater', '5_plus_seater'].includes(seaterType)) {
+      return sendError(res, 'seaterType must be 5_seater or 5_plus_seater', 400, 'VALIDATION_ERROR');
+    }
+    const regNo = String(d.registrationNo || d.registration_no || d.carReg || '').trim();
+    if (!regNo) return sendError(res, 'registrationNo is required', 400, 'VALIDATION_ERROR');
+    const vehicleId = d.vehicleId || d.id || null;
+    const existingDup = await repos.vehicles.findByCustomerAndReg(cust.id, regNo);
+    if (existingDup && String(existingDup.id) !== String(vehicleId || '')) {
+      return sendError(res, `Vehicle with registration '${regNo}' already exists for this customer`, 409, 'DUPLICATE_VEHICLE');
+    }
+    let vehicle = null;
+    if (vehicleId) {
+      vehicle = await repos.vehicles.updateVehicle(vehicleId, {
+        locationId: loc.id,
+        registrationNo: regNo,
+        seaterType,
+        carModel: d.carModel ?? d.car_model ?? d.model,
+        carColor: d.carColor ?? d.car_color ?? d.color
+      });
+      if (!vehicle) return sendError(res, 'Vehicle not found', 404, 'NOT_FOUND');
+    } else {
+      vehicle = await repos.vehicles.createVehicle({
+        customerId: cust.id,
+        locationId: loc.id,
+        registrationNo: regNo,
+        seaterType,
+        carModel: d.carModel || d.car_model || d.model || null,
+        carColor: d.carColor || d.car_color || d.color || null
+      });
+    }
+    await repos.auditLogs.logChange({
+      entityType: 'customer',
+      entityId: cust.id,
+      action: vehicleId ? 'VEHICLE_UPDATED' : 'VEHICLE_ADDED',
+      changedBy: actorName,
+      oldValues: null,
+      newValues: { vehicleId: vehicle.id, registrationNo: vehicle.registration_no, seaterType: vehicle.seater_type }
+    }).catch(() => null);
+    deps.invalidateLiveCustomersCache?.();
+    return sendSuccess(res, { vehicle });
+  }
+
+  // POST /api/v1/crm/solar-installations
+  if (method === 'POST' && subPath === '/solar-installations') {
+    orgScopeService.assertPermission(scope, 'crm.customers.write');
+    const raw = await readJsonBody(req);
+    const d = raw.solarInstallation || raw.solar || raw;
+    const customerId = d.customerId || d.customer_id || raw.customerId;
+    const cust = customerId ? await repos.customers.findById(customerId) : null;
+    if (!cust) return sendError(res, 'Customer not found', 404, 'NOT_FOUND');
+    await assertTargetCustomerScope(scope, 'crm.customers.write', cust.id, repos);
+    const locationId = d.locationId || d.location_id || null;
+    const loc = locationId ? await repos.serviceLocations.findById(locationId) : null;
+    if (!loc || String(loc.customer_id) !== String(cust.id)) {
+      return sendError(res, 'Valid locationId belonging to customer is required', 400, 'VALIDATION_ERROR');
+    }
+    const panelCount = Number(d.panelCount ?? d.panel_count);
+    if (!Number.isInteger(panelCount) || panelCount <= 0) {
+      return sendError(res, 'panelCount must be an integer greater than 0', 400, 'VALIDATION_ERROR');
+    }
+    const solarId = d.solarId || d.id || null;
+    let solarInstallation = null;
+    if (solarId) {
+      solarInstallation = await repos.solarInstallations.updateSolarInstallation(solarId, {
+        locationId: loc.id,
+        panelCount,
+        kwLoad: d.kwLoad ?? d.kw_load ?? d.capacityKw ?? d.capacity_kw,
+        notes: d.notes
+      });
+      if (!solarInstallation) return sendError(res, 'Solar installation not found', 404, 'NOT_FOUND');
+    } else {
+      solarInstallation = await repos.solarInstallations.createSolarInstallation({
+        customerId: cust.id,
+        locationId: loc.id,
+        panelCount,
+        kwLoad: d.kwLoad ?? d.kw_load ?? d.capacityKw ?? d.capacity_kw ?? null,
+        notes: d.notes || null
+      });
+    }
+    await repos.auditLogs.logChange({
+      entityType: 'customer',
+      entityId: cust.id,
+      action: solarId ? 'SOLAR_UPDATED' : 'SOLAR_ADDED',
+      changedBy: actorName,
+      oldValues: null,
+      newValues: { solarId: solarInstallation.id, panelCount: solarInstallation.panel_count, kwLoad: solarInstallation.kw_load }
+    }).catch(() => null);
+    deps.invalidateLiveCustomersCache?.();
+    return sendSuccess(res, { solarInstallation });
+  }
+
+  // GET /api/v1/crm/leads
+  if (method === 'GET' && subPath === '/leads') {
+    orgScopeService.assertPermission(scope, 'crm.customers.read');
+    const leads = await adminService.getLeads();
+    const scoped = filterRecordsByScope(scope, leads);
+    return sendSuccess(res, { leads: scoped });
+  }
+
+  // POST /api/v1/crm/leads
+  if (method === 'POST' && subPath === '/leads') {
+    orgScopeService.assertPermission(scope, 'crm.leads.write');
+    const raw = await readJsonBody(req);
+    const lead = { ...(raw.customerData || raw.leadData || raw), isLead: true, tag: 'lead' };
+    if (!scope.isSuperadmin) {
+      if (!lead.businessUnitId && !lead.business_unit_id && scope.businessUnitIds?.size > 0) {
+        lead.businessUnitId = Array.from(scope.businessUnitIds)[0];
+      }
+      if (scope.role === 'city_manager' && !lead.cityId && !lead.city_id && scope.cityIds?.size > 0) {
+        lead.cityId = Array.from(scope.cityIds)[0];
+      }
+    }
+    const rawName = String(lead.customerName || lead.name || '').trim();
+    if (!rawName) return sendError(res, 'Customer name is required.', 400, 'VALIDATION_ERROR');
+    const rawPhone = String(lead.customerNumber || lead.phone || '').trim();
+    if (rawPhone) {
+      if (!isValidMobile10(rawPhone)) return sendError(res, 'Please enter a valid 10-digit Indian mobile number.', 400, 'VALIDATION_ERROR');
+      const norm = normalizePhone10(rawPhone);
+      lead.customerNumber = norm;
+      if (lead.phone !== undefined) lead.phone = norm;
+    }
+    const resObj = await adminService.saveCustomer(lead, actorName);
+    if (!resObj || resObj.success === false) {
+      return sendError(res, resObj?.error || 'Failed to save lead.', resObj?.statusCode || 400, 'SAVE_FAILED');
+    }
+    deps.invalidateLiveCustomersCache?.();
+    return sendSuccess(res, resObj, 201);
+  }
+
+  // PATCH /api/v1/crm/leads/:id
+  const leadPatchMatch = subPath.match(/^\/leads\/([^/]+)$/);
+  if (method === 'PATCH' && leadPatchMatch) {
+    orgScopeService.assertPermission(scope, 'crm.leads.write');
+    const leadId = decodeURIComponent(leadPatchMatch[1]);
+    await assertTargetCustomerScope(scope, 'crm.leads.write', leadId, repos);
+    const raw = await readJsonBody(req);
+    const leadData = { ...(raw.leadData || raw.customerData || raw), id: leadId };
+    const rawName = String(leadData.customerName || leadData.name || '').trim();
+    if (!rawName) return sendError(res, 'Lead name is required.', 400, 'VALIDATION_ERROR');
+    const rawPhone = String(leadData.customerNumber || leadData.phone || '').trim();
+    if (rawPhone) {
+      if (!isValidMobile10(rawPhone)) return sendError(res, 'Please enter a valid 10-digit Indian mobile number.', 400, 'VALIDATION_ERROR');
+      const norm = normalizePhone10(rawPhone);
+      leadData.customerNumber = norm;
+      if (leadData.phone !== undefined) leadData.phone = norm;
+    }
+    const resObj = await adminService.updateLead(leadData, actorName);
+    deps.invalidateLiveCustomersCache?.();
+    return sendSuccess(res, resObj);
+  }
+
+  // POST /api/v1/crm/leads/:id/notes
+  const leadNoteMatch = subPath.match(/^\/leads\/([^/]+)\/notes$/);
+  if (method === 'POST' && leadNoteMatch) {
+    orgScopeService.assertPermission(scope, 'crm.leads.write');
+    const leadId = decodeURIComponent(leadNoteMatch[1]);
+    await assertTargetCustomerScope(scope, 'crm.leads.write', leadId, repos);
+    const body = await readJsonBody(req);
+    const noteText = body.note || body.notes || body.leadNotes;
+    if (!noteText) return sendError(res, 'Lead ID and note text are required.', 400, 'VALIDATION_ERROR');
+    const resObj = await adminService.addLeadNote(leadId, noteText, actorName);
+    deps.invalidateLiveCustomersCache?.();
+    return sendSuccess(res, resObj);
   }
 
   return false;

@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { postAction, restRequest, formatCurrency } from '../lib/apiClient';
+import { restRequest, formatCurrency } from '../lib/apiClient';
 import { formatIstDateDisplay } from '../lib/dateTime';
 import { useAuth } from '../lib/authContext';
 import {
@@ -128,19 +128,19 @@ export default function PricingPackagesPage() {
 
   const packagesQuery = useQuery({
     queryKey: ['packages'],
-    queryFn: () => postAction('getPackages', {}),
+    queryFn: () => restRequest('/api/v1/catalogue/packages'),
     staleTime: 60_000,
   });
 
   const servicesQuery = useQuery({
     queryKey: ['services'],
-    queryFn: () => postAction('getServices', {}),
+    queryFn: () => restRequest('/api/v1/catalogue/services'),
     staleTime: 60_000,
   });
 
   const solarTiersQuery = useQuery({
     queryKey: ['solarPricingTiers'],
-    queryFn: () => postAction('getSolarPricingTiers', {}),
+    queryFn: () => restRequest('/api/v1/catalogue/solar-pricing-tiers'),
     staleTime: 60_000,
   });
 
@@ -228,7 +228,7 @@ export default function PricingPackagesPage() {
   }, [packages, search]);
 
   const savePkgMutation = useMutation({
-    mutationFn: (payload) => postAction('savePackage', { packageData: payload }),
+    mutationFn: (payload) => restRequest('/api/v1/catalogue/packages/upsert', { method: 'POST', body: { packageData: payload } }),
     onSuccess: () => {
       toast.success('Package saved.');
       setPkgOpen(false);
@@ -244,7 +244,7 @@ export default function PricingPackagesPage() {
   });
 
   const saveSolarTierMutation = useMutation({
-    mutationFn: (payload) => postAction('saveSolarPricingTier', { tier: payload }),
+    mutationFn: (payload) => restRequest('/api/v1/catalogue/solar-pricing-tiers', { method: 'POST', body: { tier: payload } }),
     onSuccess: () => {
       toast.success('Solar pricing tier saved.');
       setTierOpen(false);

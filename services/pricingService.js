@@ -81,15 +81,68 @@ function calculateSolarPrice({ panelCount, tiers = [], mode = 'single_slab', isA
   };
 }
 
+const SOLAR_PRICING_MODELS = Object.freeze(['annual_panel', 'per_visit_panel', 'negotiated_fixed']);
+const SOLAR_SLAB_CALCULATION_METHODS = Object.freeze(['single_slab', 'progressive']);
+
+function resolveScopedSolarMinBilling({ planConfig = null, pricingModel = 'per_visit_panel', cityId = null, businessUnitId = null, versionPricing = null } = {}) {
+  const cfg = planConfig || {};
+  const cityKey = cityId ? String(cityId) : null;
+  const buKey = businessUnitId ? String(businessUnitId) : null;
+
+  // 1. Explicit city override in planConfig or versionPricing
+  if (cityKey && cfg.city_min_billing && cfg.city_min_billing[cityKey] !== undefined && cfg.city_min_billing[cityKey] !== null) {
+    const entry = cfg.city_min_billing[cityKey];
+    if (typeof entry === 'object') {
+      if (entry[pricingModel] !== undefined && entry[pricingModel] !== null) return Number(entry[pricingModel]);
+      if (entry.default !== undefined && entry.default !== null) return Number(entry.default);
+    } else {
+      return Number(entry);
+    }
+  }
+  if (cityKey && versionPricing?.cityPricing?.[cityKey]?.minBilling !== undefined) {
+    return Number(versionPricing.cityPricing[cityKey].minBilling);
+  }
+
+  // 2. Explicit BU override in planConfig
+  if (buKey && cfg.bu_min_billing && cfg.bu_min_billing[buKey] !== undefined && cfg.bu_min_billing[buKey] !== null) {
+    const entry = cfg.bu_min_billing[buKey];
+    if (typeof entry === 'object') {
+      if (entry[pricingModel] !== undefined && entry[pricingModel] !== null) return Number(entry[pricingModel]);
+      if (entry.default !== undefined && entry.default !== null) return Number(entry.default);
+    } else {
+      return Number(entry);
+    }
+  }
+
+  // 3. Model-specific floor on planConfig
+  if (cfg.min_billing_by_model && cfg.min_billing_by_model[pricingModel] !== undefined && cfg.min_billing_by_model[pricingModel] !== null) {
+    return Number(cfg.min_billing_by_model[pricingModel]);
+  }
+  if (pricingModel === 'annual_panel') {
+    const annualMin = cfg.min_annual_charge ?? cfg.minAnnualCharge ?? cfg.min_visit_charge ?? cfg.minVisitCharge ?? 0;
+    return Number(annualMin) || 0;
+  }
+  return Number(cfg.min_visit_charge ?? cfg.minVisitCharge ?? 0) || 0;
+}
+
 /**
- * B2a: Catalogue-driven Solar Plan Price Book calculation.
- * Reads ONLY from configured planConfig + solarSlabs; fails closed if missing.
- * Enforces negotiated quote for slabs with requires_negotiated_quote = true (e.g. 101+ panels).
+ * B2a + B6-A: Catalogue-driven Solar Plan Price Book calculation.
+ * Supports all 3 solar pricing models:
+ *   - Model A: 'annual_panel' (Installed panel count * applicable annual rate, floored by minimum billing)
+ *   - Model B: 'per_visit_panel' (max(Installed panel count * per-panel visit rate, min_visit_charge) * visit count)
+ *   - Model C: 'negotiated_fixed' (Manually negotiated fixed AMC price with required authorization + reason)
+ * Supports explicit slab calculation method: 'single_slab' or 'progressive'.
  */
 function calculateSolarPlanPrice({
   panelCount,
   planConfig = null,
   slabs = [],
+  pricingModel = null,
+  slabCalculationMethod = null,
+  visitCount = null,
+  cityId = null,
+  businessUnitId = null,
+  versionPricing = null,
   negotiatedQuote = null,
   actorScope = null,
   allowedApproverRoles = ['superadmin'],
@@ -98,35 +151,48 @@ function calculateSolarPlanPrice({
   if (!Number.isInteger(panels) || panels <= 0) {
     throw createPricingError('panelCount must be a positive integer', 400, 'INVALID_PANEL_COUNT');
   }
-  if (!Array.isArray(slabs) || slabs.length === 0) {
-    throw createPricingError('Solar price book slabs are not configured for this plan', 400, 'SOLAR_PRICE_NOT_CONFIGURED');
+
+  const resolvedModel = pricingModel || planConfig?.pricing_model || planConfig?.pricingModel || 'per_visit_panel';
+  if (!SOLAR_PRICING_MODELS.includes(resolvedModel)) {
+    throw createPricingError(`Invalid solar pricingModel '${resolvedModel}'`, 400, 'INVALID_SOLAR_PRICING_MODEL');
   }
 
-  const activeSlabs = slabs
-    .filter((s) => s && s.is_active !== false)
-    .slice()
-    .sort((a, b) => Number(a.min_panels) - Number(b.min_panels));
+  const resolvedMethod = slabCalculationMethod || planConfig?.slab_calculation_method || planConfig?.slabCalculationMethod || 'single_slab';
+  if (!SOLAR_SLAB_CALCULATION_METHODS.includes(resolvedMethod)) {
+    throw createPricingError(`Invalid slabCalculationMethod '${resolvedMethod}'`, 400, 'INVALID_SLAB_CALCULATION_METHOD');
+  }
+
+  const configuredVisits = parseInt(planConfig?.visits_count ?? planConfig?.visitsCount ?? 1, 10) || 1;
+  let visits = configuredVisits;
+  if (visitCount !== null && visitCount !== undefined) {
+    const parsedVisits = Number(visitCount);
+    if (!Number.isInteger(parsedVisits) || parsedVisits <= 0) {
+      throw createPricingError('visitCount must be a positive integer', 400, 'INVALID_VISIT_COUNT');
+    }
+    visits = parsedVisits;
+  }
+
+  const activeSlabs = Array.isArray(slabs)
+    ? slabs.filter((s) => s && s.is_active !== false).slice().sort((a, b) => Number(a.min_panels) - Number(b.min_panels))
+    : [];
 
   const matched = activeSlabs.find((s) => {
     const minP = Number(s.min_panels);
     const maxP = s.max_panels !== null && s.max_panels !== undefined ? Number(s.max_panels) : Infinity;
     return panels >= minP && panels <= maxP;
-  });
+  }) || null;
 
-  if (!matched) {
-    throw createPricingError(`No solar price slab configured for ${panels} panels`, 400, 'SOLAR_PRICE_NOT_CONFIGURED');
-  }
-
-  const visits = Math.max(1, parseInt(planConfig?.visits_count ?? planConfig?.visitsCount ?? 1, 10) || 1);
-  const minVisitCharge = Number(planConfig?.min_visit_charge ?? planConfig?.minVisitCharge ?? 0);
-
-  if (matched.requires_negotiated_quote) {
+  // Model C (explicit negotiated_fixed) OR slab-triggered requires_negotiated_quote
+  const isNegotiated = resolvedModel === 'negotiated_fixed' || Boolean(matched && matched.requires_negotiated_quote);
+  if (isNegotiated) {
     if (!negotiatedQuote || negotiatedQuote.amount === undefined || negotiatedQuote.amount === null) {
       throw createPricingError(
-        `Panel count (${panels}) requires a site-visit negotiated quote`,
+        resolvedModel === 'negotiated_fixed'
+          ? 'Negotiated fixed AMC requires an authorized negotiatedQuote amount'
+          : `Panel count (${panels}) requires a site-visit negotiated quote`,
         400,
         'NEGOTIATED_QUOTE_REQUIRED',
-        { slabLabel: matched.slab_label || null, panelCount: panels }
+        { slabLabel: matched?.slab_label || null, panelCount: panels, pricingModel: 'negotiated_fixed' }
       );
     }
     const reason = String(negotiatedQuote.reason || '').trim();
@@ -150,11 +216,17 @@ function calculateSolarPlanPrice({
       throw createPricingError('Negotiated quote amount must be a non-negative number', 400, 'INVALID_NEGOTIATED_AMOUNT');
     }
     return {
+      pricingModel: 'negotiated_fixed',
+      slabCalculationMethod: resolvedMethod,
       baseAmount: negAmount,
+      rawBaseBeforeMin: negAmount,
       perVisitAmount: round2(negAmount / visits),
+      perPanelRate: null,
       visitCount: visits,
+      minBillingAmount: 0,
       minFloorApplied: false,
-      tierName: matched.slab_label || 'Negotiated',
+      tierName: matched?.slab_label || 'Negotiated Fixed AMC',
+      slabBreakdown: [],
       planType: planConfig?.plan_type || planConfig?.planType || null,
       requiresNegotiatedQuote: true,
       negotiatedQuote: {
@@ -162,24 +234,114 @@ function calculateSolarPlanPrice({
         reason,
         approver: sessionActor,
         approverRole: sessionRole || (actorScope.isSuperadmin ? 'superadmin' : null),
-        slabLabel: matched.slab_label || null
+        slabLabel: matched?.slab_label || 'Negotiated Fixed AMC'
       }
     };
   }
 
-  const rate = Number(matched.per_panel_rate);
-  if (!Number.isFinite(rate) || rate < 0) {
-    throw createPricingError('Matched solar slab has no valid per_panel_rate configured', 400, 'SOLAR_PRICE_NOT_CONFIGURED');
+  if (activeSlabs.length === 0) {
+    throw createPricingError('Solar price book slabs are not configured for this plan', 400, 'SOLAR_PRICE_NOT_CONFIGURED');
   }
-  const rawPerVisit = panels * rate;
-  const perVisitAmount = round2(Math.max(rawPerVisit, Number.isFinite(minVisitCharge) ? minVisitCharge : 0));
+  if (!matched) {
+    throw createPricingError(`No solar price slab configured for ${panels} panels`, 400, 'SOLAR_PRICE_NOT_CONFIGURED');
+  }
 
+  // Compute raw amount via single_slab or progressive
+  let rawAmount = 0;
+  const slabBreakdown = [];
+  if (resolvedMethod === 'progressive') {
+    let remaining = panels;
+    let prevMax = 0;
+    for (const s of activeSlabs) {
+      if (remaining <= 0) break;
+      const maxP = s.max_panels !== null && s.max_panels !== undefined ? Number(s.max_panels) : Infinity;
+      const span = maxP === Infinity ? remaining : Math.max(0, Math.min(remaining, maxP - prevMax));
+      if (span > 0) {
+        if (s.requires_negotiated_quote) {
+          throw createPricingError(
+            `Panel count (${panels}) enters negotiated slab '${s.slab_label || ''}'`,
+            400,
+            'NEGOTIATED_QUOTE_REQUIRED',
+            { slabLabel: s.slab_label || null, panelCount: panels }
+          );
+        }
+        const rate = Number(s.per_panel_rate);
+        if (!Number.isFinite(rate) || rate < 0) {
+          throw createPricingError('Solar slab has no valid per_panel_rate configured', 400, 'SOLAR_PRICE_NOT_CONFIGURED');
+        }
+        const amt = round2(span * rate);
+        rawAmount = round2(rawAmount + amt);
+        slabBreakdown.push({
+          slabLabel: s.slab_label || null,
+          minPanels: Number(s.min_panels),
+          maxPanels: s.max_panels != null ? Number(s.max_panels) : null,
+          panelsInSlab: span,
+          perPanelRate: rate,
+          amount: amt
+        });
+        remaining -= span;
+      }
+      prevMax = maxP;
+    }
+  } else {
+    const rate = Number(matched.per_panel_rate);
+    if (!Number.isFinite(rate) || rate < 0) {
+      throw createPricingError('Matched solar slab has no valid per_panel_rate configured', 400, 'SOLAR_PRICE_NOT_CONFIGURED');
+    }
+    rawAmount = round2(panels * rate);
+    slabBreakdown.push({
+      slabLabel: matched.slab_label || null,
+      minPanels: Number(matched.min_panels),
+      maxPanels: matched.max_panels != null ? Number(matched.max_panels) : null,
+      panelsInSlab: panels,
+      perPanelRate: rate,
+      amount: rawAmount
+    });
+  }
+
+  const minBillingAmount = round2(resolveScopedSolarMinBilling({
+    planConfig,
+    pricingModel: resolvedModel,
+    cityId,
+    businessUnitId,
+    versionPricing
+  }));
+
+  if (resolvedModel === 'annual_panel') {
+    const baseAmount = round2(Math.max(rawAmount, minBillingAmount));
+    return {
+      pricingModel: 'annual_panel',
+      slabCalculationMethod: resolvedMethod,
+      baseAmount,
+      rawBaseBeforeMin: rawAmount,
+      perVisitAmount: round2(baseAmount / visits),
+      perPanelRate: resolvedMethod === 'single_slab' ? Number(matched.per_panel_rate) : null,
+      visitCount: visits,
+      minBillingAmount,
+      minFloorApplied: rawAmount < minBillingAmount,
+      tierName: matched.slab_label || null,
+      slabBreakdown,
+      planType: planConfig?.plan_type || planConfig?.planType || null,
+      requiresNegotiatedQuote: false,
+      negotiatedQuote: null
+    };
+  }
+
+  // Default: 'per_visit_panel'
+  const perVisitAmount = round2(Math.max(rawAmount, minBillingAmount));
+  const baseAmount = round2(perVisitAmount * visits);
   return {
-    baseAmount: round2(perVisitAmount * visits),
+    pricingModel: 'per_visit_panel',
+    slabCalculationMethod: resolvedMethod,
+    baseAmount,
+    rawBaseBeforeMin: round2(rawAmount * visits),
     perVisitAmount,
+    perPanelRate: resolvedMethod === 'single_slab' ? Number(matched.per_panel_rate) : null,
     visitCount: visits,
-    minFloorApplied: rawPerVisit < minVisitCharge,
+    minBillingAmount,
+    minFloorApplied: rawAmount < minBillingAmount,
     tierName: matched.slab_label || null,
+    slabBreakdown,
     planType: planConfig?.plan_type || planConfig?.planType || null,
     requiresNegotiatedQuote: false,
     negotiatedQuote: null
@@ -226,10 +388,16 @@ function calculateQuote({
   negotiatedQuote = null,
   allowedApproverRoles = ['superadmin'],
   priceBookEnforced = false,
+  customerId = null,
+  solarInstallationId = null,
+  businessUnitId = null,
   cityId = null,
   zoneId = null,
   vehicleSegment = '5_seater',
   panelCount = null,
+  pricingModel = null,
+  slabCalculationMethod = null,
+  visitCount = null,
   coupon = null,
   manualOverride = null, // { amount, reason }
   manualDiscount = null, // { amount, reason }
@@ -260,11 +428,18 @@ function calculateQuote({
   let baseAmount = resolveSegmentOrCityBasePrice(primary, { cityId, vehicleSegment });
   let solarMeta = null;
   if (baseAmount === null && primary.assetType === 'solar') {
-    if (Array.isArray(solarSlabs) && solarSlabs.length > 0) {
+    const resolvedPlanConfig = planConfig || primary.config || primary.config_json || null;
+    if ((Array.isArray(solarSlabs) && solarSlabs.length > 0) || pricingModel === 'negotiated_fixed' || resolvedPlanConfig?.pricing_model === 'negotiated_fixed') {
       solarMeta = calculateSolarPlanPrice({
         panelCount,
-        planConfig: planConfig || primary.config || primary.config_json || null,
-        slabs: solarSlabs,
+        planConfig: resolvedPlanConfig,
+        slabs: solarSlabs || [],
+        pricingModel,
+        slabCalculationMethod,
+        visitCount,
+        cityId,
+        businessUnitId,
+        versionPricing: primary.pricing || null,
         negotiatedQuote,
         actorScope,
         allowedApproverRoles
@@ -275,9 +450,9 @@ function calculateQuote({
       solarMeta = calculateSolarPrice({
         panelCount,
         tiers: solarTiers,
-        mode: solarPolicy.mode || 'single_slab',
+        mode: slabCalculationMethod || solarPolicy.mode || 'single_slab',
         isAmc: !!solarPolicy.isAmc,
-        visitCount: solarPolicy.visitCount || 1
+        visitCount: visitCount || solarPolicy.visitCount || 1
       });
     }
     baseAmount = solarMeta.baseAmount;
@@ -411,9 +586,17 @@ function calculateQuote({
     catalogueVersionId: primary.id,
     catalogueVersionNumber: primary.versionNumber,
     ratePolicy: 'renewal_uses_current_published_with_manual_discount',
+    customerId: customerId || null,
+    solarInstallationId: solarInstallationId || null,
+    businessUnitId: businessUnitId || null,
     cityId: cityId || null,
     vehicleSegment: primary.assetType === 'solar' ? null : vehicleSegment,
-    panelCount: primary.assetType === 'solar' ? panelCount : null,
+    panelCount: primary.assetType === 'solar' ? Number(panelCount) : null,
+    pricingModel: solarMeta?.pricingModel || null,
+    slabCalculationMethod: solarMeta?.slabCalculationMethod || null,
+    visitCount: solarMeta?.visitCount || null,
+    minBillingAmount: solarMeta?.minBillingAmount ?? 0,
+    minFloorApplied: solarMeta?.minFloorApplied ?? false,
     solarMeta,
     baseAmount,
     addonLines,
@@ -438,6 +621,8 @@ function calculateQuote({
 }
 
 module.exports = {
+  SOLAR_PRICING_MODELS,
+  SOLAR_SLAB_CALCULATION_METHODS,
   createPricingError,
   calculateSolarPrice,
   calculateSolarPlanPrice,

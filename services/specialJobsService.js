@@ -1,0 +1,888 @@
+/**
+ * Canonical Special Jobs Lifecycle Service (B7-B1)
+ *
+ * Replaces dispatchPostApiAction handlers for:
+ *   createServiceJob, getSpecialJobs, assignSpecialJob, reassignSpecialJob,
+ *   rescheduleServiceJob, startSpecialJob, uploadSpecialJobProofPhotos,
+ *   completeSpecialJob, verifySpecialJob, reopenSpecialJob,
+ *   cancelSpecialJob, failServiceJob
+ *
+ * Preserves state machine, Staff IDOR, Admin RBAC/BU/City/Zone scope,
+ * SELECT ... FOR UPDATE locking, entitlement consume/release/reverse,
+ * proof-photo validation, audit_logs, and realtime SSE/push events.
+ */
+'use strict';
+
+const db = require('../db/index');
+const repos = require('../db/repositories/index');
+const adminService = require('./adminService');
+const bookingService = require('./bookingService');
+const staffCapabilityService = require('./staffCapabilityService');
+const mediaUploadService = require('./mediaUploadService');
+const realtimeEventService = require('./realtimeEventService');
+const { createCatalogueEntitlementsPgRepo } = require('../db/repositories/catalogueEntitlementsPgRepo');
+
+function createHttpError(message, statusCode = 400, code = 'VALIDATION_ERROR') {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  err.code = code;
+  return err;
+}
+
+function getCanonicalEntitlementsRepo(database = db) {
+  return createCatalogueEntitlementsPgRepo({ db: database });
+}
+
+function assertRecordScope(scope, record) {
+  if (!scope || scope.isSuperadmin || !record) return;
+  const buId = record.business_unit_id || record.businessUnitId || null;
+  const cityId = record.city_id || record.cityId || null;
+  if (scope.businessUnitIds?.size > 0 && (!buId || !scope.businessUnitIds.has(String(buId)))) {
+    throw createHttpError('Forbidden: Job is outside your assigned organizational scope', 403, 'ORG_SCOPE_DENIED');
+  }
+  if (scope.role === 'city_manager' && (!cityId || !scope.cityIds.has(String(cityId)))) {
+    throw createHttpError('Forbidden: Job is outside your assigned city scope', 403, 'ORG_SCOPE_DENIED');
+  }
+}
+
+function filterRecordsByScope(scope, records) {
+  if (!Array.isArray(records)) return [];
+  if (!scope || scope.isSuperadmin) return records;
+  return records.filter((rec) => {
+    const buId = rec.business_unit_id || rec.businessUnitId || null;
+    const cityId = rec.city_id || rec.cityId || null;
+    if (scope.businessUnitIds?.size > 0 && (!buId || !scope.businessUnitIds.has(String(buId)))) return false;
+    if (scope.role === 'city_manager' && (!cityId || !scope.cityIds.has(String(cityId)))) return false;
+    return true;
+  });
+}
+
+async function computePunchLocationMetrics(payload, { locationId = null, customerId = null } = {}) {
+  const rawLat = payload && payload.punchLatitude;
+  const rawLng = payload && payload.punchLongitude;
+  const rawAcc = payload && payload.punchAccuracyMeters;
+  const clientStatus = payload && payload.punchLocationStatus
+    ? String(payload.punchLocationStatus).slice(0, 30)
+    : null;
+
+  const lat = (rawLat !== undefined && rawLat !== null && rawLat !== '') ? Number(rawLat) : NaN;
+  const lng = (rawLng !== undefined && rawLng !== null && rawLng !== '') ? Number(rawLng) : NaN;
+  const acc = (rawAcc !== undefined && rawAcc !== null && rawAcc !== '') ? Number(rawAcc) : null;
+
+  const hasValidCoords = Number.isFinite(lat) && Number.isFinite(lng) &&
+    lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180 && !(lat === 0 && lng === 0);
+
+  if (!hasValidCoords) {
+    return {
+      gpsLat: null,
+      gpsLng: null,
+      gpsAccuracy: null,
+      gpsDistanceMeters: null,
+      gpsVerified: null,
+      punchStatus: clientStatus || 'pending'
+    };
+  }
+
+  let gpsDistanceMeters = null;
+  let gpsVerified = null;
+  let punchStatus = clientStatus || 'unverified';
+
+  if (db.isConfigured()) {
+    try {
+      const custLoc = locationId
+        ? await repos.serviceLocations.findById(locationId)
+        : (customerId ? await repos.serviceLocations.findPrimaryByCustomerId(customerId) : null);
+      if (custLoc && custLoc.latitude && custLoc.longitude) {
+        gpsDistanceMeters = repos.staffTracking.calculateHaversineDistanceMeters(
+          custLoc.latitude, custLoc.longitude, lat, lng
+        );
+        gpsVerified = gpsDistanceMeters <= 200;
+        punchStatus = gpsVerified ? 'verified' : 'out_of_range';
+      } else {
+        punchStatus = 'no_customer_coords';
+      }
+    } catch (_) {
+      punchStatus = 'unverified';
+    }
+  }
+
+  return {
+    gpsLat: lat,
+    gpsLng: lng,
+    gpsAccuracy: Number.isFinite(acc) ? acc : null,
+    gpsDistanceMeters,
+    gpsVerified,
+    punchStatus
+  };
+}
+
+function enrichJobForApi(j) {
+  if (!j || typeof j !== 'object') return j;
+  const assignedAt = j.assigned_at || j.assignedAt || j.created_at || j.createdAt || null;
+  let elapsedMinutes = j.elapsedMinutes ?? null;
+  if (elapsedMinutes === null) {
+    if (j.started_at && j.completed_at) {
+      elapsedMinutes = Math.max(1, Math.round((new Date(j.completed_at) - new Date(j.started_at)) / 60000));
+    } else if (j.started_at) {
+      elapsedMinutes = Math.max(1, Math.round((Date.now() - new Date(j.started_at).getTime()) / 60000));
+    } else if (assignedAt) {
+      elapsedMinutes = Math.max(0, Math.round((Date.now() - new Date(assignedAt).getTime()) / 60000));
+    }
+  }
+  return { ...j, assignedAt, elapsedMinutes };
+}
+
+async function createServiceJob(payload = {}, { scope = null, deps = {} } = {}) {
+  const database = deps.db || db;
+  const r = deps.repos || repos;
+  const rtSvc = deps.realtimeEventService || realtimeEventService;
+
+  const cust = await r.customers.findById(payload.customerId);
+  if (!cust) throw createHttpError('Customer not found', 404, 'NOT_FOUND');
+  assertRecordScope(scope, cust);
+
+  let booking = null;
+  if (payload.bookingId) {
+    booking = await r.bookings.findById(payload.bookingId);
+    if (!booking || String(booking.customer_id) !== String(cust.id) || booking.status !== 'active') {
+      throw createHttpError('Active booking not found for customer', 400, 'VALIDATION_ERROR');
+    }
+    if (booking.remaining_count <= 0) {
+      throw createHttpError('No remaining services left on this booking', 409, 'NO_REMAINING_CREDITS');
+    }
+  }
+
+  const bookingCat = booking && (booking.asset_type === 'solar' || booking.resolved_category === 'solar')
+    ? 'solar'
+    : (booking && ['car_wash', 'solar', 'detailing'].includes(booking.resolved_category) ? booking.resolved_category : null);
+  const cat = bookingCat === 'solar'
+    ? 'solar'
+    : (payload.serviceCategory || payload.service_category || bookingCat);
+  if (!['car_wash', 'solar', 'detailing'].includes(cat)) {
+    throw createHttpError('Non-DCC serviceCategory must be car_wash, solar, or detailing', 400, 'VALIDATION_ERROR');
+  }
+
+  const locId = payload.locationId || (booking && booking.location_id);
+  if (!locId) throw createHttpError('Valid locationId is required', 400, 'VALIDATION_ERROR');
+
+  let initialStatus = 'scheduled';
+  let assignedStaffId = null;
+  if (payload.staffId) {
+    let stf = await r.staff.findById(payload.staffId);
+    if (!stf) stf = await r.staff.findByStaffCode(payload.staffId);
+    const capField = { car_wash: 'can_car_wash', solar: 'can_solar', detailing: 'can_detailing' }[cat];
+    if (!stf || !stf.is_active || !stf[capField]) {
+      throw createHttpError(`Staff lacks required ${cat} capability`, 403, 'STAFF_INELIGIBLE');
+    }
+    initialStatus = 'assigned';
+    assignedStaffId = stf.id;
+  }
+
+  const locObj = await r.serviceLocations.findById(locId);
+  if (!locObj || String(locObj.customer_id) !== String(cust.id)) {
+    throw createHttpError('locationId does not belong to customer', 400, 'VALIDATION_ERROR');
+  }
+  const effVehicleId = cat === 'solar' ? null : (payload.vehicleId || (booking && booking.vehicle_id) || null);
+  const effSolarId = cat === 'solar' ? (payload.solarId || (booking && booking.solar_id) || null) : null;
+  if (effVehicleId) {
+    const vObj = await r.vehicles.findById(effVehicleId);
+    if (!vObj || String(vObj.customer_id) !== String(cust.id)) {
+      throw createHttpError('vehicleId does not belong to customer', 400, 'VALIDATION_ERROR');
+    }
+  }
+  if (effSolarId) {
+    const sObj = await r.solarInstallations.findById(effSolarId);
+    if (!sObj || String(sObj.customer_id) !== String(cust.id)) {
+      throw createHttpError('solarId does not belong to customer', 400, 'VALIDATION_ERROR');
+    }
+  }
+
+  const job = await database.withTransaction(async (client) => {
+    if (payload.bookingId) {
+      const locked = await r.bookings.findByIdForUpdate(payload.bookingId, client);
+      if (!locked || String(locked.customer_id) !== String(cust.id) || locked.status !== 'active') {
+        throw createHttpError('Active booking not found for customer', 400, 'VALIDATION_ERROR');
+      }
+      if (locked.remaining_count <= 0) {
+        throw createHttpError('No remaining services left on this booking', 409, 'NO_REMAINING_CREDITS');
+      }
+      const decremented = await r.bookings.decrementRemainingCount(locked.id, 1, client);
+      if (!decremented) {
+        throw createHttpError('No remaining services left on this booking', 409, 'NO_REMAINING_CREDITS');
+      }
+    }
+    return r.serviceJobs.createJob({
+      bookingId: booking ? booking.id : null,
+      customerId: cust.id,
+      serviceCategory: cat,
+      serviceId: payload.serviceId || null,
+      assetType: cat === 'solar' ? 'solar' : 'vehicle',
+      vehicleId: effVehicleId,
+      solarId: effSolarId,
+      locationId: locId,
+      assignedStaffId,
+      status: initialStatus,
+      scheduledDate: payload.scheduledDate || r.routes.getTodayIstDate(),
+      notes: payload.notes || null
+    }, client);
+  });
+
+  rtSvc.broadcastAdminRealtimeEvent('SPECIAL_JOB_CHANGED', { jobId: job.id, status: job.status });
+  return { success: true, job };
+}
+
+async function listSpecialJobs(filters = {}, { scope = null, deps = {} } = {}) {
+  const admSvc = deps.adminService || adminService;
+  const result = await admSvc.getSpecialJobsAdmin(filters);
+  const normalizedJobs = Array.isArray(result && result.jobs)
+    ? filterRecordsByScope(scope, result.jobs).map((j) => enrichJobForApi(j))
+    : [];
+  return { ...(result || { success: true }), jobs: normalizedJobs, persistenceMode: 'postgresql' };
+}
+
+async function assignSpecialJob(payload = {}, { actor = 'admin', scope = null, deps = {} } = {}) {
+  const r = deps.repos || repos;
+  const admSvc = deps.adminService || adminService;
+  const rtSvc = deps.realtimeEventService || realtimeEventService;
+
+  const jd = payload.jobData || payload;
+  if (scope && !scope.isSuperadmin && (jd.customerId || jd.customer_id)) {
+    const scCust = await r.customers.findById(jd.customerId || jd.customer_id);
+    assertRecordScope(scope, scCust);
+  }
+  const result = await admSvc.assignSpecialJob(jd, actor);
+  if (!result || result.success === false) {
+    throw createHttpError((result && result.error) || 'Failed to assign special job.', (result && result.statusCode) || 400, 'ASSIGN_FAILED');
+  }
+  rtSvc.broadcastAdminRealtimeEvent('SPECIAL_JOB_CHANGED', { action: 'assigned', jobId: result.job?.id });
+  return result;
+}
+
+async function reassignSpecialJob(payload = {}, { actor = 'admin', scope = null, deps = {} } = {}) {
+  const r = deps.repos || repos;
+  const admSvc = deps.adminService || adminService;
+  const rtSvc = deps.realtimeEventService || realtimeEventService;
+
+  const jd = payload.jobData || payload;
+  const targetJobId = jd.jobId || jd.id;
+  if (scope && !scope.isSuperadmin && targetJobId) {
+    const existingJob = await r.serviceJobs.findById(targetJobId);
+    assertRecordScope(scope, existingJob);
+  }
+  const isUnassign = Boolean(jd.unassign === true || jd.toStaffId === 'unassigned' || jd.newStaffId === 'unassigned' || jd.targetStaffId === 'unassigned');
+  const result = await admSvc.reassignSpecialJob(jd, actor);
+  if (!result || result.success === false) {
+    throw createHttpError((result && result.error) || 'Failed to reassign job.', (result && result.statusCode) || 400, 'REASSIGN_FAILED');
+  }
+  rtSvc.broadcastAdminRealtimeEvent('SPECIAL_JOB_CHANGED', {
+    action: isUnassign ? 'unassigned' : 'reassigned',
+    jobId: result.job?.id || result.jobId || targetJobId
+  });
+  return result;
+}
+
+async function rescheduleServiceJob(payload = {}, { actor = 'admin', scope = null, deps = {} } = {}) {
+  const r = deps.repos || repos;
+  const bkgSvc = deps.bookingService || bookingService;
+  const rtSvc = deps.realtimeEventService || realtimeEventService;
+
+  const jobId = payload.jobId || payload.id;
+  if (scope && !scope.isSuperadmin && jobId) {
+    const existingJob = await r.serviceJobs.findById(jobId);
+    assertRecordScope(scope, existingJob);
+  }
+  const result = await bkgSvc.rescheduleJob({
+    jobId,
+    scheduledDate: payload.scheduledDate || payload.date,
+    scheduledTime: payload.scheduledTime !== undefined ? payload.scheduledTime : null,
+    staffId: payload.staffId !== undefined ? payload.staffId : undefined,
+    reason: payload.reason || payload.notes || null,
+    actor
+  });
+  const enrichedJob = enrichJobForApi(result.job);
+  rtSvc.broadcastAdminRealtimeEvent('SPECIAL_JOB_CHANGED', { action: 'rescheduled', jobId: enrichedJob?.id || jobId });
+  return { success: true, job: enrichedJob, message: result.message };
+}
+
+async function startSpecialJob(jobId, payload = {}, { actor = 'staff', isStaff = false, staffId = null, scope = null, deps = {} } = {}) {
+  const r = deps.repos || repos;
+  const rtSvc = deps.realtimeEventService || realtimeEventService;
+  const uploadListFn = deps.uploadJobProofPhotoList || mediaUploadService.uploadJobProofPhotoList;
+
+  if (!jobId) throw createHttpError('Job ID is required', 400, 'VALIDATION_ERROR');
+  const existingJob = await r.serviceJobs.findById(jobId);
+  if (!existingJob) throw createHttpError('Job not found', 404, 'NOT_FOUND');
+
+  if (isStaff && String(existingJob.assigned_staff_id || existingJob.staffId || '') !== String(staffId || '')) {
+    throw createHttpError('Forbidden: You are not assigned to this job', 403, 'STAFF_IDOR_FORBIDDEN');
+  }
+  if (!isStaff) {
+    assertRecordScope(scope, existingJob);
+  }
+
+  if (existingJob.status === 'in_progress' && payload.clientMutationId) {
+    return {
+      success: true,
+      idempotent: true,
+      job: existingJob,
+      beforePhotos: existingJob.before_photos || [],
+      startedAt: existingJob.started_at || payload.startedAtDevice || null,
+      message: 'Job already started (idempotent replay)'
+    };
+  }
+  if (existingJob.status !== 'enrolled') {
+    throw createHttpError(`Job must be enrolled before starting (current status: '${existingJob.status}')`, 409, 'INVALID_STATE');
+  }
+
+  let beforePhotoUrls = [];
+  try {
+    beforePhotoUrls = await uploadListFn(payload, payload.beforePhotoUrls, 2);
+  } catch (uErr) {
+    const errStatus = uErr && uErr.statusCode === 400 ? 400 : 502;
+    throw createHttpError('Photo upload failed: ' + uErr.message, errStatus, 'PHOTO_UPLOAD_FAILED');
+  }
+
+  const startedAt = payload.startedAtDevice || new Date().toISOString();
+  const startPunchLoc = await computePunchLocationMetrics(payload, {
+    locationId: existingJob.location_id,
+    customerId: existingJob.customer_id
+  });
+
+  const startedJob = await r.serviceJobs.startJob(jobId, {
+    beforePhotos: beforePhotoUrls,
+    startedAt,
+    gpsLat: startPunchLoc.gpsLat,
+    gpsLng: startPunchLoc.gpsLng,
+    gpsAccuracy: startPunchLoc.gpsAccuracy,
+    gpsDistanceMeters: startPunchLoc.gpsDistanceMeters,
+    gpsVerified: startPunchLoc.gpsVerified,
+    punchLocationStatus: startPunchLoc.punchStatus
+  });
+  if (!startedJob) {
+    throw createHttpError('Job could not be started (invalid state)', 409, 'INVALID_STATE');
+  }
+
+  if (r.auditLogs && typeof r.auditLogs.logChange === 'function') {
+    await r.auditLogs.logChange({
+      entityType: 'service_job',
+      entityId: jobId,
+      action: 'JOB_STARTED',
+      changedBy: actor,
+      afterState: { customerId: existingJob.customer_id, status: 'in_progress', beforePhotosCount: beforePhotoUrls.length }
+    }).catch(() => null);
+  }
+
+  await rtSvc.broadcastAuthoritativeSpecialJobEvent('started', {
+    jobId,
+    status: 'in_progress',
+    actor,
+    isStaffAction: Boolean(isStaff)
+  });
+
+  return {
+    success: true,
+    job: startedJob,
+    beforePhotos: beforePhotoUrls,
+    startedAt,
+    message: 'Job started successfully'
+  };
+}
+
+async function uploadSpecialJobProofPhotos(jobId, payload = {}, { isStaff = false, staffId = null, scope = null, deps = {} } = {}) {
+  const r = deps.repos || repos;
+  const uploadFn = deps.uploadToCloudinary || mediaUploadService.uploadToCloudinary;
+
+  if (!jobId) throw createHttpError('Job ID is required', 400, 'VALIDATION_ERROR');
+  const job = await r.serviceJobs.findById(jobId);
+  if (!job) throw createHttpError('Job not found', 404, 'NOT_FOUND');
+
+  if (isStaff && String(job.assigned_staff_id || job.staffId || '') !== String(staffId || '')) {
+    throw createHttpError('Forbidden: You are not assigned to this job', 403, 'STAFF_IDOR_FORBIDDEN');
+  }
+  if (!isStaff) {
+    assertRecordScope(scope, job);
+  }
+  const jobStatus = String(job.status || job.job_status || '').toLowerCase();
+  if (jobStatus !== 'in_progress') {
+    throw createHttpError('Only an in-progress job can upload completion photos.', 409, 'INVALID_STATE');
+  }
+
+  const rawPhotos = Array.isArray(payload.photos) ? payload.photos : [];
+  if (rawPhotos.length < 1 || rawPhotos.length > 2 || rawPhotos.some((p) => !p || (typeof p !== 'string' && !p.base64))) {
+    throw createHttpError('Upload one or two completion photos.', 400, 'VALIDATION_ERROR');
+  }
+
+  const afterPhotoUrls = [];
+  for (const photo of rawPhotos) {
+    if (typeof photo === 'string' && (photo.startsWith('http') || photo.startsWith('/uploads/'))) {
+      afterPhotoUrls.push(photo);
+    } else {
+      const norm = typeof photo === 'string' ? { base64: photo } : photo;
+      const url = await uploadFn(norm);
+      if (!url) throw createHttpError('Photo storage did not return a URL.', 502, 'PHOTO_UPLOAD_FAILED');
+      afterPhotoUrls.push(url);
+    }
+  }
+  const updatedJob = await r.serviceJobs.appendProofPhotos(jobId, { afterPhotos: afterPhotoUrls });
+  return { success: true, job: updatedJob, afterPhotos: afterPhotoUrls, message: 'Completion photos uploaded; job is still in progress.' };
+}
+
+async function completeSpecialJob(jobId, payload = {}, { actor = 'staff', isStaff = false, staffId = null, scope = null, deps = {} } = {}) {
+  const database = deps.db || db;
+  const r = deps.repos || repos;
+  const rtSvc = deps.realtimeEventService || realtimeEventService;
+  const uploadListFn = deps.uploadJobProofPhotoList || mediaUploadService.uploadJobProofPhotoList;
+
+  if (!jobId) throw createHttpError('Job ID is required', 400, 'VALIDATION_ERROR');
+  const existingJob = await r.serviceJobs.findById(jobId);
+  if (!existingJob) throw createHttpError('Job not found', 404, 'NOT_FOUND');
+
+  if (isStaff && String(existingJob.assigned_staff_id || existingJob.staffId || '') !== String(staffId || '')) {
+    throw createHttpError('Forbidden: You are not assigned to this job', 403, 'STAFF_IDOR_FORBIDDEN');
+  }
+  if (!isStaff) {
+    assertRecordScope(scope, existingJob);
+  }
+
+  const isAdminManual = Boolean(!isStaff && (payload.adminManualOverride || payload.manualAdminEntry));
+  const overrideReason = String(payload.overrideReason || payload.reason || '').trim();
+  if (isAdminManual) {
+    if (!overrideReason) {
+      throw createHttpError('A mandatory reason is required for Admin manual job completion.', 400, 'OVERRIDE_REASON_REQUIRED');
+    }
+    if (['completed', 'verified', 'cancelled'].includes(existingJob.status)) {
+      throw createHttpError(`Job is already in terminal status '${existingJob.status}'.`, 409, 'JOB_ALREADY_COMPLETED');
+    }
+  } else if (existingJob.status !== 'in_progress') {
+    throw createHttpError(`Only an in-progress job can be completed (current status: '${existingJob.status}')`, 409, 'INVALID_STATE');
+  }
+
+  let afterPhotoUrls = [];
+  try {
+    afterPhotoUrls = await uploadListFn(payload, payload.afterPhotoUrls, 2);
+  } catch (uErr) {
+    const errStatus = uErr && uErr.statusCode === 400 ? 400 : 502;
+    throw createHttpError('Photo upload failed: ' + uErr.message, errStatus, 'PHOTO_UPLOAD_FAILED');
+  }
+  if (afterPhotoUrls.length === 0 && Array.isArray(existingJob.after_photos) && existingJob.after_photos.length > 0) {
+    afterPhotoUrls = existingJob.after_photos.slice(0, 2);
+  }
+  if (afterPhotoUrls.length === 0 && !isAdminManual) {
+    throw createHttpError('At least one after-photo is required to complete the job.', 400, 'PHOTO_REQUIRED');
+  }
+
+  const completedAt = payload.completedAt || payload.completedAtDevice || new Date().toISOString();
+  const rawNotes = String(payload.notes || payload.completionNotes || '').trim();
+  const notes = isAdminManual
+    ? `[ADMIN OVERRIDE: ${overrideReason}]${payload.customerConfirmed ? ' [Customer Confirmed]' : ''}${rawNotes ? ' ' + rawNotes : ''}`
+    : rawNotes;
+  const manualStaffId = isAdminManual ? (payload.staffId || payload.assignedStaffId || null) : null;
+
+  let resolvedManualStaffUuid = null;
+  if (isAdminManual && manualStaffId) {
+    const sRec = /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(String(manualStaffId))
+      ? await r.staff.findById(manualStaffId)
+      : await r.staff.findByStaffCode(manualStaffId);
+    if (!sRec) throw createHttpError('Selected staff member was not found.', 400, 'STAFF_NOT_FOUND');
+    const stfActive = sRec.is_active !== undefined ? Boolean(sRec.is_active) : String(sRec.status || '').toLowerCase() === 'active';
+    if (!stfActive) throw createHttpError(`Cannot assign inactive staff member '${sRec.name || manualStaffId}'.`, 400, 'STAFF_INACTIVE');
+    const elig = staffCapabilityService.evaluateStaffEligibility({
+      staff: sRec,
+      serviceCategoryId: existingJob.service_category || existingJob.service_category_id || 'car_wash'
+    });
+    if (!elig.eligible) {
+      throw createHttpError(elig.message || elig.reasons?.join('; ') || 'Selected staff lacks capability for this service.', 403, 'STAFF_INELIGIBLE');
+    }
+    resolvedManualStaffUuid = sRec.id;
+  }
+
+  const rawSetting = await r.settings.get('auto_verify_hours').catch(() => 24);
+  const autoVerifyHours = Number((rawSetting && typeof rawSetting === 'object') ? (rawSetting.value ?? rawSetting.hours ?? 24) : (rawSetting ?? 24)) || 24;
+  const completePunchLoc = await computePunchLocationMetrics(payload, {
+    locationId: existingJob.location_id,
+    customerId: existingJob.customer_id
+  });
+
+  const hydratedJob = await database.withTransaction(async (client) => {
+    const lockedJob = await r.serviceJobs.findByIdForUpdate(jobId, client);
+    if (!lockedJob) throw createHttpError('Job not found', 404, 'NOT_FOUND');
+    if (isAdminManual) {
+      if (['completed', 'verified', 'cancelled'].includes(lockedJob.status)) {
+        throw createHttpError(`Job is already in terminal status '${lockedJob.status}'.`, 409, 'JOB_ALREADY_COMPLETED');
+      }
+    } else if (lockedJob.status !== 'in_progress') {
+      throw createHttpError(`Only an in-progress job can be completed (current status: '${lockedJob.status}')`, 409, 'INVALID_STATE');
+    }
+
+    const completedRow = await r.serviceJobs.completeJob(jobId, {
+      afterPhotos: afterPhotoUrls,
+      completedAt,
+      notes: notes || null,
+      autoVerifyHours,
+      allowAdminOverride: isAdminManual,
+      assignedStaffId: resolvedManualStaffUuid,
+      gpsLat: completePunchLoc.gpsLat,
+      gpsLng: completePunchLoc.gpsLng,
+      gpsAccuracy: completePunchLoc.gpsAccuracy,
+      gpsDistanceMeters: completePunchLoc.gpsDistanceMeters,
+      gpsVerified: completePunchLoc.gpsVerified,
+      punchLocationStatus: completePunchLoc.punchStatus
+    }, client);
+    if (!completedRow) throw createHttpError('Job could not be completed (invalid state)', 409, 'INVALID_STATE');
+
+    if (lockedJob.booking_id && r.bookingConsumables && typeof r.bookingConsumables.consumeReservedCredit === 'function') {
+      await r.bookingConsumables.consumeReservedCredit(lockedJob.booking_id, lockedJob.service_id, completedAt, client);
+    }
+    if (lockedJob.booking_id) {
+      const entRepo = getCanonicalEntitlementsRepo(database);
+      await entRepo.syncBookingEntitlementEvent({
+        bookingId: lockedJob.booking_id,
+        serviceId: lockedJob.service_id || null,
+        eventType: 'consume',
+        quantity: 1,
+        workOccurrenceId: jobId,
+        idempotencyKey: `consume:job:${jobId}`,
+        actor,
+        reason: isAdminManual ? `Manual completion override (${overrideReason})` : 'Special job completed',
+        client
+      });
+    }
+
+    const freshJob = (await r.serviceJobs.findById(jobId, client)) || completedRow;
+    if (r.auditLogs && typeof r.auditLogs.logChange === 'function') {
+      await r.auditLogs.logChange({
+        entityType: 'service_job',
+        entityId: jobId,
+        action: isAdminManual ? 'JOB_MANUAL_OVERRIDE_COMPLETED' : 'JOB_COMPLETED',
+        changedBy: actor,
+        beforeState: { status: lockedJob.status, assignedStaffId: lockedJob.assigned_staff_id || null },
+        afterState: {
+          customerId: lockedJob.customer_id,
+          status: 'completed',
+          staffId: resolvedManualStaffUuid || lockedJob.assigned_staff_id || null,
+          actualPerformerStaffId: resolvedManualStaffUuid || lockedJob.assigned_staff_id || null,
+          overrideActor: isAdminManual ? actor : null,
+          overrideReason: isAdminManual ? overrideReason : null,
+          isManualOverride: isAdminManual,
+          customerConfirmed: Boolean(payload.customerConfirmed),
+          afterPhotosCount: afterPhotoUrls.length,
+          notes: notes || null
+        }
+      }, client);
+    }
+    return freshJob;
+  });
+
+  const enrichedUpdatedJob = enrichJobForApi(hydratedJob);
+  await rtSvc.broadcastAuthoritativeSpecialJobEvent('completed', {
+    jobId,
+    status: 'completed',
+    clientMutationId: payload.clientMutationId,
+    actor,
+    isStaffAction: Boolean(isStaff)
+  });
+
+  return {
+    success: true,
+    job: enrichedUpdatedJob,
+    afterPhotos: afterPhotoUrls,
+    completedAt,
+    message: isAdminManual ? 'Service job manually completed with override audit.' : 'Job completed successfully'
+  };
+}
+
+async function verifySpecialJob(jobId, payload = {}, { actor = 'admin', scope = null, deps = {} } = {}) {
+  const r = deps.repos || repos;
+  const rtSvc = deps.realtimeEventService || realtimeEventService;
+
+  const existing = jobId ? await r.serviceJobs.findById(jobId) : null;
+  if (!existing) throw createHttpError('Job not found', 404, 'NOT_FOUND');
+  assertRecordScope(scope, existing);
+  if (existing.status !== 'completed') {
+    throw createHttpError(`Cannot verify job in status '${existing.status}'`, 409, 'INVALID_STATE');
+  }
+  const job = await r.serviceJobs.verifyJob(jobId, { verifiedBy: actor, notes: payload.notes });
+  if (r.auditLogs && typeof r.auditLogs.logChange === 'function') {
+    await r.auditLogs.logChange({
+      entityType: 'service_job',
+      entityId: job.id,
+      action: 'JOB_VERIFIED',
+      changedBy: actor,
+      afterState: { customerId: existing.customer_id, status: 'verified', notes: payload.notes || null }
+    }).catch(() => null);
+  }
+  rtSvc.broadcastAdminRealtimeEvent('SPECIAL_JOB_CHANGED', { action: 'verified', jobId: job.id, status: job.status });
+  return { success: true, job };
+}
+
+async function reopenSpecialJob(jobId, payload = {}, { actor = 'admin', scope = null, deps = {} } = {}) {
+  const database = deps.db || db;
+  const r = deps.repos || repos;
+  const rtSvc = deps.realtimeEventService || realtimeEventService;
+
+  const reopenReason = String(payload.reason || '').trim();
+  if (!jobId || !reopenReason) {
+    throw createHttpError('jobId and mandatory reopen reason are required.', 400, 'OVERRIDE_REASON_REQUIRED');
+  }
+
+  const updated = await database.withTransaction(async (client) => {
+    const lockedJob = await r.serviceJobs.findByIdForUpdate(jobId, client);
+    if (!lockedJob) throw createHttpError('Job not found', 404, 'NOT_FOUND');
+    assertRecordScope(scope, lockedJob);
+    if (!['completed', 'verified'].includes(lockedJob.status)) {
+      throw createHttpError(`Only completed or verified jobs can be reopened (current: '${lockedJob.status}').`, 409, 'INVALID_STATE');
+    }
+    const updRes = await client.query(
+      `UPDATE public.service_jobs
+       SET status = 'scheduled',
+           completed_at = NULL,
+           verified_at = NULL,
+           verified_by = NULL,
+           auto_verify_at = NULL,
+           notes = COALESCE(NULLIF($2, ''), notes),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $1
+       RETURNING *`,
+      [jobId, `[REOPENED by ${actor}: ${reopenReason}]`]
+    );
+    if (lockedJob.booking_id && r.bookingConsumables && typeof r.bookingConsumables.restoreConsumedToReservedCredit === 'function') {
+      await r.bookingConsumables.restoreConsumedToReservedCredit(lockedJob.booking_id, lockedJob.service_id, client);
+    }
+    if (lockedJob.booking_id) {
+      const entRepo = getCanonicalEntitlementsRepo(database);
+      const revEpoch = lockedJob.updated_at ? new Date(lockedJob.updated_at).getTime() : Date.now();
+      await entRepo.syncBookingEntitlementEvent({
+        bookingId: lockedJob.booking_id,
+        serviceId: lockedJob.service_id || null,
+        eventType: 'reverse',
+        quantity: 1,
+        workOccurrenceId: jobId,
+        idempotencyKey: `reopen:job:${jobId}:${revEpoch}`,
+        actor,
+        reason: reopenReason,
+        reverseToReserved: true,
+        client
+      });
+    }
+    if (r.auditLogs && typeof r.auditLogs.logChange === 'function') {
+      await r.auditLogs.logChange({
+        entityType: 'service_job',
+        entityId: jobId,
+        action: 'JOB_REOPENED',
+        changedBy: actor,
+        beforeState: { status: lockedJob.status, completedAt: lockedJob.completed_at, verifiedAt: lockedJob.verified_at },
+        afterState: { status: 'scheduled', reason: reopenReason, overrideActor: actor }
+      }, client);
+    }
+    return (await r.serviceJobs.findById(jobId, client)) || updRes.rows[0];
+  });
+
+  const enrichedReopened = enrichJobForApi(updated);
+  await rtSvc.broadcastAuthoritativeSpecialJobEvent('reopened', { jobId, status: 'scheduled', actor });
+  return { success: true, job: enrichedReopened, message: 'Service job reopened and audited.' };
+}
+
+async function cancelSpecialJob(jobId, payload = {}, { actor = 'staff', isStaff = false, staffId = null, scope = null, deps = {} } = {}) {
+  const database = deps.db || db;
+  const r = deps.repos || repos;
+  const rtSvc = deps.realtimeEventService || realtimeEventService;
+
+  if (!jobId) throw createHttpError('Job ID is required', 400, 'VALIDATION_ERROR');
+  const existingJob = await r.serviceJobs.findById(jobId);
+  if (!existingJob) throw createHttpError('Job not found', 404, 'NOT_FOUND');
+
+  if (isStaff && String(existingJob.assigned_staff_id || existingJob.staffId || '') !== String(staffId || '')) {
+    throw createHttpError('Forbidden: You are not assigned to this job', 403, 'STAFF_IDOR_FORBIDDEN');
+  }
+  if (!isStaff) {
+    assertRecordScope(scope, existingJob);
+  }
+
+  const reason = String(payload.reason || payload.cancellationReason || '').trim();
+  if (!reason) throw createHttpError('Cancellation reason is required', 400, 'VALIDATION_ERROR');
+  if (['verified', 'cancelled'].includes(existingJob.status)) {
+    throw createHttpError(`Cannot cancel job in status '${existingJob.status}'`, 409, 'INVALID_STATE');
+  }
+
+  const remarks = String(payload.remarks || payload.cancellationRemarks || '').trim();
+  const settlementMode = String(payload.settlementMode || '').trim().toLowerCase();
+  const settledAmount = payload.settledAmount !== undefined && payload.settledAmount !== null && payload.settledAmount !== ''
+    ? Number(payload.settledAmount)
+    : null;
+  const cancelledAt = payload.cancelledAt || new Date().toISOString();
+  const settlementSuffix = settlementMode === 'payment_denied'
+    ? ` [PAYMENT DENIED${Number.isFinite(settledAmount) ? `: ₹${settledAmount}` : ''}]`
+    : '';
+  const combinedNote = (remarks ? `${reason} (${remarks})` : reason) + settlementSuffix;
+
+  const cancelledJob = await database.withTransaction(async (client) => {
+    const jobRow = await r.serviceJobs.cancelJob(jobId, { notes: combinedNote }, client);
+    if (!jobRow) throw createHttpError(`Cannot cancel job in status '${existingJob.status}'`, 409, 'INVALID_STATE');
+    if (existingJob.booking_id) {
+      await r.bookings.restoreRemainingCount(existingJob.booking_id, 1, client);
+      if (r.bookingConsumables && typeof r.bookingConsumables.releaseReservedCredit === 'function') {
+        await r.bookingConsumables.releaseReservedCredit(existingJob.booking_id, existingJob.service_id, client);
+      }
+      const entRepo = getCanonicalEntitlementsRepo(database);
+      await entRepo.syncBookingEntitlementEvent({
+        bookingId: existingJob.booking_id,
+        serviceId: existingJob.service_id || null,
+        eventType: 'release',
+        quantity: 1,
+        workOccurrenceId: jobId,
+        idempotencyKey: `release:cancel:job:${jobId}`,
+        actor,
+        reason,
+        client
+      });
+    }
+    if (settlementMode === 'payment_denied' && existingJob.customer_id) {
+      const istToday = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+      const amtTxt = Number.isFinite(settledAmount) ? `₹${settledAmount}` : 'unpaid';
+      const denyTag = `[PAYMENT DENIED: ${amtTxt} on ${istToday} - ${reason}]`;
+      await client.query(
+        `UPDATE public.customers
+         SET notes = CASE
+           WHEN notes IS NULL OR BTRIM(notes) = '' THEN $2
+           WHEN POSITION($2 IN notes) > 0 THEN notes
+           ELSE notes || E'\n' || $2
+         END,
+         updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1`,
+        [existingJob.customer_id, denyTag]
+      );
+    }
+    return jobRow;
+  });
+
+  if (r.auditLogs && r.auditLogs.logChange) {
+    await r.auditLogs.logChange({
+      user: actor,
+      entityType: 'service_jobs',
+      entityId: jobId,
+      action: 'CANCEL',
+      oldValues: { status: 'prior' },
+      newValues: { status: 'cancelled', cancellation_reason: reason, cancellation_remarks: remarks }
+    }).catch(() => null);
+  }
+
+  await rtSvc.broadcastAuthoritativeSpecialJobEvent('cancelled', {
+    jobId,
+    status: 'cancelled',
+    reason,
+    actor,
+    isStaffAction: Boolean(isStaff)
+  });
+
+  return {
+    success: true,
+    jobId,
+    status: 'cancelled',
+    cancellationReason: reason,
+    cancellationRemarks: remarks,
+    cancelledAt,
+    job: cancelledJob,
+    message: 'Job cancelled successfully'
+  };
+}
+
+async function failServiceJob(jobId, payload = {}, { actor = 'staff', isStaff = false, staffId = null, scope = null, deps = {} } = {}) {
+  const database = deps.db || db;
+  const r = deps.repos || repos;
+  const rtSvc = deps.realtimeEventService || realtimeEventService;
+
+  if (!jobId) throw createHttpError('Job ID is required', 400, 'VALIDATION_ERROR');
+  const failNote = payload.failureReason || payload.reason || payload.failureRemarks || payload.remarks || 'Unable to complete';
+
+  const updatedJob = await database.withTransaction(async (client) => {
+    const locked = await r.serviceJobs.findByIdForUpdate(jobId, client);
+    if (!locked) throw createHttpError('Job not found', 404, 'NOT_FOUND');
+    if (isStaff && String(locked.assigned_staff_id || '') !== String(staffId || '')) {
+      throw createHttpError('Forbidden: You are not assigned to this job', 403, 'STAFF_IDOR_FORBIDDEN');
+    }
+    if (!isStaff) {
+      assertRecordScope(scope, locked);
+    }
+
+    const failPunchLoc = await computePunchLocationMetrics(payload, {
+      locationId: locked.location_id,
+      customerId: locked.customer_id
+    });
+    const cancelledRow = await r.serviceJobs.cancelJob(jobId, {
+      notes: failNote,
+      punchLocationStatus: failPunchLoc.punchStatus
+    }, client);
+    if (!cancelledRow) {
+      throw createHttpError(`Cannot fail job in status '${locked.status}'`, 409, 'INVALID_STATE');
+    }
+    if (locked.booking_id) {
+      await r.bookings.restoreRemainingCount(locked.booking_id, 1, client);
+      if (r.bookingConsumables && typeof r.bookingConsumables.releaseReservedCredit === 'function') {
+        await r.bookingConsumables.releaseReservedCredit(locked.booking_id, locked.service_id, client);
+      }
+      const entRepo = getCanonicalEntitlementsRepo(database);
+      await entRepo.syncBookingEntitlementEvent({
+        bookingId: locked.booking_id,
+        serviceId: locked.service_id || null,
+        eventType: 'release',
+        quantity: 1,
+        workOccurrenceId: jobId,
+        idempotencyKey: `release:fail:job:${jobId}`,
+        actor,
+        reason: failNote,
+        client
+      });
+    }
+    if (r.auditLogs && typeof r.auditLogs.logChange === 'function') {
+      await r.auditLogs.logChange({
+        entityType: 'service_job',
+        entityId: jobId,
+        action: 'JOB_EXCEPTION_FAILED',
+        changedBy: actor,
+        beforeState: { customerId: locked.customer_id, status: locked.status, assignedStaffId: locked.assigned_staff_id, scheduledDate: locked.scheduled_date },
+        afterState: {
+          customerId: locked.customer_id,
+          status: 'unable_to_complete',
+          reason: payload.failureReason || payload.reason || failNote,
+          remarks: payload.failureRemarks || payload.remarks || null
+        }
+      }, client);
+    }
+    return (await r.serviceJobs.findById(jobId, client)) || cancelledRow;
+  });
+
+  rtSvc.emitAdminNotification({
+    category: 'work_exception',
+    severity: 'high',
+    title: 'Service job unable to complete',
+    message: `Job marked unable to complete: ${failNote}`,
+    targetRoles: ['superadmin', 'business_unit_admin', 'city_manager', 'supervisor'],
+    dedupeKey: `job_failed:${jobId}`,
+    entityType: 'service_job',
+    entityId: jobId
+  });
+  await rtSvc.broadcastAuthoritativeSpecialJobEvent('failed', {
+    jobId,
+    status: updatedJob.status,
+    reason: failNote,
+    actor,
+    isStaffAction: Boolean(isStaff)
+  });
+
+  return { success: true, job: updatedJob, message: 'Service marked unable to complete' };
+}
+
+module.exports = {
+  createServiceJob,
+  listSpecialJobs,
+  assignSpecialJob,
+  reassignSpecialJob,
+  rescheduleServiceJob,
+  startSpecialJob,
+  uploadSpecialJobProofPhotos,
+  completeSpecialJob,
+  verifySpecialJob,
+  reopenSpecialJob,
+  cancelSpecialJob,
+  failServiceJob
+};

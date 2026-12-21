@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { postStaffAction, isNetworkOfflineError } from './apiClient';
+import { restStaffRequest, isNetworkOfflineError } from './apiClient';
 import { useStaffAuth } from './staffAuthContext';
 import {
   createMutationId,
@@ -52,15 +52,16 @@ export function SyncProvider({ children }) {
       if (!pending.length) return { synced: 0, failed: 0 };
       // 1. Non-batch actions first (attendance, special_start, failServiceJob) so starts precede completions
       const otherItems = pending.filter((i) => i.kind !== 'daily_clean' && i.kind !== 'special_complete');
-      const actionMap = {
-        attendance_checkin: 'submitStaffCheckIn',
-        attendance_checkout: 'submitStaffCheckOut',
-        special_start: 'startSpecialJob',
-        special_fail: 'failServiceJob',
+      const routeMap = {
+        attendance_checkin: '/api/v1/workforce/me/attendance/checkin',
+        attendance_checkout: '/api/v1/workforce/me/attendance/checkout',
+        special_start: (item) => `/api/v1/bookings/special-jobs/${encodeURIComponent(item.payload?.jobId || item.payload?.id)}/start`,
+        special_fail: (item) => `/api/v1/bookings/special-jobs/${encodeURIComponent(item.payload?.jobId || item.payload?.id)}/fail`,
       };
       for (const item of otherItems) {
-        const action = actionMap[item.kind];
-        if (!action) {
+        const target = routeMap[item.kind];
+        const endpoint = typeof target === 'function' ? target(item) : target;
+        if (!endpoint) {
           failedCount++;
           await updateSyncItem(item.clientMutationId, {
             syncStatus: 'sync_failed',
@@ -70,7 +71,10 @@ export function SyncProvider({ children }) {
           continue;
         }
         try {
-          await postStaffAction(action, { ...item.payload, clientMutationId: item.clientMutationId });
+          await restStaffRequest(endpoint, {
+            method: 'POST',
+            body: { ...item.payload, clientMutationId: item.clientMutationId },
+          });
           await removeSyncItem(item.clientMutationId);
           syncedCount++;
           setRecentConfirmed((prev) => [
@@ -96,7 +100,10 @@ export function SyncProvider({ children }) {
             ...i.payload,
             clientMutationId: i.clientMutationId,
           }));
-          const batchRes = await postStaffAction('syncCompletions', { completions });
+          const batchRes = await restStaffRequest('/api/v1/workforce/me/sync-completions', {
+            method: 'POST',
+            body: { completions },
+          });
           const results = Array.isArray(batchRes?.results) ? batchRes.results : [];
           for (const item of batchItems) {
             const match = results.find((r) => r.mutationId === item.clientMutationId);

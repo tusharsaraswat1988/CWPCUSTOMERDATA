@@ -54,6 +54,10 @@ async function createSolarInstallation({
   kwLoad = null,
   capacityKw = null,
   capacity_kw = null,
+  siteLabel = null,
+  businessUnitId = null,
+  cityId = null,
+  zoneId = null,
   notes = null,
   isActive = true
 }, client = null) {
@@ -75,14 +79,18 @@ async function createSolarInstallation({
 
   const res = await runner.query(
     `INSERT INTO public.solar_installations (
-       customer_id, location_id, panel_count, kw_load, notes, is_active
-     ) VALUES ($1, $2, $3, $4, $5, $6)
+       customer_id, location_id, panel_count, kw_load, site_label, business_unit_id, city_id, zone_id, notes, is_active
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      RETURNING *`,
     [
       customerId,
       locationId,
       panels,
       kw,
+      siteLabel ? String(siteLabel).trim() : null,
+      businessUnitId || null,
+      cityId || null,
+      zoneId || null,
       notes ? String(notes).trim() : null,
       Boolean(isActive)
     ]
@@ -94,10 +102,25 @@ async function updateSolarInstallation(id, {
   locationId,
   panelCount,
   kwLoad,
+  siteLabel,
+  businessUnitId,
+  cityId,
+  zoneId,
   notes,
-  isActive
+  isActive,
+  changedBy = 'admin',
+  panelChangeReason = null
 } = {}, client = null) {
   const runner = client || db;
+  let previousRow = null;
+  if (panelCount !== undefined) {
+    const prevRes = await runner.query(
+      `SELECT id, customer_id, panel_count FROM public.solar_installations WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
+      [id]
+    );
+    previousRow = prevRes.rows[0] || null;
+  }
+
   const updates = [];
   const params = [id];
 
@@ -122,6 +145,22 @@ async function updateSolarInstallation(id, {
     params.push(kw);
     updates.push(`kw_load = $${params.length}`);
   }
+  if (siteLabel !== undefined) {
+    params.push(siteLabel ? String(siteLabel).trim() : null);
+    updates.push(`site_label = $${params.length}`);
+  }
+  if (businessUnitId !== undefined) {
+    params.push(businessUnitId || null);
+    updates.push(`business_unit_id = $${params.length}`);
+  }
+  if (cityId !== undefined) {
+    params.push(cityId || null);
+    updates.push(`city_id = $${params.length}`);
+  }
+  if (zoneId !== undefined) {
+    params.push(zoneId || null);
+    updates.push(`zone_id = $${params.length}`);
+  }
   if (notes !== undefined) {
     params.push(notes ? String(notes).trim() : null);
     updates.push(`notes = $${params.length}`);
@@ -139,7 +178,36 @@ async function updateSolarInstallation(id, {
      RETURNING *`,
     params
   );
-  return res.rows[0] || null;
+  const updated = res.rows[0] || null;
+
+  if (updated && previousRow && Number(previousRow.panel_count) !== Number(updated.panel_count)) {
+    await runner.query(
+      `INSERT INTO public.solar_panel_count_history (
+         solar_installation_id, customer_id, previous_panel_count, new_panel_count, reason, changed_by
+       ) VALUES ($1, $2, $3, $4, $5, $6)`,
+      [
+        updated.id,
+        updated.customer_id,
+        Number(previousRow.panel_count),
+        Number(updated.panel_count),
+        panelChangeReason ? String(panelChangeReason).trim() : null,
+        String(changedBy || 'admin')
+      ]
+    ).catch(() => {});
+  }
+
+  return updated;
+}
+
+async function listPanelCountHistory(solarInstallationId, client = null) {
+  const runner = client || db;
+  const res = await runner.query(
+    `SELECT * FROM public.solar_panel_count_history
+     WHERE solar_installation_id = $1
+     ORDER BY changed_at DESC`,
+    [solarInstallationId]
+  );
+  return res.rows;
 }
 
 async function softDelete(id, client = null) {
@@ -159,5 +227,6 @@ module.exports = {
   findById,
   createSolarInstallation,
   updateSolarInstallation,
+  listPanelCountHistory,
   softDelete
 };

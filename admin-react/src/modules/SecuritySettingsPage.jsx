@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  postAction,
   restRequest,
   formatIstDateTime,
 } from '../lib/apiClient';
@@ -58,18 +57,18 @@ export default function SecuritySettingsPage() {
 
   const securityQuery = useQuery({
     queryKey: ['admin-security-overview'],
-    queryFn: () => postAction('getAdminSecurityOverview', {}),
+    queryFn: () => restRequest('/api/v1/auth/admin/security-overview'),
   });
 
   const auditQuery = useQuery({
     queryKey: ['admin-security-audit-logs'],
-    queryFn: () => postAction('getAuditLogs', { limit: 100 }),
+    queryFn: () => restRequest('/api/v1/org/audit-logs?limit=100'),
     enabled: activeTab === 'audit',
   });
 
   const settingsQuery = useQuery({
     queryKey: ['admin-settings'],
-    queryFn: () => postAction('getAdminSettings', {}),
+    queryFn: () => restRequest('/api/v1/org/settings'),
     enabled: activeTab === 'settings',
   });
 
@@ -153,7 +152,7 @@ export default function SecuritySettingsPage() {
   }, [settingsQuery.data]);
 
   const revokeDeviceMutation = useMutation({
-    mutationFn: (deviceRef) => postAction('revokeAdminDevice', { deviceRef }),
+    mutationFn: (deviceRef) => restRequest('/api/v1/auth/admin/devices/revoke', { method: 'POST', body: { deviceRef } }),
     onSuccess: () => {
       toast.success('Trusted device revoked.');
       queryClient.invalidateQueries({ queryKey: ['admin-security-overview'] });
@@ -162,7 +161,7 @@ export default function SecuritySettingsPage() {
   });
 
   const logoutSessionMutation = useMutation({
-    mutationFn: (sessionRef) => postAction('logoutAdminSession', { sessionRef }),
+    mutationFn: (sessionRef) => restRequest('/api/v1/auth/admin/sessions/logout', { method: 'POST', body: { sessionRef } }),
     onSuccess: () => {
       toast.success('Session terminated.');
       queryClient.invalidateQueries({ queryKey: ['admin-security-overview'] });
@@ -171,7 +170,7 @@ export default function SecuritySettingsPage() {
   });
 
   const logoutOtherSessionsMutation = useMutation({
-    mutationFn: () => postAction('logoutOtherAdminSessions', {}),
+    mutationFn: () => restRequest('/api/v1/auth/admin/sessions/logout-others', { method: 'POST', body: {} }),
     onSuccess: () => {
       toast.success('All other admin sessions signed out.');
       queryClient.invalidateQueries({ queryKey: ['admin-security-overview'] });
@@ -180,7 +179,7 @@ export default function SecuritySettingsPage() {
   });
 
   const saveSettingsMutation = useMutation({
-    mutationFn: (hours) => postAction('saveAdminSettings', { auto_verify_hours: Number(hours) }),
+    mutationFn: (hours) => restRequest('/api/v1/org/settings', { method: 'PUT', body: { auto_verify_hours: Number(hours) } }),
     onSuccess: () => {
       toast.success('Operational setting saved.');
       queryClient.invalidateQueries({ queryKey: ['admin-settings'] });

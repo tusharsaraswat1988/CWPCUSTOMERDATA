@@ -75,6 +75,8 @@ export default function SolarPriceBookPanel({
   // Zero pre-filled rates
   const [planForm, setPlanForm] = useState({
     plan_type: 'one_time',
+    pricing_model: 'per_visit_panel',
+    slab_calculation_method: 'single_slab',
     visits_count: '1',
     validity_days: '30',
     schedule_interval: 'once',
@@ -87,12 +89,36 @@ export default function SolarPriceBookPanel({
     { slab_label: '', min_panels: '1', max_panels: '', per_panel_rate: '', requires_negotiated_quote: false },
   ]);
 
-  // Quote tester state
+  // Quote tester / save state
   const [quotePanels, setQuotePanels] = useState('10');
+  const [quoteCustomerId, setQuoteCustomerId] = useState('');
+  const [quoteSiteId, setQuoteSiteId] = useState('');
   const [quoteResult, setQuoteResult] = useState(null);
   const [quoteError, setQuoteError] = useState(null);
   const [negAmount, setNegAmount] = useState('');
   const [negReason, setNegReason] = useState('');
+
+  const customersQuery = useQuery({
+    queryKey: ['solarQuoteCustomers'],
+    queryFn: () => restRequest('/api/v1/crm/customers').catch(() => ({ customers: [] })),
+    staleTime: 60_000,
+  });
+  const customerList = Array.isArray(customersQuery.data)
+    ? customersQuery.data
+    : (customersQuery.data?.customers || customersQuery.data?.data || []);
+
+  const sitesQuery = useQuery({
+    queryKey: ['solarQuoteSites', quoteCustomerId],
+    enabled: Boolean(quoteCustomerId),
+    queryFn: () =>
+      restRequest(`/api/v1/crm/customers/${encodeURIComponent(quoteCustomerId)}/profile`).catch(() => ({ solarInstallations: [] })),
+  });
+  const customerSites =
+    sitesQuery.data?.profile?.solarInstallations ||
+    sitesQuery.data?.solarInstallations ||
+    sitesQuery.data?.customer?.solarInstallations ||
+    sitesQuery.data?.data?.solarInstallations ||
+    [];
 
   const versionedServicesQuery = useQuery({
     queryKey: ['catalogueServiceVersions'],
@@ -144,6 +170,8 @@ export default function SolarPriceBookPanel({
       const cfg = pj.planConfig || activeVersion.config_json || {};
       setPlanForm({
         plan_type: cfg.plan_type || 'one_time',
+        pricing_model: cfg.pricing_model || 'per_visit_panel',
+        slab_calculation_method: cfg.slab_calculation_method || 'single_slab',
         visits_count: cfg.visits_count !== undefined ? String(cfg.visits_count) : '1',
         validity_days: String(cfg.validity_days ?? activeVersion.validity_days ?? 30),
         schedule_interval: cfg.schedule_config?.interval || 'once',
@@ -211,6 +239,8 @@ export default function SolarPriceBookPanel({
         body: {
           planConfig: {
             plan_type: planForm.plan_type,
+            pricing_model: planForm.pricing_model,
+            slab_calculation_method: planForm.slab_calculation_method,
             visits_count: Number(planForm.visits_count),
             validity_days: Number(planForm.validity_days),
             schedule_config: { interval: planForm.schedule_interval },
@@ -253,20 +283,27 @@ export default function SolarPriceBookPanel({
   });
 
   const testQuoteMutation = useMutation({
-    mutationFn: (withNegotiated = false) =>
+    mutationFn: ({ withNegotiated = false, saveQuote = false } = {}) =>
       restRequest('/api/v1/catalogue/pricing/quote', {
         method: 'POST',
         body: {
           ...(targetKind === 'packages' ? { packageVersionId: selectedVersionId } : { serviceVersionId: selectedVersionId }),
           panelCount: Number(quotePanels),
+          ...(quoteCustomerId ? { customerId: quoteCustomerId } : {}),
+          ...(quoteSiteId ? { solarInstallationId: quoteSiteId } : {}),
+          ...(saveQuote ? { saveQuote: true } : {}),
           ...(withNegotiated
             ? { negotiatedQuote: { amount: Number(negAmount), reason: negReason.trim() } }
             : {}),
         },
       }),
-    onSuccess: (res) => {
+    onSuccess: (res, vars) => {
       setQuoteError(null);
       setQuoteResult(res.quote || res);
+      if (vars?.saveQuote && res?.savedQuote) {
+        toast.success(`Quote ${res.savedQuote.quote_number} saved.`);
+        queryClient.invalidateQueries({ queryKey: ['solarQuotes'] });
+      }
     },
     onError: (err) => {
       setQuoteResult(null);
@@ -358,6 +395,33 @@ export default function SolarPriceBookPanel({
                   <option value="one_time">one_time</option>
                   <option value="6_month">6_month</option>
                   <option value="12_month">12_month</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Pricing Model</label>
+                <select
+                  aria-label="Pricing Model"
+                  disabled={isPublished}
+                  value={planForm.pricing_model}
+                  onChange={(e) => setPlanForm((f) => ({ ...f, pricing_model: e.target.value }))}
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm bg-white"
+                >
+                  <option value="per_visit_panel">Per-Visit × Panel</option>
+                  <option value="annual_panel">Annual × Panel</option>
+                  <option value="negotiated_fixed">Negotiated Fixed AMC</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Slab Method</label>
+                <select
+                  aria-label="Slab Calculation Method"
+                  disabled={isPublished}
+                  value={planForm.slab_calculation_method}
+                  onChange={(e) => setPlanForm((f) => ({ ...f, slab_calculation_method: e.target.value }))}
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm bg-white"
+                >
+                  <option value="single_slab">Single Slab</option>
+                  <option value="progressive">Progressive Brackets</option>
                 </select>
               </div>
               <div>
@@ -604,8 +668,46 @@ export default function SolarPriceBookPanel({
       </Card>
 
       {selectedVersionId && (
-        <Card title="Solar Price Book Quote Tester" subtitle="Calls POST /api/v1/catalogue/pricing/quote against the selected version.">
+        <Card title="Solar Price Book Quote Tester & Builder" subtitle="Calls POST /api/v1/catalogue/pricing/quote against the selected version.">
           <div className="flex flex-wrap items-end gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Customer (Optional for Save)</label>
+              <select
+                aria-label="Quote Customer"
+                value={quoteCustomerId}
+                onChange={(e) => {
+                  setQuoteCustomerId(e.target.value);
+                  setQuoteSiteId('');
+                }}
+                className="w-52 px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+              >
+                <option value="">Preview Only (No Customer)</option>
+                {customerList.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            </div>
+            {quoteCustomerId && (
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Solar Site</label>
+                <select
+                  aria-label="Quote Solar Site"
+                  value={quoteSiteId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setQuoteSiteId(id);
+                    const match = customerSites.find((s) => String(s.id) === String(id));
+                    if (match?.panel_count) setQuotePanels(String(match.panel_count));
+                  }}
+                  className="w-52 px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+                >
+                  <option value="">Select solar site...</option>
+                  {customerSites.map((s) => (
+                    <option key={s.id} value={s.id}>{s.site_label || s.location_label || 'Site'} ({s.panel_count} panels)</option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div>
               <label className="block text-xs font-medium text-slate-600 mb-1">Panel Count</label>
               <input
@@ -617,9 +719,14 @@ export default function SolarPriceBookPanel({
                 className="w-36 px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
               />
             </div>
-            <Button variant="primary" loading={testQuoteMutation.isPending} onClick={() => testQuoteMutation.mutate(false)}>
+            <Button variant="primary" loading={testQuoteMutation.isPending} onClick={() => testQuoteMutation.mutate({ withNegotiated: false, saveQuote: false })}>
               Get Quote
             </Button>
+            {quoteCustomerId && quoteSiteId && (
+              <Button variant="tonal" loading={testQuoteMutation.isPending} onClick={() => testQuoteMutation.mutate({ withNegotiated: false, saveQuote: true })}>
+                Save Quote
+              </Button>
+            )}
           </div>
 
           {quoteError && (
@@ -651,14 +758,26 @@ export default function SolarPriceBookPanel({
                       className="w-full px-3 py-1.5 border border-amber-300 rounded-lg text-sm bg-white"
                     />
                   </div>
-                  <Button
-                    variant="primary"
-                    loading={testQuoteMutation.isPending}
-                    disabled={!negAmount || !negReason.trim()}
-                    onClick={() => testQuoteMutation.mutate(true)}
-                  >
-                    Approve Negotiated Quote
-                  </Button>
+                  <div className="flex gap-2">
+                    <Button
+                      variant="primary"
+                      loading={testQuoteMutation.isPending}
+                      disabled={!negAmount || !negReason.trim()}
+                      onClick={() => testQuoteMutation.mutate({ withNegotiated: true, saveQuote: false })}
+                    >
+                      Approve Negotiated Quote
+                    </Button>
+                    {quoteCustomerId && quoteSiteId && (
+                      <Button
+                        variant="tonal"
+                        loading={testQuoteMutation.isPending}
+                        disabled={!negAmount || !negReason.trim()}
+                        onClick={() => testQuoteMutation.mutate({ withNegotiated: true, saveQuote: true })}
+                      >
+                        Approve & Save
+                      </Button>
+                    )}
+                  </div>
                 </div>
               )}
             </div>

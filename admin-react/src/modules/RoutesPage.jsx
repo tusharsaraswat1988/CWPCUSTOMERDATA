@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { postAction } from '../lib/apiClient';
 import { useAuth } from '../lib/authContext';
 import {
   Button,
@@ -49,19 +48,19 @@ export default function RoutesPage() {
 
   const routesQuery = useQuery({
     queryKey: ['routes', 'planning'],
-    queryFn: () => postAction('getAllRoutes', { activeOnly: false }),
+    queryFn: () => restRequest('/api/v1/ops/routes?activeOnly=false'),
     staleTime: 30_000,
   });
 
   const unassignedDccQuery = useQuery({
     queryKey: ['unassigned-dcc-vehicles'],
-    queryFn: () => postAction('getUnassignedDccVehicles', {}),
+    queryFn: () => restRequest('/api/v1/ops/routes/unassigned-vehicles'),
     staleTime: 25_000,
   });
 
   const staffQuery = useQuery({
     queryKey: ['staff-list', 'routes'],
-    queryFn: () => postAction('getStaffList', { activeOnly: true }),
+    queryFn: () => restRequest('/api/v1/workforce/staff?status=active'),
     staleTime: 120_000,
   });
 
@@ -132,7 +131,7 @@ export default function RoutesPage() {
   };
 
   const createRouteMutation = useMutation({
-    mutationFn: (payload) => postAction('createRoute', payload),
+    mutationFn: (payload) => restRequest('/api/v1/ops/routes', { method: 'POST', body: payload }),
     onSuccess: (res) => {
       toast.success(res?.message || 'Route created.');
       invalidateRouteData();
@@ -143,7 +142,11 @@ export default function RoutesPage() {
   });
 
   const updateRouteMutation = useMutation({
-    mutationFn: (payload) => postAction('updateRoute', payload),
+    mutationFn: (payload) =>
+      restRequest(`/api/v1/ops/routes/${encodeURIComponent(payload.routeId || payload.id)}`, {
+        method: 'PATCH',
+        body: payload,
+      }),
     onSuccess: () => {
       toast.success('Route updated.');
       invalidateRouteData();
@@ -153,7 +156,11 @@ export default function RoutesPage() {
   });
 
   const toggleStatusMutation = useMutation({
-    mutationFn: ({ routeId, isActive }) => postAction('updateRoute', { routeId, isActive }),
+    mutationFn: ({ routeId, isActive }) =>
+      restRequest(`/api/v1/ops/routes/${encodeURIComponent(routeId)}`, {
+        method: 'PATCH',
+        body: { routeId, isActive },
+      }),
     onSuccess: (_, vars) => {
       toast.success(vars.isActive ? 'Route activated.' : 'Route deactivated.');
       invalidateRouteData();
@@ -163,7 +170,10 @@ export default function RoutesPage() {
 
   const reorderStopsMutation = useMutation({
     mutationFn: ({ routeId, orderedStopIds }) =>
-      postAction('reorderRouteStops', { routeId, orderedStopIds }),
+      restRequest(`/api/v1/ops/routes/${encodeURIComponent(routeId)}/stops/reorder`, {
+        method: 'POST',
+        body: { orderedStopIds },
+      }),
     onSuccess: () => {
       toast.success('Stop sequence updated.');
       invalidateRouteData();
@@ -173,7 +183,9 @@ export default function RoutesPage() {
 
   const removeStopMutation = useMutation({
     mutationFn: ({ routeId, stopId }) =>
-      postAction('removeStopFromRoute', { routeId, stopId }),
+      restRequest(`/api/v1/ops/routes/${encodeURIComponent(routeId)}/stops/${encodeURIComponent(stopId)}`, {
+        method: 'DELETE',
+      }),
     onSuccess: () => {
       toast.success('Stop removed from route.');
       invalidateRouteData();
@@ -183,7 +195,10 @@ export default function RoutesPage() {
 
   const addStopMutation = useMutation({
     mutationFn: ({ routeId, vehicleId, bookingId }) =>
-      postAction('addStopToRoute', { routeId, vehicleId, bookingId }),
+      restRequest(`/api/v1/ops/routes/${encodeURIComponent(routeId)}/stops`, {
+        method: 'POST',
+        body: { vehicleId, bookingId },
+      }),
     onSuccess: () => {
       toast.success('Vehicle added as route stop.');
       invalidateRouteData();

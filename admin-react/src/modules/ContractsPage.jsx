@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useSearch } from 'wouter';
 import {
-  postAction,
   restRequest,
   formatCurrency,
   formatIstDate,
@@ -39,6 +38,7 @@ import {
   NotIntegratedNotice,
   PersistenceStatusPill,
 } from '../components/OperationalStatePanel';
+import SolarContractsVisitsTab from './SolarContractsVisitsTab';
 
 export function classifyContractModel(booking) {
   const cat = String(booking?.resolved_category || booking?.service_category || '').toLowerCase().trim();
@@ -124,8 +124,14 @@ export default function ContractsPage() {
 
   const [selectedContract, setSelectedContract] = useState(null);
   const [selectedV1Contract, setSelectedV1Contract] = useState(null);
-  const [lifecycleAction, setLifecycleAction] = useState(null); // { contract, action: 'suspend'|'resume'|'cancel'|'renew' }
+  const [renewalHistoryTarget, setRenewalHistoryTarget] = useState(null);
+  const [mapPackageTarget, setMapPackageTarget] = useState(null);
+  const [replacementPkgId, setReplacementPkgId] = useState('');
+  const [mapPackageReason, setMapPackageReason] = useState('');
+  const [cutoverPreview, setCutoverPreview] = useState(null);
+  const [lifecycleAction, setLifecycleAction] = useState(null); // { contract, action: 'suspend'|'resume'|'cancel'|'renew'|'stop-renewal'|'resume-renewal' }
   const [lifecycleReason, setLifecycleReason] = useState('');
+  const [stopRenewalBlockedInv, setStopRenewalBlockedInv] = useState(null);
   const [renewDates, setRenewDates] = useState({ startDate: '', endDate: '' });
   const [inspectionTarget, setInspectionTarget] = useState(null);
   const [inspectionForm, setInspectionForm] = useState({
@@ -137,19 +143,19 @@ export default function ContractsPage() {
 
   const bookingsQuery = useQuery({
     queryKey: ['bookings', 'contracts-view'],
-    queryFn: () => postAction('getBookings', {}),
+    queryFn: () => restRequest('/api/v1/bookings'),
     staleTime: 25_000,
   });
 
   const watchlistQuery = useQuery({
     queryKey: ['consumables-watchlist'],
-    queryFn: () => postAction('getConsumablesWatchlist', { daysWindow: 14, limit: 100 }),
+    queryFn: () => restRequest('/api/v1/contracts/consumables/watchlist'),
     staleTime: 30_000,
   });
 
   const dueConsumablesQuery = useQuery({
     queryKey: ['due-consumables'],
-    queryFn: () => postAction('getDueConsumables', { daysAhead: 14, limit: 100 }),
+    queryFn: () => restRequest('/api/v1/contracts/consumables/due'),
     staleTime: 30_000,
   });
 
@@ -164,6 +170,27 @@ export default function ContractsPage() {
     queryFn: () => restRequest('/api/v1/contracts'),
     enabled: activeTab === 'lifecycle',
     retry: false,
+  });
+
+  const renewalRunsQuery = useQuery({
+    queryKey: ['v1-renewal-runs'],
+    queryFn: () => restRequest('/api/v1/contracts/admin/renewals/runs'),
+    enabled: activeTab === 'lifecycle',
+    retry: false,
+  });
+
+  const renewalHistoryQuery = useQuery({
+    queryKey: ['v1-renewal-history', renewalHistoryTarget?.id],
+    queryFn: () => restRequest(`/api/v1/contracts/${encodeURIComponent(renewalHistoryTarget.id)}/renewal-history`),
+    enabled: Boolean(renewalHistoryTarget?.id),
+    retry: false,
+  });
+
+  const packagesListQuery = useQuery({
+    queryKey: ['packages-for-mapping'],
+    queryFn: () => restRequest('/api/v1/catalogue/packages'),
+    enabled: Boolean(mapPackageTarget),
+    staleTime: 60_000,
   });
 
   const v1ContractEventsQuery = useQuery({
@@ -182,13 +209,13 @@ export default function ContractsPage() {
 
   const customerProfileQuery = useQuery({
     queryKey: ['customer-profile', selectedContract?.customer_id],
-    queryFn: () => postAction('getCustomerProfile', { customerId: selectedContract.customer_id }),
+    queryFn: () => restRequest(`/api/v1/crm/customers/${encodeURIComponent(selectedContract.customer_id)}/profile`),
     enabled: canReadCustomers && Boolean(selectedContract?.customer_id),
   });
 
   const customerTimelineQuery = useQuery({
     queryKey: ['customer-timeline', selectedContract?.customer_id],
-    queryFn: () => postAction('getCustomerTimeline', { customerId: selectedContract.customer_id, limit: 50 }),
+    queryFn: () => restRequest(`/api/v1/crm/customers/${encodeURIComponent(selectedContract.customer_id)}/timeline?limit=50`),
     enabled: canReadCustomers && Boolean(selectedContract?.customer_id),
   });
 
@@ -257,7 +284,11 @@ export default function ContractsPage() {
   }, [bookings, orgScope, todayIst]);
 
   const updateContractStatusMutation = useMutation({
-    mutationFn: (body) => postAction('updateBooking', body),
+    mutationFn: (body) =>
+      restRequest(`/api/v1/bookings/${encodeURIComponent(body.bookingId || body.id)}`, {
+        method: 'PATCH',
+        body,
+      }),
     onSuccess: (res) => {
       toast.success('Contract state updated in PostgreSQL.');
       queryClient.invalidateQueries({ queryKey: ['bookings'] });
@@ -279,13 +310,70 @@ export default function ContractsPage() {
       toast.success(`Contract ${vars.action} succeeded.`);
       setLifecycleAction(null);
       setLifecycleReason('');
+      setStopRenewalBlockedInv(null);
       setRenewDates({ startDate: '', endDate: '' });
       queryClient.invalidateQueries({ queryKey: ['v1-contracts'] });
+      queryClient.invalidateQueries({ queryKey: ['v1-renewal-runs'] });
       if (selectedV1Contract?.id === vars.contractId) {
         queryClient.invalidateQueries({ queryKey: ['v1-contract-events', vars.contractId] });
       }
     },
-    onError: (err) => toast.error(err?.message || 'Contract lifecycle action failed'),
+    onError: (err) => {
+      if (err?.code === 'ALLOCATED_ADVANCE_INVOICE_EXISTS' || String(err?.message || '').includes('allocated payments')) {
+        setStopRenewalBlockedInv(err?.details || { message: err.message });
+      }
+      toast.error(err?.message || 'Contract lifecycle action failed');
+    },
+  });
+
+  const retryRenewalMutation = useMutation({
+    mutationFn: ({ runId }) =>
+      restRequest(`/api/v1/contracts/admin/renewals/${encodeURIComponent(runId)}/retry`, {
+        method: 'POST',
+        body: {},
+      }),
+    onSuccess: () => {
+      toast.success('Renewal retry succeeded.');
+      queryClient.invalidateQueries({ queryKey: ['v1-contracts'] });
+      queryClient.invalidateQueries({ queryKey: ['v1-renewal-runs'] });
+    },
+    onError: (err) => toast.error(err?.message || 'Renewal retry failed'),
+  });
+
+  const mapPackageMutation = useMutation({
+    mutationFn: ({ runId, replacementPackageId, reason }) =>
+      restRequest(`/api/v1/contracts/admin/renewals/${encodeURIComponent(runId)}/map-package`, {
+        method: 'POST',
+        body: { replacementPackageId, reason },
+      }),
+    onSuccess: () => {
+      toast.success('Replacement package mapped. You can now retry the renewal.');
+      setMapPackageTarget(null);
+      setReplacementPkgId('');
+      setMapPackageReason('');
+      queryClient.invalidateQueries({ queryKey: ['v1-renewal-runs'] });
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to map replacement package'),
+  });
+
+  const runRenewalsNowMutation = useMutation({
+    mutationFn: () =>
+      restRequest('/api/v1/contracts/admin/renewals/run-now', { method: 'POST', body: {} }),
+    onSuccess: (res) => {
+      toast.success(
+        `Renewal cycle ran: Stage A=${res?.stageA?.generated?.length || 0}, Stage B=${res?.stageB?.activated?.length || 0}, Expired=${res?.expired?.expiredContracts?.length || 0}`
+      );
+      queryClient.invalidateQueries({ queryKey: ['v1-contracts'] });
+      queryClient.invalidateQueries({ queryKey: ['v1-renewal-runs'] });
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to run renewal cycle'),
+  });
+
+  const cutoverDryRunMutation = useMutation({
+    mutationFn: () =>
+      restRequest('/api/v1/contracts/admin/dcc-cutover', { method: 'POST', body: { dryRun: true } }),
+    onSuccess: (res) => setCutoverPreview(res),
+    onError: (err) => toast.error(err?.message || 'Failed to run legacy cutover dry-run'),
   });
 
   const solarInspectionMutation = useMutation({
@@ -402,6 +490,7 @@ export default function ContractsPage() {
           { id: 'contracts', label: 'Contracts & Balances', icon: 'assignment', badge: filteredContracts.length },
           { id: 'watchlist', label: 'Due Credits & Renewals', icon: 'notifications_active', badge: watchlistItems.length + dueConsumables.length },
           { id: 'lifecycle', label: 'Contract Lifecycle & Solar AMC', icon: 'account_balance_wallet' },
+          { id: 'solar_ops', label: 'Solar Quotes & Visits', icon: 'solar_power' },
         ]}
       />
 
@@ -657,6 +746,10 @@ export default function ContractsPage() {
         </div>
       ) : null}
 
+      {activeTab === 'solar_ops' ? (
+        <SolarContractsVisitsTab canManageContracts={canManageContracts} />
+      ) : null}
+
       {activeTab === 'lifecycle' ? (
         <div className="space-y-4">
           {v1ContractsQuery.isError && v1ContractsQuery.error?.status === 503 ? (
@@ -673,96 +766,166 @@ export default function ContractsPage() {
               </div>
             </Card>
           ) : (
-            <Card
-              title="Canonical Contracts & Solar AMC Lifecycle"
-              subtitle="Live /api/v1/contracts controls — suspend, resume, cancel, renew, inspect, and view audit events"
-            >
-              <DataTable
-                columns={[
-                  {
-                    key: 'contract_number',
-                    label: 'Contract #',
-                    render: (c) => (
-                      <div>
-                        <div className="font-mono text-xs font-semibold text-slate-900">{c.contract_number || c.id}</div>
-                        <div className="text-[11px] text-slate-500">{c.customer_name || c.customer_id || '—'}</div>
-                      </div>
-                    ),
-                  },
-                  {
-                    key: 'contract_type',
-                    label: 'Type',
-                    render: (c) => (
-                      <StatusBadge
-                        label={String(c.contract_type || 'contract').replace(/_/g, ' ')}
-                        tone={String(c.contract_type || '').includes('solar') ? 'warning' : 'info'}
-                      />
-                    ),
-                  },
-                  {
-                    key: 'validity',
-                    label: 'Validity',
-                    render: (c) => (
-                      <span className="text-xs text-slate-700">
-                        {formatIstDateDisplay(c.start_date, { compact: true })} → {c.end_date ? formatIstDateDisplay(c.end_date, { compact: true }) : 'Open'}
-                      </span>
-                    ),
-                  },
-                  {
-                    key: 'status',
-                    label: 'Status',
-                    render: (c) => <StatusBadge label={c.status || 'active'} tone={statusToneFor(c.status || 'active')} dot />,
-                  },
-                  {
-                    key: 'actions',
-                    label: '',
-                    render: (c) => {
-                      const st = String(c.status || '').toLowerCase();
-                      const isSolar = String(c.contract_type || '').toLowerCase().includes('solar');
-                      return (
-                        <div className="flex flex-wrap items-center justify-end gap-1.5">
-                          <Button size="sm" variant="ghost" onClick={() => setSelectedV1Contract(c)}>
-                            Events
-                          </Button>
-                          {canManageContracts && st === 'active' ? (
-                            <>
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                onClick={() => {
-                                  setLifecycleAction({ contract: c, action: 'suspend' });
-                                  setLifecycleReason('');
-                                }}
-                              >
-                                Suspend
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="tonal"
-                                onClick={() => {
-                                  setLifecycleAction({ contract: c, action: 'renew' });
-                                  setRenewDates({ startDate: '', endDate: '' });
-                                }}
-                              >
-                                Renew
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="danger"
-                                onClick={() => {
-                                  setLifecycleAction({ contract: c, action: 'cancel' });
-                                  setLifecycleReason('');
-                                }}
-                              >
-                                Cancel
-                              </Button>
-                            </>
+            <div className="space-y-4">
+              <Card
+                title="Canonical Contracts & DCC Renewal Lifecycle"
+                subtitle="Monthly anniversary cycles, 26-credit entitlements, auto-renew controls, and renewal failures"
+                actions={
+                  canManageContracts ? (
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        loading={cutoverDryRunMutation.isPending}
+                        onClick={() => cutoverDryRunMutation.mutate()}
+                      >
+                        Cutover Dry-Run
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="tonal"
+                        loading={runRenewalsNowMutation.isPending}
+                        onClick={() => runRenewalsNowMutation.mutate()}
+                      >
+                        Run Renewal Cycle
+                      </Button>
+                    </div>
+                  ) : null
+                }
+              >
+                <DataTable
+                  columns={[
+                    {
+                      key: 'contract_number',
+                      label: 'Contract & Asset',
+                      render: (c) => (
+                        <div>
+                          <div className="font-mono text-xs font-semibold text-slate-900">{c.contract_number || c.id}</div>
+                          <div className="text-[11px] text-slate-600">{c.customer_name || c.customer_id || '—'}</div>
+                          {c.vehicle_registration_no ? (
+                            <div className="text-[11px] font-mono text-slate-500">{c.vehicle_registration_no}</div>
                           ) : null}
-                          {canManageContracts && st === 'suspended' ? (
+                        </div>
+                      ),
+                    },
+                    {
+                      key: 'cycle',
+                      label: 'Cycle & Anchor',
+                      render: (c) => (
+                        <div className="text-xs">
+                          <div className="font-semibold text-slate-800">
+                            Cycle #{c.cycle_number || 1} · Anchor {c.anniversary_day || '—'}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {formatIstDateDisplay(c.start_date, { compact: true })} → {c.end_date ? formatIstDateDisplay(c.end_date, { compact: true }) : 'Open'}
+                          </div>
+                        </div>
+                      ),
+                    },
+                    {
+                      key: 'entitlement',
+                      label: 'Credits (26)',
+                      render: (c) => (
+                        <div className="text-xs">
+                          {c.entitlement_account_id ? (
                             <>
-                              <Button
-                                size="sm"
-                                variant="primary"
+                              <div className="font-semibold text-slate-800">
+                                {c.entitlement_consumed_qty ?? 0}/{c.entitlement_purchased_qty ?? 26} used · {c.entitlement_remaining_qty ?? 0} left
+                              </div>
+                              <StatusBadge label={c.entitlement_status || 'active'} tone={statusToneFor(c.entitlement_status || 'active')} />
+                            </>
+                          ) : (
+                            <span className="text-slate-400">No account</span>
+                          )}
+                        </div>
+                      ),
+                    },
+                    {
+                      key: 'auto_renew',
+                      label: 'Auto-Renew & Invoice',
+                      render: (c) => (
+                        <div className="text-xs space-y-1">
+                          <StatusBadge
+                            label={c.auto_renew === false ? 'Stopped' : 'Auto-Renew ON'}
+                            tone={c.auto_renew === false ? 'warning' : 'success'}
+                          />
+                          {c.latest_invoice_number ? (
+                            <div className="text-[11px] text-slate-600">
+                              {c.latest_invoice_number}: {formatCurrency(c.latest_invoice_outstanding ?? c.latest_invoice_total)} due
+                            </div>
+                          ) : null}
+                          {c.latest_renewal_run_status === 'failed' ? (
+                            <div className="text-[11px] font-semibold text-rose-700">
+                              Renewal Failed: {c.latest_renewal_failure_code}
+                            </div>
+                          ) : null}
+                        </div>
+                      ),
+                    },
+                    {
+                      key: 'status',
+                      label: 'Status',
+                      render: (c) => <StatusBadge label={c.status || 'active'} tone={statusToneFor(c.status || 'active')} dot />,
+                    },
+                    {
+                      key: 'actions',
+                      label: '',
+                      render: (c) => {
+                        const st = String(c.status || '').toLowerCase();
+                        const isSolar = String(c.contract_type || '').toLowerCase().includes('solar');
+                        return (
+                          <div className="flex flex-wrap items-center justify-end gap-1.5">
+                            <Button size="sm" variant="ghost" onClick={() => setRenewalHistoryTarget(c)}>
+                              History
+                            </Button>
+                            <Button size="sm" variant="ghost" onClick={() => setSelectedV1Contract(c)}>
+                              Events
+                            </Button>
+                            {canManageContracts && st === 'active' ? (
+                              <>
+                                {c.auto_renew !== false ? (
+                                  <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    onClick={() => {
+                                      setStopRenewalBlockedInv(null);
+                                      setLifecycleAction({ contract: c, action: 'stop-renewal' });
+                                      setLifecycleReason('');
+                                    }}
+                                  >
+                                    Stop Auto-Renew
+                                  </Button>
+                                ) : (
+                                  <Button
+                                    size="sm"
+                                    variant="tonal"
+                                    onClick={() => {
+                                      setStopRenewalBlockedInv(null);
+                                      setLifecycleAction({ contract: c, action: 'resume-renewal' });
+                                      setLifecycleReason('');
+                                    }}
+                                  >
+                                    Resume Auto-Renew
+                                  </Button>
+                                )}
+                                <Button
+                                  size="sm"
+                                  variant="danger"
+                                  onClick={() => {
+                                    setStopRenewalBlockedInv(null);
+                                    setLifecycleAction({ contract: c, action: 'cancel' });
+                                    setLifecycleReason('');
+                                  }}
+                                >
+                                  Cancel
+                                </Button>
+                              </>
+                            ) : null}
+                            {canManageContracts && st === 'suspended' ? (
+                              <>
+                                <Button
+                                  size="sm"
+                                  variant="primary"
                                 onClick={() =>
                                   v1LifecycleMutation.mutate({
                                     contractId: c.id,
@@ -814,6 +977,92 @@ export default function ContractsPage() {
                 keyField="id"
               />
             </Card>
+
+              <Card
+                title="DCC Renewal Runs & Failure Recovery"
+                subtitle="Stage A advance invoices, Stage B activations, price-increase notices, and retired-package recovery"
+              >
+                <DataTable
+                  columns={[
+                    {
+                      key: 'parent_contract_number',
+                      label: 'Contract / Customer',
+                      render: (r) => (
+                        <div className="text-xs">
+                          <div className="font-mono font-semibold text-slate-900">{r.parent_contract_number} · Cycle #{r.cycle_number}</div>
+                          <div className="text-slate-500">{r.customer_name || '—'} ({r.vehicle_registration_no || '—'})</div>
+                        </div>
+                      ),
+                    },
+                    {
+                      key: 'billing_cycle',
+                      label: 'Cycle Window',
+                      render: (r) => (
+                        <span className="text-xs text-slate-700">
+                          {formatIstDateDisplay(r.billing_cycle_start, { compact: true })} → {formatIstDateDisplay(r.billing_cycle_end, { compact: true })}
+                        </span>
+                      ),
+                    },
+                    {
+                      key: 'status',
+                      label: 'Run Status',
+                      render: (r) => (
+                        <div className="space-y-1">
+                          <StatusBadge label={r.status} tone={r.status === 'failed' ? 'danger' : r.status === 'activated' ? 'success' : 'info'} dot />
+                          {r.failure_code ? <div className="text-[11px] text-rose-700">{r.failure_code}: {r.failure_message}</div> : null}
+                          {r.notification_status === 'failed_provider_unconfigured' ? (
+                            <div className="text-[11px] text-amber-700">Price-increase notice pending (provider unconfigured)</div>
+                          ) : null}
+                        </div>
+                      ),
+                    },
+                    {
+                      key: 'invoice_number',
+                      label: 'Invoice',
+                      render: (r) => r.invoice_number ? (
+                        <div className="text-xs">
+                          <div className="font-mono">{r.invoice_number}</div>
+                          <div className="text-slate-500">Out: {formatCurrency(r.invoice_outstanding_balance)}</div>
+                        </div>
+                      ) : '—',
+                    },
+                    {
+                      key: 'actions',
+                      label: '',
+                      render: (r) => canManageContracts && r.status === 'failed' ? (
+                        <div className="flex gap-1.5 justify-end">
+                          {r.failure_code === 'PACKAGE_RETIRED_REQUIRES_ADMIN' ? (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => {
+                                setMapPackageTarget(r);
+                                setReplacementPkgId('');
+                                setMapPackageReason('');
+                              }}
+                            >
+                              Map Package
+                            </Button>
+                          ) : null}
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            loading={retryRenewalMutation.isPending}
+                            onClick={() => retryRenewalMutation.mutate({ runId: r.id })}
+                          >
+                            Retry
+                          </Button>
+                        </div>
+                      ) : null,
+                    },
+                  ]}
+                  rows={renewalRunsQuery.data?.runs || []}
+                  loading={renewalRunsQuery.isLoading}
+                  emptyTitle="No renewal runs recorded yet"
+                  keyField="id"
+                />
+              </Card>
+            </div>
           )}
         </div>
       ) : null}
@@ -1103,13 +1352,137 @@ export default function ContractsPage() {
             />
           </div>
         ) : (
-          <Textarea
-            label="Reason"
-            value={lifecycleReason}
-            onChange={(e) => setLifecycleReason(e.target.value)}
-            placeholder={`Reason for ${lifecycleAction?.action || 'action'}...`}
-          />
+          <div className="space-y-3">
+            {stopRenewalBlockedInv ? (
+              <div className="p-3 rounded-xl border border-amber-300 bg-amber-50 text-xs text-amber-900 space-y-2">
+                <div className="font-semibold">Finance Resolution Required</div>
+                <p>
+                  Advance invoice {stopRenewalBlockedInv.invoiceNumber || ''} already has allocated payments.
+                  Resolve allocations/credit notes in Finance before stopping renewal.
+                </p>
+                <Link href="/finance?tab=invoices" className="inline-block font-semibold text-indigo-700 underline">
+                  Open Finance Resolution →
+                </Link>
+              </div>
+            ) : null}
+            <Textarea
+              label="Reason"
+              value={lifecycleReason}
+              onChange={(e) => setLifecycleReason(e.target.value)}
+              placeholder={`Reason for ${lifecycleAction?.action || 'action'}...`}
+            />
+          </div>
         )}
+      </Dialog>
+
+      {/* Renewal History Drawer */}
+      <Drawer
+        open={Boolean(renewalHistoryTarget)}
+        onClose={() => setRenewalHistoryTarget(null)}
+        title={renewalHistoryTarget ? `Renewal History — ${renewalHistoryTarget.contract_number}` : 'Renewal History'}
+        subtitle="Cycle chain, 26-credit entitlement accounts, and advance renewal invoices"
+      >
+        <div className="space-y-4">
+          {renewalHistoryQuery.isLoading ? (
+            <div className="text-xs text-slate-500">Loading renewal history…</div>
+          ) : (
+            <>
+              {(renewalHistoryQuery.data?.cycles || []).map((cy) => {
+                const ent = (renewalHistoryQuery.data?.entitlementAccounts || []).find((a) => a.contract_id === cy.id);
+                const inv = (renewalHistoryQuery.data?.invoices || []).find((i) => i.contract_id === cy.id);
+                return (
+                  <div key={cy.id} className="p-3 rounded-xl border border-slate-200 text-xs space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-slate-900">Cycle #{cy.cycle_number || 1} ({cy.contract_number})</span>
+                      <StatusBadge label={cy.status} tone={statusToneFor(cy.status)} />
+                    </div>
+                    <div className="text-slate-600">
+                      {formatIstDateDisplay(cy.start_date, { compact: true })} → {formatIstDateDisplay(cy.end_date, { compact: true })} · Anchor {cy.anniversary_day || '—'}
+                    </div>
+                    {ent ? (
+                      <div className="text-slate-700">
+                        Credits: {ent.consumed_qty}/{ent.purchased_qty} used · {ent.remaining_qty} left · {ent.expired_qty} expired ({ent.status})
+                      </div>
+                    ) : null}
+                    {inv ? (
+                      <div className="text-slate-700">
+                        Invoice {inv.invoice_number}: {formatCurrency(inv.total_amount)} · Due {formatCurrency(inv.outstanding_balance)} ({inv.status})
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </>
+          )}
+        </div>
+      </Drawer>
+
+      {/* Map Replacement Package Dialog */}
+      <Dialog
+        open={Boolean(mapPackageTarget)}
+        onClose={() => setMapPackageTarget(null)}
+        title="Map Replacement Package for Failed Renewal"
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setMapPackageTarget(null)}>Cancel</Button>
+            <Button
+              variant="primary"
+              loading={mapPackageMutation.isPending}
+              disabled={!replacementPkgId || !mapPackageReason.trim()}
+              onClick={() =>
+                mapPackageMutation.mutate({
+                  runId: mapPackageTarget.id,
+                  replacementPackageId: replacementPkgId,
+                  reason: mapPackageReason.trim(),
+                })
+              }
+            >
+              Save Mapping
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <Select
+            label="Eligible Replacement Package"
+            value={replacementPkgId}
+            onChange={(e) => setReplacementPkgId(e.target.value)}
+            options={[
+              { value: '', label: 'Select active package...' },
+              ...(packagesListQuery.data?.packages || packagesListQuery.data || [])
+                .filter((p) => p && p.is_active !== false && !p.archived_at)
+                .map((p) => ({ value: p.id, label: p.name })),
+            ]}
+          />
+          <Textarea
+            label="Audit Reason"
+            value={mapPackageReason}
+            onChange={(e) => setMapPackageReason(e.target.value)}
+            placeholder="Reason for replacing archived/retired package..."
+          />
+        </div>
+      </Dialog>
+
+      {/* Legacy Cutover Dry-Run Dialog */}
+      <Dialog
+        open={Boolean(cutoverPreview)}
+        onClose={() => setCutoverPreview(null)}
+        title="Legacy DCC Cutover Dry-Run Manifest (Read-Only)"
+        size="lg"
+        footer={<Button variant="secondary" onClick={() => setCutoverPreview(null)}>Close</Button>}
+      >
+        {cutoverPreview ? (
+          <div className="space-y-3 text-xs">
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 grid grid-cols-4 gap-2">
+              <div><div className="text-slate-500">Scanned</div><div className="font-semibold text-base">{cutoverPreview.summary?.totalActiveDccBookingsScanned ?? 0}</div></div>
+              <div><div className="text-slate-500">Eligible</div><div className="font-semibold text-base text-emerald-700">{cutoverPreview.summary?.eligibleCount ?? 0}</div></div>
+              <div><div className="text-slate-500">Excluded</div><div className="font-semibold text-base text-amber-700">{cutoverPreview.summary?.excludedCount ?? 0}</div></div>
+              <div><div className="text-slate-500">Legacy Subs</div><div className="font-semibold text-base">{cutoverPreview.summary?.legacyActiveSubscriptionsCount ?? 0}</div></div>
+            </div>
+            <p className="text-slate-600">Dry-run only (`executed: false`). Zero historical December 2026 bookings or jobs were modified.</p>
+          </div>
+        ) : null}
       </Dialog>
 
       {/* Solar AMC Inspection Dialog */}

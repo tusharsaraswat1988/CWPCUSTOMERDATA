@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { postAction, restRequest, formatCurrency } from '../lib/apiClient';
+import { restRequest, formatCurrency } from '../lib/apiClient';
 import { formatIstDateDisplay } from '../lib/dateTime';
 import { useAuth } from '../lib/authContext';
 import {
@@ -96,13 +96,13 @@ export default function CataloguePage() {
 
   const servicesQuery = useQuery({
     queryKey: ['services'],
-    queryFn: () => postAction('getServices', { includeInactive: true }),
+    queryFn: () => restRequest('/api/v1/catalogue/services?includeInactive=true'),
     staleTime: 60_000,
   });
 
   const addonsQuery = useQuery({
     queryKey: ['addons'],
-    queryFn: () => postAction('getAddons', {}),
+    queryFn: () => restRequest('/api/v1/catalogue/addons'),
     staleTime: 60_000,
   });
 
@@ -169,7 +169,7 @@ export default function CataloguePage() {
   }, [addons, search]);
 
   const saveServiceMutation = useMutation({
-    mutationFn: (payload) => postAction('saveService', { service: payload }),
+    mutationFn: (payload) => restRequest('/api/v1/catalogue/services/upsert', { method: 'POST', body: { service: payload } }),
     onSuccess: () => {
       toast.success('Service saved.');
       setSvcOpen(false);
@@ -179,7 +179,7 @@ export default function CataloguePage() {
   });
 
   const retireServiceMutation = useMutation({
-    mutationFn: (id) => postAction('deleteService', { id }),
+    mutationFn: (id) => restRequest(`/api/v1/catalogue/services/${encodeURIComponent(id)}/archive`, { method: 'POST', body: {} }),
     onSuccess: () => {
       toast.success('Service retired.');
       queryClient.invalidateQueries({ queryKey: ['services'] });
@@ -188,7 +188,7 @@ export default function CataloguePage() {
   });
 
   const saveAddonMutation = useMutation({
-    mutationFn: (payload) => postAction('saveAddon', { addon: payload }),
+    mutationFn: (payload) => restRequest('/api/v1/catalogue/addons/upsert', { method: 'POST', body: { addon: payload } }),
     onSuccess: () => {
       toast.success('Add-on saved.');
       setAddonOpen(false);
@@ -198,7 +198,7 @@ export default function CataloguePage() {
   });
 
   const retireAddonMutation = useMutation({
-    mutationFn: (id) => postAction('deleteAddon', { id }),
+    mutationFn: (id) => restRequest(`/api/v1/catalogue/addons/${encodeURIComponent(id)}/archive`, { method: 'POST', body: {} }),
     onSuccess: () => {
       toast.success('Add-on retired.');
       queryClient.invalidateQueries({ queryKey: ['addons'] });

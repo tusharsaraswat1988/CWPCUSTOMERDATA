@@ -273,16 +273,49 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     if (usePg) {
       const conds = ['1=1'];
       const params = [];
-      if (businessUnitId) { params.push(businessUnitId); conds.push(`business_unit_id = $${params.length}`); }
-      else if (!scope.isSuperadmin && scope.businessUnitIds?.size > 0) { params.push(Array.from(scope.businessUnitIds)); conds.push(`business_unit_id = ANY($${params.length}::uuid[])`); }
+      if (businessUnitId) { params.push(businessUnitId); conds.push(`i.business_unit_id = $${params.length}`); }
+      else if (!scope.isSuperadmin && scope.businessUnitIds?.size > 0) { params.push(Array.from(scope.businessUnitIds)); conds.push(`i.business_unit_id = ANY($${params.length}::uuid[])`); }
       const customerId = query && query.get('customerId');
-      if (customerId) { params.push(customerId); conds.push(`customer_id = $${params.length}`); }
+      if (customerId) { params.push(customerId); conds.push(`i.customer_id = $${params.length}`); }
+      const contractId = query && query.get('contractId');
+      if (contractId) { params.push(contractId); conds.push(`i.contract_id = $${params.length}`); }
       const docType = query && query.get('docType');
-      if (docType) { params.push(docType); conds.push(`doc_type = $${params.length}`); }
+      if (docType) { params.push(docType); conds.push(`i.doc_type = $${params.length}`); }
       const status = query && query.get('status');
-      if (status) { params.push(status); conds.push(`status = $${params.length}`); }
-      const r = await db.query(`SELECT * FROM public.invoices WHERE ${conds.join(' AND ')} ORDER BY created_at DESC LIMIT 250`, params);
-      return sendSuccess(res, { invoices: r.rows });
+      if (status) { params.push(status); conds.push(`i.status = $${params.length}`); }
+      const { toIstDateStr } = require('../../services/cycleCalendarService');
+      const todayIst = toIstDateStr();
+      const r = await db.query(
+        `SELECT i.*,
+                cust.name AS customer_name,
+                c.contract_number,
+                c.contract_type,
+                c.status AS contract_status
+         FROM public.invoices i
+         LEFT JOIN public.customers cust ON cust.id = i.customer_id
+         LEFT JOIN public.contracts c ON c.id = i.contract_id
+         WHERE ${conds.join(' AND ')}
+         ORDER BY i.created_at DESC
+         LIMIT 250`,
+        params
+      );
+      const enriched = r.rows.map((inv) => {
+        const out = Number(inv.outstanding_balance || 0);
+        const alloc = Number(inv.allocated_amount || 0);
+        let derivedStatus = inv.status;
+        if (inv.status === 'issued') {
+          if (out <= 0 && alloc > 0) derivedStatus = 'paid';
+          else if (out > 0 && inv.due_date && String(inv.due_date).slice(0, 10) < todayIst) derivedStatus = alloc > 0 ? 'partially_paid_overdue' : 'overdue';
+          else if (alloc > 0 && out > 0) derivedStatus = 'partially_paid';
+          else if (out > 0) derivedStatus = 'unpaid';
+        }
+        return {
+          ...inv,
+          derived_status: derivedStatus,
+          service_continues_while_unpaid: inv.contract_type === 'dcc' && ['active', 'renewal_pending'].includes(inv.contract_status),
+        };
+      });
+      return sendSuccess(res, { invoices: enriched });
     }
     const list = invoices.listInvoices({
       scope,
@@ -485,6 +518,25 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     return sendSuccess(res, { customerId, ...summary });
   }
 
+  // GET /api/v1/finance/bootstrap
+  if (method === 'GET' && subPath === '/bootstrap') {
+    orgScopeService.assertPermission(scope, 'finance.ar.view');
+    const buId = query && query.get('businessUnitId') && query.get('businessUnitId') !== 'all'
+      ? query.get('businessUnitId')
+      : null;
+    if (buId) orgScopeService.assertBusinessUnitAccess(scope, buId);
+    const paymentsRepo = deps.paymentsRepo || require('../../db/repositories').payments;
+    const [businessUnits, receivingAccounts, kpis] = await Promise.all([
+      paymentsRepo.listBusinessUnits({ includeInactive: true }),
+      paymentsRepo.listReceivingAccounts({ businessUnitId: buId, includeInactive: true }),
+      paymentsRepo.getFinanceKpis({ businessUnitId: buId })
+    ]);
+    const scopedBus = scope.isSuperadmin
+      ? businessUnits
+      : businessUnits.filter((bu) => scope.businessUnitIds.has(String(bu.id)));
+    return sendSuccess(res, { businessUnits: scopedBus, receivingAccounts, kpis, persistenceMode: 'postgresql' });
+  }
+
   // GET /api/v1/finance/payments
   if (method === 'GET' && subPath === '/payments') {
     orgScopeService.assertPermission(scope, 'finance.ar.view');
@@ -541,6 +593,24 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
       count: pending.length,
       totalAmount: Math.round((totalAmount + Number.EPSILON) * 100) / 100
     });
+  }
+
+  // GET /api/v1/finance/payments/:id
+  const paymentDetailMatch = subPath.match(/^\/payments\/([^/]+)$/);
+  if (method === 'GET' && paymentDetailMatch && paymentDetailMatch[1] !== 'pending') {
+    orgScopeService.assertPermission(scope, 'finance.ar.view');
+    const paymentId = decodeURIComponent(paymentDetailMatch[1]);
+    const paymentsRepo = deps.paymentsRepo || require('../../db/repositories').payments;
+    const bookingsRepo = deps.bookingsRepo || require('../../db/repositories').bookings;
+    const payment = await paymentsRepo.findEffectivePaymentById(paymentId);
+    if (!payment) return sendError(res, 'Payment not found', 404, 'NOT_FOUND');
+    if (payment.business_unit_id) orgScopeService.assertBusinessUnitAccess(scope, payment.business_unit_id);
+    const [allocations, events, customerBookings] = await Promise.all([
+      paymentsRepo.listAllocations({ paymentId: payment.id, includeReversed: true }),
+      paymentsRepo.listPaymentEvents(payment.id),
+      bookingsRepo.findByCustomerId(payment.customer_id)
+    ]);
+    return sendSuccess(res, { payment, allocations, events, customerBookings });
   }
 
   // POST /api/v1/finance/payments
@@ -656,7 +726,9 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     const body = await readJsonBody(req);
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
     if (usePg) {
-      const allocations = Array.isArray(body.allocations) ? body.allocations : [];
+      const allocations = Array.isArray(body.allocations)
+        ? body.allocations
+        : (body.bookingId ? [{ bookingId: body.bookingId, amount: Number(body.amount) }] : []);
       if (allocations.length === 0) return sendError(res, 'allocations array is required', 400, 'VALIDATION_ERROR');
       const result = await db.withTransaction(async (client) => {
         const pRes = await client.query('SELECT * FROM public.payments WHERE id = $1 FOR UPDATE', [paymentId]);
@@ -798,6 +870,58 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     }
     const resData = receivables.reverseAllocation(allocationId, { reason: body.reason, actor: actorName, scope });
     return sendSuccess(res, resData);
+  }
+
+  // GET /api/v1/finance/customers/:customerId/dues (Unified Customer AR: canonical invoices vs legacy uninvoiced bookings)
+  const custDuesMatch = subPath.match(/^\/customers\/([^/]+)\/dues$/);
+  if (method === 'GET' && custDuesMatch) {
+    const customerId = decodeURIComponent(custDuesMatch[1]);
+    if (scope.role === 'customer') {
+      orgScopeService.assertPermission(scope, 'portal.self.read');
+      if (String(scope.customerId) !== String(customerId)) {
+        return sendError(res, 'Forbidden: Cannot access another customer dues', 403, 'CUSTOMER_SCOPE_DENIED');
+      }
+    } else {
+      orgScopeService.assertPermission(scope, 'finance.ar.view');
+    }
+    if (!usePg) {
+      return sendSuccess(res, { customerId, canonicalInvoices: [], legacyUninvoicedBookings: [], serviceContinuesWhileUnpaid: true });
+    }
+    const custRes = await db.query(`SELECT id, name, business_unit_id, city_id FROM public.customers WHERE id = $1 LIMIT 1`, [customerId]);
+    const customer = custRes.rows[0];
+    if (!customer) return sendError(res, 'Customer not found', 404, 'NOT_FOUND');
+    if (scope.role !== 'customer') assertRecordBuAccess(scope, customer, 'Customer');
+
+    const [invRes, bookRes] = await Promise.all([
+      db.query(
+        `SELECT i.*, c.contract_number, c.contract_type, c.status AS contract_status
+         FROM public.invoices i
+         LEFT JOIN public.contracts c ON c.id = i.contract_id
+         WHERE i.customer_id = $1 AND i.status = 'issued' AND i.outstanding_balance > 0
+         ORDER BY i.due_date ASC`,
+        [customerId]
+      ),
+      db.query(
+        `SELECT id, start_date, end_date, total_amount, paid_amount, due_amount, status, contract_id
+         FROM public.bookings
+         WHERE customer_id = $1 AND due_amount > 0 AND contract_id IS NULL
+         ORDER BY start_date DESC`,
+        [customerId]
+      ),
+    ]);
+    const canonicalTotal = invRes.rows.reduce((s, r) => s + Number(r.outstanding_balance || 0), 0);
+    const legacyTotal = bookRes.rows.reduce((s, r) => s + Number(r.due_amount || 0), 0);
+    return sendSuccess(res, {
+      customerId,
+      customerName: customer.name,
+      canonicalInvoices: invRes.rows,
+      canonicalOutstandingTotal: Math.round((canonicalTotal + Number.EPSILON) * 100) / 100,
+      legacyUninvoicedBookings: bookRes.rows,
+      legacyBookingDueTotal: Math.round((legacyTotal + Number.EPSILON) * 100) / 100,
+      combinedOutstanding: Math.round(((canonicalTotal + legacyTotal) + Number.EPSILON) * 100) / 100,
+      serviceContinuesWhileUnpaid: true,
+      note: 'Service continues while renewal invoice is unpaid.',
+    });
   }
 
   // GET /api/v1/finance/receivables

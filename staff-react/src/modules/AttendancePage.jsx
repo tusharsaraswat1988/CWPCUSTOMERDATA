@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { postStaffAction, restStaffRequest, formatIstTime, getOrCreateDeviceId, getTodayIst } from '../lib/apiClient';
+import { restStaffRequest, formatIstTime, getOrCreateDeviceId, getTodayIst } from '../lib/apiClient';
 import { formatIstDateDisplay } from '../lib/dateTime';
 import { DatePicker } from '../components/DateTimeControls';
 import { captureSoftGps } from '../lib/geolocation';
@@ -33,7 +33,7 @@ export default function AttendancePage() {
 
   const attQuery = useQuery({
     queryKey: ['staff-attendance', staff?.staffId],
-    queryFn: () => postStaffAction('getStaffAttendanceStatus', {}),
+    queryFn: () => restStaffRequest('/api/v1/workforce/me/attendance'),
     staleTime: 30_000,
     retry: 1,
   });
@@ -84,7 +84,9 @@ export default function AttendancePage() {
       } else {
         setGpsStatusMsg(gps.message);
       }
-      const action = mode === 'checkin' ? 'submitStaffCheckIn' : 'submitStaffCheckOut';
+      const endpoint = mode === 'checkin'
+        ? '/api/v1/workforce/me/attendance/checkin'
+        : '/api/v1/workforce/me/attendance/checkout';
       const kind = mode === 'checkin' ? 'attendance_checkin' : 'attendance_checkout';
       const payload = {
         photoBase64: photo.base64,
@@ -99,7 +101,7 @@ export default function AttendancePage() {
         kind,
         label: mode === 'checkin' ? 'Daily Check-In' : 'Daily Check-Out',
         payload,
-        onlineExecutor: () => postStaffAction(action, payload),
+        onlineExecutor: () => restStaffRequest(endpoint, { method: 'POST', body: payload }),
       });
 
       const previousFailed = mode === 'checkin' ? queuedCheckin : queuedCheckout;

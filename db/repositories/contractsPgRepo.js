@@ -12,6 +12,7 @@
 
 const defaultDb = require('../index');
 const { withTransaction, createPersistenceUnavailableError } = require('./catalogueEntitlementsPgRepo');
+const cycleCalendar = require('../../services/cycleCalendarService');
 
 const ALLOWED_CONTRACT_TRANSITIONS = Object.freeze({
   draft: ['quoted', 'pending_confirmation', 'active', 'cancelled'],
@@ -72,6 +73,17 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
         if (dup.rows[0]) return { contract: dup.rows[0], idempotentReplay: true };
       }
 
+      const isDcc = String(input.contractType || '').toLowerCase() === 'dcc';
+      const anchorRef = input.firstBookingDate || input.startDate;
+      const derivedAnchorDay = isDcc && anchorRef ? cycleCalendar.parseYmd(anchorRef).day : null;
+      const anniversaryDay = input.anniversaryDay != null ? Number(input.anniversaryDay) : derivedAnchorDay;
+      const cycleNumber = input.cycleNumber != null ? Number(input.cycleNumber) : 1;
+      const autoRenew = input.autoRenew !== undefined ? Boolean(input.autoRenew) : true;
+      const renewalAdvanceDays = input.renewalAdvanceDays != null ? Number(input.renewalAdvanceDays) : 5;
+      const effectiveEndDate = input.endDate || (isDcc && input.startDate
+        ? cycleCalendar.computeCycleBounds(input.startDate, cycleNumber, anniversaryDay).endDate
+        : input.startDate);
+
       const res = await client.query(
         `INSERT INTO public.contracts (
            contract_number, contract_type, status, customer_id, asset_id, asset_type,
@@ -79,14 +91,16 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
            catalogue_version_id, catalogue_version_number, commercial_snapshot,
            start_date, end_date, first_booking_date, billing_frequency, service_frequency,
            validity_rules, renewal_policy, cancellation_policy, purchase_snapshot_id,
-           parent_contract_id, assigned_staff_id, idempotency_key, created_by
+           parent_contract_id, assigned_staff_id, anniversary_day, cycle_number,
+           auto_renew, renewal_advance_days, idempotency_key, created_by
          ) VALUES (
            $1, $2, $3, $4, $5, $6,
            $7, $8, $9, $10, $11,
            $12, $13, $14::jsonb,
            $15::date, $16::date, $17::date, $18, $19,
            $20::jsonb, $21::jsonb, $22::jsonb, $23,
-           $24, $25, $26, $27
+           $24, $25, $26, $27,
+           $28, $29, $30, $31
          ) RETURNING *`,
         [
           input.contractNumber,
@@ -104,7 +118,7 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
           input.catalogueVersionNumber || null,
           JSON.stringify(input.commercialSnapshot || {}),
           input.startDate,
-          input.endDate,
+          effectiveEndDate,
           input.firstBookingDate || null,
           input.billingFrequency || 'monthly',
           input.serviceFrequency || 'daily',
@@ -114,6 +128,10 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
           input.purchaseSnapshotId || null,
           input.parentContractId || null,
           input.assignedStaffId || null,
+          anniversaryDay,
+          cycleNumber,
+          autoRenew,
+          renewalAdvanceDays,
           input.idempotencyKey || null,
           input.actor || null,
         ]
@@ -310,7 +328,7 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
            FROM public.package_items pi
            JOIN public.services s ON s.id = pi.service_id
            WHERE pi.package_id = $1
-           ORDER BY CASE WHEN s.category = 'dcc' THEN 0 ELSE 1 END, pi.created_at ASC
+           ORDER BY CASE WHEN s.category = 'dcc' THEN 0 ELSE 1 END, pi.id ASC
            LIMIT 1`,
           [contract.package_id]
         );
@@ -526,10 +544,17 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
         throw createRepoError(`Cannot renew contract from status '${parent.status}'`, 409, 'INVALID_CONTRACT_TRANSITION');
       }
 
+      if (parent.auto_renew === false) {
+        throw createRepoError('Auto-renewal is stopped for this contract', 409, 'AUTO_RENEW_DISABLED');
+      }
+
       const nextVersion = Number(parent.version_number || 1) + 1;
+      const nextCycle = Number(parent.cycle_number || 1) + 1;
+      const isDcc = String(parent.contract_type || '').toLowerCase() === 'dcc';
+      const nextBounds = isDcc ? cycleCalendar.computeNextCycleBounds(parent) : null;
       const newNumber = contractNumber || `${parent.contract_number}-R${nextVersion}`;
-      const newStart = startDate || parent.end_date;
-      const newEnd = endDate || newStart;
+      const newStart = startDate || (nextBounds ? nextBounds.startDate : cycleCalendar.addDaysIst(parent.end_date, 1));
+      const newEnd = endDate || (nextBounds ? nextBounds.endDate : newStart);
 
       const ins = await client.query(
         `INSERT INTO public.contracts (
@@ -810,12 +835,63 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
     await assertReady(runner);
     const params = [];
     const where = [];
-    if (businessUnitId) { params.push(businessUnitId); where.push(`business_unit_id = $${params.length}`); }
-    if (cityId) { params.push(cityId); where.push(`city_id = $${params.length}`); }
-    if (customerId) { params.push(customerId); where.push(`customer_id = $${params.length}`); }
-    if (status) { params.push(status); where.push(`status = $${params.length}`); }
-    if (contractType) { params.push(contractType); where.push(`contract_type = $${params.length}`); }
-    const sql = `SELECT * FROM public.contracts${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC`;
+    if (businessUnitId) { params.push(businessUnitId); where.push(`c.business_unit_id = $${params.length}`); }
+    if (cityId) { params.push(cityId); where.push(`c.city_id = $${params.length}`); }
+    if (customerId) { params.push(customerId); where.push(`c.customer_id = $${params.length}`); }
+    if (status) { params.push(status); where.push(`c.status = $${params.length}`); }
+    if (contractType) { params.push(contractType); where.push(`c.contract_type = $${params.length}`); }
+    const sql = `
+      SELECT c.*,
+             cust.name AS customer_name,
+             cust.phone AS customer_phone,
+             v.registration_no AS vehicle_registration_no,
+             v.seater_type AS vehicle_seater_type,
+             pkg.name AS package_name,
+             ea.id AS entitlement_account_id,
+             ea.purchased_qty AS entitlement_purchased_qty,
+             ea.consumed_qty AS entitlement_consumed_qty,
+             ea.remaining_qty AS entitlement_remaining_qty,
+             ea.expired_qty AS entitlement_expired_qty,
+             ea.status AS entitlement_status,
+             inv.id AS latest_invoice_id,
+             inv.invoice_number AS latest_invoice_number,
+             inv.total_amount AS latest_invoice_total,
+             inv.outstanding_balance AS latest_invoice_outstanding,
+             inv.allocated_amount AS latest_invoice_allocated,
+             inv.due_date AS latest_invoice_due_date,
+             inv.status AS latest_invoice_status,
+             rr.id AS latest_renewal_run_id,
+             rr.status AS latest_renewal_run_status,
+             rr.failure_code AS latest_renewal_failure_code,
+             rr.failure_message AS latest_renewal_failure_message
+      FROM public.contracts c
+      LEFT JOIN public.customers cust ON cust.id = c.customer_id
+      LEFT JOIN public.vehicles v ON v.id = c.asset_id
+      LEFT JOIN public.packages pkg ON pkg.id = c.package_id
+      LEFT JOIN LATERAL (
+        SELECT id, purchased_qty, consumed_qty, remaining_qty, expired_qty, status
+        FROM public.entitlement_accounts
+        WHERE contract_id = c.id
+        ORDER BY cycle_number DESC, created_at DESC
+        LIMIT 1
+      ) ea ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT id, invoice_number, total_amount, outstanding_balance, allocated_amount, due_date, status
+        FROM public.invoices
+        WHERE contract_id = c.id AND status <> 'cancelled'
+        ORDER BY created_at DESC
+        LIMIT 1
+      ) inv ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT id, status, failure_code, failure_message
+        FROM public.contract_renewal_runs
+        WHERE parent_contract_id = c.id
+        ORDER BY cycle_number DESC, created_at DESC
+        LIMIT 1
+      ) rr ON TRUE
+      ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+      ORDER BY c.created_at DESC
+    `;
     const res = await runner.query(sql, params);
     return res.rows;
   }

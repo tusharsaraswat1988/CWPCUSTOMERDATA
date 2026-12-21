@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { postStaffAction, formatIstTime } from '../lib/apiClient';
+import { restStaffRequest, formatIstTime } from '../lib/apiClient';
 import { formatIstDateDisplay, getCurrentIstMonthKey } from '../lib/dateTime';
 import { useStaffAuth } from '../lib/staffAuthContext';
 import { useSync } from '../lib/syncEngine';
@@ -21,13 +21,14 @@ export default function ProfilePage() {
 
   const historyQuery = useQuery({
     queryKey: ['staff-history', staff?.staffId, historyCategory],
-    queryFn: () =>
-      postStaffAction('getStaffServiceHistory', {
-        staffId: staff.staffId,
-        serviceCategory: historyCategory === 'all' ? null : historyCategory,
+    queryFn: () => {
+      const qs = new URLSearchParams({
         dateFrom: `${getCurrentIstMonthKey()}-01`,
-        limit: 500,
-      }),
+        limit: '500',
+      });
+      if (historyCategory !== 'all') qs.set('serviceCategory', historyCategory);
+      return restStaffRequest(`/api/v1/workforce/me/history?${qs.toString()}`);
+    },
     enabled: Boolean(staff?.staffId),
     staleTime: 60_000,
     retry: false,
