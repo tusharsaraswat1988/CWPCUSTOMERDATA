@@ -47,7 +47,7 @@ function detUuid(tag) {
 
 function hashTestPassword(pw) {
   const salt = 'cwp_test_salt_2026';
-  const derived = crypto.scryptSync(pw, salt, 64).toString('hex');
+  const derived = crypto.scryptSync(pw.toString().trim(), salt, 32, { N: 16384, r: 8, p: 1 }).toString('hex');
   return `scrypt:${salt}:${derived}`;
 }
 
@@ -106,17 +106,36 @@ async function seedDevDb() {
       ON CONFLICT (id) DO NOTHING
     `, [zoneNoida62Id, zoneNoida137Id, zoneGgnDlfId, cityNoidaId, cityGgnId]);
 
-    // Admin Users
+    // Admin Users (D-17 canonical roles + explicit BU/City scope assignments)
     const testPwHash = hashTestPassword('TestAdmin@2026!');
+    const adminSuperId = detUuid('admin:super');
+    const adminBuId = detUuid('admin:admin');
+    const adminOpsId = detUuid('admin:ops');
+    const adminFinId = detUuid('admin:fin');
     await client.query(`
       INSERT INTO public.admin_users (id, username, phone, password_hash, role, is_active)
       VALUES
         ($1, 'test_superadmin', '9000000001', $5, 'superadmin', true),
-        ($2, 'test_admin', '9000000002', $5, 'admin', true),
-        ($3, 'test_ops_mgr', '9000000003', $5, 'ops_manager', true),
-        ($4, 'test_finance', '9000000004', $5, 'finance', true)
+        ($2, 'test_admin', '9000000002', $5, 'business_unit_admin', true),
+        ($3, 'test_ops_mgr', '9000000003', $5, 'city_manager', true),
+        ($4, 'test_finance', '9000000004', $5, 'finance_admin', true)
       ON CONFLICT (id) DO NOTHING
-    `, [detUuid('admin:super'), detUuid('admin:admin'), detUuid('admin:ops'), detUuid('admin:fin'), testPwHash]);
+    `, [adminSuperId, adminBuId, adminOpsId, adminFinId, testPwHash]);
+
+    await client.query(`
+      INSERT INTO public.user_business_unit_access (id, admin_user_id, business_unit_id, role_scope, is_active)
+      VALUES
+        ($1, $3, $5, 'operations_admin', true),
+        ($2, $4, $5, 'finance_admin', true)
+      ON CONFLICT (admin_user_id, business_unit_id) DO NOTHING
+    `, [detUuid('bua:admin'), detUuid('bua:fin'), adminBuId, adminFinId, buNorthId]);
+
+    await client.query(`
+      INSERT INTO public.user_city_access (id, admin_user_id, city_id, is_active, granted_by)
+      VALUES
+        ($1, $2, $3, true, 'seed_dev_db')
+      ON CONFLICT (admin_user_id, city_id) DO NOTHING
+    `, [detUuid('ca:ops'), adminOpsId, cityNoidaId]);
 
     // Staff Designations & Types & Leave Types
     await client.query(`

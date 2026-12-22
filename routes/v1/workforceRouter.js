@@ -426,7 +426,11 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     const staffId = decodeURIComponent(subPath.slice('/staff/'.length, -'/reset-pin'.length));
     const body = await readJsonBody(req);
     const authService = deps.authService || require('../../services/authService');
-    const result = await authService.resetStaffPin(staffId, body.newPin, actorName);
+    const result = await authService.resetStaffPin({
+      staffId,
+      newPin: body.newPin,
+      adminUser: actorName
+    });
     if (!result || result.success === false) {
       return sendError(res, result?.error || 'Failed to reset PIN.', result?.statusCode || 400, 'PIN_RESET_FAILED');
     }
@@ -437,7 +441,10 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     orgScopeService.assertPermission(scope, 'staff.manage');
     const staffId = decodeURIComponent(subPath.slice('/staff/'.length, -'/unlock'.length));
     const authService = deps.authService || require('../../services/authService');
-    const result = await authService.unlockStaff(staffId, actorName);
+    const result = await authService.unlockStaff({
+      staffCodeOrId: staffId,
+      adminUser: actorName
+    });
     if (!result || result.success === false) {
       return sendError(res, result?.error || 'Failed to unlock staff.', result?.statusCode || 400, 'UNLOCK_FAILED');
     }
