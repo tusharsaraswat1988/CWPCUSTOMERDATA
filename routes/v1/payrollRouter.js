@@ -118,7 +118,23 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
       const status = query && query.get('status');
       const params = [];
       const where = [];
-      if (businessUnitId) { params.push(businessUnitId); where.push(`fc.business_unit_id = $${params.length}`); }
+      if (businessUnitId) {
+        params.push(businessUnitId);
+        where.push(`fc.business_unit_id = $${params.length}`);
+      } else if (!scope.isSuperadmin && scope.role !== 'cleaner') {
+        if (!scope.businessUnitIds || scope.businessUnitIds.size === 0) {
+          return sendError(res, 'Forbidden: Business unit scope required', 403, 'SCOPE_FORBIDDEN');
+        }
+        params.push(Array.from(scope.businessUnitIds));
+        where.push(`fc.business_unit_id = ANY($${params.length}::uuid[])`);
+      }
+      if (!scope.isSuperadmin && scope.role === 'city_manager') {
+        if (!scope.cityIds || scope.cityIds.size === 0) {
+          return sendError(res, 'Forbidden: City scope required', 403, 'CITY_SCOPE_REQUIRED');
+        }
+        params.push(Array.from(scope.cityIds));
+        where.push(`s.city_id = ANY($${params.length}::uuid[])`);
+      }
       if (staffId) { params.push(staffId); where.push(`fc.staff_id = $${params.length}`); }
       if (status) { params.push(status); where.push(`fc.status = $${params.length}`); }
       const r = await db.query(
@@ -152,6 +168,15 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
     if (usePg) {
       if (!effectiveStaffId || !body.businessUnitId || !body.claimDate) {
         return sendError(res, 'businessUnitId, staffId, and claimDate are required', 400, 'VALIDATION_ERROR');
+      }
+      if (scope.role === 'cleaner') {
+        const stRes = await db.query('SELECT business_unit_id FROM public.staff WHERE id = $1 LIMIT 1', [effectiveStaffId]);
+        const stBu = stRes.rows[0]?.business_unit_id;
+        if (stBu && String(stBu) !== String(body.businessUnitId)) {
+          return sendError(res, 'Forbidden: Cannot submit fuel claim for another Business Unit', 403, 'CROSS_BU_DENIED');
+        }
+      } else {
+        orgScopeService.assertBusinessUnitAccess(scope, body.businessUnitId);
       }
       const claimDateStr = String(body.claimDate).slice(0, 10);
       const effectiveCfg = await wfPg.resolveEffectiveCompensationConfigPg({
@@ -200,6 +225,18 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
     const claimId = subPath.slice('/fuel-claims/'.length, -'/approve'.length);
     const body = await readJsonBody(req);
     if (usePg) {
+      const existing = await db.query(
+        `SELECT fc.business_unit_id, s.city_id
+         FROM public.fuel_claims fc
+         JOIN public.staff s ON s.id = fc.staff_id
+         WHERE fc.id = $1 LIMIT 1`,
+        [claimId]
+      );
+      if (!existing.rows[0]) return sendError(res, 'Fuel claim not found', 404, 'NOT_FOUND');
+      orgScopeService.assertBusinessUnitAccess(scope, existing.rows[0].business_unit_id);
+      if (scope.role === 'city_manager') {
+        orgScopeService.assertCityAccess(scope, existing.rows[0].city_id, existing.rows[0].business_unit_id);
+      }
       const upd = await db.query(
         `UPDATE public.fuel_claims
          SET status = 'approved', approved_by = $2, approved_at = CURRENT_TIMESTAMP
@@ -219,6 +256,18 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
     const claimId = subPath.slice('/fuel-claims/'.length, -'/reject'.length);
     const body = await readJsonBody(req);
     if (usePg) {
+      const existing = await db.query(
+        `SELECT fc.business_unit_id, s.city_id
+         FROM public.fuel_claims fc
+         JOIN public.staff s ON s.id = fc.staff_id
+         WHERE fc.id = $1 LIMIT 1`,
+        [claimId]
+      );
+      if (!existing.rows[0]) return sendError(res, 'Fuel claim not found', 404, 'NOT_FOUND');
+      orgScopeService.assertBusinessUnitAccess(scope, existing.rows[0].business_unit_id);
+      if (scope.role === 'city_manager') {
+        orgScopeService.assertCityAccess(scope, existing.rows[0].city_id, existing.rows[0].business_unit_id);
+      }
       const upd = await db.query(
         `UPDATE public.fuel_claims
          SET status = 'rejected', rejection_reason = $2, approved_by = $3, approved_at = CURRENT_TIMESTAMP
@@ -276,6 +325,10 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
     const payrollRunId = subPath.slice('/runs/'.length, -'/calculate'.length);
     const body = await readJsonBody(req);
     if (usePg) {
+      if (!scope.isSuperadmin) {
+        const existingRun = await wfPg.getPayrollRunSummaryPg(payrollRunId);
+        orgScopeService.assertBusinessUnitAccess(scope, existingRun.businessUnitId);
+      }
       const run = await wfPg.calculatePayrollRunPg({ payrollRunId, actor: actorName });
       return sendSuccess(res, { run, persistenceMode: 'postgresql' });
     }
@@ -287,6 +340,10 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
     orgScopeService.assertPermission(scope, 'workforce.payroll.calculate');
     const payrollRunId = subPath.slice('/runs/'.length, -'/submit'.length);
     if (usePg) {
+      if (!scope.isSuperadmin) {
+        const existingRun = await wfPg.getPayrollRunSummaryPg(payrollRunId);
+        orgScopeService.assertBusinessUnitAccess(scope, existingRun.businessUnitId);
+      }
       const run = await wfPg.transitionPayrollRunStatusPg({ payrollRunId, action: 'submit', actor: actorName });
       return sendSuccess(res, { run, persistenceMode: 'postgresql' });
     }
@@ -298,6 +355,10 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
     orgScopeService.assertPermission(scope, 'workforce.payroll.approve');
     const payrollRunId = subPath.slice('/runs/'.length, -'/approve'.length);
     if (usePg) {
+      if (!scope.isSuperadmin) {
+        const existingRun = await wfPg.getPayrollRunSummaryPg(payrollRunId);
+        orgScopeService.assertBusinessUnitAccess(scope, existingRun.businessUnitId);
+      }
       const run = await wfPg.transitionPayrollRunStatusPg({ payrollRunId, action: 'approve', actor: actorName });
       return sendSuccess(res, { run, persistenceMode: 'postgresql' });
     }
@@ -309,6 +370,10 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
     orgScopeService.assertPermission(scope, 'workforce.payroll.finalize');
     const payrollRunId = subPath.slice('/runs/'.length, -'/finalize'.length);
     if (usePg) {
+      if (!scope.isSuperadmin) {
+        const existingRun = await wfPg.getPayrollRunSummaryPg(payrollRunId);
+        orgScopeService.assertBusinessUnitAccess(scope, existingRun.businessUnitId);
+      }
       const run = await wfPg.transitionPayrollRunStatusPg({ payrollRunId, action: 'finalize', actor: actorName });
       return sendSuccess(res, { run, persistenceMode: 'postgresql' });
     }
@@ -321,6 +386,10 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
     const payrollRunId = subPath.slice('/runs/'.length, -'/reverse'.length);
     const body = await readJsonBody(req);
     if (usePg) {
+      if (!scope.isSuperadmin) {
+        const existingRun = await wfPg.getPayrollRunSummaryPg(payrollRunId);
+        orgScopeService.assertBusinessUnitAccess(scope, existingRun.businessUnitId);
+      }
       const run = await wfPg.transitionPayrollRunStatusPg({ payrollRunId, action: 'reverse', actor: actorName, reason: body.reason || 'Admin reversal' });
       return sendSuccess(res, { run, persistenceMode: 'postgresql' });
     }
@@ -333,6 +402,10 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
     const payrollRunId = subPath.slice('/runs/'.length, -'/settle'.length);
     const body = await readJsonBody(req);
     if (usePg) {
+      if (!scope.isSuperadmin) {
+        const existingRun = await wfPg.getPayrollRunSummaryPg(payrollRunId);
+        orgScopeService.assertBusinessUnitAccess(scope, existingRun.businessUnitId);
+      }
       const result = await wfPg.recordSalarySettlement({ ...body, payrollRunId, actor: actorName });
       return sendSuccess(res, result, 201);
     }
@@ -344,6 +417,10 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
     orgScopeService.assertPermission(scope, 'workforce.payroll.view');
     const payrollRunId = subPath.slice('/runs/'.length, -'/audit'.length);
     if (usePg) {
+      if (!scope.isSuperadmin) {
+        const existingRun = await wfPg.getPayrollRunSummaryPg(payrollRunId);
+        orgScopeService.assertBusinessUnitAccess(scope, existingRun.businessUnitId);
+      }
       const events = await wfPg.listPayrollAuditEventsPg(payrollRunId);
       return sendSuccess(res, { events, persistenceMode: 'postgresql' });
     }

@@ -365,13 +365,6 @@ async function mergeCustomers({
       `UPDATE public.payments SET customer_id = $2, updated_at = CURRENT_TIMESTAMP WHERE customer_id = $1`,
       [source.id, target.id]
     );
-    const subReg = await client.query(`SELECT to_regclass('public.subscriptions') IS NOT NULL AS exists`).catch(() => ({ rows: [{ exists: false }] }));
-    if (subReg.rows[0] && subReg.rows[0].exists) {
-      await client.query(
-        `UPDATE public.subscriptions SET customer_id = $2, updated_at = CURRENT_TIMESTAMP WHERE customer_id = $1`,
-        [source.id, target.id]
-      );
-    }
 
     await repos.customers.softDelete(source.id, {
       deletedBy: actor,

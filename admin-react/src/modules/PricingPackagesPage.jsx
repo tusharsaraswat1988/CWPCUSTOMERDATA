@@ -119,12 +119,13 @@ export default function PricingPackagesPage() {
     price5PlusSeater: '',
   });
 
-  // Live Pricing Quote Simulator (delegates all math to backend Phase 3 pricing engine)
+  // Live Pricing Quote Simulator (evaluated by backend pricing engine)
   const [quotePkgId, setQuotePkgId] = useState('');
   const [quoteCityId, setQuoteCityId] = useState('');
   const [quoteSegment, setQuoteSegment] = useState('5_seater');
   const [quotePanelCount, setQuotePanelCount] = useState('10');
   const [quoteResult, setQuoteResult] = useState(null);
+  const [quoteError, setQuoteError] = useState('');
 
   const packagesQuery = useQuery({
     queryKey: ['packages'],
@@ -155,13 +156,6 @@ export default function PricingPackagesPage() {
     queryFn: () => restRequest('/api/v1/catalogue/packages').catch(() => ({ packages: [] })),
     staleTime: 60_000,
   });
-
-  const flagsQuery = useQuery({
-    queryKey: ['catalogueFlags'],
-    queryFn: () => restRequest('/api/v1/catalogue/flags').catch(() => ({ priceBookEnforced: false, gstInQuotes: false })),
-    staleTime: 60_000,
-  });
-  const flagsData = flagsQuery.data || { priceBookEnforced: false, gstInQuotes: false };
 
   const packages = packagesQuery.data?.packages || packagesQuery.data?.data || [];
   const services = servicesQuery.data?.services || servicesQuery.data?.data || [];
@@ -209,7 +203,14 @@ export default function PricingPackagesPage() {
     () => packages.find((p) => String(p.id) === String(quotePkgId)) || null,
     [packages, quotePkgId]
   );
-  const isQuoteSolarOnly = Boolean(selectedQuotePkg?.includes_solar && !selectedQuotePkg?.includes_car);
+  const isQuoteSolarOnly = Boolean(
+    selectedQuotePkg &&
+      !selectedQuotePkg.includes_car &&
+      !selectedQuotePkg.includes_dcc &&
+      (selectedQuotePkg.includes_solar ||
+        selectedQuotePkg.asset_type === 'solar' ||
+        /solar/i.test(selectedQuotePkg.name || ''))
+  );
 
   function derivePkgCategory(p) {
     if (p.category || p.service_category_id) return p.category || p.service_category_id;
@@ -239,8 +240,18 @@ export default function PricingPackagesPage() {
 
   const quoteMutation = useMutation({
     mutationFn: (body) => restRequest('/api/v1/catalogue/pricing/quote', { method: 'POST', body }),
-    onSuccess: (data) => setQuoteResult(data),
-    onError: (err) => toast.error(err.message || 'Quote simulation failed.'),
+    onSuccess: (data) => {
+      setQuoteError('');
+      setQuoteResult(data);
+    },
+    onError: (err) => {
+      setQuoteResult(null);
+      const msg = err?.code === 'SOLAR_TIERS_MISSING'
+        ? 'Solar slab rates are not yet configured for this plan. Configure slabs in the Solar Price Book tab first.'
+        : (err?.message || 'Unable to calculate quote for this selection.');
+      setQuoteError(msg);
+      toast.error(msg);
+    },
   });
 
   const saveSolarTierMutation = useMutation({
@@ -281,7 +292,7 @@ export default function PricingPackagesPage() {
         <div>
           <div className="font-semibold text-slate-900">{r.name || r.packageName}</div>
           <div className="text-xs text-slate-500">
-            {r.validity_days ? `${r.validity_days} days validity` : 'Canonical package'}
+            {r.validity_days ? `${r.validity_days} days validity` : 'Standard package'}
             {r.description ? ` · ${r.description}` : ''}
           </div>
         </div>
@@ -532,34 +543,16 @@ export default function PricingPackagesPage() {
   ];
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-slate-100 border border-slate-200 text-xs text-slate-700">
-        <span className="font-semibold">B2 Feature Flags (Read-Only):</span>
-        <div className="flex flex-wrap gap-3">
-          <span>
-            <code>CWP_PRICE_BOOK_ENFORCED</code>:{' '}
-            <strong className={flagsData.priceBookEnforced ? 'text-emerald-700' : 'text-amber-700'}>
-              {flagsData.priceBookEnforced ? 'ON' : 'OFF (Legacy fallback active)'}
-            </strong>
-          </span>
-          <span>
-            <code>CWP_GST_IN_QUOTES</code>:{' '}
-            <strong className={flagsData.gstInQuotes ? 'text-emerald-700' : 'text-amber-700'}>
-              {flagsData.gstInQuotes ? 'ON' : 'OFF (Ex-GST totals)'}
-            </strong>
-          </span>
-        </div>
-      </div>
-
+    <div className="space-y-5">
       <Tabs
         activeId={activeTab}
         onChange={setActiveTab}
         ariaLabel="Pricing and Packages Sections"
         tabs={[
-          { id: 'packages', label: 'Packages & Plans', icon: 'inventory_2', badge: packages.length },
+          { id: 'packages', label: 'Packages', icon: 'inventory_2', badge: packages.length },
           { id: 'solar_price_book', label: 'Solar Price Book', icon: 'table_chart' },
-          { id: 'solar', label: 'Solar Pricing Tiers (Legacy)', icon: 'solar_power', badge: solarTiers.length },
-          { id: 'versions', label: 'Versions & City Scope', icon: 'layers', badge: flattenedVersions.length },
+          { id: 'solar', label: 'Solar Slabs', icon: 'solar_power', badge: solarTiers.length },
+          { id: 'versions', label: 'Versions & Scope', icon: 'layers', badge: flattenedVersions.length },
         ]}
       />
 
@@ -578,7 +571,7 @@ export default function PricingPackagesPage() {
         <Card
           padding="p-0"
           title="Packages & Plans"
-          subtitle="Manage canonical packages and billing cycles"
+          subtitle="Manage service packages and billing cycles"
           className="lg:col-span-2"
           actions={
             canManageCatalogue ? (
@@ -628,13 +621,14 @@ export default function PricingPackagesPage() {
           />
         </Card>
 
-        {/* Backend-Authoritative Pricing Quote Simulator */}
-        <Card title="Pricing Quote Simulator" subtitle="Evaluated by backend Phase 3 pricing engine">
+        {/* Pricing Quote Calculator */}
+        <Card title="Quote Calculator" subtitle="Preview authoritative pricing from active rules">
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              setQuoteError('');
               if (!quotePkgId) {
-                toast.warning('Select a package first.');
+                setQuoteError('Select a package first.');
                 return;
               }
               quoteMutation.mutate({
@@ -652,6 +646,7 @@ export default function PricingPackagesPage() {
               onChange={(e) => {
                 setQuotePkgId(e.target.value);
                 setQuoteResult(null);
+                setQuoteError('');
               }}
               options={[
                 { value: '', label: 'Select package...' },
@@ -690,9 +685,15 @@ export default function PricingPackagesPage() {
               />
             )}
             <Button type="submit" variant="tonal" className="w-full" loading={quoteMutation.isPending}>
-              Calculate Server Quote
+              Calculate Quote
             </Button>
           </form>
+
+          {quoteError && (
+            <div role="alert" className="mt-4 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+              {quoteError}
+            </div>
+          )}
 
           {quoteResult && (
             <div className="mt-4 p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5 text-xs">
@@ -731,8 +732,8 @@ export default function PricingPackagesPage() {
       {activeTab === 'solar' && (
         <Card
           padding="p-0"
-          title="Solar Pricing Tiers"
-          subtitle="Panel-count slabs and minimum billing floors (D-01 / D-02)"
+          title="Solar Slab Tiers"
+          subtitle="Panel-count slabs and minimum visit billing floors"
           actions={
             canManageCatalogue ? (
               <Button
@@ -772,7 +773,7 @@ export default function PricingPackagesPage() {
         <Card
           padding="p-0"
           title="Package Versions & City Scope"
-          subtitle="Immutable Phase 3 package versions with city isolation and draft/publish lifecycle"
+          subtitle="Published pricing versions by city and effective dates"
           actions={
             canManageCatalogue ? (
               <Button

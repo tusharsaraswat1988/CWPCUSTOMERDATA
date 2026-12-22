@@ -668,7 +668,7 @@ export default function SolarPriceBookPanel({
       </Card>
 
       {selectedVersionId && (
-        <Card title="Solar Price Book Quote Tester & Builder" subtitle="Calls POST /api/v1/catalogue/pricing/quote against the selected version.">
+        <Card title="Solar Price Book Quote Tester & Builder" subtitle="Preview solar package pricing using the selected version's active rate tiers.">
           <div className="flex flex-wrap items-end gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-600 mb-1">Customer (Optional for Save)</label>

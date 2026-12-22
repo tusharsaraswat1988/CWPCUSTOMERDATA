@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { restStaffRequest, formatIstTime, getOrCreateDeviceId, getTodayIst } from '../lib/apiClient';
+import { createMutationId } from '../lib/offlineStore';
 import { formatIstDateDisplay } from '../lib/dateTime';
 import { DatePicker } from '../components/DateTimeControls';
 import { captureSoftGps } from '../lib/geolocation';
@@ -20,6 +21,8 @@ export default function AttendancePage() {
   const [submitting, setSubmitting] = useState(false);
   const [gpsStatusMsg, setGpsStatusMsg] = useState('');
   const [formError, setFormError] = useState('');
+  /** @type {{ current: { mode: string | null, mutationId: string | null } }} */
+  const activeAttemptRef = useRef({ mode: null, mutationId: null });
 
   // Staff Leave Request state (D-18: no salary/compensation exposure)
   const [leaveTypeCode, setLeaveTypeCode] = useState('casual');
@@ -97,12 +100,22 @@ export default function AttendancePage() {
         deviceId: getOrCreateDeviceId(),
       };
 
+      const stableMutationId =
+        activeAttemptRef.current.mode === mode && activeAttemptRef.current.mutationId
+          ? activeAttemptRef.current.mutationId
+          : createMutationId();
+      activeAttemptRef.current = { mode, mutationId: stableMutationId };
+
       const outcome = await executeOrQueue({
         kind,
         label: mode === 'checkin' ? 'Daily Check-In' : 'Daily Check-Out',
         payload,
-        onlineExecutor: () => restStaffRequest(endpoint, { method: 'POST', body: payload }),
+        clientMutationId: stableMutationId,
+        onlineExecutor: (mutId) =>
+          restStaffRequest(endpoint, { method: 'POST', body: { ...payload, clientMutationId: mutId } }),
       });
+
+      activeAttemptRef.current = { mode: null, mutationId: null };
 
       const previousFailed = mode === 'checkin' ? queuedCheckin : queuedCheckout;
       if (previousFailed?.syncStatus === 'sync_failed') {
@@ -114,6 +127,7 @@ export default function AttendancePage() {
       if (outcome.syncState === 'server_confirmed') {
         toast.success(mode === 'checkin' ? 'Check-in confirmed by server!' : 'Check-out confirmed by server!');
         queryClient.invalidateQueries({ queryKey: ['staff-attendance'] });
+        queryClient.invalidateQueries({ queryKey: ['staff-today-v1'] });
       } else {
         toast.info('Offline: Attendance punch saved locally and queued for sync.');
       }

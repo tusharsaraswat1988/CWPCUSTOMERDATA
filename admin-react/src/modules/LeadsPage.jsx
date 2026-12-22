@@ -36,6 +36,23 @@ function parseSolarPanelCount(raw) {
   return Number.isInteger(n) && n > 0 ? n : null;
 }
 
+const CATEGORY_LABELS = {
+  dcc: 'Daily Car Cleaning',
+  car_washing: 'Car Washing',
+  solar_cleaning: 'Solar Cleaning',
+  detailing: 'Detailing',
+};
+
+const STAGE_LABELS = {
+  new: 'New',
+  contacted: 'Contacted',
+  quoted: 'Quoted',
+  followup: 'Follow-up',
+  won: 'Won',
+  lost: 'Lost',
+  converted: 'Converted',
+};
+
 const EMPTY_LEAD = {
   id: '',
   name: '',
@@ -206,14 +223,17 @@ export default function LeadsPage() {
     {
       key: 'serviceCategory',
       label: 'Interest',
-      render: (r) => (
-        <div>
-          <div className="text-xs font-semibold uppercase text-slate-700">{r.serviceCategory || 'dcc'}</div>
-          <div className="text-xs text-slate-500 truncate max-w-[180px]">
-            {r.vehicle || (r.panelCount ? `${r.panelCount} panels` : '') || r.address || '—'}
+      render: (r) => {
+        const cat = String(r.serviceCategory || 'dcc').toLowerCase();
+        return (
+          <div>
+            <div className="text-xs font-semibold text-slate-800">{CATEGORY_LABELS[cat] || cat.replace(/_/g, ' ')}</div>
+            <div className="text-xs text-slate-500 truncate max-w-[180px]">
+              {r.vehicle || (r.panelCount ? `${r.panelCount} panels` : '') || r.address || '—'}
+            </div>
           </div>
-        </div>
-      ),
+        );
+      },
     },
     {
       key: 'stage',
@@ -221,31 +241,26 @@ export default function LeadsPage() {
       sortable: true,
       render: (r) => {
         const st = String(r.stage || r.leadStatus || 'new').toLowerCase();
-        if (!canWriteLeads) {
-          return <StatusBadge label={st} tone={statusToneFor(st)} />;
+        if (!canWriteLeads || st === 'converted') {
+          return <StatusBadge label={STAGE_LABELS[st] || st} tone={statusToneFor(st)} dot />;
         }
         return (
-          <select
-            aria-label={`Change stage for ${r.name || 'lead'}`}
-            value={st}
-            onChange={(e) => stageMutation.mutate({ leadId: r.id, stage: e.target.value })}
-            className="text-xs font-semibold rounded-lg border border-slate-200 bg-white px-2 py-1 text-slate-800"
-          >
-            {STAGES.map((s) => (
-              <option key={s} value={s}>
-                {s.toUpperCase()}
-              </option>
-            ))}
-          </select>
+          <div className="flex items-center gap-2">
+            <StatusBadge label={STAGE_LABELS[st] || st} tone={statusToneFor(st)} dot />
+            <select
+              aria-label={`Change stage for ${r.name || 'lead'}`}
+              value={st}
+              onChange={(e) => stageMutation.mutate({ leadId: r.id, stage: e.target.value })}
+              className="text-xs font-medium rounded-lg border border-slate-200 bg-white px-2 py-1 text-slate-700"
+            >
+              {STAGES.map((s) => (
+                <option key={s} value={s}>
+                  {STAGE_LABELS[s] || s}
+                </option>
+              ))}
+            </select>
+          </div>
         );
-      },
-    },
-    {
-      key: 'statusBadge',
-      label: 'Status',
-      render: (r) => {
-        const st = r.stage || r.leadStatus || 'new';
-        return <StatusBadge label={st} tone={statusToneFor(st)} />;
       },
     },
     {
@@ -255,8 +270,8 @@ export default function LeadsPage() {
         <div className="flex items-center justify-end gap-1">
           {canWriteLeads && (
             <>
-              <Button variant="ghost" size="sm" icon="note_add" onClick={() => setNoteTarget(r)} title="Add note" />
-              <Button variant="ghost" size="sm" icon="edit" onClick={() => openEdit(r)} title="Edit lead" />
+              <Button variant="ghost" size="sm" icon="note_add" aria-label={`Add note for ${r.name || 'lead'}`} onClick={() => setNoteTarget(r)} title="Add note" />
+              <Button variant="ghost" size="sm" icon="edit" aria-label={`Edit ${r.name || 'lead'}`} onClick={() => openEdit(r)} title="Edit lead" />
             </>
           )}
           {canConvertLeads && String(r.stage || r.leadStatus || '').toLowerCase() !== 'converted' && (
@@ -303,7 +318,7 @@ export default function LeadsPage() {
             onChange={(e) => setStageFilter(e.target.value)}
             options={[
               { value: 'all', label: 'All Stages' },
-              ...STAGES.map((s) => ({ value: s, label: s.toUpperCase() })),
+              ...STAGES.map((s) => ({ value: s, label: STAGE_LABELS[s] || s })),
             ]}
           />
         </div>
@@ -371,7 +386,7 @@ export default function LeadsPage() {
             label="Stage"
             value={formState.stage}
             onChange={(e) => setFormState((s) => ({ ...s, stage: e.target.value }))}
-            options={STAGES.map((s) => ({ value: s, label: s.toUpperCase() }))}
+            options={STAGES.map((s) => ({ value: s, label: STAGE_LABELS[s] || s }))}
           />
           <Input
             label="Vehicle / Asset Info"

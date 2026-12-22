@@ -2,7 +2,11 @@ import React from 'react';
 
 export function Tabs({ tabs, activeId, onChange, ariaLabel = 'Sections' }) {
   return (
-    <div role="tablist" aria-label={ariaLabel} className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-xl border border-slate-200/80">
+    <div
+      role="tablist"
+      aria-label={ariaLabel}
+      className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl border border-slate-200/80 overflow-x-auto max-w-full"
+    >
       {tabs.map((tab) => {
         const selected = tab.id === activeId;
         return (
@@ -12,7 +16,7 @@ export function Tabs({ tabs, activeId, onChange, ariaLabel = 'Sections' }) {
             role="tab"
             aria-selected={selected}
             onClick={() => onChange(tab.id)}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-sm font-medium transition-all cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap shrink-0 transition-all cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-600 ${
               selected
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'

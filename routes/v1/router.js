@@ -17,6 +17,7 @@ const { handleCommandCentreRoute } = require('./commandCentreRouter');
 const { handleNotificationsRoute } = require('./notificationsRouter');
 const { handleGeofenceRoute } = require('./geofenceRouter');
 const { handleOpsRoute } = require('./opsRouter');
+const { handleReportsRoute } = require('./reportsRouter');
 const logger = require('../../lib/logger');
 const requestContext = require('../../lib/requestContext');
 const defaultDb = require('../../db');
@@ -202,6 +203,16 @@ async function handleApiV1Request(req, res, parsedUrl, { resolveAuthContext, ver
       handled = await handleOpsRoute({
         method,
         subPath: relPath.slice('/ops'.length) || '/',
+        query: parsedUrl.searchParams,
+        req,
+        res,
+        authContext,
+        deps
+      });
+    } else if (relPath === '/reports' || relPath.startsWith('/reports/')) {
+      handled = await handleReportsRoute({
+        method,
+        subPath: relPath.slice('/reports'.length) || '/',
         query: parsedUrl.searchParams,
         req,
         res,

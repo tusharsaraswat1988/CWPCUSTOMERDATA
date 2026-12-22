@@ -545,13 +545,21 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     if (usePg) {
       const conds = ['1=1'];
       const params = [];
-      if (businessUnitId) { params.push(businessUnitId); conds.push(`business_unit_id = $${params.length}`); }
-      else if (!scope.isSuperadmin && scope.businessUnitIds?.size > 0) { params.push(Array.from(scope.businessUnitIds)); conds.push(`business_unit_id = ANY($${params.length}::uuid[])`); }
+      if (businessUnitId) { params.push(businessUnitId); conds.push(`p.business_unit_id = $${params.length}`); }
+      else if (!scope.isSuperadmin && scope.businessUnitIds?.size > 0) { params.push(Array.from(scope.businessUnitIds)); conds.push(`p.business_unit_id = ANY($${params.length}::uuid[])`); }
       const customerId = query && query.get('customerId');
-      if (customerId) { params.push(customerId); conds.push(`customer_id = $${params.length}`); }
+      if (customerId) { params.push(customerId); conds.push(`p.customer_id = $${params.length}`); }
       const vs = query && query.get('verificationStatus');
-      if (vs) { params.push(vs); conds.push(`verification_status = $${params.length}`); }
-      const r = await db.query(`SELECT * FROM public.payments WHERE ${conds.join(' AND ')} ORDER BY recorded_at DESC LIMIT 250`, params);
+      if (vs) { params.push(vs); conds.push(`p.verification_status = $${params.length}`); }
+      const r = await db.query(
+        `SELECT p.*, cust.name AS customer_name
+         FROM public.payments p
+         LEFT JOIN public.customers cust ON cust.id = p.customer_id
+         WHERE ${conds.join(' AND ')}
+         ORDER BY p.recorded_at DESC
+         LIMIT 250`,
+        params
+      );
       return sendSuccess(res, { payments: r.rows });
     }
     const list = receivables.listPayments({
@@ -569,12 +577,27 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     const businessUnitId = query && query.get('businessUnitId');
     if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
     if (usePg) {
-      const conds = [`verification_status = 'pending_verification'`];
+      if (!scope.isSuperadmin && (!scope.businessUnitIds || scope.businessUnitIds.size === 0)) {
+        return sendError(res, 'Forbidden: Business unit scope required', 403, 'SCOPE_FORBIDDEN');
+      }
+      const conds = [`p.verification_status = 'pending_verification'`];
       const params = [];
-      if (businessUnitId) { params.push(businessUnitId); conds.push(`business_unit_id = $${params.length}`); }
+      if (businessUnitId) { params.push(businessUnitId); conds.push(`p.business_unit_id = $${params.length}`); }
+      else if (!scope.isSuperadmin && scope.businessUnitIds?.size > 0) {
+        params.push(Array.from(scope.businessUnitIds));
+        conds.push(`p.business_unit_id = ANY($${params.length}::uuid[])`);
+      }
       const customerId = query && query.get('customerId');
-      if (customerId) { params.push(customerId); conds.push(`customer_id = $${params.length}`); }
-      const r = await db.query(`SELECT * FROM public.payments WHERE ${conds.join(' AND ')} ORDER BY recorded_at DESC LIMIT 250`, params);
+      if (customerId) { params.push(customerId); conds.push(`p.customer_id = $${params.length}`); }
+      const r = await db.query(
+        `SELECT p.*, cust.name AS customer_name
+         FROM public.payments p
+         LEFT JOIN public.customers cust ON cust.id = p.customer_id
+         WHERE ${conds.join(' AND ')}
+         ORDER BY p.recorded_at DESC
+         LIMIT 250`,
+        params
+      );
       const totalAmount = r.rows.reduce((sum, p) => sum + Number(p.amount || 0), 0);
       return sendSuccess(res, {
         payments: r.rows,
@@ -655,7 +678,7 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
             body.paymentMode || raRes.rows[0].account_type || 'upi',
             body.receivingAccountId,
             body.paymentDate || new Date().toISOString().slice(0, 10),
-            body.referenceNo || null,
+            body.referenceNo || body.referenceNumber || null,
             actorName,
             body.notes || null,
             pgIdempKey
@@ -677,7 +700,8 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
     if (usePg) {
-      const targetStatus = body.status === 'rejected' ? 'rejected' : 'confirmed';
+      const rawDecision = String(body.status || body.decision || '').toLowerCase().trim();
+      const targetStatus = (rawDecision === 'rejected' || rawDecision === 'reject') ? 'rejected' : 'confirmed';
       const result = await db.withTransaction(async (client) => {
         const pRes = await client.query('SELECT * FROM public.payments WHERE id = $1 FOR UPDATE', [paymentId]);
         const payment = pRes.rows[0];

@@ -53,11 +53,14 @@ function createDccCutoverService({ db = defaultDb } = {}) {
        ORDER BY b.start_date ASC, b.created_at ASC`
     );
 
-    const legacySubsRes = await db.query(
-      `SELECT count(*)::int AS cnt
-       FROM public.subscriptions
-       WHERE deleted_at IS NULL AND status = 'active' AND service_category_id = 'daily_car_cleaning'`
-    );
+    const subReg = await db.query(`SELECT to_regclass('public.subscriptions') IS NOT NULL AS exists`).catch(() => ({ rows: [{ exists: false }] }));
+    const legacySubsRes = (subReg.rows[0] && subReg.rows[0].exists)
+      ? await db.query(
+          `SELECT count(*)::int AS cnt
+           FROM public.subscriptions
+           WHERE deleted_at IS NULL AND status = 'active' AND service_category_id = 'daily_car_cleaning'`
+        )
+      : { rows: [{ cnt: 0 }] };
 
     const seenVehicles = new Map();
     const eligible = [];

@@ -11,6 +11,7 @@ export function DataTable({
   emptyTitle = 'No records found',
   emptyDescription = 'Try adjusting your search or filter criteria.',
   pageSize = 20,
+  hidePagination = false,
   onRowClick,
   ariaLabel = 'Data table',
 }) {
@@ -37,12 +38,14 @@ export function DataTable({
     });
   }, [rows, columns, sortKey, sortDir]);
 
-  const totalPages = Math.max(1, Math.ceil(sortedRows.length / pageSize));
+  const effectivePageSize = hidePagination ? Math.max(1, sortedRows.length) : pageSize;
+  const totalPages = hidePagination ? 1 : Math.max(1, Math.ceil(sortedRows.length / effectivePageSize));
   const safePage = Math.min(page, totalPages);
   const pageRows = useMemo(() => {
-    const start = (safePage - 1) * pageSize;
-    return sortedRows.slice(start, start + pageSize);
-  }, [sortedRows, safePage, pageSize]);
+    if (hidePagination) return sortedRows;
+    const start = (safePage - 1) * effectivePageSize;
+    return sortedRows.slice(start, start + effectivePageSize);
+  }, [sortedRows, safePage, effectivePageSize, hidePagination]);
 
   function toggleSort(key) {
     if (sortKey === key) {
@@ -91,22 +94,32 @@ export function DataTable({
 
   return (
     <div>
-      <div className="overflow-x-auto">
+      <div
+        tabIndex={0}
+        role="region"
+        aria-label={ariaLabel}
+        className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-blue-600 focus-visible:outline-offset-2 rounded-xl"
+      >
         <table aria-label={ariaLabel} className="w-full text-left border-collapse text-sm">
           <thead>
-            <tr className="border-b border-slate-200 bg-slate-50/80 text-xs font-semibold uppercase tracking-wider text-slate-500">
+            <tr className="border-b border-slate-200 bg-slate-50/95 sticky top-0 z-10 text-xs font-semibold uppercase tracking-wider text-slate-500">
               {columns.map((col) => {
                 const isSorted = sortKey === col.key;
                 return (
-                  <th key={col.key} scope="col" className={`px-4 py-3 whitespace-nowrap ${col.headerClassName || ''}`}>
+                  <th
+                    key={col.key}
+                    scope="col"
+                    aria-sort={col.sortable ? (isSorted ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none') : undefined}
+                    className={`px-4 py-3 whitespace-nowrap ${col.headerClassName || ''}`}
+                  >
                     {col.sortable ? (
                       <button
                         type="button"
                         onClick={() => toggleSort(col.key)}
-                        className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                        className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-600 rounded"
                       >
                         <span>{col.label}</span>
-                        <span className="material-symbols-outlined text-[15px]">
+                        <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
                           {isSorted ? (sortDir === 'asc' ? 'arrow_upward' : 'arrow_downward') : 'unfold_more'}
                         </span>
                       </button>
@@ -121,7 +134,7 @@ export function DataTable({
           <tbody className="divide-y divide-slate-100">
             {pageRows.map((row, idx) => (
               <tr
-                key={row[keyField] ?? idx}
+                key={typeof keyField === 'function' ? keyField(row, idx) : (row[keyField] ?? idx)}
                 onClick={onRowClick ? () => onRowClick(row) : undefined}
                 className={onRowClick ? 'hover:bg-blue-50/40 cursor-pointer transition-colors' : 'hover:bg-slate-50/60'}
               >
@@ -136,10 +149,10 @@ export function DataTable({
         </table>
       </div>
 
-      {totalPages > 1 && (
+      {!hidePagination && totalPages > 1 && (
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t border-slate-100 text-xs text-slate-600">
           <span>
-            Showing {(safePage - 1) * pageSize + 1}–{Math.min(safePage * pageSize, sortedRows.length)} of {sortedRows.length}
+            Showing {(safePage - 1) * effectivePageSize + 1}–{Math.min(safePage * effectivePageSize, sortedRows.length)} of {sortedRows.length}
           </span>
           <div className="flex items-center gap-1.5">
             <Button

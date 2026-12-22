@@ -3,7 +3,7 @@
  * Target Migration: 054_phase5_contract_management.sql (NOT YET EXECUTED)
  *
  * Enforces:
- *   - Preserves legacy public.subscriptions & public.subscription_vehicles intact
+ *   - Canonical contracts & entitlement_accounts lifecycle (replaces retired legacy subscriptions)
  *   - Append-only contract_events & immutable contract_amendments
  *   - Asset-specific solar_inspection_records with panel count snapshots
  *   - Parameterized SQL, explicit transactions, idempotency, zero silent fallback

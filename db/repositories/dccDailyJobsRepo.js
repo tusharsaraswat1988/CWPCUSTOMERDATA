@@ -79,14 +79,6 @@ async function generateForDate(istDate = null, { staffId = null, vehicleId = nul
                 )
               )
           )
-          OR EXISTS (
-            SELECT 1 FROM public.subscription_vehicles sv
-            JOIN public.subscriptions s ON s.id = sv.subscription_id
-            WHERE sv.vehicle_id = v.id
-              AND s.deleted_at IS NULL
-              AND s.status = 'active'
-              AND s.service_category_id = 'daily_car_cleaning'
-          )
         )
       )
     )`
@@ -256,14 +248,6 @@ async function findByStaffAndDate(staffId, istDate = null, client = null) {
                    )
                )
                OR EXISTS (
-                 SELECT 1 FROM public.subscription_vehicles sv
-                 JOIN public.subscriptions s ON s.id = sv.subscription_id
-                 WHERE sv.vehicle_id = dj.vehicle_id
-                   AND s.deleted_at IS NULL
-                   AND s.status = 'active'
-                   AND s.service_category_id = 'daily_car_cleaning'
-               )
-               OR EXISTS (
                  SELECT 1 FROM public.contracts cnt
                  JOIN public.entitlement_accounts ea ON ea.contract_id = cnt.id
                  WHERE cnt.id = dj.contract_id
@@ -386,14 +370,6 @@ async function queryDailyJobs({
                   WHERE pi2.package_id = b2.package_id AND (s3.category = 'dcc' OR s3.name ILIKE '%Daily Car Cleaning%')
                 )
               )
-          )
-          OR EXISTS (
-            SELECT 1 FROM public.subscription_vehicles sv
-            JOIN public.subscriptions s ON s.id = sv.subscription_id
-            WHERE sv.vehicle_id = dj.vehicle_id
-              AND s.deleted_at IS NULL
-              AND s.status = 'active'
-              AND s.service_category_id = 'daily_car_cleaning'
           )
         )
       )

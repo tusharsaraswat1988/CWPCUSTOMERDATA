@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, Card, DataTable, Input, Select, StatusBadge, useToast } from '../components/ui';
+import { Button, Card, DataTable, Input, Select, StatusBadge, statusToneFor, useToast } from '../components/ui';
 import { formatCurrency, restRequest } from '../lib/apiClient';
 import { getCurrentIstDate } from '../lib/dateTime';
 
@@ -151,7 +151,7 @@ export default function PayrollAdvancesPanel({ canApprove = false, canManageComp
 
   return (
     <div className="space-y-6">
-      <Card title="Staff Advances & Recovery" subtitle="PostgreSQL staff_advances & staff_advance_recoveries">
+      <Card title="Staff Advances & Recovery" subtitle="Track salary advances issued to staff and period-by-period recovery">
         {canApprove && (
           <div className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-end mb-4 p-3 rounded-xl bg-slate-50 border border-slate-200">
             <Select
@@ -200,7 +200,7 @@ export default function PayrollAdvancesPanel({ canApprove = false, canManageComp
             { key: 'remaining', label: 'Remaining', render: (r) => formatCurrency(r.remaining_balance) },
             { key: 'rec', label: 'Recovery / Period', render: (r) => (Number(r.recovery_per_period) > 0 ? formatCurrency(r.recovery_per_period) : 'Full balance') },
             { key: 'date', label: 'Issued Date', render: (r) => String(r.issued_date || '').slice(0, 10) },
-            { key: 'status', label: 'Status', render: (r) => <StatusBadge status={r.status} /> },
+            { key: 'status', label: 'Status', render: (r) => <StatusBadge label={r.status || 'active'} tone={statusToneFor(r.status)} dot /> },
             {
               key: 'actions',
               label: '',
@@ -228,9 +228,9 @@ export default function PayrollAdvancesPanel({ canApprove = false, canManageComp
             label="Rounding Mode"
             value={policyForm.roundingMode}
             options={[
-              { value: 'floor', label: 'floor' },
-              { value: 'ceil', label: 'ceil' },
-              { value: 'nearest', label: 'nearest' },
+              { value: 'floor', label: 'Round Down' },
+              { value: 'ceil', label: 'Round Up' },
+              { value: 'nearest', label: 'Nearest Block' },
             ]}
             onChange={(e) => setPolicyForm((f) => ({ ...f, roundingMode: e.target.value }))}
           />
@@ -343,7 +343,7 @@ export default function PayrollAdvancesPanel({ canApprove = false, canManageComp
           columns={[
             { key: 'staff', label: 'Staff', render: (r) => `${r.staff_name || '—'} (${r.staff_code || ''})` },
             { key: 'date', label: 'Date', render: (r) => String(r.attendance_date || '').slice(0, 10) },
-            { key: 'status', label: 'Override Status', render: (r) => <StatusBadge status={r.day_status} /> },
+            { key: 'status', label: 'Override Status', render: (r) => <StatusBadge label={r.day_status || 'full'} tone={statusToneFor(r.day_status)} /> },
             { key: 'reason', label: 'Reason', render: (r) => r.reason || '—' },
             { key: 'by', label: 'By', render: (r) => r.overridden_by || 'admin' },
             {

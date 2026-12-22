@@ -78,7 +78,7 @@ export function LoginGate() {
             type="text"
             value={username}
             onChange={(e) => setUsername(e.target.value)}
-            placeholder="e.g. admin, test_admin, test_ops_mgr"
+            placeholder="Enter your username"
             required
             autoComplete="username"
             leadingIcon="person"

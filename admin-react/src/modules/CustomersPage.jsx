@@ -250,34 +250,31 @@ export default function CustomersPage() {
       label: 'Customer',
       sortValue: (c) => String(c.customerName || c.name || '').toLowerCase(),
       render: (c) => (
-        <div className="min-w-0">
+        <div className="min-w-0 max-w-[200px]">
           <div className="font-semibold text-slate-900 truncate">{c.customerName || c.name}</div>
-          {c.nameHi && <div className="text-[11px] text-slate-500 truncate">{c.nameHi}</div>}
+          <div className="text-[11px] text-slate-500 font-mono truncate">
+            {c.customerCode || c.id?.slice(0, 8)}
+            {c.nameHi ? ` · ${c.nameHi}` : ''}
+          </div>
         </div>
       ),
     },
     {
-      key: 'customerCode',
-      label: 'Customer ID',
-      sortValue: (c) => String(c.customerCode || ''),
-      render: (c) => (
-        <span className="font-mono text-xs text-slate-700">{c.customerCode || c.id?.slice(0, 8)}</span>
-      ),
-    },
-    {
       key: 'phone',
-      label: 'Primary Mobile',
+      label: 'Mobile',
       sortValue: (c) => String(c.customerNumber || c.phone || ''),
       render: (c) => (
-        <span className="text-slate-800 font-medium">{c.customerNumber || c.phone || '—'}</span>
+        <span className="text-slate-800 font-medium whitespace-nowrap">{c.customerNumber || c.phone || '—'}</span>
       ),
     },
     {
       key: 'location',
       label: 'City / Location',
+      headerClassName: 'hidden md:table-cell',
+      cellClassName: 'hidden md:table-cell',
       sortValue: (c) => String(c.cityName || c.address || '').toLowerCase(),
       render: (c) => (
-        <div className="max-w-[220px]">
+        <div className="max-w-[180px]">
           <div className="text-xs font-medium text-slate-800 truncate">
             {c.cityName || c.businessUnitName || 'Default'}
           </div>
@@ -294,7 +291,7 @@ export default function CustomersPage() {
         const s = Number(c.solarCount ?? (Array.isArray(c.solarInstallations) ? c.solarInstallations.length : 0));
         if (v === 0 && s === 0) return <span className="text-xs text-slate-400">None</span>;
         return (
-          <div className="text-xs text-slate-700 space-y-0.5">
+          <div className="text-xs text-slate-700 whitespace-nowrap">
             {v > 0 && <div>{v} {v === 1 ? 'Vehicle' : 'Vehicles'}</div>}
             {s > 0 && <div>{s} Solar</div>}
           </div>
@@ -303,7 +300,9 @@ export default function CustomersPage() {
     },
     {
       key: 'contracts',
-      label: 'Active Contracts',
+      label: 'Contracts',
+      headerClassName: 'hidden lg:table-cell',
+      cellClassName: 'hidden lg:table-cell',
       sortValue: (c) => Number(c.activeContractsCount || 0),
       render: (c) => {
         const activeContracts = Number(c.activeContractsCount || 0);
@@ -312,7 +311,7 @@ export default function CustomersPage() {
           return <StatusBadge label={`${activeContracts} Contract${activeContracts > 1 ? 's' : ''}`} tone="info" />;
         }
         if (activeBookings > 0) {
-          return <StatusBadge label={`${activeBookings} Active Booking${activeBookings > 1 ? 's' : ''}`} tone="neutral" />;
+          return <StatusBadge label={`${activeBookings} Booking${activeBookings > 1 ? 's' : ''}`} tone="neutral" />;
         }
         return <span className="text-xs text-slate-400">Profile Only</span>;
       },
@@ -329,14 +328,16 @@ export default function CustomersPage() {
     {
       key: 'lastServiceDate',
       label: 'Last Service',
+      headerClassName: 'hidden xl:table-cell',
+      cellClassName: 'hidden xl:table-cell',
       sortValue: (c) => String(c.lastServiceDate || ''),
-      render: (c) => <span className="text-xs text-slate-600">{fmtShortDate(c.lastServiceDate)}</span>,
+      render: (c) => <span className="text-xs text-slate-600 whitespace-nowrap">{fmtShortDate(c.lastServiceDate)}</span>,
     },
     {
       key: 'actions',
       label: 'Actions',
       render: (c) => (
-        <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center gap-1 whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
           <Button
             size="sm"
             variant="ghost"
@@ -375,13 +376,13 @@ export default function CustomersPage() {
     return (
       <Card
         title="Customer Directory"
-        subtitle={`Role: ${user?.role || 'restricted'}`}
+        subtitle="Permission Required"
       >
         <div className="py-10 text-center space-y-2">
           <span className="material-symbols-outlined text-4xl text-amber-500">lock</span>
           <h3 className="text-base font-semibold text-slate-900">Access Restricted</h3>
           <p className="text-sm text-slate-600 max-w-md mx-auto">
-            Your D-17 role does not grant Customer Directory read access (<code>crm.customers.read</code>). Use Bookings or Field Operations instead.
+            Your current role does not include Customer Directory access. Use Bookings or Operations instead.
           </p>
         </div>
       </Card>
@@ -389,46 +390,38 @@ export default function CustomersPage() {
   }
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Customer Management</h1>
-          <p className="text-sm text-slate-500 mt-0.5">
-            Canonical customer profiles, service locations, registered assets, contracts, and SEE entitlements.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
+    <div className="space-y-5">
+      {/* Action Bar */}
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <Button
+          variant="secondary"
+          icon="refresh"
+          onClick={() => loadDirectory(true)}
+          loading={loading}
+        >
+          Refresh
+        </Button>
+        {canMerge && (
           <Button
             variant="secondary"
-            icon="refresh"
-            onClick={() => loadDirectory(true)}
-            loading={loading}
+            icon="merge_type"
+            onClick={() => {
+              setDuplicatesOpen(true);
+              loadDuplicates('');
+            }}
           >
-            Refresh
+            Duplicates &amp; Merge
           </Button>
-          {canMerge && (
-            <Button
-              variant="secondary"
-              icon="merge_type"
-              onClick={() => {
-                setDuplicatesOpen(true);
-                loadDuplicates('');
-              }}
-            >
-              Duplicates &amp; Merge
-            </Button>
-          )}
-          {canWrite && (
-            <Button
-              variant="primary"
-              icon="person_add"
-              onClick={() => setFormDialog({ open: true, mode: 'create', customer: null })}
-            >
-              Add Customer
-            </Button>
-          )}
-        </div>
+        )}
+        {canWrite && (
+          <Button
+            variant="primary"
+            icon="person_add"
+            onClick={() => setFormDialog({ open: true, mode: 'create', customer: null })}
+          >
+            Add Customer
+          </Button>
+        )}
       </div>
 
       {/* KPI Strip */}
@@ -507,18 +500,21 @@ export default function CustomersPage() {
       </Card>
 
       {/* Customer Directory Table */}
-      <DataTable
-        columns={columns}
-        rows={filteredCustomers}
-        keyField="id"
-        loading={loading}
-        error={error}
-        onRetry={() => loadDirectory(true)}
-        emptyTitle="No matching customers"
-        emptyDescription="Try clearing filters or click Add Customer to register a new profile."
-        onRowClick={(row) => setProfileCustomer(row)}
-        ariaLabel="Customer Directory"
-      />
+      <Card padding="p-0">
+        <DataTable
+          columns={columns}
+          rows={filteredCustomers}
+          keyField="id"
+          loading={loading}
+          error={error}
+          onRetry={() => loadDirectory(true)}
+          hidePagination
+          emptyTitle="No matching customers"
+          emptyDescription="Try clearing filters or click Add Customer to register a new profile."
+          onRowClick={(row) => setProfileCustomer(row)}
+          ariaLabel="Customer Directory"
+        />
+      </Card>
 
       {/* Server-side Pagination Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-600">
@@ -613,7 +609,7 @@ export default function CustomersPage() {
         open={duplicatesOpen}
         onClose={() => setDuplicatesOpen(false)}
         title="Duplicate Customer Detection & Merge"
-        subtitle="Detect matching phone/code records and safely merge history into a single canonical customer"
+        subtitle="Find matching records and combine their history into one primary customer profile"
       >
         <div className="space-y-4">
           <div className="flex items-end gap-2">
@@ -663,7 +659,7 @@ export default function CustomersPage() {
                 </option>
               ))}
             </Select>
-            <Select label="Target Customer (kept canonical)" value={mergeTargetId} onChange={(e) => setMergeTargetId(e.target.value)}>
+            <Select label="Target Customer (kept primary)" value={mergeTargetId} onChange={(e) => setMergeTargetId(e.target.value)}>
               <option value="">Select target...</option>
               {customers.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -681,9 +677,20 @@ export default function CustomersPage() {
           />
 
           {mergePreview && (
-            <div className="p-3 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-900">
-              <div className="font-semibold mb-1">Dry-Run Preview</div>
-              <pre className="whitespace-pre-wrap text-[11px]">{JSON.stringify(mergePreview, null, 2)}</pre>
+            <div className="p-3.5 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-900 space-y-1.5">
+              <div className="font-semibold">Merge Preview Ready</div>
+              <div className="text-sky-800">
+                Records from the source profile will be transferred to the target profile and the source will be archived.
+                {mergePreview.movedCounts && typeof mergePreview.movedCounts === 'object' ? (
+                  <div className="mt-1 flex flex-wrap gap-2">
+                    {Object.entries(mergePreview.movedCounts).map(([k, v]) => (
+                      <span key={k} className="px-2 py-0.5 rounded bg-white border border-sky-200">
+                        {k.replace(/_/g, ' ')}: <strong>{String(v)}</strong>
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
             </div>
           )}
 

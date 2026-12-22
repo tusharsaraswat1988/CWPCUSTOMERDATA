@@ -1,8 +1,8 @@
 @import "tailwindcss";
 
 /* ==========================================================================
-   CWP Admin V2 React Design System — Material Design 3 + CWP Brand Identity
-   Preserves Midnight Navy (#0E141B), Electric Cyan (#05EAF5), Off-white (#F5F7FB)
+   CWP Admin Design System — Material Design 3 + CWP Brand Identity
+   Midnight Navy (#0E141B), Electric Cyan (#05EAF5), Off-white (#F5F7FB)
    ========================================================================== */
 @font-face {
   font-family: 'Material Symbols Outlined';
@@ -74,4 +74,13 @@ select:user-invalid,
 textarea:user-invalid,
 [aria-invalid="true"] {
   border-color: #E11D48;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

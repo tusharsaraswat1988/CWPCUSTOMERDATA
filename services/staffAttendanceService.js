@@ -9,6 +9,16 @@ const repos = require('../db/repositories');
 const staffTrackingRepo = require('../db/repositories/staffTrackingRepo');
 const { createGeofencePgRepo } = require('../db/repositories/geofencePgRepo');
 const geofenceService = require('./geofenceService');
+const defaultDb = require('../db');
+const { createPgIdempotencyStore, executeIdempotent } = require('./idempotencyService');
+
+function resolveAttendanceIdempotencyStore(idempotencyStore = null, db = defaultDb) {
+  if (idempotencyStore) return idempotencyStore;
+  if (db && typeof db.isConfigured === 'function' && db.isConfigured()) {
+    return createPgIdempotencyStore({ db });
+  }
+  return null;
+}
 
 function getTodayIstDate() {
   return staffTrackingRepo.getTodayIstDate();
@@ -50,7 +60,10 @@ async function submitStaffCheckIn({
   longitude = null,
   accuracyMeters = null,
   deviceId = null,
-  uploadPhotoFn = null
+  clientMutationId = null,
+  idempotencyStore = null,
+  uploadPhotoFn = null,
+  deps = {}
 }) {
   if (!staffId) throw new Error('staffId is required.');
   if (!photoBase64 || typeof photoBase64 !== 'string') {
@@ -58,45 +71,73 @@ async function submitStaffCheckIn({
   }
 
   const todayDate = getTodayIstDate();
-  const geofenceRepo = createGeofencePgRepo();
-  const geofence = await geofenceRepo.evaluateStaffAttendance({
-    staffId,
-    attendanceDate: todayDate,
-    latitude,
-    longitude,
-    accuracyMeters,
-    mode: 'checkin'
-  });
+  const store = resolveAttendanceIdempotencyStore(idempotencyStore, deps.db || defaultDb);
 
-  if (geofence.shouldReject) {
-    throw geofenceService.createGeofenceError(geofence.message, geofence.httpStatus || 422, geofence.outcome, { geofence });
-  }
+  const runCheckIn = async () => {
+    if (typeof repos.staffAttendance.getTodayStatus === 'function') {
+      const existing = await repos.staffAttendance.getTodayStatus(staffId, todayDate).catch(() => null);
+      if (existing && existing.checkin_at) {
+        const err = new Error(`Check-in already recorded for ${todayDate}.`);
+        err.statusCode = 409;
+        err.code = 'DUPLICATE_ATTENDANCE';
+        throw err;
+      }
+    }
 
-  let photoUrl = '';
-  if (typeof uploadPhotoFn === 'function') {
-    photoUrl = await uploadPhotoFn({ base64: photoBase64, mimeType });
-  }
-  if (!photoUrl) {
-    throw new Error('Failed to store Check-In photo.');
-  }
+    const geofenceRepo = deps.geofenceRepo || createGeofencePgRepo();
+    const geofence = await geofenceRepo.evaluateStaffAttendance({
+      staffId,
+      attendanceDate: todayDate,
+      latitude,
+      longitude,
+      accuracyMeters,
+      mode: 'checkin'
+    });
 
-  const record = await repos.staffAttendance.recordCheckIn({
-    staffId,
-    attendanceDate: todayDate,
-    photoUrl,
-    latitude,
-    longitude,
-    accuracyMeters,
-    deviceId,
-    geofence
-  });
+    if (geofence.shouldReject) {
+      throw geofenceService.createGeofenceError(geofence.message, geofence.httpStatus || 422, geofence.outcome, { geofence });
+    }
 
-  return {
-    success: true,
-    todayDate,
-    record,
-    geofence
+    let photoUrl = '';
+    if (typeof uploadPhotoFn === 'function') {
+      photoUrl = await uploadPhotoFn({ base64: photoBase64, mimeType });
+    }
+    if (!photoUrl) {
+      throw new Error('Failed to store Check-In photo.');
+    }
+
+    const record = await repos.staffAttendance.recordCheckIn({
+      staffId,
+      attendanceDate: todayDate,
+      photoUrl,
+      latitude,
+      longitude,
+      accuracyMeters,
+      deviceId,
+      geofence
+    });
+
+    return {
+      success: true,
+      todayDate,
+      record,
+      geofence,
+      idempotentReplay: false
+    };
   };
+
+  if (clientMutationId && store) {
+    const out = await executeIdempotent({
+      scope: `staff_att_in:${String(staffId)}`,
+      key: String(clientMutationId),
+      payload: { staffId: String(staffId), attendanceDate: todayDate, mode: 'checkin', deviceId: deviceId || null },
+      store,
+      handler: runCheckIn
+    });
+    return out.replayed ? { ...(out.data || {}), idempotentReplay: true } : out.data;
+  }
+
+  return runCheckIn();
 }
 
 async function submitStaffCheckOut({
@@ -108,7 +149,10 @@ async function submitStaffCheckOut({
   accuracyMeters = null,
   deviceId = null,
   outsideConfirmed = false,
-  uploadPhotoFn = null
+  clientMutationId = null,
+  idempotencyStore = null,
+  uploadPhotoFn = null,
+  deps = {}
 }) {
   if (!staffId) throw new Error('staffId is required.');
   if (!photoBase64 || typeof photoBase64 !== 'string') {
@@ -116,46 +160,74 @@ async function submitStaffCheckOut({
   }
 
   const todayDate = getTodayIstDate();
-  const geofenceRepo = createGeofencePgRepo();
-  const geofence = await geofenceRepo.evaluateStaffAttendance({
-    staffId,
-    attendanceDate: todayDate,
-    latitude,
-    longitude,
-    accuracyMeters,
-    mode: 'checkout'
-  });
+  const store = resolveAttendanceIdempotencyStore(idempotencyStore, deps.db || defaultDb);
 
-  if (geofence.shouldReject) {
-    throw geofenceService.createGeofenceError(geofence.message, geofence.httpStatus || 422, geofence.outcome, { geofence });
-  }
+  const runCheckOut = async () => {
+    if (typeof repos.staffAttendance.getTodayStatus === 'function') {
+      const existing = await repos.staffAttendance.getTodayStatus(staffId, todayDate).catch(() => null);
+      if (existing && existing.checkout_at) {
+        const err = new Error(`Check-out already recorded for ${todayDate}.`);
+        err.statusCode = 409;
+        err.code = 'DUPLICATE_CHECKOUT';
+        throw err;
+      }
+    }
 
-  let photoUrl = '';
-  if (typeof uploadPhotoFn === 'function') {
-    photoUrl = await uploadPhotoFn({ base64: photoBase64, mimeType });
-  }
-  if (!photoUrl) {
-    throw new Error('Failed to store Check-Out photo.');
-  }
+    const geofenceRepo = deps.geofenceRepo || createGeofencePgRepo();
+    const geofence = await geofenceRepo.evaluateStaffAttendance({
+      staffId,
+      attendanceDate: todayDate,
+      latitude,
+      longitude,
+      accuracyMeters,
+      mode: 'checkout'
+    });
 
-  const record = await repos.staffAttendance.recordCheckOut({
-    staffId,
-    attendanceDate: todayDate,
-    photoUrl,
-    latitude,
-    longitude,
-    accuracyMeters,
-    deviceId,
-    geofence,
-    outsideConfirmed: Boolean(outsideConfirmed)
-  });
+    if (geofence.shouldReject) {
+      throw geofenceService.createGeofenceError(geofence.message, geofence.httpStatus || 422, geofence.outcome, { geofence });
+    }
 
-  return {
-    success: true,
-    todayDate,
-    record,
-    geofence
+    let photoUrl = '';
+    if (typeof uploadPhotoFn === 'function') {
+      photoUrl = await uploadPhotoFn({ base64: photoBase64, mimeType });
+    }
+    if (!photoUrl) {
+      throw new Error('Failed to store Check-Out photo.');
+    }
+
+    const record = await repos.staffAttendance.recordCheckOut({
+      staffId,
+      attendanceDate: todayDate,
+      photoUrl,
+      latitude,
+      longitude,
+      accuracyMeters,
+      deviceId,
+      geofence,
+      outsideConfirmed: Boolean(outsideConfirmed)
+    });
+
+    return {
+      success: true,
+      todayDate,
+      record,
+      geofence,
+      idempotentReplay: false
+    };
   };
+
+  if (clientMutationId && store) {
+    const out = await executeIdempotent({
+      scope: `staff_att_out:${String(staffId)}`,
+      key: String(clientMutationId),
+      payload: { staffId: String(staffId), attendanceDate: todayDate, mode: 'checkout', deviceId: deviceId || null },
+      store,
+      handler: runCheckOut
+    });
+    return out.replayed ? { ...(out.data || {}), idempotentReplay: true } : out.data;
+  }
+
+  return runCheckOut();
 }
 
 async function adminGetAttendanceLocations() {

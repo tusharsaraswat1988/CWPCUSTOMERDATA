@@ -28,6 +28,7 @@ import {
   NotIntegratedNotice,
   PersistenceStatusPill,
 } from '../components/OperationalStatePanel';
+import { CustomerSearchSelector } from '../components/CustomerSearchSelector';
 
 export function isPaymentConfirmed(payment) {
   const vs = String(payment?.verification_status || payment?.verificationStatus || payment?.status || '')
@@ -104,7 +105,7 @@ export default function FinancePage() {
   const [selectedPaymentId, setSelectedPaymentId] = useState(null);
 
   // Manual payment form state (no payment gateway)
-  const [customerSearch, setCustomerSearch] = useState('');
+  const [selectedRecordCustomer, setSelectedRecordCustomer] = useState(null);
   const [recordForm, setRecordForm] = useState({
     customerId: '',
     bookingId: '',
@@ -145,6 +146,7 @@ export default function FinancePage() {
     reason: '',
   });
   const [refundLookupCustomerId, setRefundLookupCustomerId] = useState('');
+  const [selectedRefundCustomer, setSelectedRefundCustomer] = useState(null);
   const [refundSearchId, setRefundSearchId] = useState('');
   const [sessionRefunds, setSessionRefunds] = useState([]);
   const [processRefundTarget, setProcessRefundTarget] = useState(null);
@@ -292,27 +294,6 @@ export default function FinancePage() {
     return Array.from(byId.values());
   }, [sessionRefunds, customerSummaryQuery.data]);
 
-  const customersQuery = useQuery({
-    queryKey: ['admin-finance-customers'],
-    queryFn: () => restRequest('/api/v1/crm/customers'),
-    enabled: Boolean(canRecordPayment),
-    staleTime: 60_000,
-  });
-
-  const allCustomers = Array.isArray(customersQuery.data)
-    ? customersQuery.data
-    : (customersQuery.data?.customers || []);
-  const filteredRecordCustomers = useMemo(() => {
-    const q = customerSearch.trim().toLowerCase();
-    if (!q) return allCustomers;
-    return allCustomers.filter((c) => {
-      const name = c.customerName || c.name || c.full_name || '';
-      const phone = c.phone || c.customerNumber || c.customer_phone || '';
-      const code = c.customerCode || c.customer_code || '';
-      return `${name} ${phone} ${code}`.toLowerCase().includes(q);
-    });
-  }, [allCustomers, customerSearch]);
-
   const selectedCustomerBookingsQuery = useQuery({
     queryKey: ['admin-finance-customer-bookings', recordForm.customerId],
     queryFn: () => restRequest(`/api/v1/bookings?customerId=${encodeURIComponent(recordForm.customerId)}`),
@@ -335,12 +316,15 @@ export default function FinancePage() {
   );
 
   // --- Mutations ---
+  const [recordIdempKey, setRecordIdempKey] = useState(() => `fin-pay-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+
   const recordPaymentMutation = useMutation({
     mutationFn: () => {
       const amt = Number(recordForm.amount);
       const allocations = recordForm.bookingId && amt > 0
         ? [{ bookingId: recordForm.bookingId, amount: amt }]
         : [];
+      const refVal = recordForm.referenceNumber.trim() || null;
       return restRequest('/api/v1/finance/payments', {
         method: 'POST',
         body: {
@@ -350,15 +334,18 @@ export default function FinancePage() {
           paymentDate: recordForm.paymentDate || extractIstDate(new Date()),
           paymentMode: recordForm.paymentMode,
           receivingAccountId: recordForm.receivingAccountId || null,
-          referenceNumber: recordForm.referenceNumber.trim() || null,
+          referenceNo: refVal,
+          referenceNumber: refVal,
           notes: recordForm.notes.trim() || null,
+          idempotencyKey: recordIdempKey,
           allocations,
         },
       });
     },
     onSuccess: () => {
       toast.success('Manual payment recorded.');
-      setCustomerSearch('');
+      setRecordIdempKey(`fin-pay-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+      setSelectedRecordCustomer(null);
       setRecordForm({
         customerId: '',
         bookingId: '',
@@ -373,6 +360,10 @@ export default function FinancePage() {
       queryClient.invalidateQueries({ queryKey: ['admin-finance-payments'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-bootstrap'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-customer-bookings'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-subledger'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-receivables'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-reconcile'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-audit-logs'] });
     },
     onError: (err) => toast.error(err.message || 'Failed to record payment.'),
   });
@@ -388,6 +379,12 @@ export default function FinancePage() {
       setVerifyNote('');
       queryClient.invalidateQueries({ queryKey: ['admin-finance-payments'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-bootstrap'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-subledger'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-receivables'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-reconcile'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-invoices'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-customer-bookings'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-audit-logs'] });
       if (selectedPaymentId) {
         queryClient.invalidateQueries({ queryKey: ['admin-finance-payment-detail', selectedPaymentId] });
       }
@@ -426,6 +423,11 @@ export default function FinancePage() {
       queryClient.invalidateQueries({ queryKey: ['admin-finance-payment-detail', selectedPaymentId] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-bootstrap'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-invoices'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-subledger'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-receivables'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-reconcile'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-customer-bookings'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-audit-logs'] });
     },
     onError: (err) => toast.error(err.message || 'Allocation failed.'),
   });
@@ -442,6 +444,12 @@ export default function FinancePage() {
       queryClient.invalidateQueries({ queryKey: ['admin-finance-payments'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-payment-detail', selectedPaymentId] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-bootstrap'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-invoices'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-subledger'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-receivables'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-reconcile'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-customer-bookings'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-audit-logs'] });
     },
     onError: (err) => toast.error(err.message || 'Allocation reversal failed.'),
   });
@@ -674,12 +682,11 @@ export default function FinancePage() {
   const activeEvents = detailQuery.data?.events || [];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <PersistenceStatusPill persistenceMode={persistenceMode} sourceLabel="POST /api" />
-          <StatusBadge label="Manual Payment Modes Only" tone="info" dot />
-          <StatusBadge label="No Payment Gateway" tone="neutral" />
+          <PersistenceStatusPill persistenceMode={persistenceMode} />
+          <StatusBadge label="Manual Payments Only" tone="info" dot />
         </div>
         <Select
           value={businessUnitId}
@@ -731,14 +738,14 @@ export default function FinancePage() {
         tabs={[
           { id: 'ledger', label: 'Payment Ledger', badge: payments.length },
           { id: 'verification', label: 'Verification Queue', badge: pendingQueue.length || null },
-          { id: 'record', label: 'Record Manual Payment' },
-          { id: 'billing', label: 'Invoices, GST & Refunds' },
-          { id: 'audit', label: 'Audit & Reconciliation' },
+          { id: 'record', label: 'Record Payment' },
+          { id: 'billing', label: 'Invoices & Refunds' },
+          { id: 'audit', label: 'Reconciliation' },
         ]}
       />
 
       {activeTab === 'ledger' ? (
-        <Card title="Payment Ledger" subtitle="pending_verification records remain strictly distinct from confirmed payments and do not reduce confirmed receivables.">
+        <Card title="Payment Ledger" subtitle="Payments pending verification are held separately and do not reduce customer dues until confirmed.">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-4">
             <Input
               label="Search"
@@ -837,37 +844,19 @@ export default function FinancePage() {
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <Input
-                label="Search Customer (Name / Phone / Code)"
-                placeholder="Type customer name or phone..."
-                value={customerSearch}
-                onChange={(e) => setCustomerSearch(e.target.value)}
-              />
-              <Select
-                label="Customer"
-                value={recordForm.customerId}
-                onChange={(e) => {
-                  const cid = e.target.value;
-                  const cust = allCustomers.find((c) => String(c.id) === String(cid));
+              <CustomerSearchSelector
+                selectedCustomerId={recordForm.customerId}
+                selectedCustomer={selectedRecordCustomer}
+                businessUnitId={businessUnitId}
+                onSelect={(cust) => {
+                  setSelectedRecordCustomer(cust);
                   setRecordForm((prev) => ({
                     ...prev,
-                    customerId: cid,
+                    customerId: cust ? String(cust.id) : '',
                     bookingId: '',
-                    businessUnitId: prev.businessUnitId || cust?.business_unit_id || '',
+                    businessUnitId: cust ? (prev.businessUnitId || cust.business_unit_id || cust.businessUnitId || '') : prev.businessUnitId,
                   }));
                 }}
-                options={[
-                  { value: '', label: customersQuery.isLoading ? 'Loading customers...' : `Select Customer (${filteredRecordCustomers.length})...` },
-                  ...filteredRecordCustomers.map((c) => {
-                    const name = c.customerName || c.name || c.full_name || 'Customer';
-                    const phone = c.phone || c.customerNumber || c.customer_phone || '';
-                    const code = c.customerCode || c.customer_code || '';
-                    return {
-                      value: c.id,
-                      label: `${name}${phone ? ` · ${phone}` : ''}${code ? ` (${code})` : ''}`,
-                    };
-                  }),
-                ]}
               />
               <div className="md:col-span-2">
                 {recordForm.customerId ? (
@@ -995,8 +984,8 @@ export default function FinancePage() {
       {activeTab === 'billing' ? (
         <div className="space-y-4">
           <Card
-            title="GST Invoices, Contract Billing, Refunds & Tax Policy"
-            subtitle="Live /api/v1/finance/* invoices, credit notes, write-offs, and contract billing"
+            title="GST Invoices, Contract Billing & Refunds"
+            subtitle="Invoices, credit notes, write-offs, and contract billing"
             actions={
               canRecordPayment ? (
                 <div className="flex flex-wrap gap-2">
@@ -1011,7 +1000,7 @@ export default function FinancePage() {
             }
           >
             <p className="text-xs text-slate-700 leading-relaxed mb-4">
-              Contract billing defaults to <code>advance</code> (D-08) with explicit <code>periodic_contract</code> supported. Unconfigured GST rates (D-12) and non-superadmin refund thresholds (D-13) remain strictly fail-closed.
+              Contract billing defaults to advance invoicing, with periodic billing supported. Tax invoicing and delegated refund approvals remain paused until GST and refund policies are configured.
             </p>
             {invoicesQuery.isError ? (
               <div className="p-4 rounded-xl border border-rose-200 bg-rose-50 text-sm text-rose-800">
@@ -1020,7 +1009,7 @@ export default function FinancePage() {
             ) : (
               <div className="space-y-3">
                 <div className="p-3 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-900">
-                  Service continues while renewal invoice is unpaid. Canonical contract invoices are tracked separately from legacy uninvoiced booking dues.
+                  Service continues while a renewal invoice is unpaid. Contract invoices are tracked separately from individual booking dues.
                 </div>
                 <DataTable
                   columns={[
@@ -1135,7 +1124,7 @@ export default function FinancePage() {
                 ]}
                 rows={invoicesQuery.data?.invoices || []}
                 loading={invoicesQuery.isLoading}
-                emptyTitle="No GST invoices or credit notes issued yet (D-12 fail-closed while GST policy is incomplete)"
+                emptyTitle="No GST invoices or credit notes issued yet"
                 keyField="id"
               />
               </div>
@@ -1143,8 +1132,8 @@ export default function FinancePage() {
           </Card>
 
           <Card
-            title="Refund Requests & Approvals (D-13 Threshold-Gated)"
-            subtitle="Lookup customer refunds or manage recently requested refunds"
+            title="Refund Requests & Approvals"
+            subtitle="Search a customer to view or approve refund requests"
             actions={
               canRecordPayment ? (
                 <Button variant="tonal" size="sm" icon="add" onClick={() => setRefundOpen(true)}>
@@ -1153,13 +1142,18 @@ export default function FinancePage() {
               ) : null
             }
           >
-            <div className="flex flex-wrap items-end gap-2 mb-4">
-              <div className="flex-1 min-w-[220px]">
-                <Input
-                  label="Lookup Customer Refunds (Customer UUID)"
-                  placeholder="Enter customer UUID..."
-                  value={refundLookupCustomerId}
-                  onChange={(e) => setRefundLookupCustomerId(e.target.value)}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end mb-4">
+              <div className="md:col-span-2">
+                <CustomerSearchSelector
+                  selectedCustomerId={refundLookupCustomerId}
+                  selectedCustomer={selectedRefundCustomer}
+                  businessUnitId={businessUnitId}
+                  onSelect={(cust) => {
+                    setSelectedRefundCustomer(cust);
+                    const cid = cust ? String(cust.id) : '';
+                    setRefundLookupCustomerId(cid);
+                    if (cid) setRefundSearchId(cid);
+                  }}
                 />
               </div>
               <Button
@@ -1167,7 +1161,7 @@ export default function FinancePage() {
                 disabled={!refundLookupCustomerId.trim() || customerSummaryQuery.isFetching}
                 onClick={() => setRefundSearchId(refundLookupCustomerId.trim())}
               >
-                {customerSummaryQuery.isFetching ? 'Loading...' : 'Load Refunds'}
+                {customerSummaryQuery.isFetching ? 'Loading...' : 'Refresh Refunds'}
               </Button>
             </div>
             {customerSummaryQuery.isError ? (
@@ -1235,7 +1229,7 @@ export default function FinancePage() {
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {canManageGst ? (
-              <Card title="GST Tax Policy Configuration (Superadmin)" subtitle="D-12 fail-closed gate: taxable invoices require verified rate, SAC/HSN, and seller GSTIN/state">
+              <Card title="GST Tax Policy Configuration" subtitle="Taxable invoices require configured tax rate, SAC/HSN, and business unit GSTIN">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <Select
                     label="Business Unit"
@@ -1309,11 +1303,11 @@ export default function FinancePage() {
                 </div>
               </Card>
             ) : (
-              <Card title="Contract Billing Modes" subtitle="Preserved Domain Contract">
+              <Card title="Contract Billing Modes" subtitle="Supported billing timings">
                 <ul className="text-xs text-slate-700 space-y-2 list-disc list-inside">
-                  <li><strong>Default mode:</strong> <code>advance</code> (<code>billContract</code> default).</li>
-                  <li><strong>Explicit mode:</strong> <code>periodic_contract</code> (post-completion / scheduled periodic billing).</li>
-                  <li><strong>No payment gateway:</strong> Manual settlement recording only.</li>
+                  <li><strong>Default mode:</strong> Advance billing when contract is activated.</li>
+                  <li><strong>Periodic mode:</strong> Scheduled or post-completion cycle billing.</li>
+                  <li><strong>Payment channels:</strong> Manual payment recording only.</li>
                 </ul>
               </Card>
             )}
@@ -1390,18 +1384,18 @@ export default function FinancePage() {
                 </div>
               </Card>
             ) : null}
-            <Card title="Authorization Gates" subtitle="D-17 Finance Permissions">
+            <Card title="Finance Permissions" subtitle="Your current access levels">
               <div className="space-y-2 text-xs text-slate-700">
                 <div className="flex justify-between">
-                  <span>Refund approval (<code>finance.refund.approve</code>)</span>
-                  <StatusBadge label={canApproveRefund ? 'Authorized (threshold-gated)' : 'Restricted'} tone={canApproveRefund ? 'warning' : 'danger'} />
+                  <span>Refund approval</span>
+                  <StatusBadge label={canApproveRefund ? 'Authorized' : 'Restricted'} tone={canApproveRefund ? 'warning' : 'danger'} />
                 </div>
                 <div className="flex justify-between">
-                  <span>GST policy config (<code>finance.gst.policy.manage</code>)</span>
+                  <span>GST policy setup</span>
                   <StatusBadge label={canManageGst ? 'Authorized' : 'Restricted'} tone={canManageGst ? 'success' : 'danger'} />
                 </div>
                 <div className="flex justify-between">
-                  <span>Allocation reversal (<code>finance.allocation.reverse</code>)</span>
+                  <span>Payment allocation reversal</span>
                   <StatusBadge label={canReverseAllocation ? 'Authorized' : 'Restricted'} tone={canReverseAllocation ? 'success' : 'danger'} />
                 </div>
               </div>
@@ -1412,7 +1406,7 @@ export default function FinancePage() {
 
       {activeTab === 'audit' ? (
         <div className="space-y-4">
-          <Card title="Cross-Ledger Reconciliation Engine (PostgreSQL Live)" subtitle="Live /api/v1/finance/reconcile">
+          <Card title="Cross-Ledger Reconciliation" subtitle="Verify bookings, confirmed payments, invoices, and ledger totals">
             {reconcileQuery.isLoading ? (
               <div className="h-20 rounded-xl bg-slate-100 animate-pulse" />
             ) : reconcileQuery.isError ? (
@@ -1437,18 +1431,18 @@ export default function FinancePage() {
                   <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                     <div className="text-slate-500">Confirmed Payments ({reconcileQuery.data?.confirmedPayments?.count ?? 0})</div>
                     <div className="text-base font-bold text-slate-900 mt-0.5">{formatCurrency(reconcileQuery.data?.confirmedPayments?.total_amount || 0)}</div>
-                    <div className="text-[11px] text-slate-500">v_payments_effective</div>
+                    <div className="text-[11px] text-slate-500">Verified receipts</div>
                   </div>
                   <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                     <div className="text-slate-500">Invoices &amp; Ledger</div>
-                    <div className="text-base font-bold text-slate-900 mt-0.5">{reconcileQuery.data?.invoices?.count ?? 0} inv / {reconcileQuery.data?.ledgerEntriesCount ?? 0} led</div>
-                    <div className="text-[11px] text-slate-500">PostgreSQL subledger</div>
+                    <div className="text-base font-bold text-slate-900 mt-0.5">{reconcileQuery.data?.invoices?.count ?? 0} inv / {reconcileQuery.data?.ledgerEntriesCount ?? 0} entries</div>
+                    <div className="text-[11px] text-slate-500">Financial ledger</div>
                   </div>
                 </div>
               </div>
             )}
           </Card>
-          <Card title="Financial Subledger Entries" subtitle="Live /api/v1/finance/ledger immutable debit/credit entries">
+          <Card title="Financial Subledger Entries" subtitle="Immutable debit and credit ledger entries">
             <DataTable
               columns={[
                 { key: 'time', label: 'Recorded (IST)', render: (e) => <span className="text-xs font-mono">{formatIstDateTime(e.recorded_at || e.created_at)}</span> },
@@ -1466,7 +1460,7 @@ export default function FinancePage() {
             />
           </Card>
 
-          <Card title="Outstanding Receivables" subtitle="Live /api/v1/finance/receivables">
+          <Card title="Outstanding Receivables" subtitle="Open invoice and booking balances">
             <DataTable
               columns={[
                 { key: 'cust', label: 'Customer', render: (r) => <span className="text-xs font-semibold text-slate-900">{r.customer_name || r.customerName || r.customer_id || '—'}</span> },
@@ -1483,7 +1477,7 @@ export default function FinancePage() {
             />
           </Card>
 
-          <Card title="Payment Audit Logs" subtitle="PostgreSQL immutable payment audit trail">
+          <Card title="Payment Audit Logs" subtitle="History of payment recordings, verifications, and allocations">
             {auditQuery.isError ? (
               <div className="p-4 rounded-xl border border-rose-200 bg-rose-50 text-sm text-rose-800">
                 Failed to load audit logs: {auditQuery.error?.message}
@@ -1535,7 +1529,7 @@ export default function FinancePage() {
                 <h4 className="text-xs font-semibold uppercase text-slate-600">Allocate Confirmed Payment</h4>
                 <div className="grid grid-cols-3 gap-2">
                   <Input
-                    label="Invoice ID (Canonical)"
+                    label="Invoice ID"
                     placeholder="Invoice UUID"
                     value={allocInvoiceId}
                     onChange={(e) => setAllocInvoiceId(e.target.value)}
@@ -1762,7 +1756,7 @@ export default function FinancePage() {
             onChange={(e) => setBillContractForm((f) => ({ ...f, docType: e.target.value }))}
             options={[
               { value: 'advance_receipt', label: 'Advance Receipt' },
-              { value: 'tax_invoice', label: 'Tax Invoice (Requires D-12 GST Policy)' },
+              { value: 'tax_invoice', label: 'Tax Invoice (Requires GST Setup)' },
             ]}
           />
           <Input

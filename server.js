@@ -1521,25 +1521,78 @@ async function handleHttpRequest(req, res) {
   const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = parsedUrl.pathname;
 
-  // Health check endpoint (Reporting PostgreSQL connectivity)
-  if (pathname === '/health' || pathname === '/healthz' || pathname === '/ping') {
-    let dbHealth = { healthy: false };
+  // Health (liveness) & Readiness endpoints
+  if (pathname === '/health' || pathname === '/healthz' || pathname === '/ping' || pathname === '/ready' || pathname === '/readyz') {
     const dbConfig = db.resolveDatabaseConfig();
-    if (isNeonConfigured()) {
+    const configured = isNeonConfigured();
+    let dbReadiness = {
+      healthy: false,
+      schemaReady: false,
+      appliedMigrationCount: 0,
+      expectedMigrationCount: 0,
+      pendingMigrationCount: 0,
+      checksumErrorCount: 0,
+      missingTableCount: 0,
+      missingColumnCount: 0
+    };
+    if (configured) {
       try {
-        dbHealth = await db.healthCheck();
-      } catch (e) {
-        dbHealth = { healthy: false, error: e.message };
+        dbReadiness = await db.readinessCheck();
+      } catch (_) {
+        dbReadiness = {
+          healthy: false,
+          schemaReady: false,
+          appliedMigrationCount: 0,
+          expectedMigrationCount: 0,
+          pendingMigrationCount: 0,
+          checksumErrorCount: 0,
+          missingTableCount: 0,
+          missingColumnCount: 0
+        };
       }
     }
+    const configValidation = startupSafety.validateStartupConfig(process.env);
+    const configReady = Boolean(configValidation.ok);
+    const databaseHealthy = Boolean(dbReadiness.healthy);
+    const schemaReady = Boolean(dbReadiness.schemaReady);
+    const isReady = configured && databaseHealthy && schemaReady && configReady;
+
+    const checks = {
+      process: 'alive',
+      database: configured ? (databaseHealthy ? 'connected' : 'unreachable') : 'not_configured',
+      schema: schemaReady ? 'ready' : (databaseHealthy ? 'incomplete_or_incompatible' : 'not_verified'),
+      appliedMigrations: dbReadiness.appliedMigrationCount || 0,
+      expectedMigrations: dbReadiness.expectedMigrationCount || 0,
+      pendingMigrations: dbReadiness.pendingMigrationCount || 0,
+      checksumErrors: dbReadiness.checksumErrorCount || 0,
+      missingTables: dbReadiness.missingTableCount || 0,
+      missingColumns: dbReadiness.missingColumnCount || 0,
+      configuration: configReady ? 'ready' : 'invalid'
+    };
+
+    if (pathname === '/ready' || pathname === '/readyz') {
+      res.writeHead(isReady ? 200 : 503, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({
+        status: isReady ? 'ready' : 'not_ready',
+        service: 'cwp-data-app',
+        checks,
+        time: new Date().toISOString()
+      }));
+    }
+
     res.writeHead(200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({
       status: 'ok',
+      liveness: 'alive',
+      readiness: isReady ? 'ready' : 'not_ready',
       service: 'cwp-data-app',
       domain: DOMAIN,
-      database: isNeonConfigured() ? (dbHealth.database || dbConfig.databaseName || 'configured') : 'none',
+      database: configured ? (dbReadiness.database || dbConfig.databaseName || 'configured') : 'none',
       provider: dbConfig.isNeon ? 'neon_postgresql' : 'postgresql',
-      databaseHealthy: dbHealth.healthy || false,
+      databaseHealthy,
+      schemaReady,
+      configReady,
+      checks,
       adminConfigured: hasAdminPasswordConfigured(),
       cloudinary: isCloudinaryConfigured(),
       dataSource: 'neon_postgresql',

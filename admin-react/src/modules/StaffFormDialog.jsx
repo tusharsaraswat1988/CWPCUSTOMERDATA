@@ -159,6 +159,7 @@ export default function StaffFormDialog({
   const [section, setSection] = useState('basic');
   const [form, setForm] = useState(() => buildInitialForm(staff));
   const [dirty, setDirty] = useState(false);
+  const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
   const [showPin, setShowPin] = useState(false);
   const [errors, setErrors] = useState({});
 
@@ -368,9 +369,8 @@ export default function StaffFormDialog({
 
   function handleSafeClose() {
     if (dirty && !saveMutation.isPending) {
-      if (!window.confirm('You have unsaved changes. Discard changes and close?')) {
-        return;
-      }
+      setDiscardConfirmOpen(true);
+      return;
     }
     onClose?.();
   }
@@ -783,6 +783,30 @@ export default function StaffFormDialog({
           </div>
         ) : null}
       </form>
+      <Dialog
+        open={discardConfirmOpen}
+        onClose={() => setDiscardConfirmOpen(false)}
+        title="Discard Unsaved Changes?"
+        subtitle="Any edits you made to this staff profile will be lost."
+        size="sm"
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setDiscardConfirmOpen(false)}>Keep Editing</Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                setDiscardConfirmOpen(false);
+                setDirty(false);
+                onClose?.();
+              }}
+            >
+              Discard Changes
+            </Button>
+          </div>
+        }
+      >
+        <p className="text-sm text-slate-700">Are you sure you want to close without saving?</p>
+      </Dialog>
     </Dialog>
   );
 }

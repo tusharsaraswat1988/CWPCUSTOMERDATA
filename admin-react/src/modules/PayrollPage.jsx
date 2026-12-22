@@ -55,6 +55,8 @@ export default function PayrollPage() {
   const [runStartDate, setRunStartDate] = useState(() => `${getCurrentIstMonthKey()}-01`);
   const [runEndDate, setRunEndDate] = useState(() => getCurrentIstDate());
   const [settleTargetRun, setSettleTargetRun] = useState(null);
+  const [reverseTargetRun, setReverseTargetRun] = useState(null);
+  const [reverseReason, setReverseReason] = useState('');
   const [settleForm, setSettleForm] = useState({
     staffId: '',
     amount: '',
@@ -204,49 +206,47 @@ export default function PayrollPage() {
 
   if (!canViewPayroll) {
     return (
-      <Card title="Payroll Access Restricted" subtitle="D-17 Confidentiality Enforcement">
+      <Card title="Payroll Access Restricted" subtitle="Permission Required">
         <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-900">
-          Your role does not have permission (<code>workforce.payroll.view</code>) to view compensation or payroll amounts.
-          Backend endpoints under <code>/api/v1/payroll/*</code> strictly enforce this boundary.
+          Your current role does not include access to compensation or payroll records.
         </div>
       </Card>
     );
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <PersistenceStatusPill
             persistenceMode={rulesQuery.data?.persistenceMode === 'postgresql' || runsQuery.data?.persistenceMode === 'postgresql' ? 'postgresql' : 'pending'}
-            sourceLabel="PostgreSQL /api/v1/payroll"
           />
-          <StatusBadge label="D-09 Live · D-10 Policy Pending" tone="info" dot />
+          <StatusBadge label="Training Pay Active · Fuel Policy Pending" tone="info" dot />
         </div>
       </div>
 
-      <Card title="Payroll Engine (PostgreSQL Live — Migrations 056–058)" subtitle="Backed by staff_compensation_configs, payroll_runs & payroll_audit_events">
+      <Card title="Payroll & Compensation Overview" subtitle="Manage salary rules, training day pay, advances, and payroll settlement runs">
         <p className="text-xs text-slate-700 leading-relaxed">
-          Compensation structures, payroll runs, approvals, finalization, and audit events persist to PostgreSQL via <code>/api/v1/payroll/*</code>. D-09 training stipend policy is live; D-10 fuel allowance rates and unapproved proration/incentive formulas remain intentionally unfabricated pending owner decision.
+          Compensation structures, payroll runs, approvals, finalization, and settlement history are managed below. Training day pay rules are active; kilometre fuel rates and incentive formulas remain pending policy configuration.
         </p>
       </Card>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <KpiCard label="Compensation Rules" value={rulesQuery.isError ? '—' : rules.length} hint="Fixed monthly & per-job" icon="payments" />
-        <KpiCard label="Payroll Runs" value={runsQuery.isError ? '—' : runs.length} hint="PostgreSQL persisted" icon="event_note" />
-        <KpiCard label="Fuel Allowance Policy" value="Not Integrated" hint="Pending owner policy decision" icon="local_gas_station" tone="warning" />
-        <KpiCard label="Proration & Incentives" value="Not Integrated" hint="No formulas assumed" icon="calculate" tone="warning" />
+        <KpiCard label="Payroll Runs" value={runsQuery.isError ? '—' : runs.length} hint="Calculated & settled periods" icon="event_note" />
+        <KpiCard label="Fuel Allowance Policy" value="Pending Setup" hint="Awaiting per-km rate policy" icon="local_gas_station" tone="warning" />
+        <KpiCard label="Proration & Incentives" value="Pending Setup" hint="Awaiting policy configuration" icon="calculate" tone="warning" />
       </div>
 
       <Tabs
         activeId={activeTab}
         onChange={setActiveTab}
         tabs={[
-          { id: 'overview', label: 'Payroll Overview & Policies' },
-          { id: 'compensation', label: 'Compensation Structures', badge: rules.length || null },
-          { id: 'runs', label: 'Payroll Runs & Settlement', badge: runs.length || null },
-          { id: 'advances', label: 'Advances & Attendance Policy' },
-          { id: 'permissions', label: 'Role & Approval Matrix' },
+          { id: 'overview', label: 'Overview' },
+          { id: 'compensation', label: 'Compensation', badge: rules.length || null },
+          { id: 'runs', label: 'Payroll Runs', badge: runs.length || null },
+          { id: 'advances', label: 'Advances & Policy' },
+          { id: 'permissions', label: 'Access Matrix' },
         ]}
       />
 
@@ -256,19 +256,18 @@ export default function PayrollPage() {
 
       {activeTab === 'overview' ? (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <Card title="Supported Compensation Structures" subtitle="Read from /api/v1/payroll/compensation-rules">
+          <Card title="Supported Compensation Structures" subtitle="Active compensation rule types">
             <ul className="text-xs text-slate-700 space-y-2 list-disc list-inside">
               <li><strong>Fixed Monthly Salary:</strong> Base monthly rule visibility where configured.</li>
               <li><strong>Per-Job Compensation:</strong> Rate-per-job visibility where configured.</li>
-              <li><strong>Incentives, Deductions & Advances:</strong> Displayed strictly as returned by backend rules; no client-side formulas.</li>
+              <li><strong>Incentives, Deductions &amp; Advances:</strong> Applied automatically during payroll run calculation.</li>
             </ul>
           </Card>
-          <Card title="Intentionally Unresolved / Not Integrated" subtitle="Preserved Governance Decisions">
+          <Card title="Pending Business Policies" subtitle="Features awaiting policy setup">
             <ul className="text-xs text-slate-700 space-y-2 list-disc list-inside">
-              <li><strong>Fuel allowance calculation:</strong> Marked <code>Not Integrated</code> until approved formula is finalized.</li>
-              <li><strong>Attendance proration formula:</strong> Marked <code>Not Integrated</code> — no silent assumption.</li>
-              <li><strong>Incentive tier policy:</strong> Marked <code>Not Integrated</code> — awaiting owner approval.</li>
-              <li><strong>PostgreSQL persistence:</strong> Live on Migrations <code>056–058</code> (<code>staff_compensation_configs</code>, <code>payroll_runs</code>, <code>payroll_audit_events</code>).</li>
+              <li><strong>Fuel allowance calculation:</strong> Pending per-km rate configuration.</li>
+              <li><strong>Attendance proration formula:</strong> Pending business policy approval.</li>
+              <li><strong>Incentive tier policy:</strong> Pending business policy approval.</li>
             </ul>
           </Card>
         </div>
@@ -277,11 +276,11 @@ export default function PayrollPage() {
       {activeTab === 'compensation' ? (
         <div className="space-y-4">
           <Card
-            title="D-09 Training Pay Configuration"
+            title="Training Day Pay Policy"
             subtitle={
               canManageComp
                 ? 'Configure per-category training pay mode and INR/day stipend with effective dates.'
-                : 'Read-only view (requires workforce.compensation.manage to modify).'
+                : 'Read-only view (compensation management permission required to edit).'
             }
           >
             {canManageComp ? (
@@ -310,7 +309,7 @@ export default function PayrollPage() {
                     cityId: tpCityId.trim() || null,
                     staffId: tpStaffId.trim() || null,
                     designationCode: tpCategory,
-                    ruleName: `D-09 ${tpCategory} (${tpMode})`,
+                    ruleName: `Training ${tpCategory} (${tpMode})`,
                     modelType: tpModelType,
                     trainingPayMode: tpMode,
                     trainingStipendRate: tpMode === 'fixed_stipend' ? parsedRate : 0,
@@ -457,7 +456,7 @@ export default function PayrollPage() {
                   { key: 'type', label: 'Model', render: (r) => <StatusBadge label={r.modelType || r.compensationType || 'rule'} tone="info" /> },
                   {
                     key: 'training',
-                    label: 'Training Pay (D-09)',
+                    label: 'Training Pay',
                     render: (r) =>
                       r.trainingPayMode === 'fixed_stipend' ? (
                         <span className="font-semibold text-emerald-700">{formatCurrency(r.trainingStipendRate)} / day</span>
@@ -572,10 +571,8 @@ export default function PayrollPage() {
                             size="sm"
                             variant="danger"
                             onClick={() => {
-                              const reason = window.prompt('Enter reversal reason:');
-                              if (reason && reason.trim()) {
-                                runActionMutation.mutate({ runId: r.id, action: 'reverse', body: { reason: reason.trim() } });
-                              }
+                              setReverseTargetRun(r);
+                              setReverseReason('');
                             }}
                           >
                             Reverse
@@ -639,20 +636,20 @@ export default function PayrollPage() {
       </Dialog>
 
       {activeTab === 'permissions' ? (
-        <Card title="D-17 Payroll Permission Visibility" subtitle="Enforced at backend router and React layer">
+        <Card title="Payroll Access Permissions" subtitle="Your current permissions for compensation and payroll actions">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
             {[
-              ['workforce.payroll.view', canViewPayroll],
-              ['workforce.compensation.manage', canManageComp],
-              ['workforce.payroll.calculate', canCalculate],
-              ['workforce.payroll.approve', canApprove],
-              ['workforce.payroll.finalize', canFinalize],
-              ['workforce.payroll.settle', canSettle],
-              ['workforce.payroll.reverse', canReverse],
+              ['View Payroll & Runs', canViewPayroll],
+              ['Manage Compensation Rules', canManageComp],
+              ['Calculate Payroll Runs', canCalculate],
+              ['Approve Payroll Runs', canApprove],
+              ['Finalize Payroll Runs', canFinalize],
+              ['Settle Payouts', canSettle],
+              ['Reverse Payroll Runs', canReverse],
             ].map(([perm, allowed]) => (
               <div key={perm} className="p-3 rounded-xl border border-slate-200 flex items-center justify-between">
-                <code className="text-[11px]">{perm}</code>
-                <StatusBadge label={allowed ? 'Granted' : 'Denied'} tone={allowed ? 'success' : 'danger'} />
+                <span className="font-medium text-slate-800">{perm}</span>
+                <StatusBadge label={allowed ? 'Granted' : 'Restricted'} tone={allowed ? 'success' : 'danger'} />
               </div>
             ))}
           </div>
@@ -852,6 +849,44 @@ export default function PayrollPage() {
           </div>
         </div>
       </Drawer>
+
+      <Dialog
+        open={Boolean(reverseTargetRun)}
+        onClose={() => setReverseTargetRun(null)}
+        title={`Reverse Payroll Run — ${reverseTargetRun?.periodLabel || reverseTargetRun?.period_code || ''}`}
+        subtitle="Provide a reason for reversing this payroll run. Reversals are permanently logged."
+        size="sm"
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setReverseTargetRun(null)}>Cancel</Button>
+            <Button
+              variant="danger"
+              loading={runActionMutation.isPending}
+              disabled={!reverseReason.trim()}
+              onClick={() => {
+                const target = reverseTargetRun;
+                const reason = reverseReason.trim();
+                setReverseTargetRun(null);
+                setReverseReason('');
+                if (target && reason) {
+                  runActionMutation.mutate({ runId: target.id, action: 'reverse', body: { reason } });
+                }
+              }}
+            >
+              Confirm Reversal
+            </Button>
+          </div>
+        }
+      >
+        <Input
+          label="Reversal Reason"
+          required
+          placeholder="e.g. Incorrect attendance data for period"
+          value={reverseReason}
+          onChange={(e) => setReverseReason(e.target.value)}
+          autoFocus
+        />
+      </Dialog>
     </div>
   );
 }

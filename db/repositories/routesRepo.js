@@ -106,14 +106,6 @@ async function getStopsByRouteIds(routeIds = [], { activeOnly = true, client = n
                    )
                  )
              )
-             OR EXISTS (
-               SELECT 1 FROM public.subscription_vehicles sv
-               JOIN public.subscriptions s ON s.id = sv.subscription_id
-               WHERE sv.vehicle_id = v.id
-                 AND s.deleted_at IS NULL
-                 AND s.status = 'active'
-                 AND s.service_category_id = 'daily_car_cleaning'
-             )
            )
          )
        )

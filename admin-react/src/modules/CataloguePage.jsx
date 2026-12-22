@@ -67,6 +67,7 @@ export default function CataloguePage() {
   // Addon dialog state
   const [addonOpen, setAddonOpen] = useState(false);
   const [addonForm, setAddonForm] = useState({ id: '', name: '', price: '', defaultQuantity: '1', status: 'active' });
+  const [retireConfirm, setRetireConfirm] = useState(null); // { kind: 'service'|'addon', id, name }
 
   // Service Version Draft dialog state
   const [svcVerOpen, setSvcVerOpen] = useState(false);
@@ -343,11 +344,7 @@ export default function CataloguePage() {
                 size="sm"
                 icon="archive"
                 aria-label={`Retire ${r.name}`}
-                onClick={() => {
-                  if (window.confirm(`Retire service "${r.name}"? Existing bookings remain intact.`)) {
-                    retireServiceMutation.mutate(r.id);
-                  }
-                }}
+                onClick={() => setRetireConfirm({ kind: 'service', id: r.id, name: r.name })}
               />
             ) : (
               <Button
@@ -447,11 +444,7 @@ export default function CataloguePage() {
                 size="sm"
                 icon="archive"
                 aria-label={`Retire ${r.name}`}
-                onClick={() => {
-                  if (window.confirm(`Retire add-on "${r.name}"?`)) {
-                    retireAddonMutation.mutate(r.id);
-                  }
-                }}
+                onClick={() => setRetireConfirm({ kind: 'addon', id: r.id, name: r.name })}
               />
             ) : (
               <Button
@@ -1262,6 +1255,37 @@ export default function CataloguePage() {
             />
           )}
         </form>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(retireConfirm)}
+        onClose={() => setRetireConfirm(null)}
+        title={retireConfirm?.kind === 'addon' ? 'Retire Add-on?' : 'Retire Service?'}
+        subtitle="Existing bookings and active contracts remain unaffected."
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setRetireConfirm(null)}>Cancel</Button>
+            <Button
+              variant="danger"
+              loading={retireServiceMutation.isPending || retireAddonMutation.isPending}
+              onClick={() => {
+                if (!retireConfirm) return;
+                if (retireConfirm.kind === 'addon') {
+                  retireAddonMutation.mutate(retireConfirm.id, { onSettled: () => setRetireConfirm(null) });
+                } else {
+                  retireServiceMutation.mutate(retireConfirm.id, { onSettled: () => setRetireConfirm(null) });
+                }
+              }}
+            >
+              Retire
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm text-slate-700">
+          Are you sure you want to retire <strong>{retireConfirm?.name}</strong>? New bookings will no longer offer it.
+        </p>
       </Dialog>
     </div>
   );

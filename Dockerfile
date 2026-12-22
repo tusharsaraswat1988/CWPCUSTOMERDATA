@@ -11,4 +11,6 @@ COPY . .
 
 EXPOSE 3000
 
-CMD ["sh", "-c", "node migrations/migrate.js && node server.js"]
+# Railway Pre-Deploy Command runs `node migrations/migrate.js` separately.
+# Container startup runs only the application server.
+CMD ["node", "server.js"]

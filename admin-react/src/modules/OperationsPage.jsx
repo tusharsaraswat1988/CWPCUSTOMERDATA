@@ -361,7 +361,7 @@ export default function OperationsPage() {
         body,
       }),
     onSuccess: () => {
-      toast.success('DCC status verified/updated in PostgreSQL.');
+      toast.success('Daily cleaning status updated.');
       queryClient.invalidateQueries({ queryKey: ['dcc-reports'] });
       setSelectedDcc(null);
     },
@@ -517,30 +517,21 @@ export default function OperationsPage() {
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2.5 flex-wrap">
-            <h2 className="text-xl font-bold tracking-tight text-slate-900">Execution Queues</h2>
-            <PersistenceStatusPill
-              persistenceMode={
-                dccPersistence === 'unavailable' || jobsPersistence === 'unavailable'
-                  ? 'unavailable'
-                  : (dccQuery.isLoading || jobsQuery.isLoading)
-                    ? 'postgresql'
-                    : dccPersistence
-              }
-              sourceLabel="dcc_daily_jobs + service_jobs"
-            />
-          </div>
-          <p className="text-sm text-slate-600 mt-1">
-            Daily cleaning operations, non-DCC work verification, route cover, and strict exception visibility.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <PersistenceStatusPill
+          persistenceMode={
+            dccPersistence === 'unavailable' || jobsPersistence === 'unavailable'
+              ? 'unavailable'
+              : (dccQuery.isLoading || jobsQuery.isLoading)
+                ? 'postgresql'
+                : dccPersistence
+          }
+        />
+        <div className="flex items-center gap-2 ml-auto">
           <Link href="/bookings">
             <Button variant="secondary" icon="event_note">
-              Bookings & Calendar
+              Bookings &amp; Calendar
             </Button>
           </Link>
           {canManageRoutes || canManageBookings ? (
@@ -550,7 +541,7 @@ export default function OperationsPage() {
               loading={generateDccMutation.isPending}
               onClick={() => generateDccMutation.mutate({ date: startDate })}
             >
-              Generate DCC ({startDate})
+              Generate Daily Jobs ({startDate})
             </Button>
           ) : null}
         </div>
@@ -888,15 +879,13 @@ export default function OperationsPage() {
         <div className="space-y-6">
           {migration054Pending ? (
             <NotIntegratedNotice
-              title="DCC Automated Carry-Forward Migration Pending"
-              migrationId="Migration 054 Pending"
-              description="Automated carry-forward tracking requires migration 054. Live DCC exceptions and overdue non-DCC jobs are queried from PostgreSQL."
-              endpoints={['/api/v1/contracts/carry-forwards']}
+              title="Carry-Forward Automation Pending Setup"
+              description="Automated carry-forward tracking is awaiting setup. Live daily cleaning exceptions and overdue service jobs are shown below."
             />
           ) : null}
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <Card title="Company Missed DCC Work" subtitle="Jobs marked `missed` — company responsibility for SLA recovery.">
+            <Card title="Company Missed DCC Work" subtitle="Jobs marked missed — company responsibility for follow-up recovery.">
               <DataTable
                 columns={[
                   {
@@ -1004,7 +993,7 @@ export default function OperationsPage() {
         <div className="space-y-6">
           <Card
             title="DCC Routes & Temporary Cover"
-            subtitle="Route assignments and temporary staff cover windows from PostgreSQL `routes` & `route_temp_assignments`."
+            subtitle="Active cleaning routes and temporary staff cover windows."
             actions={
               canSubstitute ? (
                 <Button

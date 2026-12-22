@@ -8,6 +8,7 @@
 
 const { Pool, Client } = require('pg');
 const { resolveDatabaseConfig } = require('./connectionResolver');
+const schemaPreflight = require('../lib/schemaPreflight');
 
 let pool = null;
 
@@ -140,6 +141,64 @@ async function healthCheck() {
   }
 }
 
+async function readinessCheck() {
+  const hc = await healthCheck();
+  if (!hc.healthy) {
+    return {
+      healthy: false,
+      schemaReady: false,
+      appliedMigrationCount: 0,
+      expectedMigrationCount: 0,
+      pendingMigrationCount: 0,
+      checksumErrorCount: 0,
+      missingTableCount: 0,
+      missingColumnCount: 0
+    };
+  }
+  try {
+    const snapshot = await schemaPreflight.readSnapshotFromClient({ query });
+    const preflight = await schemaPreflight.runSchemaPreflight({ snapshot });
+    const pendingMigrationCount = preflight.unappliedRepoMigrations.length;
+    const checksumErrorCount = preflight.checksumMismatches.length;
+    const missingTableCount = preflight.missingTables.length;
+    const missingColumnCount = preflight.missingColumns.length;
+    const schemaReady = Boolean(
+      preflight.ok &&
+      pendingMigrationCount === 0 &&
+      checksumErrorCount === 0 &&
+      missingTableCount === 0 &&
+      missingColumnCount === 0
+    );
+    return {
+      healthy: true,
+      schemaReady,
+      appliedMigrationCount: snapshot.appliedMigrations.length,
+      expectedMigrationCount: preflight.migrationCount,
+      pendingMigrationCount,
+      checksumErrorCount,
+      missingTableCount,
+      missingColumnCount,
+      database: hc.database,
+      version: hc.version,
+      istTime: hc.istTime
+    };
+  } catch (err) {
+    return {
+      healthy: true,
+      schemaReady: false,
+      appliedMigrationCount: 0,
+      expectedMigrationCount: 0,
+      pendingMigrationCount: 0,
+      checksumErrorCount: 0,
+      missingTableCount: 0,
+      missingColumnCount: 0,
+      database: hc.database,
+      version: hc.version,
+      istTime: hc.istTime
+    };
+  }
+}
+
 async function close() {
   if (pool) {
     await pool.end();
@@ -156,5 +215,6 @@ module.exports = {
   getClient,
   withTransaction,
   healthCheck,
+  readinessCheck,
   close
 };

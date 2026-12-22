@@ -240,7 +240,7 @@ async function run() {
     assert.strictEqual(pAmbiguous.mode, 'BLOCKED_AMBIGUOUS_RUNTIME');
 
     // Production server_startup is disabled by default unless AUTO_MIGRATE=true
-    const prodDb = resolveDatabaseConfig('postgresql://u:p@ep-gen.aws.neon.tech/neondb');
+    const prodDb = resolveDatabaseConfig('postgresql://u:p@ep-round-glitter-bias6ik4.c-2.ap-southeast-1.aws.neon.tech/neondb');
     const pProdDefault = startupSafety.evaluateMigrationPolicy({
       env: { NODE_ENV: 'production', RAILWAY_ENVIRONMENT: 'production' },
       dbConfig: prodDb,
@@ -263,9 +263,8 @@ async function run() {
   // -------------------------------------------------------------------------
   await test('schemaPreflight reports repo-vs-migration gaps and snapshot table/column/checksum mismatches', async () => {
     const staticReport = await schemaPreflight.runSchemaPreflight();
-    assert.strictEqual(staticReport.status, 'DRIFT_OR_MISMATCH_DETECTED');
-    assert.ok(staticReport.repoReferencedTablesMissingInMigrations.includes('subscriptions'));
-    assert.ok(staticReport.repoReferencedTablesMissingInMigrations.includes('subscription_vehicles'));
+    assert.strictEqual(staticReport.status, 'COMPATIBLE');
+    assert.deepStrictEqual(staticReport.repoReferencedTablesMissingInMigrations, []);
 
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cwp-ph1c-pre-'));
     try {

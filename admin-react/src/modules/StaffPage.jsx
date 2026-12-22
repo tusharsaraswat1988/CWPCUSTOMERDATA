@@ -564,6 +564,8 @@ export default function StaffPage() {
     {
       key: 'capabilities',
       label: 'Capabilities',
+      headerClassName: 'hidden xl:table-cell',
+      cellClassName: 'hidden xl:table-cell',
       render: (row) =>
         row.capabilities.length > 0 ? (
           <div className="flex flex-wrap gap-1">
@@ -583,6 +585,8 @@ export default function StaffPage() {
     {
       key: 'scope',
       label: 'City / Zone / Route',
+      headerClassName: 'hidden md:table-cell',
+      cellClassName: 'hidden md:table-cell',
       render: (row) => (
         <div className="text-xs text-slate-700">
           <div>{[row.cityName, row.zoneName].filter(Boolean).join(' · ') || row.businessUnitName || 'Unassigned'}</div>
@@ -592,12 +596,16 @@ export default function StaffPage() {
     },
     {
       key: 'joining',
-      label: 'Joining Date',
-      render: (row) => <span className="text-xs text-slate-600 font-mono">{row.dateOfJoining || '—'}</span>,
+      label: 'Joined',
+      headerClassName: 'hidden lg:table-cell',
+      cellClassName: 'hidden lg:table-cell',
+      render: (row) => <span className="text-xs text-slate-600 font-mono whitespace-nowrap">{row.dateOfJoining || '—'}</span>,
     },
     {
       key: 'auth',
       label: 'PIN / KYC',
+      headerClassName: 'hidden lg:table-cell',
+      cellClassName: 'hidden lg:table-cell',
       render: (row) => (
         <div className="flex flex-col gap-1">
           <div className="flex items-center gap-1">
@@ -619,7 +627,7 @@ export default function StaffPage() {
       key: 'actions',
       label: 'Actions',
       render: (row) => (
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 whitespace-nowrap">
           <Button size="sm" variant="secondary" onClick={() => openDetailsDrawer(row)}>
             Details
           </Button>
@@ -754,16 +762,13 @@ export default function StaffPage() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Header status strip */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <PersistenceStatusPill persistenceMode={staffPersistenceMode} sourceLabel="/api/v1/workforce" />
-          <StatusBadge label="Sensitive PIN/KYC Masked" tone="info" dot />
-        </div>
-        <div className="flex items-center gap-2">
-          <Button size="sm" variant="secondary" onClick={() => queryClient.invalidateQueries({ queryKey: ['admin-staff-list'] })}>
-            Refresh Directory
+        <PersistenceStatusPill persistenceMode={staffPersistenceMode} />
+        <div className="flex items-center gap-2 ml-auto">
+          <Button size="sm" variant="secondary" icon="refresh" onClick={() => queryClient.invalidateQueries({ queryKey: ['admin-staff-list'] })}>
+            Refresh
           </Button>
           {canManageStaff ? (
             <Button
@@ -779,8 +784,8 @@ export default function StaffPage() {
 
       {/* KPI Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <KpiCard label="Total Staff" value={staffRows.length} hint="Authorized org scope" icon="badge" />
-        <KpiCard label="Active Staff" value={activeCount} hint="Operational roster" icon="check_circle" tone="success" />
+        <KpiCard label="Total Staff" value={staffRows.length} hint="Assigned branch roster" icon="badge" />
+        <KpiCard label="Active Staff" value={activeCount} hint="Active operational crew" icon="check_circle" tone="success" />
         <KpiCard label="Inactive Staff" value={inactiveCount} hint="Deactivated / suspended" icon="pause_circle" tone="neutral" />
         <KpiCard label="Attendance Exceptions" value={exceptionRows.length} hint={`${attStartDate} → ${attEndDate}`} icon="warning" tone={exceptionRows.length > 0 ? 'warning' : 'success'} />
       </div>
@@ -789,12 +794,12 @@ export default function StaffPage() {
         activeId={activeTab}
         onChange={setActiveTab}
         tabs={[
-          { id: 'directory', label: 'Staff Directory', badge: staffRows.length },
-          { id: 'attendance', label: 'Attendance & Exceptions', badge: exceptionRows.length || null },
-          { id: 'geofences', label: 'Geofence Configuration' },
-          { id: 'leave', label: 'Leave Requests' },
+          { id: 'directory', label: 'Directory', badge: staffRows.length },
+          { id: 'attendance', label: 'Attendance', badge: exceptionRows.length || null },
+          { id: 'geofences', label: 'Geofences' },
+          { id: 'leave', label: 'Leave' },
           { id: 'roster_training', label: 'Roster & Training' },
-          { id: 'workforce_ops', label: 'Workforce Operations' },
+          { id: 'workforce_ops', label: 'Dispatch & Shifts' },
           { id: 'routes', label: 'Routes & Teams' },
         ]}
       />
@@ -802,7 +807,7 @@ export default function StaffPage() {
       {activeTab === 'directory' ? (
         <Card
           title="Staff Directory"
-          subtitle="Role, capability, BU/city/zone/route scope and active status. PIN hashes, secrets, and raw KYC numbers are never returned or rendered."
+          subtitle="Manage staff roles, capabilities, branch assignments, and access PINs. Sensitive identity numbers are masked for privacy."
         >
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-4">
             <Input
@@ -848,7 +853,7 @@ export default function StaffPage() {
         <div className="space-y-4">
           <Card
             title="Attendance Records & Verification"
-            subtitle="Asia/Kolkata date window with geofence & exception verification."
+            subtitle="Date window in IST with geofence and exception review."
           >
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 mb-4">
               <DateRangePicker
@@ -1026,7 +1031,7 @@ export default function StaffPage() {
         <div className="space-y-4">
           <Card
             title="Leave Request & Approval Workflow"
-            subtitle="D-17 Approval Gating (workforce.leave.approve)"
+            subtitle="Review and approve staff leave requests"
             actions={
               <div className="flex items-center gap-2">
                 <StatusBadge label={canApproveLeave ? 'Approval Authorized' : 'Read-Only'} tone={canApproveLeave ? 'success' : 'warning'} dot />
@@ -1121,7 +1126,7 @@ export default function StaffPage() {
                         </Button>
                       </div>
                     ) : (
-                      <span className="text-xs text-slate-400">Requires workforce.leave.approve</span>
+                      <span className="text-xs text-slate-400">Approval restricted</span>
                     ),
                 },
               ]}
@@ -1138,7 +1143,7 @@ export default function StaffPage() {
 
       {activeTab === 'routes' ? (
         <div className="space-y-4">
-          <Card title="Route & Staff Relationships" subtitle="Active operational routes from PostgreSQL">
+          <Card title="Route & Staff Relationships" subtitle="Active cleaning routes and assigned primary staff">
             <DataTable
               columns={[
                 { key: 'name', label: 'Route', render: (r) => <span className="font-semibold text-slate-900">{r.name || r.route_name || r.id}</span> },
@@ -1427,14 +1432,14 @@ export default function StaffPage() {
 
                     <div className="pt-3 border-t border-slate-200 space-y-2.5">
                       <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                        Canonical KYC Document Ledger
+                        Verified KYC Documents
                       </div>
                       {kycQuery.isLoading ? (
                         <div className="text-xs text-slate-500">Loading KYC records...</div>
                       ) : kycQuery.isError ? (
                         <div className="text-xs text-rose-700">Failed to load KYC records: {kycQuery.error?.message}</div>
                       ) : (kycQuery.data?.documents || []).length === 0 ? (
-                        <div className="text-xs text-slate-500">No KYC documents recorded in canonical ledger yet.</div>
+                        <div className="text-xs text-slate-500">No KYC documents recorded yet.</div>
                       ) : (
                         <div className="space-y-2">
                           {(kycQuery.data?.documents || []).map((doc) => (

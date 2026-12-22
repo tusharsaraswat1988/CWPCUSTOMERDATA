@@ -702,12 +702,22 @@ function createSolarContractLifecycleService({ db = defaultDb } = {}) {
       if (!occ) throw createSolarLifecycleError('Solar visit not found', 404, 'VISIT_NOT_FOUND');
       if (typeof assertScope === 'function') assertScope(occ);
 
-      if (occ.work_status === 'completed' && occ.entitlement_ledger_id) {
+      if (occ.work_status === 'completed') {
+        const storedProofMutId = occ.completion_proof && typeof occ.completion_proof === 'object'
+          ? (occ.completion_proof.clientMutationId || occ.completion_proof.idempotencyKey || null)
+          : null;
+        if (idempotencyKey && storedProofMutId && String(storedProofMutId) !== String(idempotencyKey)) {
+          throw createSolarLifecycleError('Visit was already completed by another submission.', 409, 'VISIT_ALREADY_COMPLETED');
+        }
         return { visit: occ, idempotentReplay: true };
       }
       if (occ.work_status === 'cancelled') {
         throw createSolarLifecycleError('Cannot complete a cancelled visit', 409, 'INVALID_VISIT_STATE');
       }
+
+      const storedCompletionProof = (completionProof && typeof completionProof === 'object' && idempotencyKey && !completionProof.clientMutationId)
+        ? { ...completionProof, clientMutationId: idempotencyKey }
+        : completionProof;
 
       const consumeIdem = idempotencyKey || `solar-visit-consume:${occ.id}`;
       let ledgerRow = (await client.query(
@@ -750,7 +760,7 @@ function createSolarContractLifecycleService({ db = defaultDb } = {}) {
              updated_at = CURRENT_TIMESTAMP
          WHERE id = $1
          RETURNING *`,
-        [occ.id, ledgerRow ? ledgerRow.id : null, JSON.stringify(completionProof), actor]
+        [occ.id, ledgerRow ? ledgerRow.id : null, JSON.stringify(storedCompletionProof), actor]
       )).rows[0];
 
       const panelCountChecked = Number(inspection.panelCountChecked || 1);

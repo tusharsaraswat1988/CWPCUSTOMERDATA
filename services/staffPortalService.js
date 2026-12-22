@@ -119,17 +119,16 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
       ).catch(() => ({ rows: [] })),
       vehicleIds.length > 0
         ? db.query(
-            `SELECT DISTINCT ON (sv.vehicle_id)
-                    sv.vehicle_id, sub.status, sub.stopped_reason
-             FROM public.subscription_vehicles sv
-             JOIN public.subscriptions sub ON sub.id = sv.subscription_id
-             WHERE sv.vehicle_id = ANY($1::uuid[])
-               AND sub.service_category_id = 'daily_car_cleaning'
-               AND sub.deleted_at IS NULL
-               AND sub.status IN ('active', 'stopped')
-             ORDER BY sv.vehicle_id,
-                      CASE WHEN sub.status = 'active' THEN 0 ELSE 1 END,
-                      sub.updated_at DESC NULLS LAST`,
+            `SELECT DISTINCT ON (b.vehicle_id)
+                    b.vehicle_id, b.status, b.notes AS stopped_reason
+             FROM public.bookings b
+             LEFT JOIN public.services s ON s.id = b.service_id
+             WHERE b.vehicle_id = ANY($1::uuid[])
+               AND (b.frequency IN ('daily', 'alternate') OR s.category = 'dcc')
+               AND b.status IN ('active', 'stopped', 'cancelled')
+             ORDER BY b.vehicle_id,
+                      CASE WHEN b.status = 'active' THEN 0 ELSE 1 END,
+                      b.updated_at DESC NULLS LAST`,
             [vehicleIds]
           ).catch(() => ({ rows: [] }))
         : Promise.resolve({ rows: [] })

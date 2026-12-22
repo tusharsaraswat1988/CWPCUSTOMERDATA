@@ -267,7 +267,7 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
         completionProof: body.completionProof,
         inspection: body.inspection || {},
         performedAddonIds: body.performedAddonIds || [],
-        idempotencyKey: (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null,
+        idempotencyKey: (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || body.clientMutationId || null,
         actor: actorName,
         assertScope: assertStaffOwnsVisit
       });
@@ -290,6 +290,9 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     if (!staffId) {
       return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
     }
+    const clientMutationId = (body && (body.clientMutationId || body.mutationId || body.idempotencyKey)) ||
+      (req && req.headers && (req.headers['idempotency-key'] || req.headers['x-idempotency-key'])) ||
+      null;
     if (body.photoBase64) {
       const staffAttendanceService = deps.staffAttendanceService || require('../../services/staffAttendanceService');
       const mediaUploadService = deps.mediaUploadService || require('../../services/mediaUploadService');
@@ -301,14 +304,17 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
         longitude: body.longitude ?? body.lng ?? null,
         accuracyMeters: body.accuracyMeters ?? null,
         deviceId: body.deviceId || authContext.actor?.deviceId || null,
+        clientMutationId,
+        idempotencyStore: deps.idempotencyStore || null,
         uploadPhotoFn: mediaUploadService.uploadToCloudinary
       });
       return sendSuccess(res, result);
     }
     if (usePg) {
-      const record = await wfPg.checkIn({
+      const attendanceDate = body.attendanceDate || operationalCalendarService.formatIstDate();
+      const execPg = async () => wfPg.checkIn({
         staffId,
-        attendanceDate: body.attendanceDate || operationalCalendarService.formatIstDate(),
+        attendanceDate,
         checkinAt: body.checkinAt || new Date().toISOString(),
         deviceId: body.deviceId || null,
         lat: body.lat ?? null,
@@ -318,6 +324,19 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
         actor: actorName,
         scope
       });
+      if (clientMutationId) {
+        const idempSvc = require('../../services/idempotencyService');
+        const store = deps.idempotencyStore || idempSvc.createPgIdempotencyStore({ db });
+        const out = await idempSvc.executeIdempotent({
+          scope: `staff_att_in:${String(staffId)}`,
+          key: String(clientMutationId),
+          payload: { staffId: String(staffId), attendanceDate, mode: 'checkin', deviceId: body.deviceId || null },
+          store,
+          handler: execPg
+        });
+        return sendSuccess(res, { attendance: out.data, idempotentReplay: out.replayed, persistenceMode: 'postgresql' }, out.replayed ? 200 : 201);
+      }
+      const record = await execPg();
       return sendSuccess(res, { attendance: record, persistenceMode: 'postgresql' }, 201);
     }
     const record = att.checkIn({
@@ -340,6 +359,9 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     if (!staffId) {
       return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
     }
+    const clientMutationId = (body && (body.clientMutationId || body.mutationId || body.idempotencyKey)) ||
+      (req && req.headers && (req.headers['idempotency-key'] || req.headers['x-idempotency-key'])) ||
+      null;
     if (body.photoBase64) {
       const staffAttendanceService = deps.staffAttendanceService || require('../../services/staffAttendanceService');
       const mediaUploadService = deps.mediaUploadService || require('../../services/mediaUploadService');
@@ -352,14 +374,17 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
         accuracyMeters: body.accuracyMeters ?? null,
         deviceId: body.deviceId || authContext.actor?.deviceId || null,
         outsideConfirmed: Boolean(body.outsideConfirmed),
+        clientMutationId,
+        idempotencyStore: deps.idempotencyStore || null,
         uploadPhotoFn: mediaUploadService.uploadToCloudinary
       });
       return sendSuccess(res, result);
     }
     if (usePg) {
-      const record = await wfPg.checkOut({
+      const attendanceDate = body.attendanceDate || operationalCalendarService.formatIstDate();
+      const execPg = async () => wfPg.checkOut({
         staffId,
-        attendanceDate: body.attendanceDate || operationalCalendarService.formatIstDate(),
+        attendanceDate,
         checkoutAt: body.checkoutAt || new Date().toISOString(),
         deviceId: body.deviceId || null,
         lat: body.lat ?? null,
@@ -370,6 +395,19 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
         actor: actorName,
         scope
       });
+      if (clientMutationId) {
+        const idempSvc = require('../../services/idempotencyService');
+        const store = deps.idempotencyStore || idempSvc.createPgIdempotencyStore({ db });
+        const out = await idempSvc.executeIdempotent({
+          scope: `staff_att_out:${String(staffId)}`,
+          key: String(clientMutationId),
+          payload: { staffId: String(staffId), attendanceDate, mode: 'checkout', deviceId: body.deviceId || null },
+          store,
+          handler: execPg
+        });
+        return sendSuccess(res, { attendance: out.data, idempotentReplay: out.replayed, persistenceMode: 'postgresql' });
+      }
+      const record = await execPg();
       return sendSuccess(res, { attendance: record, persistenceMode: 'postgresql' });
     }
     const record = att.checkOut({
@@ -440,6 +478,14 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
   if (method === 'POST' && subPath.startsWith('/staff/') && subPath.endsWith('/unlock')) {
     orgScopeService.assertPermission(scope, 'staff.manage');
     const staffId = decodeURIComponent(subPath.slice('/staff/'.length, -'/unlock'.length));
+    if (usePg && !scope.isSuperadmin) {
+      const stRes = await db.query('SELECT business_unit_id, city_id FROM public.staff WHERE id::text = $1 OR staff_code = $1 LIMIT 1', [staffId]);
+      const st = stRes.rows[0];
+      if (st) {
+        if (st.business_unit_id) orgScopeService.assertBusinessUnitAccess(scope, st.business_unit_id);
+        if (scope.role === 'city_manager') orgScopeService.assertCityAccess(scope, st.city_id, st.business_unit_id || null);
+      }
+    }
     const authService = deps.authService || require('../../services/authService');
     const result = await authService.unlockStaff({
       staffCodeOrId: staffId,
@@ -454,6 +500,15 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
   if (method === 'GET' && subPath.startsWith('/staff/') && subPath.endsWith('/history')) {
     orgScopeService.assertPermission(scope, 'workforce.staff.read');
     const staffId = decodeURIComponent(subPath.slice('/staff/'.length, -'/history'.length));
+    if (usePg && !scope.isSuperadmin) {
+      const stRes = await db.query('SELECT business_unit_id, city_id, zone_id FROM public.staff WHERE id::text = $1 OR staff_code = $1 LIMIT 1', [staffId]);
+      const st = stRes.rows[0];
+      if (st) {
+        if (st.business_unit_id) orgScopeService.assertBusinessUnitAccess(scope, st.business_unit_id);
+        if (scope.role === 'city_manager') orgScopeService.assertCityAccess(scope, st.city_id, st.business_unit_id || null);
+        if (scope.role === 'supervisor') orgScopeService.assertZoneAccess(scope, st.zone_id, { targetCityId: st.city_id || null, targetBusinessUnitId: st.business_unit_id || null });
+      }
+    }
     const staffPortalService = deps.staffPortalService || require('../../services/staffPortalService');
     const serviceCategory = query ? (query.get('serviceCategory') || null) : null;
     const dateFrom = query ? (query.get('dateFrom') || null) : null;
@@ -771,6 +826,14 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     const params = [];
     const where = [];
     if (staffId) { params.push(staffId); where.push(`sub.staff_id = $${params.length}`); }
+    if (!scope.isSuperadmin && scope.businessUnitIds && scope.businessUnitIds.size > 0) {
+      params.push(Array.from(scope.businessUnitIds));
+      where.push(`s.business_unit_id = ANY($${params.length}::uuid[])`);
+    }
+    if (!scope.isSuperadmin && scope.role === 'city_manager' && scope.cityIds && scope.cityIds.size > 0) {
+      params.push(Array.from(scope.cityIds));
+      where.push(`s.city_id = ANY($${params.length}::uuid[])`);
+    }
     const r = await db.query(
       `SELECT sub.*, s.name AS staff_name, s.staff_code
        FROM public.staff_weekly_off_substitutions sub
@@ -790,6 +853,10 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     if (!body.staffId || !body.originalOffDate || !body.substituteOffDate || !String(body.reason || '').trim()) {
       return sendError(res, 'staffId, originalOffDate, substituteOffDate, and reason are required', 400, 'VALIDATION_ERROR');
     }
+    const stRes = await db.query('SELECT id, business_unit_id, city_id FROM public.staff WHERE id = $1 LIMIT 1', [body.staffId]);
+    if (!stRes.rows[0]) return sendError(res, 'Staff not found', 404, 'NOT_FOUND');
+    if (stRes.rows[0].business_unit_id) orgScopeService.assertBusinessUnitAccess(scope, stRes.rows[0].business_unit_id);
+    if (scope.role === 'city_manager') orgScopeService.assertCityAccess(scope, stRes.rows[0].city_id, stRes.rows[0].business_unit_id || null);
     const ins = await db.query(
       `INSERT INTO public.staff_weekly_off_substitutions (
          staff_id, original_off_date, substitute_off_date, reason, authorized_by
@@ -814,9 +881,16 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     orgScopeService.assertPermission(scope, 'workforce.staff.read');
     if (!usePg) return sendSuccess(res, { sessions: [] });
     const businessUnitId = query && query.get('businessUnitId');
+    if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
     const params = [];
     const where = [];
-    if (businessUnitId) { params.push(businessUnitId); where.push(`ts.business_unit_id = $${params.length}`); }
+    if (businessUnitId) {
+      params.push(businessUnitId);
+      where.push(`ts.business_unit_id = $${params.length}`);
+    } else if (!scope.isSuperadmin && scope.businessUnitIds && scope.businessUnitIds.size > 0) {
+      params.push(Array.from(scope.businessUnitIds));
+      where.push(`ts.business_unit_id = ANY($${params.length}::uuid[])`);
+    }
     const r = await db.query(
       `SELECT ts.*,
               COALESCE((
@@ -875,6 +949,9 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     if (!body.staffId || !body.attendanceStatus) {
       return sendError(res, 'staffId and attendanceStatus are required', 400, 'VALIDATION_ERROR');
     }
+    const tsRes = await db.query('SELECT business_unit_id FROM public.training_sessions WHERE id = $1 LIMIT 1', [sessionId]);
+    if (!tsRes.rows[0]) return sendError(res, 'Training session not found', 404, 'NOT_FOUND');
+    orgScopeService.assertBusinessUnitAccess(scope, tsRes.rows[0].business_unit_id);
     const ins = await db.query(
       `INSERT INTO public.training_attendance (
          training_session_id, staff_id, attendance_status, marked_by, marked_at

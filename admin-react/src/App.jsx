@@ -27,7 +27,7 @@ function ModuleFallback() {
 
 function AccessDenied({ route }) {
   return (
-    <Card title="Access Restricted" subtitle="D-17 Role & Permission Enforcement">
+    <Card title="Access Restricted" subtitle="Permission Required">
       <p className="text-sm text-slate-600">
         Your current role does not have permission to access <strong>{route.title}</strong>.
       </p>

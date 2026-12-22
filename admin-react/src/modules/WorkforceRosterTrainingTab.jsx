@@ -251,7 +251,7 @@ export default function WorkforceRosterTrainingTab({ staffList = [] }) {
 
       <Card
         title="Training Sessions & Pay Treatment"
-        subtitle="Configure training days with paid_full, paid_half, unpaid, or stipend pay treatment."
+        subtitle="Configure training days with full pay, half pay, unpaid, or fixed stipend."
       >
         <div className="grid grid-cols-1 md:grid-cols-6 gap-3 mb-4">
           <select
@@ -285,10 +285,10 @@ export default function WorkforceRosterTrainingTab({ staffList = [] }) {
             onChange={(e) => setTrainForm((f) => ({ ...f, payTreatment: e.target.value }))}
             className="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
           >
-            <option value="paid_full">paid_full</option>
-            <option value="paid_half">paid_half</option>
-            <option value="unpaid">unpaid</option>
-            <option value="stipend">stipend</option>
+            <option value="paid_full">Paid Full</option>
+            <option value="paid_half">Paid Half</option>
+            <option value="unpaid">Unpaid</option>
+            <option value="stipend">Fixed Stipend</option>
           </select>
           <input
             type="number"
@@ -336,9 +336,9 @@ export default function WorkforceRosterTrainingTab({ staffList = [] }) {
                       onChange={(e) => setAttFormBySession((m) => ({ ...m, [ts.id]: { ...formState, status: e.target.value } }))}
                       className="px-2 py-1 border border-slate-300 rounded bg-white"
                     >
-                      <option value="attended">attended</option>
-                      <option value="absent">absent</option>
-                      <option value="excused">excused</option>
+                      <option value="attended">Attended</option>
+                      <option value="absent">Absent</option>
+                      <option value="excused">Excused</option>
                     </select>
                     <Button
                       size="xs"

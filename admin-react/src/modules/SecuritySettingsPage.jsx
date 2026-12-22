@@ -194,9 +194,9 @@ export default function SecuritySettingsPage() {
 
   if (!canManageAdminUsers && !canManageOrg) {
     return (
-      <Card title="Security & Settings Restricted" subtitle="D-17 Administrative Authorization">
+      <Card title="Security & Settings Restricted" subtitle="Permission Required">
         <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-900">
-          Your role does not have <code>admin.users.manage</code> or <code>org.bu.manage</code> permission.
+          Your current role does not have permission to manage security or organization settings.
         </div>
       </Card>
     );
@@ -207,23 +207,19 @@ export default function SecuritySettingsPage() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <PersistenceStatusPill persistenceMode={securityQuery.isError ? 'unavailable' : 'postgresql'} sourceLabel="POST /api" />
-          <StatusBadge label="Opaque Refs Only · No Tokens Exposed" tone="info" dot />
-          <StatusBadge label="D-17 Matrix: OWNER_APPROVED" tone="success" dot />
-        </div>
-        <Button size="sm" variant="secondary" onClick={() => queryClient.invalidateQueries({ queryKey: ['admin-security-overview'] })}>
-          Refresh Security
+        <PersistenceStatusPill persistenceMode={securityQuery.isError ? 'unavailable' : 'postgresql'} />
+        <Button size="sm" variant="secondary" icon="refresh" className="ml-auto" onClick={() => queryClient.invalidateQueries({ queryKey: ['admin-security-overview'] })}>
+          Refresh
         </Button>
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <KpiCard label="Active Sessions" value={activeSessions.length} hint="Opaque refs only" icon="devices" />
+        <KpiCard label="Active Sessions" value={activeSessions.length} hint="Active admin logins" icon="devices" />
         <KpiCard label="Trusted Devices" value={trustedDevices.length} hint={accountSecurity.currentDeviceRecognized ? 'Current device trusted' : 'Not yet recognized'} icon="verified_user" tone="success" />
-        <KpiCard label="Idle Timeout" value={`${accountSecurity.idleTimeoutMinutes ?? '—'} min`} hint={`Max TTL: ${accountSecurity.maxSessionHours ?? '—'} hrs`} icon="timer" />
-        <KpiCard label="Security Events" value={securityEvents.length} hint="Recent auth & device events" icon="security" />
+        <KpiCard label="Idle Timeout" value={`${accountSecurity.idleTimeoutMinutes ?? '—'} min`} hint={`Max session: ${accountSecurity.maxSessionHours ?? '—'} hrs`} icon="timer" />
+        <KpiCard label="Security Events" value={securityEvents.length} hint="Recent login & device activity" icon="security" />
       </div>
 
       <Tabs
@@ -231,10 +227,10 @@ export default function SecuritySettingsPage() {
         onChange={setActiveTab}
         tabs={[
           { id: 'sessions', label: 'Sessions & Devices', badge: activeSessions.length },
-          { id: 'roles', label: 'D-17 Role Matrix' },
-          { id: 'org', label: 'Organization Scope' },
-          { id: 'audit', label: 'Security & Audit Logs' },
-          { id: 'settings', label: 'Approved Settings' },
+          { id: 'roles', label: 'Role Matrix' },
+          { id: 'org', label: 'Organization' },
+          { id: 'audit', label: 'Audit Logs' },
+          { id: 'settings', label: 'Settings' },
         ]}
       />
 
@@ -242,7 +238,7 @@ export default function SecuritySettingsPage() {
         <div className="space-y-4">
           <Card
             title="Active Admin Sessions"
-            subtitle="Only opaque session references are displayed — session tokens, hashes, passwords, and PINs are never returned."
+            subtitle="Only masked session identifiers are displayed — passwords and access tokens are never shown."
             actions={
               <Button
                 size="sm"
@@ -267,7 +263,7 @@ export default function SecuritySettingsPage() {
                       <div className="text-[11px] text-slate-500">{s.browser || 'Browser'} · {s.os || 'OS'}</div>
                     </div>
                   )},
-                  { key: 'ref', label: 'Opaque Ref', render: (s) => <span className="font-mono text-xs">{s.sessionRef || '—'}</span> },
+                  { key: 'ref', label: 'Session ID', render: (s) => <span className="font-mono text-xs">{s.sessionRef || '—'}</span> },
                   { key: 'last', label: 'Last Activity (IST)', render: (s) => <span className="text-xs font-mono">{formatIstDateTime(s.lastActivityAt)}</span> },
                   { key: 'current', label: 'State', render: (s) => <StatusBadge label={s.isCurrent ? 'Current Session' : 'Active'} tone={s.isCurrent ? 'success' : 'info'} dot /> },
                   {
@@ -300,7 +296,7 @@ export default function SecuritySettingsPage() {
             <DataTable
               columns={[
                 { key: 'label', label: 'Device', render: (d) => <span className="font-medium text-slate-900">{d.deviceLabel || d.label || 'Trusted Device'}</span> },
-                { key: 'ref', label: 'Opaque Ref', render: (d) => <span className="font-mono text-xs">{d.deviceRef || d.id || '—'}</span> },
+                { key: 'ref', label: 'Device ID', render: (d) => <span className="font-mono text-xs">{d.deviceRef || d.id || '—'}</span> },
                 { key: 'seen', label: 'Last Seen (IST)', render: (d) => <span className="text-xs font-mono">{formatIstDateTime(d.lastUsedAt || d.lastSeenAt || d.updatedAt)}</span> },
                 { key: 'current', label: 'Status', render: (d) => <StatusBadge label={d.isCurrent ? 'This Device' : 'Trusted'} tone={d.isCurrent ? 'success' : 'neutral'} dot /> },
                 {
@@ -330,24 +326,24 @@ export default function SecuritySettingsPage() {
       {activeTab === 'roles' ? (
         <div className="space-y-4">
           <Card
-            title="Approved D-17 Seven-Role Matrix"
-            subtitle={`Current signed-in actor: ${user?.username || 'admin'} (${user?.role || 'unknown'}) · ${permissions.length} effective permissions`}
+            title="Admin Role & Access Matrix"
+            subtitle={`Signed in as ${user?.username || 'admin'} (${user?.role || 'unknown'}) · ${permissions.length} active permissions`}
           >
             <DataTable
               columns={[
-                { key: 'role', label: 'Canonical Role', render: (r) => <span className="font-mono text-xs font-semibold">{r.role}</span> },
+                { key: 'role', label: 'Role', render: (r) => <span className="font-mono text-xs font-semibold">{r.role}</span> },
                 { key: 'aliases', label: 'Aliases', render: (r) => <span className="text-xs text-slate-600">{r.aliases}</span> },
-                { key: 'boundary', label: 'Containment Boundary', render: (r) => <StatusBadge label={r.boundary} tone="info" /> },
-                { key: 'summary', label: 'Approved Responsibility', render: (r) => <span className="text-xs text-slate-700">{r.summary}</span> },
+                { key: 'boundary', label: 'Access Scope', render: (r) => <StatusBadge label={r.boundary} tone="info" /> },
+                { key: 'summary', label: 'Responsibilities', render: (r) => <span className="text-xs text-slate-700">{r.summary}</span> },
               ]}
               rows={D17_APPROVED_ROLE_SUMMARY}
               emptyTitle="No roles defined."
               keyField="role"
             />
           </Card>
-          <Card title="Admin Authentication & Scoped Provisioning" subtitle="Environment-managed credentials · PostgreSQL org scope">
+          <Card title="Admin Account Provisioning" subtitle="Centrally managed administrator credentials & branch access">
             <p className="text-xs text-slate-700 leading-relaxed">
-              Primary admin authentication remains strictly environment-managed (<code>.env</code>) with session &amp; device locks persisted via <code>GET /api/v1/auth/session</code>. Organizational scopes resolve from PostgreSQL via <code>GET /api/v1/org/business-units</code>.
+              Administrator login credentials are managed centrally by system configuration. Active sessions, trusted devices, and branch assignments can be reviewed and managed from this center.
             </p>
           </Card>
         </div>
@@ -357,7 +353,7 @@ export default function SecuritySettingsPage() {
         <div className="space-y-4">
           <Card
             title="Organization Scope Hierarchy"
-            subtitle="Business Unit → City → Zone → Team (D-17 gated by org.bu.manage / org.city.manage / org.zone.manage)"
+            subtitle="Business Unit → City → Zone → Team"
             actions={
               <div className="flex flex-wrap items-center gap-2">
                 <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
@@ -674,7 +670,7 @@ export default function SecuritySettingsPage() {
             />
           </Card>
 
-          <Card title="System Audit Logs" subtitle="PostgreSQL operational audit log">
+          <Card title="System Audit Logs" subtitle="Activity history across admin modules">
             {auditQuery.isError ? (
               <div className="p-4 rounded-xl border border-rose-200 bg-rose-50 text-sm text-rose-800">
                 Failed to load audit logs: {auditQuery.error?.message}
@@ -698,7 +694,7 @@ export default function SecuritySettingsPage() {
       ) : null}
 
       {activeTab === 'settings' ? (
-        <Card title="Approved Operational Settings" subtitle="Bounded safe controls backed by PostgreSQL app settings.">
+        <Card title="Operational Settings" subtitle="Configure system-wide operational defaults.">
           <div className="max-w-md space-y-4">
             <Input
               label="Auto-Verify Work Hours (1–720)"
@@ -709,8 +705,7 @@ export default function SecuritySettingsPage() {
               onChange={(e) => setAutoVerifyHours(e.target.value)}
             />
             <p className="text-xs text-slate-500">
-              Credential management remains restricted to server environment configuration (<code>.env</code>).
-              No destructive global reset controls are exposed here.
+              Administrator credential settings are managed centrally by system configuration.
             </p>
             <Button
               disabled={saveSettingsMutation.isPending}

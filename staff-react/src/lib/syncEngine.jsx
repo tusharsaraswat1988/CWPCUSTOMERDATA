@@ -81,6 +81,8 @@ export function SyncProvider({ children }) {
         attendance_checkout: '/api/v1/workforce/me/attendance/checkout',
         special_start: (item) => `/api/v1/bookings/special-jobs/${encodeURIComponent(item.payload?.jobId || item.payload?.id)}/start`,
         special_fail: (item) => `/api/v1/bookings/special-jobs/${encodeURIComponent(item.payload?.jobId || item.payload?.id)}/fail`,
+        solar_visit_complete: (item) => `/api/v1/workforce/me/solar-visits/${encodeURIComponent(item.payload?.visitId || item.payload?.id)}/complete`,
+        solar_visit_outcome: (item) => `/api/v1/workforce/me/solar-visits/${encodeURIComponent(item.payload?.visitId || item.payload?.id)}/outcome`,
       };
       for (const item of otherItems) {
         const target = routeMap[item.kind];
@@ -199,6 +201,7 @@ export function SyncProvider({ children }) {
         queryClient.invalidateQueries({ queryKey: ['staff-data'] });
         queryClient.invalidateQueries({ queryKey: ['staff-attendance'] });
         queryClient.invalidateQueries({ queryKey: ['staff-today-v1'] });
+        queryClient.invalidateQueries({ queryKey: ['staffSolarVisits'] });
       }
       return { synced: syncedCount, failed: failedCount };
     } finally {
@@ -228,9 +231,9 @@ export function SyncProvider({ children }) {
   }, [isAuthenticated, isOnline, flushQueue]);
 
   const executeOrQueue = useCallback(
-    async ({ kind, label, payload, onlineExecutor }) => {
+    async ({ kind, label, payload, onlineExecutor, clientMutationId: providedMutationId = null }) => {
       if (!staffId) throw new Error('Staff session required.');
-      const clientMutationId = createMutationId();
+      const clientMutationId = providedMutationId || createMutationId();
       const onlineNow = typeof navigator !== 'undefined' ? navigator.onLine : isOnline;
 
       if (onlineNow && typeof onlineExecutor === 'function') {

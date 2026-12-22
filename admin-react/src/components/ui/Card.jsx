@@ -27,10 +27,10 @@ export function KpiCard({ label, value, hint, icon, tone = 'blue' }) {
   };
   return (
     <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs flex items-start justify-between gap-3">
-      <div className="min-w-0">
-        <p className="text-xs font-medium text-slate-500 truncate">{label}</p>
-        <p className="text-2xl font-bold text-slate-900 mt-1 tracking-tight">{value}</p>
-        {hint && <p className="text-xs text-slate-500 mt-1 truncate">{hint}</p>}
+      <div className="min-w-0 flex-1">
+        <p className="text-xs font-medium text-slate-500 leading-snug">{label}</p>
+        <p className="text-2xl font-bold text-slate-900 mt-1 tracking-tight tabular-nums">{value}</p>
+        {hint && <p className="text-xs text-slate-500 mt-1 leading-snug">{hint}</p>}
       </div>
       {icon && (
         <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${toneClasses[tone] || toneClasses.blue}`}>

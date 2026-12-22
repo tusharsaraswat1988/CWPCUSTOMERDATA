@@ -1399,38 +1399,6 @@ async function deallocateBookingOperationalState({
         [bookingId, otherActiveDccBookingId, istToday]
       );
     } else {
-      // Stop matching active DCC subscriptions for this customer/vehicle
-      if (resolvedCustomerId) {
-        const subRes = resolvedVehicleId
-          ? await runner.query(
-              `UPDATE public.subscriptions s
-               SET status = 'stopped', stopped_at = CURRENT_TIMESTAMP, stopped_reason = $1, stopped_by = $2, updated_at = CURRENT_TIMESTAMP
-               FROM public.subscription_vehicles sv
-               WHERE sv.subscription_id = s.id
-                 AND sv.vehicle_id = $4
-                 AND s.customer_id = $3
-                 AND s.deleted_at IS NULL
-                 AND s.status = 'active'
-               RETURNING s.id`,
-              [reason, actor, resolvedCustomerId, resolvedVehicleId]
-            )
-          : await runner.query(
-              `UPDATE public.subscriptions
-               SET status = 'stopped', stopped_at = CURRENT_TIMESTAMP, stopped_reason = $1, stopped_by = $2, updated_at = CURRENT_TIMESTAMP
-               WHERE customer_id = $3 AND deleted_at IS NULL AND status = 'active'
-                 AND NOT EXISTS (
-                   SELECT 1 FROM public.bookings b2
-                   WHERE b2.id <> $4
-                     AND b2.customer_id = $3
-                     AND b2.status = 'active'
-                     AND ${ACTIVE_DCC_BOOKING_PREDICATE}
-                 )
-               RETURNING id`,
-              [reason, actor, resolvedCustomerId, bookingId]
-            );
-        stoppedSubscriptions = subRes.rowCount || 0;
-      }
-
       // Purge uncompleted auto_generated DCC daily jobs (never deletes completed/missed/car_not_available history)
       const purgeConditionDate = effDate > istToday ? effDate : istToday;
       const dateOp = effDate > istToday ? '>' : '>=';
@@ -1527,11 +1495,6 @@ async function deallocateDccVehicleOperationalState({
       const activeRes = await runner.query(
         `SELECT 1 FROM public.bookings b2
          WHERE b2.vehicle_id = $1 AND b2.status = 'active' AND ${ACTIVE_DCC_BOOKING_PREDICATE}
-         UNION ALL
-         SELECT 1 FROM public.subscription_vehicles sv
-         JOIN public.subscriptions s ON s.id = sv.subscription_id
-         WHERE sv.vehicle_id = $1 AND s.deleted_at IS NULL AND s.status = 'active'
-           AND s.service_category_id = 'daily_car_cleaning'
          LIMIT 1`,
         [vId]
       );
@@ -1635,14 +1598,6 @@ async function reconcileInactiveDccOperationalState(client = null) {
                  AND b2.status = 'active'
                  AND ${ACTIVE_DCC_BOOKING_PREDICATE}
              )
-             AND NOT EXISTS (
-               SELECT 1 FROM public.subscription_vehicles sv
-               JOIN public.subscriptions s ON s.id = sv.subscription_id
-               WHERE sv.vehicle_id = rs.vehicle_id
-                 AND s.deleted_at IS NULL
-                 AND s.status = 'active'
-                 AND s.service_category_id = 'daily_car_cleaning'
-             )
            )
          )`
     , [istToday]);
@@ -1697,14 +1652,6 @@ async function reconcileInactiveDccOperationalState(client = null) {
                WHERE b2.vehicle_id = dj.vehicle_id
                  AND b2.status = 'active'
                  AND ${ACTIVE_DCC_BOOKING_PREDICATE}
-             )
-             AND NOT EXISTS (
-               SELECT 1 FROM public.subscription_vehicles sv
-               JOIN public.subscriptions s ON s.id = sv.subscription_id
-               WHERE sv.vehicle_id = dj.vehicle_id
-                 AND s.deleted_at IS NULL
-                 AND s.status = 'active'
-                 AND s.service_category_id = 'daily_car_cleaning'
              )
            )
          )`,

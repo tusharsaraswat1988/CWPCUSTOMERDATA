@@ -113,8 +113,61 @@ async function executeIdempotent({ scope, key, payload, store, ttlMs = 24 * 60 *
   }
 }
 
+function createPgIdempotencyStore({ db } = {}) {
+  return {
+    async find({ scope, key }) {
+      if (!db || typeof db.isConfigured !== 'function' || !db.isConfigured()) return null;
+      const r = await db.query(
+        `SELECT scope, idempotency_key AS key, request_hash AS "requestHash",
+                status, response_status AS "responseStatus", response_body AS "responseBody",
+                expires_at AS "expiresAt"
+         FROM public.idempotency_keys
+         WHERE scope = $1 AND idempotency_key = $2 AND expires_at > CURRENT_TIMESTAMP
+         LIMIT 1`,
+        [String(scope), String(key)]
+      );
+      return r.rows[0] || null;
+    },
+    async save({ scope, key, requestHash, status, responseStatus, responseBody, expiresAt }) {
+      if (!db || typeof db.isConfigured !== 'function' || !db.isConfigured()) return null;
+      const existingRes = await db.query(
+        `SELECT request_hash FROM public.idempotency_keys WHERE scope = $1 AND idempotency_key = $2 LIMIT 1`,
+        [String(scope), String(key)]
+      );
+      if (existingRes.rows[0] && existingRes.rows[0].request_hash !== requestHash) {
+        const err = new Error('Idempotency key reused with a different request payload');
+        err.statusCode = 409;
+        err.code = 'IDEMPOTENCY_CONFLICT';
+        throw err;
+      }
+      const r = await db.query(
+        `INSERT INTO public.idempotency_keys (
+           scope, idempotency_key, request_hash, status, response_status, response_body, expires_at
+         ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::timestamptz)
+         ON CONFLICT (scope, idempotency_key) DO UPDATE SET
+           status = EXCLUDED.status,
+           response_status = EXCLUDED.response_status,
+           response_body = EXCLUDED.response_body,
+           expires_at = EXCLUDED.expires_at
+         RETURNING scope, idempotency_key AS key, request_hash AS "requestHash", status, response_status AS "responseStatus", response_body AS "responseBody", expires_at AS "expiresAt"`,
+        [
+          String(scope),
+          String(key),
+          requestHash,
+          status || 'completed',
+          responseStatus || 200,
+          JSON.stringify(responseBody === undefined ? null : responseBody),
+          expiresAt || new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+        ]
+      );
+      return r.rows[0] || null;
+    }
+  };
+}
+
 module.exports = {
   hashRequestPayload,
   createInMemoryIdempotencyStore,
+  createPgIdempotencyStore,
   executeIdempotent
 };

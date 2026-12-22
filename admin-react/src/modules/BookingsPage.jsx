@@ -397,6 +397,7 @@ export default function BookingsPage() {
   const [closurePreview, setClosurePreview] = useState(null);
   const [reserveTargetSlot, setReserveTargetSlot] = useState(null);
   const [reserveIdempotencyKey, setReserveIdempotencyKey] = useState('');
+  const [replaceOverrideConfirm, setReplaceOverrideConfirm] = useState(null);
   const [lastReservation, setLastReservation] = useState(null);
 
   const reserveSlotMutation = useMutation({
@@ -617,7 +618,7 @@ export default function BookingsPage() {
       }),
     onSuccess: (res) => {
       setEditError(null);
-      toast.success('Booking updated in PostgreSQL.');
+      toast.success('Booking updated.');
       queryClient.invalidateQueries({ queryKey: ['bookings'] });
       if (selectedBooking && res?.booking && selectedBooking.id === res.booking.id) {
         setSelectedBooking((prev) => ({ ...prev, ...res.booking }));
@@ -728,7 +729,7 @@ export default function BookingsPage() {
     mutationFn: (body) => restRequest('/api/v1/bookings/legacy-create', { method: 'POST', body }),
     onSuccess: () => {
       setCreateError(null);
-      toast.success('Booking created in PostgreSQL (server-side pricing applied).');
+      toast.success('Booking created.');
       queryClient.invalidateQueries({ queryKey: ['bookings'] });
       queryClient.invalidateQueries({ queryKey: ['unassigned-dcc-vehicles'] });
       setCreateOpen(false);
@@ -768,12 +769,7 @@ export default function BookingsPage() {
     },
     onError: (err, variables) => {
       if (err?.code === 'OVERRIDE_EXISTS' || err?.status === 409) {
-        const ok = window.confirm(
-          `An active override already exists for ${variables.date}. Replace the existing configuration?`
-        );
-        if (ok) {
-          saveDateOverrideMutation.mutate({ ...variables, confirmReplace: true });
-        }
+        setReplaceOverrideConfirm(variables);
         return;
       }
       toast.error(err?.message || 'Failed to save date override');
@@ -1108,21 +1104,13 @@ export default function BookingsPage() {
   }, [createForm.mode, selectedPackageObj, selectedServiceObj]);
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2.5 flex-wrap">
-            <h2 className="text-xl font-bold tracking-tight text-slate-900">Bookings Overview</h2>
-            <PersistenceStatusPill persistenceMode={bookingsPersistence} sourceLabel="bookings" />
-          </div>
-          <p className="text-sm text-slate-600 mt-1">
-            Bookings lifecycle, separated payment vs booking statuses, IST operational calendar, and unassigned dispatch queues.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <PersistenceStatusPill persistenceMode={bookingsPersistence} />
+        <div className="flex items-center gap-2 ml-auto">
           <Link href="/operations">
             <Button variant="secondary" icon="engineering">
-              Operations & DCC
+              Operations &amp; DCC
             </Button>
           </Link>
           {canManageBookings ? (
@@ -1154,7 +1142,7 @@ export default function BookingsPage() {
 
       {/* KPI Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <KpiCard label="Total Bookings" value={kpis.total} hint="PostgreSQL central bookings" icon="event_note" />
+        <KpiCard label="Total Bookings" value={kpis.total} hint="All recorded bookings" icon="event_note" />
         <KpiCard label="Active Bookings" value={kpis.active} hint="Currently live service schedules" icon="check_circle" tone="success" />
         <KpiCard
           label="Unpaid / Partial"
@@ -1262,8 +1250,8 @@ export default function BookingsPage() {
       {activeTab === 'calendar' ? (
         <div className="space-y-4">
           <Card
-            title={`IST Operational Calendar — ${calendarDate}`}
-            subtitle="Asia/Kolkata calendar dates (+05:30). Inspect scheduled non-DCC jobs & active recurring contracts."
+            title={`Operational Calendar — ${calendarDate}`}
+            subtitle="Dates shown in IST. Inspect scheduled service jobs & active recurring contracts."
             actions={
               <div className="flex items-center gap-2 flex-wrap">
                 <Button
@@ -2867,8 +2855,8 @@ export default function BookingsPage() {
       <Dialog
         open={createOpen}
         onClose={() => setCreateOpen(false)}
-        title="Create Central Booking"
-        subtitle="Creates a customer booking & package entitlements (schedule individual service visits afterward). Server-side catalog pricing and initial payment status (unpaid) enforced automatically."
+        title="New Booking"
+        subtitle="Creates a booking and issues package entitlements. Catalogue pricing and initial unpaid status are applied automatically."
         size="lg"
         footer={
           <>
@@ -3015,9 +3003,16 @@ export default function BookingsPage() {
             const filteredPackages = packages.filter((p) => {
               if (p.is_active === false || p.status === 'retired') return false;
               const items = Array.isArray(p.items) ? p.items : [];
-              const hasSolar = Boolean(p.includes_solar || items.some((it) => it.service_category === 'solar'));
-              const hasCar = Boolean(p.includes_car || p.includes_dcc || items.some((it) => ['dcc', 'car_wash', 'detailing'].includes(it.service_category)));
-              return isSolarAsset ? hasSolar : (hasCar || !hasSolar);
+              const versions = Array.isArray(p.versions) ? p.versions : [];
+              const hasSolar = Boolean(
+                p.includes_solar ||
+                  p.asset_type === 'solar' ||
+                  p.category === 'solar' ||
+                  items.some((it) => it.service_category === 'solar' || it.category === 'solar') ||
+                  versions.some((v) => v?.pricing_json?.assetType === 'solar') ||
+                  /\bsolar\b/i.test(p.name || '')
+              );
+              return isSolarAsset ? hasSolar : !hasSolar;
             });
             const filteredServices = services.filter((s) => {
               if (s.is_active === false) return false;
@@ -3173,6 +3168,34 @@ export default function BookingsPage() {
         consumable={historyModalTarget?.consumable}
         onClose={() => setHistoryModalTarget(null)}
       />
+
+      <Dialog
+        open={Boolean(replaceOverrideConfirm)}
+        onClose={() => setReplaceOverrideConfirm(null)}
+        title="Replace Existing Date Override?"
+        subtitle={`An active operating-hours override already exists for ${replaceOverrideConfirm?.date || ''}.`}
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setReplaceOverrideConfirm(null)}>Cancel</Button>
+            <Button
+              variant="primary"
+              loading={saveDateOverrideMutation.isPending}
+              onClick={() => {
+                const vars = replaceOverrideConfirm;
+                setReplaceOverrideConfirm(null);
+                if (vars) saveDateOverrideMutation.mutate({ ...vars, confirmReplace: true });
+              }}
+            >
+              Replace Override
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm text-slate-700">
+          Replacing this override will overwrite the custom hours or closure previously saved for this date.
+        </p>
+      </Dialog>
     </div>
   );
 }

@@ -154,17 +154,87 @@ export async function loadAuthorizedRoster(staffId) {
 export async function clearRosterCacheOnLogout(staffId) {
   const db = await openDb().catch(() => null);
   if (!db) {
-    if (staffId) memoryFallback.roster.delete(normalizeStaffKey(staffId));
-    else memoryFallback.roster.clear();
+    if (staffId) {
+      const k = normalizeStaffKey(staffId);
+      memoryFallback.roster.delete(k);
+      memoryFallback.roster.delete(`SOLAR:${k}`);
+    } else {
+      memoryFallback.roster.clear();
+    }
     return;
   }
   /** @type {Promise<void>} */
   return new Promise((resolve) => {
     const tx = db.transaction(STORE_ROSTER, 'readwrite');
-    if (staffId) tx.objectStore(STORE_ROSTER).delete(normalizeStaffKey(staffId));
-    else tx.objectStore(STORE_ROSTER).clear();
+    if (staffId) {
+      const k = normalizeStaffKey(staffId);
+      tx.objectStore(STORE_ROSTER).delete(k);
+      tx.objectStore(STORE_ROSTER).delete(`SOLAR:${k}`);
+    } else {
+      tx.objectStore(STORE_ROSTER).clear();
+    }
     tx.oncomplete = () => resolve();
     tx.onerror = () => resolve();
+  });
+}
+
+export async function saveAuthorizedSolarVisits(staffId, visits) {
+  const staffKey = normalizeStaffKey(staffId);
+  if (!staffKey) return [];
+  const cleanVisits = (Array.isArray(visits) ? visits : []).map((v) => ({
+    id: v.id,
+    contract_id: v.contract_id,
+    contract_visit_number: v.contract_visit_number,
+    scheduled_date: v.scheduled_date,
+    scheduled_time: v.scheduled_time,
+    work_status: v.work_status,
+    rescheduled_from_date: v.rescheduled_from_date || null,
+    reschedule_reason: v.reschedule_reason || null,
+    outcome_notes: v.outcome_notes || null,
+    completed_at: v.completed_at || null,
+    contract_number: v.contract_number || '',
+    panel_count_snapshot: v.panel_count_snapshot ?? null,
+    customer_name: v.customer_name || 'Solar Customer',
+    customer_phone: v.customer_phone || '',
+    site_label: v.site_label || '',
+    current_panel_count: v.current_panel_count ?? null,
+    kw_load: v.kw_load ?? null,
+    location_label: v.location_label || '',
+    address_text: v.address_text || '',
+    google_maps_url: v.google_maps_url || '',
+  }));
+  const record = {
+    staffKey: `SOLAR:${staffKey}`,
+    visits: cleanVisits,
+    cachedAt: new Date().toISOString(),
+  };
+  const db = await openDb().catch(() => null);
+  if (!db) {
+    memoryFallback.roster.set(record.staffKey, record);
+    return cleanVisits;
+  }
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_ROSTER, 'readwrite');
+    tx.objectStore(STORE_ROSTER).put(record);
+    tx.oncomplete = () => resolve(cleanVisits);
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function loadAuthorizedSolarVisits(staffId) {
+  const staffKey = normalizeStaffKey(staffId);
+  if (!staffKey) return null;
+  const key = `SOLAR:${staffKey}`;
+  const db = await openDb().catch(() => null);
+  if (!db) {
+    const rec = memoryFallback.roster.get(key);
+    return rec ? rec.visits : null;
+  }
+  return new Promise((resolve) => {
+    const tx = db.transaction(STORE_ROSTER, 'readonly');
+    const req = tx.objectStore(STORE_ROSTER).get(key);
+    req.onsuccess = () => resolve(req.result?.visits || null);
+    req.onerror = () => resolve(null);
   });
 }
 

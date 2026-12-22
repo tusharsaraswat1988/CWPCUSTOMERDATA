@@ -623,7 +623,7 @@ export function TimePicker({
           className={`${open ? 'block' : 'hidden'} rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xl text-slate-900`}
         >
           <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-2">
-            Time (IST · Asia/Kolkata)
+            Time (IST)
           </div>
 
           <div className={`grid ${includeSeconds ? 'grid-cols-4' : 'grid-cols-3'} gap-2 mb-3`}>

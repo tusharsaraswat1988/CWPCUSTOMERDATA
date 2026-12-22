@@ -1,39 +1,25 @@
 import React from 'react';
 import { Button, Card, StatusBadge } from './ui';
 
-export function PersistenceStatusPill({ persistenceMode = 'unknown', sourceLabel = 'PG /api' }) {
+export function PersistenceStatusPill({ persistenceMode = 'unknown' }) {
   if (persistenceMode === 'postgresql') {
-    return (
-      <StatusBadge
-        label={`PostgreSQL (${sourceLabel})`}
-        tone="success"
-        dot
-      />
-    );
+    return null;
   }
   if (persistenceMode === 'unavailable') {
     return (
       <StatusBadge
-        label="Database Unavailable"
+        label="Service Unavailable"
         tone="danger"
         dot
       />
     );
   }
-  return (
-    <StatusBadge
-      label="Pending Integration"
-      tone="warning"
-      dot
-    />
-  );
+  return null;
 }
 
 export function NotIntegratedNotice({
-  title = 'PostgreSQL Integration Pending',
-  migrationId = '052–054',
-  description = 'This capability currently uses an in-memory Phase 3–7 engine and is awaiting PostgreSQL migration execution and repository wiring.',
-  endpoints = [],
+  title = 'Feature Setup Pending',
+  description = 'This capability is awaiting business policy configuration before it can be enabled.',
   tone = 'warning',
 }) {
   const palette =
@@ -49,41 +35,29 @@ export function NotIntegratedNotice({
     >
       <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
         <div className="flex items-center gap-2">
-          <span className="material-symbols-outlined text-[20px]">database_off</span>
+          <span className="material-symbols-outlined text-[20px]">info</span>
           <h4 className="font-semibold text-sm">{title}</h4>
         </div>
-        <StatusBadge label={`Not Integrated (${migrationId})`} tone={tone === 'danger' ? 'danger' : 'warning'} dot />
+        <StatusBadge label="Pending Setup" tone={tone === 'danger' ? 'danger' : 'warning'} dot />
       </div>
       <p className="text-xs leading-relaxed opacity-90">{description}</p>
-      {endpoints.length > 0 ? (
-        <div className="mt-2.5 flex flex-wrap gap-1.5">
-          {endpoints.map((ep) => (
-            <code
-              key={ep}
-              className="text-[11px] font-mono bg-white/80 border border-amber-300/70 px-2 py-0.5 rounded-md"
-            >
-              {ep}
-            </code>
-          ))}
-        </div>
-      ) : null}
     </div>
   );
 }
 
-export function DatabaseUnavailableCard({ title = 'Database Persistence Unavailable', onRetry }) {
+export function DatabaseUnavailableCard({ title = 'Service Temporarily Unavailable', onRetry }) {
   return (
     <Card
       title={title}
-      subtitle="PostgreSQL connection is currently unavailable"
+      subtitle="Live records could not be loaded"
       actions={onRetry ? <Button variant="secondary" size="sm" onClick={onRetry}>Retry</Button> : null}
     >
       <div className="flex items-start gap-3 text-sm text-rose-800 bg-rose-50 border border-rose-200 rounded-xl p-4">
         <span className="material-symbols-outlined text-[20px] mt-0.5">cloud_off</span>
         <div>
-          <p className="font-medium">Live PostgreSQL records could not be loaded (`persistenceMode: unavailable`).</p>
+          <p className="font-medium">Unable to connect to live records right now.</p>
           <p className="text-xs text-rose-700 mt-1">
-            No fabricated counts or fallback records are shown. Check database configuration and retry.
+            Please check your connection and click Retry.
           </p>
         </div>
       </div>

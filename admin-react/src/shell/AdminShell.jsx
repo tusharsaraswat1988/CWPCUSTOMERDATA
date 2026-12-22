@@ -126,13 +126,26 @@ export function AdminShell({ activeRoute, children }) {
       ]);
       const customers = canSearchCustomers
         ? (custRes.customers || custRes.data || [])
-            .filter((c) => `${c.name || ''} ${c.phone || ''} ${c.vehicleNo || ''}`.toLowerCase().includes(clean))
+            .map((c) => {
+              const name = c.customerName || c.name || c.full_name || 'Unnamed Customer';
+              const phone = c.phone || c.customerNumber || c.customer_phone || '—';
+              const regList = Array.isArray(c.vehicles)
+                ? c.vehicles.map((v) => v?.registrationNo || v?.registration_no || '').filter(Boolean)
+                : [];
+              const vehicleText = regList.length > 0
+                ? regList.join(', ')
+                : (c.vehicleNo || (c.vehicle && c.vehicle !== '—' ? String(c.vehicle) : '') || 'No vehicle');
+              return { raw: c, name, phone, vehicleText };
+            })
+            .filter(({ raw, name, phone, vehicleText }) =>
+              `${name} ${phone} ${vehicleText} ${raw.customerCode || raw.customer_code || ''}`.toLowerCase().includes(clean)
+            )
             .slice(0, 6)
-            .map((c) => ({
-              id: `cust-${c.id}`,
+            .map(({ raw, name, phone, vehicleText }) => ({
+              id: `cust-${raw.id}`,
               type: 'Customer',
-              title: c.name || 'Unnamed Customer',
-              subtitle: `${c.phone || '—'} · ${c.vehicleNo || 'No vehicle'}`,
+              title: name,
+              subtitle: `${phone} · ${vehicleText}`,
               href: '/customers',
             }))
         : [];
@@ -167,6 +180,12 @@ export function AdminShell({ activeRoute, children }) {
 
   return (
     <div className="min-h-dvh flex bg-[#F5F7FB] text-slate-900">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-4 focus:py-2 focus:rounded-xl focus:bg-[#0E141B] focus:text-white focus:text-xs focus:font-semibold"
+      >
+        Skip to content
+      </a>
       {/* Mobile backdrop */}
       {sidebarOpen && (
         <div
@@ -263,11 +282,11 @@ export function AdminShell({ activeRoute, children }) {
           <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-white/5 text-[11px] text-slate-300">
             <span className="inline-flex items-center gap-1.5 truncate">
               <span className="w-1.5 h-1.5 rounded-full bg-[#05EAF5] shrink-0" />
-              {!sidebarCollapsed && <span className="truncate">Admin V2 · IST</span>}
+              {!sidebarCollapsed && <span className="truncate">CWP Operations · IST</span>}
             </span>
             {!sidebarCollapsed && (
               <a href="/" className="text-[#05EAF5] hover:underline shrink-0">
-                Site
+                Public Site
               </a>
             )}
           </div>
@@ -366,17 +385,16 @@ export function AdminShell({ activeRoute, children }) {
         </header>
 
         {/* Page Header + Body */}
-        <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">
+        <main id="main-content" className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">
           {activeRoute && (
             <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h1 className="text-xl font-bold text-slate-900 tracking-tight">{activeRoute.title}</h1>
                 <p className="text-xs text-slate-500 mt-0.5">{activeRoute.subtitle}</p>
               </div>
-              <StatusBadge
-                label={activeRoute.id === 'not-found' ? '404 Not Found' : 'Live Operations'}
-                tone={activeRoute.id === 'not-found' ? 'warning' : 'cyan'}
-              />
+              {activeRoute.id === 'not-found' ? (
+                <StatusBadge label="404 Not Found" tone="warning" />
+              ) : null}
             </div>
           )}
           {children}
@@ -429,7 +447,7 @@ export function AdminShell({ activeRoute, children }) {
         open={notificationsOpen}
         onClose={() => setNotificationsOpen(false)}
         title="Notifications"
-        subtitle={`${unreadCount} unread · Scoped to your authorized org boundary`}
+        subtitle={`${unreadCount} unread · Filtered to your assigned branches`}
         widthClass="max-w-md"
         footer={
           <div className="w-full flex items-center justify-between gap-2">

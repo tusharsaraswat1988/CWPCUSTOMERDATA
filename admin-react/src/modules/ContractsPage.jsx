@@ -344,7 +344,7 @@ export default function ContractsPage() {
         body,
       }),
     onSuccess: (res) => {
-      toast.success('Contract state updated in PostgreSQL.');
+      toast.success('Contract updated.');
       queryClient.invalidateQueries({ queryKey: ['bookings'] });
       queryClient.invalidateQueries({ queryKey: ['consumables-watchlist'] });
       if (res?.booking && selectedContract?.id === res.booking.id) {
@@ -481,21 +481,13 @@ export default function ContractsPage() {
   const timelineEvents = customerTimelineQuery.data?.timeline || customerTimelineQuery.data?.events || [];
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2.5 flex-wrap">
-            <h2 className="text-xl font-bold tracking-tight text-slate-900">Contracts Overview</h2>
-            <PersistenceStatusPill persistenceMode={persistenceMode} sourceLabel="bookings + booking_consumables" />
-          </div>
-          <p className="text-sm text-slate-600 mt-1">
-            Customer packages, visit-credit balances, independent frequency & validity, add-ons, and Solar AMC visibility.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <PersistenceStatusPill persistenceMode={persistenceMode} />
+        <div className="flex flex-wrap items-center gap-2 ml-auto">
           <Link href={buildDrillDownHref('/bookings', {})}>
             <Button variant="secondary" icon="event_note">
-              Bookings & Calendar
+              Bookings &amp; Calendar
             </Button>
           </Link>
           {canManageBookings ? (
@@ -524,7 +516,7 @@ export default function ContractsPage() {
       />
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <KpiCard label="Active Contracts" value={contractKpis.activeCount} hint="All persisted plans & packs" icon="description" tone="success" />
+        <KpiCard label="Active Contracts" value={contractKpis.activeCount} hint="Active service plans & packs" icon="description" tone="success" />
         <KpiCard
           label="Available Visit Credits"
           value={contractKpis.visitPackCreditsRemaining}
@@ -555,9 +547,9 @@ export default function ContractsPage() {
         ariaLabel="Contracts and entitlements tabs"
         tabs={[
           { id: 'contracts', label: 'Contracts & Balances', icon: 'assignment', badge: filteredContracts.length },
-          { id: 'watchlist', label: 'Due Credits & Renewals', icon: 'notifications_active', badge: watchlistItems.length + dueConsumables.length },
-          { id: 'lifecycle', label: 'Contract Lifecycle & Solar AMC', icon: 'account_balance_wallet' },
-          { id: 'solar_ops', label: 'Solar Quotes & Visits', icon: 'solar_power' },
+          { id: 'watchlist', label: 'Renewals & Credits', icon: 'notifications_active', badge: watchlistItems.length + dueConsumables.length },
+          { id: 'lifecycle', label: 'DCC Lifecycle', icon: 'account_balance_wallet' },
+          { id: 'solar_ops', label: 'Solar Contracts & Visits', icon: 'solar_power' },
         ]}
       />
 
@@ -717,7 +709,7 @@ export default function ContractsPage() {
         <div className="space-y-6">
           <Card
             title="Contract Renewal & Expiry Watchlist"
-            subtitle="Active contracts nearing end_date or needing follow-up from PostgreSQL bookings."
+            subtitle="Active contracts nearing expiry or requiring follow-up."
           >
             <DataTable
               columns={[
@@ -761,8 +753,8 @@ export default function ContractsPage() {
           </Card>
 
           <Card
-            title="Due Non-DCC Visit-Credit Consumables"
-            subtitle="Persisted package consumables (`booking_consumables`) with remaining credits due within 14 days."
+            title="Due Visit-Credit Packages"
+            subtitle="Package visits with remaining credits due within 14 days."
             actions={
               canManageBookings ? (
                 <Link href={buildDrillDownHref('/bookings', { tab: 'calendar' })}>
@@ -821,13 +813,11 @@ export default function ContractsPage() {
         <div className="space-y-4">
           {v1ContractsQuery.isError && v1ContractsQuery.error?.status === 503 ? (
             <NotIntegratedNotice
-              title="Contracts & Solar AMC Persistence Unavailable (503)"
-              migrationId="PostgreSQL 503"
-              description="The canonical /api/v1/contracts service returned 503 Service Unavailable. Check PostgreSQL migrations and connection."
-              endpoints={['/api/v1/contracts']}
+              title="Contracts Service Temporarily Unavailable"
+              description="Live contract records could not be loaded right now. Please try again shortly."
             />
           ) : v1ContractsQuery.isError ? (
-            <Card title="Canonical Contracts & Solar AMC">
+            <Card title="Active Contracts & Solar AMC">
               <div className="p-4 rounded-xl border border-rose-200 bg-rose-50 text-sm text-rose-800">
                 Failed to load contracts: {v1ContractsQuery.error?.message}
               </div>
@@ -835,7 +825,7 @@ export default function ContractsPage() {
           ) : (
             <div className="space-y-4">
               <Card
-                title="Canonical Contracts & DCC Renewal Lifecycle"
+                title="DCC Contracts & Renewal Lifecycle"
                 subtitle="Monthly anniversary cycles, 26-credit entitlements, auto-renew controls, and renewal failures"
                 actions={
                   canManageContracts ? (
@@ -846,7 +836,7 @@ export default function ContractsPage() {
                         loading={cutoverDryRunMutation.isPending}
                         onClick={() => cutoverDryRunMutation.mutate()}
                       >
-                        Cutover Dry-Run
+                        Preview Cutover
                       </Button>
                       <Button
                         size="sm"
@@ -1040,7 +1030,7 @@ export default function ContractsPage() {
                 ]}
                 rows={v1ContractsQuery.data?.contracts || []}
                 loading={v1ContractsQuery.isLoading}
-                emptyTitle="No canonical contracts found in /api/v1/contracts"
+                emptyTitle="No contracts found"
                 keyField="id"
               />
             </Card>
@@ -1219,10 +1209,10 @@ export default function ContractsPage() {
             {/* Canonical Entitlement Accounts (/api/v1/catalogue/entitlements/customer/:id) */}
             <div className="space-y-2">
               <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                Customer Entitlement Ledger (/api/v1/catalogue/entitlements)
+                Customer Entitlement Ledger
               </p>
               {customerEntitlementsQuery.isLoading ? (
-                <p className="text-xs text-slate-500">Loading canonical entitlement accounts…</p>
+                <p className="text-xs text-slate-500">Loading entitlement accounts…</p>
               ) : customerEntitlementsQuery.isError ? (
                 <p className="text-xs text-slate-500">
                   Entitlement ledger unavailable: {customerEntitlementsQuery.error?.message}
@@ -1233,7 +1223,7 @@ export default function ContractsPage() {
                   customerEntitlementsQuery.data?.entitlements ||
                   [];
                 if (accounts.length === 0) {
-                  return <p className="text-xs text-slate-500">No canonical entitlement accounts recorded for this customer.</p>;
+                  return <p className="text-xs text-slate-500">No entitlement accounts recorded for this customer.</p>;
                 }
                 return (
                   <div className="space-y-1.5">
@@ -1258,13 +1248,13 @@ export default function ContractsPage() {
 
             {/* Per-Service Consumables Breakdown */}
             <div className="space-y-2">
-              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Itemized Service Consumables (`booking_consumables`)</p>
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Itemized Service Consumables</p>
               {!canReadCustomers ? (
-                <p className="text-xs text-slate-500">CRM customer read permission required to view itemized customer profile ledger.</p>
+                <p className="text-xs text-slate-500">Customer access permission required to view itemized customer profile ledger.</p>
               ) : customerProfileQuery.isLoading ? (
                 <p className="text-xs text-slate-500">Loading consumables ledger…</p>
               ) : selectedCustomerConsumables.length === 0 ? (
-                <p className="text-xs text-slate-500">No sub-item consumable rows recorded.</p>
+                <p className="text-xs text-slate-500">No itemized consumable rows recorded.</p>
               ) : (
                 <div className="space-y-1.5">
                   {selectedCustomerConsumables.map((c) => {

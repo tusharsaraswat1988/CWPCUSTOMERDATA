@@ -8,7 +8,7 @@ import {
   StatusBadge,
   useToast,
 } from '../components/ui';
-import { formatCurrency, formatIstDate, restRequest } from '../lib/apiClient';
+import { formatCurrency, formatIstDate, getCsrfToken, restRequest } from '../lib/apiClient';
 import { useAuth } from '../lib/authContext';
 import { formatIstDateDisplay, formatIstDateTime } from '../lib/dateTime';
 
@@ -281,7 +281,7 @@ export const REPORT_DEFINITIONS = [
     supportsBu: false,
     supportsCity: false,
     supportsDateRange: false,
-    rowLimitNote: 'Server-scoped staff directory (D-18 safe)',
+    rowLimitNote: 'Up to 250 staff profiles (non-payroll)',
     fetchRows: async () => {
       const res = await restRequest('/api/v1/workforce/staff');
       return Array.isArray(res?.staff) ? res.staff : [];
@@ -317,7 +317,7 @@ export const REPORT_DEFINITIONS = [
       { key: 'amount', label: 'Amount (INR)', accessor: (r) => Number(r.amount || 0) },
       { key: 'payment_mode', label: 'Mode', accessor: (r) => r.payment_mode || '—' },
       { key: 'verification_status', label: 'Verification', accessor: (r) => r.verification_status || '—' },
-      { key: 'reference_number', label: 'Ref #', accessor: (r) => r.reference_number || '—' },
+      { key: 'reference_number', label: 'Ref #', accessor: (r) => r.reference_no || r.reference_number || '—' },
     ],
   },
   {
@@ -357,7 +357,7 @@ export const REPORT_DEFINITIONS = [
     supportsBu: true,
     supportsCity: false,
     supportsDateRange: false,
-    rowLimitNote: 'Live PostgreSQL aggregate (BU/City-scoped)',
+    rowLimitNote: 'Branch-scoped receivables summary',
     fetchRows: async ({ buId }) => {
       const sp = new URLSearchParams();
       if (buId) sp.set('businessUnitId', buId);
@@ -375,15 +375,15 @@ export const REPORT_DEFINITIONS = [
   },
   {
     id: 'payroll_runs',
-    category: 'Payroll (D-18 Restricted)',
+    category: 'Payroll (Restricted)',
     title: 'Payroll Runs Summary',
-    description: 'Payroll calculation runs & settlement status (strictly D-18 restricted).',
+    description: 'Payroll calculation runs & settlement status.',
     permission: 'workforce.payroll.view',
     endpoint: '/api/v1/payroll/runs',
     supportsBu: true,
     supportsCity: false,
     supportsDateRange: false,
-    rowLimitNote: 'Restricted to D-18 payroll-authorized roles only',
+    rowLimitNote: 'Restricted to authorized payroll roles',
     fetchRows: async ({ buId }) => {
       const sp = new URLSearchParams();
       if (buId) sp.set('businessUnitId', buId);
@@ -418,6 +418,8 @@ export default function ReportsPage() {
   const [endDate, setEndDate] = useState(todayIst);
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [exportMeta, setExportMeta] = useState(null);
   const [error, setError] = useState('');
   const [lastFetchedAt, setLastFetchedAt] = useState('');
   const [orgLoaded, setOrgLoaded] = useState(false);
@@ -458,33 +460,81 @@ export default function ReportsPage() {
     }
   };
 
-  const exportCsv = () => {
-    if (!activeReport || rows.length === 0) {
-      toast.error('Run the report first so there are rows to export.');
-      return;
+  const exportCsv = async () => {
+    if (!activeReport || exporting) return;
+    setExporting(true);
+    setError('');
+    try {
+      const headers = { 'Content-Type': 'application/json' };
+      const csrf = getCsrfToken();
+      if (csrf) headers['X-CSRF-Token'] = csrf;
+
+      const body = {
+        reportId: activeReport.id,
+        format: 'csv',
+        ...(activeReport.supportsBu && buId ? { businessUnitId: buId } : {}),
+        ...(activeReport.supportsCity && cityId ? { cityId } : {}),
+        ...(activeReport.supportsDateRange && startDate ? { startDate } : {}),
+        ...(activeReport.supportsDateRange && endDate ? { endDate } : {}),
+      };
+
+      const res = await fetch('/api/v1/reports/export', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers,
+        body: JSON.stringify(body),
+      });
+
+      if (!res.ok) {
+        let errMsg = `Export failed (${res.status})`;
+        try {
+          const errJson = await res.json();
+          errMsg = errJson?.error?.message || errJson?.error || errMsg;
+        } catch { /* ignore */ }
+        throw new Error(errMsg);
+      }
+
+      const rowCount = Number(res.headers.get('X-Report-Row-Count') || 0);
+      const totalMatched = Number(res.headers.get('X-Report-Total-Matched') || rowCount);
+      const pagesFetched = Number(res.headers.get('X-Report-Pages-Fetched') || 0);
+      const truncated = res.headers.get('X-Report-Truncated') === 'true';
+      const maxRows = Number(res.headers.get('X-Report-Max-Rows') || 10000);
+
+      const disposition = res.headers.get('Content-Disposition') || '';
+      const fnMatch = disposition.match(/filename="([^"]+)"/i);
+      const safeFilename = fnMatch ? fnMatch[1] : buildSafeCsvFilename(activeReport.id, todayIst);
+
+      const csvText = await res.text();
+      const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = safeFilename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+
+      setExportMeta({ rowCount, totalMatched, pagesFetched, truncated, maxRows, filename: safeFilename });
+      if (truncated) {
+        toast.info(`Exported ${rowCount} of ${totalMatched} rows (bounded cap ${maxRows} reached).`);
+      } else {
+        toast.success(`Exported complete CSV (${rowCount} row(s) across ${pagesFetched || 1} page(s)).`);
+      }
+    } catch (err) {
+      const msg = err?.message || 'Failed to export CSV.';
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setExporting(false);
     }
-    const headers = activeReport.columns.map((c) => sanitizeCsvCell(c.label)).join(',');
-    const body = rows
-      .map((row) => activeReport.columns.map((c) => sanitizeCsvCell(c.accessor(row))).join(','))
-      .join('\r\n');
-    const csvContent = `${headers}\r\n${body}`;
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = buildSafeCsvFilename(activeReport.id, todayIst);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-    toast.success(`Exported ${rows.length} row(s) to CSV`);
   };
 
   if (authorizedReports.length === 0) {
     return (
-      <Card title="Reports & Export Hub" subtitle="D-17 Role & Permission Enforcement">
+      <Card title="Reports & Exports" subtitle="Permission Required">
         <p className="text-sm text-slate-600">
-          Your current role does not have permission to view any operational or financial reports.
+          Your current role does not have permission to view operational or financial reports.
         </p>
       </Card>
     );
@@ -497,22 +547,14 @@ export default function ReportsPage() {
   }));
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Reports &amp; Export Hub</h1>
-          <p className="text-sm text-slate-500 mt-0.5">
-            Canonical PostgreSQL-backed operational, CRM, finance, and D-18 payroll reports (Asia/Kolkata).
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button variant="secondary" icon="play_arrow" onClick={runReport} loading={loading}>
-            Run Report
-          </Button>
-          <Button variant="primary" icon="download" onClick={exportCsv} disabled={loading || rows.length === 0}>
-            Export CSV
-          </Button>
-        </div>
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <Button variant="secondary" icon="play_arrow" onClick={runReport} loading={loading}>
+          Preview Report
+        </Button>
+        <Button variant="primary" icon="download" onClick={exportCsv} loading={exporting} disabled={loading || !activeReport}>
+          Export CSV
+        </Button>
       </div>
 
       {/* Report Selector & Scope Filters */}
@@ -524,6 +566,7 @@ export default function ReportsPage() {
             onChange={(e) => {
               setSelectedReportId(e.target.value);
               setRows([]);
+              setExportMeta(null);
               setError('');
             }}
             className="lg:col-span-2"
@@ -569,27 +612,39 @@ export default function ReportsPage() {
               <StatusBadge label={activeReport.category} tone="info" />
               <span>{activeReport.description}</span>
             </div>
-            <div className="flex items-center gap-3">
-              <span className="font-mono text-[11px] text-slate-500">{activeReport.endpoint}</span>
-              <span>· {activeReport.rowLimitNote}</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span>Preview: {activeReport.rowLimitNote} · CSV Export: up to 10,000 rows</span>
               {lastFetchedAt && <span>· Loaded {lastFetchedAt}</span>}
             </div>
+          </div>
+        )}
+        {exportMeta && (
+          <div className="mt-2 pt-2 border-t border-slate-100 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              Last export: <strong>{exportMeta.filename}</strong> ({exportMeta.rowCount} of {exportMeta.totalMatched} matched row(s))
+            </span>
+            {exportMeta.truncated && (
+              <StatusBadge label={`Capped at ${exportMeta.maxRows} rows`} tone="warning" />
+            )}
           </div>
         )}
       </Card>
 
       {/* Report Preview Table */}
-      <DataTable
-        columns={tableColumns}
-        rows={rows}
-        keyField={(_, idx) => String(idx)}
-        loading={loading}
-        error={error}
-        onRetry={runReport}
-        emptyTitle="No report rows loaded"
-        emptyDescription="Select your filters and click Run Report to preview live data and enable CSV export."
-        ariaLabel={activeReport?.title || 'Report Preview'}
-      />
+      <Card padding="p-0">
+        <DataTable
+          key={activeReport?.id || 'report'}
+          columns={tableColumns}
+          rows={rows}
+          keyField={(_, idx) => String(idx)}
+          loading={loading}
+          error={error}
+          onRetry={runReport}
+          emptyTitle="No report rows loaded"
+          emptyDescription="Select your filters and click Preview Report to view rows here, or click Export CSV to download."
+          ariaLabel={activeReport?.title || 'Report Preview'}
+        />
+      </Card>
     </div>
   );
 }

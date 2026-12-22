@@ -54,7 +54,7 @@ function run() {
     assert.strictEqual(summary.migrationStatusLabel, 'DISABLED BY DEFAULT');
     assert.ok(!JSON.stringify(summary).includes('supersecret'), 'Must never leak DB credentials');
 
-    const prodDbCfg = resolveDatabaseConfig('postgresql://user:prodsecret@ep-gentle-prod-999-pooler.c-2.ap-southeast-1.aws.neon.tech/neondb?sslmode=require');
+    const prodDbCfg = resolveDatabaseConfig('postgresql://user:prodsecret@ep-round-glitter-bias6ik4-pooler.c-2.ap-southeast-1.aws.neon.tech/neondb?sslmode=require');
     const prodSummary = startupSafety.getStartupSummary({
       port: 8080,
       domain: 'cwpdata.up.railway.app',
@@ -73,7 +73,7 @@ function run() {
   // 3. Migration safety policy matrix
   {
     const devDbCfg = resolveDatabaseConfig('postgresql://u:p@ep-wild-1.c-4.ap-southeast-1.aws.neon.tech/cwp_customer_db');
-    const prodDbCfg = resolveDatabaseConfig('postgresql://u:p@ep-gentle-1.c-2.ap-southeast-1.aws.neon.tech/neondb');
+    const prodDbCfg = resolveDatabaseConfig('postgresql://u:p@ep-round-glitter-bias6ik4.c-2.ap-southeast-1.aws.neon.tech/neondb');
 
     const pUnset = startupSafety.evaluateMigrationPolicy({ env: { NODE_ENV: 'development' }, dbConfig: devDbCfg, source: 'server_startup' });
     assert.strictEqual(pUnset.allowed, false);
@@ -130,10 +130,17 @@ function run() {
     assert.strictEqual(neondbOverrideTarget.classification, 'PRODUCTION');
     assert.strictEqual(neondbOverrideTarget.isProductionDb, true);
 
-    const prodHostDbCfg = resolveDatabaseConfig('postgresql://u:p@db-prod-01.internal.net/custom_name');
-    const prodHostOverrideTarget = startupSafety.classifyDatabaseTarget(prodHostDbCfg, { DB_ENVIRONMENT: 'development' });
-    assert.strictEqual(prodHostOverrideTarget.classification, 'PRODUCTION');
-    assert.strictEqual(prodHostOverrideTarget.isProductionDb, true);
+    const unapprovedProdNameDb = resolveDatabaseConfig('postgresql://u:p@db-prod-01.internal.net/prod');
+    const unapprovedProdNameCls = startupSafety.classifyDatabaseTarget(unapprovedProdNameDb, { DB_ENVIRONMENT: 'production' });
+    assert.strictEqual(unapprovedProdNameCls.classification, 'UNKNOWN', 'Naming token "prod" without PROD_DB_HOSTS must remain UNKNOWN');
+    assert.strictEqual(unapprovedProdNameCls.isProductionDb, false);
+
+    const authorizedProdNameCls = startupSafety.classifyDatabaseTarget(unapprovedProdNameDb, {
+      PROD_DB_HOSTS: 'db-prod-01.internal.net',
+      DB_ENVIRONMENT: 'development'
+    });
+    assert.strictEqual(authorizedProdNameCls.classification, 'PRODUCTION');
+    assert.strictEqual(authorizedProdNameCls.isProductionDb, true);
 
     const pProdOverrideLocal = startupSafety.evaluateMigrationPolicy({
       env: { NODE_ENV: 'development', AUTO_MIGRATE: 'true', DB_ENVIRONMENT: 'local' },
@@ -212,7 +219,7 @@ function run() {
       assert.strictEqual(clientCreated, 0, 'Mock pg.Client must not be created when skipped');
 
       // 4b. Local CLI against production DB -> hard blocked before connecting
-      process.env.DATABASE_URL = 'postgresql://u:p@ep-gentle-1.c-2.ap-southeast-1.aws.neon.tech/neondb';
+      process.env.DATABASE_URL = 'postgresql://u:p@ep-round-glitter-bias6ik4.c-2.ap-southeast-1.aws.neon.tech/neondb';
       const r2 = await migrate.runMigration({ source: 'cli_migrate' });
       assert.strictEqual(r2.skipped, true);
       assert.strictEqual(r2.mode, 'BLOCKED_PRODUCTION_TARGET');
@@ -231,7 +238,7 @@ function run() {
       delete process.env.AUTO_MIGRATE;
 
       // 4c. Production CLI with 0 new migrations -> connects, skips setval()
-      process.env.DATABASE_URL = 'postgresql://u:p@ep-gentle-1.c-2.ap-southeast-1.aws.neon.tech/neondb';
+      process.env.DATABASE_URL = 'postgresql://u:p@ep-round-glitter-bias6ik4.c-2.ap-southeast-1.aws.neon.tech/neondb';
       process.env.NODE_ENV = 'production';
       process.env.RAILWAY_ENVIRONMENT = 'production';
       const r3 = await migrate.runMigration({ source: 'cli_migrate' });
@@ -265,6 +272,117 @@ function run() {
     assert.strictEqual(allowlistedCls.classification, 'PRODUCTION');
     assert.strictEqual(allowlistedCls.isProductionDb, true);
     console.log('PASS: B1.5(a) PROD_DB_HOSTS allowlist & dev neondb classification');
+  }
+
+  // 5. Canonical host normalization, strict equality, conflict rejection, and DB_ENVIRONMENT hardening
+  {
+    assert.strictEqual(
+      startupSafety.normalizeCanonicalDbHost('ep-sti-demo-pooler.c-5.ap-southeast-1.aws.neon.tech'),
+      'ep-sti-demo.c-5.ap-southeast-1.aws.neon.tech'
+    );
+    assert.strictEqual(startupSafety.isValidAllowlistHostname('ep-gentle-'), false, 'Partial prefix must be rejected');
+    assert.strictEqual(startupSafety.isValidAllowlistHostname('*.neon.tech'), false, 'Wildcard must be rejected');
+    assert.strictEqual(startupSafety.isValidAllowlistHostname('neon.tech'), false, 'Bare suffix must be rejected');
+    assert.strictEqual(
+      startupSafety.isValidAllowlistHostname('ep-sti-demo.c-5.ap-southeast-1.aws.neon.tech'),
+      true
+    );
+
+    // Pooled DATABASE_URL authorized by exact unpooled PROD_DB_HOSTS (and vice versa)
+    const pooledNewProd = resolveDatabaseConfig('postgresql://u:p@ep-sti-demo-pooler.c-5.ap-southeast-1.aws.neon.tech/neondb');
+    const unpooledAuthorized = startupSafety.evaluateMigrationPolicy({
+      env: {
+        NODE_ENV: 'production',
+        RAILWAY_ENVIRONMENT: 'production',
+        PROD_DB_HOSTS: 'ep-sti-demo.c-5.ap-southeast-1.aws.neon.tech'
+      },
+      dbConfig: pooledNewProd,
+      source: 'cli_migrate'
+    });
+    assert.strictEqual(unpooledAuthorized.allowed, true);
+    assert.strictEqual(unpooledAuthorized.mode, 'PRODUCTION_CLI');
+    assert.strictEqual(unpooledAuthorized.dbTarget.classification, 'PRODUCTION');
+
+    // Partial hostname in PROD_DB_HOSTS is rejected -> target remains UNKNOWN
+    const partialBlocked = startupSafety.evaluateMigrationPolicy({
+      env: {
+        NODE_ENV: 'production',
+        RAILWAY_ENVIRONMENT: 'production',
+        PROD_DB_HOSTS: 'ep-sti-'
+      },
+      dbConfig: pooledNewProd,
+      source: 'cli_migrate'
+    });
+    assert.strictEqual(partialBlocked.allowed, false);
+    assert.strictEqual(partialBlocked.mode, 'BLOCKED_UNKNOWN_DATABASE_TARGET');
+
+    // Different Neon endpoint is NOT matched
+    const otherEndpoint = resolveDatabaseConfig('postgresql://u:p@ep-other-host-pooler.c-5.ap-southeast-1.aws.neon.tech/neondb');
+    const otherBlocked = startupSafety.evaluateMigrationPolicy({
+      env: {
+        NODE_ENV: 'production',
+        RAILWAY_ENVIRONMENT: 'production',
+        PROD_DB_HOSTS: 'ep-sti-demo.c-5.ap-southeast-1.aws.neon.tech'
+      },
+      dbConfig: otherEndpoint,
+      source: 'cli_migrate'
+    });
+    assert.strictEqual(otherBlocked.allowed, false);
+    assert.strictEqual(otherBlocked.mode, 'BLOCKED_UNKNOWN_DATABASE_TARGET');
+
+    // DB_ENVIRONMENT=production cannot bypass UNKNOWN host identity
+    const dbEnvBypassAttempt = startupSafety.evaluateMigrationPolicy({
+      env: {
+        NODE_ENV: 'production',
+        RAILWAY_ENVIRONMENT: 'production',
+        DB_ENVIRONMENT: 'production'
+      },
+      dbConfig: pooledNewProd,
+      source: 'cli_migrate'
+    });
+    assert.strictEqual(dbEnvBypassAttempt.allowed, false);
+    assert.strictEqual(dbEnvBypassAttempt.mode, 'BLOCKED_UNKNOWN_DATABASE_TARGET');
+
+    // Conflicting DB-DEV and PROD_DB_HOSTS identity is hard-blocked
+    const devTarget = resolveDatabaseConfig('postgresql://u:p@ep-weathered-frost-bi6gwflo-pooler.c-5.ap-southeast-1.aws.neon.tech/neondb');
+    const conflictPolicy = startupSafety.evaluateMigrationPolicy({
+      env: {
+        NODE_ENV: 'production',
+        RAILWAY_ENVIRONMENT: 'production',
+        PROD_DB_HOSTS: 'ep-weathered-frost-bi6gwflo.c-5.ap-southeast-1.aws.neon.tech'
+      },
+      dbConfig: devTarget,
+      source: 'cli_migrate'
+    });
+    assert.strictEqual(conflictPolicy.allowed, false);
+    assert.strictEqual(conflictPolicy.mode, 'BLOCKED_CONFLICTING_DATABASE_IDENTITY');
+
+    // validateStartupConfig rejects malformed allowlist entries
+    const badCfg = startupSafety.validateStartupConfig({
+      NODE_ENV: 'production',
+      ADMIN_PASSWORD: 'secret',
+      ALLOWED_ORIGINS: 'https://cwpdetailers.in',
+      PROD_DB_HOSTS: 'ep-partial-'
+    });
+    assert.strictEqual(badCfg.ok, false);
+    assert.ok(badCfg.errors.some((e) => /Invalid PROD_DB_HOSTS/i.test(e)));
+
+    // Misleading Production naming tokens (e.g. dbName='prod' or host='ep-unapproved-prod...') must NOT authorize PRODUCTION
+    const misleadingHost = resolveDatabaseConfig('postgresql://u:p@ep-unapproved-prod-1.c-5.ap-southeast-1.aws.neon.tech/production');
+    const misleadingPolicy = startupSafety.evaluateMigrationPolicy({
+      env: {
+        NODE_ENV: 'production',
+        RAILWAY_ENVIRONMENT: 'production',
+        DB_ENVIRONMENT: 'production'
+      },
+      dbConfig: misleadingHost,
+      source: 'cli_migrate'
+    });
+    assert.strictEqual(misleadingPolicy.allowed, false);
+    assert.strictEqual(misleadingPolicy.mode, 'BLOCKED_UNKNOWN_DATABASE_TARGET');
+    assert.strictEqual(misleadingPolicy.dbTarget.classification, 'UNKNOWN');
+
+    console.log('PASS: Canonical host normalization, strict equality, conflict, naming-token & DB_ENVIRONMENT hardening');
   }
 }
 

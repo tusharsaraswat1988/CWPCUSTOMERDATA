@@ -187,7 +187,7 @@ export function WorkforceOpsPanel({ staffRows = [], routes = [] }) {
   return (
     <div className="space-y-5">
       {/* Scope & Date Bar */}
-      <Card title="Workforce Dispatch, Workload & Shifts" subtitle="Live PostgreSQL unassigned alerts, staff workload, operational assignments & shift setup">
+      <Card title="Workforce Dispatch, Workload & Shifts" subtitle="Unassigned work alerts, staff workload, assignments, and shift definitions">
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
           <DatePicker
             label="Operational Date (IST)"

@@ -13,7 +13,7 @@ import {
   statusToneFor,
   useToast,
 } from '../components/ui';
-import { restRequest as getV1 } from '../lib/apiClient';
+import { restRequest } from '../lib/apiClient';
 import { formatIstDateDisplay } from '../lib/dateTime';
 import { useAuth } from '../lib/authContext';
 
@@ -109,7 +109,7 @@ export function CustomerProfileDrawer({
     if (!open || !customerId) return;
     if (activeTab === 'packages' && !entitlementData.loaded && !entitlementData.loading) {
       setEntitlementData((prev) => ({ ...prev, loading: true, error: '' }));
-      getV1(`/api/v1/catalogue/entitlements/customer/${encodeURIComponent(customerId)}`)
+      restRequest(`/api/v1/catalogue/entitlements/customer/${encodeURIComponent(customerId)}`)
         .then((res) => {
           setEntitlementData({
             loaded: true,
@@ -125,7 +125,7 @@ export function CustomerProfileDrawer({
     }
     if (activeTab === 'contracts' && canViewContracts && !contractData.loaded && !contractData.loading) {
       setContractData((prev) => ({ ...prev, loading: true, error: '' }));
-      getV1(`/api/v1/contracts?customerId=${encodeURIComponent(customerId)}`)
+      restRequest(`/api/v1/contracts?customerId=${encodeURIComponent(customerId)}`)
         .then((res) => {
           setContractData({ loaded: true, loading: false, contracts: res?.contracts || [], error: '' });
         })
@@ -135,7 +135,7 @@ export function CustomerProfileDrawer({
     }
     if (activeTab === 'financial' && canViewFinance && !financeData.loaded && !financeData.loading) {
       setFinanceData((prev) => ({ ...prev, loading: true, error: '' }));
-      getV1(`/api/v1/finance/customer/${encodeURIComponent(customerId)}/summary`)
+      restRequest(`/api/v1/finance/customer/${encodeURIComponent(customerId)}/summary`)
         .then((res) => {
           setFinanceData({ loaded: true, loading: false, summary: res || null, error: '' });
         })
@@ -390,7 +390,7 @@ export function CustomerProfileDrawer({
   const openEntitlementLedger = async (account) => {
     setLedgerModal({ open: true, account, loading: true, entries: [], error: '' });
     try {
-      const res = await getV1(`/api/v1/catalogue/entitlements/${encodeURIComponent(account.id)}/ledger`);
+      const res = await restRequest(`/api/v1/catalogue/entitlements/${encodeURIComponent(account.id)}/ledger`);
       setLedgerModal((p) => ({ ...p, loading: false, entries: res?.ledger || [] }));
     } catch (err) {
       setLedgerModal((p) => ({ ...p, loading: false, error: err.message || 'Failed to load ledger.' }));
@@ -753,20 +753,20 @@ export function CustomerProfileDrawer({
               <div className="space-y-4">
                 <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700">
                   <span>
-                    Balances below come directly from the canonical Service &amp; Entitlement Engine (SEE) ledger and consumable tracking.
+                    Service credit balances and visit tracking for this customer&apos;s active packages.
                   </span>
                   <Button size="sm" variant="secondary" onClick={() => navigate('/pricing')}>
                     Open Catalogue &amp; Pricing
                   </Button>
                 </div>
 
-                <Card title="SEE Entitlement Accounts" padding="p-4">
+                <Card title="Package Entitlements" padding="p-4">
                   {entitlementData.loading ? (
                     <p className="text-sm text-slate-500">Loading entitlements...</p>
                   ) : entitlementData.error ? (
                     <p className="text-sm text-rose-700">{entitlementData.error}</p>
                   ) : entitlementData.entitlements.length === 0 ? (
-                    <p className="text-sm text-slate-500">No SEE package entitlements issued for this customer.</p>
+                    <p className="text-sm text-slate-500">No package entitlements issued for this customer.</p>
                   ) : (
                     <div className="space-y-2.5">
                       {entitlementData.entitlements.map((ea) => (

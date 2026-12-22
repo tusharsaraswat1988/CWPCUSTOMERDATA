@@ -7,12 +7,30 @@ import { buildDrillDownHref } from '../lib/drillDown';
 import { Button, Card, DatePicker, StatusBadge } from '../components/ui';
 
 const STATUS_BADGE_MAP = {
-  available: { label: 'Live PG', tone: 'success' },
-  partial: { label: 'Partial PG', tone: 'warning' },
-  unavailable: { label: 'Not Integrated', tone: 'neutral' },
-  restricted: { label: 'Restricted (D-17)', tone: 'info' },
+  available: { label: 'Live', tone: 'success' },
+  partial: { label: 'Partial Data', tone: 'warning' },
+  unavailable: { label: 'Pending Setup', tone: 'neutral' },
+  restricted: { label: 'Restricted', tone: 'info' },
   error: { label: 'Error', tone: 'danger' },
 };
+
+function sanitizeDashboardCopy(text) {
+  if (!text) return '';
+  return String(text)
+    .replace(/\(Asia\/Kolkata\)/gi, '(IST)')
+    .replace(/Asia\/Kolkata/gi, 'IST')
+    .replace(/in PostgreSQL|from PostgreSQL|to PostgreSQL|PostgreSQL/gi, '')
+    .replace(/dcc_daily_jobs|service_jobs|work_occurrences|work_assignments|carry_forward_obligations|route_stops/gi, 'operations records')
+    .replace(/customer_unavailable/gi, 'customer unavailable')
+    .replace(/customer_skipped/gi, 'customer skipped')
+    .replace(/\b05[0-9]\b(?:\/\b05[0-9]\b)?/g, '')
+    .replace(/\(\s*\/?\s*\)/g, '')
+    .replace(/D-17/gi, 'role')
+    .replace(/\bcanonical\b/gi, 'standard')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([.,;])/g, '$1')
+    .trim();
+}
 
 const SEVERITY_TONE = {
   critical: 'danger',
@@ -455,10 +473,10 @@ export default function DashboardPage() {
 
   return (
     <div className="space-y-6">
-      {/* Control Bar & Honesty Banner */}
+      {/* Control Bar & Operational Readiness */}
       <Card
-        title="Operational Command Centre"
-        subtitle={`Asia/Kolkata Date: ${selectedDate} · Role: ${user?.role || 'admin'}`}
+        title="Operational Summary"
+        subtitle={`Date: ${selectedDate} (IST) · Signed in as ${user?.username || 'admin'}`}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             {businessUnits.length > 0 ? (
@@ -545,19 +563,19 @@ export default function DashboardPage() {
             <StatusBadge
               label={
                 readiness?.productionReady
-                  ? 'Production Live · PostgreSQL Active (Migrations 001–058)'
+                  ? 'All Systems Live'
                   : readiness?.pgConfigured
-                    ? 'PostgreSQL Connected · Partial Telemetry'
+                    ? 'Live · Partial Telemetry'
                     : readiness
-                      ? 'Database Disconnected / Unavailable'
-                      : 'Checking Readiness...'
+                      ? 'Service Unavailable'
+                      : 'Loading...'
               }
               tone={readiness?.productionReady ? 'success' : readiness?.pgConfigured ? 'warning' : 'neutral'}
               dot
             />
             {readiness && (
               <span className="text-xs text-slate-600">
-                {readiness.availableWidgets} Live · {readiness.partialWidgets} Partial · {readiness.unavailableWidgets} Not Integrated · {readiness.restrictedWidgets} Restricted
+                {readiness.availableWidgets} Live · {readiness.partialWidgets} Partial · {readiness.unavailableWidgets} Pending Setup · {readiness.restrictedWidgets} Restricted
               </span>
             )}
           </div>
@@ -565,8 +583,8 @@ export default function DashboardPage() {
           <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter widgets by status">
             {[
               { id: 'all', label: 'All (12)' },
-              { id: 'partial', label: 'Partial PG' },
-              { id: 'unavailable', label: 'Not Integrated' },
+              { id: 'partial', label: 'Partial' },
+              { id: 'unavailable', label: 'Pending Setup' },
               { id: 'restricted', label: 'Restricted' },
             ].map((f) => (
               <button
@@ -587,29 +605,26 @@ export default function DashboardPage() {
 
         {readiness && !readiness.productionReady && (readiness.pendingMigrations || []).length > 0 && (
           <p className="mt-3 text-xs text-amber-800 bg-amber-50 border border-amber-200/80 rounded-xl px-3 py-2">
-            <strong>Foundation Notice:</strong> Widgets backed by unexecuted migrations (
-            {readiness.pendingMigrations.join(', ')}
-            ) explicitly show <em>Not Integrated</em> instead of synthetic zeroes until PostgreSQL persistence adapters are wired.
+            <strong>Setup Notice:</strong> Some operational widgets show <em>Pending Setup</em> until their corresponding features are enabled.
           </p>
         )}
       </Card>
 
       {/* Error State */}
-      {(overviewQuery.error || alertsQuery.error) && (
+      {overviewQuery.error && (
         <div
           role="alert"
           className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex flex-wrap items-center justify-between gap-3"
         >
           <div>
             <strong>Unable to load Command Centre:</strong>{' '}
-            {(overviewQuery.error || alertsQuery.error)?.message || 'Unexpected API error'}
+            {overviewQuery.error?.message || 'Please try again.'}
           </div>
           <Button
             variant="secondary"
             size="sm"
             onClick={() => {
               overviewQuery.refetch();
-              alertsQuery.refetch();
             }}
           >
             Retry
@@ -633,7 +648,7 @@ export default function DashboardPage() {
       {!isLoading && alertsData && (
         <Card
           title="Priority Manager Action Inbox"
-          subtitle="Aggregated strictly from verified PostgreSQL signals permitted for your D-17 role"
+          subtitle="Actionable operational and financial alerts for your assigned scope"
           actions={
             <StatusBadge
               label={`${alertsData.alerts?.length || 0} Active Alert(s)`}
@@ -643,10 +658,10 @@ export default function DashboardPage() {
         >
           {(alertsData.alerts || []).length === 0 ? (
             <div className="py-4 text-center space-y-1">
-              <p className="text-sm font-medium text-slate-700">No active alerts in integrated PostgreSQL sources.</p>
+              <p className="text-sm font-medium text-slate-700">No active alerts right now.</p>
               {(alertsData.unavailableAlertSources || []).length > 0 && (
                 <p className="text-xs text-slate-500">
-                  {alertsData.unavailableAlertSources.length} domain(s) are not yet PostgreSQL-integrated and do not emit alerts.
+                  {alertsData.unavailableAlertSources.length} module(s) are pending setup.
                 </p>
               )}
             </div>
@@ -697,52 +712,37 @@ export default function DashboardPage() {
                 >
                   <div className="space-y-3">
                     <header className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                          Widget #{widget.number}
-                        </div>
-                        <h3 className="text-sm font-bold text-slate-900 leading-snug">{widget.title}</h3>
-                      </div>
+                      <h3 className="text-sm font-bold text-slate-900 leading-snug min-w-0">{widget.title}</h3>
                       <StatusBadge label={badge.label} tone={badge.tone} className="shrink-0" />
                     </header>
 
-                    <p className="text-xs text-slate-500 leading-relaxed">{widget.description}</p>
+                    <p className="text-xs text-slate-500 leading-relaxed">{sanitizeDashboardCopy(widget.description)}</p>
 
                     {widget.status === 'restricted' ? (
                       <div className="rounded-xl bg-slate-50 border border-slate-200/70 p-3 text-xs text-slate-600">
-                        {widget.unavailableReason}
+                        You do not have permission to view this section.
                       </div>
                     ) : widget.status === 'unavailable' ? (
                       <div className="rounded-xl bg-slate-50 border border-dashed border-slate-300 p-3 space-y-1.5">
-                        <div className="text-xs font-semibold text-slate-700">Data Source Not Yet Integrated</div>
-                        <p className="text-[11px] text-slate-500 leading-relaxed">{widget.unavailableReason}</p>
-                        {widget.missingDependencies?.length > 0 && (
-                          <div className="flex flex-wrap gap-1 pt-1">
-                            {widget.missingDependencies.map((dep) => (
-                              <span key={dep} className="px-1.5 py-0.5 rounded bg-slate-200/70 text-[10px] font-mono text-slate-700">
-                                {dep}
-                              </span>
-                            ))}
-                          </div>
-                        )}
+                        <div className="text-xs font-semibold text-slate-700">Feature Setup Pending</div>
+                        <p className="text-[11px] text-slate-500 leading-relaxed">
+                          {sanitizeDashboardCopy(widget.unavailableReason) || 'This operational view will become active once configured.'}
+                        </p>
                       </div>
                     ) : (
                       <div className="space-y-2">
                         {renderWidgetMetrics(widget, { selectedDate, scopeParams, hasPermission })}
-                        {widget.unavailableReason && (
-                          <p className="text-[11px] text-amber-700 bg-amber-50/70 border border-amber-200/60 rounded-lg px-2.5 py-1.5">
-                            {widget.unavailableReason}
+                        {widget.status === 'partial' && widget.unavailableReason && (
+                          <p className="text-[11px] text-amber-800 bg-amber-50/70 border border-amber-200/60 rounded-lg px-2.5 py-1.5">
+                            {sanitizeDashboardCopy(widget.unavailableReason)}
                           </p>
                         )}
                       </div>
                     )}
                   </div>
 
-                  <footer className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
-                    <span className="text-[10px] text-slate-400 truncate" title={widget.actualSource || widget.canonicalSource}>
-                      {widget.actualSource || widget.canonicalSource}
-                    </span>
-                    {widget.status !== 'restricted' && drillHref && (
+                  {widget.status !== 'restricted' && drillHref && (
+                    <footer className="pt-2.5 border-t border-slate-100 flex items-center justify-end">
                       <Link
                         href={drillHref}
                         className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:text-blue-700 shrink-0"
@@ -750,8 +750,8 @@ export default function DashboardPage() {
                         <span>{widget.drillDown?.label || 'Open View'}</span>
                         <span className="material-symbols-outlined text-[14px]" aria-hidden="true">arrow_forward</span>
                       </Link>
-                    )}
-                  </footer>
+                    </footer>
+                  )}
                 </article>
               );
             })}
