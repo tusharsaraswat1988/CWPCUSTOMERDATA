@@ -146,6 +146,17 @@ export default function PayrollAdvancesPanel({ canApprove = false, canManageComp
   });
 
   const staffList = staffQuery.data?.staff || [];
+  const staffOptions = [
+    { value: '', label: 'Select staff...' },
+    ...staffList.map((s) => {
+      const staffName = s.fullName || s.name || s.staffName || 'Staff Member';
+      const staffCode = s.staffCode || s.staff_code || '';
+      return {
+        value: s.dbId || s.id,
+        label: staffCode ? `${staffName} (${staffCode})` : staffName,
+      };
+    }),
+  ];
   const advances = advancesQuery.data?.advances || [];
   const overrides = overridesQuery.data?.overrides || [];
 
@@ -157,7 +168,7 @@ export default function PayrollAdvancesPanel({ canApprove = false, canManageComp
             <Select
               label="Staff Member"
               value={advForm.staffId}
-              options={[{ value: '', label: 'Select staff...' }, ...staffList.map((s) => ({ value: s.id, label: `${s.name} (${s.staff_code || ''})` }))]}
+              options={staffOptions}
               onChange={(e) => setAdvForm((f) => ({ ...f, staffId: e.target.value }))}
             />
             <Input
@@ -301,7 +312,7 @@ export default function PayrollAdvancesPanel({ canApprove = false, canManageComp
             <Select
               label="Staff Member"
               value={ovrForm.staffId}
-              options={[{ value: '', label: 'Select staff...' }, ...staffList.map((s) => ({ value: s.id, label: `${s.name} (${s.staff_code || ''})` }))]}
+              options={staffOptions}
               onChange={(e) => setOvrForm((f) => ({ ...f, staffId: e.target.value }))}
             />
             <Input

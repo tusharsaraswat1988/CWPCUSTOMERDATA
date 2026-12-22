@@ -51,43 +51,58 @@ function collectCalledActions(dir, fnName) {
 async function run() {
   console.log('\n=== CWP Phase 10.4 Frontend-Backend Integration & API Contract Suite ===');
 
-  // 1. Every Admin React postAction(...) caller maps to a valid ACTION_POLICY entry
-  const adminActions = collectCalledActions(path.join(ROOT, 'admin-react', 'src'), 'postAction');
-  assert.ok(adminActions.length >= 35, `Expected >= 35 Admin React actions, found ${adminActions.length}`);
-  for (const act of adminActions) {
-    const policy = securityPolicyService.getActionPolicy(act);
-    assert.ok(policy, `Admin React action '${act}' missing from securityPolicyService.ACTION_POLICY`);
-    assert.ok(
-      policy.actor === 'admin' || policy.actor === 'admin_or_staff' || policy.actor === 'public',
-      `Admin React action '${act}' has unexpected actor '${policy.actor}'`
-    );
-  }
-  console.log(`  PASS: 1. All ${adminActions.length} Admin React POST /api actions mapped in ACTION_POLICY`);
+  // 1. Every Admin React request uses canonical /api/v1/* restRequest (zero legacy postAction)
+  const legacyAdminActions = collectCalledActions(path.join(ROOT, 'admin-react', 'src'), 'postAction');
+  assert.strictEqual(legacyAdminActions.length, 0, `Legacy postAction() must not exist in admin-react/src, found: ${legacyAdminActions.join(', ')}`);
 
-  // 2. Every Staff React postStaffAction(...) caller maps to a valid staff/admin_or_staff ACTION_POLICY entry
-  const staffActions = Array.from(new Set([
-    ...collectCalledActions(path.join(ROOT, 'staff-react', 'src'), 'postStaffAction'),
-    'enrollSpecialJob',
-    'startSpecialJob',
-    'submitStaffCheckIn',
-    'submitStaffCheckOut',
-  ])).sort();
-  assert.ok(staffActions.length >= 13, `Expected >= 13 Staff React actions, found ${staffActions.length}`);
-  for (const act of staffActions) {
-    const policy = securityPolicyService.getActionPolicy(act);
-    assert.ok(policy, `Staff React action '${act}' missing from securityPolicyService.ACTION_POLICY`);
-    assert.ok(
-      policy.actor === 'staff' || policy.actor === 'admin_or_staff' || policy.actor === 'public',
-      `Staff React action '${act}' has unexpected actor '${policy.actor}'`
-    );
-  }
-  console.log(`  PASS: 2. All ${staffActions.length} Staff React POST /api actions mapped in ACTION_POLICY`);
+  const v1Endpoints = new Set();
+  const walkV1 = (d) => {
+    for (const entry of fs.readdirSync(d, { withFileTypes: true })) {
+      const full = path.join(d, entry.name);
+      if (entry.isDirectory()) walkV1(full);
+      else if (/\.(js|jsx)$/.test(entry.name)) {
+        const src = fs.readFileSync(full, 'utf8');
+        const re = /restRequest\(\s*[`'"]([^`'"$?]+)/g;
+        let m;
+        while ((m = re.exec(src)) !== null) {
+          if (m[1].startsWith('/api/v1/')) v1Endpoints.add(m[1]);
+        }
+      }
+    }
+  };
+  walkV1(path.join(ROOT, 'admin-react', 'src'));
+  assert.ok(v1Endpoints.size >= 35, `Expected >= 35 unique /api/v1/* endpoints in admin-react/src, found ${v1Endpoints.size}`);
+  console.log(`  PASS: 1. Zero legacy postAction() calls & ${v1Endpoints.size} canonical /api/v1/* endpoints wired in admin-react/src`);
+
+  // 2. Every Staff React request uses canonical /api/v1/* restStaffRequest (zero legacy postStaffAction)
+  const legacyStaffActions = collectCalledActions(path.join(ROOT, 'staff-react', 'src'), 'postStaffAction');
+  assert.strictEqual(legacyStaffActions.length, 0, `Legacy postStaffAction() must not exist in staff-react/src, found: ${legacyStaffActions.join(', ')}`);
+
+  const staffV1Endpoints = new Set();
+  const walkStaffV1 = (d) => {
+    for (const entry of fs.readdirSync(d, { withFileTypes: true })) {
+      const full = path.join(d, entry.name);
+      if (entry.isDirectory()) walkStaffV1(full);
+      else if (/\.(js|jsx)$/.test(entry.name)) {
+        const src = fs.readFileSync(full, 'utf8');
+        const re = /restStaffRequest\(\s*[`'"]([^`'"$?]+)/g;
+        let m;
+        while ((m = re.exec(src)) !== null) {
+          if (m[1].startsWith('/api/v1/')) staffV1Endpoints.add(m[1]);
+        }
+      }
+    }
+  };
+  walkStaffV1(path.join(ROOT, 'staff-react', 'src'));
+  assert.ok(staffV1Endpoints.size >= 10, `Expected >= 10 unique /api/v1/* endpoints in staff-react/src, found ${staffV1Endpoints.size}`);
+  console.log(`  PASS: 2. Zero legacy postStaffAction() calls & ${staffV1Endpoints.size} canonical /api/v1/* endpoints wired in staff-react/src`);
 
   // 3. Verify Phase 10.4 defect fixes in admin-react/src/lib/apiClient.js & authContext.jsx
   const adminApiClientSrc = fs.readFileSync(path.join(ROOT, 'admin-react', 'src', 'lib', 'apiClient.js'), 'utf8');
   assert.ok(
-    adminApiClientSrc.includes('if (res.status === 401 || data?.unauthorized === true)') &&
-    adminApiClientSrc.includes('if (res.status === 403)'),
+    adminApiClientSrc.includes('if (!skipUnauthorizedHandler && res.status === 401)') &&
+    adminApiClientSrc.includes('unauthorized: res.status === 401') &&
+    adminApiClientSrc.includes("errCode || 'FORBIDDEN'"),
     'admin-react apiClient.js must separate 401 (session expiry) from 403 (permission/scope denial)'
   );
   const authCtxSrc = fs.readFileSync(path.join(ROOT, 'admin-react', 'src', 'lib', 'authContext.jsx'), 'utf8');
@@ -105,7 +120,7 @@ async function run() {
       resolveAuthContext: async () => activeActor,
       verifyCsrf: () => true,
     });
-    if (!handled) {
+    if (!handled && !res.headersSent) {
       res.writeHead(404);
       res.end('Not found');
     }
@@ -165,7 +180,52 @@ async function run() {
     server.close();
   }
 
-  console.log('\nPhase 10.4 Integration & API Contract Suite Summary: 4 passed, 0 failed.\n');
+  // 5. Verify CSRF enforcement on cookie-authenticated mutations & apiClient X-CSRF-Token header
+  assert.ok(adminApiClientSrc.includes("'X-CSRF-Token'"), 'admin-react apiClient.js must send X-CSRF-Token on mutations');
+  const csrfServer = http.createServer(async (req, res) => {
+    const parsedUrl = new URL(req.url, 'http://127.0.0.1');
+    const handled = await handleApiV1Request(req, res, parsedUrl, {
+      resolveAuthContext: async () => ({
+        actorType: 'admin',
+        usedCookieAuth: true,
+        actor: { id: 'adm1', username: 'admin', role: 'superadmin' },
+        scope: orgScopeService.buildActorScope({ id: 'adm1', username: 'admin', role: 'superadmin' }),
+      }),
+      verifyCsrf: (r) => r.headers['x-csrf-token'] === 'valid-csrf-tok',
+    });
+    if (!handled && !res.headersSent) {
+      res.writeHead(404);
+      res.end('Not found');
+    }
+  });
+  await new Promise((r) => csrfServer.listen(0, '127.0.0.1', r));
+  try {
+    const csrfPort = csrfServer.address().port;
+    const postRes = await new Promise((resolve, reject) => {
+      const req = http.request({
+        hostname: '127.0.0.1',
+        port: csrfPort,
+        path: '/api/v1/bookings',
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+      }, (res) => {
+        let body = '';
+        res.on('data', (c) => (body += c));
+        res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(body || '{}') }));
+      });
+      req.on('error', reject);
+      req.write('{}');
+      req.end();
+    });
+    assert.strictEqual(postRes.status, 403, 'Cookie-authenticated POST without CSRF token must return 403');
+    const csrfCode = postRes.json.code || postRes.json.error?.code;
+    assert.strictEqual(csrfCode, 'CSRF_INVALID');
+    console.log('  PASS: 5. Cookie-authenticated mutation CSRF enforcement (403 CSRF_INVALID) & X-CSRF-Token header verified');
+  } finally {
+    csrfServer.close();
+  }
+
+  console.log('\nPhase 10.4 Integration & API Contract Suite Summary: 5 passed, 0 failed.\n');
 }
 
 run().catch((err) => {

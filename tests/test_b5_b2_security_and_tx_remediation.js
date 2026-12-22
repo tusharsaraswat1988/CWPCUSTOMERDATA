@@ -394,46 +394,29 @@ async function run() {
     assert.strictEqual(res.account.status, 'expired');
   });
 
-  await test('7. Legacy Containment & UI docType: dccService PG calls fail closed with 410; FinancePage defaults to advance_receipt', async () => {
-    // Test dccService containment under simulated PG active mode
-    const dbMod = require('../db/index');
-    const origIsConfigured = dbMod.isConfigured;
-    const origNodeEnv = process.env.NODE_ENV;
-    const origLocalFlag = process.env.USE_LOCAL_DCC_TEST;
-    try {
-      dbMod.isConfigured = () => true;
-      process.env.NODE_ENV = 'development';
-      delete process.env.USE_LOCAL_DCC_TEST;
-      delete require.cache[require.resolve('../services/dccService')];
-      const dccService = require('../services/dccService');
+  await test('7. Legacy Containment & UI docType: retired dccService absent; canonical contractsRouter handles DCC; FinancePage defaults to advance_receipt', async () => {
+    const legacyDccPath = path.join(ROOT, 'services/dccService.js');
+    assert.ok(!fs.existsSync(legacyDccPath), 'Retired services/dccService.js must remain absent');
 
-      for (const fnCall of [
-        () => dccService.renewSubscription({ subscriptionId: 'sub-1' }),
-        () => dccService.stopSubscription({ subscriptionId: 'sub-1' }),
-        () => dccService.cancelSubscription({ subscriptionId: 'sub-1' }),
-        () => dccService.getCustomerDccDetails('cust-1'),
-      ]) {
-        await assert.rejects(fnCall, (e) => e.statusCode === 410 && e.code === 'LEGACY_DCC_SUBSCRIPTION_DEPRECATED');
-      }
-    } finally {
-      dbMod.isConfigured = origIsConfigured;
-      process.env.NODE_ENV = origNodeEnv;
-      if (origLocalFlag !== undefined) process.env.USE_LOCAL_DCC_TEST = origLocalFlag;
-    }
+    const contractsRouterSrc = fs.readFileSync(path.join(ROOT, 'routes/v1/contractsRouter.js'), 'utf8');
+    assert.ok(contractsRouterSrc.includes('ops.contracts.'), 'Canonical contractsRouter.js must enforce ops.contracts permissions');
 
     const finSrc = fs.readFileSync(path.join(ROOT, 'admin-react/src/modules/FinancePage.jsx'), 'utf8');
     assert.ok(!finSrc.includes("docType: 'non_tax_receipt'"), 'FinancePage.jsx must not default docType to invalid non_tax_receipt');
     assert.ok(finSrc.includes("docType: 'advance_receipt'"), 'FinancePage.jsx must default docType to advance_receipt');
   });
 
-  await test('8. POST /api static auth & stopCustomerService TX error propagation checks', async () => {
+  await test('8. Retired POST /api containment, canonical /api/v1/ops auth/RBAC & stopCustomerService TX error propagation', async () => {
     const serverSrc = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
-    const genBlock = serverSrc.slice(serverSrc.indexOf("if (payload.action === 'generateDccDailyJobs')"), serverSrc.indexOf("if (payload.action === 'getDccDailyJobs')"));
-    assert.ok(genBlock.includes('resolveAdminSession(token)') && genBlock.includes('401'), 'generateDccDailyJobs must enforce 401 admin auth');
-    assert.ok(genBlock.includes('resolvePostApiAdminScope'), 'generateDccDailyJobs must enforce admin scope');
+    assert.ok(!serverSrc.includes("payload.action === 'generateDccDailyJobs'"), 'Retired POST /api generateDccDailyJobs action must remain removed from server.js');
+    assert.ok(serverSrc.includes("Endpoint Not Found"), 'server.js must return 404 for retired /api/* routes');
 
-    const stopBlock = serverSrc.slice(serverSrc.indexOf("if (payload.action === 'stopCustomerService')"), serverSrc.indexOf("if (payload.action === 'getServiceCatalog')"));
-    assert.ok(stopBlock.includes('isRecordOutsideAdminScope'), 'stopCustomerService must enforce org scope');
+    const opsRouterSrc = fs.readFileSync(path.join(ROOT, 'routes/v1/opsRouter.js'), 'utf8');
+    assert.ok(
+      opsRouterSrc.includes("subPath === '/dcc/daily-jobs/generate'") &&
+      opsRouterSrc.includes("assertPermission(scope, 'ops.routes.manage')"),
+      'Canonical /api/v1/ops/dcc/daily-jobs/generate must enforce ops.routes.manage permission'
+    );
 
     const adminSvcSrc = fs.readFileSync(path.join(ROOT, 'services/adminService.js'), 'utf8');
     const stopSvcBlock = adminSvcSrc.slice(adminSvcSrc.indexOf('async function stopCustomerService'), adminSvcSrc.indexOf('Open jobs'));

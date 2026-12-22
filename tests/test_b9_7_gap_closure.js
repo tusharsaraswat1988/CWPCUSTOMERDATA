@@ -13,6 +13,8 @@ const assert = require('assert');
 const { Readable } = require('stream');
 const path = require('path');
 const { pathToFileURL } = require('url');
+const { loadSafeDevTestEnv } = require('../lib/loadDevTestEnv');
+loadSafeDevTestEnv();
 const db = require('../db');
 const { handleApiV1Request } = require('../routes/v1/router');
 const orgScopeService = require('../services/orgScopeService');
@@ -737,9 +739,9 @@ async function main() {
   await testWorkstreamCSolarOfflineReliability();
   await testWorkstreamDReportsExport();
   console.log('=== ALL WS-B9.7 OPERATIONAL GAP CLOSURE & RELIABILITY TESTS PASSED ===');
-  if (db.pool && typeof db.pool.end === 'function') {
-    await db.pool.end().catch(() => {});
-  }
+  if (typeof db.close === 'function') await db.close().catch(() => {});
+  else if (db.pool && typeof db.pool.end === 'function') await db.pool.end().catch(() => {});
+  process.exit(0);
 }
 
 main().catch((err) => {

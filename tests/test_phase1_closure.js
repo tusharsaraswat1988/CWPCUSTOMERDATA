@@ -370,25 +370,26 @@ async function main() {
     }
   });
 
-  // 6. Staff Portal Enrollment UI & Admin V2 Capability UI Static/Contract Checks
-  await runTest('6.1 staff-portal.js never opens Start Job modal on enrollment failure', async () => {
-    const src = fs.readFileSync(path.join(__dirname, '../public/js/staff-portal.js'), 'utf8');
-    const enrollBlock = src.slice(src.indexOf('async function enrollJob'), src.indexOf('window.enrollJob = enrollJob'));
-    assert(!enrollBlock.includes('openStartJobModal'), 'enrollJob must not fall back to openStartJobModal on failure');
+  // 6. Staff React Enrollment UI & React Admin Capability UI Static/Contract Checks
+  await runTest('6.1 staff-react JobsPage never opens Start Job modal on enrollment failure & legacy staff-portal.js is retired', async () => {
+    assert.ok(!fs.existsSync(path.join(__dirname, '../public/js/staff-portal.js')), 'Legacy public/js/staff-portal.js must remain retired');
+    const src = fs.readFileSync(path.join(__dirname, '../staff-react/src/modules/JobsPage.jsx'), 'utf8');
+    const enrollBlock = src.slice(src.indexOf('async function transitionSpecialJob'), src.indexOf('async function submitSpecialStart'));
+    assert(!enrollBlock.includes('setSpecialStartTarget'), 'transitionSpecialJob must not open Start Job modal on failure');
+    assert(enrollBlock.includes('toast.error'), 'transitionSpecialJob must surface explicit error toast on failure');
   });
 
-  await runTest('6.2 Admin V2 JS files have no permissive capability fallbacks', async () => {
-    const bookingsSrc = fs.readFileSync(path.join(__dirname, '../public/admin-v2/js/v2-bookings.js'), 'utf8');
-    assert(!bookingsSrc.includes("if (caps.length === 0) return true"), 'v2-bookings.js must not treat empty caps as true');
-    assert(!bookingsSrc.includes("return ['daily_car_cleaning', 'dcc', 'car_washing'"), 'v2-bookings.js must not grant all capabilities as fallback');
-    assert(bookingsSrc.includes('disabled'), 'v2-bookings.js must disable ineligible staff selection');
-    assert(!bookingsSrc.includes('/api/see/'), 'v2-bookings.js must not call removed /api/see/* endpoints');
+  await runTest('6.2 React Admin has no legacy Admin V2 capability fallbacks or /api/see/ calls', async () => {
+    assert.ok(!fs.existsSync(path.join(__dirname, '../public/admin-v2/js/v2-bookings.js')), 'Legacy public/admin-v2/js/v2-bookings.js must remain retired');
+    const bookingsSrc = fs.readFileSync(path.join(__dirname, '../admin-react/src/modules/BookingsPage.jsx'), 'utf8');
+    assert(!bookingsSrc.includes("if (caps.length === 0) return true"), 'BookingsPage.jsx must not treat empty caps as true');
+    assert(!bookingsSrc.includes("return ['daily_car_cleaning', 'dcc', 'car_washing'"), 'BookingsPage.jsx must not grant all capabilities as fallback');
+    assert(!bookingsSrc.includes('/api/see/'), 'BookingsPage.jsx must not call removed /api/see/* endpoints');
+    assert(bookingsSrc.includes('staff.can_dcc !== false'), 'BookingsPage.jsx must check DCC capability eligibility');
 
-    const assignSrc = fs.readFileSync(path.join(__dirname, '../public/admin-v2/js/v2-assign-jobs.js'), 'utf8');
-    assert(!assignSrc.includes("workType === 'dcc_only' || workType === 'dcc_and_services'"), 'v2-assign-jobs.js must not infer DCC from workType fallback');
-
-    const seqSrc = fs.readFileSync(path.join(__dirname, '../public/admin-v2/js/v2-sequence.js'), 'utf8');
-    assert(!seqSrc.includes("String(s.workType || s.work_type || 'dcc_only')"), 'v2-sequence.js must not default to dcc_only');
+    const routesSrc = fs.readFileSync(path.join(__dirname, '../admin-react/src/modules/RoutesPage.jsx'), 'utf8');
+    assert(!routesSrc.includes('/api/see/'), 'RoutesPage.jsx must not call removed /api/see/* endpoints');
+    assert(routesSrc.includes('staff.can_dcc !== false'), 'RoutesPage.jsx must check DCC capability eligibility');
   });
 
   // 7. HTTP Authorization & Update Booking Contract Tests
@@ -429,27 +430,55 @@ async function main() {
     });
 
     try {
-      // Unauthenticated requests -> 401
+      // Retired POST /api endpoints must return 404 (never 200)
       for (const action of ['getBookings', 'getAllBookings', 'updateBooking']) {
         const r1 = await postApi({ action });
-        assert.strictEqual(r1.status, 401, `${action} without token must return 401`);
-        const r2 = await postApi({ action }, { Authorization: 'Bearer invalid_tok_123' });
-        assert.strictEqual(r2.status, 401, `${action} with invalid token must return 401`);
+        assert.strictEqual(r1.status, 404, `Retired POST /api action ${action} must return 404`);
       }
 
-      // Staff token used as admin -> 403 (authenticated as Staff, forbidden from Admin action)
-      const staffTok = appModule.createStaffSession('staff-uuid-1', 'Test Staff', '9999999999');
-      const rStaff = await postApi({ action: 'updateBooking', id: '66666666-6666-4666-8666-666666666666', status: 'cancelled' }, {
-        Authorization: `Bearer ${staffTok}`
-      });
-      assert.strictEqual(rStaff.status, 403, 'Staff token must be forbidden (403) from admin updateBooking');
+      // Canonical /api/v1/bookings & /api/v1/workforce/me/today auth & RBAC verification
+      const { handleApiV1Request } = require('../routes/v1/router');
+      const orgScopeService = require('../services/orgScopeService');
+      const { Readable } = require('node:stream');
+      const callV1 = async (method, urlPath, body, authCtx) => {
+        const payload = body ? JSON.stringify(body) : '';
+        const vReq = Readable.from(payload ? [Buffer.from(payload)] : []);
+        vReq.method = method;
+        vReq.url = urlPath;
+        vReq.headers = { 'content-type': 'application/json' };
+        let status = 200;
+        let raw = '';
+        const vRes = {
+          writeHead(c) { status = c; },
+          setHeader() {},
+          end(chunk) { if (chunk) raw += chunk.toString(); }
+        };
+        await handleApiV1Request(vReq, vRes, new URL(`http://127.0.0.1${urlPath}`), {
+          resolveAuthContext: async () => authCtx,
+          verifyCsrf: () => true,
+        });
+        return { status, body: JSON.parse(raw || '{}') };
+      };
 
-      // Valid admin session: test getBookings & updateBooking validation
-      const adminTok = appModule.createAdminSession('test_admin');
-      const rAdminGet = await postApi({ action: 'getBookings' }, { Authorization: `Bearer ${adminTok}` });
-      assert.strictEqual(rAdminGet.status, 200);
+      const unauthGet = await callV1('GET', '/api/v1/bookings', null, null);
+      assert.strictEqual(unauthGet.status, 401, 'GET /api/v1/bookings without session must return 401');
 
-      // Test updateBooking validation & missing-booking 404 (mocking repos.bookings, db & bookingService)
+      const staffCtx = {
+        actorType: 'staff',
+        usedCookieAuth: false,
+        actor: { id: 'STF01', staffId: 'STF01', role: 'cleaner' },
+        scope: orgScopeService.buildActorScope({ id: 'STF01', staffId: 'STF01', role: 'cleaner' }),
+      };
+      const staffPatch = await callV1('PATCH', '/api/v1/bookings/77777777-7777-4777-8777-777777777777', { status: 'cancelled' }, staffCtx);
+      assert.strictEqual(staffPatch.status, 403, 'Staff token must be forbidden (403) from admin booking update');
+
+      // Test PATCH /api/v1/bookings/:id validation & missing-booking 404 (mocking repos.bookings, db & bookingService)
+      const adminCtx = {
+        actorType: 'admin',
+        usedCookieAuth: false,
+        actor: { id: 'adm-1', username: 'test_admin', role: 'superadmin' },
+        scope: orgScopeService.buildActorScope({ id: 'adm-1', username: 'test_admin', role: 'superadmin' }),
+      };
       const origFindById = repos.bookings.findById;
       const origUpdateBooking = repos.bookings.updateBooking;
       const origDbConfigured = db.isConfigured;
@@ -477,32 +506,17 @@ async function main() {
           return { id, ...upd };
         };
 
-        const rBadId = await postApi({ action: 'updateBooking', id: 'not-a-uuid', status: 'paused' }, { Authorization: `Bearer ${adminTok}` });
+        const rBadId = await callV1('PATCH', '/api/v1/bookings/not-a-uuid', { status: 'paused' }, adminCtx);
         assert.strictEqual(rBadId.status, 400);
 
-        const rMissing = await postApi({
-          action: 'updateBooking',
-          id: '88888888-8888-4888-8888-888888888888',
-          status: 'paused'
-        }, { Authorization: `Bearer ${adminTok}` });
+        const rMissing = await callV1('PATCH', '/api/v1/bookings/88888888-8888-4888-8888-888888888888', { status: 'paused' }, adminCtx);
         assert.strictEqual(rMissing.status, 404);
-        assert.strictEqual(rMissing.body.success, false);
 
-        const rBadStatus = await postApi({
-          action: 'updateBooking',
-          id: '77777777-7777-4777-8777-777777777777',
-          status: 'hacked_status'
-        }, { Authorization: `Bearer ${adminTok}` });
+        const rBadStatus = await callV1('PATCH', '/api/v1/bookings/77777777-7777-4777-8777-777777777777', { status: 'hacked_status' }, adminCtx);
         assert.strictEqual(rBadStatus.status, 400);
 
-        const rValid = await postApi({
-          action: 'updateBooking',
-          id: '77777777-7777-4777-8777-777777777777',
-          status: 'paused',
-          customer_id: 'evil-override'
-        }, { Authorization: `Bearer ${adminTok}` });
+        const rValid = await callV1('PATCH', '/api/v1/bookings/77777777-7777-4777-8777-777777777777', { status: 'paused', customer_id: 'evil-override' }, adminCtx);
         assert.strictEqual(rValid.status, 200);
-        assert.strictEqual(rValid.body.success, true);
         assert.strictEqual(lastUpdateArgs.upd.customer_id, undefined, 'Mass assignment of customer_id must be prevented');
       } finally {
         repos.bookings.findById = origFindById;
@@ -512,15 +526,9 @@ async function main() {
         bookingService.deallocateBookingOperationalState = origDeallocate;
       }
 
-      // Test getStaffServiceHistory cross-staff isolation
-      const rHistUnauth = await postApi({ action: 'getStaffServiceHistory', staffId: 'STF01' });
-      assert.strictEqual(rHistUnauth.status, 401);
-      const rHistOther = await postApi({ action: 'getStaffServiceHistory', staffId: 'STF02' }, { Authorization: `Bearer ${staffTok}` });
-      assert.strictEqual(rHistOther.status, 403);
-
-      // Verify server.js phone uniqueness check compares staff UUID case-insensitively
-      const serverSrc = fs.readFileSync(path.join(__dirname, '../server.js'), 'utf8');
-      assert(serverSrc.includes('String(duplicateStaff.id || \'\').toLowerCase() !== reqStaffIdLower'), 'saveStaffMember phone check must compare UUID case-insensitively');
+      // Test /api/v1/workforce/me/today unauthenticated -> 401
+      const rMeUnauth = await callV1('GET', '/api/v1/workforce/me/today', null, null);
+      assert.strictEqual(rMeUnauth.status, 401);
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }

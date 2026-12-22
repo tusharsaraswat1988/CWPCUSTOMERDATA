@@ -11,6 +11,8 @@
 
 const assert = require('assert');
 const { Readable } = require('stream');
+const { loadSafeDevTestEnv } = require('../lib/loadDevTestEnv');
+loadSafeDevTestEnv();
 const db = require('../db');
 const { handleApiV1Request } = require('../routes/v1/router');
 const orgScopeService = require('../services/orgScopeService');
