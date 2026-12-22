@@ -2169,7 +2169,37 @@ async function handleHttpRequest(req, res) {
     return res.end(JSON.stringify({ success: false, error: 'Database not configured' }));
   }
 
-  // GET /api/customers - Return customer records (Strictly Admin-only; fail closed on DB errors)
+  // Helper for D-17 RBAC & BU/city scope enforcement on legacy CRM list endpoints
+  async function authorizeLegacyCrmRead(authResult) {
+    const adminActor = authResult.adminSess || { role: 'superadmin' };
+    const scope = (isNeonConfigured() && repos.orgAccess)
+      ? await repos.orgAccess.resolveActorScopeFromDb(adminActor)
+      : orgScopeService.buildActorScope(adminActor);
+    const buFilter = parsedUrl.searchParams.get('businessUnitId') || null;
+    const cityFilter = parsedUrl.searchParams.get('cityId') || null;
+    orgScopeService.assertPermission(scope, 'crm.customers.read', { businessUnitId: buFilter, cityId: cityFilter });
+    return { scope, buFilter, cityFilter };
+  }
+
+  function filterLegacyCrmByScope(scope, buFilter, cityFilter, rows) {
+    if (!Array.isArray(rows)) return [];
+    return rows.filter((rec) => {
+      const buId = rec.businessUnitId || rec.business_unit_id || null;
+      const cityId = rec.cityId || rec.city_id || null;
+      if (buFilter && String(buId) !== String(buFilter)) return false;
+      if (cityFilter && String(cityId) !== String(cityFilter)) return false;
+      if (!scope || scope.isSuperadmin) return true;
+      if (scope.businessUnitIds && scope.businessUnitIds.size > 0 && (!buId || !scope.businessUnitIds.has(String(buId)))) {
+        return false;
+      }
+      if (scope.role === 'city_manager' && (!cityId || !scope.cityIds.has(String(cityId)))) {
+        return false;
+      }
+      return true;
+    });
+  }
+
+  // GET /api/customers - Return customer records (Strictly Admin-only + D-17 BU/city scoped; fail closed on DB errors)
   if (req.method === 'GET' && pathname === '/api/customers') {
     const custAuth = await securityPolicyService.authenticateRequest(
       req,
@@ -2180,6 +2210,14 @@ async function handleHttpRequest(req, res) {
     if (!custAuth.ok) {
       res.writeHead(custAuth.status || 401, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({ success: false, error: custAuth.error || 'Unauthorized: Admin session required' }));
+    }
+
+    let scopeCtx;
+    try {
+      scopeCtx = await authorizeLegacyCrmRead(custAuth);
+    } catch (e) {
+      res.writeHead(e.statusCode || 403, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: e.message || 'Forbidden', code: e.code || 'FORBIDDEN' }));
     }
 
     let records = [];
@@ -2194,11 +2232,12 @@ async function handleHttpRequest(req, res) {
     } else {
       records = getCombinedCustomerRecords();
     }
+    const scopedRecords = filterLegacyCrmByScope(scopeCtx.scope, scopeCtx.buFilter, scopeCtx.cityFilter, records);
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    return res.end(JSON.stringify({ success: true, records }));
+    return res.end(JSON.stringify({ success: true, records: scopedRecords }));
   }
 
-  // GET /api/leads - Return leads records (Strictly Admin-only; fail closed on DB errors)
+  // GET /api/leads - Return leads records (Strictly Admin-only + D-17 BU/city scoped; fail closed on DB errors)
   if (req.method === 'GET' && pathname === '/api/leads') {
     const leadsAuth = await securityPolicyService.authenticateRequest(
       req,
@@ -2211,6 +2250,14 @@ async function handleHttpRequest(req, res) {
       return res.end(JSON.stringify({ success: false, error: leadsAuth.error || 'Unauthorized: Admin session required' }));
     }
 
+    let scopeCtx;
+    try {
+      scopeCtx = await authorizeLegacyCrmRead(leadsAuth);
+    } catch (e) {
+      res.writeHead(e.statusCode || 403, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: e.message || 'Forbidden', code: e.code || 'FORBIDDEN' }));
+    }
+
     let leads = [];
     if (isNeonConfigured()) {
       try {
@@ -2221,8 +2268,9 @@ async function handleHttpRequest(req, res) {
         return res.end(JSON.stringify({ success: false, error: 'Database error loading lead records' }));
       }
     }
+    const scopedLeads = filterLegacyCrmByScope(scopeCtx.scope, scopeCtx.buFilter, scopeCtx.cityFilter, leads);
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    return res.end(JSON.stringify({ success: true, leads }));
+    return res.end(JSON.stringify({ success: true, leads: scopedLeads }));
   }
 
   // GET /api/public/homepage-config - Dynamic public rates, offers, coupons & contact info

@@ -41,10 +41,17 @@ export default function CustomersPage() {
 
   // Search & Filter states
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [buFilter, setBuFilter] = useState('');
   const [cityFilter, setCityFilter] = useState('');
   const [relationshipFilter, setRelationshipFilter] = useState('all');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
+  const [sortBy, setSortBy] = useState('created_at');
+  const [sortDir, setSortDir] = useState('desc');
+  const [pagination, setPagination] = useState({ page: 1, limit: 50, total: 0, totalPages: 0, hasNext: false, hasPrev: false });
+  const [summary, setSummary] = useState(null);
 
   // Modals / Drawers
   const [formDialog, setFormDialog] = useState({ open: false, mode: 'create', customer: null });
@@ -113,6 +120,17 @@ export default function CustomersPage() {
     }
   };
 
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedSearch(search.trim());
+    }, 300);
+    return () => clearTimeout(t);
+  }, [search]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [debouncedSearch, statusFilter, buFilter, cityFilter, relationshipFilter, pageSize, sortBy, sortDir]);
+
   const loadDirectory = useCallback(async (forceRefresh = false) => {
     if (!canRead) {
       setLoading(false);
@@ -121,12 +139,29 @@ export default function CustomersPage() {
     setLoading(true);
     setError('');
     try {
-      const data = await getV1('/api/v1/crm/customers');
+      const sp = new URLSearchParams();
+      sp.set('page', String(page));
+      sp.set('limit', String(pageSize));
+      sp.set('sortBy', sortBy);
+      sp.set('sortDir', sortDir);
+      if (debouncedSearch) sp.set('search', debouncedSearch);
+      if (statusFilter !== 'all') sp.set('status', statusFilter);
+      if (buFilter) sp.set('businessUnitId', buFilter);
+      if (cityFilter) sp.set('cityId', cityFilter);
+      if (relationshipFilter !== 'all') sp.set('relationship', relationshipFilter);
+
+      const data = await getV1(`/api/v1/crm/customers?${sp.toString()}`);
       const list = Array.isArray(data) ? data : (Array.isArray(data?.customers) ? data.customers : null);
       if (!list) {
         throw new Error(data?.error || 'Failed to load customers.');
       }
       setCustomers(list);
+      if (data?.pagination) {
+        setPagination(data.pagination);
+      } else {
+        setPagination({ page, limit: pageSize, total: list.length, totalPages: 1, hasNext: false, hasPrev: page > 1 });
+      }
+      setSummary(data?.summary || null);
       return list;
     } catch (err) {
       setError(err.message || 'Unable to load customer directory.');
@@ -134,7 +169,7 @@ export default function CustomersPage() {
     } finally {
       setLoading(false);
     }
-  }, [canRead]);
+  }, [canRead, page, pageSize, sortBy, sortDir, debouncedSearch, statusFilter, buFilter, cityFilter, relationshipFilter]);
 
   useEffect(() => {
     loadDirectory();
@@ -155,46 +190,7 @@ export default function CustomersPage() {
     return () => { cancelled = true; };
   }, [canRead]);
 
-  const filteredCustomers = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return customers.filter((c) => {
-      const isCustActive = c.isActive !== false && String(c.status || '').toLowerCase() !== 'inactive';
-      if (statusFilter === 'active' && !isCustActive) return false;
-      if (statusFilter === 'inactive' && isCustActive) return false;
-
-      if (buFilter && String(c.businessUnitId || '') !== String(buFilter)) return false;
-      if (cityFilter && String(c.cityId || '') !== String(cityFilter)) return false;
-
-      const vCount = Number(c.vehicleCount ?? (Array.isArray(c.vehicles) ? c.vehicles.length : 0));
-      const sCount = Number(c.solarCount ?? (Array.isArray(c.solarInstallations) ? c.solarInstallations.length : 0));
-      const cCount = Number(c.activeContractsCount ?? 0);
-      if (relationshipFilter === 'with_contracts' && cCount === 0) return false;
-      if (relationshipFilter === 'with_vehicles' && vCount === 0) return false;
-      if (relationshipFilter === 'with_solar' && sCount === 0) return false;
-      if (relationshipFilter === 'no_active_services' && (cCount > 0 || Number(c.activeBookingsCount || 0) > 0)) return false;
-
-      if (!q) return true;
-      const vehRegs = Array.isArray(c.vehicles)
-        ? c.vehicles.map((v) => v.registrationNo || v.registration_no || '').join(' ')
-        : '';
-      const haystack = [
-        c.customerName,
-        c.name,
-        c.customerNumber,
-        c.phone,
-        c.customerCode,
-        c.id,
-        c.address,
-        c.cityName,
-        c.vehicle,
-        vehRegs,
-      ]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase();
-      return haystack.includes(q);
-    });
-  }, [customers, search, statusFilter, buFilter, cityFilter, relationshipFilter]);
+  const filteredCustomers = customers;
 
   // Sync profileCustomer summary object whenever customers list reloads
   useEffect(() => {
@@ -206,6 +202,14 @@ export default function CustomersPage() {
   }, [customers, profileCustomer]);
 
   const kpis = useMemo(() => {
+    if (summary) {
+      return {
+        total: Number(summary.total || 0),
+        activeCount: Number(summary.activeCount || 0),
+        totalAssets: Number(summary.totalAssets || 0),
+        activeContracts: Number(summary.activeContracts || 0),
+      };
+    }
     const total = customers.length;
     const activeCount = customers.filter((c) => c.isActive !== false && String(c.status || '').toLowerCase() !== 'inactive').length;
     const totalAssets = customers.reduce((sum, c) => {
@@ -214,7 +218,7 @@ export default function CustomersPage() {
     }, 0);
     const activeContracts = customers.filter((c) => Number(c.activeContractsCount || 0) > 0).length;
     return { total, activeCount, totalAssets, activeContracts };
-  }, [customers]);
+  }, [customers, summary]);
 
   const handleSavedCustomer = async (savedId, { mode, customerName }) => {
     setFormDialog({ open: false, mode: 'create', customer: null });
@@ -515,6 +519,61 @@ export default function CustomersPage() {
         onRowClick={(row) => setProfileCustomer(row)}
         ariaLabel="Customer Directory"
       />
+
+      {/* Server-side Pagination Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-600">
+        <div className="flex items-center gap-3">
+          <span>
+            Showing page <strong className="text-slate-900">{pagination.page}</strong> of{' '}
+            <strong className="text-slate-900">{Math.max(1, pagination.totalPages || 1)}</strong> ·{' '}
+            <strong className="text-slate-900">{pagination.total}</strong> total customer(s)
+          </span>
+          <select
+            aria-label="Customers per page"
+            value={pageSize}
+            onChange={(e) => setPageSize(Number(e.target.value))}
+            className="h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs text-slate-800"
+          >
+            <option value={25}>25 / page</option>
+            <option value={50}>50 / page</option>
+            <option value={100}>100 / page</option>
+          </select>
+          <select
+            aria-label="Sort customers"
+            value={`${sortBy}:${sortDir}`}
+            onChange={(e) => {
+              const [sb, sd] = e.target.value.split(':');
+              setSortBy(sb);
+              setSortDir(sd);
+            }}
+            className="h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs text-slate-800"
+          >
+            <option value="created_at:desc">Newest First</option>
+            <option value="created_at:asc">Oldest First</option>
+            <option value="name:asc">Name (A–Z)</option>
+            <option value="name:desc">Name (Z–A)</option>
+            <option value="customer_code:asc">Customer ID (Asc)</option>
+          </select>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={loading || !pagination.hasPrev}
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
+          >
+            Previous
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={loading || !pagination.hasNext}
+            onClick={() => setPage((p) => p + 1)}
+          >
+            Next
+          </Button>
+        </div>
+      </div>
 
       {/* Add / Edit Customer Form */}
       <CustomerFormDialog

@@ -41,7 +41,7 @@ export default function RoutesPage() {
   const [editingRoute, setEditingRoute] = useState(null);
   const [routeForm, setRouteForm] = useState({
     name: '',
-    area: 'Varanasi',
+    area: '',
     staffId: '',
     isActive: true,
   });
@@ -208,7 +208,7 @@ export default function RoutesPage() {
 
   const openCreateModal = () => {
     setEditingRoute(null);
-    setRouteForm({ name: '', area: 'Varanasi', staffId: '', isActive: true });
+    setRouteForm({ name: '', area: '', staffId: '', isActive: true });
     setRouteModalOpen(true);
   };
 
@@ -241,7 +241,7 @@ export default function RoutesPage() {
     } else {
       createRouteMutation.mutate({
         name,
-        area: routeForm.area.trim() || 'Varanasi',
+        area: routeForm.area.trim() || null,
         staffId: routeForm.staffId || null,
         isActive: routeForm.isActive,
       });

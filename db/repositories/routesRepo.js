@@ -42,8 +42,9 @@ async function createRoute({
   return res.rows[0];
 }
 
-async function getStopsByRouteId(routeId, { activeOnly = true, client = null } = {}) {
-  if (!routeId) return [];
+async function getStopsByRouteIds(routeIds = [], { activeOnly = true, client = null } = {}) {
+  const cleanIds = [...new Set((routeIds || []).filter(Boolean))];
+  if (cleanIds.length === 0) return new Map();
   const runner = client || db;
   const activeClause = activeOnly ? 'AND rs.is_active = TRUE' : '';
   const res = await runner.query(
@@ -77,7 +78,7 @@ async function getStopsByRouteId(routeId, { activeOnly = true, client = null } =
      JOIN public.service_locations loc ON v.location_id = loc.id
      LEFT JOIN public.bookings b ON rs.booking_id = b.id
      LEFT JOIN public.packages p ON b.package_id = p.id
-     WHERE rs.route_id = $1 ${activeClause}
+     WHERE rs.route_id = ANY($1::uuid[]) ${activeClause}
        AND v.deleted_at IS NULL
        AND v.is_active = TRUE
        AND c.deleted_at IS NULL
@@ -116,10 +117,22 @@ async function getStopsByRouteId(routeId, { activeOnly = true, client = null } =
            )
          )
        )
-     ORDER BY rs.sequence_order ASC`,
-    [routeId]
+     ORDER BY rs.route_id ASC, rs.sequence_order ASC`,
+    [cleanIds]
   );
-  return res.rows;
+  const byRoute = new Map();
+  for (const row of res.rows) {
+    const key = String(row.route_id);
+    if (!byRoute.has(key)) byRoute.set(key, []);
+    byRoute.get(key).push(row);
+  }
+  return byRoute;
+}
+
+async function getStopsByRouteId(routeId, { activeOnly = true, client = null } = {}) {
+  if (!routeId) return [];
+  const byRoute = await getStopsByRouteIds([routeId], { activeOnly, client });
+  return byRoute.get(String(routeId)) || [];
 }
 
 async function findActiveTempAssignments({ routeId = null, istDate = null, client = null } = {}) {
@@ -221,6 +234,8 @@ async function findAll({
             s.staff_code,
             s.phone AS staff_phone,
             s.can_dcc AS staff_can_dcc,
+            s.business_unit_id AS staff_business_unit_id,
+            s.city_id AS staff_city_id,
             COUNT(rs.id) FILTER (
               WHERE rs.is_active = TRUE
                 AND v.id IS NOT NULL AND v.deleted_at IS NULL AND v.is_active = TRUE
@@ -240,7 +255,13 @@ async function findAll({
   );
 
   const routes = res.rows;
-  const activeCovers = await findActiveTempAssignments({ istDate, client: runner });
+  const routeIds = routes.map((r) => r.id);
+  const [activeCovers, stopsByRoute] = await Promise.all([
+    findActiveTempAssignments({ istDate, client: runner }),
+    includeStops && routeIds.length > 0
+      ? getStopsByRouteIds(routeIds, { activeOnly: true, client: runner })
+      : Promise.resolve(new Map())
+  ]);
   const coverByRouteId = new Map();
   for (const c of activeCovers) {
     if (!coverByRouteId.has(c.route_id)) {
@@ -253,7 +274,7 @@ async function findAll({
     r.assigned_staff_code = r.staff_code || null;
     r.active_cover = coverByRouteId.get(r.id) || null;
     if (includeStops) {
-      r.stops = await getStopsByRouteId(r.id, { activeOnly: true, client: runner });
+      r.stops = stopsByRoute.get(String(r.id)) || [];
       r.stop_count = r.stops.length;
     }
   }
@@ -543,6 +564,9 @@ async function findUnassignedDccVehicles(client = null) {
   const res = await runner.query(
     `SELECT v.*,
             v.id AS vehicle_id,
+            c.business_unit_id,
+            c.city_id,
+            c.zone_id,
             c.name AS customer_name,
             c.phone AS customer_phone,
             loc.label AS location_label,

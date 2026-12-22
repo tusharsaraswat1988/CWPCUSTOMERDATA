@@ -109,6 +109,7 @@ export function scrubRosterForOffline(rawData, staffKey) {
     photoUrl: rawData.photoUrl || rawData.staffPhotoUrl || '',
     serviceCapabilities: Array.isArray(rawData.serviceCapabilities) ? rawData.serviceCapabilities : [],
     isDccEligible: Boolean(rawData.isDccEligible),
+    businessUnitId: rawData.businessUnitId || rawData.business_unit_id || null,
     dailyCarCleaning: scrubJobs(rawData.dailyCarCleaning),
     otherJobs: scrubJobs(rawData.otherJobs),
     serviceDate: rawData.serviceDate || '',

@@ -416,16 +416,30 @@ export default function DashboardPage() {
     staleTime: 30_000,
   });
 
-  const alertsQuery = useQuery({
-    queryKey: ['command-centre', 'alerts', selectedDate, businessUnitId, cityId, zoneId],
-    queryFn: () => restRequest(`/api/v1/command-centre/alerts?${scopeQueryString}`),
-    staleTime: 30_000,
-  });
-
   const overview = overviewQuery.data || null;
-  const alertsData = alertsQuery.data || null;
   const widgets = overview?.widgets || [];
   const readiness = overview?.readiness || null;
+
+  // Derive alerts directly from Widget 12 in overview (avoids redundant 2nd /alerts round-trip)
+  const alertsData = useMemo(() => {
+    if (!overview) return null;
+    const w12 = widgets.find((w) => w.key === 'alerts_requiring_manager_action');
+    const unavailableAlertSources = widgets
+      .filter((w) => w.status === 'unavailable')
+      .map((w) => ({
+        widgetKey: w.key,
+        title: w.title,
+        reason: w.unavailableReason,
+        missingDependencies: w.missingDependencies || [],
+      }));
+    return {
+      operationalDate: overview.operationalDate,
+      timezone: overview.timezone,
+      status: w12 ? w12.status : 'unavailable',
+      alerts: w12?.metrics?.alerts || [],
+      unavailableAlertSources,
+    };
+  }, [overview, widgets]);
 
   const businessUnits = busQuery.data?.businessUnits || busQuery.data?.items || [];
   const cities = citiesQuery.data?.cities || citiesQuery.data?.items || [];
@@ -436,7 +450,7 @@ export default function DashboardPage() {
     return widgets.filter((w) => w.status === statusFilter);
   }, [widgets, statusFilter]);
 
-  const isLoading = overviewQuery.isLoading || alertsQuery.isLoading;
+  const isLoading = overviewQuery.isLoading;
   const scopeParams = { businessUnitId, cityId, zoneId };
 
   return (
@@ -516,10 +530,9 @@ export default function DashboardPage() {
               variant="secondary"
               size="sm"
               icon="refresh"
-              loading={overviewQuery.isFetching || alertsQuery.isFetching}
+              loading={overviewQuery.isFetching}
               onClick={() => {
                 overviewQuery.refetch();
-                alertsQuery.refetch();
               }}
             >
               Refresh

@@ -121,7 +121,7 @@ export function AdminShell({ activeRoute, children }) {
     setSearching(true);
     try {
       const [custRes, leadRes] = await Promise.all([
-        canSearchCustomers ? restRequest('/api/v1/crm/customers').catch(() => ({ customers: [] })) : Promise.resolve({ customers: [] }),
+        canSearchCustomers ? restRequest(`/api/v1/crm/customers?search=${encodeURIComponent(clean)}&limit=6&includeSummary=false`).catch(() => ({ customers: [] })) : Promise.resolve({ customers: [] }),
         canSearchLeads ? restRequest('/api/v1/crm/leads').catch(() => ({ leads: [] })) : Promise.resolve({ leads: [] }),
       ]);
       const customers = canSearchCustomers

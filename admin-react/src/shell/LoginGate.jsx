@@ -4,6 +4,7 @@ import { Button, Input } from '../components/ui';
 
 export function LoginGate() {
   const { login, fetchCaptcha, lockReason } = useAuth();
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [captcha, setCaptcha] = useState(null);
@@ -22,12 +23,17 @@ export function LoginGate() {
   async function handleSubmit(e) {
     e.preventDefault();
     if (submitting) return;
+    const cleanUsername = username.trim();
+    if (!cleanUsername) {
+      setError('Please enter your admin username.');
+      return;
+    }
     setError('');
     setSubmitting(true);
     try {
       const result = await login({
         password,
-        username: 'admin',
+        username: cleanUsername,
         captchaId: captcha?.challengeId,
         captchaAnswer: captcha ? captchaAnswer : undefined,
       });
@@ -67,6 +73,17 @@ export function LoginGate() {
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
+          <Input
+            label="Username"
+            type="text"
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            placeholder="e.g. admin, test_admin, test_ops_mgr"
+            required
+            autoComplete="username"
+            leadingIcon="person"
+            autoFocus
+          />
           <div className="relative">
             <Input
               label="Admin Password"
@@ -77,7 +94,6 @@ export function LoginGate() {
               required
               autoComplete="current-password"
               leadingIcon="lock"
-              autoFocus
             />
             <button
               type="button"

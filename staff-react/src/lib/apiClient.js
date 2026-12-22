@@ -67,8 +67,13 @@ export function setStaffAuthRevokedHandler(fn) {
 export function isNetworkOfflineError(err) {
   if (!err) return false;
   if (err.isNetworkError) return true;
+  if (err.name === 'AbortError') return true;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
   return err instanceof TypeError && /fetch|network|failed/i.test(err.message || '');
+}
+
+export function isTransientServerError(err) {
+  return Boolean(err && Number(err.status) >= 500);
 }
 
 async function parseJson(res) {

@@ -74,6 +74,7 @@ export function StaffAuthProvider({ children }) {
               dateOfJoining: cached.dateOfJoining || '',
               email: cached.email || '',
               photoUrl: cached.photoUrl || '',
+              businessUnitId: cached.businessUnitId || null,
               offlineRestored: true,
             });
             setStatus('authenticated');
@@ -125,6 +126,20 @@ export function StaffAuthProvider({ children }) {
         } catch {
           // ignore
         }
+        // Persist baseline authorized staff profile immediately so offline reload works even before full roster hydration completes
+        if (sId) {
+          await saveAuthorizedRoster(sId, {
+            staffId: sId,
+            staffCode: res.staffCode || sId,
+            staffName: res.staffName || 'Field Staff',
+            staffPhone: res.staffPhone || res.phone || cleanPhone,
+            designationName: res.designationName || 'Field Staff',
+            isDccEligible: Boolean(res.isDccEligible),
+            serviceCapabilities: res.serviceCapabilities || [],
+            weeklyOff: res.weeklyOff || '',
+            businessUnitId: res.businessUnitId || null,
+          }).catch(() => {});
+        }
         setStaff({
           staffId: sId,
           staffName: res.staffName || 'Field Staff',
@@ -133,32 +148,37 @@ export function StaffAuthProvider({ children }) {
           isDccEligible: Boolean(res.isDccEligible),
           serviceCapabilities: res.serviceCapabilities || [],
           weeklyOff: res.weeklyOff || '',
+          businessUnitId: res.businessUnitId || null,
         });
         setLockReason('');
         setInactiveNotice(false);
         setStatus('authenticated');
         // Hydrate full non-sensitive profile & offline roster cache immediately after PIN login
-        restStaffRequest(`/api/v1/workforce/me/roster?date=${encodeURIComponent(getTodayIst())}`, { skipAuthRevokedHandler: true })
-          .then(async (profileData) => {
-            if (profileData && profileData.staffId) {
-              await saveAuthorizedRoster(profileData.staffId, profileData);
-              setStaff({
-                staffId: profileData.staffId,
-                staffName: profileData.staffName || res.staffName || 'Field Staff',
-                staffPhone: profileData.staffPhone || res.staffPhone || cleanPhone,
-                workType: profileData.workType || '',
-                designationName: profileData.designationName || 'Field Staff',
-                isDccEligible: Boolean(profileData.isDccEligible),
-                serviceCapabilities: profileData.serviceCapabilities || [],
-                weeklyOff: profileData.weeklyOff || '',
-                dateOfJoining: profileData.dateOfJoining || '',
-                email: profileData.email || '',
-                photoUrl: profileData.photoUrl || '',
-                businessUnitId: profileData.businessUnitId || res.businessUnitId || null,
-              });
-            }
-          })
-          .catch(() => {});
+        try {
+          const profileData = await restStaffRequest(
+            `/api/v1/workforce/me/roster?date=${encodeURIComponent(getTodayIst())}`,
+            { skipAuthRevokedHandler: true }
+          );
+          if (profileData && (profileData.staffId || sId)) {
+            await saveAuthorizedRoster(sId || profileData.staffId, profileData);
+            setStaff({
+              staffId: sId || profileData.staffId,
+              staffName: profileData.staffName || res.staffName || 'Field Staff',
+              staffPhone: profileData.staffPhone || res.staffPhone || cleanPhone,
+              workType: profileData.workType || '',
+              designationName: profileData.designationName || 'Field Staff',
+              isDccEligible: Boolean(profileData.isDccEligible),
+              serviceCapabilities: profileData.serviceCapabilities || [],
+              weeklyOff: profileData.weeklyOff || '',
+              dateOfJoining: profileData.dateOfJoining || '',
+              email: profileData.email || '',
+              photoUrl: profileData.photoUrl || '',
+              businessUnitId: profileData.businessUnitId || res.businessUnitId || null,
+            });
+          }
+        } catch {
+          // baseline profile already cached above
+        }
         return { success: true };
       }
       return { success: false, error: res?.error || 'Invalid mobile number or PIN.' };

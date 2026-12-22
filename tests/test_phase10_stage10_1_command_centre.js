@@ -251,25 +251,25 @@ async function runTests() {
     // Superadmin, BU Admin, City Manager, Supervisor, and Team Lead hold at least one of those
     // D-17 permissions; Finance Admin, Cleaner, Field Staff, and Customer do not.
     assert.deepStrictEqual(visibleFor('superadmin'), [
-      'dashboard', 'customers', 'leads', 'catalogue', 'pricing', 'contracts',
+      'dashboard', 'reports', 'customers', 'leads', 'catalogue', 'pricing', 'contracts',
       'bookings', 'routes', 'operations', 'staff', 'finance', 'payroll', 'security'
     ]);
     assert.deepStrictEqual(visibleFor('business_unit_admin'), [
-      'dashboard', 'customers', 'leads', 'catalogue', 'pricing', 'contracts',
+      'dashboard', 'reports', 'customers', 'leads', 'catalogue', 'pricing', 'contracts',
       'bookings', 'routes', 'operations', 'staff', 'payroll'
     ]);
     assert.deepStrictEqual(visibleFor('city_manager'), [
-      'dashboard', 'customers', 'leads', 'catalogue', 'pricing', 'contracts',
+      'dashboard', 'reports', 'customers', 'leads', 'catalogue', 'pricing', 'contracts',
       'bookings', 'routes', 'operations', 'staff', 'payroll'
     ]);
     assert.deepStrictEqual(visibleFor('finance_admin'), [
-      'dashboard', 'customers', 'contracts', 'finance', 'payroll'
+      'dashboard', 'reports', 'customers', 'contracts', 'finance', 'payroll'
     ]);
     assert.deepStrictEqual(visibleFor('supervisor'), [
-      'dashboard', 'leads', 'contracts', 'routes', 'operations', 'staff'
+      'dashboard', 'reports', 'leads', 'contracts', 'routes', 'operations', 'staff'
     ]);
     assert.deepStrictEqual(visibleFor('team_lead'), [
-      'dashboard', 'leads', 'contracts', 'routes', 'operations', 'staff'
+      'dashboard', 'reports', 'leads', 'contracts', 'routes', 'operations', 'staff'
     ]);
     assert.deepStrictEqual(visibleFor('cleaner'), []);
     assert.deepStrictEqual(visibleFor('field_staff'), []);

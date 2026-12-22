@@ -66,6 +66,29 @@ function mapToAttendanceLogStatus(status) {
   return 'present'; // late, early_departure, training
 }
 
+function appendOrgScopeFilter(scope, where, params, { buExpr = 'business_unit_id', cityExpr = 'city_id', zoneExpr = 'zone_id' } = {}) {
+  if (!scope || scope.isSuperadmin) return true;
+  if (scope.role === 'city_manager') {
+    const cityList = Array.from(scope.cityIds || []);
+    if (cityList.length === 0) return false;
+    params.push(cityList);
+    where.push(`${cityExpr} = ANY($${params.length}::uuid[])`);
+    return true;
+  }
+  if (scope.role === 'supervisor') {
+    const zoneList = Array.from(scope.zoneIds || []);
+    if (zoneList.length === 0) return false;
+    params.push(zoneList);
+    where.push(`${zoneExpr} = ANY($${params.length}::uuid[])`);
+    return true;
+  }
+  const buList = Array.from(scope.businessUnitIds || []);
+  if (buList.length === 0) return false;
+  params.push(buList);
+  where.push(`${buExpr} = ANY($${params.length}::uuid[])`);
+  return true;
+}
+
 function createWorkforcePgRepo({ db = defaultDb } = {}) {
   const REQUIRED_TABLES = [
     'public.staff',
@@ -382,22 +405,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       params.push(status);
       where.push(`employment_status = $${params.length}`);
     }
-    if (scope && !scope.isSuperadmin) {
-      const buList = Array.from(scope.businessUnitIds || []);
-      if (buList.length === 0) return [];
-      params.push(buList);
-      where.push(`business_unit_id = ANY($${params.length}::uuid[])`);
-      if (scope.role === 'city_manager') {
-        const cityList = Array.from(scope.cityIds || []);
-        params.push(cityList);
-        where.push(`(city_id IS NULL OR city_id = ANY($${params.length}::uuid[]))`);
-      }
-      if (scope.role === 'supervisor') {
-        const zoneList = Array.from(scope.zoneIds || []);
-        params.push(zoneList);
-        where.push(`(zone_id IS NULL OR zone_id = ANY($${params.length}::uuid[]))`);
-      }
-    }
+    if (!appendOrgScopeFilter(scope, where, params)) return [];
     const res = await runner.query(
       `SELECT id, staff_code, name, phone, status, designation_id, reports_to_id, team_name,
               business_unit_id, city_id, zone_id, employment_type, employment_status,
@@ -1119,21 +1127,12 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       params.push(endDate);
       where.push(`l.attendance_date <= $${params.length}::date`);
     }
-    if (scope && !scope.isSuperadmin && scope.role !== 'cleaner') {
-      const buList = Array.from(scope.businessUnitIds || []);
-      if (buList.length === 0) return [];
-      params.push(buList);
-      where.push(`COALESCE(l.business_unit_id, s.business_unit_id) = ANY($${params.length}::uuid[])`);
-      if (scope.role === 'city_manager') {
-        const cityList = Array.from(scope.cityIds || []);
-        params.push(cityList);
-        where.push(`(COALESCE(l.city_id, s.city_id) IS NULL OR COALESCE(l.city_id, s.city_id) = ANY($${params.length}::uuid[]))`);
-      }
-      if (scope.role === 'supervisor') {
-        const zoneList = Array.from(scope.zoneIds || []);
-        params.push(zoneList);
-        where.push(`(s.zone_id IS NULL OR s.zone_id = ANY($${params.length}::uuid[]))`);
-      }
+    if (scope && scope.role !== 'cleaner') {
+      if (!appendOrgScopeFilter(scope, where, params, {
+        buExpr: 'COALESCE(l.business_unit_id, s.business_unit_id)',
+        cityExpr: 'COALESCE(l.city_id, s.city_id)',
+        zoneExpr: 's.zone_id'
+      })) return [];
     }
 
     const res = await runner.query(
@@ -1341,12 +1340,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       params.push(businessUnitId);
       where.push(`s.business_unit_id = $${params.length}::uuid`);
     }
-    if (scope && !scope.isSuperadmin) {
-      const buList = Array.from(scope.businessUnitIds || []);
-      if (buList.length === 0) return [];
-      params.push(buList);
-      where.push(`s.business_unit_id = ANY($${params.length}::uuid[])`);
-    }
+    if (!appendOrgScopeFilter(scope, where, params, { buExpr: 's.business_unit_id', cityExpr: 's.city_id', zoneExpr: 's.zone_id' })) return [];
 
     const res = await runner.query(
       `SELECT e.id, e.staff_id, e.event_type, e.before_state, e.after_state, e.actor, e.reason, e.created_at
@@ -1812,22 +1806,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       params.push(scheduledDate);
       where.push(`scheduled_date = $${params.length}::date`);
     }
-    if (scope && !scope.isSuperadmin) {
-      const buList = Array.from(scope.businessUnitIds || []);
-      if (buList.length === 0) return [];
-      params.push(buList);
-      where.push(`business_unit_id = ANY($${params.length}::uuid[])`);
-      if (scope.role === 'city_manager') {
-        const cityList = Array.from(scope.cityIds || []);
-        params.push(cityList);
-        where.push(`(city_id IS NULL OR city_id = ANY($${params.length}::uuid[]))`);
-      }
-      if (scope.role === 'supervisor') {
-        const zoneList = Array.from(scope.zoneIds || []);
-        params.push(zoneList);
-        where.push(`(zone_id IS NULL OR zone_id = ANY($${params.length}::uuid[]))`);
-      }
-    }
+    if (!appendOrgScopeFilter(scope, where, params)) return [];
 
     const res = await runner.query(
       `SELECT id, booking_id, customer_id, business_unit_id, city_id, zone_id,
@@ -1855,21 +1834,8 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
     if (scope && scope.role === 'cleaner') {
       params.push(scope.staffId || scope.actorId);
       where.push(`assigned_staff_id = $${params.length}::uuid`);
-    } else if (scope && !scope.isSuperadmin) {
-      const buList = Array.from(scope.businessUnitIds || []);
-      if (buList.length === 0) return [];
-      params.push(buList);
-      where.push(`business_unit_id = ANY($${params.length}::uuid[])`);
-      if (scope.role === 'city_manager') {
-        const cityList = Array.from(scope.cityIds || []);
-        params.push(cityList);
-        where.push(`(city_id IS NULL OR city_id = ANY($${params.length}::uuid[]))`);
-      }
-      if (scope.role === 'supervisor') {
-        const zoneList = Array.from(scope.zoneIds || []);
-        params.push(zoneList);
-        where.push(`(zone_id IS NULL OR zone_id = ANY($${params.length}::uuid[]))`);
-      }
+    } else if (!appendOrgScopeFilter(scope, where, params)) {
+      return [];
     }
 
     const res = await runner.query(

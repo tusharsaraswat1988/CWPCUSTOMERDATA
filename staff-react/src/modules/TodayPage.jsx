@@ -10,7 +10,7 @@ import { Button, Card, StatusBadge, useToast } from '../components/ui';
 export default function TodayPage() {
   const { staff } = useStaffAuth();
   const { roster, isLoading, error, refetch, meToday } = useStaffRoster();
-  const { queue, pendingCount, failedCount, recentConfirmed, syncing, flushQueue, isOnline } = useSync();
+  const { queue, pendingCount, failedCount, recentConfirmed, lastSyncedAt, syncing, flushQueue, isOnline } = useSync();
   const queryClient = useQueryClient();
   const toast = useToast();
 
@@ -266,6 +266,11 @@ export default function TodayPage() {
       >
         <div className="text-xs text-slate-600 space-y-1">
           <div>Waiting for sync: <strong>{pendingCount - failedCount}</strong> · Sync failed: <strong className={failedCount ? 'text-rose-600' : ''}>{failedCount}</strong></div>
+          {lastSyncedAt && (
+            <div className="text-slate-500">
+              Last synced: <strong>{formatIstTime(lastSyncedAt)} IST</strong>
+            </div>
+          )}
           {recentConfirmed.length > 0 && (
             <div className="text-emerald-700">
               Latest server confirmed: <strong>{recentConfirmed[0].label}</strong>

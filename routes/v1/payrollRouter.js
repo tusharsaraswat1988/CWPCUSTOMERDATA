@@ -145,24 +145,49 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
     if (scope.role !== 'cleaner') orgScopeService.assertPermission(scope, 'workforce.payroll.view');
     const body = await readJsonBody(req);
     const effectiveStaffId = scope.role === 'cleaner' ? (scope.staffId || scope.actorId) : body.staffId;
+    const distanceKm = Number(body.distanceKm ?? body.distance_km ?? 0);
+    if (!Number.isFinite(distanceKm) || distanceKm <= 0) {
+      return sendError(res, 'Valid positive distanceKm is required.', 400, 'VALIDATION_ERROR');
+    }
     if (usePg) {
       if (!effectiveStaffId || !body.businessUnitId || !body.claimDate) {
         return sendError(res, 'businessUnitId, staffId, and claimDate are required', 400, 'VALIDATION_ERROR');
       }
-      const distanceKm = Number(body.distanceKm ?? body.distance_km ?? 0);
-      const ratePerKm = Number(body.ratePerKm ?? body.rate_per_km ?? 0);
-      const amount = body.amount !== undefined ? Number(body.amount) : Math.round((distanceKm * ratePerKm + Number.EPSILON) * 100) / 100;
+      const claimDateStr = String(body.claimDate).slice(0, 10);
+      const effectiveCfg = await wfPg.resolveEffectiveCompensationConfigPg({
+        businessUnitId: body.businessUnitId,
+        staffId: effectiveStaffId,
+        asOfDate: claimDateStr
+      });
+      const policyRate = Number(
+        effectiveCfg?.fuelPolicy?.ratePerKm ??
+        effectiveCfg?.attendanceAdjustmentRules?.fuelRatePerKm ??
+        0
+      );
+      if (!Number.isFinite(policyRate) || policyRate <= 0) {
+        return sendError(
+          res,
+          'Fuel per-km policy rate is not configured for this Business Unit or staff member (D-10 owner policy required).',
+          409,
+          'FUEL_POLICY_NOT_CONFIGURED'
+        );
+      }
+      const ratePerKm = Math.round((policyRate + Number.EPSILON) * 100) / 100;
+      const amount = Math.round((distanceKm * ratePerKm + Number.EPSILON) * 100) / 100;
       const ins = await db.query(
         `INSERT INTO public.fuel_claims (
            business_unit_id, staff_id, claim_date, distance_km, rate_per_km, amount, notes, created_by
          ) VALUES ($1, $2, $3::date, $4, $5, $6, $7, $8)
          RETURNING *`,
-        [body.businessUnitId, effectiveStaffId, String(body.claimDate).slice(0, 10), distanceKm, ratePerKm, amount, body.notes || null, actorName]
+        [body.businessUnitId, effectiveStaffId, claimDateStr, distanceKm, ratePerKm, amount, body.notes || null, actorName]
       );
       return sendSuccess(res, { claim: ins.rows[0] }, 201);
     }
+    const { ratePerKm: _ignoredRate, rate_per_km: _ignoredRateSnake, amount: _ignoredAmount, ...safeBody } = body || {};
     const claim = payroll.submitFuelClaim({
-      ...body,
+      ...safeBody,
+      distanceKm,
+      ratePerKm: null,
       staffId: effectiveStaffId,
       actor: actorName,
       scope

@@ -100,7 +100,13 @@ function buildRestrictedWidget({ number, key, title, description, canonicalSourc
   };
 }
 
+let cachedDefaultCapabilities = null;
+let cachedDefaultCapabilitiesAt = 0;
+
 async function probeSchemaCapabilities(dbClient) {
+  if (dbClient === defaultDb && cachedDefaultCapabilities && (Date.now() - cachedDefaultCapabilitiesAt) < 60000) {
+    return cachedDefaultCapabilities;
+  }
   if (!dbClient || typeof dbClient.isConfigured !== 'function' || !dbClient.isConfigured()) {
     return {
       pgConfigured: false,
@@ -146,11 +152,16 @@ async function probeSchemaCapabilities(dbClient) {
     columns[r.table_name].add(r.column_name);
   }
 
-  return {
+  const result = {
     pgConfigured: true,
     tables,
     columns
   };
+  if (dbClient === defaultDb) {
+    cachedDefaultCapabilities = result;
+    cachedDefaultCapabilitiesAt = Date.now();
+  }
+  return result;
 }
 
 function hasCol(capabilities, table, col) {
@@ -384,10 +395,77 @@ async function getOverview({
   const capabilities = deps.schemaCapabilities || await probeSchemaCapabilities(dbClient);
   const filters = resolveEffectiveScopeFilters(scope, { businessUnitId, cityId, zoneId });
 
-  const widgets = [];
-
   const noDbReason = 'PostgreSQL connection is not configured (DATABASE_URL unset); no synthetic numbers returned.';
 
+  const useConsolidated = dbClient === defaultDb && capabilities.pgConfigured;
+  const sharedSjScope = useConsolidated && capabilities.tables.service_jobs
+    ? canScopeServiceJobs(filters, capabilities)
+    : null;
+  const sharedDjScope = useConsolidated && capabilities.tables.dcc_daily_jobs
+    ? canScopeDccJobs(filters, capabilities)
+    : null;
+
+  const needSj = Boolean(
+    useConsolidated &&
+    sharedSjScope &&
+    sharedSjScope.ok &&
+    (checkWidgetVisibility(2, scope) || checkWidgetVisibility(3, scope) || checkWidgetVisibility(4, scope) || checkWidgetVisibility(5, scope))
+  );
+  const needDj = Boolean(
+    useConsolidated &&
+    sharedDjScope &&
+    sharedDjScope.ok &&
+    (checkWidgetVisibility(1, scope) || checkWidgetVisibility(5, scope) || checkWidgetVisibility(6, scope))
+  );
+
+  const serviceJobsAggPromise = needSj
+    ? (() => {
+        const sjJoin = sharedSjScope.joinBookings ? 'LEFT JOIN public.bookings b ON j.booking_id = b.id' : '';
+        const sjWhere = sharedSjScope.clauses.length ? `AND ${sharedSjScope.clauses.join(' AND ')}` : '';
+        return dbClient.query(
+          `SELECT
+             COUNT(*) FILTER (WHERE j.status <> 'cancelled' AND COALESCE(j.scheduled_date, (j.created_at AT TIME ZONE 'Asia/Kolkata')::date) = $1::date)::int AS w2_total_jobs,
+             COUNT(*) FILTER (WHERE j.status <> 'cancelled' AND COALESCE(j.scheduled_date, (j.created_at AT TIME ZONE 'Asia/Kolkata')::date) = $1::date AND j.service_category = 'car_wash')::int AS w2_car_wash,
+             COUNT(*) FILTER (WHERE j.status <> 'cancelled' AND COALESCE(j.scheduled_date, (j.created_at AT TIME ZONE 'Asia/Kolkata')::date) = $1::date AND j.service_category = 'solar')::int AS w2_solar,
+             COUNT(*) FILTER (WHERE j.status <> 'cancelled' AND COALESCE(j.scheduled_date, (j.created_at AT TIME ZONE 'Asia/Kolkata')::date) = $1::date AND j.service_category = 'detailing')::int AS w2_detailing,
+             COUNT(*) FILTER (WHERE j.status <> 'cancelled' AND COALESCE(j.scheduled_date, (j.created_at AT TIME ZONE 'Asia/Kolkata')::date) = $1::date AND j.status IN ('scheduled', 'assigned', 'enrolled'))::int AS w2_pending,
+             COUNT(*) FILTER (WHERE j.status <> 'cancelled' AND COALESCE(j.scheduled_date, (j.created_at AT TIME ZONE 'Asia/Kolkata')::date) = $1::date AND j.status = 'in_progress')::int AS w2_in_progress,
+             COUNT(*) FILTER (WHERE j.status <> 'cancelled' AND COALESCE(j.scheduled_date, (j.created_at AT TIME ZONE 'Asia/Kolkata')::date) = $1::date AND j.status IN ('completed', 'verified'))::int AS w2_done,
+             COUNT(*) FILTER (WHERE j.assigned_staff_id IS NULL AND j.status IN ('scheduled', 'assigned'))::int AS w3_unassigned_special_jobs,
+             COUNT(*) FILTER (WHERE j.scheduled_date IS NOT NULL AND j.scheduled_date < $1::date AND j.status NOT IN ('completed', 'verified', 'cancelled'))::int AS w4_overdue_special_jobs,
+             COUNT(*) FILTER (WHERE COALESCE(j.scheduled_date, (j.created_at AT TIME ZONE 'Asia/Kolkata')::date) = $1::date AND j.status = 'in_progress')::int AS w5_in_progress,
+             COUNT(*) FILTER (WHERE COALESCE(j.scheduled_date, (j.created_at AT TIME ZONE 'Asia/Kolkata')::date) = $1::date AND j.status = 'completed')::int AS w5_awaiting_verification,
+             COUNT(*) FILTER (WHERE COALESCE(j.scheduled_date, (j.created_at AT TIME ZONE 'Asia/Kolkata')::date) = $1::date AND j.status = 'verified')::int AS w5_verified
+           FROM public.service_jobs j
+           ${sjJoin}
+           WHERE j.deleted_at IS NULL ${sjWhere}`,
+          [operationalDate, ...sharedSjScope.params]
+        );
+      })()
+    : null;
+
+  const dccJobsAggPromise = needDj
+    ? (() => {
+        const djJoin = sharedDjScope.joinRoutes ? 'LEFT JOIN public.routes r ON dj.route_id = r.id' : '';
+        const djWhere = sharedDjScope.clauses.length ? `AND ${sharedDjScope.clauses.join(' AND ')}` : '';
+        return dbClient.query(
+          `SELECT
+             COUNT(*) FILTER (WHERE dj.job_date = $1::date)::int AS total_jobs,
+             COUNT(*) FILTER (WHERE dj.job_date = $1::date AND dj.status = 'auto_generated')::int AS pending_count,
+             COUNT(*) FILTER (WHERE dj.job_date = $1::date AND dj.status = 'completed')::int AS completed_count,
+             COUNT(*) FILTER (WHERE dj.job_date = $1::date AND dj.status = 'car_not_available')::int AS car_not_available_count,
+             COUNT(*) FILTER (WHERE dj.job_date = $1::date AND dj.status = 'missed')::int AS missed_count,
+             COUNT(*) FILTER (WHERE dj.job_date >= ($1::date - INTERVAL '6 days') AND dj.job_date <= $1::date AND dj.status = 'car_not_available')::int AS cna_7d
+           FROM public.dcc_daily_jobs dj
+           ${djJoin}
+           WHERE dj.job_date >= ($1::date - INTERVAL '6 days') AND dj.job_date <= $1::date ${djWhere}`,
+          [operationalDate, ...sharedDjScope.params]
+        );
+      })()
+    : null;
+
+  const widgets = await Promise.all([
+    (async () => {
   // -------------------------------------------------------------------------
   // WIDGET 1: Today's DCC Expected Work
   // -------------------------------------------------------------------------
@@ -400,9 +478,9 @@ async function getOverview({
     drillDown: { label: 'Open Daily Cleaning Status', route: '/operations', vanillaTab: 'cleanReports' }
   };
   if (!checkWidgetVisibility(1, scope)) {
-    widgets.push(buildRestrictedWidget(w1Meta));
+    return (buildRestrictedWidget(w1Meta));
   } else if (!capabilities.pgConfigured || !capabilities.tables.dcc_daily_jobs) {
-    widgets.push(buildScopeErrorWidget({
+    return (buildScopeErrorWidget({
       ...w1Meta,
       reason: capabilities.pgConfigured ? 'public.dcc_daily_jobs table not available' : noDbReason,
       missingDependencies: ['053_phase4_booking_calendar_slots.sql', '054_phase5_contract_management.sql']
@@ -410,25 +488,27 @@ async function getOverview({
   } else {
     const sc = canScopeDccJobs(filters, capabilities);
     if (!sc.ok) {
-      widgets.push(buildScopeErrorWidget({ ...w1Meta, reason: sc.reason, missingDependencies: ['050_phase2_platform_foundation.sql'] }));
+      return (buildScopeErrorWidget({ ...w1Meta, reason: sc.reason, missingDependencies: ['050_phase2_platform_foundation.sql'] }));
     } else {
       const joinSql = sc.joinRoutes ? 'LEFT JOIN public.routes r ON dj.route_id = r.id' : '';
       const whereExtra = sc.clauses.length ? `AND ${sc.clauses.join(' AND ')}` : '';
-      const res = await dbClient.query(
-        `SELECT
-           COUNT(*)::int AS total_jobs,
-           COUNT(*) FILTER (WHERE dj.status = 'auto_generated')::int AS pending_count,
-           COUNT(*) FILTER (WHERE dj.status = 'completed')::int AS completed_count,
-           COUNT(*) FILTER (WHERE dj.status = 'car_not_available')::int AS car_not_available_count,
-           COUNT(*) FILTER (WHERE dj.status = 'missed')::int AS missed_count
-         FROM public.dcc_daily_jobs dj
-         ${joinSql}
-         WHERE dj.job_date = $1::date ${whereExtra}`,
-        [operationalDate, ...sc.params]
-      );
+      const res = dccJobsAggPromise
+        ? await dccJobsAggPromise
+        : await dbClient.query(
+            `SELECT
+               COUNT(*)::int AS total_jobs,
+               COUNT(*) FILTER (WHERE dj.status = 'auto_generated')::int AS pending_count,
+               COUNT(*) FILTER (WHERE dj.status = 'completed')::int AS completed_count,
+               COUNT(*) FILTER (WHERE dj.status = 'car_not_available')::int AS car_not_available_count,
+               COUNT(*) FILTER (WHERE dj.status = 'missed')::int AS missed_count
+             FROM public.dcc_daily_jobs dj
+             ${joinSql}
+             WHERE dj.job_date = $1::date ${whereExtra}`,
+            [operationalDate, ...sc.params]
+          );
       const row = (res.rows && res.rows[0]) || {};
       const hasCanonical054 = Boolean(capabilities.tables.contracts && capabilities.tables.work_occurrences);
-      widgets.push({
+      return ({
         ...w1Meta,
         actualSource: 'postgresql:public.dcc_daily_jobs',
         visibility: 'visible',
@@ -448,6 +528,8 @@ async function getOverview({
     }
   }
 
+    })(),
+    (async () => {
   // -------------------------------------------------------------------------
   // WIDGET 2: Today's Other Service Bookings
   // -------------------------------------------------------------------------
@@ -460,9 +542,9 @@ async function getOverview({
     drillDown: { label: 'Open Other Cleaning Status', route: '/operations', vanillaTab: 'specialJobs' }
   };
   if (!checkWidgetVisibility(2, scope)) {
-    widgets.push(buildRestrictedWidget(w2Meta));
+    return (buildRestrictedWidget(w2Meta));
   } else if (!capabilities.pgConfigured || !capabilities.tables.service_jobs) {
-    widgets.push(buildScopeErrorWidget({
+    return (buildScopeErrorWidget({
       ...w2Meta,
       reason: capabilities.pgConfigured ? 'public.service_jobs table not available' : noDbReason,
       missingDependencies: ['053_phase4_booking_calendar_slots.sql']
@@ -470,30 +552,32 @@ async function getOverview({
   } else {
     const sc = canScopeServiceJobs(filters, capabilities);
     if (!sc.ok) {
-      widgets.push(buildScopeErrorWidget({ ...w2Meta, reason: sc.reason, missingDependencies: ['050_phase2_platform_foundation.sql'] }));
+      return (buildScopeErrorWidget({ ...w2Meta, reason: sc.reason, missingDependencies: ['050_phase2_platform_foundation.sql'] }));
     } else {
       const joinSql = sc.joinBookings ? 'LEFT JOIN public.bookings b ON j.booking_id = b.id' : '';
       const whereExtra = sc.clauses.length ? `AND ${sc.clauses.join(' AND ')}` : '';
-      const res = await dbClient.query(
-        `SELECT
-           COUNT(*)::int AS total_jobs,
-           COUNT(*) FILTER (WHERE j.service_category = 'car_wash')::int AS car_wash_count,
-           COUNT(*) FILTER (WHERE j.service_category = 'solar')::int AS solar_count,
-           COUNT(*) FILTER (WHERE j.service_category = 'detailing')::int AS detailing_count,
-           COUNT(*) FILTER (WHERE j.status IN ('scheduled', 'assigned', 'enrolled'))::int AS pending_count,
-           COUNT(*) FILTER (WHERE j.status = 'in_progress')::int AS in_progress_count,
-           COUNT(*) FILTER (WHERE j.status IN ('completed', 'verified'))::int AS done_count
-         FROM public.service_jobs j
-         ${joinSql}
-         WHERE j.deleted_at IS NULL
-           AND j.status <> 'cancelled'
-           AND COALESCE(j.scheduled_date, (j.created_at AT TIME ZONE 'Asia/Kolkata')::date) = $1::date
-           ${whereExtra}`,
-        [operationalDate, ...sc.params]
-      );
+      const res = serviceJobsAggPromise
+        ? await serviceJobsAggPromise
+        : await dbClient.query(
+            `SELECT
+               COUNT(*)::int AS total_jobs,
+               COUNT(*) FILTER (WHERE j.service_category = 'car_wash')::int AS car_wash_count,
+               COUNT(*) FILTER (WHERE j.service_category = 'solar')::int AS solar_count,
+               COUNT(*) FILTER (WHERE j.service_category = 'detailing')::int AS detailing_count,
+               COUNT(*) FILTER (WHERE j.status IN ('scheduled', 'assigned', 'enrolled'))::int AS pending_count,
+               COUNT(*) FILTER (WHERE j.status = 'in_progress')::int AS in_progress_count,
+               COUNT(*) FILTER (WHERE j.status IN ('completed', 'verified'))::int AS done_count
+             FROM public.service_jobs j
+             ${joinSql}
+             WHERE j.deleted_at IS NULL
+               AND j.status <> 'cancelled'
+               AND COALESCE(j.scheduled_date, (j.created_at AT TIME ZONE 'Asia/Kolkata')::date) = $1::date
+               ${whereExtra}`,
+            [operationalDate, ...sc.params]
+          );
       const row = (res.rows && res.rows[0]) || {};
       const has053 = Boolean(capabilities.tables.work_occurrences);
-      widgets.push({
+      return ({
         ...w2Meta,
         actualSource: 'postgresql:public.service_jobs',
         visibility: 'visible',
@@ -503,18 +587,20 @@ async function getOverview({
           : 'Counts reflect live service_jobs in PostgreSQL; canonical slot-backed work_occurrences (053) are not yet migrated.',
         missingDependencies: has053 ? [] : ['053_phase4_booking_calendar_slots.sql'],
         metrics: {
-          totalJobs: Number(row.total_jobs || 0),
-          carWash: Number(row.car_wash_count || 0),
-          solar: Number(row.solar_count || 0),
-          detailing: Number(row.detailing_count || 0),
-          pending: Number(row.pending_count || 0),
-          inProgress: Number(row.in_progress_count || 0),
-          done: Number(row.done_count || 0)
+          totalJobs: Number(serviceJobsAggPromise ? row.w2_total_jobs : row.total_jobs || 0),
+          carWash: Number(serviceJobsAggPromise ? row.w2_car_wash : row.car_wash_count || 0),
+          solar: Number(serviceJobsAggPromise ? row.w2_solar : row.solar_count || 0),
+          detailing: Number(serviceJobsAggPromise ? row.w2_detailing : row.detailing_count || 0),
+          pending: Number(serviceJobsAggPromise ? row.w2_pending : row.pending_count || 0),
+          inProgress: Number(serviceJobsAggPromise ? row.w2_in_progress : row.in_progress_count || 0),
+          done: Number(serviceJobsAggPromise ? row.w2_done : row.done_count || 0)
         }
       });
     }
   }
 
+    })(),
+    (async () => {
   // -------------------------------------------------------------------------
   // WIDGET 3: Unassigned Work Queue
   // -------------------------------------------------------------------------
@@ -527,9 +613,9 @@ async function getOverview({
     drillDown: { label: 'Assign Bookings & Routes', route: '/bookings', vanillaTab: 'serviceAssign' }
   };
   if (!checkWidgetVisibility(3, scope)) {
-    widgets.push(buildRestrictedWidget(w3Meta));
+    return (buildRestrictedWidget(w3Meta));
   } else if (!capabilities.pgConfigured || !capabilities.tables.service_jobs || !capabilities.tables.bookings) {
-    widgets.push(buildScopeErrorWidget({
+    return (buildScopeErrorWidget({
       ...w3Meta,
       reason: capabilities.pgConfigured ? 'Required service_jobs/bookings tables not available' : noDbReason,
       missingDependencies: ['053_phase4_booking_calendar_slots.sql', '056_phase7_workforce_attendance_payroll.sql']
@@ -538,7 +624,7 @@ async function getOverview({
     const sjScope = canScopeServiceJobs(filters, capabilities, { paramOffset: 0 });
     const bkScope = canScopeBookingsTable(filters, capabilities, { paramOffset: 0 });
     if (!sjScope.ok || !bkScope.ok) {
-      widgets.push(buildScopeErrorWidget({
+      return (buildScopeErrorWidget({
         ...w3Meta,
         reason: (!sjScope.ok ? sjScope.reason : bkScope.reason),
         missingDependencies: ['050_phase2_platform_foundation.sql']
@@ -549,16 +635,18 @@ async function getOverview({
       const bkWhere = bkScope.whereSql ? `AND ${bkScope.whereSql}` : '';
 
       const [unassignedJobsRes, unassignedDccRes] = await Promise.all([
-        dbClient.query(
-          `SELECT COUNT(*)::int AS unassigned_special_jobs
-           FROM public.service_jobs j
-           ${sjJoin}
-           WHERE j.deleted_at IS NULL
-             AND j.assigned_staff_id IS NULL
-             AND j.status IN ('scheduled', 'assigned')
-             ${sjWhere}`,
-          sjScope.params
-        ),
+        serviceJobsAggPromise
+          ? serviceJobsAggPromise
+          : dbClient.query(
+              `SELECT COUNT(*)::int AS unassigned_special_jobs
+               FROM public.service_jobs j
+               ${sjJoin}
+               WHERE j.deleted_at IS NULL
+                 AND j.assigned_staff_id IS NULL
+                 AND j.status IN ('scheduled', 'assigned')
+                 ${sjWhere}`,
+              sjScope.params
+            ),
         dbClient.query(
           `SELECT COUNT(DISTINCT b.vehicle_id)::int AS unrouted_dcc_vehicles
            FROM public.bookings b
@@ -584,10 +672,10 @@ async function getOverview({
           bkScope.params
         )
       ]);
-      const unassignedSpecialJobs = Number((unassignedJobsRes.rows && unassignedJobsRes.rows[0] && unassignedJobsRes.rows[0].unassigned_special_jobs) || 0);
+      const unassignedSpecialJobs = Number((unassignedJobsRes.rows && unassignedJobsRes.rows[0] && (serviceJobsAggPromise ? unassignedJobsRes.rows[0].w3_unassigned_special_jobs : unassignedJobsRes.rows[0].unassigned_special_jobs)) || 0);
       const unroutedDccVehicles = Number((unassignedDccRes.rows && unassignedDccRes.rows[0] && unassignedDccRes.rows[0].unrouted_dcc_vehicles) || 0);
       const hasV1 = Boolean(capabilities.tables.work_occurrences);
-      widgets.push({
+      return ({
         ...w3Meta,
         actualSource: 'postgresql:public.service_jobs + public.bookings + public.route_stops',
         visibility: 'visible',
@@ -605,6 +693,8 @@ async function getOverview({
     }
   }
 
+    })(),
+    (async () => {
   // -------------------------------------------------------------------------
   // WIDGET 4: Overdue & Carry-Forward Work
   // -------------------------------------------------------------------------
@@ -617,9 +707,9 @@ async function getOverview({
     drillDown: { label: 'Review Operations Exceptions', route: '/operations', vanillaTab: 'cleanReports' }
   };
   if (!checkWidgetVisibility(4, scope)) {
-    widgets.push(buildRestrictedWidget(w4Meta));
+    return (buildRestrictedWidget(w4Meta));
   } else if (!capabilities.pgConfigured || !capabilities.tables.service_jobs) {
-    widgets.push(buildScopeErrorWidget({
+    return (buildScopeErrorWidget({
       ...w4Meta,
       reason: capabilities.pgConfigured ? 'public.service_jobs table not available' : noDbReason,
       missingDependencies: ['054_phase5_contract_management.sql']
@@ -627,31 +717,32 @@ async function getOverview({
   } else {
     const sjScope = canScopeServiceJobs(filters, capabilities);
     if (!sjScope.ok) {
-      widgets.push(buildScopeErrorWidget({ ...w4Meta, reason: sjScope.reason, missingDependencies: ['050_phase2_platform_foundation.sql'] }));
+      return (buildScopeErrorWidget({ ...w4Meta, reason: sjScope.reason, missingDependencies: ['050_phase2_platform_foundation.sql'] }));
     } else {
       const sjJoin = sjScope.joinBookings ? 'LEFT JOIN public.bookings b ON j.booking_id = b.id' : '';
       const sjWhere = sjScope.clauses.length ? `AND ${sjScope.clauses.join(' AND ')}` : '';
-      const res = await dbClient.query(
-        `SELECT COUNT(*)::int AS overdue_special_jobs
-         FROM public.service_jobs j
-         ${sjJoin}
-         WHERE j.deleted_at IS NULL
-           AND j.scheduled_date IS NOT NULL
-           AND j.scheduled_date < $1::date
-           AND j.status NOT IN ('completed', 'verified', 'cancelled')
-           ${sjWhere}`,
-        [operationalDate, ...sjScope.params]
-      );
-      const overdueSpecialJobs = Number((res.rows && res.rows[0] && res.rows[0].overdue_special_jobs) || 0);
       const hasCarryForward = Boolean(capabilities.tables.carry_forward_obligations);
-      let carryForwardPending = null;
-      if (hasCarryForward) {
-        const cfRes = await dbClient.query(
-          `SELECT COUNT(*)::int AS pending_cf FROM public.carry_forward_obligations WHERE status = 'pending'`
-        );
-        carryForwardPending = Number((cfRes.rows && cfRes.rows[0] && cfRes.rows[0].pending_cf) || 0);
-      }
-      widgets.push({
+      const [res, cfRes] = await Promise.all([
+        serviceJobsAggPromise
+          ? serviceJobsAggPromise
+          : dbClient.query(
+              `SELECT COUNT(*)::int AS overdue_special_jobs
+               FROM public.service_jobs j
+               ${sjJoin}
+               WHERE j.deleted_at IS NULL
+                 AND j.scheduled_date IS NOT NULL
+                 AND j.scheduled_date < $1::date
+                 AND j.status NOT IN ('completed', 'verified', 'cancelled')
+                 ${sjWhere}`,
+              [operationalDate, ...sjScope.params]
+            ),
+        hasCarryForward
+          ? dbClient.query(`SELECT COUNT(*)::int AS pending_cf FROM public.carry_forward_obligations WHERE status = 'pending'`)
+          : Promise.resolve(null)
+      ]);
+      const overdueSpecialJobs = Number((res.rows && res.rows[0] && (serviceJobsAggPromise ? res.rows[0].w4_overdue_special_jobs : res.rows[0].overdue_special_jobs)) || 0);
+      const carryForwardPending = cfRes ? Number((cfRes.rows && cfRes.rows[0] && cfRes.rows[0].pending_cf) || 0) : null;
+      return ({
         ...w4Meta,
         actualSource: hasCarryForward
           ? 'postgresql:public.service_jobs + public.carry_forward_obligations'
@@ -671,6 +762,8 @@ async function getOverview({
     }
   }
 
+    })(),
+    (async () => {
   // -------------------------------------------------------------------------
   // WIDGET 5: Work in Progress & Completed Work
   // -------------------------------------------------------------------------
@@ -683,9 +776,9 @@ async function getOverview({
     drillDown: { label: 'Verify Completed Work', route: '/operations', vanillaTab: 'specialJobs' }
   };
   if (!checkWidgetVisibility(5, scope)) {
-    widgets.push(buildRestrictedWidget(w5Meta));
+    return (buildRestrictedWidget(w5Meta));
   } else if (!capabilities.pgConfigured || !capabilities.tables.service_jobs || !capabilities.tables.dcc_daily_jobs) {
-    widgets.push(buildScopeErrorWidget({
+    return (buildScopeErrorWidget({
       ...w5Meta,
       reason: capabilities.pgConfigured ? 'service_jobs/dcc_daily_jobs tables not available' : noDbReason,
       missingDependencies: ['053_phase4_booking_calendar_slots.sql']
@@ -694,7 +787,7 @@ async function getOverview({
     const sjScope = canScopeServiceJobs(filters, capabilities);
     const djScope = canScopeDccJobs(filters, capabilities);
     if (!sjScope.ok || !djScope.ok) {
-      widgets.push(buildScopeErrorWidget({
+      return (buildScopeErrorWidget({
         ...w5Meta,
         reason: (!sjScope.ok ? sjScope.reason : djScope.reason),
         missingDependencies: ['050_phase2_platform_foundation.sql']
@@ -705,30 +798,34 @@ async function getOverview({
       const djJoin = djScope.joinRoutes ? 'LEFT JOIN public.routes r ON dj.route_id = r.id' : '';
       const djWhere = djScope.clauses.length ? `AND ${djScope.clauses.join(' AND ')}` : '';
       const [sjRes, djRes] = await Promise.all([
-        dbClient.query(
-          `SELECT
-             COUNT(*) FILTER (WHERE j.status = 'in_progress')::int AS in_progress,
-             COUNT(*) FILTER (WHERE j.status = 'completed')::int AS awaiting_verification,
-             COUNT(*) FILTER (WHERE j.status = 'verified')::int AS verified
-           FROM public.service_jobs j
-           ${sjJoin}
-           WHERE j.deleted_at IS NULL
-             AND COALESCE(j.scheduled_date, (j.created_at AT TIME ZONE 'Asia/Kolkata')::date) = $1::date
-             ${sjWhere}`,
-          [operationalDate, ...sjScope.params]
-        ),
-        dbClient.query(
-          `SELECT COUNT(*) FILTER (WHERE dj.status = 'completed')::int AS dcc_completed
-           FROM public.dcc_daily_jobs dj
-           ${djJoin}
-           WHERE dj.job_date = $1::date ${djWhere}`,
-          [operationalDate, ...djScope.params]
-        )
+        serviceJobsAggPromise
+          ? serviceJobsAggPromise
+          : dbClient.query(
+              `SELECT
+                 COUNT(*) FILTER (WHERE j.status = 'in_progress')::int AS in_progress,
+                 COUNT(*) FILTER (WHERE j.status = 'completed')::int AS awaiting_verification,
+                 COUNT(*) FILTER (WHERE j.status = 'verified')::int AS verified
+               FROM public.service_jobs j
+               ${sjJoin}
+               WHERE j.deleted_at IS NULL
+                 AND COALESCE(j.scheduled_date, (j.created_at AT TIME ZONE 'Asia/Kolkata')::date) = $1::date
+                 ${sjWhere}`,
+              [operationalDate, ...sjScope.params]
+            ),
+        dccJobsAggPromise
+          ? dccJobsAggPromise
+          : dbClient.query(
+              `SELECT COUNT(*) FILTER (WHERE dj.status = 'completed')::int AS dcc_completed
+               FROM public.dcc_daily_jobs dj
+               ${djJoin}
+               WHERE dj.job_date = $1::date ${djWhere}`,
+              [operationalDate, ...djScope.params]
+            )
       ]);
       const sjRow = (sjRes.rows && sjRes.rows[0]) || {};
       const djRow = (djRes.rows && djRes.rows[0]) || {};
       const has053 = Boolean(capabilities.tables.work_occurrences);
-      widgets.push({
+      return ({
         ...w5Meta,
         actualSource: 'postgresql:public.service_jobs + public.dcc_daily_jobs',
         visibility: 'visible',
@@ -738,15 +835,17 @@ async function getOverview({
           : 'Live counts read from service_jobs & dcc_daily_jobs; unified work_occurrences (053) is not yet migrated.',
         missingDependencies: has053 ? [] : ['053_phase4_booking_calendar_slots.sql'],
         metrics: {
-          inProgressSpecialJobs: Number(sjRow.in_progress || 0),
-          awaitingVerificationSpecialJobs: Number(sjRow.awaiting_verification || 0),
-          verifiedSpecialJobs: Number(sjRow.verified || 0),
-          completedDccJobsToday: Number(djRow.dcc_completed || 0)
+          inProgressSpecialJobs: Number((serviceJobsAggPromise ? sjRow.w5_in_progress : sjRow.in_progress) || 0),
+          awaitingVerificationSpecialJobs: Number((serviceJobsAggPromise ? sjRow.w5_awaiting_verification : sjRow.awaiting_verification) || 0),
+          verifiedSpecialJobs: Number((serviceJobsAggPromise ? sjRow.w5_verified : sjRow.verified) || 0),
+          completedDccJobsToday: Number((dccJobsAggPromise ? djRow.completed_count : djRow.dcc_completed) || 0)
         }
       });
     }
   }
 
+    })(),
+    (async () => {
   // -------------------------------------------------------------------------
   // WIDGET 6: Customer Unavailable / Skipped Exceptions
   // -------------------------------------------------------------------------
@@ -759,9 +858,9 @@ async function getOverview({
     drillDown: { label: 'Inspect DCC Exceptions', route: '/operations', vanillaTab: 'cleanReports' }
   };
   if (!checkWidgetVisibility(6, scope)) {
-    widgets.push(buildRestrictedWidget(w6Meta));
+    return (buildRestrictedWidget(w6Meta));
   } else if (!capabilities.pgConfigured || !capabilities.tables.dcc_daily_jobs) {
-    widgets.push(buildScopeErrorWidget({
+    return (buildScopeErrorWidget({
       ...w6Meta,
       reason: capabilities.pgConfigured ? 'public.dcc_daily_jobs table not available' : noDbReason,
       missingDependencies: ['054_phase5_contract_management.sql']
@@ -769,20 +868,23 @@ async function getOverview({
   } else {
     const djScope = canScopeDccJobs(filters, capabilities);
     if (!djScope.ok) {
-      widgets.push(buildScopeErrorWidget({ ...w6Meta, reason: djScope.reason, missingDependencies: ['050_phase2_platform_foundation.sql'] }));
+      return (buildScopeErrorWidget({ ...w6Meta, reason: djScope.reason, missingDependencies: ['050_phase2_platform_foundation.sql'] }));
     } else {
       const djJoin = djScope.joinRoutes ? 'LEFT JOIN public.routes r ON dj.route_id = r.id' : '';
       const djWhere = djScope.clauses.length ? `AND ${djScope.clauses.join(' AND ')}` : '';
-      const [todayRes, streakRes] = await Promise.all([
-        dbClient.query(
-          `SELECT
-             COUNT(*) FILTER (WHERE dj.job_date = $1::date AND dj.status = 'car_not_available')::int AS cna_today,
-             COUNT(*) FILTER (WHERE dj.job_date >= ($1::date - INTERVAL '6 days') AND dj.job_date <= $1::date AND dj.status = 'car_not_available')::int AS cna_7d
-           FROM public.dcc_daily_jobs dj
-           ${djJoin}
-           WHERE dj.job_date >= ($1::date - INTERVAL '6 days') AND dj.job_date <= $1::date ${djWhere}`,
-          [operationalDate, ...djScope.params]
-        ),
+      const has054 = Boolean(capabilities.tables.contracts && capabilities.tables.work_occurrences);
+      const [todayRes, streakRes, skRes] = await Promise.all([
+        dccJobsAggPromise
+          ? dccJobsAggPromise
+          : dbClient.query(
+              `SELECT
+                 COUNT(*) FILTER (WHERE dj.job_date = $1::date AND dj.status = 'car_not_available')::int AS cna_today,
+                 COUNT(*) FILTER (WHERE dj.job_date >= ($1::date - INTERVAL '6 days') AND dj.job_date <= $1::date AND dj.status = 'car_not_available')::int AS cna_7d
+               FROM public.dcc_daily_jobs dj
+               ${djJoin}
+               WHERE dj.job_date >= ($1::date - INTERVAL '6 days') AND dj.job_date <= $1::date ${djWhere}`,
+              [operationalDate, ...djScope.params]
+            ),
         dbClient.query(
           `SELECT COUNT(*)::int AS repeat_cna_vehicles
            FROM (
@@ -797,20 +899,18 @@ async function getOverview({
              HAVING COUNT(*) >= 2
            ) sub`,
           [operationalDate, ...djScope.params]
-        )
+        ),
+        has054
+          ? dbClient.query(
+              `SELECT COUNT(*)::int AS skipped_today FROM public.work_occurrences WHERE scheduled_date = $1::date AND work_status = 'customer_unavailable'`,
+              [operationalDate]
+            )
+          : Promise.resolve(null)
       ]);
       const tRow = (todayRes.rows && todayRes.rows[0]) || {};
       const sRow = (streakRes.rows && streakRes.rows[0]) || {};
-      const has054 = Boolean(capabilities.tables.contracts && capabilities.tables.work_occurrences);
-      let customerSkippedToday = null;
-      if (has054) {
-        const skRes = await dbClient.query(
-          `SELECT COUNT(*)::int AS skipped_today FROM public.work_occurrences WHERE scheduled_date = $1::date AND work_status = 'customer_unavailable'`,
-          [operationalDate]
-        );
-        customerSkippedToday = Number((skRes.rows && skRes.rows[0] && skRes.rows[0].skipped_today) || 0);
-      }
-      widgets.push({
+      const customerSkippedToday = skRes ? Number((skRes.rows && skRes.rows[0] && skRes.rows[0].skipped_today) || 0) : null;
+      return ({
         ...w6Meta,
         actualSource: has054 ? 'postgresql:public.dcc_daily_jobs + public.work_occurrences' : 'postgresql:public.dcc_daily_jobs',
         visibility: 'visible',
@@ -820,7 +920,7 @@ async function getOverview({
           : 'car_not_available metrics come from PostgreSQL dcc_daily_jobs; distinct customer_skipped classification (054) is not yet migrated.',
         missingDependencies: has054 ? [] : ['054_phase5_contract_management.sql'],
         metrics: {
-          customerUnavailableToday: Number(tRow.cna_today || 0),
+          customerUnavailableToday: Number((dccJobsAggPromise ? tRow.car_not_available_count : tRow.cna_today) || 0),
           customerUnavailable7d: Number(tRow.cna_7d || 0),
           repeatUnavailableVehicles: Number(sRow.repeat_cna_vehicles || 0),
           customerSkippedToday,
@@ -830,6 +930,8 @@ async function getOverview({
     }
   }
 
+    })(),
+    (async () => {
   // -------------------------------------------------------------------------
   // WIDGET 7: Staff Attendance & Availability
   // -------------------------------------------------------------------------
@@ -842,9 +944,9 @@ async function getOverview({
     drillDown: { label: 'Open Staff & Attendance', route: '/staff', vanillaTab: 'workforcePayroll' }
   };
   if (!checkWidgetVisibility(7, scope)) {
-    widgets.push(buildRestrictedWidget(w7Meta));
+    return (buildRestrictedWidget(w7Meta));
   } else if (!capabilities.pgConfigured || !capabilities.tables.staff || !capabilities.tables.staff_attendance_logs) {
-    widgets.push(buildScopeErrorWidget({
+    return (buildScopeErrorWidget({
       ...w7Meta,
       reason: capabilities.pgConfigured ? 'staff / staff_attendance_logs tables not available' : noDbReason,
       missingDependencies: ['056_phase7_workforce_attendance_payroll.sql']
@@ -852,41 +954,41 @@ async function getOverview({
   } else {
     const stScope = canScopeStaff(filters, capabilities);
     if (!stScope.ok) {
-      widgets.push(buildScopeErrorWidget({ ...w7Meta, reason: stScope.reason, missingDependencies: ['050_phase2_platform_foundation.sql'] }));
+      return (buildScopeErrorWidget({ ...w7Meta, reason: stScope.reason, missingDependencies: ['050_phase2_platform_foundation.sql'] }));
     } else {
       const stWhere = stScope.clauses.length ? `AND ${stScope.clauses.join(' AND ')}` : '';
-      const res = await dbClient.query(
-        `SELECT
-           COUNT(DISTINCT s.id)::int AS active_staff_total,
-           COUNT(DISTINCT s.id) FILTER (WHERE al.checkin_at IS NOT NULL)::int AS checked_in_count,
-           COUNT(DISTINCT s.id) FILTER (WHERE al.checkout_at IS NOT NULL)::int AS checked_out_count,
-           COUNT(DISTINCT s.id) FILTER (WHERE al.status = 'on_leave')::int AS on_leave_count,
-           COUNT(DISTINCT s.id) FILTER (WHERE al.status = 'weekly_off')::int AS weekly_off_count,
-           COUNT(DISTINCT s.id) FILTER (WHERE al.status = 'absent')::int AS absent_count,
-           COUNT(DISTINCT s.id) FILTER (WHERE al.checkin_at IS NOT NULL AND al.checkout_at IS NULL)::int AS open_punch_count,
-           COUNT(DISTINCT s.id) FILTER (WHERE al.checkin_geofence_status = 'outside' OR al.checkout_geofence_status = 'outside')::int AS outside_geofence_count,
-           COUNT(DISTINCT s.id) FILTER (WHERE al.id IS NULL)::int AS unlogged_count
-         FROM public.staff s
-         LEFT JOIN public.staff_attendance_logs al
-           ON al.staff_id = s.id AND al.attendance_date = $1::date
-         WHERE s.deleted_at IS NULL AND s.is_active = TRUE ${stWhere}`,
-        [operationalDate, ...stScope.params]
-      );
-      const row = (res.rows && res.rows[0]) || {};
       const has056 = Boolean(capabilities.tables.leave_requests && capabilities.tables.shift_definitions);
-      let trainingCount = null;
-      let lateCount = null;
-      if (has056) {
-        const extraRes = await dbClient.query(
+      const [res, extraRes] = await Promise.all([
+        dbClient.query(
           `SELECT
-             (SELECT COUNT(*)::int FROM public.staff WHERE deleted_at IS NULL AND employment_status = 'training') AS training_cnt,
-             (SELECT COUNT(*)::int FROM public.staff_attendance_logs WHERE attendance_date = $1::date AND is_late = TRUE) AS late_cnt`,
-          [operationalDate]
-        );
-        trainingCount = Number(extraRes.rows[0]?.training_cnt || 0);
-        lateCount = Number(extraRes.rows[0]?.late_cnt || 0);
-      }
-      widgets.push({
+             COUNT(DISTINCT s.id)::int AS active_staff_total,
+             COUNT(DISTINCT s.id) FILTER (WHERE al.checkin_at IS NOT NULL)::int AS checked_in_count,
+             COUNT(DISTINCT s.id) FILTER (WHERE al.checkout_at IS NOT NULL)::int AS checked_out_count,
+             COUNT(DISTINCT s.id) FILTER (WHERE al.status = 'on_leave')::int AS on_leave_count,
+             COUNT(DISTINCT s.id) FILTER (WHERE al.status = 'weekly_off')::int AS weekly_off_count,
+             COUNT(DISTINCT s.id) FILTER (WHERE al.status = 'absent')::int AS absent_count,
+             COUNT(DISTINCT s.id) FILTER (WHERE al.checkin_at IS NOT NULL AND al.checkout_at IS NULL)::int AS open_punch_count,
+             COUNT(DISTINCT s.id) FILTER (WHERE al.checkin_geofence_status = 'outside' OR al.checkout_geofence_status = 'outside')::int AS outside_geofence_count,
+             COUNT(DISTINCT s.id) FILTER (WHERE al.id IS NULL)::int AS unlogged_count
+           FROM public.staff s
+           LEFT JOIN public.staff_attendance_logs al
+             ON al.staff_id = s.id AND al.attendance_date = $1::date
+           WHERE s.deleted_at IS NULL AND s.is_active = TRUE ${stWhere}`,
+          [operationalDate, ...stScope.params]
+        ),
+        has056
+          ? dbClient.query(
+              `SELECT
+                 (SELECT COUNT(*)::int FROM public.staff WHERE deleted_at IS NULL AND employment_status = 'training') AS training_cnt,
+                 (SELECT COUNT(*)::int FROM public.staff_attendance_logs WHERE attendance_date = $1::date AND is_late = TRUE) AS late_cnt`,
+              [operationalDate]
+            )
+          : Promise.resolve(null)
+      ]);
+      const row = (res.rows && res.rows[0]) || {};
+      const trainingCount = extraRes ? Number(extraRes.rows[0]?.training_cnt || 0) : null;
+      const lateCount = extraRes ? Number(extraRes.rows[0]?.late_cnt || 0) : null;
+      return ({
         ...w7Meta,
         actualSource: has056 ? 'postgresql:public.staff + public.staff_attendance_logs + public.leave_requests' : 'postgresql:public.staff + public.staff_attendance_logs',
         visibility: 'visible',
@@ -912,6 +1014,8 @@ async function getOverview({
     }
   }
 
+    })(),
+    (async () => {
   // -------------------------------------------------------------------------
   // WIDGET 8: Closures & Schedule Conflicts (053 not yet PG-backed)
   // -------------------------------------------------------------------------
@@ -924,9 +1028,9 @@ async function getOverview({
     drillDown: { label: 'Open Bookings & Calendar', route: '/bookings', vanillaTab: 'serviceAssign' }
   };
   if (!checkWidgetVisibility(8, scope)) {
-    widgets.push(buildRestrictedWidget(w8Meta));
+    return (buildRestrictedWidget(w8Meta));
   } else if (!capabilities.pgConfigured || !capabilities.tables.operational_closures || !capabilities.tables.operating_hours) {
-    widgets.push(buildScopeErrorWidget({
+    return (buildScopeErrorWidget({
       ...w8Meta,
       reason: 'Operational closures and slot capacity tables (053_phase4_booking_calendar_slots.sql) are not yet migrated/wired to PostgreSQL; in-memory store excluded.',
       missingDependencies: ['053_phase4_booking_calendar_slots.sql']
@@ -947,7 +1051,7 @@ async function getOverview({
         [operationalDate]
       )
     ]);
-    widgets.push({
+    return ({
       ...w8Meta,
       actualSource: 'postgresql:public.operational_closures + public.operating_hours + public.slot_reservations',
       visibility: 'visible',
@@ -962,6 +1066,8 @@ async function getOverview({
     });
   }
 
+    })(),
+    (async () => {
   // -------------------------------------------------------------------------
   // WIDGET 9: Upcoming Solar AMC Visits
   // -------------------------------------------------------------------------
@@ -974,9 +1080,9 @@ async function getOverview({
     drillDown: { label: 'Open Contracts Suite', route: '/contracts', vanillaTab: 'contracts' }
   };
   if (!checkWidgetVisibility(9, scope)) {
-    widgets.push(buildRestrictedWidget(w9Meta));
+    return (buildRestrictedWidget(w9Meta));
   } else if (!capabilities.pgConfigured || !capabilities.tables.contracts || !capabilities.tables.solar_inspection_records) {
-    widgets.push(buildScopeErrorWidget({
+    return (buildScopeErrorWidget({
       ...w9Meta,
       reason: 'Solar AMC contracts and solar_inspection_records tables (054_phase5_contract_management.sql) are not yet migrated/wired to PostgreSQL; in-memory store excluded.',
       missingDependencies: ['054_phase5_contract_management.sql']
@@ -990,7 +1096,7 @@ async function getOverview({
       [operationalDate]
     );
     const sr = solRes.rows[0] || {};
-    widgets.push({
+    return ({
       ...w9Meta,
       actualSource: 'postgresql:public.contracts + public.work_occurrences + public.solar_inspection_records',
       visibility: 'visible',
@@ -1005,6 +1111,8 @@ async function getOverview({
     });
   }
 
+    })(),
+    (async () => {
   // -------------------------------------------------------------------------
   // WIDGET 10: Expiring Packages, Contracts & Entitlements
   // -------------------------------------------------------------------------
@@ -1017,9 +1125,9 @@ async function getOverview({
     drillDown: { label: 'Review Renewals & Contracts', route: '/contracts', vanillaTab: 'contracts' }
   };
   if (!checkWidgetVisibility(10, scope)) {
-    widgets.push(buildRestrictedWidget(w10Meta));
+    return (buildRestrictedWidget(w10Meta));
   } else if (!capabilities.pgConfigured || !capabilities.tables.bookings) {
-    widgets.push(buildScopeErrorWidget({
+    return (buildScopeErrorWidget({
       ...w10Meta,
       reason: capabilities.pgConfigured ? 'public.bookings table not available' : noDbReason,
       missingDependencies: ['052_phase3_catalogue_pricing_entitlements.sql', '054_phase5_contract_management.sql']
@@ -1027,39 +1135,40 @@ async function getOverview({
   } else {
     const bkScope = canScopeBookingsTable(filters, capabilities, { paramOffset: 1 });
     if (!bkScope.ok) {
-      widgets.push(buildScopeErrorWidget({ ...w10Meta, reason: bkScope.reason, missingDependencies: ['050_phase2_platform_foundation.sql'] }));
+      return (buildScopeErrorWidget({ ...w10Meta, reason: bkScope.reason, missingDependencies: ['050_phase2_platform_foundation.sql'] }));
     } else {
       const whereSql = bkScope.whereSql ? `AND ${bkScope.whereSql}` : '';
-      const res = await dbClient.query(
-        `SELECT
-           COUNT(*) FILTER (WHERE b.status = 'active')::int AS active_bookings,
-           COUNT(*) FILTER (
-             WHERE b.status = 'active'
-               AND b.end_date IS NOT NULL
-               AND b.end_date >= $1::date
-               AND b.end_date <= ($1::date + INTERVAL '7 days')
-           )::int AS expiring_7d,
-           COUNT(*) FILTER (
-             WHERE b.status = 'active'
-               AND b.end_date IS NOT NULL
-               AND b.end_date < $1::date
-           )::int AS expired_still_active
-         FROM public.bookings b
-         WHERE 1=1 ${whereSql}`,
-        [operationalDate, ...bkScope.params]
-      );
-      const row = (res.rows && res.rows[0]) || {};
       const has052054 = Boolean(capabilities.tables.entitlement_accounts && capabilities.tables.contracts);
-      let lowCreditEntitlements = null;
-      if (capabilities.tables.entitlement_accounts) {
-        const entRes = await dbClient.query(
-          `SELECT COUNT(*)::int AS low_cnt
-           FROM public.entitlement_accounts
-           WHERE status = 'active' AND remaining_qty <= 1`
-        );
-        lowCreditEntitlements = Number((entRes.rows && entRes.rows[0] && entRes.rows[0].low_cnt) || 0);
-      }
-      widgets.push({
+      const [res, entRes] = await Promise.all([
+        dbClient.query(
+          `SELECT
+             COUNT(*) FILTER (WHERE b.status = 'active')::int AS active_bookings,
+             COUNT(*) FILTER (
+               WHERE b.status = 'active'
+                 AND b.end_date IS NOT NULL
+                 AND b.end_date >= $1::date
+                 AND b.end_date <= ($1::date + INTERVAL '7 days')
+             )::int AS expiring_7d,
+             COUNT(*) FILTER (
+               WHERE b.status = 'active'
+                 AND b.end_date IS NOT NULL
+                 AND b.end_date < $1::date
+             )::int AS expired_still_active
+           FROM public.bookings b
+           WHERE 1=1 ${whereSql}`,
+          [operationalDate, ...bkScope.params]
+        ),
+        capabilities.tables.entitlement_accounts
+          ? dbClient.query(
+              `SELECT COUNT(*)::int AS low_cnt
+               FROM public.entitlement_accounts
+               WHERE status = 'active' AND remaining_qty <= 1`
+            )
+          : Promise.resolve(null)
+      ]);
+      const row = (res.rows && res.rows[0]) || {};
+      const lowCreditEntitlements = entRes ? Number((entRes.rows && entRes.rows[0] && entRes.rows[0].low_cnt) || 0) : null;
+      return ({
         ...w10Meta,
         actualSource: has052054
           ? 'postgresql:public.bookings + public.entitlement_accounts + public.contracts'
@@ -1082,6 +1191,8 @@ async function getOverview({
     }
   }
 
+    })(),
+    (async () => {
   // -------------------------------------------------------------------------
   // WIDGET 11: Unpaid & Overdue Invoices / Payment Verification
   // -------------------------------------------------------------------------
@@ -1094,9 +1205,9 @@ async function getOverview({
     drillDown: { label: 'Open Finance & Payments', route: '/finance', vanillaTab: 'payments' }
   };
   if (!checkWidgetVisibility(11, scope)) {
-    widgets.push(buildRestrictedWidget(w11Meta));
+    return (buildRestrictedWidget(w11Meta));
   } else if (!capabilities.pgConfigured || !capabilities.tables.v_payments_effective || !capabilities.tables.bookings) {
-    widgets.push(buildScopeErrorWidget({
+    return (buildScopeErrorWidget({
       ...w11Meta,
       reason: capabilities.pgConfigured ? 'Phase 1A payments/bookings views not available' : noDbReason,
       missingDependencies: ['055_phase6_financial_gst_receivables.sql']
@@ -1106,9 +1217,20 @@ async function getOverview({
     if (!buScopeOk && !filters.isGlobal) {
       // Multi-BU aggregation if finance_admin has >1 BU
       if (filters.buIds.length > 0 && !cityId && !zoneId) {
-        const kpiList = await Promise.all(
-          filters.buIds.map((bu) => paymentsRepo.getFinanceKpis({ businessUnitId: bu }))
-        );
+        const [kpiList, invRes] = await Promise.all([
+          Promise.all(filters.buIds.map((bu) => paymentsRepo.getFinanceKpis({ businessUnitId: bu }))),
+          capabilities.tables.invoices
+            ? dbClient.query(
+                `SELECT COUNT(*)::int AS overdue_cnt
+                 FROM public.invoices
+                 WHERE business_unit_id = ANY($2::uuid[])
+                   AND status = 'issued'
+                   AND outstanding_balance > 0
+                   AND due_date < $1::date`,
+                [operationalDate, filters.buIds]
+              )
+            : Promise.resolve(null)
+        ]);
         const agg = kpiList.reduce((acc, k) => ({
           confirmedCollections: acc.confirmedCollections + Number(k.confirmed_collections || 0),
           confirmedCount: acc.confirmedCount + Number(k.confirmed_count || 0),
@@ -1130,20 +1252,8 @@ async function getOverview({
           legacyUnverifiedAmount: 0,
           legacyUnverifiedCount: 0
         });
-        let overdueInvoicesCount = null;
-        if (capabilities.tables.invoices) {
-          const invRes = await dbClient.query(
-            `SELECT COUNT(*)::int AS overdue_cnt
-             FROM public.invoices
-             WHERE business_unit_id = ANY($2::uuid[])
-               AND status = 'issued'
-               AND outstanding_balance > 0
-               AND due_date < $1::date`,
-            [operationalDate, filters.buIds]
-          );
-          overdueInvoicesCount = Number((invRes.rows && invRes.rows[0] && invRes.rows[0].overdue_cnt) || 0);
-        }
-        widgets.push({
+        const overdueInvoicesCount = invRes ? Number((invRes.rows && invRes.rows[0] && invRes.rows[0].overdue_cnt) || 0) : null;
+        return ({
           ...w11Meta,
           actualSource: capabilities.tables.invoices
             ? 'postgresql:public.v_payments_effective + public.bookings + public.invoices'
@@ -1161,7 +1271,7 @@ async function getOverview({
           }
         });
       } else {
-        widgets.push(buildScopeErrorWidget({
+        return (buildScopeErrorWidget({
           ...w11Meta,
           reason: 'Finance AR requires Business Unit scope; city/zone filtering is not applicable without 055.',
           missingDependencies: ['055_phase6_financial_gst_receivables.sql']
@@ -1169,30 +1279,31 @@ async function getOverview({
       }
     } else {
       const buArg = filters.buIds.length === 1 ? filters.buIds[0] : null;
-      const k = await paymentsRepo.getFinanceKpis({ businessUnitId: buArg });
-      let overdueInvoicesCount = null;
-      if (capabilities.tables.invoices) {
-        const invRes = buArg
-          ? await dbClient.query(
-              `SELECT COUNT(*)::int AS overdue_cnt
-               FROM public.invoices
-               WHERE business_unit_id = $2
-                 AND status = 'issued'
-                 AND outstanding_balance > 0
-                 AND due_date < $1::date`,
-              [operationalDate, buArg]
-            )
-          : await dbClient.query(
-              `SELECT COUNT(*)::int AS overdue_cnt
-               FROM public.invoices
-               WHERE status = 'issued'
-                 AND outstanding_balance > 0
-                 AND due_date < $1::date`,
-              [operationalDate]
-            );
-        overdueInvoicesCount = Number((invRes.rows && invRes.rows[0] && invRes.rows[0].overdue_cnt) || 0);
-      }
-      widgets.push({
+      const [k, invRes] = await Promise.all([
+        paymentsRepo.getFinanceKpis({ businessUnitId: buArg }),
+        capabilities.tables.invoices
+          ? (buArg
+              ? dbClient.query(
+                  `SELECT COUNT(*)::int AS overdue_cnt
+                   FROM public.invoices
+                   WHERE business_unit_id = $2
+                     AND status = 'issued'
+                     AND outstanding_balance > 0
+                     AND due_date < $1::date`,
+                  [operationalDate, buArg]
+                )
+              : dbClient.query(
+                  `SELECT COUNT(*)::int AS overdue_cnt
+                   FROM public.invoices
+                   WHERE status = 'issued'
+                     AND outstanding_balance > 0
+                     AND due_date < $1::date`,
+                  [operationalDate]
+                ))
+          : Promise.resolve(null)
+      ]);
+      const overdueInvoicesCount = invRes ? Number((invRes.rows && invRes.rows[0] && invRes.rows[0].overdue_cnt) || 0) : null;
+      return ({
         ...w11Meta,
         actualSource: capabilities.tables.invoices
           ? 'postgresql:public.v_payments_effective + public.bookings + public.invoices'
@@ -1219,6 +1330,9 @@ async function getOverview({
       });
     }
   }
+
+    })()
+  ]);
 
   // -------------------------------------------------------------------------
   // WIDGET 12: Alerts Requiring Manager Action (Derived from visible PG signals)

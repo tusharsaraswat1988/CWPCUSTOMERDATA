@@ -350,7 +350,7 @@ async function run() {
         baseAmount: 31000,
         perUnitRate: 150,
         effectiveFrom: '2026-12-01',
-        attendanceAdjustmentRules: { jobTypeRates: { solar_visit: 150 }, fixedFuelAllowance: 0 },
+        attendanceAdjustmentRules: { jobTypeRates: { solar_visit: 150 }, fixedFuelAllowance: 0, fuelRatePerKm: 10 },
         actor: 'test_admin'
       });
       compId = comp.id;

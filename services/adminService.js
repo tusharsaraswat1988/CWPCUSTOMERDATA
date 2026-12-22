@@ -177,143 +177,116 @@ function extractCoordinates(input) {
   return { latitude: null, longitude: null };
 }
 
-/**
- * Retrieve aggregated customers list for Admin Panel
- */
-async function getAllCustomers({ search = '', category = null, staffId = null, limit = 500, offset = 0, isLead = false } = {}) {
-  // Query customers with their active subscriptions, vehicles, and locations
-  // When a search term is provided, load candidates and apply bilingual phonetic search across all joined fields
-  const dbSearch = (search && search.trim()) ? '' : '';
-  const customers = await repos.customers.findAll({ search: dbSearch, includeDeleted: false, isLead, limit: (search ? 1000 : limit), offset: (search ? 0 : offset) });
+let cachedOrgLookups = null;
+let cachedOrgLookupsAt = 0;
 
-  if (customers.length === 0) {
+async function getCachedOrgLookups() {
+  if (cachedOrgLookups && (Date.now() - cachedOrgLookupsAt) < 60000) {
+    return cachedOrgLookups;
+  }
+  const [buRes, cityRes, zoneRes] = await Promise.all([
+    db.query('SELECT id, name, code FROM public.business_units').catch(() => ({ rows: [] })),
+    db.query('SELECT id, name, business_unit_id FROM public.cities').catch(() => ({ rows: [] })),
+    db.query('SELECT id, name, city_id FROM public.zones').catch(() => ({ rows: [] }))
+  ]);
+  cachedOrgLookups = {
+    buById: new Map(buRes.rows.map(b => [String(b.id), b])),
+    cityById: new Map(cityRes.rows.map(ct => [String(ct.id), ct])),
+    zoneById: new Map(zoneRes.rows.map(zn => [String(zn.id), zn]))
+  };
+  cachedOrgLookupsAt = Date.now();
+  return cachedOrgLookups;
+}
+
+async function hydrateCustomerRows(customers, { category = null, staffId = null } = {}) {
+  if (!Array.isArray(customers) || customers.length === 0) {
     return [];
   }
 
-  // Fetch related entities for all fetched customers
+  // Fetch related entities for all fetched customers in parallel (single DB round-trip)
   const custIds = customers.map(c => c.id);
 
-  // Locations query
-  const locsRes = await db.query(
-    'SELECT * FROM public.service_locations WHERE customer_id = ANY($1) AND deleted_at IS NULL ORDER BY is_primary DESC',
-    [custIds]
-  );
-  const locsByCust = new Map();
-  locsRes.rows.forEach(l => {
-    if (!locsByCust.has(l.customer_id)) locsByCust.set(l.customer_id, []);
-    locsByCust.get(l.customer_id).push(l);
-  });
-
-  // Vehicles query
-  const vehsRes = await db.query(
-    'SELECT * FROM public.vehicles WHERE customer_id = ANY($1) AND deleted_at IS NULL ORDER BY created_at ASC',
-    [custIds]
-  );
-  const vehsByCust = new Map();
-  vehsRes.rows.forEach(v => {
-    if (!vehsByCust.has(v.customer_id)) vehsByCust.set(v.customer_id, []);
-    vehsByCust.get(v.customer_id).push(v);
-  });
-
-  // Solar installations query
-  const solarsRes = await db.query(
-    `SELECT si.*, loc.label AS location_label, loc.address_text
-     FROM public.solar_installations si
-     LEFT JOIN public.service_locations loc ON si.location_id = loc.id
-     WHERE si.customer_id = ANY($1) AND si.deleted_at IS NULL
-     ORDER BY si.created_at ASC`,
-    [custIds]
-  );
-  const solarsByCust = new Map();
-  solarsRes.rows.forEach(s => {
-    if (!solarsByCust.has(s.customer_id)) solarsByCust.set(s.customer_id, []);
-    solarsByCust.get(s.customer_id).push(s);
-  });
-
-  // Bookings query (BRD v1.0)
-  const bookingsRes = await db.query(
-    `SELECT b.*,
-            COALESCE(p.name, svc.name) AS package_name,
-            COALESCE(svc.category, (
-              SELECT s2.category
-              FROM public.package_items pi2
-              JOIN public.services s2 ON pi2.service_id = s2.id
-              WHERE pi2.package_id = b.package_id
-              ORDER BY (s2.category = 'dcc') DESC, s2.sort_order ASC, s2.name ASC
-              LIMIT 1
-            )) AS booking_category,
-            r_st.route_id,
-            r_st.route_name,
-            CASE WHEN r_st.route_id IS NOT NULL THEN r_st.id ELSE st.id END AS staff_id,
-            CASE WHEN r_st.route_id IS NOT NULL THEN r_st.name ELSE st.name END AS staff_name,
-            CASE WHEN r_st.route_id IS NOT NULL THEN r_st.staff_code ELSE st.staff_code END AS staff_code
-     FROM public.bookings b
-     LEFT JOIN public.packages p ON b.package_id = p.id
-     LEFT JOIN public.services svc ON b.service_id = svc.id
-     LEFT JOIN public.staff st ON b.assigned_dcc_staff_id = st.id
-     LEFT JOIN LATERAL (
-       SELECT r.id AS route_id, r.name AS route_name, r_s.id, r_s.name, r_s.staff_code
-       FROM public.route_stops rs
-       JOIN public.routes r ON rs.route_id = r.id AND r.is_active = TRUE
-       LEFT JOIN public.staff r_s ON r.staff_id = r_s.id
-       WHERE b.status = 'active'
-         AND b.asset_type = 'vehicle'
-         AND rs.is_active = TRUE
-         AND (rs.booking_id = b.id OR (b.vehicle_id IS NOT NULL AND rs.vehicle_id = b.vehicle_id))
-         AND (
-           svc.category = 'dcc'
-           OR svc.name ILIKE '%Daily Car Cleaning%'
-           OR p.name ILIKE '%DCC%'
-           OR p.name ILIKE '%Daily Car Cleaning%'
-           OR EXISTS (
-             SELECT 1
-             FROM public.package_items pi
-             JOIN public.services s2 ON pi.service_id = s2.id
-             WHERE pi.package_id = b.package_id
-               AND (s2.category = 'dcc' OR s2.name ILIKE '%Daily Car Cleaning%')
+  const [locsRes, vehsRes, solarsRes, bookingsRes, jobsRes, orgLookups, contractRes] = await Promise.all([
+    db.query(
+      'SELECT * FROM public.service_locations WHERE customer_id = ANY($1) AND deleted_at IS NULL ORDER BY is_primary DESC',
+      [custIds]
+    ),
+    db.query(
+      'SELECT * FROM public.vehicles WHERE customer_id = ANY($1) AND deleted_at IS NULL ORDER BY created_at ASC',
+      [custIds]
+    ),
+    db.query(
+      `SELECT si.*, loc.label AS location_label, loc.address_text
+       FROM public.solar_installations si
+       LEFT JOIN public.service_locations loc ON si.location_id = loc.id
+       WHERE si.customer_id = ANY($1) AND si.deleted_at IS NULL
+       ORDER BY si.created_at ASC`,
+      [custIds]
+    ),
+    db.query(
+      `SELECT b.*,
+              COALESCE(p.name, svc.name) AS package_name,
+              COALESCE(svc.category, (
+                SELECT s2.category
+                FROM public.package_items pi2
+                JOIN public.services s2 ON pi2.service_id = s2.id
+                WHERE pi2.package_id = b.package_id
+                ORDER BY (s2.category = 'dcc') DESC, s2.sort_order ASC, s2.name ASC
+                LIMIT 1
+              )) AS booking_category,
+              r_st.route_id,
+              r_st.route_name,
+              CASE WHEN r_st.route_id IS NOT NULL THEN r_st.id ELSE st.id END AS staff_id,
+              CASE WHEN r_st.route_id IS NOT NULL THEN r_st.name ELSE st.name END AS staff_name,
+              CASE WHEN r_st.route_id IS NOT NULL THEN r_st.staff_code ELSE st.staff_code END AS staff_code
+       FROM public.bookings b
+       LEFT JOIN public.packages p ON b.package_id = p.id
+       LEFT JOIN public.services svc ON b.service_id = svc.id
+       LEFT JOIN public.staff st ON b.assigned_dcc_staff_id = st.id
+       LEFT JOIN LATERAL (
+         SELECT r.id AS route_id, r.name AS route_name, r_s.id, r_s.name, r_s.staff_code
+         FROM public.route_stops rs
+         JOIN public.routes r ON rs.route_id = r.id AND r.is_active = TRUE
+         LEFT JOIN public.staff r_s ON r.staff_id = r_s.id
+         WHERE b.status = 'active'
+           AND b.asset_type = 'vehicle'
+           AND rs.is_active = TRUE
+           AND (rs.booking_id = b.id OR (b.vehicle_id IS NOT NULL AND rs.vehicle_id = b.vehicle_id))
+           AND (
+             svc.category = 'dcc'
+             OR svc.name ILIKE '%Daily Car Cleaning%'
+             OR p.name ILIKE '%DCC%'
+             OR p.name ILIKE '%Daily Car Cleaning%'
+             OR EXISTS (
+               SELECT 1
+               FROM public.package_items pi
+               JOIN public.services s2 ON pi.service_id = s2.id
+               WHERE pi.package_id = b.package_id
+                 AND (s2.category = 'dcc' OR s2.name ILIKE '%Daily Car Cleaning%')
+             )
+             OR (
+               b.service_id IS NULL
+               AND b.package_id IS NULL
+               AND b.frequency IN ('daily', 'alternate')
+             )
            )
-           OR (
-             b.service_id IS NULL
-             AND b.package_id IS NULL
-             AND b.frequency IN ('daily', 'alternate')
-           )
-         )
-       ORDER BY (rs.booking_id = b.id) DESC, rs.updated_at DESC NULLS LAST, rs.created_at DESC
-       LIMIT 1
-     ) r_st ON TRUE
-     WHERE b.customer_id = ANY($1)
-     ORDER BY b.created_at DESC`,
-    [custIds]
-  );
-  const subsByCust = new Map();
-  bookingsRes.rows.forEach(s => {
-    if (!subsByCust.has(s.customer_id)) subsByCust.set(s.customer_id, []);
-    subsByCust.get(s.customer_id).push(s);
-  });
-
-  // Non-DCC Service Jobs query (BRD v1.0)
-  const jobsRes = await db.query(
-    `SELECT j.*,
-            st.id AS staff_id, st.name AS staff_name, st.staff_code
-     FROM public.service_jobs j
-     LEFT JOIN public.staff st ON j.assigned_staff_id = st.id
-     WHERE j.customer_id = ANY($1)
-     ORDER BY j.created_at DESC`,
-    [custIds]
-  );
-  const jobsByCust = new Map();
-  jobsRes.rows.forEach(j => {
-    if (!jobsByCust.has(j.customer_id)) jobsByCust.set(j.customer_id, []);
-    jobsByCust.get(j.customer_id).push(j);
-  });
-
-  const hybridByCust = new Map();
-  const seeByCust = new Map();
-
-  const [buRes, cityRes, zoneRes, contractRes] = await Promise.all([
-    db.query('SELECT id, name, code FROM public.business_units').catch(() => ({ rows: [] })),
-    db.query('SELECT id, name, business_unit_id FROM public.cities').catch(() => ({ rows: [] })),
-    db.query('SELECT id, name, city_id FROM public.zones').catch(() => ({ rows: [] })),
+         ORDER BY (rs.booking_id = b.id) DESC, rs.updated_at DESC NULLS LAST, rs.created_at DESC
+         LIMIT 1
+       ) r_st ON TRUE
+       WHERE b.customer_id = ANY($1)
+       ORDER BY b.created_at DESC`,
+      [custIds]
+    ),
+    db.query(
+      `SELECT j.*,
+              st.id AS staff_id, st.name AS staff_name, st.staff_code
+       FROM public.service_jobs j
+       LEFT JOIN public.staff st ON j.assigned_staff_id = st.id
+       WHERE j.customer_id = ANY($1)
+       ORDER BY j.created_at DESC`,
+      [custIds]
+    ),
+    getCachedOrgLookups(),
     db.query(
       `SELECT customer_id, COUNT(*) FILTER (WHERE status = 'active')::int AS active_count
        FROM public.contracts
@@ -322,9 +295,40 @@ async function getAllCustomers({ search = '', category = null, staffId = null, l
       [custIds]
     ).catch(() => ({ rows: [] }))
   ]);
-  const buById = new Map(buRes.rows.map(b => [String(b.id), b]));
-  const cityById = new Map(cityRes.rows.map(ct => [String(ct.id), ct]));
-  const zoneById = new Map(zoneRes.rows.map(zn => [String(zn.id), zn]));
+
+  const locsByCust = new Map();
+  locsRes.rows.forEach(l => {
+    if (!locsByCust.has(l.customer_id)) locsByCust.set(l.customer_id, []);
+    locsByCust.get(l.customer_id).push(l);
+  });
+
+  const vehsByCust = new Map();
+  vehsRes.rows.forEach(v => {
+    if (!vehsByCust.has(v.customer_id)) vehsByCust.set(v.customer_id, []);
+    vehsByCust.get(v.customer_id).push(v);
+  });
+
+  const solarsByCust = new Map();
+  solarsRes.rows.forEach(s => {
+    if (!solarsByCust.has(s.customer_id)) solarsByCust.set(s.customer_id, []);
+    solarsByCust.get(s.customer_id).push(s);
+  });
+
+  const subsByCust = new Map();
+  bookingsRes.rows.forEach(s => {
+    if (!subsByCust.has(s.customer_id)) subsByCust.set(s.customer_id, []);
+    subsByCust.get(s.customer_id).push(s);
+  });
+
+  const jobsByCust = new Map();
+  jobsRes.rows.forEach(j => {
+    if (!jobsByCust.has(j.customer_id)) jobsByCust.set(j.customer_id, []);
+    jobsByCust.get(j.customer_id).push(j);
+  });
+
+  const hybridByCust = new Map();
+  const seeByCust = new Map();
+  const { buById, cityById, zoneById } = orgLookups;
   const activeContractsByCust = new Map(contractRes.rows.map(r => [String(r.customer_id), Number(r.active_count || 0)]));
 
   // Format into rich view model compatible with frontend expectations
@@ -588,6 +592,15 @@ async function getAllCustomers({ search = '', category = null, staffId = null, l
     });
   }
 
+  return results;
+}
+
+async function getAllCustomers({ search = '', category = null, staffId = null, limit = 500, offset = 0, isLead = false } = {}) {
+  const dbSearch = (search && search.trim()) ? '' : '';
+  const customers = await repos.customers.findAll({ search: dbSearch, includeDeleted: false, isLead, limit: (search ? 1000 : limit), offset: (search ? 0 : offset) });
+
+  const results = await hydrateCustomerRows(customers, { category, staffId });
+
   let finalResults = results;
   if (search && String(search).trim()) {
     finalResults = bilingualSearchService.filterRecordsBilingual(results, search.trim());
@@ -597,6 +610,176 @@ async function getAllCustomers({ search = '', category = null, staffId = null, l
   }
 
   return finalResults;
+}
+
+/**
+ * Server-side paginated customer directory with SQL-level org scope, search, filters, and deterministic sorting.
+ */
+async function listCustomersPaginated({
+  page = 1,
+  limit = 50,
+  search = '',
+  status = 'all',
+  businessUnitId = null,
+  cityId = null,
+  relationship = 'all',
+  sortBy = 'created_at',
+  sortDir = 'desc',
+  scope = null,
+  includeSummary = true
+} = {}) {
+  const safePage = Math.max(1, Number(page) || 1);
+  const safeLimit = Math.min(200, Math.max(1, Number(limit) || 50));
+  const offset = (safePage - 1) * safeLimit;
+
+  const conditions = ['c.deleted_at IS NULL', 'c.is_lead = FALSE'];
+  const params = [];
+
+  // D-17 Org Scope pushdown before LIMIT/OFFSET
+  if (scope && !scope.isSuperadmin) {
+    if (scope.businessUnitIds && scope.businessUnitIds.size > 0) {
+      params.push(Array.from(scope.businessUnitIds));
+      conditions.push(`c.business_unit_id = ANY($${params.length}::uuid[])`);
+    }
+    if (scope.role === 'city_manager') {
+      const cityList = scope.cityIds ? Array.from(scope.cityIds) : [];
+      if (cityList.length === 0) {
+        return {
+          customers: [],
+          pagination: { page: safePage, limit: safeLimit, total: 0, totalPages: 0, hasNext: false, hasPrev: safePage > 1 },
+          summary: includeSummary ? { total: 0, activeCount: 0, totalAssets: 0, activeContracts: 0 } : undefined
+        };
+      }
+      params.push(cityList);
+      conditions.push(`c.city_id = ANY($${params.length}::uuid[])`);
+    }
+  }
+
+  if (businessUnitId) {
+    params.push(String(businessUnitId));
+    conditions.push(`c.business_unit_id = $${params.length}::uuid`);
+  }
+  if (cityId) {
+    params.push(String(cityId));
+    conditions.push(`c.city_id = $${params.length}::uuid`);
+  }
+
+  const normStatus = String(status || 'all').toLowerCase();
+  if (normStatus === 'active') {
+    conditions.push('c.is_active = TRUE');
+  } else if (normStatus === 'inactive') {
+    conditions.push('c.is_active = FALSE');
+  }
+
+  const normRel = String(relationship || 'all').toLowerCase();
+  if (normRel === 'with_contracts') {
+    conditions.push(`EXISTS (SELECT 1 FROM public.contracts ct WHERE ct.customer_id = c.id AND ct.status = 'active')`);
+  } else if (normRel === 'with_vehicles') {
+    conditions.push(`EXISTS (SELECT 1 FROM public.vehicles v WHERE v.customer_id = c.id AND v.deleted_at IS NULL)`);
+  } else if (normRel === 'with_solar') {
+    conditions.push(`EXISTS (SELECT 1 FROM public.solar_installations si WHERE si.customer_id = c.id AND si.deleted_at IS NULL)`);
+  } else if (normRel === 'no_active_services') {
+    conditions.push(`NOT EXISTS (SELECT 1 FROM public.contracts ct WHERE ct.customer_id = c.id AND ct.status = 'active')`);
+    conditions.push(`NOT EXISTS (SELECT 1 FROM public.bookings bk WHERE bk.customer_id = c.id AND bk.status = 'active')`);
+  }
+
+  const cleanSearch = String(search || '').trim();
+  if (cleanSearch) {
+    params.push(`%${cleanSearch.toLowerCase()}%`);
+    const pIdx = params.length;
+    conditions.push(`(
+      LOWER(COALESCE(c.name, '')) LIKE $${pIdx} OR
+      COALESCE(c.phone, '') LIKE $${pIdx} OR
+      LOWER(COALESCE(c.customer_code, '')) LIKE $${pIdx} OR
+      LOWER(COALESCE(c.name_hi, '')) LIKE $${pIdx} OR
+      LOWER(COALESCE(c.email, '')) LIKE $${pIdx} OR
+      c.id::text ILIKE $${pIdx} OR
+      EXISTS (
+        SELECT 1 FROM public.vehicles v
+        WHERE v.customer_id = c.id AND v.deleted_at IS NULL
+          AND LOWER(COALESCE(v.registration_no, '')) LIKE $${pIdx}
+      )
+    )`);
+  }
+
+  const dir = String(sortDir || 'desc').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+  const orderMap = {
+    created_at: `c.created_at ${dir}, c.id DESC`,
+    updated_at: `c.updated_at ${dir} NULLS LAST, c.id DESC`,
+    name: `LOWER(COALESCE(c.name, '')) ${dir}, c.id DESC`,
+    customer_code: `LOWER(COALESCE(c.customer_code, '')) ${dir}, c.id DESC`
+  };
+  const orderBySql = orderMap[sortBy] || orderMap.created_at;
+  const whereClause = `WHERE ${conditions.join(' AND ')}`;
+
+  const queryParams = [...params, safeLimit, offset];
+  const limitIdx = queryParams.length - 1;
+  const offsetIdx = queryParams.length;
+
+  const dataSql = `
+    SELECT c.*, COUNT(*) OVER()::int AS _total_count
+    FROM public.customers c
+    ${whereClause}
+    ORDER BY ${orderBySql}
+    LIMIT $${limitIdx} OFFSET $${offsetIdx}
+  `;
+
+  const [dataRes, summaryRes] = await Promise.all([
+    db.query(dataSql, queryParams),
+    includeSummary
+      ? db.query(
+          `SELECT
+             COUNT(*)::int AS total,
+             COUNT(*) FILTER (WHERE c.is_active = TRUE)::int AS active_count,
+             (
+               COALESCE((SELECT COUNT(*)::int FROM public.vehicles v WHERE v.customer_id = ANY(ARRAY_AGG(c.id)) AND v.deleted_at IS NULL), 0) +
+               COALESCE((SELECT COUNT(*)::int FROM public.solar_installations si WHERE si.customer_id = ANY(ARRAY_AGG(c.id)) AND si.deleted_at IS NULL), 0)
+             )::int AS total_assets,
+             COALESCE((SELECT COUNT(DISTINCT ct.customer_id)::int FROM public.contracts ct WHERE ct.customer_id = ANY(ARRAY_AGG(c.id)) AND ct.status = 'active'), 0)::int AS active_contracts
+           FROM public.customers c
+           ${whereClause}`,
+          params
+        ).catch(() => null)
+      : Promise.resolve(null)
+  ]);
+
+  const rawRows = dataRes.rows || [];
+  let total = rawRows.length > 0 ? Number(rawRows[0]._total_count || 0) : 0;
+  if (rawRows.length === 0 && offset > 0) {
+    if (summaryRes && summaryRes.rows && summaryRes.rows[0]) {
+      total = Number(summaryRes.rows[0].total || 0);
+    } else {
+      const cntRes = await db.query(`SELECT COUNT(*)::int AS total FROM public.customers c ${whereClause}`, params);
+      total = Number(cntRes.rows?.[0]?.total || 0);
+    }
+  } else if (summaryRes && summaryRes.rows && summaryRes.rows[0]) {
+    total = Number(summaryRes.rows[0].total ?? total);
+  }
+
+  const hydrated = await hydrateCustomerRows(rawRows);
+  const totalPages = total === 0 ? 0 : Math.ceil(total / safeLimit);
+
+  const summary = summaryRes && summaryRes.rows && summaryRes.rows[0]
+    ? {
+        total: Number(summaryRes.rows[0].total || 0),
+        activeCount: Number(summaryRes.rows[0].active_count || 0),
+        totalAssets: Number(summaryRes.rows[0].total_assets || 0),
+        activeContracts: Number(summaryRes.rows[0].active_contracts || 0)
+      }
+    : undefined;
+
+  return {
+    customers: hydrated,
+    pagination: {
+      page: safePage,
+      limit: safeLimit,
+      total,
+      totalPages,
+      hasNext: safePage < totalPages,
+      hasPrev: safePage > 1
+    },
+    ...(summary ? { summary } : {})
+  };
 }
 
 /**
@@ -5044,6 +5227,7 @@ module.exports = {
   isValidIndianMobile,
   parseVehicleString,
   getAllCustomers,
+  listCustomersPaginated,
   getCustomerById,
   saveCustomer,
   updateCustomer,

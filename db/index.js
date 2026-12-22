@@ -43,10 +43,12 @@ function resolveSslOption(urlStr, host) {
 function getPool() {
   if (!pool) {
     const config = getValidatedConfig();
+    const envMax = Number(process.env.PG_POOL_MAX);
+    const poolMax = Number.isInteger(envMax) && envMax >= 5 && envMax <= 100 ? envMax : 25;
     pool = new Pool({
       connectionString: config.pooledUrl,
       ssl: resolveSslOption(config.pooledUrl, config.host),
-      max: 10,
+      max: poolMax,
       connectionTimeoutMillis: 30000,
       idleTimeoutMillis: 30000,
       keepAlive: true,

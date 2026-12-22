@@ -173,9 +173,69 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
     const buFilter = urlObj.searchParams.get('businessUnitId') || null;
     const cityFilter = urlObj.searchParams.get('cityId') || null;
     orgScopeService.assertPermission(scope, 'crm.customers.read', { businessUnitId: buFilter, cityId: cityFilter });
+    if (buFilter) orgScopeService.assertBusinessUnitAccess(scope, buFilter);
+    if (cityFilter) orgScopeService.assertCityAccess(scope, cityFilter, buFilter || null);
+
+    const rawPage = urlObj.searchParams.get('page');
+    const rawLimit = urlObj.searchParams.get('limit') ?? urlObj.searchParams.get('pageSize');
+    const page = rawPage === null || rawPage === '' ? 1 : Number(rawPage);
+    const limit = rawLimit === null || rawLimit === '' ? 50 : Number(rawLimit);
+    if (!Number.isInteger(page) || page < 1) {
+      return sendError(res, 'page must be a positive integer (>= 1)', 400, 'INVALID_PAGINATION');
+    }
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+      return sendError(res, 'limit must be an integer between 1 and 200', 400, 'INVALID_PAGINATION');
+    }
+
+    const sortBy = (urlObj.searchParams.get('sortBy') || 'created_at').trim();
+    const sortDir = (urlObj.searchParams.get('sortDir') || 'desc').trim().toLowerCase();
+    const allowedSortBy = new Set(['created_at', 'updated_at', 'name', 'customer_code']);
+    if (!allowedSortBy.has(sortBy)) {
+      return sendError(res, 'Invalid sortBy parameter', 400, 'INVALID_SORT');
+    }
+    if (sortDir !== 'asc' && sortDir !== 'desc') {
+      return sendError(res, 'sortDir must be asc or desc', 400, 'INVALID_SORT');
+    }
+
+    const search = (urlObj.searchParams.get('search') || '').trim();
+    const status = (urlObj.searchParams.get('status') || 'all').trim();
+    const relationship = (urlObj.searchParams.get('relationship') || 'all').trim();
+    const includeSummary = urlObj.searchParams.get('includeSummary') !== 'false';
+
+    if (typeof adminService.listCustomersPaginated === 'function') {
+      const result = await adminService.listCustomersPaginated({
+        page,
+        limit,
+        search,
+        status,
+        businessUnitId: buFilter,
+        cityId: cityFilter,
+        relationship,
+        sortBy,
+        sortDir,
+        scope,
+        includeSummary
+      });
+      return sendSuccess(res, result);
+    }
+
+    // Fallback for mocked deps.adminService in unit tests
     const all = await adminService.getAllCustomers();
     const scoped = filterRecordsByScope(scope, all);
-    return sendSuccess(res, { customers: scoped });
+    const total = scoped.length;
+    const start = (page - 1) * limit;
+    const paged = scoped.slice(start, start + limit);
+    return sendSuccess(res, {
+      customers: paged,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: total === 0 ? 0 : Math.ceil(total / limit),
+        hasNext: start + paged.length < total,
+        hasPrev: page > 1
+      }
+    });
   }
 
   // GET /api/v1/crm/customers/lookup-phone

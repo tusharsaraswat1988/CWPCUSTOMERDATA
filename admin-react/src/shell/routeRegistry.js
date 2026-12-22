@@ -1,6 +1,7 @@
 import React from 'react';
 
 export const DashboardPage = React.lazy(() => import('../modules/DashboardPage'));
+export const ReportsPage = React.lazy(() => import('../modules/ReportsPage'));
 export const CustomersPage = React.lazy(() => import('../modules/CustomersPage'));
 export const LeadsPage = React.lazy(() => import('../modules/LeadsPage'));
 export const CataloguePage = React.lazy(() => import('../modules/CataloguePage'));
@@ -37,6 +38,23 @@ export const ROUTE_REGISTRY = [
     icon: 'dashboard',
     permission: 'org.read',
     component: DashboardPage,
+  },
+  {
+    id: 'reports',
+    path: '/reports',
+    group: 'Command Centre',
+    title: 'Reports & Exports',
+    subtitle: 'Scoped operational, CRM, finance & D-18 payroll reports',
+    icon: 'analytics',
+    permission: [
+      'crm.customers.read',
+      'ops.work.verify',
+      'ops.contracts.read',
+      'workforce.staff.read',
+      'finance.ar.view',
+      'workforce.payroll.view',
+    ],
+    component: ReportsPage,
   },
   {
     id: 'customers',

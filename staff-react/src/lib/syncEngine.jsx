@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { restStaffRequest, isNetworkOfflineError } from './apiClient';
+import { restStaffRequest, isNetworkOfflineError, isTransientServerError } from './apiClient';
 import { useStaffAuth } from './staffAuthContext';
 import {
   createMutationId,
@@ -18,10 +18,34 @@ export function SyncProvider({ children }) {
   const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
   const [queue, setQueue] = useState([]);
   const [recentConfirmed, setRecentConfirmed] = useState([]);
+  const [lastSyncedAt, setLastSyncedAt] = useState(null);
   const [syncing, setSyncing] = useState(false);
   const flushingRef = useRef(false);
 
   const staffId = staff?.staffId || null;
+
+  useEffect(() => {
+    if (!staffId) {
+      setLastSyncedAt(null);
+      return;
+    }
+    try {
+      const saved = localStorage.getItem(`cwp_staff_last_sync_${staffId}`);
+      setLastSyncedAt(saved || null);
+    } catch {
+      setLastSyncedAt(null);
+    }
+  }, [staffId]);
+
+  const recordLastSynced = useCallback((isoTs) => {
+    setLastSyncedAt(isoTs);
+    if (!staffId) return;
+    try {
+      localStorage.setItem(`cwp_staff_last_sync_${staffId}`, isoTs);
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [staffId]);
 
   const refreshQueue = useCallback(async () => {
     if (!staffId) {
@@ -77,12 +101,28 @@ export function SyncProvider({ children }) {
           });
           await removeSyncItem(item.clientMutationId);
           syncedCount++;
+          const confirmedAt = new Date().toISOString();
+          recordLastSynced(confirmedAt);
           setRecentConfirmed((prev) => [
-            { id: item.clientMutationId, label: item.label, confirmedAt: new Date().toISOString() },
+            { id: item.clientMutationId, label: item.label, confirmedAt },
             ...prev.slice(0, 9),
           ]);
         } catch (err) {
-          if (isNetworkOfflineError(err)) break;
+          if (isNetworkOfflineError(err) || isTransientServerError(err)) {
+            await updateSyncItem(item.clientMutationId, {
+              syncStatus: 'waiting_sync',
+              attempts: (item.attempts || 0) + 1,
+              lastError: isTransientServerError(err) ? `Server temporarily unavailable (HTTP ${err.status}). Will retry.` : null,
+            });
+            break;
+          }
+          if (err?.unauthorized || Number(err?.status) === 401) {
+            await updateSyncItem(item.clientMutationId, {
+              syncStatus: 'waiting_sync',
+              lastError: 'Session expired. Sign in again to sync.',
+            });
+            break;
+          }
           failedCount++;
           await updateSyncItem(item.clientMutationId, {
             syncStatus: 'sync_failed',
@@ -110,8 +150,10 @@ export function SyncProvider({ children }) {
             if (match && match.status === 'synced') {
               await removeSyncItem(item.clientMutationId);
               syncedCount++;
+              const confirmedAt = new Date().toISOString();
+              recordLastSynced(confirmedAt);
               setRecentConfirmed((prev) => [
-                { id: item.clientMutationId, label: item.label, confirmedAt: new Date().toISOString(), idempotent: Boolean(match.idempotent) },
+                { id: item.clientMutationId, label: item.label, confirmedAt, idempotent: Boolean(match.idempotent) },
                 ...prev.slice(0, 9),
               ]);
             } else {
@@ -124,7 +166,22 @@ export function SyncProvider({ children }) {
             }
           }
         } catch (batchErr) {
-          if (!isNetworkOfflineError(batchErr)) {
+          if (isNetworkOfflineError(batchErr) || isTransientServerError(batchErr)) {
+            for (const item of batchItems) {
+              await updateSyncItem(item.clientMutationId, {
+                syncStatus: 'waiting_sync',
+                attempts: (item.attempts || 0) + 1,
+                lastError: isTransientServerError(batchErr) ? `Server temporarily unavailable (HTTP ${batchErr.status}). Will retry.` : null,
+              });
+            }
+          } else if (batchErr?.unauthorized || Number(batchErr?.status) === 401) {
+            for (const item of batchItems) {
+              await updateSyncItem(item.clientMutationId, {
+                syncStatus: 'waiting_sync',
+                lastError: 'Session expired. Sign in again to sync.',
+              });
+            }
+          } else {
             for (const item of batchItems) {
               failedCount++;
               await updateSyncItem(item.clientMutationId, {
@@ -179,16 +236,18 @@ export function SyncProvider({ children }) {
       if (onlineNow && typeof onlineExecutor === 'function') {
         try {
           const res = await onlineExecutor(clientMutationId);
+          const confirmedAt = new Date().toISOString();
+          recordLastSynced(confirmedAt);
           setRecentConfirmed((prev) => [
-            { id: clientMutationId, label, confirmedAt: new Date().toISOString() },
+            { id: clientMutationId, label, confirmedAt },
             ...prev.slice(0, 9),
           ]);
           return { syncState: 'server_confirmed', clientMutationId, res };
         } catch (err) {
-          if (!isNetworkOfflineError(err)) {
+          if (!isNetworkOfflineError(err) && !isTransientServerError(err)) {
             throw err;
           }
-          // Network dropped mid-request -> queue offline as saved_locally
+          // Network dropped or transient 5xx mid-request -> queue offline for retry
         }
       }
 
@@ -230,6 +289,7 @@ export function SyncProvider({ children }) {
       pendingCount: queue.filter((i) => i.syncStatus !== 'server_confirmed').length,
       failedCount: queue.filter((i) => i.syncStatus === 'sync_failed').length,
       recentConfirmed,
+      lastSyncedAt,
       syncing,
       executeOrQueue,
       flushQueue,
@@ -237,7 +297,7 @@ export function SyncProvider({ children }) {
       dismissFailedItem,
       refreshQueue,
     }),
-    [isOnline, queue, recentConfirmed, syncing, executeOrQueue, flushQueue, retryItem, dismissFailedItem, refreshQueue]
+    [isOnline, queue, recentConfirmed, lastSyncedAt, syncing, executeOrQueue, flushQueue, retryItem, dismissFailedItem, refreshQueue]
   );
 
   return <SyncContext.Provider value={value}>{children}</SyncContext.Provider>;

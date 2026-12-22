@@ -24,7 +24,6 @@ export default function ProfilePage() {
 
   const [claimDate, setClaimDate] = useState(() => getTodayIst());
   const [distanceKm, setDistanceKm] = useState('');
-  const [ratePerKm, setRatePerKm] = useState('5');
   const [claimNotes, setClaimNotes] = useState('');
   const [submittingFuel, setSubmittingFuel] = useState(false);
 
@@ -231,7 +230,6 @@ export default function ProfilePage() {
           onSubmit={(e) => {
             e.preventDefault();
             const km = Number(distanceKm);
-            const rate = Number(ratePerKm || 0);
             if (!Number.isFinite(km) || km <= 0) {
               toast.error('Please enter a valid distance in km.');
               return;
@@ -244,7 +242,6 @@ export default function ProfilePage() {
               businessUnitId: staff.businessUnitId,
               claimDate,
               distanceKm: km,
-              ratePerKm: Number.isFinite(rate) && rate >= 0 ? rate : 0,
               notes: claimNotes.trim() || null,
             });
           }}
@@ -266,22 +263,15 @@ export default function ProfilePage() {
               onChange={(e) => setDistanceKm(e.target.value)}
             />
           </div>
-          <div className="grid grid-cols-2 gap-2">
-            <Input
-              label="Rate / km (INR)"
-              type="number"
-              min="0"
-              step="0.5"
-              value={ratePerKm}
-              onChange={(e) => setRatePerKm(e.target.value)}
-            />
-            <Input
-              label="Notes"
-              placeholder="Route / site travel..."
-              value={claimNotes}
-              onChange={(e) => setClaimNotes(e.target.value)}
-            />
-          </div>
+          <Input
+            label="Notes / Evidence"
+            placeholder="Route / odometer / site travel..."
+            value={claimNotes}
+            onChange={(e) => setClaimNotes(e.target.value)}
+          />
+          <p className="text-[11px] text-slate-500">
+            Reimbursement rate is applied server-side from your Business Unit&apos;s approved fuel policy (D-10).
+          </p>
           <Button
             type="submit"
             size="sm"
