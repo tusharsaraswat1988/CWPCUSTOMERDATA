@@ -180,7 +180,6 @@ export default function ContractsPage() {
   const v1ContractsQuery = useQuery({
     queryKey: ['v1-contracts'],
     queryFn: () => restRequest('/api/v1/contracts'),
-    enabled: activeTab === 'lifecycle',
     retry: false,
   });
 
@@ -324,18 +323,30 @@ export default function ContractsPage() {
   }, [bookings, orgScope, modelFilter, statusFilter, renewalFilter, search, todayIst]);
 
   const contractKpis = useMemo(() => {
-    const scoped = bookings.filter((b) => matchesOrgScopeParams(b, orgScope));
-    const active = scoped.filter((b) => String(b.status || '').toLowerCase() === 'active');
-    const visitPacks = active.filter((b) => classifyContractModel(b).code === 'visit_credit_pack');
-    const solarPlans = active.filter((b) => classifyContractModel(b).code === 'solar_amc');
-    const expiring = active.filter((b) => computeEntitlementSummary(b, todayIst).isExpiringSoon);
+    const scopedBookings = bookings.filter((b) => matchesOrgScopeParams(b, orgScope));
+    const activeBookings = scopedBookings.filter((b) => String(b.status || '').toLowerCase() === 'active');
+    const visitPacks = activeBookings.filter((b) => classifyContractModel(b).code === 'visit_credit_pack');
+    const solarBookings = activeBookings.filter((b) => classifyContractModel(b).code === 'solar_amc');
+    const expiringBookings = activeBookings.filter((b) => computeEntitlementSummary(b, todayIst).isExpiringSoon);
+
+    const v1Contracts = v1ContractsQuery.data?.contracts || [];
+    const scopedV1 = v1Contracts.filter((c) => matchesOrgScopeParams(c, orgScope));
+    const activeV1 = scopedV1.filter((c) => String(c.status || '').toLowerCase() === 'active');
+    const activeSolarV1 = activeV1.filter((c) => String(c.contract_type || '').toLowerCase() === 'solar_amc');
+    const expiringV1 = activeV1.filter((c) => {
+      const endYmd = extractIstDate(c.end_date || c.current_cycle_end);
+      if (!endYmd) return false;
+      const days = Math.round((Date.parse(`${endYmd}T00:00:00Z`) - Date.parse(`${todayIst}T00:00:00Z`)) / 86400000);
+      return days >= 0 && days <= 7;
+    });
+
     return {
-      activeCount: active.length,
+      activeCount: activeV1.length + activeBookings.length,
       visitPackCreditsRemaining: visitPacks.reduce((s, b) => s + Math.max(0, Number(b.remaining_count || 0)), 0),
-      solarPlansCount: solarPlans.length,
-      expiringSoonCount: expiring.length,
+      solarPlansCount: activeSolarV1.length + solarBookings.length,
+      expiringSoonCount: expiringV1.length + expiringBookings.length,
     };
-  }, [bookings, orgScope, todayIst]);
+  }, [bookings, v1ContractsQuery.data, orgScope, todayIst]);
 
   const updateContractStatusMutation = useMutation({
     mutationFn: (body) =>
@@ -516,7 +527,7 @@ export default function ContractsPage() {
       />
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <KpiCard label="Active Contracts" value={contractKpis.activeCount} hint="Active service plans & packs" icon="description" tone="success" />
+        <KpiCard label="Active Contracts" value={contractKpis.activeCount} hint="Active DCC, Solar & package plans" icon="description" tone="success" />
         <KpiCard
           label="Available Visit Credits"
           value={contractKpis.visitPackCreditsRemaining}

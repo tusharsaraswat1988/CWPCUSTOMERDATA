@@ -462,6 +462,14 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
   if (method === 'POST' && subPath.startsWith('/staff/') && subPath.endsWith('/reset-pin')) {
     orgScopeService.assertPermission(scope, 'staff.pin.reset');
     const staffId = decodeURIComponent(subPath.slice('/staff/'.length, -'/reset-pin'.length));
+    if (usePg && !scope.isSuperadmin) {
+      const stRes = await db.query('SELECT business_unit_id, city_id FROM public.staff WHERE id::text = $1 OR staff_code = $1 LIMIT 1', [staffId]);
+      const st = stRes.rows[0];
+      if (st) {
+        if (st.business_unit_id) orgScopeService.assertBusinessUnitAccess(scope, st.business_unit_id);
+        if (scope.role === 'city_manager') orgScopeService.assertCityAccess(scope, st.city_id, st.business_unit_id || null);
+      }
+    }
     const body = await readJsonBody(req);
     const authService = deps.authService || require('../../services/authService');
     const result = await authService.resetStaffPin({

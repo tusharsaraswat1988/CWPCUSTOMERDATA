@@ -297,7 +297,7 @@ export default function ProfilePage() {
             onChange={(e) => setClaimNotes(e.target.value)}
           />
           <p className="text-[11px] text-slate-500">
-            Reimbursement is calculated automatically based on your branch fuel policy.
+            Fuel reimbursement policy is pending management setup. New claims cannot be submitted until your branch rate is active.
           </p>
           <Button
             type="submit"

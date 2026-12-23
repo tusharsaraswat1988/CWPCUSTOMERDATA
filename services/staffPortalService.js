@@ -376,6 +376,19 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
  * across DCC daily jobs and Non-DCC service_jobs.
  * Propagates repository errors rather than returning fake empty arrays.
  */
+function toIstYmd(val) {
+  if (!val) return null;
+  if (typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val.trim())) return val.trim();
+  const d = val instanceof Date ? val : new Date(val);
+  if (Number.isNaN(d.getTime())) return null;
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
+}
+
 async function getStaffServiceHistory(staffCodeOrId, {
   dateFrom = null,
   dateTo = null,
@@ -433,7 +446,7 @@ async function getStaffServiceHistory(staffCodeOrId, {
         registrationNo: j.registration_no || '',
         solarId: j.solar_id || null,
         panelCount: j.panel_count || null,
-        serviceDate: j.scheduled_date || (j.completed_at ? String(j.completed_at).slice(0, 10) : null),
+        serviceDate: toIstYmd(j.scheduled_date || j.completed_at),
         completedAt: j.completed_at || null,
         verifiedAt: j.verified_at || null,
         notes: j.notes || ''
@@ -489,7 +502,7 @@ async function getStaffServiceHistory(staffCodeOrId, {
         registrationNo: dj.registration_no || '',
         solarId: null,
         panelCount: null,
-        serviceDate: dj.job_date ? String(dj.job_date).slice(0, 10) : null,
+        serviceDate: toIstYmd(dj.job_date),
         completedAt: dj.completed_at || null,
         verifiedAt: null,
         notes: dj.notes || ''

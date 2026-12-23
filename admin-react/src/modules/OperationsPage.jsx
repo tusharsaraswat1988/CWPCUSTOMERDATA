@@ -660,7 +660,7 @@ export default function OperationsPage() {
               value={dccStaffFilter}
               options={[
                 { value: 'all', label: 'All Staff' },
-                ...staffList.map((s) => ({ value: s.id, label: `${s.name} (${s.staff_code || ''})` })),
+                ...staffList.map((s) => ({ value: s.id, label: `${s.fullName || s.full_name || s.staff_name || s.staffName || s.name || 'Staff'} (${s.staffCode || s.staff_code || s.staffId || ''})` })),
               ]}
               onChange={(e) => setDccStaffFilter(e.target.value)}
             />
@@ -1387,7 +1387,7 @@ export default function OperationsPage() {
             { value: '', label: 'Select staff…' },
             ...staffList
               .filter((s) => staffMatchesJobCategory(s, assignModalJob?.service_category))
-              .map((s) => ({ value: s.id, label: `${s.name} (${s.staff_code || ''})` })),
+              .map((s) => ({ value: s.id, label: `${s.fullName || s.full_name || s.staff_name || s.staffName || s.name || 'Staff'} (${s.staffCode || s.staff_code || s.staffId || ''})` })),
           ]}
           onChange={(e) => setAssignStaffId(e.target.value)}
         />
@@ -1460,7 +1460,7 @@ export default function OperationsPage() {
               { value: '', label: 'Keep currently assigned staff…' },
               ...staffList
                 .filter((s) => staffMatchesJobCategory(s, manualModalJob?.service_category))
-                .map((s) => ({ value: s.id, label: `${s.name} (${s.staff_code || ''})` })),
+                .map((s) => ({ value: s.id, label: `${s.fullName || s.full_name || s.staff_name || s.staffName || s.name || 'Staff'} (${s.staffCode || s.staff_code || s.staffId || ''})` })),
             ]}
             onChange={(e) => setManualStaffId(e.target.value)}
           />
@@ -1555,7 +1555,7 @@ export default function OperationsPage() {
               { value: '', label: 'Select DCC staff…' },
               ...staffList
                 .filter((s) => staffMatchesJobCategory(s, 'dcc'))
-                .map((s) => ({ value: s.id, label: `${s.name} (${s.staff_code || ''})` })),
+                .map((s) => ({ value: s.id, label: `${s.fullName || s.full_name || s.staff_name || s.staffName || s.name || 'Staff'} (${s.staffCode || s.staff_code || s.staffId || ''})` })),
             ]}
             onChange={(e) => setCoverForm((f) => ({ ...f, coverStaffId: e.target.value }))}
           />

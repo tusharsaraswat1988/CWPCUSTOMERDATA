@@ -1,23 +1,35 @@
 # CWP Data App & Staff Portal — CWP Detailers & Motors
 
-A high-performance, mobile-first Customer Data and Staff Operations Management System built for **CWP Detailers & Motors**, powered exclusively by **Neon PostgreSQL** and deployed on **Railway**.
+A multi-service business operations platform for **CWP Detailers & Motors / Klean Solar**, powered by **Node.js**, **Neon PostgreSQL**, and **React 19** (`admin-react/` & `staff-react/`).
 
-**Production URL:** [https://cwpdata.up.railway.app](https://cwpdata.up.railway.app)  
-**Database:** Neon PostgreSQL (`cwp_customer_db`)  
+> [!IMPORTANT]
+> **Primary Architecture Source of Truth:** [CWP_REARCHITECTURE_SOURCE_OF_TRUTH.md](CWP_REARCHITECTURE_SOURCE_OF_TRUTH.md) (**v1.2**)
+>
+> Always consult the Source of Truth before making architectural, domain, or policy changes.
+
+## 📚 Authoritative Documentation
+
+| Document | Purpose |
+|---|---|
+| [CWP_REARCHITECTURE_SOURCE_OF_TRUTH.md](CWP_REARCHITECTURE_SOURCE_OF_TRUTH.md) | **Primary architecture, domain model, and business requirements baseline (v1.2)** |
+| [docs/POLICY_PRODUCTION_OFFLINE_DEV_FIRST.md](docs/POLICY_PRODUCTION_OFFLINE_DEV_FIRST.md) | Active Production-offline & canonical DB-DEV (`ep-weathered-frost-bi6gwflo`) policy |
+| [CWP_B9_1_MASTER_OWNER_DECISION_REGISTER.md](CWP_B9_1_MASTER_OWNER_DECISION_REGISTER.md) | Master Owner Decision Register (`D-01`–`D-20` & operational items) |
+| [CWP_B9_4_ENVIRONMENT_CONFIGURATION_CONTRACT.md](CWP_B9_4_ENVIRONMENT_CONFIGURATION_CONTRACT.md) | Backend & build environment variable contract |
+| [CWP_B9_4_DATABASE_INITIALIZATION_RUNBOOK.md](CWP_B9_4_DATABASE_INITIALIZATION_RUNBOOK.md) | Blank PostgreSQL schema initialization & bootstrap sequence |
+| [CWP_B9_4_BACKUP_RESTORE_ROLLBACK_RUNBOOK.md](CWP_B9_4_BACKUP_RESTORE_ROLLBACK_RUNBOOK.md) | Backup, PITR restore, and release rollback runbook |
+| [docs/archive/README.md](docs/archive/README.md) | Historical phase & workstream reports (non-authoritative archive) |
 
 ---
 
 ## 🎯 Architecture & Overview
 
-The CWP Data App is an enterprise-grade operational application completely decoupled from external spreadsheets and third-party script engines. All customer, staff, route sequence, subscription, and service records are persistently managed within Neon PostgreSQL using strict relational constraints, compound foreign keys, and immutable audit logs.
+The CWP Data App is a modular Node.js monolith (`server.js` + `/api/v1/*` domain routers in `routes/v1/`) backed exclusively by **Neon PostgreSQL** (`migrations/000_baseline.sql` through `076+`).
 
 ### Key Highlights:
-- **Neon PostgreSQL Exclusive Backend**: Zero runtime linkages, dependencies, or fallbacks to Google Sheets or Google Apps Script (`Code.gs`).
-- **Strict Staff Data Isolation**: Staff members authenticate with a 6-digit PIN and receive access exclusively to their assigned customers and active routes.
-- **Route Sequence Management**: Admin-configurable customer route ordering with one-tap reset to default sequence.
-- **Aaj / Kal Alternate Day Cleaning Rotation**: Built-in vehicle rotation display for single packages serving multiple cars.
-- **Offline Mutation Queue**: Field staff can mark daily completions offline; mutations are stored locally with client UUIDs and synchronized automatically upon reconnect with IST date preservation.
-- **Cloudinary Image CDN**: Vehicle and site photos are stored in Cloudinary CDN with optimized mobile thumbnails and full lightbox preview.
+- **Neon PostgreSQL Exclusive Backend**: Zero runtime linkages or fallbacks to Google Sheets, Google Apps Script, or `local_data.json`.
+- **React Admin Portal (`/admin`)**: Built from `admin-react/` into `public/admin-react/`, covering CRM, Catalogue, Pricing, Contracts, Bookings, Routes, Operations, Staff, Finance, Payroll, Reports, and Security.
+- **React Staff PWA (`/staff`)**: Mobile-first PWA built from `staff-react/` into `public/staff-react/` with offline IndexedDB mutation queuing and strict staff data isolation (`D-18`).
+- **Cloudinary Image CDN**: Vehicle and site photos are stored in Cloudinary CDN.
 
 ---
 
@@ -34,7 +46,7 @@ The CWP Data App is an enterprise-grade operational application completely decou
 - **Vehicle Photo Lightbox**: Tap-to-zoom vehicle and site photos.
 - **Daily Cleaning Checklist**: Live checkmarks with offline caching and automatic midnight IST reset.
 
-### 2. Admin Dashboard (`/admin` or `?admin=1`)
+### 2. Admin Dashboard (`/admin`)
 - **Master Authentication**: Secure admin password gate with 12-hour session issuance.
 - **Customer Management**:
   - Full CRUD operations (Create, Read, Update, and Soft-Delete).
@@ -56,18 +68,7 @@ The CWP Data App is an enterprise-grade operational application completely decou
 
 ## ⚙️ Environment Configuration
 
-| Variable | Description | Example / Default |
-|---|---|---|
-| `PORT` | HTTP server port | `3000` |
-| `NODE_ENV` | Runtime environment | `production` |
-| `DATABASE_URL` | Neon PostgreSQL pooled connection string | `postgresql://user:pass@ep-...neon.tech/cwp_customer_db?sslmode=require` |
-| `DATABASE_URL_UNPOOLED` | Neon PostgreSQL direct connection string | Optional (used for direct migrations/DDL) |
-| `DB_PROVIDER` | Backend database provider | `neon_postgresql` |
-| `ADMIN_PASSWORD` | Master administrator password | Required for admin access |
-| `CLOUDINARY_URL` | Cloudinary CDN connection URL | `cloudinary://api_key:api_secret@cloud_name` |
-| `CLOUDINARY_CLOUD_NAME` | Cloudinary cloud identifier | Optional if `CLOUDINARY_URL` is set |
-| `CLOUDINARY_API_KEY` | Cloudinary API key | Optional if `CLOUDINARY_URL` is set |
-| `CLOUDINARY_API_SECRET` | Cloudinary API secret | Optional if `CLOUDINARY_URL` is set |
+See [CWP_B9_4_ENVIRONMENT_CONFIGURATION_CONTRACT.md](CWP_B9_4_ENVIRONMENT_CONFIGURATION_CONTRACT.md) for the complete environment variable contract and [docs/POLICY_PRODUCTION_OFFLINE_DEV_FIRST.md](docs/POLICY_PRODUCTION_OFFLINE_DEV_FIRST.md) for DB-DEV isolation rules.
 
 ---
 
@@ -95,11 +96,13 @@ Access locally at:
 The application includes comprehensive automated test suites:
 
 ```bash
-# Run local unit, security, mobile, and router tests
+# Run core unit, security, migration, and integration test suites
 npm test
 
-# Run Neon database schema, repository, and workflow verification tests
-npm run test:neon
+# Build React Admin & Staff PWA bundles
+npm run build:admin
+npm run build:staff
+npm run typecheck:staff
 ```
 
 ---

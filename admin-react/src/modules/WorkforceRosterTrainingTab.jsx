@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Card, StatusBadge, statusToneFor, useToast } from '../components/ui';
 import { restRequest } from '../lib/apiClient';
+import { formatIstDateDisplay } from '../lib/dateTime';
 
 const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -368,8 +369,8 @@ export default function WorkforceRosterTrainingTab({ staffList = [] }) {
       </Card>
 
       <Card
-        title="Fuel Claims (Per-KM Approval / Rejection)"
-        subtitle="Review staff fuel claims; approved claims are included in payroll calculation."
+        title="Fuel Claims (Pending D-10 Policy)"
+        subtitle="Fuel per-km policy is pending owner setup (new claim submissions fail closed). Any seeded/test rows below are not approved payable entitlements."
       >
         {fuelClaims.length === 0 ? (
           <p className="text-sm text-slate-500">No fuel claims submitted.</p>
@@ -381,18 +382,29 @@ export default function WorkforceRosterTrainingTab({ staffList = [] }) {
                   <th className="py-2 pr-3">Staff</th>
                   <th className="py-2 pr-3">Date</th>
                   <th className="py-2 pr-3">KM × Rate</th>
-                  <th className="py-2 pr-3">Amount</th>
+                  <th className="py-2 pr-3">Calculated</th>
                   <th className="py-2 pr-3">Status</th>
                   <th className="py-2">Action</th>
                 </tr>
               </thead>
               <tbody>
-                {fuelClaims.map((fc) => (
+                {fuelClaims.map((fc) => {
+                  const isTestFixture = String(fc.notes || '').includes('[TEST]');
+                  return (
                   <tr key={fc.id} className="border-b border-slate-100">
-                    <td className="py-2 pr-3 font-medium">{fc.staff_name}</td>
-                    <td className="py-2 pr-3 text-xs">{String(fc.claim_date).slice(0, 10)}</td>
-                    <td className="py-2 pr-3 text-xs">{fc.distance_km} km × ₹{fc.rate_per_km}</td>
-                    <td className="py-2 pr-3 font-medium">₹{fc.amount}</td>
+                    <td className="py-2 pr-3 font-medium">
+                      <div>{fc.staff_name}</div>
+                      {fc.notes && <div className="text-xs font-normal text-slate-500">{fc.notes}</div>}
+                    </td>
+                    <td className="py-2 pr-3 text-xs">{formatIstDateDisplay(fc.claim_date, { compact: true })}</td>
+                    <td className="py-2 pr-3 text-xs">
+                      <div>{fc.distance_km} km × ₹{fc.rate_per_km}</div>
+                      {isTestFixture && <div className="text-[11px] text-amber-700 font-medium">Seeded test rate (unapproved)</div>}
+                    </td>
+                    <td className="py-2 pr-3 font-medium">
+                      <div>₹{fc.amount}</div>
+                      {isTestFixture && <div className="text-[11px] text-slate-500 font-normal">Non-payable fixture</div>}
+                    </td>
                     <td className="py-2 pr-3"><StatusBadge label={fc.status} tone={statusToneFor(fc.status)} /></td>
                     <td className="py-2">
                       {fc.status === 'pending' && (
@@ -415,7 +427,8 @@ export default function WorkforceRosterTrainingTab({ staffList = [] }) {
                       )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

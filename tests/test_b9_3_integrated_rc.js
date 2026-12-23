@@ -54,6 +54,8 @@ async function main() {
   const url = process.env.DB_DEV_DATABASE_URL || process.env.DATABASE_URL;
   assert(new URL(url).hostname.includes('ep-weathered-frost-bi6gwflo'), 'Must run against DB-DEV');
   const pool = new Pool({ connectionString: url, ssl: { rejectUnauthorized: false } });
+  const migCntBefore = (await pool.query('SELECT COUNT(*)::int AS cnt FROM meta.schema_migrations')).rows[0].cnt;
+  assert.ok(migCntBefore >= 45, `Baseline migrations must be applied (>= 45), found ${migCntBefore}`);
   const srv = spawn(process.execPath, ['server.js'], {
     env: { ...process.env, PORT: String(PORT), NODE_ENV: 'test' },
     stdio: 'ignore',
@@ -186,9 +188,9 @@ async function main() {
       await browser.close();
     }
 
-    // Verify DB-DEV historical counts untouched
-    const migCnt = (await pool.query('SELECT COUNT(*)::int AS cnt FROM meta.schema_migrations')).rows[0].cnt;
-    assert.strictEqual(migCnt, 45, 'Migration ledger must remain 45');
+    // Verify DB-DEV schema_migrations ledger was not altered during the test run
+    const migCntAfter = (await pool.query('SELECT COUNT(*)::int AS cnt FROM meta.schema_migrations')).rows[0].cnt;
+    assert.strictEqual(migCntAfter, migCntBefore, `Test suite must not alter meta.schema_migrations (${migCntBefore} -> ${migCntAfter})`);
     console.log('=== ALL WS-B9.3 INTEGRATED RELEASE CANDIDATE TESTS PASSED ===');
   } finally {
     srv.kill();
