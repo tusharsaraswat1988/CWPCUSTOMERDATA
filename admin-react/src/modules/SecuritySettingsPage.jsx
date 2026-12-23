@@ -115,10 +115,43 @@ export default function SecuritySettingsPage() {
   const saveOrgMutation = useMutation({
     mutationFn: async ({ entity, mode, id, payload }) => {
       const path = mode === 'edit' && id ? `/api/v1/org/${entity}/${encodeURIComponent(id)}` : `/api/v1/org/${entity}`;
-      return restRequest(path, { method: mode === 'edit' ? 'PATCH' : 'POST', body: payload });
+      let body = payload;
+      if (entity === 'business-units' && mode === 'create') {
+        const {
+          createOperationalCity = true,
+          opCityCode,
+          opCityName,
+          opCityStateName,
+          opCityStateCode,
+          opCityCodeDirty: _1,
+          opCityNameDirty: _2,
+          opCityStateNameDirty: _3,
+          opCityStateCodeDirty: _4,
+          ...buFields
+        } = payload || {};
+        body = {
+          ...buFields,
+          createOperationalCity: Boolean(createOperationalCity),
+          ...(createOperationalCity
+            ? {
+                operationalCity: {
+                  code: opCityCode || buFields.code || '',
+                  name: opCityName || buFields.city || '',
+                  stateName: opCityStateName || buFields.stateName || '',
+                  stateCode: opCityStateCode || buFields.stateCode || '',
+                },
+              }
+            : {}),
+        };
+      }
+      return restRequest(path, { method: mode === 'edit' ? 'PATCH' : 'POST', body });
     },
-    onSuccess: (_data, vars) => {
-      toast.success(`Saved ${vars.entity.replace('-', ' ')} record.`);
+    onSuccess: (data, vars) => {
+      if (vars.entity === 'business-units' && vars.mode === 'create' && data?.operationalCity) {
+        toast.success(`Saved Business Unit and operational City (${data.operationalCity.name}).`);
+      } else {
+        toast.success(`Saved ${vars.entity.replace('-', ' ')} record.`);
+      }
       setOrgModal({ open: false, entity: 'business-units', mode: 'create', id: null });
       setOrgForm({});
       invalidateOrgQueries();
@@ -370,7 +403,21 @@ export default function SecuritySettingsPage() {
                     size="sm"
                     icon="add"
                     onClick={() => {
-                      setOrgForm({ code: '', name: '', city: '', stateName: 'Uttar Pradesh', stateCode: '09', legalEntityName: '', gstin: '', receiptPrefix: 'RCPT' });
+                      setOrgForm({
+                        code: '',
+                        name: '',
+                        city: '',
+                        stateName: 'Uttar Pradesh',
+                        stateCode: '09',
+                        legalEntityName: '',
+                        gstin: '',
+                        receiptPrefix: 'RCPT',
+                        createOperationalCity: true,
+                        opCityCode: '',
+                        opCityName: '',
+                        opCityStateName: 'Uttar Pradesh',
+                        opCityStateCode: '09',
+                      });
                       setOrgModal({ open: true, entity: 'business-units', mode: 'create', id: null });
                     }}
                   >
@@ -382,7 +429,14 @@ export default function SecuritySettingsPage() {
                     size="sm"
                     icon="add"
                     onClick={() => {
-                      setOrgForm({ businessUnitId: businessUnits[0]?.id || '', code: '', name: '', stateName: 'Uttar Pradesh', stateCode: '09' });
+                      const defaultBu = businessUnits[0] || null;
+                      setOrgForm({
+                        businessUnitId: defaultBu?.id || '',
+                        code: '',
+                        name: '',
+                        stateName: defaultBu?.state_name || 'Uttar Pradesh',
+                        stateCode: defaultBu?.state_code || '09',
+                      });
                       setOrgModal({ open: true, entity: 'cities', mode: 'create', id: null });
                     }}
                   >
@@ -416,7 +470,7 @@ export default function SecuritySettingsPage() {
               </div>
             }
           >
-            <div className="flex flex-wrap gap-2 mb-4">
+            <div className="flex flex-wrap gap-2 mb-3">
               {[
                 { id: 'business-units', label: `Business Units (${businessUnits.length})` },
                 { id: 'cities', label: `Cities (${cities.length})` },
@@ -435,6 +489,22 @@ export default function SecuritySettingsPage() {
             </div>
 
             {orgSection === 'business-units' && (
+              <p className="text-xs text-slate-600 mb-3">
+                Legal, GST and financial accounting units that own invoices, receipts and financial policies.
+              </p>
+            )}
+            {orgSection === 'cities' && (
+              <p className="text-xs text-slate-600 mb-3">
+                Operational markets where CWP delivers services, manages customers, staff and bookings.
+              </p>
+            )}
+            {orgSection === 'zones' && (
+              <p className="text-xs text-slate-600 mb-3">
+                Geographic service clusters within an operational city.
+              </p>
+            )}
+
+            {orgSection === 'business-units' && (
               buQuery.isError ? (
                 <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
                   Failed to load business units: {buQuery.error?.message}
@@ -444,7 +514,7 @@ export default function SecuritySettingsPage() {
                   columns={[
                     { key: 'code', label: 'Code', render: (b) => <span className="font-mono text-xs font-semibold">{b.code || b.id}</span> },
                     { key: 'name', label: 'Business Unit', render: (b) => <span className="font-medium text-slate-900">{b.name}</span> },
-                    { key: 'city', label: 'City / State', render: (b) => <span className="text-xs text-slate-600">{[b.city, b.state_name].filter(Boolean).join(', ') || '—'}</span> },
+                    { key: 'city', label: 'Registered / HQ City', render: (b) => <span className="text-xs text-slate-600">{[b.city, b.state_name].filter(Boolean).join(', ') || '—'}</span> },
                     { key: 'status', label: 'Status', render: (b) => <StatusBadge label={b.is_active === false ? 'Inactive' : 'Active'} tone={b.is_active === false ? 'neutral' : 'success'} dot /> },
                     {
                       key: 'actions',
@@ -739,30 +809,180 @@ export default function SecuritySettingsPage() {
         <div className="space-y-3">
           {orgModal.entity === 'business-units' && (
             <>
-              <Input label="Code" required value={orgForm.code || ''} onChange={(e) => setOrgForm((p) => ({ ...p, code: e.target.value }))} />
-              <Input label="Name" required value={orgForm.name || ''} onChange={(e) => setOrgForm((p) => ({ ...p, name: e.target.value }))} />
-              <Input label="City" required value={orgForm.city || ''} onChange={(e) => setOrgForm((p) => ({ ...p, city: e.target.value }))} />
               <div className="grid grid-cols-2 gap-3">
-                <Input label="State Name" required value={orgForm.stateName || ''} onChange={(e) => setOrgForm((p) => ({ ...p, stateName: e.target.value }))} />
-                <Input label="State Code (2-char)" required maxLength={2} value={orgForm.stateCode || ''} onChange={(e) => setOrgForm((p) => ({ ...p, stateCode: e.target.value }))} />
+                <Input
+                  label="Business Unit Code"
+                  placeholder="e.g., VNS-HQ"
+                  required
+                  disabled={orgModal.mode === 'edit'}
+                  value={orgForm.code || ''}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setOrgForm((p) => ({
+                      ...p,
+                      code: val,
+                      ...(p.opCityCodeDirty ? {} : { opCityCode: val }),
+                    }));
+                  }}
+                />
+                <Input
+                  label="Receipt Prefix"
+                  placeholder="e.g., VNS"
+                  value={orgForm.receiptPrefix || 'RCPT'}
+                  onChange={(e) => setOrgForm((p) => ({ ...p, receiptPrefix: e.target.value }))}
+                />
               </div>
-              <Input label="Legal Entity Name" required value={orgForm.legalEntityName || ''} onChange={(e) => setOrgForm((p) => ({ ...p, legalEntityName: e.target.value }))} />
-              <div className="grid grid-cols-2 gap-3">
-                <Input label="GSTIN (optional)" value={orgForm.gstin || ''} onChange={(e) => setOrgForm((p) => ({ ...p, gstin: e.target.value }))} />
-                <Input label="Receipt Prefix" value={orgForm.receiptPrefix || 'RCPT'} onChange={(e) => setOrgForm((p) => ({ ...p, receiptPrefix: e.target.value }))} />
+              <div>
+                <Input
+                  label="Business Unit Name"
+                  placeholder="e.g., CWP Varanasi HQ"
+                  required
+                  value={orgForm.name || ''}
+                  onChange={(e) => setOrgForm((p) => ({ ...p, name: e.target.value }))}
+                />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Accounting &amp; branch display name shown across portals (not a person&apos;s name).
+                </p>
               </div>
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+                <p className="text-xs font-semibold text-slate-800">
+                  Legal &amp; GST Registration (Principal Place of Business)
+                </p>
+                <Input
+                  label="Legal Entity Name"
+                  placeholder="e.g., CWP Detailers & Motors"
+                  required
+                  value={orgForm.legalEntityName || ''}
+                  onChange={(e) => setOrgForm((p) => ({ ...p, legalEntityName: e.target.value }))}
+                />
+                <Input
+                  label="GSTIN (optional)"
+                  placeholder="15-character GSTIN"
+                  value={orgForm.gstin || ''}
+                  onChange={(e) => setOrgForm((p) => ({ ...p, gstin: e.target.value }))}
+                />
+                <Input
+                  label="Registered / HQ City (GST)"
+                  placeholder="e.g., Varanasi"
+                  required
+                  value={orgForm.city || ''}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setOrgForm((p) => ({
+                      ...p,
+                      city: val,
+                      ...(p.opCityNameDirty ? {} : { opCityName: val }),
+                    }));
+                  }}
+                />
+                <div className="grid grid-cols-2 gap-3">
+                  <Input
+                    label="State Name"
+                    required
+                    value={orgForm.stateName || ''}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setOrgForm((p) => ({
+                        ...p,
+                        stateName: val,
+                        ...(p.opCityStateNameDirty ? {} : { opCityStateName: val }),
+                      }));
+                    }}
+                  />
+                  <Input
+                    label="State Code (2-char)"
+                    required
+                    maxLength={2}
+                    value={orgForm.stateCode || ''}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setOrgForm((p) => ({
+                        ...p,
+                        stateCode: val,
+                        ...(p.opCityStateCodeDirty ? {} : { opCityStateCode: val }),
+                      }));
+                    }}
+                  />
+                </div>
+              </div>
+
+              {orgModal.mode === 'create' && (
+                <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 space-y-2.5">
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={orgForm.createOperationalCity !== false}
+                      onChange={(e) => setOrgForm((p) => ({ ...p, createOperationalCity: e.target.checked }))}
+                      className="rounded border-slate-300"
+                    />
+                    Also create operational City from HQ City
+                  </label>
+                  <p className="text-[11px] text-slate-600">
+                    Creates the Business Unit and its initial operational City together in one transaction. You can add more cities under the Cities tab later.
+                  </p>
+                  {orgForm.createOperationalCity !== false && (
+                    <div className="space-y-2 pt-1 border-t border-indigo-200/70">
+                      <div className="grid grid-cols-2 gap-3">
+                        <Input
+                          label="Operational City Code"
+                          placeholder="e.g., VNS"
+                          required
+                          value={orgForm.opCityCode ?? orgForm.code ?? ''}
+                          onChange={(e) => setOrgForm((p) => ({ ...p, opCityCode: e.target.value, opCityCodeDirty: true }))}
+                        />
+                        <Input
+                          label="Operational City Name"
+                          placeholder="e.g., Varanasi"
+                          required
+                          value={orgForm.opCityName ?? orgForm.city ?? ''}
+                          onChange={(e) => setOrgForm((p) => ({ ...p, opCityName: e.target.value, opCityNameDirty: true }))}
+                        />
+                      </div>
+                      <div className="grid grid-cols-2 gap-3">
+                        <Input
+                          label="City State Name"
+                          required
+                          value={orgForm.opCityStateName ?? orgForm.stateName ?? ''}
+                          onChange={(e) => setOrgForm((p) => ({ ...p, opCityStateName: e.target.value, opCityStateNameDirty: true }))}
+                        />
+                        <Input
+                          label="City State Code (2-char)"
+                          required
+                          maxLength={2}
+                          value={orgForm.opCityStateCode ?? orgForm.stateCode ?? ''}
+                          onChange={(e) => setOrgForm((p) => ({ ...p, opCityStateCode: e.target.value, opCityStateCodeDirty: true }))}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </>
           )}
           {orgModal.entity === 'cities' && (
             <>
+              <p className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2">
+                This creates an operational service-delivery city under the selected Business Unit—not a separate GST registration.
+              </p>
               <Select
                 label="Business Unit"
                 value={orgForm.businessUnitId || ''}
-                onChange={(e) => setOrgForm((p) => ({ ...p, businessUnitId: e.target.value }))}
+                onChange={(e) => {
+                  const nextBuId = e.target.value;
+                  const parentBu = businessUnits.find((b) => String(b.id) === String(nextBuId));
+                  setOrgForm((p) => ({
+                    ...p,
+                    businessUnitId: nextBuId,
+                    ...(orgModal.mode === 'create' && parentBu
+                      ? { stateName: parentBu.state_name || p.stateName, stateCode: parentBu.state_code || p.stateCode }
+                      : {}),
+                  }));
+                }}
                 options={businessUnits.map((b) => ({ value: b.id, label: `${b.name} (${b.code})` }))}
               />
-              <Input label="Code" required value={orgForm.code || ''} onChange={(e) => setOrgForm((p) => ({ ...p, code: e.target.value }))} />
-              <Input label="City Name" required value={orgForm.name || ''} onChange={(e) => setOrgForm((p) => ({ ...p, name: e.target.value }))} />
+              <Input label="City Code" placeholder="e.g., LKO" required value={orgForm.code || ''} onChange={(e) => setOrgForm((p) => ({ ...p, code: e.target.value }))} />
+              <Input label="Operational City Name" placeholder="e.g., Lucknow" required value={orgForm.name || ''} onChange={(e) => setOrgForm((p) => ({ ...p, name: e.target.value }))} />
               <div className="grid grid-cols-2 gap-3">
                 <Input label="State Name" value={orgForm.stateName || ''} onChange={(e) => setOrgForm((p) => ({ ...p, stateName: e.target.value }))} />
                 <Input label="State Code (2-char)" maxLength={2} value={orgForm.stateCode || ''} onChange={(e) => setOrgForm((p) => ({ ...p, stateCode: e.target.value }))} />

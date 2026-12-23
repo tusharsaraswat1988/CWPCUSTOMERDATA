@@ -33,8 +33,12 @@ async function handleOrgRoute({ method, subPath, query, req, res, authContext, d
     orgScopeService.assertPermission(scope, 'org.bu.manage');
     const rawBody = req ? await readJsonBody(req) : {};
     const body = orgScopeService.stripEscalationFields(rawBody);
+    if (body.createOperationalCity) {
+      orgScopeService.assertPermission(scope, 'org.city.manage');
+    }
     const businessUnit = await orgRepo.createBusinessUnit(body);
-    return sendSuccess(res, { businessUnit }, 201);
+    const operationalCity = businessUnit && businessUnit.operational_city ? businessUnit.operational_city : null;
+    return sendSuccess(res, operationalCity ? { businessUnit, operationalCity } : { businessUnit }, 201);
   }
 
   const buIdMatch = subPath.match(/^\/business-units\/([^/]+)$/);

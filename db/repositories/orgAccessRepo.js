@@ -250,7 +250,6 @@ async function getBusinessUnitById(id, client = null) {
 }
 
 async function createBusinessUnit(payload = {}, client = null) {
-  const runner = client || db;
   const code = String(payload.code || '').trim().toUpperCase();
   const name = String(payload.name || '').trim();
   const city = String(payload.city || '').trim();
@@ -271,15 +270,70 @@ async function createBusinessUnit(payload = {}, client = null) {
     throw createRepoError('stateCode must be a 2-character GST state code', 400, 'VALIDATION_ERROR');
   }
 
-  const res = await runner.query(
-    `INSERT INTO public.business_units (
-       code, name, city, state_name, state_code, legal_entity_name, gstin, receipt_prefix, is_active
-     )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE)
-     RETURNING *`,
-    [code, name, city, stateName, stateCode, legalEntityName, gstin, receiptPrefix]
-  );
-  return res.rows[0];
+  const shouldCreateCity = Boolean(payload.createOperationalCity);
+  const opCityInput = (payload.operationalCity && typeof payload.operationalCity === 'object')
+    ? payload.operationalCity
+    : {};
+  const opCityCode = String(opCityInput.code || payload.operationalCityCode || code).trim().toUpperCase();
+  const opCityName = String(opCityInput.name || payload.operationalCityName || city).trim();
+  const opCityStateName = String(opCityInput.stateName || opCityInput.state_name || stateName).trim();
+  const opCityStateCode = String(opCityInput.stateCode || opCityInput.state_code || stateCode).trim();
+
+  if (shouldCreateCity) {
+    if (!opCityCode || !opCityName || !opCityStateName || !opCityStateCode) {
+      throw createRepoError(
+        'operationalCity code, name, stateName, and stateCode are required when creating operational city',
+        400,
+        'VALIDATION_ERROR'
+      );
+    }
+    if (opCityStateCode.length !== 2) {
+      throw createRepoError('operationalCity stateCode must be a 2-character GST state code', 400, 'VALIDATION_ERROR');
+    }
+  }
+
+  const execute = async (runner) => {
+    try {
+      const res = await runner.query(
+        `INSERT INTO public.business_units (
+           code, name, city, state_name, state_code, legal_entity_name, gstin, receipt_prefix, is_active
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE)
+         RETURNING *`,
+        [code, name, city, stateName, stateCode, legalEntityName, gstin, receiptPrefix]
+      );
+      const businessUnit = res.rows[0];
+
+      if (shouldCreateCity) {
+        const cityRes = await runner.query(
+          `INSERT INTO public.cities (business_unit_id, code, name, state_name, state_code, is_active)
+           VALUES ($1, $2, $3, $4, $5, TRUE)
+           RETURNING *`,
+          [businessUnit.id, opCityCode, opCityName, opCityStateName, opCityStateCode]
+        );
+        businessUnit.operational_city = cityRes.rows[0];
+      }
+
+      return businessUnit;
+    } catch (err) {
+      if (err && err.code === '23505') {
+        const detail = String(err.constraint || err.detail || '');
+        if (detail.includes('cities')) {
+          throw createRepoError(`Operational City with code '${opCityCode}' already exists`, 409, 'DUPLICATE_CITY_CODE');
+        }
+        throw createRepoError(`Business Unit with code '${code}' already exists`, 409, 'DUPLICATE_BU_CODE');
+      }
+      throw err;
+    }
+  };
+
+  if (client) {
+    return execute(client);
+  }
+  if (shouldCreateCity && typeof db.withTransaction === 'function') {
+    return db.withTransaction(execute);
+  }
+  return execute(db);
 }
 
 async function updateBusinessUnit(id, patch = {}, client = null) {
