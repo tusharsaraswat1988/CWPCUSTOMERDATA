@@ -151,10 +151,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
     if (!value) return null;
     if (value instanceof Date) {
       if (Number.isNaN(value.getTime())) return null;
-      const y = value.getFullYear();
-      const m = String(value.getMonth() + 1).padStart(2, '0');
-      const d = String(value.getDate()).padStart(2, '0');
-      return `${y}-${m}-${d}`;
+      return operationalCalendarService.formatIstDate(value);
     }
     const str = String(value).trim();
     const match = str.match(/^(\d{4}-\d{2}-\d{2})/);
@@ -214,7 +211,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       staffId: r.staff_id,
       businessUnitId: r.business_unit_id || null,
       cityId: r.city_id || null,
-      attendanceDate: r.attendance_date ? String(r.attendance_date).slice(0, 10) : null,
+      attendanceDate: formatPgDateOnly(r.attendance_date),
       shiftId: r.shift_id || null,
       status: r.status,
       checkinAt: r.checkin_at || null,
@@ -279,10 +276,11 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
   async function fetchStaffByIdOrCode(staffIdOrCode, runner) {
     const clean = String(staffIdOrCode || '').trim();
     if (!clean) return null;
-    const res = await runner.query(
+      const res = await runner.query(
       `SELECT id, staff_code, name, phone, status, designation_id, reports_to_id, team_name,
               primary_device_id, business_unit_id, city_id, zone_id, employment_type,
               employment_status, joining_date, exit_date,
+              shift_start_time, shift_end_time, weekly_off,
               emergency_contact_name, emergency_contact_phone, emergency_contact_relation,
               created_at, updated_at
        FROM public.staff
@@ -895,7 +893,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
 
   // --- Objective B: Attendance, Shifts, Training & Leave ---
 
-  async function resolveShiftForStaff(staffId, dateStr, runner) {
+  async function resolveShiftForStaff(staffId, dateStr, runner, staffRow = null) {
     const schedRes = await runner.query(
       `SELECT w.shift_id, w.weekly_off_days, s.start_time, s.end_time,
               s.grace_late_minutes, s.early_departure_minutes, s.half_day_hours, s.full_day_hours
@@ -908,7 +906,69 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
        LIMIT 1`,
       [staffId, dateStr]
     );
-    return schedRes.rows[0] || null;
+    const row = schedRes.rows[0] || null;
+    if (row && row.start_time && row.end_time) {
+      return { ...row, source: 'shift_definition' };
+    }
+    if (staffRow && staffRow.shift_start_time && staffRow.shift_end_time) {
+      return {
+        shift_id: row?.shift_id || null,
+        weekly_off_days: row?.weekly_off_days || null,
+        start_time: staffRow.shift_start_time,
+        end_time: staffRow.shift_end_time,
+        grace_late_minutes: 0,
+        early_departure_minutes: 0,
+        half_day_hours: null,
+        full_day_hours: null,
+        source: 'staff_profile',
+      };
+    }
+    return row ? { ...row, source: 'unconfigured' } : null;
+  }
+
+  async function detectCalendarConflictForPunch(staffId, staffRow, attendanceDate, sched, existingRow, runner) {
+    const conflicts = [];
+    if (existingRow && (existingRow.status === 'on_leave' || existingRow.status === 'weekly_off')) {
+      conflicts.push(existingRow.status);
+    }
+    const lvRes = await runner.query(
+      `SELECT id, leave_type_code FROM public.leave_requests
+       WHERE staff_id = $1::uuid AND status = 'approved'
+         AND start_date <= $2::date AND end_date >= $2::date
+       LIMIT 1`,
+      [staffId, attendanceDate]
+    ).catch(() => ({ rows: [] }));
+    if (lvRes.rows[0] && !conflicts.includes('on_leave')) {
+      conflicts.push(`approved_leave:${lvRes.rows[0].leave_type_code}`);
+    }
+
+    const dow = operationalCalendarService.getDayOfWeekIst(attendanceDate);
+    const subRes = await runner.query(
+      `SELECT original_off_date, substitute_off_date
+       FROM public.staff_weekly_off_substitutions
+       WHERE staff_id = $1::uuid
+         AND (original_off_date = $2::date OR substitute_off_date = $2::date)`,
+      [staffId, attendanceDate]
+    ).catch(() => ({ rows: [] }));
+    const subOut = subRes.rows.some((r) => formatPgDateOnly(r.original_off_date) === attendanceDate);
+    const subIn = subRes.rows.some((r) => formatPgDateOnly(r.substitute_off_date) === attendanceDate);
+
+    let isWeeklyOff = false;
+    if (subIn) {
+      isWeeklyOff = true;
+    } else if (!subOut) {
+      if (sched && Array.isArray(sched.weekly_off_days) && sched.weekly_off_days.length > 0) {
+        isWeeklyOff = sched.weekly_off_days.map(Number).includes(dow);
+      } else if (staffRow && staffRow.weekly_off) {
+        const dayNames = { sunday: 0, sun: 0, monday: 1, mon: 1, tuesday: 2, tue: 2, wednesday: 3, wed: 3, thursday: 4, thu: 4, friday: 5, fri: 5, saturday: 6, sat: 6 };
+        const mapped = dayNames[String(staffRow.weekly_off).trim().toLowerCase()];
+        if (mapped !== undefined && mapped === dow) isWeeklyOff = true;
+      }
+    }
+    if (isWeeklyOff && !conflicts.includes('weekly_off')) {
+      conflicts.push('weekly_off');
+    }
+    return conflicts;
   }
 
   async function checkIn({
@@ -920,6 +980,8 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
     lng = null,
     accuracyMeters = null,
     photoUrl = null,
+    outsideConfirmed = false,
+    preEvaluatedGeofence = null,
     actor = 'staff',
     scope = null
   }) {
@@ -965,7 +1027,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       }
 
       const geofenceRepo = createGeofencePgRepo({ db });
-      const geofence = await geofenceRepo.evaluateStaffAttendance({
+      const geofence = preEvaluatedGeofence || await geofenceRepo.evaluateStaffAttendance({
         staffId: staff.id,
         attendanceDate,
         latitude: lat,
@@ -975,7 +1037,11 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
         atTime: checkinAt
       }, client);
 
-      if (geofence.shouldReject) {
+      if (geofence.outcome === 'OUTSIDE_GEOFENCE') {
+        if (!outsideConfirmed) {
+          throw createWorkforceError(geofence.message, 422, 'OUTSIDE_GEOFENCE', { geofence, requiresConfirmation: true });
+        }
+      } else if (geofence.shouldReject) {
         await client.query(
           `INSERT INTO public.attendance_audit_events (
              attendance_id, staff_id, attendance_date, action, after_state, actor, reason
@@ -991,10 +1057,11 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
         throw createWorkforceError(geofence.message, geofence.httpStatus || 422, geofence.outcome, { geofence });
       }
 
-      const sched = await resolveShiftForStaff(staff.id, attendanceDate, client);
+      const sched = await resolveShiftForStaff(staff.id, attendanceDate, client, staffRow);
+      const shiftConfigured = Boolean(sched && sched.start_time && sched.end_time);
       let lateMinutes = 0;
       let isLate = false;
-      if (sched && sched.start_time) {
+      if (shiftConfigured) {
         const startMins = operationalCalendarService.parseTimeMinutes(String(sched.start_time).slice(0, 5));
         const inMins = toIstMinutes(checkinAt);
         if (startMins !== null && inMins !== null) {
@@ -1006,6 +1073,16 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
         }
       }
 
+      const conflicts = await detectCalendarConflictForPunch(staff.id, staffRow, attendanceDate, sched, existing, client);
+      const adminNotes = [];
+      if (conflicts.length > 0) {
+        adminNotes.push(`Conflict: punch on ${conflicts.join(', ')} — requires supervisor/admin review`);
+      }
+      if (!shiftConfigured) {
+        adminNotes.push('Configuration exception: shift not configured for staff');
+      }
+      const noteToStore = adminNotes.length > 0 ? adminNotes.join('; ') : null;
+
       const insRes = await client.query(
         `INSERT INTO public.staff_attendance_logs (
            staff_id, attendance_date, status, business_unit_id, city_id, shift_id,
@@ -1014,7 +1091,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
            checkin_location_id, checkin_location_name, checkin_distance_m, checkin_geofence_status,
            late_minutes, is_late,
            checkin_geofence_id, checkin_geofence_version, checkin_geofence_outcome, checkin_geofence_evaluated_at,
-           verification_status
+           verification_status, admin_note
          ) VALUES (
            $1::uuid, $2::date, 'present', $3::uuid, $4::uuid, $5::uuid,
            $6::timestamptz, $7, $8, $9, $10,
@@ -1022,7 +1099,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
            $13, $14, $15, $16,
            $17, $18,
            $19::uuid, $20, $21, CURRENT_TIMESTAMP,
-           'pending'
+           'pending', $22
          )
          ON CONFLICT (staff_id, attendance_date) DO UPDATE SET
            status = 'present',
@@ -1046,6 +1123,8 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
            checkin_geofence_evaluated_at = EXCLUDED.checkin_geofence_evaluated_at,
            late_minutes = EXCLUDED.late_minutes,
            is_late = EXCLUDED.is_late,
+           verification_status = 'pending',
+           admin_note = COALESCE(EXCLUDED.admin_note, public.staff_attendance_logs.admin_note),
            updated_at = CURRENT_TIMESTAMP
          RETURNING *`,
         [
@@ -1059,7 +1138,8 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
           geofence.distanceMeters !== null && geofence.distanceMeters !== undefined ? Number(geofence.distanceMeters) : null,
           geofence.status || 'not_configured',
           lateMinutes, isLate,
-          geofence.geofenceId || null, geofence.geofenceVersion || null, geofence.outcome || 'NOT_CONFIGURED'
+          geofence.geofenceId || null, geofence.geofenceVersion || null, geofence.outcome || 'NOT_CONFIGURED',
+          noteToStore
         ]
       );
       const record = normalizeAttendanceRow(insRes.rows[0]);
@@ -1067,9 +1147,39 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
         `INSERT INTO public.attendance_audit_events (
            attendance_id, staff_id, attendance_date, action, after_state, actor
          ) VALUES ($1, $2::uuid, $3::date, 'check_in', $4::jsonb, $5)`,
-        [record.id, staff.id, attendanceDate, JSON.stringify({ status: record.status, checkinAt: record.checkinAt, lateMinutes }), actor]
+        [record.id, staff.id, attendanceDate, JSON.stringify({ status: record.status, checkinAt: record.checkinAt, lateMinutes, shiftConfigured }), actor]
       );
-      return record;
+      if (conflicts.length > 0) {
+        await client.query(
+          `INSERT INTO public.attendance_audit_events (
+             attendance_id, staff_id, attendance_date, action, after_state, actor, reason
+           ) VALUES ($1, $2::uuid, $3::date, 'punch_on_leave_or_off_conflict', $4::jsonb, $5, $6)`,
+          [
+            record.id,
+            staff.id,
+            attendanceDate,
+            JSON.stringify({ staffId: staff.id, attendanceDate, conflicts, checkinAt: record.checkinAt }),
+            actor,
+            `Punch recorded during conflicting calendar state: ${conflicts.join(', ')}`
+          ]
+        );
+      }
+      if (!shiftConfigured) {
+        await client.query(
+          `INSERT INTO public.attendance_audit_events (
+             attendance_id, staff_id, attendance_date, action, after_state, actor, reason
+           ) VALUES ($1, $2::uuid, $3::date, 'shift_unconfigured_exception', $4::jsonb, $5, $6)`,
+          [
+            record.id,
+            staff.id,
+            attendanceDate,
+            JSON.stringify({ staffId: staff.id, attendanceDate }),
+            actor,
+            'Shift not configured for staff during check-in (OD-ATT-02)'
+          ]
+        );
+      }
+      return { ...record, rawRow: insRes.rows[0], geofence };
     });
   }
 
@@ -1083,6 +1193,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
     accuracyMeters = null,
     photoUrl = null,
     outsideConfirmed = false,
+    preEvaluatedGeofence = null,
     actor = 'staff',
     scope = null
   }) {
@@ -1111,7 +1222,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       );
       const existing = existingRes.rows[0];
       if (!existing || !existing.checkin_at) {
-        throw createWorkforceError('Cannot check out without a prior check-in', 400, 'CHECKIN_REQUIRED');
+        throw createWorkforceError('Cannot check out without a prior check-in', 409, 'CHECKIN_REQUIRED');
       }
       if (existing.checkout_at) {
         throw createWorkforceError(`Duplicate check-out prevented for ${attendanceDate}`, 409, 'DUPLICATE_CHECKOUT');
@@ -1128,7 +1239,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       const deviceMismatch = Boolean(cleanDeviceId && staffRow.primary_device_id && staffRow.primary_device_id !== cleanDeviceId);
 
       const geofenceRepo = createGeofencePgRepo({ db });
-      const geofence = await geofenceRepo.evaluateStaffAttendance({
+      const geofence = preEvaluatedGeofence || await geofenceRepo.evaluateStaffAttendance({
         staffId: staff.id,
         attendanceDate,
         latitude: lat,
@@ -1138,7 +1249,11 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
         atTime: checkoutAt
       }, client);
 
-      if (geofence.shouldReject) {
+      if (geofence.outcome === 'OUTSIDE_GEOFENCE') {
+        if (!outsideConfirmed) {
+          throw createWorkforceError(geofence.message, 422, 'OUTSIDE_GEOFENCE', { geofence, requiresConfirmation: true });
+        }
+      } else if (geofence.shouldReject) {
         await client.query(
           `INSERT INTO public.attendance_audit_events (
              attendance_id, staff_id, attendance_date, action, after_state, actor, reason
@@ -1160,22 +1275,23 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       let overtimeMinutes = 0;
       let status = existing.status;
 
-      if (existing.shift_id) {
-        const shiftRes = await client.query(`SELECT * FROM public.shift_definitions WHERE id = $1::uuid LIMIT 1`, [existing.shift_id]);
-        const shift = shiftRes.rows[0];
-        if (shift) {
-          const endMins = operationalCalendarService.parseTimeMinutes(String(shift.end_time).slice(0, 5));
-          const outMins = toIstMinutes(checkoutAt);
-          if (endMins !== null && outMins !== null && endMins - outMins > Number(shift.early_departure_minutes || 0)) {
-            earlyDepartureMinutes = endMins - outMins;
-            isEarlyDeparture = true;
-          }
-          if (workedHours > Number(shift.full_day_hours || 8)) {
-            overtimeMinutes = Math.round((workedHours - Number(shift.full_day_hours || 8)) * 60);
-          }
-          if (workedHours < Number(shift.half_day_hours || 4)) {
-            status = 'half_day';
-          }
+      const shift = existing.shift_id
+        ? (await client.query(`SELECT * FROM public.shift_definitions WHERE id = $1::uuid LIMIT 1`, [existing.shift_id])).rows[0]
+        : (staffRow.shift_start_time && staffRow.shift_end_time
+            ? { start_time: staffRow.shift_start_time, end_time: staffRow.shift_end_time, early_departure_minutes: 0, full_day_hours: 8, half_day_hours: 4 }
+            : null);
+      if (shift) {
+        const endMins = operationalCalendarService.parseTimeMinutes(String(shift.end_time).slice(0, 5));
+        const outMins = toIstMinutes(checkoutAt);
+        if (endMins !== null && outMins !== null && endMins - outMins > Number(shift.early_departure_minutes || 0)) {
+          earlyDepartureMinutes = endMins - outMins;
+          isEarlyDeparture = true;
+        }
+        if (workedHours > Number(shift.full_day_hours || 8)) {
+          overtimeMinutes = Math.round((workedHours - Number(shift.full_day_hours || 8)) * 60);
+        }
+        if (workedHours < Number(shift.half_day_hours || 4)) {
+          status = 'half_day';
         }
       }
 
@@ -1422,7 +1538,11 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       const existing = existingRes.rows[0];
       if (!existing) throw createWorkforceError('Attendance record not found', 404, 'ATTENDANCE_NOT_FOUND');
 
-      const dbVerificationStatus = decision === 'verified' ? 'verified' : 'overridden';
+      const dbVerificationStatus = decision === 'verified' ? 'verified' : 'rejected';
+      const cleanReason = reason ? String(reason).trim() : null;
+      if (decision === 'rejected' && !cleanReason) {
+        throw createWorkforceError('Rejection reason is required', 400, 'REJECTION_REASON_REQUIRED');
+      }
       const updRes = await client.query(
         `UPDATE public.staff_attendance_logs
          SET verification_status = $2,
@@ -1432,7 +1552,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
              updated_at = CURRENT_TIMESTAMP
          WHERE id = $1
          RETURNING *`,
-        [existing.id, dbVerificationStatus, actor, reason || null]
+        [existing.id, dbVerificationStatus, actor, cleanReason]
       );
       const record = normalizeAttendanceRow(updRes.rows[0]);
       await client.query(
@@ -1443,9 +1563,9 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
           record.id, staff.id, attendanceDate,
           decision === 'verified' ? 'supervisor_verified' : 'supervisor_rejected',
           JSON.stringify({ verificationStatus: existing.verification_status }),
-          JSON.stringify({ verificationStatus: decision }),
+          JSON.stringify({ verificationStatus: dbVerificationStatus }),
           actor,
-          reason
+          cleanReason
         ]
       );
       return record;
@@ -1488,7 +1608,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
            worked_hours, verification_status, verified_by, verified_at, admin_note, updated_by
          ) VALUES (
            $1::uuid, $2::date, $3, $4::uuid, $5::uuid,
-           $6, 'overridden', $7, CURRENT_TIMESTAMP, $8, $7
+           $6, 'overridden', $7::text, CURRENT_TIMESTAMP, $8, $7::text
          )
          ON CONFLICT (staff_id, attendance_date) DO UPDATE SET
            status = EXCLUDED.status,
@@ -1513,6 +1633,87 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
           JSON.stringify({ ...record, requestedStatus: newStatus }),
           actor,
           String(reason).trim()
+        ]
+      );
+      return record;
+    });
+  }
+
+  async function revertAttendanceOverride({ staffId = null, attendanceDate = null, attendanceId = null, reason, actor = 'admin', scope = null }) {
+    return withTransaction(db, async (client) => {
+      await assertReady(client);
+      if (!reason || !String(reason).trim()) {
+        throw createWorkforceError('Reason is required to revert an attendance override', 400, 'OVERRIDE_REVERT_REASON_REQUIRED');
+      }
+
+      let existingRes;
+      if (attendanceId !== null && attendanceId !== undefined && String(attendanceId).trim() !== '') {
+        const numericId = Number(attendanceId);
+        if (!Number.isInteger(numericId) || numericId <= 0) {
+          throw createWorkforceError('Valid attendanceId is required', 400, 'INVALID_ATTENDANCE_ID');
+        }
+        existingRes = await client.query(
+          `SELECT * FROM public.staff_attendance_logs WHERE id = $1 FOR UPDATE`,
+          [numericId]
+        );
+      } else {
+        const staffRowPre = await fetchStaffByIdOrCode(staffId, client);
+        if (!staffRowPre) throw createWorkforceError('Staff member not found', 404, 'STAFF_NOT_FOUND');
+        existingRes = await client.query(
+          `SELECT * FROM public.staff_attendance_logs WHERE staff_id = $1::uuid AND attendance_date = $2::date FOR UPDATE`,
+          [staffRowPre.id, attendanceDate]
+        );
+      }
+
+      const existing = existingRes.rows[0];
+      if (!existing) {
+        throw createWorkforceError('Attendance record not found', 404, 'ATTENDANCE_NOT_FOUND');
+      }
+
+      const staffRow = await fetchStaffByIdOrCode(existing.staff_id, client);
+      if (!staffRow) throw createWorkforceError('Staff member not found', 404, 'STAFF_NOT_FOUND');
+      const staff = normalizeStaffRow(staffRow);
+
+      if (scope) {
+        orgScopeService.assertPermission(scope, 'workforce.attendance.override');
+        if (staff.businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, staff.businessUnitId);
+        if (scope.role === 'city_manager' && staff.cityId) orgScopeService.assertCityAccess(scope, staff.cityId, staff.businessUnitId);
+      }
+
+      if (existing.verification_status !== 'overridden') {
+        throw createWorkforceError(
+          `Cannot revert attendance in verification_status '${existing.verification_status}' (expected 'overridden')`,
+          409,
+          'NOT_OVERRIDDEN'
+        );
+      }
+
+      const cleanReason = String(reason).trim();
+      const updRes = await client.query(
+        `UPDATE public.staff_attendance_logs
+         SET verification_status = 'pending',
+             verified_by = NULL,
+             verified_at = NULL,
+             admin_note = $2,
+             updated_by = $3::text,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1
+         RETURNING *`,
+        [existing.id, cleanReason, actor]
+      );
+      const record = normalizeAttendanceRow(updRes.rows[0]);
+      await client.query(
+        `INSERT INTO public.attendance_audit_events (
+           attendance_id, staff_id, attendance_date, action, before_state, after_state, actor, reason
+         ) VALUES ($1, $2::uuid, $3::date, 'override_reverted_to_pending', $4::jsonb, $5::jsonb, $6, $7)`,
+        [
+          record.id,
+          staff.id,
+          record.attendanceDate,
+          JSON.stringify(normalizeAttendanceRow(existing)),
+          JSON.stringify(record),
+          actor,
+          cleanReason,
         ]
       );
       return record;
@@ -1839,30 +2040,61 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       const updated = updRes.rows[0];
 
       if (decision === 'approved') {
-        let cur = String(updated.start_date).slice(0, 10);
-        const end = String(updated.end_date).slice(0, 10);
-        while (cur <= end) {
-          const attUpsert = await client.query(
-            `INSERT INTO public.staff_attendance_logs (
-               staff_id, attendance_date, status, business_unit_id, city_id,
-               verification_status, verified_by, verified_at, admin_note
-             ) VALUES ($1::uuid, $2::date, 'on_leave', $3::uuid, $4::uuid, 'verified', $5, CURRENT_TIMESTAMP, $6)
-             ON CONFLICT (staff_id, attendance_date) DO UPDATE SET
-               status = 'on_leave',
-               verification_status = 'verified',
-               verified_by = EXCLUDED.verified_by,
-               verified_at = CURRENT_TIMESTAMP,
-               admin_note = EXCLUDED.admin_note,
-               updated_at = CURRENT_TIMESTAMP
-             RETURNING id`,
-            [staff.id, cur, staff.businessUnitId, staff.cityId, actor, reviewNote || `Leave approved (${updated.leave_type_code})`]
-          );
-          await client.query(
-            `INSERT INTO public.attendance_audit_events (
-               attendance_id, staff_id, attendance_date, action, after_state, actor, reason
-             ) VALUES ($1, $2::uuid, $3::date, 'leave_approved', $4::jsonb, $5, $6)`,
-            [attUpsert.rows[0].id, staff.id, cur, JSON.stringify({ status: 'on_leave', leaveRequestId: updated.id }), actor, reviewNote]
-          );
+        let cur = formatPgDateOnly(updated.start_date);
+        const end = formatPgDateOnly(updated.end_date);
+        while (cur && end && cur <= end) {
+          const existingAtt = (await client.query(
+            `SELECT * FROM public.staff_attendance_logs WHERE staff_id = $1::uuid AND attendance_date = $2::date FOR UPDATE`,
+            [staff.id, cur]
+          )).rows[0];
+
+          if (existingAtt && existingAtt.checkin_at) {
+            // OD-ATT-03: Never overwrite actual punch evidence with on_leave; flag conflict for review
+            await client.query(
+              `UPDATE public.staff_attendance_logs
+               SET verification_status = 'pending',
+                   admin_note = $2,
+                   updated_at = CURRENT_TIMESTAMP
+               WHERE id = $1`,
+              [existingAtt.id, `Conflict: approved leave (${updated.leave_type_code}) overlaps existing punch — requires review`]
+            );
+            await client.query(
+              `INSERT INTO public.attendance_audit_events (
+                 attendance_id, staff_id, attendance_date, action, before_state, after_state, actor, reason
+               ) VALUES ($1, $2::uuid, $3::date, 'punch_on_leave_or_off_conflict', $4::jsonb, $5::jsonb, $6, $7)`,
+              [
+                existingAtt.id,
+                staff.id,
+                cur,
+                JSON.stringify({ status: existingAtt.status, checkinAt: existingAtt.checkin_at }),
+                JSON.stringify({ leaveRequestId: updated.id, leaveTypeCode: updated.leave_type_code }),
+                actor,
+                reviewNote || `Approved leave (${updated.leave_type_code}) conflicts with existing punch`
+              ]
+            );
+          } else {
+            const attUpsert = await client.query(
+              `INSERT INTO public.staff_attendance_logs (
+                 staff_id, attendance_date, status, business_unit_id, city_id,
+                 verification_status, verified_by, verified_at, admin_note
+               ) VALUES ($1::uuid, $2::date, 'on_leave', $3::uuid, $4::uuid, 'verified', $5, CURRENT_TIMESTAMP, $6)
+               ON CONFLICT (staff_id, attendance_date) DO UPDATE SET
+                 status = 'on_leave',
+                 verification_status = 'verified',
+                 verified_by = EXCLUDED.verified_by,
+                 verified_at = CURRENT_TIMESTAMP,
+                 admin_note = EXCLUDED.admin_note,
+                 updated_at = CURRENT_TIMESTAMP
+               RETURNING id`,
+              [staff.id, cur, staff.businessUnitId, staff.cityId, actor, reviewNote || `Leave approved (${updated.leave_type_code})`]
+            );
+            await client.query(
+              `INSERT INTO public.attendance_audit_events (
+                 attendance_id, staff_id, attendance_date, action, after_state, actor, reason
+               ) VALUES ($1, $2::uuid, $3::date, 'leave_approved', $4::jsonb, $5, $6)`,
+              [attUpsert.rows[0].id, staff.id, cur, JSON.stringify({ status: 'on_leave', leaveRequestId: updated.id }), actor, reviewNote]
+            );
+          }
           cur = operationalCalendarService.addDaysIst(cur, 1);
         }
       }
@@ -1873,8 +2105,8 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
         businessUnitId: updated.business_unit_id,
         cityId: updated.city_id,
         leaveTypeCode: updated.leave_type_code,
-        startDate: String(updated.start_date).slice(0, 10),
-        endDate: String(updated.end_date).slice(0, 10),
+        startDate: formatPgDateOnly(updated.start_date),
+        endDate: formatPgDateOnly(updated.end_date),
         daysCount: Number(updated.days_count),
         reason: updated.reason,
         status: updated.status,
@@ -2081,6 +2313,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
     createShift,
     verifyAttendance,
     overrideAttendance,
+    revertAttendanceOverride,
     listTrainingSessions,
     createTrainingSession,
     cancelTrainingSession,

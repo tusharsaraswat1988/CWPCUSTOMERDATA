@@ -87,6 +87,25 @@ export default function PayrollPage() {
     staleTime: 120_000,
   });
   const businessUnits = useMemo(() => buQuery.data?.businessUnits || [], [buQuery.data]);
+  const staffQuery = useQuery({
+    queryKey: ['payroll-staff-lookup'],
+    queryFn: () => restRequest('/api/v1/workforce/staff').catch(() => ({ staff: [] })),
+    enabled: canViewPayroll,
+    staleTime: 120_000,
+  });
+  const staffList = useMemo(() => staffQuery.data?.staff || [], [staffQuery.data]);
+  const attendancePolicyQuery = useQuery({
+    queryKey: ['payrollAttendancePolicy'],
+    queryFn: () => restRequest('/api/v1/payroll/attendance-policy').catch(() => ({ policy: {} })),
+    enabled: canViewPayroll,
+    staleTime: 60_000,
+  });
+  const fuelPolicyOverviewQuery = useQuery({
+    queryKey: ['payrollFuelClaims'],
+    queryFn: () => restRequest('/api/v1/payroll/fuel-claims').catch(() => ({ claims: [], d10PolicyConfigured: false })),
+    enabled: canViewPayroll,
+    staleTime: 60_000,
+  });
   useEffect(() => {
     if (!tpBuId && businessUnits.length > 0) {
       setTpBuId(businessUnits[0].id);
@@ -157,10 +176,11 @@ export default function PayrollPage() {
     retry: false,
   });
 
+  const detailRunId = selectedRunId || settleTargetRun?.id || null;
   const runDetailQuery = useQuery({
-    queryKey: ['admin-payroll-run-detail', selectedRunId],
-    queryFn: () => restRequest(`/api/v1/payroll/runs/${encodeURIComponent(selectedRunId)}`),
-    enabled: canViewPayroll && Boolean(selectedRunId),
+    queryKey: ['admin-payroll-run-detail', detailRunId],
+    queryFn: () => restRequest(`/api/v1/payroll/runs/${encodeURIComponent(detailRunId)}`),
+    enabled: canViewPayroll && Boolean(detailRunId),
     retry: false,
   });
 
@@ -183,9 +203,9 @@ export default function PayrollPage() {
     onSuccess: (_res, vars) => {
       toast.success(`Payroll run ${vars.action} succeeded.`);
       queryClient.invalidateQueries({ queryKey: ['admin-payroll-runs'] });
-      if (selectedRunId) {
-        queryClient.invalidateQueries({ queryKey: ['admin-payroll-run-audit', selectedRunId] });
-        queryClient.invalidateQueries({ queryKey: ['admin-payroll-run-detail', selectedRunId] });
+      if (detailRunId) {
+        queryClient.invalidateQueries({ queryKey: ['admin-payroll-run-audit', detailRunId] });
+        queryClient.invalidateQueries({ queryKey: ['admin-payroll-run-detail', detailRunId] });
       }
       if (vars.action === 'settle') {
         setSettleTargetRun(null);
@@ -206,6 +226,43 @@ export default function PayrollPage() {
   const rules = useMemo(() => rulesQuery.data?.rules || [], [rulesQuery.data]);
   const runs = useMemo(() => runsQuery.data?.runs || [], [runsQuery.data]);
   const selectedRun = useMemo(() => runs.find((r) => r.id === selectedRunId) || null, [runs, selectedRunId]);
+  const buNameMap = useMemo(() => {
+    const m = new Map();
+    for (const bu of businessUnits) m.set(String(bu.id), bu.name || bu.code || bu.id);
+    return m;
+  }, [businessUnits]);
+  const staffNameMap = useMemo(() => {
+    const m = new Map();
+    for (const st of staffList) {
+      const label = st.staffCode ? `${st.name} (${st.staffCode})` : (st.name || st.id);
+      m.set(String(st.id), label);
+    }
+    return m;
+  }, [staffList]);
+  const resolveBuLabel = (id) => {
+    if (!id) return '—';
+    return buNameMap.get(String(id)) || `BU (${String(id).slice(0, 8)})`;
+  };
+  const resolveScopeTarget = (staffId, designationCode, fallback = 'Default') => {
+    if (staffId) return staffNameMap.get(String(staffId)) || `Staff (${String(staffId).slice(0, 8)})`;
+    return designationCode || fallback;
+  };
+  const policySummary = useMemo(() => {
+    const hasActiveTrainingRule = rules.some((r) => ['fixed_stipend', 'paid'].includes(r.trainingPayMode));
+    const hasFuelPolicy = Boolean(fuelPolicyOverviewQuery.data?.d10PolicyConfigured) || rules.some(
+      (r) => Number(r.fuelPolicy?.ratePerKm ?? r.attendanceAdjustmentRules?.fuelRatePerKm ?? 0) > 0
+    );
+    const attPol = attendancePolicyQuery.data?.policy || {};
+    const hasHourlyProration = Boolean(attPol.isConfigured && attPol.hourlyProration);
+    const hasIncentivePolicy = rules.some((r) => Array.isArray(r.incentive_rules || r.incentiveRules) && (r.incentive_rules || r.incentiveRules).length > 0);
+    return {
+      hasActiveTrainingRule,
+      hasFuelPolicy,
+      hasAttPolicyConfigured: Boolean(attPol.isConfigured),
+      hasHourlyProration,
+      hasIncentivePolicy,
+    };
+  }, [rules, fuelPolicyOverviewQuery.data, attendancePolicyQuery.data]);
 
   if (!canViewPayroll) {
     return (
@@ -224,21 +281,46 @@ export default function PayrollPage() {
           <PersistenceStatusPill
             persistenceMode={rulesQuery.data?.persistenceMode === 'postgresql' || runsQuery.data?.persistenceMode === 'postgresql' ? 'postgresql' : 'pending'}
           />
-          <StatusBadge label="Training Pay Active · Fuel Policy Pending" tone="info" dot />
+          <StatusBadge
+            label={`${policySummary.hasActiveTrainingRule ? 'Training Pay Active' : 'Training Pay Pending'} · ${policySummary.hasFuelPolicy ? 'Fuel Policy Active' : 'Fuel Policy Pending'}`}
+            tone={policySummary.hasFuelPolicy ? 'info' : 'warning'}
+            dot
+          />
         </div>
       </div>
 
       <Card title="Payroll & Compensation Overview" subtitle="Manage salary rules, training day pay, advances, and payroll settlement runs">
         <p className="text-xs text-slate-700 leading-relaxed">
-          Compensation structures, payroll runs, approvals, finalization, and settlement history are managed below. Training day pay rules are active; kilometre fuel rates and incentive formulas remain pending policy configuration.
+          Compensation structures, payroll runs, approvals, finalization, and settlement history are managed below.{' '}
+          {policySummary.hasActiveTrainingRule
+            ? 'Training day pay rules are active.'
+            : 'No paid training day rules are currently configured.'}{' '}
+          {policySummary.hasFuelPolicy
+            ? 'Per-km fuel policy is configured.'
+            : 'Kilometre fuel rates remain pending D-10 owner policy setup.'}{' '}
+          {policySummary.hasIncentivePolicy
+            ? 'Incentive rules are active.'
+            : 'Incentive tier formulas remain pending owner approval.'}
         </p>
       </Card>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <KpiCard label="Compensation Rules" value={rulesQuery.isError ? '—' : rules.length} hint="Fixed monthly & per-job" icon="payments" />
         <KpiCard label="Payroll Runs" value={runsQuery.isError ? '—' : runs.length} hint="Calculated & settled periods" icon="event_note" />
-        <KpiCard label="Fuel Allowance Policy" value="Pending Setup" hint="Awaiting per-km rate policy" icon="local_gas_station" tone="warning" />
-        <KpiCard label="Proration & Incentives" value="Pending Setup" hint="Awaiting policy configuration" icon="calculate" tone="warning" />
+        <KpiCard
+          label="Fuel Allowance Policy"
+          value={policySummary.hasFuelPolicy ? 'Configured' : 'Pending Setup'}
+          hint={policySummary.hasFuelPolicy ? 'Per-km rate rule active' : 'Awaiting per-km rate policy'}
+          icon="local_gas_station"
+          tone={policySummary.hasFuelPolicy ? 'success' : 'warning'}
+        />
+        <KpiCard
+          label="Proration & Incentives"
+          value={policySummary.hasIncentivePolicy ? 'Configured' : policySummary.hasHourlyProration ? 'Proration Only' : 'Pending Setup'}
+          hint={policySummary.hasIncentivePolicy ? 'Proration & incentives active' : policySummary.hasHourlyProration ? 'Hourly proration active; incentives pending' : 'Awaiting policy configuration'}
+          icon="calculate"
+          tone={policySummary.hasIncentivePolicy ? 'success' : 'warning'}
+        />
       </div>
 
       <Tabs
@@ -269,11 +351,11 @@ export default function PayrollPage() {
               <li><strong>Incentives, Deductions &amp; Advances:</strong> Applied automatically during payroll run calculation.</li>
             </ul>
           </Card>
-          <Card title="Pending Business Policies" subtitle="Features awaiting policy setup">
+          <Card title="Pending Business Policies" subtitle="Features awaiting owner policy approval or configuration">
             <ul className="text-xs text-slate-700 space-y-2 list-disc list-inside">
-              <li><strong>Fuel allowance calculation:</strong> Pending per-km rate configuration.</li>
-              <li><strong>Attendance proration formula:</strong> Pending business policy approval.</li>
-              <li><strong>Incentive tier policy:</strong> Pending business policy approval.</li>
+              <li><strong>Fuel allowance calculation:</strong> {policySummary.hasFuelPolicy ? 'Configured via active compensation policy.' : 'Pending per-km rate configuration (D-10 fail-closed).'}</li>
+              <li><strong>Attendance proration formula:</strong> {policySummary.hasHourlyProration ? 'Hourly proration enabled in org policy.' : policySummary.hasAttPolicyConfigured ? 'Threshold mode configured; hourly proration formula pending.' : 'Pending business policy approval.'}</li>
+              <li><strong>Incentive tier policy:</strong> {policySummary.hasIncentivePolicy ? 'Configured in active compensation rules.' : 'Pending business policy approval.'}</li>
             </ul>
           </Card>
         </div>
@@ -458,7 +540,7 @@ export default function PayrollPage() {
             ) : (
               <DataTable
                 columns={[
-                  { key: 'scope', label: 'Scope / Category', render: (r) => <span className="font-mono text-xs">{r.businessUnitId} · {r.staffId || r.designationCode || 'Default'}</span> },
+                  { key: 'scope', label: 'Scope / Category', render: (r) => <span className="text-xs font-medium text-slate-800">{resolveBuLabel(r.businessUnitId)} · {resolveScopeTarget(r.staffId, r.designationCode, 'Default')}</span> },
                   { key: 'type', label: 'Model', render: (r) => <StatusBadge label={r.modelType || r.compensationType || 'rule'} tone="info" /> },
                   {
                     key: 'training',
@@ -486,7 +568,7 @@ export default function PayrollPage() {
               columns={[
                 { key: 'time', label: 'Timestamp', render: (e) => <span className="font-mono text-xs">{formatIstDateTime(e.createdAt)}</span> },
                 { key: 'actor', label: 'Actor', render: (e) => <span className="text-xs font-medium">{e.actor}</span> },
-                { key: 'target', label: 'BU / Category', render: (e) => <span className="font-mono text-xs">{e.businessUnitId} · {e.staffId || e.designationCode || '—'}</span> },
+                { key: 'target', label: 'BU / Category', render: (e) => <span className="text-xs font-medium text-slate-800">{resolveBuLabel(e.businessUnitId)} · {resolveScopeTarget(e.staffId, e.designationCode, '—')}</span> },
                 { key: 'mode', label: 'Training Mode / Rate', render: (e) => <span className="text-xs">{e.trainingPayMode || '—'} {e.trainingPayMode === 'fixed_stipend' ? `(${formatCurrency(e.trainingStipendRate)}/day)` : ''}</span> },
                 { key: 'ver', label: 'Version', render: (e) => <span className="font-mono text-xs">v{e.versionNumber}</span> },
               ]}
@@ -528,27 +610,27 @@ export default function PayrollPage() {
                   render: (r) => {
                     const st = String(r.status || 'draft').toLowerCase();
                     return (
-                      <div className="flex flex-wrap gap-1.5">
-                        <Button size="sm" variant="secondary" onClick={() => setSelectedRunId(r.id)}>
+                      <div className="flex flex-wrap gap-1.5" onClick={(e) => e.stopPropagation()}>
+                        <Button size="sm" variant="secondary" onClick={(e) => { e.stopPropagation(); setSelectedRunId(r.id); }}>
                           Audit & Details
                         </Button>
                         {canCalculate && ['draft', 'calculated'].includes(st) ? (
-                          <Button size="sm" variant="ghost" onClick={() => runActionMutation.mutate({ runId: r.id, action: 'calculate' })}>
+                          <Button size="sm" variant="ghost" onClick={(e) => { e.stopPropagation(); runActionMutation.mutate({ runId: r.id, action: 'calculate' }); }}>
                             Calculate
                           </Button>
                         ) : null}
                         {canCalculate && st === 'calculated' ? (
-                          <Button size="sm" variant="ghost" onClick={() => runActionMutation.mutate({ runId: r.id, action: 'submit' })}>
+                          <Button size="sm" variant="ghost" onClick={(e) => { e.stopPropagation(); runActionMutation.mutate({ runId: r.id, action: 'submit' }); }}>
                             Submit
                           </Button>
                         ) : null}
                         {canApprove && st === 'pending_approval' ? (
-                          <Button size="sm" variant="ghost" onClick={() => runActionMutation.mutate({ runId: r.id, action: 'approve' })}>
+                          <Button size="sm" variant="ghost" onClick={(e) => { e.stopPropagation(); runActionMutation.mutate({ runId: r.id, action: 'approve' }); }}>
                             Approve
                           </Button>
                         ) : null}
                         {canFinalize && st === 'approved' ? (
-                          <Button size="sm" variant="ghost" onClick={() => runActionMutation.mutate({ runId: r.id, action: 'finalize' })}>
+                          <Button size="sm" variant="ghost" onClick={(e) => { e.stopPropagation(); runActionMutation.mutate({ runId: r.id, action: 'finalize' }); }}>
                             Finalize
                           </Button>
                         ) : null}
@@ -556,8 +638,8 @@ export default function PayrollPage() {
                           <Button
                             size="sm"
                             variant="primary"
-                            onClick={() => {
-                              setSelectedRunId(r.id);
+                            onClick={(e) => {
+                              e.stopPropagation();
                               setSettleTargetRun(r);
                               setSettleForm({
                                 staffId: '',
@@ -577,7 +659,8 @@ export default function PayrollPage() {
                           <Button
                             size="sm"
                             variant="danger"
-                            onClick={() => {
+                            onClick={(e) => {
+                              e.stopPropagation();
                               setReverseTargetRun(r);
                               setReverseReason('');
                             }}
@@ -829,6 +912,39 @@ export default function PayrollPage() {
                       </div>
                     );
                   })}
+                </div>
+              );
+            })()}
+          </div>
+
+          <div>
+            <h4 className="text-xs font-semibold uppercase text-slate-500 mb-2">Settlement History &amp; Payout UTR</h4>
+            {runDetailQuery.isLoading ? (
+              <div className="text-xs text-slate-500">Loading settlement history...</div>
+            ) : (() => {
+              const settlements = runDetailQuery.data?.run?.settlements || [];
+              if (settlements.length === 0) {
+                return <div className="text-xs text-slate-500">No salary settlements recorded for this run.</div>;
+              }
+              return (
+                <div className="space-y-2">
+                  {settlements.map((st) => (
+                    <div key={st.id} className="p-2.5 rounded-xl border border-slate-200 text-xs flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-semibold text-slate-800">
+                          {st.staff_name || resolveScopeTarget(st.staff_id, null, 'Staff')}{' '}
+                          <span className="font-mono text-slate-500">({st.staff_code || String(st.staff_id).slice(0, 8)})</span>
+                        </div>
+                        <div className="text-slate-500">
+                          {st.payment_method || 'bank_transfer'} · UTR: <span className="font-mono">{st.reference_utr || '—'}</span> · By {st.recorded_by || 'finance'}
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <div className="font-semibold text-emerald-700">{formatCurrency(st.amount)}</div>
+                        <div className="text-slate-500 font-mono">{formatIstDateTime(st.created_at || st.payment_date)}</div>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               );
             })()}

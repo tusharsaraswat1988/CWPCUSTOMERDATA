@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'wouter';
 import { Button, Card, DataTable, Input, Select, StatusBadge, statusToneFor, useToast } from '../components/ui';
 import { formatCurrency, restRequest } from '../lib/apiClient';
-import { getCurrentIstDate } from '../lib/dateTime';
+import { formatIstDateDisplay, getCurrentIstDate } from '../lib/dateTime';
 
 export default function PayrollAdvancesPanel({ canApprove = false, canManageComp = false }) {
   const queryClient = useQueryClient();
@@ -24,13 +25,6 @@ export default function PayrollAdvancesPanel({ canApprove = false, canManageComp
     hourlyProration: false,
     absentDeductionBasis: 'fixed_30_days',
     advanceRecoveryMode: 'full_balance',
-  });
-
-  const [ovrForm, setOvrForm] = useState({
-    staffId: '',
-    attendanceDate: getCurrentIstDate(),
-    dayStatus: 'half',
-    reason: '',
   });
 
   const staffQuery = useQuery({
@@ -114,35 +108,6 @@ export default function PayrollAdvancesPanel({ canApprove = false, canManageComp
       queryClient.invalidateQueries({ queryKey: ['v1-payroll-attendance-policy'] });
     },
     onError: (err) => toast.error(err?.message || 'Failed to save policy'),
-  });
-
-  const upsertOverrideMutation = useMutation({
-    mutationFn: () =>
-      restRequest('/api/v1/payroll/attendance-overrides', {
-        method: 'POST',
-        body: {
-          staffId: ovrForm.staffId,
-          attendanceDate: ovrForm.attendanceDate,
-          dayStatus: ovrForm.dayStatus,
-          reason: ovrForm.reason.trim(),
-        },
-      }),
-    onSuccess: () => {
-      toast.success('Attendance day override saved.');
-      setOvrForm((f) => ({ ...f, reason: '' }));
-      queryClient.invalidateQueries({ queryKey: ['v1-payroll-attendance-overrides'] });
-    },
-    onError: (err) => toast.error(err?.message || 'Failed to save override'),
-  });
-
-  const deleteOverrideMutation = useMutation({
-    mutationFn: (id) =>
-      restRequest(`/api/v1/payroll/attendance-overrides/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-    onSuccess: () => {
-      toast.success('Attendance day override removed.');
-      queryClient.invalidateQueries({ queryKey: ['v1-payroll-attendance-overrides'] });
-    },
-    onError: (err) => toast.error(err?.message || 'Failed to remove override'),
   });
 
   const staffList = staffQuery.data?.staff || [];
@@ -306,67 +271,26 @@ export default function PayrollAdvancesPanel({ canApprove = false, canManageComp
         )}
       </Card>
 
-      <Card title="Attendance Day Overrides (Audited)" subtitle="Add or remove full, half-day, or absent overrides for a date with a mandatory reason">
-        {canApprove && (
-          <div className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-end mb-4 p-3 rounded-xl bg-slate-50 border border-slate-200">
-            <Select
-              label="Staff Member"
-              value={ovrForm.staffId}
-              options={staffOptions}
-              onChange={(e) => setOvrForm((f) => ({ ...f, staffId: e.target.value }))}
-            />
-            <Input
-              label="Date"
-              type="date"
-              value={ovrForm.attendanceDate}
-              onChange={(e) => setOvrForm((f) => ({ ...f, attendanceDate: e.target.value }))}
-            />
-            <Select
-              label="Day Status"
-              value={ovrForm.dayStatus}
-              options={[
-                { value: 'full', label: 'Full Day (1.0)' },
-                { value: 'half', label: 'Half Day (0.5)' },
-                { value: 'absent', label: 'Absent (0.0)' },
-              ]}
-              onChange={(e) => setOvrForm((f) => ({ ...f, dayStatus: e.target.value }))}
-            />
-            <Input
-              label="Reason (Required)"
-              value={ovrForm.reason}
-              placeholder="e.g. Verified single punch"
-              onChange={(e) => setOvrForm((f) => ({ ...f, reason: e.target.value }))}
-            />
-            <Button
-              variant="primary"
-              loading={upsertOverrideMutation.isPending}
-              disabled={!ovrForm.staffId || !ovrForm.attendanceDate || !ovrForm.reason.trim()}
-              onClick={() => upsertOverrideMutation.mutate()}
-            >
-              Save Override
+      <Card
+        title="Attendance Overrides (Authoritative Staff Attendance View)"
+        subtitle="Attendance overrides are created, reviewed, and reverted on the Staff & Workforce Attendance screen (OD-PHC-03)."
+        actions={
+          <Link href="/staff">
+            <Button size="sm" variant="secondary" icon="open_in_new">
+              Manage Overrides in Staff &amp; Attendance
             </Button>
-          </div>
-        )}
-
+          </Link>
+        }
+      >
         <DataTable
           rows={overrides}
           emptyTitle="No attendance overrides recorded"
           columns={[
             { key: 'staff', label: 'Staff', render: (r) => `${r.staff_name || '—'} (${r.staff_code || ''})` },
-            { key: 'date', label: 'Date', render: (r) => String(r.attendance_date || '').slice(0, 10) },
+            { key: 'date', label: 'Date', render: (r) => formatIstDateDisplay(r.attendance_date, { compact: true }) },
             { key: 'status', label: 'Override Status', render: (r) => <StatusBadge label={r.day_status || 'full'} tone={statusToneFor(r.day_status)} /> },
             { key: 'reason', label: 'Reason', render: (r) => r.reason || '—' },
             { key: 'by', label: 'By', render: (r) => r.overridden_by || 'admin' },
-            {
-              key: 'actions',
-              label: '',
-              render: (r) =>
-                canApprove ? (
-                  <Button size="sm" variant="ghost" onClick={() => deleteOverrideMutation.mutate(r.id)}>
-                    Remove
-                  </Button>
-                ) : null,
-            },
           ]}
         />
       </Card>

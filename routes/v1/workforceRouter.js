@@ -806,6 +806,22 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     return sendSuccess(res, { attendance: record });
   }
 
+  if (method === 'POST' && subPath === '/attendance/revert-override') {
+    const body = await readJsonBody(req);
+    if (usePg) {
+      const record = await wfPg.revertAttendanceOverride({
+        staffId: body.staffId,
+        attendanceDate: body.attendanceDate,
+        attendanceId: body.attendanceId,
+        reason: body.reason,
+        actor: actorName,
+        scope,
+      });
+      return sendSuccess(res, { attendance: record, persistenceMode: 'postgresql' });
+    }
+    return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+  }
+
   if (method === 'POST' && subPath === '/attendance/verify') {
     const body = await readJsonBody(req);
     if (usePg) {

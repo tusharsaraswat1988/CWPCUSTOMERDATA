@@ -326,14 +326,7 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
     return withTransaction(db, async (client) => {
       await assertReady(client);
 
-      if (input.idempotencyKey) {
-        const dup = await client.query(
-          `SELECT * FROM public.salary_settlements WHERE idempotency_key = $1 LIMIT 1`,
-          [input.idempotencyKey]
-        );
-        if (dup.rows[0]) return { settlement: dup.rows[0], idempotentReplay: true };
-      }
-
+      // Canonical lock order: acquire payroll_runs FOR UPDATE before checking/writing settlements & ledger
       const runRes = await client.query(
         `SELECT * FROM public.payroll_runs WHERE id = $1 FOR UPDATE`,
         [input.payrollRunId]
@@ -344,6 +337,24 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
         err.code = 'NOT_FOUND';
         err.statusCode = 404;
         throw err;
+      }
+
+      if (input.idempotencyKey) {
+        const dup = await client.query(
+          `SELECT * FROM public.salary_settlements WHERE idempotency_key = $1 LIMIT 1`,
+          [input.idempotencyKey]
+        );
+        if (dup.rows[0]) {
+          let ledgerEntry = null;
+          if (dup.rows[0].ledger_entry_id) {
+            const leRes = await client.query(
+              `SELECT * FROM public.financial_ledger_entries WHERE id = $1 LIMIT 1`,
+              [dup.rows[0].ledger_entry_id]
+            );
+            ledgerEntry = leRes.rows[0] || null;
+          }
+          return { settlement: dup.rows[0], ledgerEntry, run: normalizeRunRow(run), idempotentReplay: true };
+        }
       }
       if (!['finalized', 'partially_settled'].includes(run.status)) {
         const err = new Error(`Settlement rejected: payroll run status '${run.status}' must be finalized or partially_settled`);
@@ -411,6 +422,44 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
         throw err;
       }
 
+      const effectiveBuId = input.businessUnitId || run.business_unit_id;
+      const effectiveDate = input.paymentDate || operationalCalendarService.formatIstDate();
+      const ledgerRef = `SAL-${String(run.period_code || run.id).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 20)}-${crypto.randomUUID().slice(0, 8)}`;
+
+      let ledgerEntryId = input.ledgerEntryId || null;
+      let ledgerEntry = null;
+      if (!ledgerEntryId) {
+        const ledgerRes = await client.query(
+          `INSERT INTO public.financial_ledger_entries (
+             transaction_ref, business_unit_id, customer_id, staff_id,
+             entry_type, source_document_type, source_document_id,
+             direction, amount, currency, effective_date, actor, metadata
+           ) VALUES (
+             $1, $2, NULL, $3,
+             'salary_settlement', 'salary_settlement', $4,
+             'debit', $5, 'INR', $6::date, $7, $8::jsonb
+           ) RETURNING *`,
+          [
+            ledgerRef,
+            effectiveBuId,
+            input.staffId,
+            input.payrollRunId,
+            amt,
+            effectiveDate,
+            String(input.actor || 'finance'),
+            JSON.stringify({
+              payrollRunId: input.payrollRunId,
+              staffId: input.staffId,
+              paymentMethod: input.paymentMethod || 'bank_transfer',
+              referenceUtr: input.referenceUtr || null,
+              idempotencyKey: input.idempotencyKey || null,
+            }),
+          ]
+        );
+        ledgerEntry = ledgerRes.rows[0];
+        ledgerEntryId = ledgerEntry.id;
+      }
+
       const settledRes = await client.query(
         `INSERT INTO public.salary_settlements (
            payroll_run_id, staff_id, business_unit_id, payout_account_id,
@@ -421,16 +470,16 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
         [
           input.payrollRunId,
           input.staffId,
-          input.businessUnitId || run.business_unit_id,
+          effectiveBuId,
           input.payoutAccountId || null,
           input.paymentMethod || 'bank_transfer',
           amt,
-          input.paymentDate || operationalCalendarService.formatIstDate(),
+          effectiveDate,
           input.referenceUtr || null,
           input.actor,
           input.evidenceRef || null,
           input.notes || null,
-          input.ledgerEntryId || null,
+          ledgerEntryId,
           input.idempotencyKey || null,
         ]
       );
@@ -459,7 +508,7 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
         ]
       );
 
-      return { settlement: settledRes.rows[0], run: normalizeRunRow(runUpd.rows[0]), idempotentReplay: false };
+      return { settlement: settledRes.rows[0], ledgerEntry, run: normalizeRunRow(runUpd.rows[0]), idempotentReplay: false };
     });
   }
 
@@ -472,8 +521,8 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
       periodCode: r.period_code,
       periodLabel: r.period_code,
       periodType: r.period_type,
-      startDate: r.start_date ? String(r.start_date).slice(0, 10) : null,
-      endDate: r.end_date ? String(r.end_date).slice(0, 10) : null,
+      startDate: r.start_date ? (r.start_date instanceof Date ? operationalCalendarService.formatIstDate(r.start_date) : String(r.start_date).slice(0, 10)) : null,
+      endDate: r.end_date ? (r.end_date instanceof Date ? operationalCalendarService.formatIstDate(r.end_date) : String(r.end_date).slice(0, 10)) : null,
       totalGross: Number(r.total_gross || 0),
       totalDeductions: Number(r.total_deductions || 0),
       totalNetPayable: Number(r.total_net_payable || 0),
@@ -523,12 +572,20 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
          ORDER BY s.staff_code ASC, pi.created_at ASC`,
         [payrollRunId]
       ),
-      runner.query(`SELECT * FROM public.salary_settlements WHERE payroll_run_id = $1 ORDER BY created_at ASC`, [payrollRunId])
+      runner.query(
+        `SELECT ss.*, s.name AS staff_name, s.staff_code
+         FROM public.salary_settlements ss
+         LEFT JOIN public.staff s ON s.id = ss.staff_id
+         WHERE ss.payroll_run_id = $1
+         ORDER BY ss.created_at ASC`,
+        [payrollRunId]
+      )
     ]);
 
     const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
     const settledByStaff = new Map();
     for (const st of setRes.rows) {
+      if (st.verification_status === 'rejected') continue;
       const sid = String(st.staff_id);
       settledByStaff.set(sid, round2((settledByStaff.get(sid) || 0) + Number(st.amount || 0)));
     }
@@ -610,9 +667,15 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
   async function getPayrollAttendancePolicyPg(client = null) {
     const runner = client || db;
     const res = await runner.query(
-      `SELECT value FROM public.app_settings WHERE key = 'payroll_attendance_policy' LIMIT 1`
+      `SELECT value, updated_at, updated_by FROM public.app_settings WHERE key = 'payroll_attendance_policy' LIMIT 1`
     ).catch(() => ({ rows: [] }));
-    return resolveDefaultPolicy(res.rows[0]?.value || {});
+    const row = res.rows[0];
+    return {
+      ...resolveDefaultPolicy(row?.value || {}),
+      isConfigured: Boolean(row && row.value),
+      updatedAt: row?.updated_at || null,
+      updatedBy: row?.updated_by || null,
+    };
   }
 
   async function savePayrollAttendancePolicyPg(policy = {}, actor = 'superadmin') {
@@ -738,90 +801,113 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
     });
   }
 
-  async function upsertAttendanceDayOverridePg({ staffId, attendanceDate, dayStatus, reason, actor = 'admin' }) {
-    if (!staffId || !attendanceDate || !['full', 'half', 'absent'].includes(dayStatus)) {
+  async function upsertAttendanceDayOverridePg({ staffId, attendanceDate, dayStatus, reason, actor = 'admin', scope = null }) {
+    const { createWorkforcePgRepo } = require('./workforcePgRepo');
+    const wfRepo = createWorkforcePgRepo({ db });
+    const statusMap = { full: 'present', half: 'half_day', absent: 'absent' };
+    const mappedStatus = statusMap[String(dayStatus || '').trim().toLowerCase()];
+    if (!mappedStatus) {
       const err = new Error('staffId, attendanceDate, and dayStatus (full|half|absent) are required');
       err.code = 'INVALID_OVERRIDE';
       err.statusCode = 400;
       throw err;
     }
-    const cleanReason = String(reason || '').trim();
-    if (!cleanReason) {
-      const err = new Error('Override reason is required');
-      err.code = 'REASON_REQUIRED';
-      err.statusCode = 400;
-      throw err;
-    }
-    return withTransaction(db, async (client) => {
-      const res = await client.query(
-        `INSERT INTO public.staff_attendance_day_overrides (staff_id, attendance_date, day_status, reason, overridden_by)
-         VALUES ($1, $2::date, $3, $4, $5)
-         ON CONFLICT (staff_id, attendance_date) DO UPDATE
-           SET day_status = EXCLUDED.day_status,
-               reason = EXCLUDED.reason,
-               overridden_by = EXCLUDED.overridden_by,
-               updated_at = CURRENT_TIMESTAMP
-         RETURNING *`,
-        [staffId, attendanceDate, dayStatus, cleanReason, String(actor)]
-      );
-      await client.query(
-        `INSERT INTO public.attendance_audit_events (staff_id, attendance_date, action, after_state, actor, reason)
-         VALUES ($1, $2::date, 'day_status_override', $3::jsonb, $4, $5)`,
-        [staffId, attendanceDate, JSON.stringify({ dayStatus }), String(actor), cleanReason]
-      ).catch(() => {});
-      return res.rows[0];
+    return wfRepo.overrideAttendance({
+      staffId,
+      attendanceDate,
+      newStatus: mappedStatus,
+      reason,
+      actor: String(actor || 'admin'),
+      scope,
     });
   }
 
   async function listAttendanceDayOverridesPg({ staffId = null, startDate = null, endDate = null, scope = null } = {}, client = null) {
     const runner = client || db;
     await assertReady(runner);
-    const where = ['1=1'];
+    const where = ["a.verification_status = 'overridden'"];
     const params = [];
     if (!appendBuCityScope(scope, where, params, { buExpr: 's.business_unit_id', cityExpr: 's.city_id' })) {
       return [];
     }
     if (staffId) {
       params.push(staffId);
-      where.push(`o.staff_id = $${params.length}`);
+      where.push(`a.staff_id = $${params.length}`);
     }
     if (startDate) {
       params.push(startDate);
-      where.push(`o.attendance_date >= $${params.length}::date`);
+      where.push(`a.attendance_date >= $${params.length}::date`);
     }
     if (endDate) {
       params.push(endDate);
-      where.push(`o.attendance_date <= $${params.length}::date`);
+      where.push(`a.attendance_date <= $${params.length}::date`);
     }
-    const res = await runner.query(
-      `SELECT o.*, s.name AS staff_name, s.staff_code
-       FROM public.staff_attendance_day_overrides o
-       JOIN public.staff s ON s.id = o.staff_id
+    const authRes = await runner.query(
+      `SELECT a.id::text AS id, a.staff_id, a.attendance_date,
+              CASE a.status WHEN 'present' THEN 'full' WHEN 'half_day' THEN 'half' ELSE 'absent' END AS day_status,
+              a.status AS operational_status,
+              COALESCE(a.admin_note, '') AS reason,
+              COALESCE(a.verified_by, a.updated_by, 'admin') AS overridden_by,
+              a.created_at, a.updated_at,
+              s.name AS staff_name, s.staff_code,
+              'staff_attendance_logs' AS source_table
+       FROM public.staff_attendance_logs a
+       JOIN public.staff s ON s.id = a.staff_id
        WHERE ${where.join(' AND ')}
-       ORDER BY o.attendance_date DESC, o.created_at DESC
+       ORDER BY a.attendance_date DESC, a.updated_at DESC
        LIMIT 200`,
       params
     );
-    return res.rows;
+
+    // Read-only backward compatibility for any legacy staff_attendance_day_overrides rows
+    const legWhere = ['1=1'];
+    const legParams = [];
+    if (!appendBuCityScope(scope, legWhere, legParams, { buExpr: 's.business_unit_id', cityExpr: 's.city_id' })) {
+      return authRes.rows;
+    }
+    if (staffId) {
+      legParams.push(staffId);
+      legWhere.push(`o.staff_id = $${legParams.length}`);
+    }
+    if (startDate) {
+      legParams.push(startDate);
+      legWhere.push(`o.attendance_date >= $${legParams.length}::date`);
+    }
+    if (endDate) {
+      legParams.push(endDate);
+      legWhere.push(`o.attendance_date <= $${legParams.length}::date`);
+    }
+    const legRes = await runner.query(
+      `SELECT o.id::text AS id, o.staff_id, o.attendance_date, o.day_status,
+              CASE o.day_status WHEN 'full' THEN 'present' WHEN 'half' THEN 'half_day' ELSE 'absent' END AS operational_status,
+              o.reason, o.overridden_by, o.created_at, o.updated_at,
+              s.name AS staff_name, s.staff_code,
+              'staff_attendance_day_overrides' AS source_table
+       FROM public.staff_attendance_day_overrides o
+       JOIN public.staff s ON s.id = o.staff_id
+       WHERE ${legWhere.join(' AND ')}
+       ORDER BY o.attendance_date DESC, o.created_at DESC
+       LIMIT 200`,
+      legParams
+    ).catch(() => ({ rows: [] }));
+
+    const seen = new Set(authRes.rows.map((r) => `${r.staff_id}|${operationalCalendarService.formatIstDate(r.attendance_date)}`));
+    const merged = [...authRes.rows];
+    for (const lr of legRes.rows) {
+      const k = `${lr.staff_id}|${operationalCalendarService.formatIstDate(lr.attendance_date)}`;
+      if (!seen.has(k)) merged.push(lr);
+    }
+    return merged;
   }
 
-  async function deleteAttendanceDayOverridePg({ overrideId, actor = 'admin', reason = 'Admin removed override' }) {
-    return withTransaction(db, async (client) => {
-      const cur = await client.query(`SELECT * FROM public.staff_attendance_day_overrides WHERE id = $1 FOR UPDATE`, [overrideId]);
-      const row = cur.rows[0];
-      if (!row) {
-        const err = new Error('Attendance override not found');
-        err.code = 'NOT_FOUND';
-        err.statusCode = 404;
-        throw err;
-      }
-      await client.query(`DELETE FROM public.staff_attendance_day_overrides WHERE id = $1`, [overrideId]);
-      await client.query(
-        `INSERT INTO public.attendance_audit_events (staff_id, attendance_date, action, before_state, actor, reason)
-         VALUES ($1, $2::date, 'day_status_override_removed', $3::jsonb, $4, $5)`,
-        [row.staff_id, row.attendance_date, JSON.stringify({ dayStatus: row.day_status, reason: row.reason }), String(actor), String(reason || 'Removed')]
-      ).catch(() => {});
-      return row;
+  async function deleteAttendanceDayOverridePg({ overrideId, actor = 'admin', reason = null, scope = null }) {
+    const { createWorkforcePgRepo } = require('./workforcePgRepo');
+    const wfRepo = createWorkforcePgRepo({ db });
+    return wfRepo.revertAttendanceOverride({
+      attendanceId: overrideId,
+      reason,
+      actor: String(actor || 'admin'),
+      scope,
     });
   }
 
@@ -867,7 +953,8 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
       const allDates = listDatesInRange(startStr, endStr);
       const periodDays = Math.max(1, allDates.length);
 
-      // Void prior unfinalized draft items cleanly
+      // Void prior unfinalized draft work attributions and items cleanly (FIN-03)
+      await client.query(`SELECT public.fn_payroll_void_work_attributions($1, 'recalculate')`, [payrollRunId]);
       await client.query(
         `UPDATE public.payroll_items SET status = 'voided' WHERE payroll_run_id = $1 AND status = 'active'`,
         [payrollRunId]
@@ -974,6 +1061,7 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
             `SELECT id, amount, claim_date, distance_km
              FROM public.fuel_claims
              WHERE staff_id = $1 AND status = 'approved'
+               AND finalized_payroll_run_id IS NULL
                AND claim_date >= $2::date AND claim_date <= $3::date`,
             [st.id, startStr, endStr]
           ).catch(() => ({ rows: [] }))
@@ -1079,48 +1167,76 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
           compType = 'daily_wage';
         }
 
+        async function insertAttributionRow(payrollItemId, sourceTable, sourceRecordId, amt) {
+          try {
+            await client.query(
+              `INSERT INTO public.payroll_work_attributions (
+                 payroll_run_id, payroll_item_id, staff_id, source_table, source_record_id, amount, status
+               ) VALUES ($1, $2, $3, $4, $5, $6, 'active')`,
+              [payrollRunId, payrollItemId, st.id, sourceTable, sourceRecordId, amt]
+            );
+          } catch (err) {
+            if (err && err.code === '23505') {
+              const dupErr = new Error(`Source work ${sourceTable}:${sourceRecordId} is already attributed to an active or finalized payroll run`);
+              dupErr.code = 'WORK_ALREADY_ATTRIBUTED';
+              dupErr.statusCode = 409;
+              throw dupErr;
+            }
+            throw err;
+          }
+        }
+
         let jobGross = 0;
         if (['per_job', 'per_cleaning', 'per_service', 'hybrid_fixed_variable'].includes(cfg.modelType)) {
           const sjRes = await client.query(
-            `SELECT COALESCE(NULLIF(service_category_id, ''), NULLIF(service_category, ''), NULLIF(service_type, ''), 'standard_job') AS job_type,
-                    COUNT(*)::int AS job_count
+            `SELECT id,
+                    COALESCE(NULLIF(service_category_id, ''), NULLIF(service_category, ''), NULLIF(service_type, ''), 'standard_job') AS job_type
              FROM public.service_jobs
              WHERE assigned_staff_id = $1
                AND deleted_at IS NULL
                AND status IN ('completed', 'verified')
                AND COALESCE((completed_at AT TIME ZONE 'Asia/Kolkata')::date, scheduled_date) >= $2::date
-               AND COALESCE((completed_at AT TIME ZONE 'Asia/Kolkata')::date, scheduled_date) <= $3::date
-             GROUP BY 1`,
+               AND COALESCE((completed_at AT TIME ZONE 'Asia/Kolkata')::date, scheduled_date) <= $3::date`,
             [st.id, startStr, endStr]
           );
           const jobTypeRates = cfg.jobTypeRates || {};
           const defaultRate = Number(cfg.perUnitRate || 0);
-          for (const jr of sjRes.rows) {
-            const jType = String(jr.job_type || 'standard_job');
-            const jCount = Number(jr.job_count || 0);
+          const sjByType = new Map();
+          for (const row of sjRes.rows) {
+            const jType = String(row.job_type || 'standard_job');
+            if (!sjByType.has(jType)) sjByType.set(jType, []);
+            sjByType.get(jType).push(row.id);
+          }
+          for (const [jType, jobIds] of sjByType.entries()) {
+            const jCount = jobIds.length;
             const jRate = jobTypeRates[jType] !== undefined ? Number(jobTypeRates[jType]) : defaultRate;
             const jAmt = round2(jCount * jRate);
             if (jAmt > 0 && jCount > 0) {
               jobGross = round2(jobGross + jAmt);
               totalGross = round2(totalGross + jAmt);
-              await client.query(
+              const itemIns = await client.query(
                 `INSERT INTO public.payroll_items (
                    payroll_run_id, staff_id, compensation_config_id, compensation_version,
                    earning_component_code, earning_component_type, description,
                    quantity, rate, amount, is_deduction, status, metadata
-                 ) VALUES ($1, $2, $3, $4, $5, 'per_job_fee', $6, $7, $8, $9, FALSE, 'active', $10::jsonb)`,
+                 ) VALUES ($1, $2, $3, $4, $5, 'per_job_fee', $6, $7, $8, $9, FALSE, 'active', $10::jsonb)
+                 RETURNING id`,
                 [
                   payrollRunId, st.id, cfg.id, cfg.versionNumber,
                   `PER_JOB_${jType.toUpperCase().replace(/[^A-Z0-9_]/g, '_')}`.slice(0, 60),
                   `Per-job earnings: ${jType} (${jCount} x ${jRate})`,
                   jCount, jRate, jAmt,
-                  JSON.stringify({ jobType: jType, jobCount: jCount, rate: jRate })
+                  JSON.stringify({ jobType: jType, jobCount: jCount, rate: jRate, sourceRecordIds: jobIds })
                 ]
               );
+              const perRecAmt = round2(jRate);
+              for (const recId of jobIds) {
+                await insertAttributionRow(itemIns.rows[0].id, 'service_jobs', recId, perRecAmt);
+              }
             }
           }
             const solarOccRes = await client.query(
-              `SELECT COUNT(*)::int AS cnt
+              `SELECT wo.id
                FROM public.work_occurrences wo
                JOIN public.contracts c ON c.id = wo.contract_id
                WHERE wo.assigned_staff_id = $1
@@ -1129,55 +1245,67 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
                  AND COALESCE((wo.completed_at AT TIME ZONE 'Asia/Kolkata')::date, wo.scheduled_date) >= $2::date
                  AND COALESCE((wo.completed_at AT TIME ZONE 'Asia/Kolkata')::date, wo.scheduled_date) <= $3::date`,
               [st.id, startStr, endStr]
-            ).catch(() => ({ rows: [{ cnt: 0 }] }));
-            const solarCnt = Number(solarOccRes.rows[0]?.cnt || 0);
+            ).catch(() => ({ rows: [] }));
+            const solarIds = solarOccRes.rows.map((r) => r.id);
+            const solarCnt = solarIds.length;
             const solarRate = jobTypeRates.solar_visit !== undefined ? Number(jobTypeRates.solar_visit) : defaultRate;
             const solarAmt = round2(solarCnt * solarRate);
             if (solarAmt > 0 && solarCnt > 0) {
               jobGross = round2(jobGross + solarAmt);
               totalGross = round2(totalGross + solarAmt);
-              await client.query(
+              const itemIns = await client.query(
                 `INSERT INTO public.payroll_items (
                    payroll_run_id, staff_id, compensation_config_id, compensation_version,
                    earning_component_code, earning_component_type, description,
                    quantity, rate, amount, is_deduction, status, metadata
-                 ) VALUES ($1, $2, $3, $4, 'PER_JOB_SOLAR_VISIT', 'per_job_fee', $5, $6, $7, $8, FALSE, 'active', $9::jsonb)`,
+                 ) VALUES ($1, $2, $3, $4, 'PER_JOB_SOLAR_VISIT', 'per_job_fee', $5, $6, $7, $8, FALSE, 'active', $9::jsonb)
+                 RETURNING id`,
                 [
                   payrollRunId, st.id, cfg.id, cfg.versionNumber,
                   `Solar visits (${solarCnt} x ${solarRate})`,
                   solarCnt, solarRate, solarAmt,
-                  JSON.stringify({ jobType: 'solar_visit', jobCount: solarCnt, rate: solarRate })
+                  JSON.stringify({ jobType: 'solar_visit', jobCount: solarCnt, rate: solarRate, sourceRecordIds: solarIds })
                 ]
               );
+              const perRecAmt = round2(solarRate);
+              for (const recId of solarIds) {
+                await insertAttributionRow(itemIns.rows[0].id, 'work_occurrences', recId, perRecAmt);
+              }
             }
           if (cfg.modelType === 'per_cleaning') {
             const dccRes = await client.query(
-              `SELECT COUNT(*)::int AS cnt
+              `SELECT id
                FROM public.dcc_daily_jobs
                WHERE COALESCE(actual_staff_id, assigned_staff_id) = $1
                  AND status IN ('completed', 'verified')
                  AND job_date >= $2::date AND job_date <= $3::date`,
               [st.id, startStr, endStr]
-            ).catch(() => ({ rows: [{ cnt: 0 }] }));
-            const dccCnt = Number(dccRes.rows[0]?.cnt || 0);
+            ).catch(() => ({ rows: [] }));
+            const dccIds = dccRes.rows.map((r) => r.id);
+            const dccCnt = dccIds.length;
             const dccRate = jobTypeRates.daily_car_cleaning !== undefined ? Number(jobTypeRates.daily_car_cleaning) : defaultRate;
             const dccAmt = round2(dccCnt * dccRate);
             if (dccAmt > 0 && dccCnt > 0) {
               jobGross = round2(jobGross + dccAmt);
               totalGross = round2(totalGross + dccAmt);
-              await client.query(
+              const itemIns = await client.query(
                 `INSERT INTO public.payroll_items (
                    payroll_run_id, staff_id, compensation_config_id, compensation_version,
                    earning_component_code, earning_component_type, description,
                    quantity, rate, amount, is_deduction, status, metadata
-                 ) VALUES ($1, $2, $3, $4, 'PER_CLEANING_DCC', 'per_car_fee', $5, $6, $7, $8, FALSE, 'active', $9::jsonb)`,
+                 ) VALUES ($1, $2, $3, $4, 'PER_CLEANING_DCC', 'per_car_fee', $5, $6, $7, $8, FALSE, 'active', $9::jsonb)
+                 RETURNING id`,
                 [
                   payrollRunId, st.id, cfg.id, cfg.versionNumber,
                   `DCC cleanings (${dccCnt} x ${dccRate})`,
                   dccCnt, dccRate, dccAmt,
-                  JSON.stringify({ jobType: 'daily_car_cleaning', jobCount: dccCnt, rate: dccRate })
+                  JSON.stringify({ jobType: 'daily_car_cleaning', jobCount: dccCnt, rate: dccRate, sourceRecordIds: dccIds })
                 ]
               );
+              const perRecAmt = round2(dccRate);
+              for (const recId of dccIds) {
+                await insertAttributionRow(itemIns.rows[0].id, 'dcc_daily_jobs', recId, perRecAmt);
+              }
             }
           }
         }
@@ -1206,8 +1334,17 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
                payroll_run_id, staff_id, compensation_config_id, compensation_version,
                earning_component_code, earning_component_type, description,
                quantity, rate, amount, is_deduction, status, metadata
-             ) VALUES ($1, $2, $3, $4, 'FUEL_CLAIM_KM', 'reimbursement', $5, $6, 1, $7, FALSE, 'active', '{}'::jsonb)`,
-            [payrollRunId, st.id, cfg.id, cfg.versionNumber, `Approved fuel claims (${fuelRes.rows.length})`, fuelRes.rows.length, fuelClaimTotal]
+             ) VALUES ($1, $2, $3, $4, 'FUEL_CLAIM_KM', 'reimbursement', $5, $6, 1, $7, FALSE, 'active', $8::jsonb)`,
+            [
+              payrollRunId,
+              st.id,
+              cfg.id,
+              cfg.versionNumber,
+              `Approved fuel claims (${fuelRes.rows.length})`,
+              fuelRes.rows.length,
+              fuelClaimTotal,
+              JSON.stringify({ claimIds: fuelRes.rows.map((f) => f.id) })
+            ]
           );
         }
 
@@ -1385,6 +1522,21 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
         params.push(actor);
         extraSet = `, approved_by = $${params.length}, approved_at = CURRENT_TIMESTAMP`;
       } else if (action === 'finalize') {
+        // OD-ATT-02 safeguard: block finalization if any active payroll item has unresolved shift-not-configured days
+        const unconfShiftRes = await client.query(
+          `SELECT COUNT(*)::int AS cnt
+           FROM public.payroll_items
+           WHERE payroll_run_id = $1
+             AND status = 'active'
+             AND COALESCE((metadata->>'shiftNotConfiguredDays')::int, 0) > 0`,
+          [payrollRunId]
+        );
+        if (Number(unconfShiftRes.rows[0]?.cnt || 0) > 0) {
+          const err = new Error('Cannot finalize payroll run: unresolved shift-not-configured attendance exceptions exist (OD-ATT-02)');
+          err.code = 'SHIFT_NOT_CONFIGURED_EXCEPTION';
+          err.statusCode = 409;
+          throw err;
+        }
         params.push(actor);
         extraSet = `, finalized_by = $${params.length}, finalized_at = CURRENT_TIMESTAMP`;
 
@@ -1416,6 +1568,45 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
             [advanceId, payrollRunId, item.id, item.staff_id, recAmt, actor]
           );
         }
+
+        // FIN-02: Lock approved fuel claims included in this payroll run atomically
+        const fuelItemRows = await client.query(
+          `SELECT metadata FROM public.payroll_items
+           WHERE payroll_run_id = $1 AND status = 'active' AND earning_component_code = 'FUEL_CLAIM_KM'`,
+          [payrollRunId]
+        );
+        const claimIds = [...new Set(
+          fuelItemRows.rows.flatMap((row) => Array.isArray(row.metadata?.claimIds) ? row.metadata.claimIds : [])
+        )];
+        if (claimIds.length > 0) {
+          const fcLock = await client.query(
+            `SELECT id, status, finalized_payroll_run_id
+             FROM public.fuel_claims
+             WHERE id = ANY($1::uuid[])
+             ORDER BY id ASC
+             FOR UPDATE`,
+            [claimIds]
+          );
+          if (fcLock.rows.length !== claimIds.length) {
+            const err = new Error('One or more fuel claims referenced by this payroll run no longer exist');
+            err.code = 'FUEL_CLAIM_MISSING';
+            err.statusCode = 409;
+            throw err;
+          }
+          const conflict = fcLock.rows.find((c) => c.status !== 'approved' || (c.finalized_payroll_run_id && c.finalized_payroll_run_id !== payrollRunId));
+          if (conflict) {
+            const err = new Error(`Fuel claim ${conflict.id} is already finalized or no longer approved`);
+            err.code = 'FUEL_CLAIM_ALREADY_FINALIZED';
+            err.statusCode = 409;
+            throw err;
+          }
+          await client.query(
+            `UPDATE public.fuel_claims
+             SET finalized_payroll_run_id = $1
+             WHERE id = ANY($2::uuid[]) AND status = 'approved' AND finalized_payroll_run_id IS NULL`,
+            [payrollRunId, claimIds]
+          );
+        }
       } else if (action === 'reverse') {
         params.push(actor, String(reason).trim());
         extraSet = `, reversed_by = $${params.length - 1}, reversed_at = CURRENT_TIMESTAMP, reversal_reason = $${params.length}`;
@@ -1439,12 +1630,26 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
             [rec.id, String(reason).trim()]
           );
         }
+        // FIN-02: Release unsettled fuel claims locked to this reversed run
+        if (Number(run.total_settled || 0) === 0 && run.status !== 'settled') {
+          await client.query(
+            `UPDATE public.fuel_claims
+             SET finalized_payroll_run_id = NULL
+             WHERE finalized_payroll_run_id = $1`,
+            [payrollRunId]
+          );
+        }
         await client.query(`UPDATE public.payroll_items SET status = 'voided' WHERE payroll_run_id = $1 AND status = 'active'`, [payrollRunId]);
       }
       const upd = await client.query(
         `UPDATE public.payroll_runs SET status = $2, updated_at = CURRENT_TIMESTAMP ${extraSet} WHERE id = $1 RETURNING *`,
         params
       );
+      if (action === 'finalize') {
+        await client.query(`SELECT public.fn_payroll_finalize_work_attributions($1)`, [payrollRunId]);
+      } else if (action === 'reverse') {
+        await client.query(`SELECT public.fn_payroll_void_work_attributions($1, 'reverse')`, [payrollRunId]);
+      }
       await client.query(
         `INSERT INTO public.payroll_audit_events (payroll_run_id, action, before_state, after_state, actor, reason)
          VALUES ($1, $2, $3::jsonb, $4::jsonb, $5, $6)`,

@@ -501,8 +501,25 @@ export default function StaffPage() {
       setOverrideTarget(null);
       setOverrideNote('');
       queryClient.invalidateQueries({ queryKey: ['admin-staff-attendance'] });
+      queryClient.invalidateQueries({ queryKey: ['v1-payroll-attendance-overrides'] });
     },
     onError: (err) => toast.error(err.message || 'Failed to override attendance.'),
+  });
+
+  const revertOverrideMutation = useMutation({
+    mutationFn: async ({ attendanceId, staffId, attendanceDate, reason }) =>
+      restRequest('/api/v1/workforce/attendance/revert-override', {
+        method: 'POST',
+        body: { attendanceId, staffId, attendanceDate, reason: String(reason || '').trim() },
+      }),
+    onSuccess: () => {
+      toast.success('Attendance override reverted to pending.');
+      setOverrideTarget(null);
+      setOverrideNote('');
+      queryClient.invalidateQueries({ queryKey: ['admin-staff-attendance'] });
+      queryClient.invalidateQueries({ queryKey: ['v1-payroll-attendance-overrides'] });
+    },
+    onError: (err) => toast.error(err.message || 'Failed to revert attendance override.'),
   });
 
   const createLeaveMutation = useMutation({
@@ -780,10 +797,22 @@ export default function StaffPage() {
       label: 'Status',
       render: (row) => {
         const ver = row.verification_status || row.verificationStatus;
+        const verBy = row.verified_by || row.verifiedBy;
+        const note = row.admin_note || row.adminNote;
         return (
-          <div className="flex flex-wrap items-center gap-1">
-            <StatusBadge label={row.status || 'unknown'} tone={attendanceTone(row.status)} dot />
-            {ver ? <StatusBadge label={ver} tone={attendanceTone(ver)} /> : null}
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-1">
+              <StatusBadge label={row.status || 'unknown'} tone={attendanceTone(row.status)} dot />
+              {ver ? <StatusBadge label={ver} tone={attendanceTone(ver)} /> : null}
+            </div>
+            {ver === 'rejected' && (note || verBy) ? (
+              <div className="text-[11px] text-rose-700">
+                {verBy ? <span className="font-semibold">By {verBy}: </span> : null}
+                <span>{note || 'Rejected'}</span>
+              </div>
+            ) : note ? (
+              <div className="text-[11px] text-slate-500">{note}</div>
+            ) : null}
           </div>
         );
       },
@@ -811,18 +840,33 @@ export default function StaffPage() {
                 Verify
               </Button>
             ) : null}
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => {
-                setOverrideTarget(row);
-                setOverrideMode(canOverrideAttendance ? 'override' : 'verify');
-                setOverrideStatus(row.status || 'present');
-                setOverrideNote(row.admin_note || row.adminNote || '');
-              }}
-            >
-              {canOverrideAttendance ? 'Override' : 'Review'}
-            </Button>
+            {canOverrideAttendance ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  setOverrideTarget(row);
+                  setOverrideMode('override');
+                  setOverrideStatus(row.status || 'present');
+                  setOverrideNote('');
+                }}
+              >
+                Override
+              </Button>
+            ) : canVerifyOnly ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  setOverrideTarget(row);
+                  setOverrideMode('verify');
+                  setOverrideStatus(row.status || 'present');
+                  setOverrideNote('');
+                }}
+              >
+                Review
+              </Button>
+            ) : null}
           </div>
         ) : (
           <span className="text-xs text-slate-400">Read-only</span>
@@ -1069,24 +1113,47 @@ export default function StaffPage() {
                       onChange={(e) => setOverrideNote(e.target.value)}
                     />
                   </div>
-                  <Button
-                    disabled={updateAttendanceMutation.isPending}
-                    loading={updateAttendanceMutation.isPending}
-                    onClick={() => {
-                      if (!overrideNote.trim()) {
-                        toast.error('Reason is required for attendance override.');
-                        return;
-                      }
-                      updateAttendanceMutation.mutate({
-                        staffId: overrideTarget.staff_id || overrideTarget.staffId || overrideTarget.staff_code,
-                        attendanceDate: extractIstDate(overrideTarget.attendance_date || overrideTarget.attendanceDate || attStartDate),
-                        status: overrideStatus,
-                        adminNote: overrideNote.trim(),
-                      });
-                    }}
-                  >
-                    Save Attendance Override
-                  </Button>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      disabled={updateAttendanceMutation.isPending || revertOverrideMutation.isPending}
+                      loading={updateAttendanceMutation.isPending}
+                      onClick={() => {
+                        if (!overrideNote.trim()) {
+                          toast.error('Reason is required for attendance override.');
+                          return;
+                        }
+                        updateAttendanceMutation.mutate({
+                          staffId: overrideTarget.staff_id || overrideTarget.staffId || overrideTarget.staff_code,
+                          attendanceDate: extractIstDate(overrideTarget.attendance_date || overrideTarget.attendanceDate || attStartDate),
+                          status: overrideStatus,
+                          adminNote: overrideNote.trim(),
+                        });
+                      }}
+                    >
+                      Save Attendance Override
+                    </Button>
+                    {String(overrideTarget.verification_status || overrideTarget.verificationStatus || '').toLowerCase() === 'overridden' ? (
+                      <Button
+                        variant="danger"
+                        disabled={revertOverrideMutation.isPending || updateAttendanceMutation.isPending}
+                        loading={revertOverrideMutation.isPending}
+                        onClick={() => {
+                          if (!overrideNote.trim()) {
+                            toast.error('Reason is required to revert an attendance override.');
+                            return;
+                          }
+                          revertOverrideMutation.mutate({
+                            attendanceId: overrideTarget.id,
+                            staffId: overrideTarget.staff_id || overrideTarget.staffId || overrideTarget.staff_code,
+                            attendanceDate: extractIstDate(overrideTarget.attendance_date || overrideTarget.attendanceDate || attStartDate),
+                            reason: overrideNote.trim(),
+                          });
+                        }}
+                      >
+                        Revert Override to Pending
+                      </Button>
+                    ) : null}
+                  </div>
                 </div>
               )}
             </Card>
