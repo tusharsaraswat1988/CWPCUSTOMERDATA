@@ -147,6 +147,23 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
     return status;
   }
 
+  function formatPgDateOnly(value) {
+    if (!value) return null;
+    if (value instanceof Date) {
+      if (Number.isNaN(value.getTime())) return null;
+      const y = value.getFullYear();
+      const m = String(value.getMonth() + 1).padStart(2, '0');
+      const d = String(value.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+    const str = String(value).trim();
+    const match = str.match(/^(\d{4}-\d{2}-\d{2})/);
+    if (match) return match[1];
+    const parsed = new Date(str);
+    if (Number.isNaN(parsed.getTime())) return null;
+    return operationalCalendarService.formatIstDate(parsed);
+  }
+
   function normalizeStaffRow(r) {
     if (!r) return null;
     const empStatus = r.employment_status || (String(r.status || '').toLowerCase() === 'inactive' ? 'inactive' : 'active');
@@ -163,8 +180,8 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       status: empStatus,
       supervisorId: r.reports_to_id || null,
       teamName: r.team_name || null,
-      joiningDate: r.joining_date ? String(r.joining_date).slice(0, 10) : null,
-      exitDate: r.exit_date ? String(r.exit_date).slice(0, 10) : null,
+      joiningDate: formatPgDateOnly(r.joining_date),
+      exitDate: formatPgDateOnly(r.exit_date),
       emergencyContact: (r.emergency_contact_name || r.emergency_contact_phone) ? {
         name: r.emergency_contact_name || null,
         phone: r.emergency_contact_phone || null,
@@ -1260,6 +1277,67 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
     return res.rows.map(normalizeAttendanceRow);
   }
 
+  async function listShifts({ scope = null, businessUnitId = null, cityId = null } = {}, client = null) {
+    const runner = client || db;
+    await assertReady(runner);
+    if (scope) {
+      orgScopeService.assertAnyPermission(scope, ['ops.attendance.manage', 'workforce.staff.read']);
+    }
+    const params = [];
+    const where = ['1=1'];
+    if (businessUnitId) {
+      params.push(businessUnitId);
+      where.push(`s.business_unit_id = $${params.length}::uuid`);
+    }
+    if (cityId) {
+      params.push(cityId);
+      where.push(`s.city_id = $${params.length}::uuid`);
+    }
+    if (scope && !scope.isSuperadmin) {
+      if (Array.isArray(scope.businessUnitIds) && scope.businessUnitIds.length > 0) {
+        params.push(scope.businessUnitIds);
+        where.push(`s.business_unit_id = ANY($${params.length}::uuid[])`);
+      } else {
+        return [];
+      }
+      if (scope.role === 'city_manager' && Array.isArray(scope.cityIds) && scope.cityIds.length > 0) {
+        params.push(scope.cityIds);
+        where.push(`(s.city_id IS NULL OR s.city_id = ANY($${params.length}::uuid[]))`);
+      }
+    }
+
+    const res = await runner.query(
+      `SELECT s.*,
+              bu.name AS business_unit_name,
+              c.name AS city_name
+       FROM public.shift_definitions s
+       LEFT JOIN public.business_units bu ON bu.id = s.business_unit_id
+       LEFT JOIN public.cities c ON c.id = s.city_id
+       WHERE ${where.join(' AND ')}
+       ORDER BY s.is_active DESC, s.code ASC`,
+      params
+    );
+
+    return (res.rows || []).map((r) => ({
+      id: r.id,
+      businessUnitId: r.business_unit_id,
+      businessUnitName: r.business_unit_name || '',
+      cityId: r.city_id,
+      cityName: r.city_name || '',
+      code: r.code,
+      name: r.name,
+      startTime: String(r.start_time || '').slice(0, 5),
+      endTime: String(r.end_time || '').slice(0, 5),
+      graceLateMinutes: Number(r.grace_late_minutes || 0),
+      earlyDepartureMinutes: Number(r.early_departure_minutes || 0),
+      halfDayHours: Number(r.half_day_hours || 4),
+      fullDayHours: Number(r.full_day_hours || 8),
+      timezone: r.timezone || operationalCalendarService.DEFAULT_TIMEZONE,
+      isActive: Boolean(r.is_active),
+      createdAt: r.created_at || null
+    }));
+  }
+
   async function createShift({
     businessUnitId,
     cityId = null,
@@ -1982,6 +2060,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
     checkIn,
     checkOut,
     listAttendance,
+    listShifts,
     createShift,
     verifyAttendance,
     overrideAttendance,

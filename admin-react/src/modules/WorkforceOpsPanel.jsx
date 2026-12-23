@@ -25,7 +25,6 @@ export function WorkforceOpsPanel({ staffRows = [], routes = [] }) {
 
   const canAssign = hasPermission('workforce.operations.assign');
   const canSubstitute = hasPermission('workforce.operations.substitute');
-  const canManageShifts = hasPermission('ops.attendance.manage');
 
   // Filters for Alerts & Workload
   const [opsDate, setOpsDate] = useState(todayIst);
@@ -48,21 +47,6 @@ export function WorkforceOpsPanel({ staffRows = [], routes = [] }) {
     assignmentType: 'daily',
   });
   const [recentAssignments, setRecentAssignments] = useState([]);
-
-  // Shift creation form state
-  const [shiftForm, setShiftForm] = useState({
-    businessUnitId: '',
-    cityId: '',
-    code: '',
-    name: '',
-    startTime: '06:00',
-    endTime: '14:00',
-    graceLateMinutes: '15',
-    earlyDepartureMinutes: '15',
-    halfDayHours: '4',
-    fullDayHours: '8',
-  });
-  const [createdShifts, setCreatedShifts] = useState([]);
 
   const busQuery = useQuery({
     queryKey: ['admin-org-bus'],
@@ -141,22 +125,6 @@ export function WorkforceOpsPanel({ staffRows = [], routes = [] }) {
     onError: (err) => toast.error(err?.message || 'Failed to create staff assignment.'),
   });
 
-  const createShiftMutation = useMutation({
-    mutationFn: (payload) =>
-      restRequest('/api/v1/workforce/shifts', {
-        method: 'POST',
-        body: payload,
-      }),
-    onSuccess: (res) => {
-      if (res?.shift) {
-        setCreatedShifts((prev) => [res.shift, ...prev]);
-      }
-      setShiftForm((f) => ({ ...f, code: '', name: '' }));
-      toast.success(`Shift ${res?.shift?.code || ''} created.`);
-    },
-    onError: (err) => toast.error(err?.message || 'Failed to create shift definition.'),
-  });
-
   const businessUnits = Array.isArray(busQuery.data?.businessUnits) ? busQuery.data.businessUnits : [];
   const cities = Array.isArray(citiesQuery.data?.cities) ? citiesQuery.data.cities : [];
   const zones = Array.isArray(zonesQuery.data?.zones) ? zonesQuery.data.zones : [];
@@ -187,7 +155,7 @@ export function WorkforceOpsPanel({ staffRows = [], routes = [] }) {
   return (
     <div className="space-y-5">
       {/* Scope & Date Bar */}
-      <Card title="Workforce Dispatch, Workload & Shifts" subtitle="Unassigned work alerts, staff workload, assignments, and shift definitions">
+      <Card title="Work Dispatch" subtitle="Assign daily work to staff and monitor unassigned alerts, workload, and completed jobs.">
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
           <DatePicker
             label="Operational Date (IST)"
@@ -353,11 +321,10 @@ export function WorkforceOpsPanel({ staffRows = [], routes = [] }) {
         />
       </Card>
 
-      {/* Operational Assignment & Shift Definition */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <Card
-          title="Create Operational Assignment"
-          subtitle="Assign a staff member to a route, team, or daily shift"
+      {/* Assign Staff to Work */}
+      <Card
+        title="Assign Staff to Work"
+        subtitle="Assign a staff member to a route, team, or daily shift."
         >
           {!canAssign ? (
             <p className="text-xs text-slate-500">Requires <code>workforce.operations.assign</code> permission.</p>
@@ -462,100 +429,7 @@ export function WorkforceOpsPanel({ staffRows = [], routes = [] }) {
               ) : null}
             </div>
           )}
-        </Card>
-
-        <Card
-          title="Shift Definition Setup"
-          subtitle="Create attendance shift schedules for a Business Unit / City"
-        >
-          {!canManageShifts ? (
-            <p className="text-xs text-slate-500">Requires <code>ops.attendance.manage</code> permission.</p>
-          ) : (
-            <div className="space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <Select
-                  label="Business Unit *"
-                  value={shiftForm.businessUnitId || businessUnits[0]?.id || ''}
-                  onChange={(e) => setShiftForm((f) => ({ ...f, businessUnitId: e.target.value }))}
-                  options={businessUnits.map((b) => ({ value: b.id, label: b.name || b.code || b.id }))}
-                />
-                <Select
-                  label="City (optional)"
-                  value={shiftForm.cityId}
-                  onChange={(e) => setShiftForm((f) => ({ ...f, cityId: e.target.value }))}
-                  options={[
-                    { value: '', label: 'All Cities in BU' },
-                    ...cities.map((c) => ({ value: c.id, label: c.name || c.code || c.id })),
-                  ]}
-                />
-                <Input
-                  label="Shift Code *"
-                  placeholder="e.g. MORNING_A"
-                  value={shiftForm.code}
-                  onChange={(e) => setShiftForm((f) => ({ ...f, code: e.target.value }))}
-                />
-                <Input
-                  label="Shift Name *"
-                  placeholder="e.g. Morning Shift (6 AM - 2 PM)"
-                  value={shiftForm.name}
-                  onChange={(e) => setShiftForm((f) => ({ ...f, name: e.target.value }))}
-                />
-                <Input
-                  label="Start Time (IST)"
-                  type="time"
-                  value={shiftForm.startTime}
-                  onChange={(e) => setShiftForm((f) => ({ ...f, startTime: e.target.value }))}
-                />
-                <Input
-                  label="End Time (IST)"
-                  type="time"
-                  value={shiftForm.endTime}
-                  onChange={(e) => setShiftForm((f) => ({ ...f, endTime: e.target.value }))}
-                />
-              </div>
-              <Button
-                variant="secondary"
-                size="sm"
-                loading={createShiftMutation.isPending}
-                disabled={busQuery.isLoading}
-                onClick={() => {
-                  const buId = shiftForm.businessUnitId || businessUnits[0]?.id || '';
-                  if (!buId) {
-                    toast.error('Business unit is required.');
-                    return;
-                  }
-                  if (!shiftForm.code.trim()) {
-                    toast.error('Shift code is required.');
-                    return;
-                  }
-                  createShiftMutation.mutate({
-                    ...shiftForm,
-                    businessUnitId: buId,
-                    cityId: shiftForm.cityId || null,
-                    graceLateMinutes: Number(shiftForm.graceLateMinutes || 15),
-                    earlyDepartureMinutes: Number(shiftForm.earlyDepartureMinutes || 15),
-                    halfDayHours: Number(shiftForm.halfDayHours || 4),
-                    fullDayHours: Number(shiftForm.fullDayHours || 8),
-                  });
-                }}
-              >
-                Create Shift Definition
-              </Button>
-              {createdShifts.length > 0 ? (
-                <div className="pt-2 border-t border-slate-100 space-y-1.5">
-                  <div className="text-[11px] font-semibold text-slate-500 uppercase">Created Shifts</div>
-                  {createdShifts.map((sh) => (
-                    <div key={sh.id || sh.code} className="text-xs flex items-center justify-between bg-slate-50 px-2.5 py-1.5 rounded-lg">
-                      <span className="font-semibold">{sh.code} · {sh.name}</span>
-                      <span className="font-mono text-slate-600">{sh.startTime}–{sh.endTime} IST</span>
-                    </div>
-                  ))}
-                </div>
-              ) : null}
-            </div>
-          )}
-        </Card>
-      </div>
+      </Card>
 
       {/* Substitution / Dispatch Dialog */}
       <Dialog

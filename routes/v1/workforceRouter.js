@@ -610,6 +610,16 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     return sendSuccess(res, { records });
   }
 
+  if (method === 'GET' && subPath === '/shifts') {
+    const businessUnitId = query && query.get('businessUnitId');
+    const cityId = query && query.get('cityId');
+    if (usePg) {
+      const shifts = await wfPg.listShifts({ scope, businessUnitId, cityId });
+      return sendSuccess(res, { shifts, persistenceMode: 'postgresql' });
+    }
+    return sendSuccess(res, { shifts: [] });
+  }
+
   if (method === 'POST' && subPath === '/shifts') {
     const body = await readJsonBody(req);
     if (usePg) {

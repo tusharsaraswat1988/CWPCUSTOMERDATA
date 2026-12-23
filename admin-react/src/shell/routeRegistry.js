@@ -140,8 +140,8 @@ export const ROUTE_REGISTRY = [
     id: 'staff',
     path: '/staff',
     group: 'Workforce',
-    title: 'Staff & Attendance',
-    subtitle: 'Staff roster, designations, shifts & workforce attendance',
+    title: 'Staff & Workforce',
+    subtitle: 'Employee directory, daily attendance, staff schedules, and work dispatch',
     icon: 'badge',
     permission: [
       'workforce.staff.read',

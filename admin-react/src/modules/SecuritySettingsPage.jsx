@@ -1,5 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'wouter';
+import GeofenceConfigTab from './GeofenceConfigTab';
+import ShiftDefinitionsPanel from './ShiftDefinitionsPanel';
 import {
   restRequest,
   formatIstDateTime,
@@ -47,10 +50,21 @@ export default function SecuritySettingsPage() {
   const canManageCity = hasPermission('org.city.manage');
   const canManageZone = hasPermission('org.zone.manage');
   const canManageOrg = canManageBu || canManageCity || canManageZone;
+  const canManageAttendanceConfig = hasPermission('ops.attendance.manage');
 
-  const [activeTab, setActiveTab] = useState('sessions');
+  const [activeTab, setActiveTab] = useState(() => {
+    const raw = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('tab') : '';
+    if (raw === 'roles' || raw === 'org' || raw === 'audit' || raw === 'settings') return raw;
+    if (raw === 'location_rules' || raw === 'geofences') return 'location_rules';
+    if (raw === 'workforce_config' || raw === 'shifts') return 'workforce_config';
+    return 'sessions';
+  });
   const [autoVerifyHours, setAutoVerifyHours] = useState('24');
-  const [orgSection, setOrgSection] = useState('business-units');
+  const [orgSection, setOrgSection] = useState(() => {
+    const raw = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('section') : '';
+    if (raw === 'cities' || raw === 'zones' || raw === 'teams') return raw;
+    return 'business-units';
+  });
   const [includeInactiveOrg, setIncludeInactiveOrg] = useState(false);
   const [orgModal, setOrgModal] = useState({ open: false, entity: 'business-units', mode: 'create', id: null });
   const [orgForm, setOrgForm] = useState({});
@@ -262,6 +276,12 @@ export default function SecuritySettingsPage() {
           { id: 'sessions', label: 'Sessions & Devices', badge: activeSessions.length },
           { id: 'roles', label: 'Role Matrix' },
           { id: 'org', label: 'Organization' },
+          ...(canManageAttendanceConfig
+            ? [
+                { id: 'location_rules', label: 'Location & Attendance Rules' },
+                { id: 'workforce_config', label: 'Workforce Configuration' },
+              ]
+            : []),
           { id: 'audit', label: 'Audit Logs' },
           { id: 'settings', label: 'Settings' },
         ]}
@@ -760,6 +780,49 @@ export default function SecuritySettingsPage() {
               />
             )}
           </Card>
+        </div>
+      ) : null}
+
+      {activeTab === 'location_rules' && canManageAttendanceConfig ? (
+        <div className="space-y-4">
+          <Card
+            title="Location & Attendance Rules"
+            subtitle="Configure attendance geofence boundaries, GPS accuracy thresholds, and check-in/check-out validation rules."
+          >
+            <p className="text-xs text-slate-600">
+              Daily staff attendance punches and location evidence are reviewed in{' '}
+              <Link href="/staff?tab=attendance" className="text-blue-600 hover:underline font-medium">
+                Staff &amp; Workforce → Attendance
+              </Link>
+              .
+            </p>
+          </Card>
+          <GeofenceConfigTab />
+        </div>
+      ) : null}
+
+      {activeTab === 'workforce_config' && canManageAttendanceConfig ? (
+        <div className="space-y-4">
+          <Card
+            title="Workforce Configuration"
+            subtitle="Manage reusable shift templates and workforce rules used during initial setup or policy updates."
+            actions={
+              <Link href="/payroll">
+                <Button size="sm" variant="secondary" icon="payments">
+                  Training Pay Policy (Payroll)
+                </Button>
+              </Link>
+            }
+          >
+            <p className="text-xs text-slate-600">
+              Configure shift templates below. Training day pay rates and compensation models are managed in{' '}
+              <Link href="/payroll" className="text-blue-600 hover:underline font-medium">
+                Payroll → Compensation
+              </Link>
+              .
+            </p>
+          </Card>
+          <ShiftDefinitionsPanel />
         </div>
       ) : null}
 

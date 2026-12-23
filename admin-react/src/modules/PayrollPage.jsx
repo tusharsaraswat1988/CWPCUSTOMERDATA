@@ -26,6 +26,7 @@ import {
   PersistenceStatusPill,
 } from '../components/OperationalStatePanel';
 import PayrollAdvancesPanel from './PayrollAdvancesPanel';
+import FuelClaimsPanel from './FuelClaimsPanel';
 
 function runTone(status) {
   const s = String(status || '').toLowerCase();
@@ -251,7 +252,10 @@ export default function PayrollPage() {
       />
 
       {activeTab === 'advances' ? (
-        <PayrollAdvancesPanel canApprove={canApprove} canManageComp={canManageComp} />
+        <div className="space-y-6">
+          <PayrollAdvancesPanel canApprove={canApprove} canManageComp={canManageComp} />
+          <FuelClaimsPanel />
+        </div>
       ) : null}
 
       {activeTab === 'overview' ? (

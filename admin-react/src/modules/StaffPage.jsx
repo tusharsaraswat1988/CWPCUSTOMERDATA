@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'wouter';
 import {
   restRequest,
   formatIstDate,
@@ -29,7 +30,6 @@ import {
   PersistenceStatusPill,
 } from '../components/OperationalStatePanel';
 import StaffFormDialog from './StaffFormDialog';
-import GeofenceConfigTab from './GeofenceConfigTab';
 import WorkforceRosterTrainingTab from './WorkforceRosterTrainingTab';
 import { WorkforceOpsPanel } from './WorkforceOpsPanel';
 
@@ -150,7 +150,14 @@ export default function StaffPage() {
   const canApproveLeave = hasPermission('workforce.leave.approve');
 
   const todayIst = formatIstDate();
-  const [activeTab, setActiveTab] = useState('directory');
+  const [activeTab, setActiveTab] = useState(() => {
+    const raw = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('tab') : '';
+    if (raw === 'attendance') return 'attendance';
+    if (raw === 'schedule' || raw === 'leave' || raw === 'roster_training') return 'schedule';
+    if (raw === 'dispatch' || raw === 'workforce_ops') return 'dispatch';
+    if (raw === 'routes') return 'routes';
+    return 'directory';
+  });
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [capabilityFilter, setCapabilityFilter] = useState('all');
@@ -274,7 +281,7 @@ export default function StaffPage() {
   const leaveQuery = useQuery({
     queryKey: ['admin-workforce-leave-requests'],
     queryFn: () => restRequest('/api/v1/workforce/leave-requests', { skipUnauthorizedHandler: true }),
-    enabled: activeTab === 'leave',
+    enabled: activeTab === 'schedule',
     retry: false,
   });
 
@@ -295,7 +302,7 @@ export default function StaffPage() {
   const routesQuery = useQuery({
     queryKey: ['admin-staff-routes'],
     queryFn: () => restRequest('/api/v1/ops/routes'),
-    enabled: activeTab === 'routes' || activeTab === 'workforce_ops',
+    enabled: activeTab === 'routes' || activeTab === 'dispatch',
   });
 
   const hierarchyQuery = useQuery({
@@ -599,7 +606,11 @@ export default function StaffPage() {
       label: 'Joined',
       headerClassName: 'hidden lg:table-cell',
       cellClassName: 'hidden lg:table-cell',
-      render: (row) => <span className="text-xs text-slate-600 font-mono whitespace-nowrap">{row.dateOfJoining || '—'}</span>,
+      render: (row) => (
+        <span className="text-xs text-slate-600 font-mono whitespace-nowrap">
+          {row.dateOfJoining ? formatIstDateDisplay(row.dateOfJoining, { compact: true }) : '—'}
+        </span>
+      ),
     },
     {
       key: 'auth',
@@ -794,12 +805,10 @@ export default function StaffPage() {
         activeId={activeTab}
         onChange={setActiveTab}
         tabs={[
-          { id: 'directory', label: 'Directory', badge: staffRows.length },
+          { id: 'directory', label: 'Staff Directory', badge: staffRows.length },
           { id: 'attendance', label: 'Attendance', badge: exceptionRows.length || null },
-          { id: 'geofences', label: 'Geofences' },
-          { id: 'leave', label: 'Leave' },
-          { id: 'roster_training', label: 'Roster & Training' },
-          { id: 'workforce_ops', label: 'Dispatch & Shifts' },
+          { id: 'schedule', label: 'Staff Schedule' },
+          { id: 'dispatch', label: 'Work Dispatch' },
           { id: 'routes', label: 'Routes & Teams' },
         ]}
       />
@@ -1016,22 +1025,27 @@ export default function StaffPage() {
         </div>
       ) : null}
 
-      {activeTab === 'geofences' ? <GeofenceConfigTab /> : null}
-      {activeTab === 'roster_training' ? (
-        <WorkforceRosterTrainingTab staffList={staffRows} />
-      ) : null}
-      {activeTab === 'workforce_ops' ? (
+      {activeTab === 'dispatch' ? (
         <WorkforceOpsPanel
           staffRows={staffRows}
           routes={Array.isArray(routesQuery.data?.routes) ? routesQuery.data.routes : (Array.isArray(routesQuery.data) ? routesQuery.data : [])}
         />
       ) : null}
 
-      {activeTab === 'leave' ? (
-        <div className="space-y-4">
+      {activeTab === 'schedule' ? (
+        <div className="space-y-6">
           <Card
-            title="Leave Request & Approval Workflow"
-            subtitle="Review and approve staff leave requests"
+            title="Staff Schedule"
+            subtitle="Manage staff availability, weekly offs, leave requests, and training schedules."
+          >
+            <p className="text-xs text-slate-600">
+              Use this section for recurring weekly-off assignments, date-specific weekly-off changes, leave approvals, and training attendance.
+            </p>
+          </Card>
+
+          <Card
+            title="Leave Requests & Approvals"
+            subtitle="Review, approve, or record staff leave requests."
             actions={
               <div className="flex items-center gap-2">
                 <StatusBadge label={canApproveLeave ? 'Approval Authorized' : 'Read-Only'} tone={canApproveLeave ? 'success' : 'warning'} dot />
@@ -1138,12 +1152,24 @@ export default function StaffPage() {
               keyField="id"
             />
           </Card>
+
+          <WorkforceRosterTrainingTab staffList={staffRows} />
         </div>
       ) : null}
 
       {activeTab === 'routes' ? (
         <div className="space-y-4">
-          <Card title="Route & Staff Relationships" subtitle="Active cleaning routes and assigned primary staff">
+          <Card
+            title="Route & Staff Relationships"
+            subtitle="Operational overview of active cleaning routes and assigned primary staff."
+            actions={
+              <Link href="/routes">
+                <Button size="sm" variant="secondary" icon="alt_route">
+                  Open Route Planning
+                </Button>
+              </Link>
+            }
+          >
             <DataTable
               columns={[
                 { key: 'name', label: 'Route', render: (r) => <span className="font-semibold text-slate-900">{r.name || r.route_name || r.id}</span> },
@@ -1161,7 +1187,17 @@ export default function StaffPage() {
           </Card>
 
           {hierarchyQuery.data ? (
-            <Card title="Staff Team Hierarchy" subtitle="Reporting relationships within authorized scope">
+            <Card
+              title="Staff Team Hierarchy"
+              subtitle="Reporting relationships within your authorized scope. Team definitions are managed in Organization → Teams."
+              actions={
+                <Link href="/security?tab=org&section=teams">
+                  <Button size="sm" variant="secondary" icon="groups">
+                    Manage Teams
+                  </Button>
+                </Link>
+              }
+            >
               {(() => {
                 const items = hierarchyQuery.data.hierarchy || hierarchyQuery.data.teams || [];
                 if (!Array.isArray(items) || items.length === 0) {
@@ -1264,7 +1300,9 @@ export default function StaffPage() {
                   </div>
                   <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                     <div className="text-[11px] text-slate-500 uppercase font-semibold">Joining Date</div>
-                    <div className="mt-1 text-slate-800">{selectedStaff.dateOfJoining || '—'}</div>
+                    <div className="mt-1 text-slate-800">
+                    {selectedStaff.dateOfJoining ? formatIstDateDisplay(selectedStaff.dateOfJoining, { compact: true }) : '—'}
+                  </div>
                   </div>
                   <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                     <div className="text-[11px] text-slate-500 uppercase font-semibold">Employment / Weekly Off / Shift</div>
