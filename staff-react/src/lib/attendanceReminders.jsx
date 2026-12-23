@@ -7,8 +7,6 @@ import {
   buildCheckoutAnnouncementText,
   buildMorningAnnouncementText,
   createAttendanceVoiceAssistant,
-  readVoiceMutedPreference,
-  saveVoiceMutedPreference,
 } from './attendanceVoiceAssistant';
 
 const AttendanceReminderContext = createContext(null);
@@ -18,14 +16,10 @@ export function AttendanceReminderProvider({ children }) {
   const { isOnline } = useSync();
   const queryClient = useQueryClient();
 
-  const [muted, setMuted] = useState(() => readVoiceMutedPreference());
-  const mutedRef = useRef(muted);
-  mutedRef.current = muted;
-
   const assistantRef = useRef(null);
   if (!assistantRef.current) {
     assistantRef.current = createAttendanceVoiceAssistant({
-      getMuted: () => mutedRef.current,
+      getMuted: () => false,
     });
   }
 
@@ -245,15 +239,6 @@ export function AttendanceReminderProvider({ children }) {
     })();
   }, [status, isOnline, staff?.staffName, acknowledgeOnServer, announceReminder]);
 
-  const toggleMute = useCallback(() => {
-    setMuted((prev) => {
-      const next = !prev;
-      saveVoiceMutedPreference(next);
-      if (next) assistantRef.current.stop();
-      return next;
-    });
-  }, []);
-
   const testVoice = useCallback(async () => {
     const res = await assistantRef.current.testVoice(staff?.staffName || 'स्टाफ़');
     setLastVoiceResult(res);
@@ -272,13 +257,11 @@ export function AttendanceReminderProvider({ children }) {
       assistantStatus,
       activeReminder,
       lastVoiceResult,
-      muted,
-      toggleMute,
       testVoice,
       refreshAssistantStatus,
       dismissActiveReminder,
     }),
-    [voiceCaps, assistantStatus, activeReminder, lastVoiceResult, muted, toggleMute, testVoice, refreshAssistantStatus, dismissActiveReminder]
+    [voiceCaps, assistantStatus, activeReminder, lastVoiceResult, testVoice, refreshAssistantStatus, dismissActiveReminder]
   );
 
   return (

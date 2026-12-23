@@ -8,6 +8,7 @@ import { useI18n } from '../lib/i18n';
 import { usePwa } from '../lib/pwa';
 import { useSync } from '../lib/syncEngine';
 import { Button, Card, Input, StatusBadge, useToast } from '../components/ui';
+import { AttendanceAssistantPanel } from '../components/AttendanceAssistantPanel';
 
 export default function ProfilePage() {
   const { staff } = useStaffAuth();
@@ -202,6 +203,8 @@ export default function ProfilePage() {
               </Button>
             )}
           </div>
+
+          <AttendanceAssistantPanel />
         </div>
       </Card>
 
