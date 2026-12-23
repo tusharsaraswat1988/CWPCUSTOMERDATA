@@ -1,6 +1,12 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { AppIcon, Input } from './ui';
+import { AppIcon, Button, Input } from './ui';
 import { restRequest } from '../lib/apiClient';
+import {
+  AddressMapPickerDialog,
+  AddressMapPreview,
+  isValidCoordinatePair,
+  parseGoogleMapsUrlClient,
+} from './AddressMapPicker';
 
 export const PRESET_IDENTITIES = ['Home', 'Office', 'Shop', 'Factory', 'Other'];
 
@@ -56,6 +62,11 @@ export function createEmptyAddressDraft(overrides = {}) {
     onsiteContactName: '',
     onsiteContactMobile: '',
     googleMapsUrl: '',
+    latitude: null,
+    longitude: null,
+    locationSource: null,
+    locationVerifiedAt: null,
+    needsPinReview: false,
     isPrimary: true,
     legacyAddressText: '',
     needsAddressReview: false,
@@ -86,6 +97,11 @@ export function locationRecordToDraft(loc) {
     onsiteContactName: loc.onsite_contact_name || loc.onsiteContactName || '',
     onsiteContactMobile: loc.onsite_contact_mobile || loc.onsiteContactMobile || '',
     googleMapsUrl: loc.google_maps_url || loc.googleMapsUrl || '',
+    latitude: loc.latitude != null && loc.latitude !== '' ? Number(loc.latitude) : null,
+    longitude: loc.longitude != null && loc.longitude !== '' ? Number(loc.longitude) : null,
+    locationSource: loc.location_source || loc.locationSource || null,
+    locationVerifiedAt: loc.location_verified_at || loc.locationVerifiedAt || null,
+    needsPinReview: false,
     isPrimary: Boolean(loc.is_primary ?? loc.isPrimary),
     legacyAddressText: loc.legacy_address_text || loc.legacyAddressText || loc.address_text || loc.addressText || '',
     needsAddressReview: Boolean(loc.needs_address_review || loc.needsAddressReview || (!loc.house_unit_details && !loc.locality && loc.address_text)),
@@ -126,6 +142,10 @@ export function validateAddressDraft(draft) {
       errors.onsiteContactMobile = 'Enter a valid 10-digit mobile number.';
     }
   }
+  const urlCheck = parseGoogleMapsUrlClient(draft.googleMapsUrl);
+  if (!urlCheck.validUrl) {
+    errors.googleMapsUrl = urlCheck.error || 'Enter a valid http:// or https:// Google Maps URL.';
+  }
   return errors;
 }
 
@@ -162,6 +182,10 @@ export function draftToLocationPayload(draft, extra = {}) {
     onsiteContactName: String(draft.onsiteContactName || '').trim() || null,
     onsiteContactMobile: String(draft.onsiteContactMobile || '').trim() || null,
     googleMapsUrl: String(draft.googleMapsUrl || '').trim() || null,
+    latitude: draft.latitude != null && draft.latitude !== '' && Number.isFinite(Number(draft.latitude)) ? Number(draft.latitude) : null,
+    longitude: draft.longitude != null && draft.longitude !== '' && Number.isFinite(Number(draft.longitude)) ? Number(draft.longitude) : null,
+    locationSource: draft.locationSource || null,
+    locationVerifiedAt: draft.locationVerifiedAt || null,
     addressText: composedParts.join(', '),
     isPrimary: Boolean(draft.isPrimary),
     ...extra,
@@ -212,12 +236,78 @@ export function CustomerAddressForm({
   const uid = useId();
   const [localityOptions, setLocalityOptions] = useState([]);
   const [touched, setTouched] = useState({});
+  const [mapConfig, setMapConfig] = useState({ googleMapsEnabled: false, googleMapsApiKey: null });
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [urlNotice, setUrlNotice] = useState('');
+  const [mismatchCoords, setMismatchCoords] = useState(null);
   const fetchTimerRef = useRef(null);
 
   const typeMeta = getAddressTypeMeta(value.addressType || 'house');
 
+  useEffect(() => {
+    let cancelled = false;
+    restRequest('/api/v1/crm/locations/map-config')
+      .then((res) => {
+        if (!cancelled && res) {
+          setMapConfig({
+            googleMapsEnabled: Boolean(res.googleMapsEnabled),
+            googleMapsApiKey: res.googleMapsApiKey || null,
+          });
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
   const updateField = (key, val) => {
-    onChange({ ...value, [key]: val });
+    const hasCoords = isValidCoordinatePair(Number(value.latitude), Number(value.longitude))
+      && value.latitude !== null && value.longitude !== null && value.latitude !== '' && value.longitude !== '';
+    const affectsPhysicalLoc = (key === 'houseUnitDetails' || key === 'locality') && hasCoords && String(val) !== String(value[key] || '');
+    onChange({
+      ...value,
+      [key]: val,
+      ...(affectsPhysicalLoc ? { needsPinReview: true } : {}),
+    });
+  };
+
+  const handleMapsUrlChange = (rawUrl) => {
+    const parsed = parseGoogleMapsUrlClient(rawUrl);
+    setUrlNotice('');
+    setMismatchCoords(null);
+
+    if (parsed.isShortened) {
+      setUrlNotice('Shortened Google Maps URLs cannot be parsed automatically. Please click "Select Exact Location" to confirm the pin manually.');
+      onChange({ ...value, googleMapsUrl: rawUrl });
+      return;
+    }
+
+    if (parsed.validUrl && parsed.latitude !== null && parsed.longitude !== null) {
+      const hasExisting = isValidCoordinatePair(Number(value.latitude), Number(value.longitude))
+        && value.latitude !== null && value.longitude !== null && value.latitude !== '' && value.longitude !== '';
+      if (
+        hasExisting &&
+        value.locationSource !== 'maps_url' &&
+        (Math.abs(Number(value.latitude) - parsed.latitude) > 0.002 ||
+          Math.abs(Number(value.longitude) - parsed.longitude) > 0.002)
+      ) {
+        setMismatchCoords({ latitude: parsed.latitude, longitude: parsed.longitude });
+        onChange({ ...value, googleMapsUrl: rawUrl });
+        return;
+      }
+
+      onChange({
+        ...value,
+        googleMapsUrl: rawUrl,
+        latitude: parsed.latitude,
+        longitude: parsed.longitude,
+        locationSource: 'maps_url',
+        locationVerifiedAt: new Date().toISOString(),
+        needsPinReview: false,
+      });
+      return;
+    }
+
+    onChange({ ...value, googleMapsUrl: rawUrl });
   };
 
   const markTouched = (key) => {
@@ -249,7 +339,6 @@ export function CustomerAddressForm({
     value.gateEntryInstructions ||
     value.parkingDetails ||
     value.addressNotes ||
-    value.googleMapsUrl ||
     value.onsiteContactName ||
     value.onsiteContactMobile
   );
@@ -423,7 +512,112 @@ export function CustomerAddressForm({
         </div>
       </div>
 
-      {/* 5. Expandable Additional Address Details (Optional) */}
+      {/* 5. Map Pin & Google Maps URL (Optional, Bidirectional Sync) */}
+      <div className="rounded-xl border border-slate-200 bg-white/90 p-3 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+            <AppIcon name="pin_drop" size={16} className="text-indigo-600" />
+            <span>Map Pin &amp; Google Maps Link (Optional)</span>
+          </span>
+        </div>
+
+        <Input
+          label="Google Maps Link"
+          type="url"
+          placeholder="Paste https://maps.google.com/... or pick exact location below"
+          value={value.googleMapsUrl}
+          error={shouldShowError('googleMapsUrl') ? errors.googleMapsUrl : ''}
+          onBlur={() => markTouched('googleMapsUrl')}
+          onChange={(e) => handleMapsUrlChange(e.target.value)}
+          disabled={disabled}
+        />
+
+        {urlNotice && (
+          <div role="status" className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-900">
+            {urlNotice}
+          </div>
+        )}
+
+        {mismatchCoords && (
+          <div role="alert" className="rounded-lg bg-amber-50 border border-amber-300 px-3 py-2 text-xs text-amber-950 space-y-2">
+            <p className="font-semibold">
+              URL coordinates ({mismatchCoords.latitude.toFixed(5)}, {mismatchCoords.longitude.toFixed(5)}) differ from your pinned location ({Number(value.latitude).toFixed(5)}, {Number(value.longitude).toFixed(5)}).
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="primary"
+                onClick={() => {
+                  onChange({
+                    ...value,
+                    latitude: mismatchCoords.latitude,
+                    longitude: mismatchCoords.longitude,
+                    locationSource: 'maps_url',
+                    locationVerifiedAt: new Date().toISOString(),
+                    needsPinReview: false,
+                  });
+                  setMismatchCoords(null);
+                }}
+              >
+                Use URL Coordinates
+              </Button>
+              <Button type="button" size="sm" variant="secondary" onClick={() => setMismatchCoords(null)}>
+                Keep Selected Pin
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {value.needsPinReview && (
+          <div role="status" className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+            <span>Address text changed after map pin was set. Verify if the physical pin needs updating.</span>
+            <div className="flex items-center gap-1.5">
+              <Button type="button" size="sm" variant="tonal" onClick={() => setPickerOpen(true)}>
+                Update Pin
+              </Button>
+              <Button type="button" size="sm" variant="ghost" onClick={() => onChange({ ...value, needsPinReview: false })}>
+                Keep Existing Pin
+              </Button>
+            </div>
+          </div>
+        )}
+
+        <AddressMapPreview
+          latitude={value.latitude}
+          longitude={value.longitude}
+          googleMapsUrl={value.googleMapsUrl}
+          locationSource={value.locationSource}
+          mapConfig={mapConfig}
+          onOpenPicker={() => setPickerOpen(true)}
+          disabled={disabled}
+        />
+      </div>
+
+      <AddressMapPickerDialog
+        open={pickerOpen}
+        initialLatitude={value.latitude}
+        initialLongitude={value.longitude}
+        initialSearchQuery={[value.houseUnitDetails, value.buildingSociety, value.locality].filter(Boolean).join(', ')}
+        mapConfig={mapConfig}
+        onCancel={() => setPickerOpen(false)}
+        onConfirm={({ latitude, longitude, googleMapsUrl, locationSource }) => {
+          setPickerOpen(false);
+          setUrlNotice('');
+          setMismatchCoords(null);
+          onChange({
+            ...value,
+            latitude,
+            longitude,
+            googleMapsUrl,
+            locationSource,
+            locationVerifiedAt: new Date().toISOString(),
+            needsPinReview: false,
+          });
+        }}
+      />
+
+      {/* 6. Expandable Additional Address Details (Optional) */}
       <details
         className="rounded-xl border border-slate-200 bg-white/80 group"
         open={hasOptionalContent || Boolean(errors.onsiteContactMobile)}
@@ -454,23 +648,13 @@ export function CustomerAddressForm({
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Input
-              label="Landmark"
-              placeholder="e.g. Near BHU Main Gate"
-              value={value.landmark}
-              onChange={(e) => updateField('landmark', e.target.value)}
-              disabled={disabled}
-            />
-            <Input
-              label="Google Maps Link"
-              type="url"
-              placeholder="https://maps.google.com/..."
-              value={value.googleMapsUrl}
-              onChange={(e) => updateField('googleMapsUrl', e.target.value)}
-              disabled={disabled}
-            />
-          </div>
+          <Input
+            label="Landmark"
+            placeholder="e.g. Near BHU Main Gate"
+            value={value.landmark}
+            onChange={(e) => updateField('landmark', e.target.value)}
+            disabled={disabled}
+          />
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Input

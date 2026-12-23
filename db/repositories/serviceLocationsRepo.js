@@ -76,6 +76,8 @@ async function createLocation({
   googleMapsUrl = null,
   latitude = null,
   longitude = null,
+  locationSource = null,
+  locationVerifiedAt = null,
   parkingDetails = null,
   cityId = null,
   zoneId = null,
@@ -138,6 +140,8 @@ async function createLocation({
       ['onsite_contact_name', onsiteContactName ? String(onsiteContactName).trim() : null],
       ['onsite_contact_mobile', onsiteContactMobile ? String(onsiteContactMobile).trim() : null],
       ['legacy_address_text', legacyAddressText ? String(legacyAddressText).trim() : null],
+      ['location_source', locationSource ? String(locationSource).trim() : null],
+      ['location_verified_at', locationVerifiedAt || null],
     ];
     for (const [colName, val] of optionalColMap) {
       if (cols.has(colName) && val !== undefined && val !== null) {
@@ -190,6 +194,8 @@ async function updateLocation(id, {
   googleMapsUrl,
   latitude,
   longitude,
+  locationSource,
+  locationVerifiedAt,
   parkingDetails,
   cityId,
   zoneId,
@@ -254,6 +260,14 @@ async function updateLocation(id, {
     if (needsAddressReview !== undefined && cols.has('needs_address_review')) {
       params.push(Boolean(needsAddressReview));
       updates.push(`needs_address_review = $${params.length}`);
+    }
+    if (locationSource !== undefined && cols.has('location_source')) {
+      params.push(locationSource ? String(locationSource).trim() : null);
+      updates.push(`location_source = $${params.length}`);
+    }
+    if (locationVerifiedAt !== undefined && cols.has('location_verified_at')) {
+      params.push(locationVerifiedAt || null);
+      updates.push(`location_verified_at = $${params.length}`);
     }
     if (googleMapsUrl !== undefined) {
       params.push(googleMapsUrl ? String(googleMapsUrl).trim() : null);

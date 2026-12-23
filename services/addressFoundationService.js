@@ -52,6 +52,73 @@ const ADDRESS_TYPES = Object.freeze([
 ]);
 
 const VALID_ADDRESS_TYPE_SET = new Set(ADDRESS_TYPES.map((t) => t.value));
+const VALID_LOCATION_SOURCES = new Set(['manual_pin', 'maps_url', 'current_location', 'imported']);
+
+const SHORTENED_MAPS_HOSTS = new Set([
+  'maps.app.goo.gl',
+  'goo.gl',
+  'g.co',
+  'share.google',
+]);
+
+function isValidCoordinatePair(lat, lng) {
+  return (
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180
+  );
+}
+
+function parseGoogleMapsUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s) {
+    return { empty: true, validUrl: true, isShortened: false, latitude: null, longitude: null };
+  }
+  let parsed;
+  try {
+    parsed = new URL(s);
+  } catch {
+    return { empty: false, validUrl: false, isShortened: false, latitude: null, longitude: null, error: 'Invalid Google Maps URL format.' };
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { empty: false, validUrl: false, isShortened: false, latitude: null, longitude: null, error: 'Google Maps URL must use http:// or https://.' };
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  if (SHORTENED_MAPS_HOSTS.has(host)) {
+    return { empty: false, validUrl: true, isShortened: true, latitude: null, longitude: null };
+  }
+
+  const patterns = [
+    /@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/,
+    /[?&](?:q|ll|query|destination|center)=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/,
+    /!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/,
+    /\/search\/(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/,
+  ];
+  for (const re of patterns) {
+    const m = s.match(re);
+    if (m) {
+      const lat = Number(m[1]);
+      const lng = Number(m[2]);
+      if (isValidCoordinatePair(lat, lng)) {
+        return { empty: false, validUrl: true, isShortened: false, latitude: Number(lat.toFixed(7)), longitude: Number(lng.toFixed(7)) };
+      }
+    }
+  }
+  return { empty: false, validUrl: true, isShortened: false, latitude: null, longitude: null };
+}
+
+function buildCanonicalMapsUrl(lat, lng) {
+  const nLat = Number(lat);
+  const nLng = Number(lng);
+  if (!isValidCoordinatePair(nLat, nLng)) return null;
+  return `https://www.google.com/maps/search/?api=1&query=${nLat.toFixed(7)},${nLng.toFixed(7)}`;
+}
 
 const ADDRESS_TYPE_ALIASES = Object.freeze({
   house: 'house',
@@ -176,6 +243,56 @@ function validateStructuredAddress(input = {}, { allowLegacyFallback = false } =
   const addressNotes = cleanOptionalText(input.addressNotes ?? input.address_notes, 1000);
   const onsiteContactName = cleanOptionalText(input.onsiteContactName ?? input.onsite_contact_name, 120);
   const googleMapsUrl = cleanOptionalText(input.googleMapsUrl ?? input.google_maps_url, 1000);
+  const parsedUrl = parseGoogleMapsUrl(googleMapsUrl);
+  if (!parsedUrl.validUrl) {
+    errors.googleMapsUrl = parsedUrl.error || 'Invalid Google Maps URL.';
+  }
+
+  const hasRawLat = input.latitude !== undefined && input.latitude !== null && String(input.latitude).trim() !== '';
+  const hasRawLng = input.longitude !== undefined && input.longitude !== null && String(input.longitude).trim() !== '';
+  let latitude = null;
+  let longitude = null;
+
+  if (hasRawLat !== hasRawLng) {
+    errors.coordinates = 'Both latitude and longitude must be supplied together.';
+  } else if (hasRawLat && hasRawLng) {
+    const nLat = Number(input.latitude);
+    const nLng = Number(input.longitude);
+    if (!Number.isFinite(nLat) || nLat < -90 || nLat > 90) {
+      errors.latitude = 'Latitude must be between -90 and +90.';
+    } else if (!Number.isFinite(nLng) || nLng < -180 || nLng > 180) {
+      errors.longitude = 'Longitude must be between -180 and +180.';
+    } else {
+      latitude = Number(nLat.toFixed(7));
+      longitude = Number(nLng.toFixed(7));
+    }
+  } else if (parsedUrl.latitude !== null && parsedUrl.longitude !== null) {
+    latitude = parsedUrl.latitude;
+    longitude = parsedUrl.longitude;
+  }
+
+  const rawSource = cleanOptionalText(input.locationSource ?? input.location_source, 30);
+  let locationSource = null;
+  if (rawSource) {
+    if (!VALID_LOCATION_SOURCES.has(rawSource)) {
+      errors.locationSource = 'Invalid location source.';
+    } else {
+      locationSource = rawSource;
+    }
+  } else if (latitude !== null && longitude !== null) {
+    locationSource = (parsedUrl.latitude !== null && !hasRawLat) ? 'maps_url' : 'manual_pin';
+  }
+
+  if (Object.keys(errors).length > 0) {
+    const firstMsg = Object.values(errors)[0];
+    return { valid: false, errors, message: firstMsg };
+  }
+
+  const resolvedMapsUrl = googleMapsUrl || (latitude !== null && longitude !== null ? buildCanonicalMapsUrl(latitude, longitude) : null);
+  const rawVerifiedAt = input.locationVerifiedAt ?? input.location_verified_at;
+  const locationVerifiedAt = latitude !== null && longitude !== null
+    ? (rawVerifiedAt || new Date().toISOString())
+    : null;
 
   const isLegacyOnly = Boolean(
     allowLegacyFallback && (!houseUnitDetails || !locality || !normalizedType)
@@ -201,15 +318,6 @@ function validateStructuredAddress(input = {}, { allowLegacyFallback = false } =
     };
   }
 
-  const latRaw = input.latitude;
-  const lngRaw = input.longitude;
-  const latitude = latRaw !== undefined && latRaw !== null && latRaw !== '' && Number.isFinite(Number(latRaw))
-    ? Number(latRaw)
-    : null;
-  const longitude = lngRaw !== undefined && lngRaw !== null && lngRaw !== '' && Number.isFinite(Number(lngRaw))
-    ? Number(lngRaw)
-    : null;
-
   return {
     valid: true,
     data: {
@@ -226,9 +334,11 @@ function validateStructuredAddress(input = {}, { allowLegacyFallback = false } =
       addressNotes,
       onsiteContactName,
       onsiteContactMobile,
-      googleMapsUrl,
+      googleMapsUrl: resolvedMapsUrl,
       latitude,
       longitude,
+      locationSource,
+      locationVerifiedAt,
       addressText,
       legacyAddressText: isLegacyOnly ? fallbackText : null,
       needsAddressReview: isLegacyOnly,
@@ -265,6 +375,8 @@ function buildAddressSnapshot(loc) {
     googleMapsUrl: loc.google_maps_url || loc.googleMapsUrl || null,
     latitude: loc.latitude != null ? Number(loc.latitude) : null,
     longitude: loc.longitude != null ? Number(loc.longitude) : null,
+    locationSource: loc.location_source || loc.locationSource || null,
+    locationVerifiedAt: loc.location_verified_at || loc.locationVerifiedAt || null,
     legacyAddressText: loc.legacy_address_text || loc.legacyAddressText || null,
     needsAddressReview: Boolean(loc.needs_address_review || loc.needsAddressReview),
     capturedAt: new Date().toISOString(),
@@ -294,6 +406,8 @@ function formatLocationRecord(loc) {
     onsiteContactName: loc.onsite_contact_name || null,
     onsiteContactMobile: loc.onsite_contact_mobile || null,
     legacyAddressText: loc.legacy_address_text || null,
+    locationSource: loc.location_source || null,
+    locationVerifiedAt: loc.location_verified_at || null,
     needsAddressReview: needsReview,
     isLegacyAddress: needsReview,
   };
@@ -303,6 +417,10 @@ module.exports = {
   ADDRESS_IDENTITIES,
   ADDRESS_TYPES,
   VALID_ADDRESS_TYPE_SET,
+  VALID_LOCATION_SOURCES,
+  isValidCoordinatePair,
+  parseGoogleMapsUrl,
+  buildCanonicalMapsUrl,
   normalizeAddressType,
   getAddressTypeLabel,
   composeAddressText,

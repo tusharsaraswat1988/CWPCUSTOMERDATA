@@ -67,3 +67,18 @@
   - Updated Service Location dropdown labels to show identity, address type, unit details, and locality.
 - **`staff-react/src/modules/JobsPage.jsx` & `TodayPage.jsx`:**
   - Upgraded job cards and next-stop cards to render full operational doorstep details (identity, type, unit, area, landmark, gate/entry instructions, parking, on-site contact).
+  - Updated Staff navigation (`resolveStaffNavUrl`) to navigate using confirmed `latitude`/`longitude` coordinates first, falling back to validated `googleMapsUrl`, and hiding the button when neither is present.
+
+---
+
+## 4. Interactive Map & Exact Location Picker (`migrations/084_address_v1_map_location.sql`, `AddressMapPicker.jsx`)
+
+- **Schema (`084_address_v1_map_location.sql`):** Added `location_verified_at` (`TIMESTAMPTZ`), `location_source` (`manual_pin | maps_url | current_location | imported`), and DB `CHECK` constraints enforcing paired lat/lng and valid ranges (`-90..90`, `-180..180`).
+- **Backend (`addressFoundationService.js`, `crmRouter.js`, `serviceLocationsRepo.js`, `serviceJobsRepo.js`, `dccDailyJobsRepo.js`, `staffPortalService.js`):**
+  - Added `parseGoogleMapsUrl`, `buildCanonicalMapsUrl`, and `isValidCoordinatePair`.
+  - Added `GET /api/v1/crm/locations/map-config` and server-proxied `GET /api/v1/crm/locations/geocode`.
+  - Resolved `latitude` and `longitude` from `address_snapshot` on frozen jobs and exposed them to Staff PWA.
+- **UI (`admin-react/src/components/AddressMapPicker.jsx`, `CustomerAddressForm.jsx`):**
+  - Retained `Google Maps Link` input alongside a compact `AddressMapPreview` card and `Select Exact Location` action.
+  - Built responsive `AddressMapPickerDialog` with Google Maps JS API, search bar, `My Location`, Map/Satellite toggle, click-to-place & draggable marker, and lat/lng preview.
+  - Implemented bidirectional sync (URL -> Map, Map -> Canonical URL, shortened URL notice, URL/pin mismatch warning, and address-text-changed pin review prompt).

@@ -12,7 +12,8 @@
 - **After:**
   - **Data Model (`083_customer_address_foundation_v1.sql`):** Extended `public.service_locations` with `house_unit_details`, `locality`, optional structured fields (`building_society`, `street_road`, `landmark`, `gate_entry_instructions`, `address_notes`, `onsite_contact_name`, `onsite_contact_mobile`), and legacy compatibility columns (`legacy_address_text`, `needs_address_review`). Added `address_snapshot JSONB` to `bookings`, `service_jobs`, and `dcc_daily_jobs`.
   - **API & Domain (`addressFoundationService.js`, `crmRouter.js`, `adminService.js`, `serviceLocationsRepo.js`):** Enforced 4 mandatory fields (`label`, `addressType`, `houseUnitDetails`, `locality`) with PIN code explicitly non-mandatory, duplicate active address guard, cross-customer IDOR protection, and non-authoritative locality autocomplete.
-  - **UI (`CustomerAddressForm.jsx`, `CustomerFormDialog.jsx`, `CustomerProfileDrawer.jsx`, `BookingsPage.jsx`, Staff `JobsPage.jsx` & `TodayPage.jsx`):** Delivered type-aware smart address form, expandable optional details, multi-address management, and full doorstep operational display for Staff PWA.
+  - **UI (`CustomerAddressForm.jsx`, `AddressMapPicker.jsx`, `CustomerFormDialog.jsx`, `CustomerProfileDrawer.jsx`, `BookingsPage.jsx`, Staff `JobsPage.jsx` & `TodayPage.jsx`):** Delivered type-aware smart address form, expandable optional details, multi-address management, compact Google Maps URL + interactive map preview, expanded Map Picker dialog (search, draggable marker, Map/Satellite toggle, My Location, bidirectional URL/pin sync), and Staff PWA coordinate-first navigation.
+  - **Migrations:** `083_customer_address_foundation_v1.sql` and `084_address_v1_map_location.sql` applied cleanly on DB-DEV.
 
 ## 2. Legacy Compatibility & Billing Separation
 

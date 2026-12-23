@@ -26,7 +26,8 @@ const JOB_LOCATION_SELECT = `
   CASE WHEN j.status IN ${JOB_FROZEN_STATUSES} AND j.address_snapshot IS NOT NULL THEN COALESCE(j.address_snapshot->>'addressTextHi', loc.address_text_hi) ELSE loc.address_text_hi END AS address_text_hi,
   CASE WHEN j.status IN ${JOB_FROZEN_STATUSES} AND j.address_snapshot IS NOT NULL THEN COALESCE(j.address_snapshot->>'googleMapsUrl', loc.google_maps_url) ELSE loc.google_maps_url END AS google_maps_url,
   CASE WHEN j.status IN ${JOB_FROZEN_STATUSES} AND j.address_snapshot IS NOT NULL THEN COALESCE(j.address_snapshot->>'parkingDetails', loc.parking_details) ELSE loc.parking_details END AS parking_details,
-  loc.latitude, loc.longitude
+  CASE WHEN j.status IN ${JOB_FROZEN_STATUSES} AND j.address_snapshot IS NOT NULL AND (j.address_snapshot->>'latitude') IS NOT NULL THEN (j.address_snapshot->>'latitude')::numeric ELSE loc.latitude END AS latitude,
+  CASE WHEN j.status IN ${JOB_FROZEN_STATUSES} AND j.address_snapshot IS NOT NULL AND (j.address_snapshot->>'longitude') IS NOT NULL THEN (j.address_snapshot->>'longitude')::numeric ELSE loc.longitude END AS longitude
 `;
 
 const NON_DCC_CATEGORIES = ['car_wash', 'solar', 'detailing'];

@@ -30,6 +30,28 @@ const NON_DCC_CAPABILITIES = new Set([
   'exterior_detailing',
 ]);
 
+function resolveStaffNavUrl(job) {
+  if (!job) return null;
+  const lat = job.latitude != null && job.latitude !== '' ? Number(job.latitude) : null;
+  const lng = job.longitude != null && job.longitude !== '' ? Number(job.longitude) : null;
+  if (
+    lat !== null &&
+    lng !== null &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180
+  ) {
+    return `https://www.google.com/maps/dir/?api=1&destination=${lat.toFixed(7)},${lng.toFixed(7)}`;
+  }
+  if (job.googleMapsUrl && /^https?:\/\//i.test(String(job.googleMapsUrl).trim())) {
+    return String(job.googleMapsUrl).trim();
+  }
+  return null;
+}
+
 function renderStaffAddressBlock(job) {
   const hasStructured = Boolean(job.houseUnitDetails || job.locality);
   const header = [job.locationLabel || 'Home', job.addressTypeLabel].filter(Boolean).join(' · ');
@@ -966,11 +988,14 @@ export default function JobsPage() {
                         <Button variant="secondary" size="md" icon="call" aria-label="Call customer" />
                       </a>
                     )}
-                    {job.googleMapsUrl && /^https?:\/\//i.test(job.googleMapsUrl) && (
-                      <a href={job.googleMapsUrl} target="_blank" rel="noopener noreferrer">
-                        <Button variant="secondary" size="md" icon="directions" aria-label="Open map" />
-                      </a>
-                    )}
+                    {(() => {
+                      const navUrl = resolveStaffNavUrl(job);
+                      return navUrl ? (
+                        <a href={navUrl} target="_blank" rel="noopener noreferrer">
+                          <Button variant="secondary" size="md" icon="directions" aria-label="Navigate to service location" />
+                        </a>
+                      ) : null;
+                    })()}
                   </div>
                 </Card>
               );
@@ -1119,11 +1144,14 @@ export default function JobsPage() {
                         <Button variant="secondary" size="md" icon="call" aria-label="Call customer" />
                       </a>
                     )}
-                    {job.googleMapsUrl && /^https?:\/\//i.test(job.googleMapsUrl) && (
-                      <a href={job.googleMapsUrl} target="_blank" rel="noopener noreferrer">
-                        <Button variant="secondary" size="md" icon="directions" aria-label="Open map" />
-                      </a>
-                    )}
+                    {(() => {
+                      const navUrl = resolveStaffNavUrl(job);
+                      return navUrl ? (
+                        <a href={navUrl} target="_blank" rel="noopener noreferrer">
+                          <Button variant="secondary" size="md" icon="directions" aria-label="Navigate to service location" />
+                        </a>
+                      ) : null;
+                    })()}
                   </div>
                 )}
               </Card>

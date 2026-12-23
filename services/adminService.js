@@ -602,6 +602,8 @@ async function hydrateCustomerRows(customers, { category = null, staffId = null 
         googleMapsUrl: l.google_maps_url || '',
         latitude: l.latitude != null ? parseFloat(l.latitude) : null,
         longitude: l.longitude != null ? parseFloat(l.longitude) : null,
+        locationSource: l.location_source || null,
+        locationVerifiedAt: l.location_verified_at || null,
         parkingDetails: l.parking_details || '',
         isPrimary: Boolean(l.is_primary)
       })),
@@ -1068,6 +1070,8 @@ async function saveCustomer(custData, adminUser = 'admin') {
           googleMapsUrl: mUrl,
           latitude: lat,
           longitude: lng,
+          locationSource: vData.locationSource || (lat != null && lng != null ? 'maps_url' : null),
+          locationVerifiedAt: vData.locationVerifiedAt || (lat != null && lng != null ? new Date().toISOString() : null),
           parkingDetails: vData.parkingDetails,
           cityId: item.cityId || item.city_id || custData.cityId || custData.city_id || null,
           zoneId: item.zoneId || item.zone_id || custData.zoneId || custData.zone_id || null,

@@ -506,6 +506,51 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
     return sendSuccess(res, { localities });
   }
 
+  // GET /api/v1/crm/locations/map-config
+  if (method === 'GET' && subPath === '/locations/map-config') {
+    orgScopeService.assertPermission(scope, 'crm.customers.read');
+    const apiKey = String(process.env.GOOGLE_MAPS_API_KEY || '').trim();
+    return sendSuccess(res, {
+      provider: apiKey ? 'google_maps' : 'manual',
+      googleMapsEnabled: Boolean(apiKey),
+      googleMapsApiKey: apiKey || null
+    });
+  }
+
+  // GET /api/v1/crm/locations/geocode?q=...
+  if (method === 'GET' && subPath === '/locations/geocode') {
+    orgScopeService.assertPermission(scope, 'crm.customers.read');
+    const q = String(urlObj.searchParams.get('q') || '').trim();
+    if (!q || q.length < 2) {
+      return sendSuccess(res, { results: [], geocodeEnabled: Boolean(process.env.GOOGLE_MAPS_API_KEY) });
+    }
+    const apiKey = String(process.env.GOOGLE_MAPS_API_KEY || '').trim();
+    if (!apiKey) {
+      return sendSuccess(res, { results: [], geocodeEnabled: false });
+    }
+    try {
+      const geoRes = await fetch(
+        `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(q)}&region=in&key=${encodeURIComponent(apiKey)}`
+      );
+      const geoJson = await geoRes.json();
+      const results = Array.isArray(geoJson?.results)
+        ? geoJson.results.slice(0, 5).map((item) => ({
+            formattedAddress: item.formatted_address,
+            latitude: item.geometry?.location?.lat ?? null,
+            longitude: item.geometry?.location?.lng ?? null,
+            placeId: item.place_id || null
+          })).filter((r) => r.latitude !== null && r.longitude !== null)
+        : [];
+      return sendSuccess(res, {
+        geocodeEnabled: true,
+        status: geoJson?.status || 'UNKNOWN',
+        results
+      });
+    } catch (err) {
+      return sendSuccess(res, { geocodeEnabled: true, results: [], error: 'Geocoding lookup failed' });
+    }
+  }
+
   // GET /api/v1/crm/customers/:id/locations
   const custLocListMatch = subPath.match(/^\/customers\/([^/]+)\/locations$/);
   if (method === 'GET' && custLocListMatch) {
@@ -611,6 +656,8 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
         googleMapsUrl: vData.googleMapsUrl,
         latitude: vData.latitude,
         longitude: vData.longitude,
+        locationSource: vData.locationSource,
+        locationVerifiedAt: vData.locationVerifiedAt,
         cityId: vData.cityId !== undefined ? vData.cityId : undefined,
         zoneId: vData.zoneId !== undefined ? vData.zoneId : undefined,
         isPrimary: d.isPrimary ?? d.is_primary
@@ -651,6 +698,8 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
         googleMapsUrl: vData.googleMapsUrl,
         latitude: vData.latitude,
         longitude: vData.longitude,
+        locationSource: vData.locationSource,
+        locationVerifiedAt: vData.locationVerifiedAt,
         cityId: vData.cityId || cust.city_id || null,
         zoneId: vData.zoneId || cust.zone_id || null,
         isPrimary: vData.isPrimary

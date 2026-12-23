@@ -85,14 +85,48 @@ async function run() {
     const pinRequiredCount = await page.locator('label:has-text("PIN")').count();
     assert.strictEqual(pinRequiredCount, 0, 'PIN code must not appear as a required field');
 
-    // 5. Create Customer with Home + Office addresses (no PIN code)
+    // 5. Test Interactive Map & Bidirectional URL/Pin Synchronization
+    const mapsInput = page.locator('input[placeholder*="Paste https://maps.google.com"]');
+
+    // 5a. Shortened URL notice
+    await mapsInput.fill('https://maps.app.goo.gl/TestShortUrl123');
+    await page.waitForSelector('text=Shortened Google Maps URLs cannot be parsed automatically');
+
+    // 5b. Valid coordinate URL -> preview updates
+    await mapsInput.fill('https://www.google.com/maps/@25.2801234,82.9912345,17z');
+    await page.waitForSelector('text=Map Location Confirmed');
+    await page.waitForSelector('text=Lat: 25.280123, Lng: 82.991235');
+
+    // 5c. Open Expanded Map Picker Dialog, Search & Confirm
+    await page.locator('button:has-text("Adjust Exact Location")').click();
+    await page.waitForSelector('text=Select Exact Service Location');
+    await page.locator('input[aria-label="Search location on map"]').fill('Lanka, Varanasi');
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    await page.waitForTimeout(1200);
+    await page.screenshot({ path: 'C:/Users/ishit/.gemini/antigravity/brain/3cd2fb28-7a7b-4a8d-a08a-2253d2760872/screenshots/desktop_map_picker_dialog.png' });
+    await page.locator('button:has-text("Confirm Location")').click();
+    await page.waitForSelector('text=manual pin', { timeout: 5000 });
+    const autoUrl = await mapsInput.inputValue();
+    assert.ok(autoUrl.includes('https://www.google.com/maps/search/?api=1&query='), `Expected canonical URL, got: ${autoUrl}`);
+
+    // 5d. Mismatch warning when pasting a distant URL after manual pin
+    await mapsInput.fill('https://www.google.com/maps/@26.8523456,80.9462100,17z');
+    await page.waitForSelector('text=differ from your pinned location');
+    await page.locator('button:has-text("Keep Selected Pin")').click();
+
+    // 5e. Create Customer with Home + Office addresses (no PIN code)
     const testPhone = '95' + Math.floor(10000000 + Math.random() * 90000000);
     await page.fill('input[placeholder*="full name"], input[placeholder*="Customer Name"], input[placeholder*="e.g. Rajesh"]', 'Browser QA Customer');
     await page.fill('input[type="tel"]', testPhone);
 
-    await page.click('label:has-text("Flat / Apartment")');
+    await page.locator('[aria-label="Address Type"]').first().locator('label:has-text("Flat / Apartment")').click();
     await page.fill('input[placeholder*="Flat 302"]', 'Flat 405, Tower A');
     await page.fill('input[placeholder*="Lanka, Sigra"]', 'Lanka');
+    // 5f. Address text changed after pin -> review notice appears
+    await page.waitForSelector('text=Address text changed after map pin was set');
+    await page.locator('button:has-text("Keep Existing Pin")').click();
+
+    await page.screenshot({ path: 'C:/Users/ishit/.gemini/antigravity/brain/3cd2fb28-7a7b-4a8d-a08a-2253d2760872/screenshots/desktop_address_map_preview.png' });
 
     // Expand Additional Address Details and add Landmark
     await page.click('summary:has-text("Additional Address Details")');
@@ -117,11 +151,19 @@ async function run() {
     assert.ok(createdCustomerId, 'Created customer ID must be returned');
     console.log('PASS E2E 3: Customer created via UI with Home + Office addresses and no PIN code.');
 
-    // 6. Verify mobile viewport (390x844) on Admin Portal & Staff PWA
+    // 6. Verify mobile viewport (390x844) on Admin Portal (including Map Picker Dialog) & Staff PWA
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${BASE_URL}/admin/customers`, { waitUntil: 'networkidle' });
     const overflowAdmin = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 4);
     assert.strictEqual(overflowAdmin, false, 'Admin Customers page should not overflow horizontally on 390px mobile');
+    await page.click('button:has-text("Add Customer")');
+    await page.waitForSelector('button:has-text("Select Exact Location")');
+    await page.click('button:has-text("Select Exact Location")');
+    await page.waitForSelector('text=Select Exact Service Location');
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: 'C:/Users/ishit/.gemini/antigravity/brain/3cd2fb28-7a7b-4a8d-a08a-2253d2760872/screenshots/mobile_map_picker_dialog.png' });
+    const overflowMobileMap = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 4);
+    assert.strictEqual(overflowMobileMap, false, 'Mobile Map Picker dialog should not overflow horizontally');
 
     const staffContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const staffPage = await staffContext.newPage();

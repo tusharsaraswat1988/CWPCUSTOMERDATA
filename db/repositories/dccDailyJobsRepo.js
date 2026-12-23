@@ -227,7 +227,8 @@ async function findByStaffAndDate(staffId, istDate = null, client = null) {
             CASE WHEN dj.status IN ('completed', 'car_not_available', 'missed') AND dj.address_snapshot IS NOT NULL THEN COALESCE(dj.address_snapshot->>'addressTextHi', loc.address_text_hi) ELSE loc.address_text_hi END AS address_text_hi,
             CASE WHEN dj.status IN ('completed', 'car_not_available', 'missed') AND dj.address_snapshot IS NOT NULL THEN COALESCE(dj.address_snapshot->>'googleMapsUrl', loc.google_maps_url) ELSE loc.google_maps_url END AS google_maps_url,
             CASE WHEN dj.status IN ('completed', 'car_not_available', 'missed') AND dj.address_snapshot IS NOT NULL THEN COALESCE(dj.address_snapshot->>'parkingDetails', loc.parking_details) ELSE loc.parking_details END AS parking_details,
-            loc.latitude, loc.longitude,
+            CASE WHEN dj.status IN ('completed', 'car_not_available', 'missed') AND dj.address_snapshot IS NOT NULL AND (dj.address_snapshot->>'latitude') IS NOT NULL THEN (dj.address_snapshot->>'latitude')::numeric ELSE loc.latitude END AS latitude,
+            CASE WHEN dj.status IN ('completed', 'car_not_available', 'missed') AND dj.address_snapshot IS NOT NULL AND (dj.address_snapshot->>'longitude') IS NOT NULL THEN (dj.address_snapshot->>'longitude')::numeric ELSE loc.longitude END AS longitude,
             rs.sequence_order,
             r.name AS route_name,
             p.name AS package_name
