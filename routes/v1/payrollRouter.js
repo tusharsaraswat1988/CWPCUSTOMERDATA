@@ -44,7 +44,7 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
     const businessUnitId = query && query.get('businessUnitId');
     if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
     if (usePg) {
-      const rules = await wfPg.listCompensationConfigs({ businessUnitId, staffId: query && query.get('staffId') });
+      const rules = await wfPg.listCompensationConfigs({ businessUnitId, staffId: query && query.get('staffId'), scope });
       return sendSuccess(res, { rules, persistenceMode: 'postgresql' });
     }
     const rules = comp.listRules({
@@ -88,7 +88,7 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
     const businessUnitId = query && query.get('businessUnitId');
     if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
     if (usePg) {
-      const events = await wfPg.listCompensationAuditEventsPg({ businessUnitId });
+      const events = await wfPg.listCompensationAuditEventsPg({ businessUnitId, scope });
       return sendSuccess(res, { events, persistenceMode: 'postgresql' });
     }
     const events = comp.listAuditEvents({ businessUnitId, scope });
@@ -288,7 +288,7 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
     const businessUnitId = query && query.get('businessUnitId');
     if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
     if (usePg) {
-      const runs = await wfPg.listPayrollRunsPg({ businessUnitId });
+      const runs = await wfPg.listPayrollRunsPg({ businessUnitId, scope });
       return sendSuccess(res, { runs, persistenceMode: 'postgresql' });
     }
     const runs = payroll.listRuns({ businessUnitId, scope });
@@ -314,6 +314,9 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
     if (usePg) {
       const run = await wfPg.getPayrollRunSummaryPg(runId);
       orgScopeService.assertBusinessUnitAccess(scope, run.businessUnitId);
+      if (scope.role === 'city_manager' && run.cityId) {
+        orgScopeService.assertCityAccess(scope, run.cityId, run.businessUnitId);
+      }
       return sendSuccess(res, { run, persistenceMode: 'postgresql' });
     }
     const run = payroll.getRunSummary(runId, { scope });
@@ -437,6 +440,7 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
         businessUnitId: query && query.get('businessUnitId'),
         staffId: query && query.get('staffId'),
         status: query && query.get('status'),
+        scope,
       });
       return sendSuccess(res, { advances, persistenceMode: 'postgresql' });
     }
@@ -497,6 +501,7 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
         staffId: query && query.get('staffId'),
         startDate: query && query.get('startDate'),
         endDate: query && query.get('endDate'),
+        scope,
       });
       return sendSuccess(res, { overrides, persistenceMode: 'postgresql' });
     }

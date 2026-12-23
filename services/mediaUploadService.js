@@ -128,6 +128,7 @@ async function uploadJobProofPhotoList(payload, existingUrls = [], maxPhotos = 2
 
 module.exports = {
   UPLOADS_DIR,
+  cloudinary,
   isCloudinaryConfigured,
   saveLocalUpload,
   uploadToCloudinary,

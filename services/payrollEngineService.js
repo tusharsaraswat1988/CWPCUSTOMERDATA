@@ -268,7 +268,7 @@ function createPayrollEngineService({
     }
 
     return withRunLock(payrollRunId, () => {
-      if (['finalized', 'partially_settled', 'settled', 'reversed'].includes(run.status)) {
+      if (['pending_approval', 'approved', 'finalized', 'partially_settled', 'settled', 'reversed'].includes(run.status)) {
         throw createPayrollError(`Cannot recalculate ${run.status} payroll run`, 409, 'PAYROLL_IMMUTABLE');
       }
 

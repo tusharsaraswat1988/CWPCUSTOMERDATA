@@ -13,6 +13,8 @@ const indicService = require('./indicTransliterateService');
 const bilingualSearchService = require('./bilingualSearchService');
 const bookingService = require('./bookingService');
 const mediaSecurityService = require('./mediaSecurityService');
+const mediaUploadService = require('./mediaUploadService');
+const orgScopeService = require('./orgScopeService');
 const {
   normalizeIndianMobile,
   isValidIndianMobile,
@@ -2466,15 +2468,87 @@ async function saveStaffMember({
   emergencyContactPhone,
   emergency_contact_phone,
   emergencyContactRelation,
-  emergency_contact_relation
-}, adminUser = 'admin') {
+  emergency_contact_relation,
+  aadhar,
+  aadharNumber,
+  aadhar_number,
+  pan,
+  panNumber,
+  pan_number,
+  drivingLicense,
+  drivingLicenseNumber,
+  driving_license_number,
+  aadharFile,
+  aadharFrontObj,
+  aadhaarBackFile,
+  aadharBackObj,
+  panFile,
+  panCardObj,
+  drivingLicenseFile,
+  drivingLicenseObj,
+  bankPassbookFile,
+  bankPassbookObj
+}, adminUserInput = 'admin') {
   if (!name || !name.trim()) {
     return { success: false, error: 'Staff name is required.' };
   }
 
+  const adminActor = typeof adminUserInput === 'object' && adminUserInput !== null
+    ? (adminUserInput.username || adminUserInput.adminUsername || adminUserInput.adminId || 'admin')
+    : (adminUserInput || 'admin');
+  const adminMeta = typeof adminUserInput === 'object' && adminUserInput !== null
+    ? adminUserInput
+    : { adminId: null, username: adminActor };
+
+  const rawKycFileInputs = {
+    aadhaarFront: aadharFrontObj || aadharFile || null,
+    aadhaarBack: aadharBackObj || aadhaarBackFile || null,
+    panCard: panCardObj || panFile || null,
+    drivingLicense: drivingLicenseObj || drivingLicenseFile || null,
+    bankPassbook: bankPassbookObj || bankPassbookFile || null
+  };
+  const pendingKycUploads = [];
+  for (const [docKey, rawFile] of Object.entries(rawKycFileInputs)) {
+    if (!rawFile) continue;
+    const normalizedPayload = typeof rawFile === 'string'
+      ? rawFile
+      : {
+          base64: rawFile.base64 || rawFile.dataUrl || '',
+          mimeType: rawFile.mimeType || rawFile.type || ''
+        };
+    const check = mediaSecurityService.validateUploadPayload(normalizedPayload, { allowPdf: true });
+    if (!check.valid) {
+      return { success: false, statusCode: 400, error: `${docKey}: ${check.error}` };
+    }
+    pendingKycUploads.push({ docKey, payload: normalizedPayload });
+  }
+  if (pendingKycUploads.length > 0 && !mediaUploadService.isCloudinaryConfigured()) {
+    return {
+      success: false,
+      statusCode: 503,
+      error: 'Private KYC storage (Cloudinary) is not configured on the server.'
+    };
+  }
+
+  const rawAadhar = aadhar_number !== undefined ? aadhar_number : (aadharNumber !== undefined ? aadharNumber : aadhar);
+  const effAadhar = rawAadhar !== undefined && rawAadhar !== null && String(rawAadhar).trim() !== ''
+    ? String(rawAadhar).trim()
+    : undefined;
+  const rawPan = pan_number !== undefined ? pan_number : (panNumber !== undefined ? panNumber : pan);
+  const effPan = rawPan !== undefined && rawPan !== null && String(rawPan).trim() !== ''
+    ? String(rawPan).trim().toUpperCase()
+    : undefined;
+  const rawDl = driving_license_number !== undefined
+    ? driving_license_number
+    : (drivingLicenseNumber !== undefined ? drivingLicenseNumber : drivingLicense);
+  const effDl = rawDl !== undefined && rawDl !== null && String(rawDl).trim() !== ''
+    ? String(rawDl).trim().toUpperCase()
+    : undefined;
+
   const codeInput = (id || staffCode || staffId || '').toString().trim();
 
-  return db.withTransaction(async (client) => {
+  let replacedAssets = [];
+  const txResult = await db.withTransaction(async (client) => {
     let staff = null;
     let isNew = false;
 
@@ -2795,7 +2869,10 @@ async function saveStaffMember({
         emergencyContactPhone: effEmgPhone !== undefined ? effEmgPhone : null,
         emergencyContactRelation: effEmgRel !== undefined ? effEmgRel : null,
         shiftStartTime: effShiftStart !== undefined ? effShiftStart : null,
-        shiftEndTime: effShiftEnd !== undefined ? effShiftEnd : null
+        shiftEndTime: effShiftEnd !== undefined ? effShiftEnd : null,
+        aadharNumber: effAadhar !== undefined ? effAadhar : null,
+        panNumber: effPan !== undefined ? effPan : null,
+        drivingLicenseNumber: effDl !== undefined ? effDl : null
       }, client);
     } else {
       const updateData = {
@@ -2827,8 +2904,26 @@ async function saveStaffMember({
       if (effEmgRel !== undefined) updateData.emergencyContactRelation = effEmgRel;
       if (effShiftStart !== undefined) updateData.shiftStartTime = effShiftStart;
       if (effShiftEnd !== undefined) updateData.shiftEndTime = effShiftEnd;
+      if (effAadhar !== undefined) updateData.aadharNumber = effAadhar;
+      if (effPan !== undefined) updateData.panNumber = effPan;
+      if (effDl !== undefined) updateData.drivingLicenseNumber = effDl;
 
       staff = await repos.staff.updateStaff(staff.id, updateData, client);
+    }
+
+    if (pendingKycUploads.length > 0) {
+      const uploadedFilesMap = {};
+      for (const item of pendingKycUploads) {
+        const up = await mediaSecurityService.uploadPrivateKycAsset(
+          mediaUploadService.cloudinary,
+          item.payload,
+          { staffId: staff.staff_code || staff.id, docType: item.docKey, adminUser: adminMeta }
+        );
+        uploadedFilesMap[up.docKey] = up.meta;
+      }
+      const merged = mediaSecurityService.mergeStaffDocumentsJson(staff.documents, uploadedFilesMap);
+      replacedAssets = merged.replacedAssets || [];
+      staff = await repos.staff.updateStaff(staff.id, { documents: merged.documents }, client);
     }
 
     // Update PIN if provided and valid (4-6 digits)
@@ -2845,13 +2940,13 @@ async function saveStaffMember({
     let sessionsRevoked = false;
     if (!isNew && staff && staff.id) {
       if (!isNowActive || deactivated) {
-        await authService.revokeAllStaffSessions(staff.id, `deactivated_by_${adminUser}`, client);
+        await authService.revokeAllStaffSessions(staff.id, `deactivated_by_${adminActor}`, client);
         sessionsRevoked = true;
       } else if (pinUpdated) {
-        await authService.revokeAllStaffSessions(staff.id, `pin_updated_by_${adminUser}`, client);
+        await authService.revokeAllStaffSessions(staff.id, `pin_updated_by_${adminActor}`, client);
         sessionsRevoked = true;
       } else if (phoneChanged) {
-        await authService.revokeAllStaffSessions(staff.id, `phone_updated_by_${adminUser}`, client);
+        await authService.revokeAllStaffSessions(staff.id, `phone_updated_by_${adminActor}`, client);
         sessionsRevoked = true;
       }
     }
@@ -2860,7 +2955,7 @@ async function saveStaffMember({
       entityType: 'staff',
       entityId: staff.id,
       action: isNew ? 'create' : 'update',
-      changedBy: adminUser,
+      changedBy: adminActor,
       beforeState: beforeSnapshot,
       afterState: {
         staffCode: staff.staff_code,
@@ -2880,18 +2975,161 @@ async function saveStaffMember({
       }
     }, client);
 
+    const kycSummary = mediaSecurityService.buildMaskedKycSummary(staff);
+    const {
+      aadhar_number: _rawAadhar,
+      pan_number: _rawPan,
+      driving_license_number: _rawDl,
+      documents: _rawDocs,
+      ...safeStaff
+    } = staff;
+
     return {
       success: true,
       staffId: staff.id,
       staffCode: staff.staff_code,
       sessionsRevoked,
       staff: {
-        ...staff,
+        ...safeStaff,
+        ...kycSummary,
         hasPin: true
       },
       message: `Staff member ${staff.name} saved successfully.`
     };
   });
+
+  if (replacedAssets.length > 0) {
+    Promise.all(
+      replacedAssets.map((a) => mediaSecurityService.deletePrivateKycAsset(mediaUploadService.cloudinary, a))
+    ).catch(() => null);
+  }
+  return txResult;
+}
+
+const KYC_UPLOAD_DOC_MAP = {
+  aadhaar: { canonicalKey: 'aadhaarFront', numberField: 'aadharNumber' },
+  aadhar: { canonicalKey: 'aadhaarFront', numberField: 'aadharNumber' },
+  aadhaarfront: { canonicalKey: 'aadhaarFront', numberField: 'aadharNumber' },
+  aadharfront: { canonicalKey: 'aadhaarFront', numberField: 'aadharNumber' },
+  aadhaarback: { canonicalKey: 'aadhaarBack', numberField: null },
+  aadharback: { canonicalKey: 'aadhaarBack', numberField: null },
+  pan: { canonicalKey: 'panCard', numberField: 'panNumber' },
+  pancard: { canonicalKey: 'panCard', numberField: 'panNumber' },
+  drivinglicense: { canonicalKey: 'drivingLicense', numberField: 'drivingLicenseNumber' },
+  driving_license: { canonicalKey: 'drivingLicense', numberField: 'drivingLicenseNumber' },
+  bankpassbook: { canonicalKey: 'bankPassbook', numberField: null },
+  bank_passbook: { canonicalKey: 'bankPassbook', numberField: null }
+};
+
+async function uploadStaffKycDocument({
+  staffId,
+  docType,
+  docNumber = null,
+  filePayload,
+  adminUser = 'admin',
+  scope = null,
+  cloudinaryClient = null
+} = {}) {
+  const mapping = KYC_UPLOAD_DOC_MAP[String(docType || '').trim().toLowerCase()];
+  if (!mapping) {
+    return { success: false, statusCode: 400, error: `Unsupported KYC document type: ${docType}` };
+  }
+
+  const normalizedPayload = typeof filePayload === 'string'
+    ? filePayload
+    : (filePayload && typeof filePayload === 'object'
+        ? {
+            base64: filePayload.base64 || filePayload.dataUrl || '',
+            mimeType: filePayload.mimeType || filePayload.type || ''
+          }
+        : null);
+  const check = mediaSecurityService.validateUploadPayload(normalizedPayload, { allowPdf: true });
+  if (!check.valid) {
+    return { success: false, statusCode: 400, error: check.error };
+  }
+
+  const activeCloudinary = cloudinaryClient || (mediaUploadService.isCloudinaryConfigured() ? mediaUploadService.cloudinary : null);
+  if (!activeCloudinary) {
+    return {
+      success: false,
+      statusCode: 503,
+      error: 'Private KYC storage (Cloudinary) is not configured on the server.'
+    };
+  }
+
+  const adminActor = typeof adminUser === 'object' && adminUser !== null
+    ? (adminUser.username || adminUser.adminUsername || adminUser.adminId || 'admin')
+    : (adminUser || 'admin');
+  const adminMeta = typeof adminUser === 'object' && adminUser !== null
+    ? adminUser
+    : { adminId: null, username: adminActor };
+
+  let staff = null;
+  const targetRef = String(staffId || '').trim();
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}/i.test(targetRef)) {
+    staff = await repos.staff.findById(targetRef);
+  }
+  if (!staff) {
+    staff = await repos.staff.findByStaffCode(targetRef);
+  }
+  if (!staff) {
+    return { success: false, statusCode: 404, error: 'Staff member not found.' };
+  }
+
+  if (scope && !scope.isSuperadmin) {
+    if (staff.business_unit_id) orgScopeService.assertBusinessUnitAccess(scope, staff.business_unit_id);
+    if (scope.role === 'city_manager' && staff.city_id) orgScopeService.assertCityAccess(scope, staff.city_id, staff.business_unit_id || null);
+    if (scope.role === 'supervisor' && staff.zone_id) orgScopeService.assertZoneAccess(scope, staff.zone_id);
+  }
+
+  const uploaded = await mediaSecurityService.uploadPrivateKycAsset(
+    activeCloudinary,
+    normalizedPayload,
+    { staffId: staff.staff_code || staff.id, docType: mapping.canonicalKey, adminUser: adminMeta }
+  );
+
+  let replacedAssets = [];
+  const updatedStaff = await db.withTransaction(async (client) => {
+    const fresh = await repos.staff.findById(staff.id, client);
+    const merged = mediaSecurityService.mergeStaffDocumentsJson(fresh?.documents || staff.documents, {
+      [uploaded.docKey]: uploaded.meta
+    });
+    replacedAssets = merged.replacedAssets || [];
+
+    const patch = { documents: merged.documents };
+    if (mapping.numberField && docNumber && String(docNumber).trim()) {
+      patch[mapping.numberField] = String(docNumber).trim();
+    }
+    const saved = await repos.staff.updateStaff(staff.id, patch, client);
+
+    await repos.auditLogs.logChange({
+      entityType: 'staff_kyc',
+      entityId: staff.id,
+      action: 'kyc_document_uploaded',
+      changedBy: adminActor,
+      afterState: {
+        docType: uploaded.docKey,
+        format: uploaded.meta.format,
+        byteSize: uploaded.meta.byteSize
+      }
+    }, client);
+
+    return saved;
+  });
+
+  if (replacedAssets.length > 0) {
+    Promise.all(
+      replacedAssets.map((a) => mediaSecurityService.deletePrivateKycAsset(activeCloudinary, a))
+    ).catch(() => null);
+  }
+
+  const kycSummary = mediaSecurityService.buildMaskedKycSummary(updatedStaff);
+  return {
+    success: true,
+    docType: uploaded.docKey,
+    kycSummary,
+    message: 'KYC document uploaded securely.'
+  };
 }
 
 /**
@@ -4155,6 +4393,7 @@ module.exports = {
   archiveCustomer,
   getStaffList,
   saveStaffMember,
+  uploadStaffKycDocument,
   deleteStaffMember,
   toggleStaffActive,
   calculateConsecutiveTimes,

@@ -12,6 +12,7 @@ import {
   Textarea,
   useToast,
 } from '../components/ui';
+import { KycFileDropBox } from './StaffKycPanel';
 
 const WEEKLY_OFF_OPTIONS = [
   { value: '', label: 'No fixed weekly off' },
@@ -39,37 +40,6 @@ const EMPLOYMENT_STATUS_OPTIONS = [
   { value: 'suspended', label: 'Suspended' },
   { value: 'terminated', label: 'Terminated' },
 ];
-
-const ALLOWED_KYC_MIME = new Set([
-  'image/jpeg',
-  'image/png',
-  'image/webp',
-  'application/pdf',
-]);
-const MAX_KYC_BYTES = 5 * 1024 * 1024;
-
-function readFileAsUploadPayload(file) {
-  return new Promise((resolve, reject) => {
-    if (!file) return resolve(null);
-    if (!ALLOWED_KYC_MIME.has(file.type)) {
-      return reject(new Error('Unsupported file type. Allowed: JPEG, PNG, WEBP, PDF.'));
-    }
-    if (file.size > MAX_KYC_BYTES) {
-      return reject(new Error('File size exceeds 5 MB limit.'));
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      resolve({
-        name: file.name,
-        type: file.type,
-        size: file.size,
-        dataUrl: reader.result,
-      });
-    };
-    reader.onerror = () => reject(new Error('Failed to read selected file.'));
-    reader.readAsDataURL(file);
-  });
-}
 
 function buildInitialForm(staff) {
   if (!staff) {
@@ -104,8 +74,10 @@ function buildInitialForm(staff) {
       panNumber: '',
       drivingLicenseNumber: '',
       aadharFile: null,
+      aadhaarBackFile: null,
       panFile: null,
       drivingLicenseFile: null,
+      bankPassbookFile: null,
     };
   }
   return {
@@ -139,8 +111,10 @@ function buildInitialForm(staff) {
     panNumber: '',
     drivingLicenseNumber: '',
     aadharFile: null,
+    aadhaarBackFile: null,
     panFile: null,
     drivingLicenseFile: null,
+    bankPassbookFile: null,
   };
 }
 
@@ -258,19 +232,6 @@ export default function StaffFormDialog({
     });
   }
 
-  async function handleFileSelect(fieldKey, file) {
-    if (!file) {
-      updateField(fieldKey, null);
-      return;
-    }
-    try {
-      const payload = await readFileAsUploadPayload(file);
-      updateField(fieldKey, payload);
-    } catch (err) {
-      toast.error(err.message);
-    }
-  }
-
   function validateAll() {
     const nextErrors = {};
     if (!form.name.trim()) nextErrors.name = 'Full name is required.';
@@ -349,8 +310,10 @@ export default function StaffFormDialog({
       if (form.panNumber.trim()) staffData.pan = form.panNumber.trim().toUpperCase();
       if (form.drivingLicenseNumber.trim()) staffData.drivingLicense = form.drivingLicenseNumber.trim().toUpperCase();
       if (form.aadharFile) staffData.aadharFile = form.aadharFile;
+      if (form.aadhaarBackFile) staffData.aadhaarBackFile = form.aadhaarBackFile;
       if (form.panFile) staffData.panFile = form.panFile;
       if (form.drivingLicenseFile) staffData.drivingLicenseFile = form.drivingLicenseFile;
+      if (form.bankPassbookFile) staffData.bankPassbookFile = form.bankPassbookFile;
 
       return restRequest('/api/v1/workforce/staff/save', { method: 'POST', body: { staffData } });
     },
@@ -704,7 +667,7 @@ export default function StaffFormDialog({
                   Stored privately and never exposed via public URLs. Allowed formats: JPEG, PNG, WEBP, PDF (max 5 MB).
                 </div>
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-2">
                   <Input
                     label="Aadhaar Number"
@@ -712,12 +675,24 @@ export default function StaffFormDialog({
                     value={form.aadharNumber}
                     onChange={(e) => updateField('aadharNumber', e.target.value)}
                   />
-                  <input
-                    type="file"
-                    accept=".jpg,.jpeg,.png,.webp,.pdf"
-                    aria-label="Upload Aadhaar Document"
-                    className="block w-full text-xs text-slate-600"
-                    onChange={(e) => handleFileSelect('aadharFile', e.target.files?.[0] || null)}
+                  <KycFileDropBox
+                    label="Upload Aadhaar Front"
+                    value={form.aadharFile}
+                    existingMeta={isEdit ? staff?.kycFiles?.aadhaarFront : null}
+                    onSelectFile={(payload) => updateField('aadharFile', payload)}
+                    onError={(msg) => toast.error(msg)}
+                    disabled={saveMutation.isPending}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <div className="text-xs font-medium text-slate-700">Aadhaar Card (Back)</div>
+                  <KycFileDropBox
+                    label="Upload Aadhaar Back"
+                    value={form.aadhaarBackFile}
+                    existingMeta={isEdit ? staff?.kycFiles?.aadhaarBack : null}
+                    onSelectFile={(payload) => updateField('aadhaarBackFile', payload)}
+                    onError={(msg) => toast.error(msg)}
+                    disabled={saveMutation.isPending}
                   />
                 </div>
                 <div className="space-y-2">
@@ -727,12 +702,13 @@ export default function StaffFormDialog({
                     value={form.panNumber}
                     onChange={(e) => updateField('panNumber', e.target.value.toUpperCase())}
                   />
-                  <input
-                    type="file"
-                    accept=".jpg,.jpeg,.png,.webp,.pdf"
-                    aria-label="Upload PAN Document"
-                    className="block w-full text-xs text-slate-600"
-                    onChange={(e) => handleFileSelect('panFile', e.target.files?.[0] || null)}
+                  <KycFileDropBox
+                    label="Upload PAN Card"
+                    value={form.panFile}
+                    existingMeta={isEdit ? staff?.kycFiles?.panCard : null}
+                    onSelectFile={(payload) => updateField('panFile', payload)}
+                    onError={(msg) => toast.error(msg)}
+                    disabled={saveMutation.isPending}
                   />
                 </div>
                 <div className="space-y-2">
@@ -742,12 +718,24 @@ export default function StaffFormDialog({
                     value={form.drivingLicenseNumber}
                     onChange={(e) => updateField('drivingLicenseNumber', e.target.value.toUpperCase())}
                   />
-                  <input
-                    type="file"
-                    accept=".jpg,.jpeg,.png,.webp,.pdf"
-                    aria-label="Upload Driving License Document"
-                    className="block w-full text-xs text-slate-600"
-                    onChange={(e) => handleFileSelect('drivingLicenseFile', e.target.files?.[0] || null)}
+                  <KycFileDropBox
+                    label="Upload Driving License"
+                    value={form.drivingLicenseFile}
+                    existingMeta={isEdit ? staff?.kycFiles?.drivingLicense : null}
+                    onSelectFile={(payload) => updateField('drivingLicenseFile', payload)}
+                    onError={(msg) => toast.error(msg)}
+                    disabled={saveMutation.isPending}
+                  />
+                </div>
+                <div className="space-y-2 md:col-span-2">
+                  <div className="text-xs font-medium text-slate-700">Bank Passbook / Cancelled Cheque</div>
+                  <KycFileDropBox
+                    label="Upload Bank Passbook"
+                    value={form.bankPassbookFile}
+                    existingMeta={isEdit ? staff?.kycFiles?.bankPassbook : null}
+                    onSelectFile={(payload) => updateField('bankPassbookFile', payload)}
+                    onError={(msg) => toast.error(msg)}
+                    disabled={saveMutation.isPending}
                   />
                 </div>
               </div>

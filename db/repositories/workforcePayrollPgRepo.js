@@ -12,9 +12,11 @@
  */
 'use strict';
 
+const crypto = require('crypto');
 const defaultDb = require('../index');
 const { withTransaction, createPersistenceUnavailableError } = require('./catalogueEntitlementsPgRepo');
 const { classifyAttendanceDay, resolveDefaultPolicy } = require('../../services/attendanceDayClassifier');
+const operationalCalendarService = require('../../services/operationalCalendarService');
 
 function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
   async function checkReadiness(client = null) {
@@ -90,11 +92,29 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
     return r.rows[0]?.id || null;
   }
 
-  async function listCompensationConfigs({ businessUnitId = null, staffId = null, designationCode = null } = {}, client = null) {
+  function appendBuCityScope(scope, where, params, { buExpr = 'business_unit_id', cityExpr = null } = {}) {
+    if (!scope || scope.isSuperadmin) return true;
+    const buList = Array.from(scope.businessUnitIds || []);
+    if (buList.length === 0) return false;
+    params.push(buList);
+    where.push(`${buExpr} = ANY($${params.length}::uuid[])`);
+    if (scope.role === 'city_manager' && cityExpr) {
+      const cityList = Array.from(scope.cityIds || []);
+      if (cityList.length === 0) return false;
+      params.push(cityList);
+      where.push(`(${cityExpr} IS NULL OR ${cityExpr} = ANY($${params.length}::uuid[]))`);
+    }
+    return true;
+  }
+
+  async function listCompensationConfigs({ businessUnitId = null, staffId = null, designationCode = null, scope = null } = {}, client = null) {
     const runner = client || db;
     await assertReady(runner);
     const params = [];
     const where = ['is_active = TRUE'];
+    if (!appendBuCityScope(scope, where, params, { buExpr: 'business_unit_id', cityExpr: 'city_id' })) {
+      return [];
+    }
     if (businessUnitId) {
       const buUuid = await resolveBusinessUnitUuid(businessUnitId, runner);
       if (!buUuid) return [];
@@ -127,7 +147,7 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
     await assertReady(runner);
     const buUuid = await resolveBusinessUnitUuid(businessUnitId, runner);
     if (!buUuid) return null;
-    const targetDate = asOfDate || new Date().toISOString().slice(0, 10);
+    const targetDate = asOfDate || operationalCalendarService.formatIstDate();
     const res = await runner.query(
       `SELECT *
        FROM public.staff_compensation_configs
@@ -150,11 +170,14 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
     return normalizeCompRuleRow(res.rows[0] || null);
   }
 
-  async function listCompensationAuditEventsPg({ businessUnitId = null } = {}, client = null) {
+  async function listCompensationAuditEventsPg({ businessUnitId = null, scope = null } = {}, client = null) {
     const runner = client || db;
     await assertReady(runner);
     const params = [];
     const where = ['1=1'];
+    if (!appendBuCityScope(scope, where, params, { buExpr: 'business_unit_id', cityExpr: 'city_id' })) {
+      return [];
+    }
     if (businessUnitId) {
       const buUuid = await resolveBusinessUnitUuid(businessUnitId, runner);
       if (!buUuid) return [];
@@ -211,6 +234,27 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
     );
     const nextVersion = Number(input.versionNumber || ((verRes.rows[0]?.max_ver || 0) + 1));
 
+    const effectiveFrom = input.effectiveFrom || operationalCalendarService.formatIstDate();
+
+    // Preserve historical versions: close prior open-ended active rules for the same scope before effectiveFrom
+    await runner.query(
+      `UPDATE public.staff_compensation_configs
+       SET effective_to = $5::date
+       WHERE business_unit_id = $1
+         AND is_active = TRUE
+         AND effective_to IS NULL
+         AND effective_from < $4::date
+         AND COALESCE(designation_code, '') = COALESCE($2, '')
+         AND ($3::uuid IS NULL AND staff_id IS NULL OR staff_id = $3::uuid)`,
+      [
+        buUuid,
+        input.designationCode || null,
+        input.staffId || null,
+        effectiveFrom,
+        operationalCalendarService.addDaysIst(effectiveFrom, -1),
+      ]
+    );
+
     const res = await runner.query(
       `INSERT INTO public.staff_compensation_configs (
          business_unit_id, city_id, staff_id, designation_code, rule_name,
@@ -237,7 +281,7 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
         JSON.stringify(input.incentiveRules || []),
         JSON.stringify(input.deductionRules || []),
         JSON.stringify(adjRules),
-        input.effectiveFrom || new Date().toISOString().slice(0, 10),
+        effectiveFrom,
         input.effectiveTo || null,
         nextVersion,
         input.actor || 'admin',
@@ -310,12 +354,54 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
 
       const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
       const amt = round2(input.amount);
+      if (!input.staffId) {
+        const err = new Error('staffId is required for salary settlement');
+        err.code = 'STAFF_REQUIRED';
+        err.statusCode = 400;
+        throw err;
+      }
       if (!Number.isFinite(amt) || amt <= 0) {
         const err = new Error('Positive settlement amount is required');
         err.code = 'INVALID_SETTLEMENT_AMOUNT';
         err.statusCode = 400;
         throw err;
       }
+
+      // FIN-04: Enforce individual staff member net payable balance (prevent cross-staff overpayment)
+      const staffItemsRes = await client.query(
+        `SELECT amount, is_deduction
+         FROM public.payroll_items
+         WHERE payroll_run_id = $1 AND staff_id = $2 AND status = 'active'`,
+        [input.payrollRunId, input.staffId]
+      );
+      if (staffItemsRes.rows.length === 0) {
+        const err = new Error('Staff member has no active payroll items in this payroll run');
+        err.code = 'STAFF_NOT_IN_PAYROLL_RUN';
+        err.statusCode = 409;
+        throw err;
+      }
+      let staffGross = 0;
+      let staffDed = 0;
+      for (const it of staffItemsRes.rows) {
+        if (it.is_deduction) staffDed = round2(staffDed + Number(it.amount || 0));
+        else staffGross = round2(staffGross + Number(it.amount || 0));
+      }
+      const staffNetPayable = Math.max(0, round2(staffGross - staffDed));
+      const staffSettledRes = await client.query(
+        `SELECT COALESCE(SUM(amount), 0)::numeric(14,2) AS settled
+         FROM public.salary_settlements
+         WHERE payroll_run_id = $1 AND staff_id = $2 AND verification_status <> 'rejected'`,
+        [input.payrollRunId, input.staffId]
+      );
+      const staffAlreadySettled = round2(Number(staffSettledRes.rows[0]?.settled || 0));
+      const staffRemaining = Math.max(0, round2(staffNetPayable - staffAlreadySettled));
+      if (amt > staffRemaining + 0.01) {
+        const err = new Error(`Settlement amount ${amt} exceeds staff remaining payable balance (${staffRemaining})`);
+        err.code = 'OVERSETTLEMENT_DENIED';
+        err.statusCode = 409;
+        throw err;
+      }
+
       const nextTotalSettled = round2(Number(run.total_settled || 0) + amt);
       const totalNet = round2(Number(run.total_net_payable || 0));
       if (nextTotalSettled > totalNet + 0.01) {
@@ -339,7 +425,7 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
           input.payoutAccountId || null,
           input.paymentMethod || 'bank_transfer',
           amt,
-          input.paymentDate || new Date().toISOString().slice(0, 10),
+          input.paymentDate || operationalCalendarService.formatIstDate(),
           input.referenceUtr || null,
           input.actor,
           input.evidenceRef || null,
@@ -397,11 +483,14 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
     };
   }
 
-  async function listPayrollRunsPg({ businessUnitId = null } = {}, client = null) {
+  async function listPayrollRunsPg({ businessUnitId = null, scope = null } = {}, client = null) {
     const runner = client || db;
     await assertReady(runner);
     const params = [];
     const where = ['1=1'];
+    if (!appendBuCityScope(scope, where, params, { buExpr: 'business_unit_id', cityExpr: 'city_id' })) {
+      return [];
+    }
     if (businessUnitId) {
       const buUuid = await resolveBusinessUnitUuid(businessUnitId, runner);
       if (!buUuid) return [];
@@ -538,11 +627,14 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
     return normalized;
   }
 
-  async function listStaffAdvancesPg({ businessUnitId = null, staffId = null, status = null } = {}, client = null) {
+  async function listStaffAdvancesPg({ businessUnitId = null, staffId = null, status = null, scope = null } = {}, client = null) {
     const runner = client || db;
     await assertReady(runner);
     const where = ['1=1'];
     const params = [];
+    if (!appendBuCityScope(scope, where, params, { buExpr: 'sa.business_unit_id', cityExpr: 's.city_id' })) {
+      return [];
+    }
     if (businessUnitId) {
       params.push(businessUnitId);
       where.push(`sa.business_unit_id = $${params.length}`);
@@ -599,7 +691,7 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
         throw err;
       }
       const buId = businessUnitId || st.business_unit_id || (await resolveBusinessUnitUuid(null, client));
-      const effDate = issuedDate || new Date().toISOString().slice(0, 10);
+      const effDate = issuedDate || operationalCalendarService.formatIstDate();
       const ins = await client.query(
         `INSERT INTO public.staff_advances (
            staff_id, business_unit_id, amount, remaining_balance, recovery_per_period, issued_date, status, approved_by
@@ -681,11 +773,14 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
     });
   }
 
-  async function listAttendanceDayOverridesPg({ staffId = null, startDate = null, endDate = null } = {}, client = null) {
+  async function listAttendanceDayOverridesPg({ staffId = null, startDate = null, endDate = null, scope = null } = {}, client = null) {
     const runner = client || db;
     await assertReady(runner);
     const where = ['1=1'];
     const params = [];
+    if (!appendBuCityScope(scope, where, params, { buExpr: 's.business_unit_id', cityExpr: 's.city_id' })) {
+      return [];
+    }
     if (staffId) {
       params.push(staffId);
       where.push(`o.staff_id = $${params.length}`);
@@ -752,7 +847,7 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
         err.statusCode = 404;
         throw err;
       }
-      if (['finalized', 'partially_settled', 'settled', 'reversed'].includes(run.status)) {
+      if (['pending_approval', 'approved', 'finalized', 'partially_settled', 'settled', 'reversed'].includes(run.status)) {
         const err = new Error(`Payroll run '${run.status}' is immutable and cannot be recalculated`);
         err.code = 'PAYROLL_IMMUTABLE';
         err.statusCode = 409;
@@ -762,10 +857,7 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
       const toYmd = (val) => {
         if (!val) return null;
         if (val instanceof Date) {
-          const yyyy = val.getFullYear();
-          const mm = String(val.getMonth() + 1).padStart(2, '0');
-          const dd = String(val.getDate()).padStart(2, '0');
-          return `${yyyy}-${mm}-${dd}`;
+          return operationalCalendarService.formatIstDate(val);
         }
         return String(val).slice(0, 10);
       };
@@ -801,9 +893,12 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
       const staffRes = await client.query(
         `SELECT s.id, s.staff_code, s.name, s.business_unit_id, s.city_id, s.employment_status, s.is_active,
                 s.shift_start_time, s.shift_end_time, s.weekly_off, s.joining_date, s.exit_date,
-                d.role_key AS designation_role_key
+                s.designation_id, d.role_key AS designation_role_key, sd.id AS staff_desig_id
          FROM public.staff s
-         LEFT JOIN public.designations d ON d.id::text = s.designation_id::text
+         LEFT JOIN public.designations d
+           ON d.id::text = s.designation_id::text OR LOWER(d.code) = LOWER(s.designation_id::text)
+         LEFT JOIN public.staff_designations sd
+           ON LOWER(sd.id) = LOWER(s.designation_id::text)
          WHERE s.deleted_at IS NULL
            AND COALESCE(s.is_active, TRUE) = TRUE
            AND s.business_unit_id = $1
@@ -814,10 +909,11 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
       let totalGross = 0;
       let totalDeductions = 0;
       let totalNetPayable = 0;
+      const sourceInputs = [];
       const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 
       for (const st of staffRes.rows) {
-        const desig = st.designation_role_key || 'cleaner';
+        const desig = st.designation_role_key || st.staff_desig_id || st.designation_id || 'cleaner';
         const cfg = await resolveEffectiveCompensationConfigPg({
           businessUnitId: run.business_unit_id,
           cityId: st.city_id || run.city_id,
@@ -829,7 +925,7 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
 
         const [logsRes, woRes, woSubRes, leaveRes, trainRes, ovrRes, advRes, fuelRes] = await Promise.all([
           client.query(
-            `SELECT attendance_date, checkin_at AS check_in_at, checkout_at AS check_out_at, status
+            `SELECT attendance_date, checkin_at AS check_in_at, checkout_at AS check_out_at, status, verification_status
              FROM public.staff_attendance_logs
              WHERE staff_id = $1 AND attendance_date >= $2::date AND attendance_date <= $3::date`,
             [st.id, startStr, endStr]
@@ -908,6 +1004,7 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
         let payableDays = 0;
         let eligibleDays = 0;
         let incompleteDays = 0;
+        let unverifiedDays = 0;
         let shiftNotConfiguredDays = 0;
         let absentOrHalfShortfall = 0;
         let workingDayBasisCount = 0;
@@ -945,12 +1042,16 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
             trainingStipendTotal = round2(trainingStipendTotal + cls.stipendAmount);
           }
           if (cls.dayStatus === 'incomplete') incompleteDays += 1;
+          if (cls.dayStatus === 'unverified') unverifiedDays += 1;
           if (cls.dayStatus === 'shift not configured') shiftNotConfiguredDays += 1;
           if (cls.payableFraction < 1.0 && !isWeeklyOff && cls.dayStatus !== 'training_stipend') {
             absentOrHalfShortfall += (1.0 - cls.payableFraction);
           }
         }
         if (eligibleDays === 0) continue;
+        if (unverifiedDays > 0) {
+          warnings.push(`Staff ${st.staff_code || st.id} has ${unverifiedDays} day(s) with unverified attendance (excluded from payable days)`);
+        }
         if (shiftNotConfiguredDays > 0) {
           warnings.push(`Staff ${st.staff_code || st.id} has ${shiftNotConfiguredDays} day(s) with 'shift not configured' (no auto-deduction, flagged for admin)`);
         }
@@ -1193,7 +1294,21 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
           }
         }
         totalNetPayable = round2(totalNetPayable + remainingNetForRecovery);
+        sourceInputs.push({
+          staffId: st.id,
+          cfgId: cfg.id,
+          cfgVersion: cfg.versionNumber,
+          payableDays: round2(payableDays),
+          gross,
+          absenceDeduction,
+          netForStaff: remainingNetForRecovery,
+        });
       }
+
+      const sourceHash = crypto
+        .createHash('sha256')
+        .update(JSON.stringify({ payrollRunId, startStr, endStr, policy, sourceInputs }))
+        .digest('hex');
 
       const upd = await client.query(
         `UPDATE public.payroll_runs
@@ -1202,11 +1317,12 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
              total_deductions = $3,
              total_net_payable = $4,
              attendance_policy_json = $5::jsonb,
+             source_hash = $6,
              calculated_at = CURRENT_TIMESTAMP,
              updated_at = CURRENT_TIMESTAMP
          WHERE id = $1
          RETURNING *`,
-        [payrollRunId, totalGross, totalDeductions, totalNetPayable, JSON.stringify(policy)]
+        [payrollRunId, totalGross, totalDeductions, totalNetPayable, JSON.stringify(policy), sourceHash]
       );
       await client.query(
         `INSERT INTO public.payroll_audit_events (payroll_run_id, action, before_state, after_state, actor, reason)

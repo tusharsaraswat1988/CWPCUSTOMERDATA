@@ -183,7 +183,13 @@ async function createStaff({
   shiftStartTime = null,
   shift_start_time,
   shiftEndTime = null,
-  shift_end_time
+  shift_end_time,
+  aadharNumber = undefined,
+  aadhar_number,
+  panNumber = undefined,
+  pan_number,
+  drivingLicenseNumber = undefined,
+  driving_license_number
 }, client = null) {
   const runner = client || db;
   const code = String(staffCode || '').trim().toUpperCase();
@@ -226,16 +232,22 @@ async function createStaff({
   const effShiftStart = rawShiftStart ? String(rawShiftStart).trim().slice(0, 5) : null;
   const rawShiftEnd = shift_end_time !== undefined ? shift_end_time : shiftEndTime;
   const effShiftEnd = rawShiftEnd ? String(rawShiftEnd).trim().slice(0, 5) : null;
+  const rawAadhar = aadhar_number !== undefined ? aadhar_number : aadharNumber;
+  const effAadhar = rawAadhar ? String(rawAadhar).trim() : null;
+  const rawPan = pan_number !== undefined ? pan_number : panNumber;
+  const effPan = rawPan ? String(rawPan).trim().toUpperCase() : null;
+  const rawDl = driving_license_number !== undefined ? driving_license_number : drivingLicenseNumber;
+  const effDl = rawDl ? String(rawDl).trim().toUpperCase() : null;
 
   const res = await runner.query(
     `INSERT INTO public.staff (
        staff_code, name, phone, can_dcc, can_car_wash, can_solar, can_detailing,
-       status, photo_url, weekly_off, salary_amount, joining_date, address, documents,
+       status, is_active, photo_url, weekly_off, salary_amount, joining_date, address, documents,
        designation_id, reports_to_id, team_name,
        business_unit_id, city_id, zone_id, employment_type, employment_status,
        emergency_contact_name, emergency_contact_phone, emergency_contact_relation,
-       shift_start_time, shift_end_time
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26::time, $27::time)
+       shift_start_time, shift_end_time, aadhar_number, pan_number, driving_license_number
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27::time, $28::time, $29, $30, $31)
      RETURNING *`,
     [
       code,
@@ -246,6 +258,7 @@ async function createStaff({
       effSolar,
       effDetailing,
       effStatus,
+      effStatus === 'Active',
       photoUrl ? String(photoUrl).trim() : null,
       effWeeklyOff ? String(effWeeklyOff).trim() : null,
       effSalary,
@@ -264,7 +277,10 @@ async function createStaff({
       effEmgPhone,
       effEmgRel,
       effShiftStart,
-      effShiftEnd
+      effShiftEnd,
+      effAadhar,
+      effPan,
+      effDl
     ]
   );
   return normalizeStaffRow(res.rows[0]);
@@ -324,7 +340,13 @@ async function updateStaff(id, updateData = {}, client = null) {
     emergencyContactPhone,
     emergency_contact_phone,
     emergencyContactRelation,
-    emergency_contact_relation
+    emergency_contact_relation,
+    aadharNumber,
+    aadhar_number,
+    panNumber,
+    pan_number,
+    drivingLicenseNumber,
+    driving_license_number
   } = updateData;
 
   if (name !== undefined) {
@@ -356,8 +378,11 @@ async function updateStaff(id, updateData = {}, client = null) {
     updates.push(`can_detailing = $${params.length}`);
   }
   if (status !== undefined || isActive !== undefined) {
-    params.push(normalizeStatus(status, isActive));
+    const nextStatus = normalizeStatus(status, isActive);
+    params.push(nextStatus);
     updates.push(`status = $${params.length}`);
+    params.push(nextStatus === 'Active');
+    updates.push(`is_active = $${params.length}`);
   }
   if (photoUrl !== undefined) {
     params.push(photoUrl ? String(photoUrl).trim() : null);
@@ -452,6 +477,21 @@ async function updateStaff(id, updateData = {}, client = null) {
     params.push(effShiftEnd ? String(effShiftEnd).trim().slice(0, 5) : null);
     updates.push(`shift_end_time = $${params.length}::time`);
   }
+  const effAadhar = aadhar_number !== undefined ? aadhar_number : aadharNumber;
+  if (effAadhar !== undefined) {
+    params.push(effAadhar ? String(effAadhar).trim() : null);
+    updates.push(`aadhar_number = $${params.length}`);
+  }
+  const effPan = pan_number !== undefined ? pan_number : panNumber;
+  if (effPan !== undefined) {
+    params.push(effPan ? String(effPan).trim().toUpperCase() : null);
+    updates.push(`pan_number = $${params.length}`);
+  }
+  const effDl = driving_license_number !== undefined ? driving_license_number : drivingLicenseNumber;
+  if (effDl !== undefined) {
+    params.push(effDl ? String(effDl).trim().toUpperCase() : null);
+    updates.push(`driving_license_number = $${params.length}`);
+  }
 
   updates.push('updated_at = CURRENT_TIMESTAMP');
 
@@ -467,13 +507,14 @@ async function updateStaff(id, updateData = {}, client = null) {
 
 async function toggleActive(id, isActive, client = null) {
   const runner = client || db;
-  const nextStatus = Boolean(isActive) ? 'Active' : 'Inactive';
+  const nextActive = Boolean(isActive);
+  const nextStatus = nextActive ? 'Active' : 'Inactive';
   const res = await runner.query(
     `UPDATE public.staff
-     SET status = $2, updated_at = CURRENT_TIMESTAMP
+     SET status = $2, is_active = $3, updated_at = CURRENT_TIMESTAMP
      WHERE id = $1 AND deleted_at IS NULL
      RETURNING *`,
-    [id, nextStatus]
+    [id, nextStatus, nextActive]
   );
   return res.rows[0] ? normalizeStaffRow(res.rows[0]) : null;
 }
@@ -482,7 +523,7 @@ async function softDelete(id, client = null) {
   const runner = client || db;
   const res = await runner.query(
     `UPDATE public.staff
-     SET deleted_at = CURRENT_TIMESTAMP, status = 'Inactive', updated_at = CURRENT_TIMESTAMP
+     SET deleted_at = CURRENT_TIMESTAMP, status = 'Inactive', is_active = FALSE, updated_at = CURRENT_TIMESTAMP
      WHERE id = $1 AND deleted_at IS NULL
      RETURNING *`,
     [id]

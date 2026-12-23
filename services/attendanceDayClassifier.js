@@ -63,6 +63,7 @@ function resolveDefaultPolicy(policy = {}) {
     halfDayThresholdRatio: Number(policy.halfDayThresholdRatio ?? 0.5),
     weeklyOffPaid: policy.weeklyOffPaid !== undefined ? Boolean(policy.weeklyOffPaid) : true,
     hourlyProration: Boolean(policy.hourlyProration),
+    requireVerifiedAttendance: policy.requireVerifiedAttendance !== undefined ? Boolean(policy.requireVerifiedAttendance) : true,
     absentDeductionBasis: policy.absentDeductionBasis || 'fixed_30_days',
     advanceRecoveryMode: policy.advanceRecoveryMode || 'full_balance',
   };
@@ -183,8 +184,17 @@ function classifyAttendanceDay({
   // 4. Collect check-in / check-out punches
   const ins = [];
   const outs = [];
+  let hasExplicitStatus = false;
+  let hasVerifiedOrOverridden = false;
   for (const p of punches || []) {
     if (!p) continue;
+    const vs = p.verification_status ?? p.verificationStatus;
+    if (vs !== undefined && vs !== null && vs !== '') {
+      hasExplicitStatus = true;
+      if (vs === 'verified' || vs === 'overridden') {
+        hasVerifiedOrOverridden = true;
+      }
+    }
     const ci = toIstMinutesOnDate(p.check_in_at || p.checkInAt || p.in, dateStr);
     const co = toIstMinutesOnDate(p.check_out_at || p.checkOutAt || p.out, dateStr);
     if (ci !== null) ins.push(ci);
@@ -201,6 +211,21 @@ function classifyAttendanceDay({
       scheduledMinutes: null,
       shortfallMinutes: null,
       flaggedForAdmin: false,
+      overridden: false,
+    };
+  }
+
+  // Safeguard: unverified attendance must NEVER silently become fully payable
+  if (cfg.requireVerifiedAttendance && hasExplicitStatus && !hasVerifiedOrOverridden) {
+    return {
+      dateStr,
+      dayStatus: 'unverified',
+      payableFraction: 0.0,
+      rawWorkedMinutes: null,
+      workedMinutes: null,
+      scheduledMinutes: null,
+      shortfallMinutes: null,
+      flaggedForAdmin: true,
       overridden: false,
     };
   }

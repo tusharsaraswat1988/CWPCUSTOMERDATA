@@ -30,6 +30,7 @@ import {
   PersistenceStatusPill,
 } from '../components/OperationalStatePanel';
 import StaffFormDialog from './StaffFormDialog';
+import { StaffKycDocumentsTab } from './StaffKycPanel';
 import WorkforceRosterTrainingTab from './WorkforceRosterTrainingTab';
 import { WorkforceOpsPanel } from './WorkforceOpsPanel';
 
@@ -167,8 +168,9 @@ export default function StaffPage() {
   const [attStaffId, setAttStaffId] = useState('all');
   const [attGeofence, setAttGeofence] = useState('all');
 
-  const [selectedStaff, setSelectedStaff] = useState(null);
+  const [rawSelectedStaff, setSelectedStaff] = useState(null);
   const [detailTab, setDetailTab] = useState('overview');
+  const [uploadingKycDocKey, setUploadingKycDocKey] = useState(null);
   const [overrideNote, setOverrideNote] = useState('');
   const [overrideTarget, setOverrideTarget] = useState(null);
   const [overrideStatus, setOverrideStatus] = useState('present');
@@ -205,12 +207,6 @@ export default function StaffPage() {
     effectiveDate: todayIst,
     reason: 'Operational transfer',
   });
-  const [kycForm, setKycForm] = useState({
-    docType: 'aadhaar',
-    docNumberMasked: '',
-    storageKey: '',
-    expiresAt: '',
-  });
 
   // --- Staff Directory ---
   const staffQuery = useQuery({
@@ -224,6 +220,18 @@ export default function StaffPage() {
     const raw = staffQuery.data?.staff || staffQuery.data?.staffList || (Array.isArray(staffQuery.data) ? staffQuery.data : []);
     return raw.map(maskSensitiveStaffView);
   }, [staffQuery.data]);
+
+  const selectedStaff = useMemo(() => {
+    if (!rawSelectedStaff) return null;
+    return (
+      staffRows.find(
+        (r) =>
+          (r.dbId && rawSelectedStaff.dbId && String(r.dbId) === String(rawSelectedStaff.dbId)) ||
+          (r.staffCode && rawSelectedStaff.staffCode && String(r.staffCode) === String(rawSelectedStaff.staffCode)) ||
+          String(r.id) === String(rawSelectedStaff.id)
+      ) || rawSelectedStaff
+    );
+  }, [rawSelectedStaff, staffRows]);
 
   const allCapabilities = useMemo(() => {
     const set = new Set();
@@ -362,19 +370,34 @@ export default function StaffPage() {
     staleTime: 120_000,
   });
 
-  const addKycMutation = useMutation({
-    mutationFn: ({ staffId, payload }) =>
-      restRequest(`/api/v1/workforce/staff/${encodeURIComponent(staffId)}/kyc`, {
+  const uploadKycMutation = useMutation({
+    mutationFn: ({ staffId, docType, docNumber, file }) =>
+      restRequest(`/api/v1/workforce/staff/${encodeURIComponent(staffId)}/kyc/upload`, {
         method: 'POST',
-        body: payload,
+        body: { docType, docNumber, file },
       }),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['admin-staff-kyc'] });
-      setKycForm({ docType: 'aadhaar', docNumberMasked: '', storageKey: '', expiresAt: '' });
-      toast.success('KYC document recorded.');
+    onMutate: (vars) => {
+      setUploadingKycDocKey(vars.docType);
     },
-    onError: (err) => toast.error(err?.message || 'Failed to record KYC document.'),
+    onSuccess: async (res) => {
+      await queryClient.invalidateQueries({ queryKey: ['admin-staff-list'] });
+      await queryClient.invalidateQueries({ queryKey: ['admin-staff-kyc'] });
+      toast.success(res?.message || 'KYC document uploaded securely.');
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to upload KYC document.'),
+    onSettled: () => {
+      setUploadingKycDocKey(null);
+    },
   });
+
+  async function handleUploadKycDocument(vars) {
+    try {
+      await uploadKycMutation.mutateAsync(vars);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   const transferStaffMutation = useMutation({
     mutationFn: ({ staffId, payload }) =>
@@ -1437,132 +1460,15 @@ export default function StaffPage() {
             ) : null}
 
             {detailTab === 'documents' ? (
-              <div className="space-y-3">
-                {!canViewKyc ? (
-                  <div className="p-3 rounded-xl border border-rose-200 bg-rose-50 text-xs text-rose-800">
-                    Your role does not have permission (<code>workforce.staff.kyc.read</code>) to inspect staff KYC documents.
-                  </div>
-                ) : (
-                  <div className="space-y-2.5">
-                    {[
-                      { key: 'aadhar', label: 'Aadhaar Card', masked: selectedStaff.aadharMasked, hasFile: Boolean(selectedStaff.kycFiles?.aadhar) },
-                      { key: 'pan', label: 'PAN Card', masked: selectedStaff.panMasked, hasFile: Boolean(selectedStaff.kycFiles?.pan) },
-                      { key: 'drivingLicense', label: 'Driving License', masked: selectedStaff.drivingLicenseMasked, hasFile: Boolean(selectedStaff.kycFiles?.drivingLicense) },
-                    ].map((doc) => (
-                      <div key={doc.key} className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-3 text-xs">
-                        <div>
-                          <div className="font-semibold text-slate-900">{doc.label}</div>
-                          <div className="text-slate-500">Number: {doc.masked || 'Not provided'}</div>
-                        </div>
-                        {doc.hasFile ? (
-                          <a
-                            href={`/api/admin/staff-kyc/${encodeURIComponent(selectedStaff.dbId || selectedStaff.staffCode)}/${doc.key}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 font-medium hover:bg-slate-100"
-                          >
-                            View Private File
-                          </a>
-                        ) : (
-                          <span className="text-slate-400">No file uploaded</span>
-                        )}
-                      </div>
-                    ))}
-
-                    <div className="pt-3 border-t border-slate-200 space-y-2.5">
-                      <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                        Verified KYC Documents
-                      </div>
-                      {kycQuery.isLoading ? (
-                        <div className="text-xs text-slate-500">Loading KYC records...</div>
-                      ) : kycQuery.isError ? (
-                        <div className="text-xs text-rose-700">Failed to load KYC records: {kycQuery.error?.message}</div>
-                      ) : (kycQuery.data?.documents || []).length === 0 ? (
-                        <div className="text-xs text-slate-500">No KYC documents recorded yet.</div>
-                      ) : (
-                        <div className="space-y-2">
-                          {(kycQuery.data?.documents || []).map((doc) => (
-                            <div key={doc.id} className="p-2.5 rounded-xl border border-slate-200 bg-white flex items-center justify-between gap-2 text-xs">
-                              <div>
-                                <div className="font-semibold text-slate-900 uppercase">{String(doc.doc_type || '').replace(/_/g, ' ')}</div>
-                                <div className="text-slate-500">
-                                  Masked: {doc.doc_number_masked || '—'} · Key: <span className="font-mono">{doc.storage_key}</span>
-                                </div>
-                              </div>
-                              <StatusBadge label={doc.verification_status || 'pending'} tone={doc.verification_status === 'verified' ? 'success' : 'warning'} />
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      {canManageStaff ? (
-                        <div className="p-3 rounded-xl border border-slate-200 bg-slate-50 space-y-2.5">
-                          <div className="text-xs font-semibold text-slate-800">Add Private KYC Document</div>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            <Select
-                              label="Document Type"
-                              value={kycForm.docType}
-                              onChange={(e) => setKycForm((f) => ({ ...f, docType: e.target.value }))}
-                              options={[
-                                { value: 'aadhaar', label: 'Aadhaar' },
-                                { value: 'pan', label: 'PAN' },
-                                { value: 'driving_license', label: 'Driving License' },
-                                { value: 'police_verification', label: 'Police Verification' },
-                                { value: 'bank_passbook', label: 'Bank Passbook' },
-                                { value: 'other', label: 'Other' },
-                              ]}
-                            />
-                            <Input
-                              label="Masked Number *"
-                              placeholder="e.g. XXXX-XXXX-1234"
-                              value={kycForm.docNumberMasked}
-                              onChange={(e) => setKycForm((f) => ({ ...f, docNumberMasked: e.target.value }))}
-                            />
-                            <Input
-                              label="Private Storage Key *"
-                              placeholder="e.g. private/kyc/stf01/aadhaar.pdf"
-                              value={kycForm.storageKey}
-                              onChange={(e) => setKycForm((f) => ({ ...f, storageKey: e.target.value }))}
-                            />
-                            <DatePicker
-                              label="Expires At (optional)"
-                              value={kycForm.expiresAt}
-                              onChange={(val) => setKycForm((f) => ({ ...f, expiresAt: val || '' }))}
-                            />
-                          </div>
-                          <Button
-                            size="sm"
-                            variant="primary"
-                            loading={addKycMutation.isPending}
-                            onClick={() => {
-                              const key = kycForm.storageKey.trim();
-                              if (!key) {
-                                toast.error('Private storageKey is required.');
-                                return;
-                              }
-                              if (/^https?:\/\//i.test(key) || key.startsWith('/uploads/') || key.includes('public/')) {
-                                toast.error('KYC documents must use private storage keys, never public URLs.');
-                                return;
-                              }
-                              addKycMutation.mutate({
-                                staffId: selectedStaff.dbId || selectedStaff.staffCode,
-                                payload: {
-                                  docType: kycForm.docType,
-                                  docNumberMasked: kycForm.docNumberMasked.trim() || 'XXXX',
-                                  storageKey: key,
-                                  expiresAt: kycForm.expiresAt || null,
-                                },
-                              });
-                            }}
-                          >
-                            Save KYC Document
-                          </Button>
-                        </div>
-                      ) : null}
-                    </div>
-                  </div>
-                )}
-              </div>
+              <StaffKycDocumentsTab
+                staff={selectedStaff}
+                canViewKyc={canViewKyc}
+                canManageStaff={canManageStaff}
+                kycQuery={kycQuery}
+                uploadingDocKey={uploadingKycDocKey}
+                onUploadDocument={handleUploadKycDocument}
+                onError={(msg) => toast.error(msg)}
+              />
             ) : null}
 
             {detailTab === 'audit' ? (

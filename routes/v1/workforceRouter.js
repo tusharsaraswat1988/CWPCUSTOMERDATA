@@ -457,10 +457,13 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
 
   if (method === 'POST' && subPath === '/staff/save') {
     orgScopeService.assertPermission(scope, 'staff.manage');
-    const body = await readJsonBody(req);
+    const body = await readJsonBody(req, 25 * 1024 * 1024);
     const staffData = body.staffData || body;
     const adminService = deps.adminService || require('../../services/adminService');
-    const result = await adminService.saveStaffMember(staffData, actorName);
+    const result = await adminService.saveStaffMember(staffData, {
+      adminId: scope.actorId || null,
+      username: actorName
+    });
     if (!result || result.success === false) {
       return sendError(res, result?.error || 'Failed to save staff member.', result?.statusCode || 400, 'SAVE_FAILED');
     }
@@ -529,7 +532,7 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     const serviceCategory = query ? (query.get('serviceCategory') || null) : null;
     const dateFrom = query ? (query.get('dateFrom') || null) : null;
     const limit = query && query.get('limit') ? Number(query.get('limit')) : 25;
-    const histRes = await staffPortalService.getStaffServiceHistory(staffId, { serviceCategory, dateFrom, limit });
+    const histRes = await staffPortalService.getStaffServiceHistory(staffId, { serviceCategory, dateFrom, limit, allowInactive: true });
     return sendSuccess(res, histRes);
   }
 
@@ -545,6 +548,26 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     const adminService = deps.adminService || require('../../services/adminService');
     const hierarchy = await adminService.getStaffHierarchy();
     return sendSuccess(res, hierarchy);
+  }
+
+  if (method === 'POST' && subPath.startsWith('/staff/') && subPath.endsWith('/kyc/upload')) {
+    orgScopeService.assertPermission(scope, 'staff.manage');
+    const staffId = decodeURIComponent(subPath.slice('/staff/'.length, -'/kyc/upload'.length));
+    const body = await readJsonBody(req, 10 * 1024 * 1024);
+    const adminService = deps.adminService || require('../../services/adminService');
+    const result = await adminService.uploadStaffKycDocument({
+      staffId,
+      docType: body.docType,
+      docNumber: body.docNumber || body.number || null,
+      filePayload: body.file || body.payload || body,
+      expiresAt: body.expiresAt || null,
+      adminUser: { adminId: scope.actorId || null, username: actorName },
+      scope
+    });
+    if (!result || result.success === false) {
+      return sendError(res, result?.error || 'Failed to upload KYC document.', result?.statusCode || 400, 'KYC_UPLOAD_FAILED');
+    }
+    return sendSuccess(res, result, 201);
   }
 
   if (method === 'GET' && subPath.startsWith('/staff/') && subPath.endsWith('/kyc')) {

@@ -166,7 +166,8 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
 
   function normalizeStaffRow(r) {
     if (!r) return null;
-    const empStatus = r.employment_status || (String(r.status || '').toLowerCase() === 'inactive' ? 'inactive' : 'active');
+    const rawEmp = r.employment_status || (String(r.status || '').toLowerCase() === 'inactive' ? 'inactive' : 'active');
+    const empStatus = (r.is_active === false && (rawEmp === 'active' || rawEmp === 'training')) ? 'inactive' : rawEmp;
     return {
       id: r.id,
       staffCode: r.staff_code,
@@ -608,6 +609,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       }
 
       const legacyStatus = (status === 'active' || status === 'training') ? 'Active' : 'Inactive';
+      const isActiveBool = status === 'active' || status === 'training';
       const ecName = emergencyContact && emergencyContact.name ? String(emergencyContact.name).trim() : null;
       const ecPhone = emergencyContact && emergencyContact.phone ? String(emergencyContact.phone).trim() : null;
       const ecRel = emergencyContact && emergencyContact.relation ? String(emergencyContact.relation).trim() : null;
@@ -616,16 +618,17 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
         `INSERT INTO public.staff (
            id, staff_code, name, phone, status, designation_id, reports_to_id,
            business_unit_id, city_id, zone_id, employment_type, employment_status,
-           joining_date, emergency_contact_name, emergency_contact_phone, emergency_contact_relation
+           joining_date, emergency_contact_name, emergency_contact_phone, emergency_contact_relation,
+           is_active
          ) VALUES (
            COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7::uuid,
            $8::uuid, $9::uuid, $10::uuid, $11, $12,
-           $13::date, $14, $15, $16
+           $13::date, $14, $15, $16, $17
          ) RETURNING *`,
         [
           id || null, cleanCode, cleanName, cleanPhone, legacyStatus, designationCode, supervisorId || null,
           businessUnitId, cityId || null, zoneId || null, employmentType, status,
-          joiningDate, ecName, ecPhone, ecRel
+          joiningDate, ecName, ecPhone, ecRel, isActiveBool
         ]
       );
       const staff = normalizeStaffRow(staffRes.rows[0]);
@@ -845,6 +848,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       }
 
       const legacyStatus = (newStatus === 'active' || newStatus === 'training') ? 'Active' : 'Inactive';
+      const isActiveBool = newStatus === 'active' || newStatus === 'training';
       const resolvedExitDate = newStatus === 'terminated'
         ? (exitDate || operationalCalendarService.formatIstDate())
         : (newStatus === 'active' || newStatus === 'training' ? null : staff.exitDate);
@@ -854,10 +858,11 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
          SET status = $2,
              employment_status = $3,
              exit_date = $4::date,
+             is_active = $5,
              updated_at = CURRENT_TIMESTAMP
          WHERE id = $1::uuid
          RETURNING *`,
-        [staff.id, legacyStatus, newStatus, resolvedExitDate]
+        [staff.id, legacyStatus, newStatus, resolvedExitDate, isActiveBool]
       );
       const updated = normalizeStaffRow(updRes.rows[0]);
 

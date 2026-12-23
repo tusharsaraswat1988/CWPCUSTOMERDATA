@@ -318,8 +318,8 @@ async function runPgTests() {
           outTs = null;
         }
         await client.query(
-          `INSERT INTO public.staff_attendance_logs (staff_id, attendance_date, checkin_at, checkout_at, status)
-           VALUES ($1, $2::date, $3::timestamptz, $4::timestamptz, 'present')`,
+          `INSERT INTO public.staff_attendance_logs (staff_id, attendance_date, checkin_at, checkout_at, status, verification_status)
+           VALUES ($1, $2::date, $3::timestamptz, $4::timestamptz, 'present', 'verified')`,
           [staffId, dateStr, inTs, outTs]
         );
       }
@@ -454,8 +454,8 @@ async function runPgTests() {
           const dd = String(d).padStart(2, '0');
           const dStr = `${m.code}-${dd}`;
           await client.query(
-            `INSERT INTO public.staff_attendance_logs (staff_id, attendance_date, checkin_at, checkout_at, status)
-             VALUES ($1, $2::date, $3::timestamptz, $4::timestamptz, 'present')`,
+            `INSERT INTO public.staff_attendance_logs (staff_id, attendance_date, checkin_at, checkout_at, status, verification_status)
+             VALUES ($1, $2::date, $3::timestamptz, $4::timestamptz, 'present', 'verified')`,
             [staffId, dStr, `${dStr}T09:00:00+05:30`, `${dStr}T17:00:00+05:30`]
           );
         }
@@ -595,8 +595,8 @@ async function runPgTests() {
           const inTs = d === 2 ? `${dStr}T10:30:00+05:30` : `${dStr}T09:00:00+05:30`;
           const outTs = d === 2 ? `${dStr}T15:30:00+05:30` : `${dStr}T17:00:00+05:30`;
           await client.query(
-            `INSERT INTO public.staff_attendance_logs (staff_id, attendance_date, checkin_at, checkout_at, status)
-             VALUES ($1, $2::date, $3::timestamptz, $4::timestamptz, 'present')`,
+            `INSERT INTO public.staff_attendance_logs (staff_id, attendance_date, checkin_at, checkout_at, status, verification_status)
+             VALUES ($1, $2::date, $3::timestamptz, $4::timestamptz, 'present', 'verified')`,
             [sid, dStr, inTs, outTs]
           );
         }
@@ -722,8 +722,8 @@ async function runPgTests() {
       for (let d = 1; d <= 30; d += 1) {
         const dd = String(d).padStart(2, '0');
         await client.query(
-          `INSERT INTO public.staff_attendance_logs (staff_id, attendance_date, checkin_at, checkout_at, status)
-           VALUES ($1, $2::date, $3::timestamptz, $4::timestamptz, 'present')`,
+          `INSERT INTO public.staff_attendance_logs (staff_id, attendance_date, checkin_at, checkout_at, status, verification_status)
+           VALUES ($1, $2::date, $3::timestamptz, $4::timestamptz, 'present', 'verified')`,
           [stId, `2026-11-${dd}`, `2026-11-${dd}T09:00:00+05:30`, `2026-11-${dd}T17:00:00+05:30`]
         );
       }

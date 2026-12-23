@@ -65,6 +65,7 @@ export default function PayrollPage() {
     paymentDate: getCurrentIstDate(),
     referenceNumber: '',
     notes: '',
+    idempotencyKey: '',
   });
 
   // D-09 Training Pay Configuration form state (UUID-backed via /api/v1/org/business-units)
@@ -195,6 +196,7 @@ export default function PayrollPage() {
           paymentDate: getCurrentIstDate(),
           referenceNumber: '',
           notes: '',
+          idempotencyKey: '',
         });
       }
     },
@@ -564,6 +566,7 @@ export default function PayrollPage() {
                                 paymentDate: getCurrentIstDate(),
                                 referenceNumber: '',
                                 notes: '',
+                                idempotencyKey: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `settle-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
                               });
                             }}
                           >
@@ -684,6 +687,7 @@ export default function PayrollPage() {
                     paymentDate: settleForm.paymentDate,
                     referenceUtr: settleForm.referenceNumber.trim() || null,
                     notes: settleForm.notes.trim() || null,
+                    idempotencyKey: settleForm.idempotencyKey || undefined,
                   },
                 })
               }
@@ -801,6 +805,7 @@ export default function PayrollPage() {
                                     paymentDate: getCurrentIstDate(),
                                     referenceNumber: '',
                                     notes: '',
+                                    idempotencyKey: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `settle-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
                                   });
                                 }}
                               >

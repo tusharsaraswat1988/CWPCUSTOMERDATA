@@ -423,7 +423,8 @@ async function getStaffServiceHistory(staffCodeOrId, {
   dateTo = null,
   serviceCategory = null,
   limit = 100,
-  offset = 0
+  offset = 0,
+  allowInactive = false
 } = {}) {
   if (!staffCodeOrId) {
     throw new Error('Staff ID or code is required.');
@@ -442,7 +443,7 @@ async function getStaffServiceHistory(staffCodeOrId, {
   if (!staff) {
     throw new Error(`Staff member '${staffCodeOrId}' not found.`);
   }
-  if (!staff.is_active) {
+  if (!allowInactive && !staff.is_active) {
     throw new Error('Staff account is deactivated.');
   }
 
