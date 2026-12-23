@@ -28,6 +28,7 @@ function lazyWithRetry(importer) {
 }
 
 export const DashboardPage = lazyWithRetry(() => import('../modules/DashboardPage'));
+export const CommunicationsPage = lazyWithRetry(() => import('../modules/CommunicationsPage'));
 export const ReportsPage = lazyWithRetry(() => import('../modules/ReportsPage'));
 export const CustomersPage = lazyWithRetry(() => import('../modules/CustomersPage'));
 export const LeadsPage = lazyWithRetry(() => import('../modules/LeadsPage'));
@@ -89,6 +90,16 @@ export const ROUTE_REGISTRY = [
     icon: 'dashboard',
     permission: 'org.read',
     component: DashboardPage,
+  },
+  {
+    id: 'communications',
+    path: '/communications',
+    group: 'Command Centre',
+    title: 'Communication Center',
+    subtitle: 'Parallel routing, delivery logs, templates, consent, inbox & OTP security',
+    icon: 'notifications_active',
+    permission: ['comm.dashboard.read', 'comm.routing.read', 'comm.logs.read', 'comm.inbox.read'],
+    component: CommunicationsPage,
   },
   {
     id: 'reports',

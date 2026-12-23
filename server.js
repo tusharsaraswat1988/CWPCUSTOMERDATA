@@ -2398,7 +2398,11 @@ async function handleHttpRequest(req, res) {
   if (pathname.startsWith('/api/v1/')) {
     const isPreAuthV1 = pathname === '/api/v1/auth/admin/captcha' ||
       pathname === '/api/v1/auth/admin/login' ||
-      pathname === '/api/v1/auth/staff/login';
+      pathname === '/api/v1/auth/staff/login' ||
+      pathname.startsWith('/api/v1/communications/webhooks/') ||
+      pathname === '/api/v1/communications/otp/request' ||
+      pathname === '/api/v1/communications/otp/verify' ||
+      pathname === '/api/v1/communications/otp/resend';
     const isLogoutV1 = pathname === '/api/v1/auth/admin/logout' ||
       pathname === '/api/v1/auth/staff/logout';
     const handledV1 = await handleApiV1Request(req, res, parsedUrl, {
@@ -2752,6 +2756,46 @@ if (require.main === module) {
       scheduleDCCMissed();
       setInterval(autoVerifyServiceJobs, 60 * 60 * 1000);
       autoVerifyServiceJobs();
+
+      // ── Communication Center Worker & Receipt Monitor (disabled unless COMM_ENGINE_ENABLED & COMM_WORKER_ENABLED) ──
+      try {
+        const commEnvConfig = require('./lib/commEnvConfig');
+        const commCfg = commEnvConfig.readCommEnvConfig(process.env);
+        const commValidation = commEnvConfig.validateCommEnvironment(process.env);
+        for (const w of commValidation.warnings) {
+          console.warn(`[CommEnv] ${w}`);
+        }
+        if (!commValidation.ok) {
+          for (const e of commValidation.errors) {
+            console.error(`[CommEnv] ${e}`);
+          }
+        }
+        if (commCfg.core.engineEnabled && commCfg.core.workerEnabled && isNeonConfigured()) {
+          const commWorker = require('./services/communications/communicationWorkerService');
+          const runCommWorkerCycle = async () => {
+            try {
+              await commWorker.runWorkerCycle({
+                concurrency: commCfg.core.workerConcurrency,
+                leaseSeconds: commCfg.core.workerLeaseSeconds
+              });
+            } catch (err) {
+              console.error('[CommWorker] Cycle error:', err.message);
+            }
+          };
+          const runCommReceiptSweep = async () => {
+            try {
+              await commWorker.runReceiptWaitSweep();
+            } catch (err) {
+              console.error('[CommReceiptMonitor] Sweep error:', err.message);
+            }
+          };
+          setInterval(runCommWorkerCycle, commCfg.core.workerPollIntervalMs).unref();
+          setInterval(runCommReceiptSweep, commCfg.security.reconciliationIntervalMs).unref();
+          console.log(`[CommWorker] Started (poll=${commCfg.core.workerPollIntervalMs}ms, mockMode=${commCfg.core.mockMode})`);
+        }
+      } catch (commErr) {
+        console.warn('[CommWorker] Initialization skipped:', commErr.message);
+      }
       // ───────────────────────────────────────────────────────────────────
     });
   };

@@ -95,6 +95,12 @@ async function getClient() {
  */
 async function withTransaction(callback) {
   const client = await getClient();
+  let clientError = null;
+  const onClientError = (err) => {
+    clientError = err;
+    console.error('[Database Client Error]:', err.message);
+  };
+  client.on('error', onClientError);
   try {
     await client.query('BEGIN');
     const result = await callback(client);
@@ -102,13 +108,14 @@ async function withTransaction(callback) {
     return result;
   } catch (err) {
     try {
-      await client.query('ROLLBACK');
+      if (!clientError) await client.query('ROLLBACK');
     } catch (rbErr) {
       console.error('[Database] Rollback error:', rbErr.message);
     }
     throw err;
   } finally {
-    client.release();
+    client.removeListener('error', onClientError);
+    client.release(Boolean(clientError));
   }
 }
 

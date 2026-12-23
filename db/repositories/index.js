@@ -37,5 +37,7 @@ module.exports = {
   financeGstPg: require('./financeGstPgRepo'),
   workforcePayrollPg: require('./workforcePayrollPgRepo'),
   workforcePg: require('./workforcePgRepo'),
-  notifications: require('./notificationsRepo')
+  notifications: require('./notificationsRepo'),
+  communication: require('./communicationRepo'),
+  otpChallenges: require('./otpChallengesRepo')
 };

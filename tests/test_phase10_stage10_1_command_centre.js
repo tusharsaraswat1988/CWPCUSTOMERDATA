@@ -246,20 +246,18 @@ async function runTests() {
     const { ROUTE_REGISTRY } = parseRouteRegistryFromSource();
     const visibleFor = (role) => ROUTE_REGISTRY.filter((r) => hasRoutePerm(role, r.permission)).map((r) => r.id);
 
-    // Route Registry includes 15 routes: 'routes' (/routes, ['ops.routes.manage', 'ops.work.verify'])
-    // and 'solar' (/solar, 'ops.bookings.manage') are dedicated modules.
-    // Superadmin, BU Admin, and City Manager hold 'ops.bookings.manage'; Finance Admin, Supervisor,
-    // Team Lead, Cleaner, Field Staff, and Customer do not.
+    // Route Registry includes 16 routes: 'communications' (/communications) is visible to
+    // Superadmin, BU Admin, and City Manager; 'routes' (/routes) and 'solar' (/solar) are dedicated modules.
     assert.deepStrictEqual(visibleFor('superadmin'), [
-      'dashboard', 'reports', 'customers', 'leads', 'catalogue', 'pricing', 'solar', 'contracts',
+      'dashboard', 'communications', 'reports', 'customers', 'leads', 'catalogue', 'pricing', 'solar', 'contracts',
       'bookings', 'routes', 'operations', 'staff', 'finance', 'payroll', 'security'
     ]);
     assert.deepStrictEqual(visibleFor('business_unit_admin'), [
-      'dashboard', 'reports', 'customers', 'leads', 'catalogue', 'pricing', 'solar', 'contracts',
+      'dashboard', 'communications', 'reports', 'customers', 'leads', 'catalogue', 'pricing', 'solar', 'contracts',
       'bookings', 'routes', 'operations', 'staff', 'payroll'
     ]);
     assert.deepStrictEqual(visibleFor('city_manager'), [
-      'dashboard', 'reports', 'customers', 'leads', 'catalogue', 'pricing', 'solar', 'contracts',
+      'dashboard', 'communications', 'reports', 'customers', 'leads', 'catalogue', 'pricing', 'solar', 'contracts',
       'bookings', 'routes', 'operations', 'staff', 'payroll'
     ]);
     assert.deepStrictEqual(visibleFor('finance_admin'), [

@@ -100,7 +100,21 @@ const D17_ROLE_PERMISSIONS = Object.freeze({
     'workforce.payroll.approve': 'global',
     'workforce.payroll.finalize': 'global',
     'workforce.payroll.reverse': 'global',
-    'workforce.payroll.settle': 'global'
+    'workforce.payroll.settle': 'global',
+    'comm.dashboard.read': 'global',
+    'comm.routing.read': 'global',
+    'comm.routing.write': 'global',
+    'comm.logs.read': 'global',
+    'comm.retry.execute': 'global',
+    'comm.templates.read': 'global',
+    'comm.templates.write': 'global',
+    'comm.consent.read': 'global',
+    'comm.consent.write': 'global',
+    'comm.inbox.read': 'global',
+    'comm.inbox.write': 'global',
+    'comm.otp.security.read': 'global',
+    'comm.otp.security.manage': 'global',
+    'comm.worker.manage': 'global'
   }),
   business_unit_admin: Object.freeze({
     'org.zone.manage': 'bu',
@@ -133,7 +147,17 @@ const D17_ROLE_PERMISSIONS = Object.freeze({
     'workforce.operations.substitute': 'bu',
     'workforce.compensation.manage': 'bu',
     'workforce.payroll.view': 'bu',
-    'workforce.payroll.calculate': 'bu'
+    'workforce.payroll.calculate': 'bu',
+    'comm.dashboard.read': 'bu',
+    'comm.routing.read': 'bu',
+    'comm.logs.read': 'bu',
+    'comm.retry.execute': 'bu',
+    'comm.templates.read': 'bu',
+    'comm.consent.read': 'bu',
+    'comm.consent.write': 'bu',
+    'comm.inbox.read': 'bu',
+    'comm.inbox.write': 'bu',
+    'comm.otp.security.read': 'bu'
   }),
   city_manager: Object.freeze({
     'org.zone.manage': 'city',
@@ -161,7 +185,15 @@ const D17_ROLE_PERMISSIONS = Object.freeze({
     'workforce.attendance.override': 'city',
     'workforce.operations.assign': 'city',
     'workforce.operations.substitute': 'city',
-    'workforce.payroll.view': 'city'
+    'workforce.payroll.view': 'city',
+    'comm.dashboard.read': 'city',
+    'comm.routing.read': 'city',
+    'comm.logs.read': 'city',
+    'comm.templates.read': 'city',
+    'comm.consent.read': 'city',
+    'comm.consent.write': 'city',
+    'comm.inbox.read': 'city',
+    'comm.inbox.write': 'city'
   }),
   finance_admin: Object.freeze({
     'org.read': 'bu',
