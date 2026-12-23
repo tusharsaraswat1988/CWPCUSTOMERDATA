@@ -169,21 +169,42 @@ async function findServiceById(id, client = null) {
   return normalizeServiceRow(res.rows[0] || null);
 }
 
-async function saveService({
-  id = null,
-  category,
-  name,
-  description = null,
-  price5Seater = null,
-  price5PlusSeater = null,
-  isActive = true,
-  sortOrder = 0,
-  durationMinutes = null,
-  bufferBeforeMinutes = 0,
-  bufferAfterMinutes = 0,
-  requiredTeamSize = null,
-  requiredSkills = []
-}, client = null) {
+async function saveService(input = {}, client = null) {
+  const {
+    id = null,
+    category,
+    name,
+    description = null,
+    price5Seater,
+    price_5_seater,
+    price5PlusSeater,
+    price_5_plus_seater,
+    isActive,
+    is_active,
+    sortOrder,
+    sort_order,
+    durationMinutes,
+    duration_minutes,
+    bufferBeforeMinutes,
+    buffer_before_minutes,
+    bufferAfterMinutes,
+    buffer_after_minutes,
+    requiredTeamSize,
+    required_team_size,
+    requiredSkills,
+    required_skills,
+  } = input;
+
+  const effPrice5Seater = price5Seater !== undefined ? price5Seater : price_5_seater;
+  const effPrice5PlusSeater = price5PlusSeater !== undefined ? price5PlusSeater : price_5_plus_seater;
+  const effIsActive = isActive !== undefined ? isActive : (is_active !== undefined ? is_active : true);
+  const effSortOrder = sortOrder !== undefined ? sortOrder : (sort_order !== undefined ? sort_order : 0);
+  const effDurationMinutes = durationMinutes !== undefined ? durationMinutes : duration_minutes;
+  const effBufferBefore = bufferBeforeMinutes !== undefined ? bufferBeforeMinutes : (buffer_before_minutes !== undefined ? buffer_before_minutes : 0);
+  const effBufferAfter = bufferAfterMinutes !== undefined ? bufferAfterMinutes : (buffer_after_minutes !== undefined ? buffer_after_minutes : 0);
+  const effTeamSize = requiredTeamSize !== undefined ? requiredTeamSize : required_team_size;
+  const effSkills = requiredSkills !== undefined ? requiredSkills : (required_skills !== undefined ? required_skills : []);
+
   const runner = client || db;
   const cleanCat = String(category || '').trim().toLowerCase();
   if (!ALLOWED_CATEGORIES.includes(cleanCat)) {
@@ -193,16 +214,18 @@ async function saveService({
   if (!cleanName) throw new Error('Service name is required.');
 
   const ops = validateServiceOperationalSettings({
-    durationMinutes,
-    bufferBeforeMinutes,
-    bufferAfterMinutes,
-    requiredTeamSize,
-    requiredSkills,
-    isActive: Boolean(isActive)
+    durationMinutes: effDurationMinutes,
+    bufferBeforeMinutes: effBufferBefore,
+    bufferAfterMinutes: effBufferAfter,
+    requiredTeamSize: effTeamSize,
+    requiredSkills: effSkills,
+    isActive: Boolean(effIsActive)
   });
 
-  const p5 = price5Seater !== undefined && price5Seater !== null && price5Seater !== '' ? Number(price5Seater) : null;
-  const p5p = price5PlusSeater !== undefined && price5PlusSeater !== null && price5PlusSeater !== '' ? Number(price5PlusSeater) : null;
+  const p5 = effPrice5Seater !== undefined && effPrice5Seater !== null && effPrice5Seater !== '' ? Number(effPrice5Seater) : null;
+  const p5p = effPrice5PlusSeater !== undefined && effPrice5PlusSeater !== null && effPrice5PlusSeater !== '' ? Number(effPrice5PlusSeater) : null;
+  const isActiveBool = Boolean(effIsActive);
+  const sortOrderNum = Number(effSortOrder || 0);
 
   if (id) {
     const res = await runner.query(
@@ -223,7 +246,7 @@ async function saveService({
        WHERE id = $1
        RETURNING *`,
       [
-        id, cleanCat, cleanName, description || null, p5, p5p, Boolean(isActive), Number(sortOrder) || 0,
+        id, cleanCat, cleanName, description || null, p5, p5p, isActiveBool, sortOrderNum,
         ops.durationMinutes, ops.bufferBeforeMinutes, ops.bufferAfterMinutes, ops.requiredTeamSize, ops.requiredSkills
       ]
     );
@@ -237,7 +260,7 @@ async function saveService({
      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
      RETURNING *`,
     [
-      cleanCat, cleanName, description || null, p5, p5p, Boolean(isActive), Number(sortOrder) || 0,
+      cleanCat, cleanName, description || null, p5, p5p, isActiveBool, sortOrderNum,
       ops.durationMinutes, ops.bufferBeforeMinutes, ops.bufferAfterMinutes, ops.requiredTeamSize, ops.requiredSkills
     ]
   );
