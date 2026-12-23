@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef } from 'react';
+import { AppIcon } from './AppIcon';
 
 const SIZES = {
   sm: 'max-w-md',
@@ -64,7 +65,7 @@ export function Dialog({ open, onClose, title, subtitle, size = 'md', children, 
           aria-label="Close dialog"
           className="p-1.5 rounded-full text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
         >
-          <span className="material-symbols-outlined text-[20px]">close</span>
+          <AppIcon name="close" size={20} />
         </button>
       </div>
       <div className="px-6 py-5 max-h-[72vh] overflow-y-auto">{children}</div>
@@ -134,7 +135,7 @@ export function Drawer({ open, onClose, title, subtitle, children, footer, width
           aria-label="Close drawer"
           className="p-1.5 rounded-full text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
         >
-          <span className="material-symbols-outlined text-[20px]">close</span>
+          <AppIcon name="close" size={20} />
         </button>
       </div>
       <div className="flex-1 overflow-y-auto px-6 py-5">{children}</div>

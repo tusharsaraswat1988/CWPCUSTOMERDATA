@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { AppIcon } from './AppIcon';
 import {
   MONTH_NAMES,
   WEEKDAY_SHORT,
@@ -368,9 +369,7 @@ export function DatePicker({
           className={`${TRIGGER_BASE} ${error ? 'border-rose-500' : ''}`}
         >
           <span className="flex items-center gap-2 min-w-0 truncate">
-            <span className="material-symbols-outlined text-[18px] text-slate-400" aria-hidden="true">
-              calendar_today
-            </span>
+            <AppIcon name="calendar_today" size={18} className="text-slate-400" />
             <span className={`truncate ${displayValue ? 'text-slate-900 font-medium' : 'text-slate-400'}`}>
               {displayValue || placeholder}
             </span>
@@ -387,12 +386,10 @@ export function DatePicker({
                 }}
                 className="p-0.5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100"
               >
-                <span className="material-symbols-outlined text-[16px]">close</span>
+                <AppIcon name="close" size={16} />
               </span>
             )}
-            <span className="material-symbols-outlined text-[18px] text-slate-400" aria-hidden="true">
-              expand_more
-            </span>
+            <AppIcon name="expand_more" size={18} className="text-slate-400" />
           </span>
         </button>
 
@@ -418,7 +415,7 @@ export function DatePicker({
               aria-label="Previous month"
               className="p-1.5 rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer"
             >
-              <span className="material-symbols-outlined text-[18px]">chevron_left</span>
+              <AppIcon name="chevron_left" size={18} />
             </button>
             <div className="flex items-center gap-1">
               <select
@@ -452,7 +449,7 @@ export function DatePicker({
               aria-label="Next month"
               className="p-1.5 rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer"
             >
-              <span className="material-symbols-outlined text-[18px]">chevron_right</span>
+              <AppIcon name="chevron_right" size={18} />
             </button>
           </div>
 
@@ -579,9 +576,7 @@ export function TimePicker({
           className={`${TRIGGER_BASE} ${error ? 'border-rose-500' : ''}`}
         >
           <span className="flex items-center gap-2 min-w-0 truncate">
-            <span className="material-symbols-outlined text-[18px] text-slate-400" aria-hidden="true">
-              schedule
-            </span>
+            <AppIcon name="schedule" size={18} className="text-slate-400" />
             <span className={`truncate ${displayValue ? 'text-slate-900 font-medium' : 'text-slate-400'}`}>
               {displayValue || placeholder}
             </span>
@@ -598,12 +593,10 @@ export function TimePicker({
                 }}
                 className="p-0.5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100"
               >
-                <span className="material-symbols-outlined text-[16px]">close</span>
+                <AppIcon name="close" size={16} />
               </span>
             )}
-            <span className="material-symbols-outlined text-[18px] text-slate-400" aria-hidden="true">
-              expand_more
-            </span>
+            <AppIcon name="expand_more" size={18} className="text-slate-400" />
           </span>
         </button>
 
@@ -954,9 +947,7 @@ export function DateRangePicker({
           className={`${TRIGGER_BASE} ${error ? 'border-rose-500' : ''}`}
         >
           <span className="flex items-center gap-2 min-w-0 truncate">
-            <span className="material-symbols-outlined text-[18px] text-slate-400" aria-hidden="true">
-              date_range
-            </span>
+            <AppIcon name="date_range" size={18} className="text-slate-400" />
             <span className={`truncate ${startKey ? 'text-slate-900 font-medium' : 'text-slate-400'}`}>
               {displayText}
             </span>
@@ -973,12 +964,10 @@ export function DateRangePicker({
                 }}
                 className="p-0.5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100"
               >
-                <span className="material-symbols-outlined text-[16px]">close</span>
+                <AppIcon name="close" size={16} />
               </span>
             )}
-            <span className="material-symbols-outlined text-[18px] text-slate-400" aria-hidden="true">
-              expand_more
-            </span>
+            <AppIcon name="expand_more" size={18} className="text-slate-400" />
           </span>
         </button>
 
@@ -1017,7 +1006,7 @@ export function DateRangePicker({
               aria-label="Previous month"
               className="p-1.5 rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer"
             >
-              <span className="material-symbols-outlined text-[18px]">chevron_left</span>
+              <AppIcon name="chevron_left" size={18} />
             </button>
             <div className="text-xs font-semibold text-slate-700">
               {MONTH_NAMES[baseMonth - 1]} {baseYear} — {MONTH_NAMES[secondMonth - 1]} {secondYear}
@@ -1028,7 +1017,7 @@ export function DateRangePicker({
               aria-label="Next month"
               className="p-1.5 rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer"
             >
-              <span className="material-symbols-outlined text-[18px]">chevron_right</span>
+              <AppIcon name="chevron_right" size={18} />
             </button>
           </div>
 

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Button, Dialog, Input, Select, StatusBadge, Textarea } from '../components/ui';
+import { AppIcon, Button, Dialog, Input, Select, StatusBadge, Textarea } from '../components/ui';
 import { restRequest as getV1 } from '../lib/apiClient';
 import { useAuth } from '../lib/authContext';
 
@@ -440,7 +440,7 @@ export function CustomerFormDialog({
 
         {error && (
           <div role="alert" className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-sm text-rose-800 flex items-center gap-2">
-            <span className="material-symbols-outlined text-[18px] shrink-0">error</span>
+            <AppIcon name="error" size={18} />
             <span>{error}</span>
           </div>
         )}
@@ -663,7 +663,7 @@ export function CustomerFormDialog({
           </section>
         ) : (
           <div className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-xs text-slate-600 flex items-center gap-2">
-            <span className="material-symbols-outlined text-[16px] text-slate-500">info</span>
+            <AppIcon name="info" size={16} className="text-slate-500" />
             <span>
               Service locations, vehicles, and solar assets are managed individually from the Customer Profile drawer to keep multi-asset history intact.
             </span>

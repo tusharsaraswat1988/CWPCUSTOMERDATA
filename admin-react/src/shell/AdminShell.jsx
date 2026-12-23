@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../lib/authContext';
 import { restRequest, formatIstDateTime } from '../lib/apiClient';
 import { NAV_GROUPS, ROUTE_REGISTRY } from './routeRegistry';
-import { Button, Dialog, Drawer, Input, StatusBadge, useToast } from '../components/ui';
+import { Button, Dialog, Drawer, Input, StatusBadge, useToast, AppIcon } from '../components/ui';
 
 export function AdminShell({ activeRoute, children }) {
   const { user, logout, hasPermission } = useAuth();
@@ -221,9 +221,7 @@ export function AdminShell({ activeRoute, children }) {
             aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             className="hidden lg:inline-flex p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
           >
-            <span className="material-symbols-outlined text-[18px]">
-              {sidebarCollapsed ? 'chevron_right' : 'chevron_left'}
-            </span>
+            <AppIcon name={sidebarCollapsed ? 'chevron_right' : 'chevron_left'} size={18} />
           </button>
           <button
             type="button"
@@ -231,7 +229,7 @@ export function AdminShell({ activeRoute, children }) {
             aria-label="Close navigation menu"
             className="lg:hidden min-w-11 min-h-11 inline-flex items-center justify-center rounded-xl text-slate-400 hover:text-white cursor-pointer"
           >
-            <span className="material-symbols-outlined text-[20px]">close</span>
+            <AppIcon name="close" size={20} />
           </button>
         </div>
 
@@ -262,9 +260,7 @@ export function AdminShell({ activeRoute, children }) {
                             : 'text-slate-300 hover:bg-white/5 hover:text-white border border-transparent'
                         }`}
                       >
-                        <span className="material-symbols-outlined text-[19px] shrink-0" aria-hidden="true">
-                          {item.icon}
-                        </span>
+                        <AppIcon name={item.icon} size={19} />
                         {!sidebarCollapsed && (
                           <span className="truncate flex-1">{item.title}</span>
                         )}
@@ -304,7 +300,7 @@ export function AdminShell({ activeRoute, children }) {
               aria-label="Open navigation menu"
               className="lg:hidden min-w-11 min-h-11 inline-flex items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 cursor-pointer shrink-0"
             >
-              <span className="material-symbols-outlined">menu</span>
+              <AppIcon name="menu" size={20} />
             </button>
             <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs text-slate-500 truncate">
               <span className="hidden sm:inline">Admin</span>
@@ -327,7 +323,7 @@ export function AdminShell({ activeRoute, children }) {
                 aria-label="Open global search"
                 className="inline-flex items-center gap-2 px-3 py-2 min-h-10 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs text-slate-600 cursor-pointer whitespace-nowrap shrink-0"
               >
-                <span className="material-symbols-outlined text-[16px]">search</span>
+                <AppIcon name="search" size={16} />
                 <span className="hidden sm:inline lg:hidden">Search</span>
                 <span className="hidden lg:inline">Search customers, leads...</span>
                 <kbd className="hidden xl:inline px-1.5 py-0.5 text-[10px] bg-white border border-slate-200 rounded">
@@ -357,7 +353,7 @@ export function AdminShell({ activeRoute, children }) {
                 title="Notifications"
                 className="relative min-w-10 min-h-10 inline-flex items-center justify-center rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 cursor-pointer shrink-0"
               >
-                <span className="material-symbols-outlined text-[19px]">notifications</span>
+                <AppIcon name="notifications" size={19} />
                 {unreadCount > 0 && (
                   <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center">
                     {unreadCount > 99 ? '99+' : unreadCount}
@@ -378,7 +374,7 @@ export function AdminShell({ activeRoute, children }) {
                 aria-label="Sign out"
                 className="min-w-11 min-h-11 inline-flex items-center justify-center rounded-xl text-slate-600 hover:bg-rose-50 hover:text-rose-700 cursor-pointer"
               >
-                <span className="material-symbols-outlined text-[19px]">logout</span>
+                <AppIcon name="logout" size={19} />
               </button>
             </div>
           </div>

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useAuth } from '../lib/authContext';
-import { Button, Input } from '../components/ui';
+import { Button, Input, AppIcon } from '../components/ui';
 
 export function LoginGate() {
   const { login, fetchCaptcha, lockReason } = useAuth();
@@ -67,7 +67,7 @@ export function LoginGate() {
             role="alert"
             className="mb-4 px-3.5 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium flex items-start gap-2"
           >
-            <span className="material-symbols-outlined text-[16px] shrink-0 mt-0.5">error</span>
+            <AppIcon name="error" size={16} className="mt-0.5" />
             <span>{error || lockReason}</span>
           </div>
         )}
@@ -101,9 +101,7 @@ export function LoginGate() {
               aria-label={showPassword ? 'Hide password' : 'Show password'}
               className="absolute right-2.5 top-[30px] p-1 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
             >
-              <span className="material-symbols-outlined text-[18px]">
-                {showPassword ? 'visibility_off' : 'visibility'}
-              </span>
+              <AppIcon name={showPassword ? 'visibility_off' : 'visibility'} size={18} />
             </button>
           </div>
 

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Button, Card, StatusBadge } from './ui';
+import { AppIcon, Button, Card, StatusBadge } from './ui';
 
 export function PersistenceStatusPill({ persistenceMode = 'unknown' }) {
   if (persistenceMode === 'postgresql') {
@@ -35,7 +35,7 @@ export function NotIntegratedNotice({
     >
       <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
         <div className="flex items-center gap-2">
-          <span className="material-symbols-outlined text-[20px]">info</span>
+          <AppIcon name="info" size={20} />
           <h4 className="font-semibold text-sm">{title}</h4>
         </div>
         <StatusBadge label="Pending Setup" tone={tone === 'danger' ? 'danger' : 'warning'} dot />
@@ -53,7 +53,7 @@ export function DatabaseUnavailableCard({ title = 'Service Temporarily Unavailab
       actions={onRetry ? <Button variant="secondary" size="sm" onClick={onRetry}>Retry</Button> : null}
     >
       <div className="flex items-start gap-3 text-sm text-rose-800 bg-rose-50 border border-rose-200 rounded-xl p-4">
-        <span className="material-symbols-outlined text-[20px] mt-0.5">cloud_off</span>
+        <AppIcon name="cloud_off" size={20} className="mt-0.5" />
         <div>
           <p className="font-medium">Unable to connect to live records right now.</p>
           <p className="text-xs text-rose-700 mt-1">
@@ -84,7 +84,7 @@ export function DrillDownScopeBanner({ params = {}, onClear }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-blue-50/80 border border-blue-200 text-xs text-blue-900">
       <div className="flex items-center gap-2 flex-wrap">
-        <span className="material-symbols-outlined text-[16px]">filter_alt</span>
+        <AppIcon name="filter_alt" size={16} />
         <span className="font-semibold">Active Drill-Down Scope:</span>
         {parts.map((part) => (
           <span key={part} className="px-2 py-0.5 rounded-md bg-white border border-blue-200 font-medium">

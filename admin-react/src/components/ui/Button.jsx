@@ -1,4 +1,5 @@
 import React from 'react';
+import { AppIcon } from './AppIcon';
 
 const VARIANTS = {
   primary: 'bg-blue-600 text-white hover:bg-blue-700 active:bg-blue-800 border-transparent shadow-xs',
@@ -37,9 +38,9 @@ export function Button({
       {...rest}
     >
       {loading ? (
-        <span className="material-symbols-outlined animate-spin text-[18px]" aria-hidden="true">progress_activity</span>
+        <AppIcon name="progress_activity" size={18} className="animate-spin" />
       ) : icon ? (
-        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">{icon}</span>
+        <AppIcon name={icon} size={18} />
       ) : null}
       {children}
     </button>

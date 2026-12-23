@@ -149,21 +149,15 @@ export default function PricingPackagesPage() {
 
   const citiesQuery = useQuery({
     queryKey: ['orgCities'],
-    queryFn: () => restRequest('/api/v1/org/cities').catch(() => ({ cities: [] })),
+    queryFn: () => restRequest('/api/v1/org/cities'),
     staleTime: 120_000,
-  });
-
-  const catalogueVersionsQuery = useQuery({
-    queryKey: ['cataloguePackageVersions'],
-    queryFn: () => restRequest('/api/v1/catalogue/packages?includeInactive=true').catch(() => ({ packages: [] })),
-    staleTime: 60_000,
   });
 
   const packages = packagesQuery.data?.packages || packagesQuery.data?.data || [];
   const services = servicesQuery.data?.services || servicesQuery.data?.data || [];
   const solarTiers = solarTiersQuery.data?.tiers || solarTiersQuery.data?.data || [];
   const cities = citiesQuery.data?.cities || citiesQuery.data?.data || [];
-  const versionedPackages = catalogueVersionsQuery.data?.packages || [];
+  const versionedPackages = packages;
   const activeServices = useMemo(() => services.filter((s) => s.is_active !== false && s.status !== 'retired'), [services]);
 
   const flattenedVersions = useMemo(() => {
@@ -243,7 +237,6 @@ export default function PricingPackagesPage() {
       setPkgFormError('');
       setPkgOpen(false);
       queryClient.invalidateQueries({ queryKey: ['packages'] });
-      queryClient.invalidateQueries({ queryKey: ['cataloguePackageVersions'] });
     },
     onError: (err) => {
       const msg = err.message || 'Failed to save package.';
@@ -257,7 +250,6 @@ export default function PricingPackagesPage() {
     onSuccess: () => {
       toast.success('Package retired.');
       queryClient.invalidateQueries({ queryKey: ['packages'] });
-      queryClient.invalidateQueries({ queryKey: ['cataloguePackageVersions'] });
     },
     onError: (err) => toast.error(err.message || 'Failed to retire package.'),
   });
@@ -293,7 +285,7 @@ export default function PricingPackagesPage() {
     onSuccess: () => {
       toast.success('Draft package version created.');
       setVerOpen(false);
-      queryClient.invalidateQueries({ queryKey: ['cataloguePackageVersions'] });
+      queryClient.invalidateQueries({ queryKey: ['packages'] });
     },
     onError: (err) => toast.error(err.message || 'Failed to create package version.'),
   });
@@ -302,7 +294,7 @@ export default function PricingPackagesPage() {
     mutationFn: (versionId) => restRequest(`/api/v1/catalogue/packages/${encodeURIComponent(versionId)}/publish`, { method: 'POST', body: {} }),
     onSuccess: () => {
       toast.success('Package version published.');
-      queryClient.invalidateQueries({ queryKey: ['cataloguePackageVersions'] });
+      queryClient.invalidateQueries({ queryKey: ['packages'] });
     },
     onError: (err) => toast.error(err.message || 'Failed to publish package version.'),
   });
@@ -823,9 +815,9 @@ export default function PricingPackagesPage() {
           <DataTable
             columns={versionColumns}
             rows={flattenedVersions}
-            loading={catalogueVersionsQuery.isLoading}
-            error={catalogueVersionsQuery.error}
-            onRetry={() => catalogueVersionsQuery.refetch()}
+            loading={packagesQuery.isLoading}
+            error={packagesQuery.error}
+            onRetry={() => packagesQuery.refetch()}
             emptyTitle="No package versions created yet"
           />
         </Card>

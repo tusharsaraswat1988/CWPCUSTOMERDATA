@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react';
+import { AppIcon } from './AppIcon';
 import { Button } from './Button';
+import { EmptyState, ErrorState, LoadingState } from './AsyncStates';
 
 export function DataTable({
   columns = [],
@@ -58,38 +60,15 @@ export function DataTable({
   }
 
   if (loading) {
-    return (
-      <div className="p-8 space-y-3" aria-busy="true">
-        {[1, 2, 3, 4].map((i) => (
-          <div key={i} className="h-10 rounded-xl bg-slate-100 animate-pulse" />
-        ))}
-      </div>
-    );
+    return <LoadingState rows={4} label={`Loading ${ariaLabel.toLowerCase()}...`} />;
   }
 
   if (error) {
-    return (
-      <div className="p-8 text-center">
-        <span className="material-symbols-outlined text-rose-500 text-3xl mb-2">cloud_off</span>
-        <p className="text-sm font-semibold text-slate-900">Failed to load data</p>
-        <p className="text-xs text-slate-500 mt-1 mb-4">{error.message || String(error)}</p>
-        {onRetry && (
-          <Button variant="secondary" size="sm" icon="refresh" onClick={onRetry}>
-            Retry
-          </Button>
-        )}
-      </div>
-    );
+    return <ErrorState error={error} onRetry={onRetry} />;
   }
 
   if (!rows.length) {
-    return (
-      <div className="p-10 text-center">
-        <span className="material-symbols-outlined text-slate-300 text-4xl mb-2">inbox</span>
-        <p className="text-sm font-semibold text-slate-800">{emptyTitle}</p>
-        <p className="text-xs text-slate-500 mt-1">{emptyDescription}</p>
-      </div>
-    );
+    return <EmptyState title={emptyTitle} description={emptyDescription} />;
   }
 
   return (
@@ -119,9 +98,10 @@ export function DataTable({
                         className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-600 rounded"
                       >
                         <span>{col.label}</span>
-                        <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
-                          {isSorted ? (sortDir === 'asc' ? 'arrow_upward' : 'arrow_downward') : 'unfold_more'}
-                        </span>
+                        <AppIcon
+                          name={isSorted ? (sortDir === 'asc' ? 'arrow_upward' : 'arrow_downward') : 'unfold_more'}
+                          size={15}
+                        />
                       </button>
                     ) : (
                       col.label

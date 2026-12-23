@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useMemo, useState } from 'react';
+import { AppIcon } from './AppIcon';
 
 const ToastContext = createContext(null);
 
@@ -55,7 +56,7 @@ export function ToastProvider({ children }) {
             role={t.type === 'error' ? 'alert' : 'status'}
             className={`pointer-events-auto flex items-start gap-2.5 px-4 py-3 rounded-xl border shadow-lg text-sm ${VARIANT_STYLES[t.type] || VARIANT_STYLES.info}`}
           >
-            <span className="material-symbols-outlined text-[18px] mt-0.5">{VARIANT_ICONS[t.type] || 'info'}</span>
+            <AppIcon name={VARIANT_ICONS[t.type] || 'info'} size={18} className="mt-0.5" />
             <span className="flex-1 leading-snug">{t.message}</span>
             <button
               type="button"
@@ -63,7 +64,7 @@ export function ToastProvider({ children }) {
               aria-label="Dismiss notification"
               className="opacity-70 hover:opacity-100 rounded p-0.5"
             >
-              <span className="material-symbols-outlined text-[16px]">close</span>
+              <AppIcon name="close" size={16} />
             </button>
           </div>
         ))}

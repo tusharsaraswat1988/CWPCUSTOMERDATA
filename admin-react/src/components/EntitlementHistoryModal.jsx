@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { restRequest, formatIstDateTime } from '../lib/apiClient';
 import { formatIstDateDisplay } from '../lib/dateTime';
-import { Button, DatePicker, Dialog, Input, Select, StatusBadge } from './ui';
+import { AppIcon, Button, DatePicker, Dialog, Input, Select, StatusBadge } from './ui';
 
 const EVENT_TYPE_OPTIONS = [
   { value: 'all', label: 'All Events' },
@@ -112,7 +112,7 @@ export function EntitlementHistoryModal({ open, bookingId, consumable, onClose }
       footer={
         <div className="flex w-full items-center justify-between gap-3">
           <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
-            <span className="material-symbols-outlined text-sm text-slate-400">lock</span>
+            <AppIcon name="lock" size={14} className="text-slate-400" />
             Read-only audit view (balances and ledger entries cannot be altered here)
           </span>
           <Button variant="secondary" onClick={onClose}>
@@ -211,7 +211,7 @@ export function EntitlementHistoryModal({ open, bookingId, consumable, onClose }
             {integrityWarnings.length > 0 ? (
               <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 space-y-1">
                 <p className="font-semibold flex items-center gap-1.5">
-                  <span className="material-symbols-outlined text-sm text-amber-700">warning</span>
+                  <AppIcon name="warning" size={14} className="text-amber-700" />
                   Data Integrity Notice
                 </p>
                 {integrityWarnings.map((w, idx) => (
@@ -450,7 +450,7 @@ export function EntitlementHistoryModal({ open, bookingId, consumable, onClose }
               </div>
             ) : events.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-slate-300 py-10 text-center space-y-1.5">
-                <span className="material-symbols-outlined text-3xl text-slate-400">history</span>
+                <AppIcon name="history" size={30} className="text-slate-400" />
                 <p className="text-sm font-medium text-slate-700">No service consumption or visit history found</p>
                 <p className="text-xs text-slate-500">
                   {hasActiveFilters

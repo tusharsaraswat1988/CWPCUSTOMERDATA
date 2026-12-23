@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  AppIcon,
   Button,
   Card,
   DataTable,
@@ -932,7 +933,7 @@ export function BillingDocumentsTab({ businessUnitId = 'all', businessUnits = []
                   rel="noreferrer"
                   className="inline-flex items-center gap-1 rounded-lg bg-[#0E141B] px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
                 >
-                  <span className="material-symbols-outlined text-[15px]">download</span>
+                  <AppIcon name="download" size={15} />
                   Download PDF
                 </a>
               </div>

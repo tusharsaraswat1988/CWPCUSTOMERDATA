@@ -71,10 +71,12 @@ async function parseResponse(res) {
   }
 }
 
+const DEFAULT_TIMEOUT_MS = 20_000;
+
 /**
- * RESTful /api/v1/* transport.
+ * RESTful /api/v1/* transport with deterministic timeout and error normalization.
  */
-export async function restRequest(path, { method = 'GET', body, signal, skipUnauthorizedHandler = false } = {}) {
+export async function restRequest(path, { method = 'GET', body, signal, timeoutMs = DEFAULT_TIMEOUT_MS, skipUnauthorizedHandler = false } = {}) {
   const headers = {};
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -84,13 +86,46 @@ export async function restRequest(path, { method = 'GET', body, signal, skipUnau
     if (csrf) headers['X-CSRF-Token'] = csrf;
   }
 
-  const res = await fetch(path, {
-    method,
-    credentials: 'same-origin',
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-    signal,
-  });
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = timeoutMs > 0
+    ? setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, timeoutMs)
+    : null;
+
+  const onExternalAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) {
+      if (timer) clearTimeout(timer);
+      controller.abort();
+    } else {
+      signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  let res;
+  try {
+    res = await fetch(path, {
+      method,
+      credentials: 'same-origin',
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (timedOut) {
+      throw new ApiError('Request timed out. Please check your connection and retry.', {
+        status: 408,
+        code: 'REQUEST_TIMEOUT',
+      });
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onExternalAbort);
+  }
 
   const data = await parseResponse(res);
 

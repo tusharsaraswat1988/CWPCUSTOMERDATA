@@ -2,27 +2,29 @@ import React, { Suspense } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Redirect, Route, Router, Switch, useLocation, Link } from 'wouter';
 import { AuthProvider, useAuth } from './lib/authContext';
-import { ToastProvider, ErrorBoundary, Card } from './components/ui';
+import { ToastProvider, ErrorBoundary, Card, AppIcon, LoadingState } from './components/ui';
 import { AdminShell } from './shell/AdminShell';
 import { LoginGate } from './shell/LoginGate';
 import { ROUTE_REGISTRY } from './shell/routeRegistry';
 
+const NON_RETRYABLE_STATUSES = new Set([400, 401, 403, 404, 409, 422]);
+
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      retry: 1,
+      retry: (failureCount, error) => {
+        if (failureCount >= 1) return false;
+        const status = Number(error?.status || 0);
+        if (NON_RETRYABLE_STATUSES.has(status)) return false;
+        return true;
+      },
       refetchOnWindowFocus: false,
     },
   },
 });
 
 function ModuleFallback() {
-  return (
-    <div className="p-8 space-y-3" aria-busy="true">
-      <div className="h-8 w-48 rounded-xl bg-slate-200 animate-pulse" />
-      <div className="h-36 rounded-2xl bg-slate-100 animate-pulse" />
-    </div>
-  );
+  return <LoadingState rows={5} label="Loading workspace module..." />;
 }
 
 function AccessDenied({ route }) {
@@ -46,7 +48,7 @@ function NotFoundPage() {
           href="/dashboard"
           className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#0E141B] text-white text-sm font-medium hover:bg-slate-800"
         >
-          <span className="material-symbols-outlined text-[18px]">dashboard</span>
+          <AppIcon name="dashboard" size={18} />
           Go to Command Centre
         </Link>
       </div>
@@ -54,32 +56,42 @@ function NotFoundPage() {
   );
 }
 
+const LEGACY_REDIRECTS = {
+  '/': '/dashboard',
+  '/command-centre': '/dashboard',
+  '/analytics': '/reports',
+  '/services': '/catalogue',
+  '/enquiries': '/leads',
+  '/workforce': '/staff',
+  '/settings': '/security',
+};
+
 function AuthenticatedWorkspace() {
   const [location] = useLocation();
   const { hasPermission } = useAuth();
 
-  const isAliasHome = location === '/' || location === '' || location === '/command-centre';
-  const activeRoute = isAliasHome
-    ? ROUTE_REGISTRY[0]
-    : ROUTE_REGISTRY.find((r) => location === r.path || location.startsWith(`${r.path}/`)) || {
-        id: 'not-found',
-        path: location,
-        group: 'Admin',
-        title: 'Page Not Found',
-        subtitle: 'No admin workspace matches this URL',
-      };
+  const normalizedLoc = location === '' ? '/' : location;
+  const redirectTarget = LEGACY_REDIRECTS[normalizedLoc];
+  const resolvedPath = redirectTarget || normalizedLoc;
+  const activeRoute =
+    ROUTE_REGISTRY.find((r) => resolvedPath === r.path || resolvedPath.startsWith(`${r.path}/`)) || {
+      id: 'not-found',
+      path: location,
+      group: 'Admin',
+      title: 'Page Not Found',
+      subtitle: 'No admin workspace matches this URL',
+    };
 
   return (
     <AdminShell activeRoute={activeRoute}>
       <ErrorBoundary key={activeRoute.id}>
         <Suspense fallback={<ModuleFallback />}>
           <Switch>
-            <Route path="/">
-              <Redirect to="/dashboard" />
-            </Route>
-            <Route path="/command-centre">
-              <Redirect to="/dashboard" />
-            </Route>
+            {Object.entries(LEGACY_REDIRECTS).map(([from, to]) => (
+              <Route key={from} path={from}>
+                <Redirect to={to} />
+              </Route>
+            ))}
             {ROUTE_REGISTRY.map((route) => {
               const PageComponent = route.component;
               return (
@@ -112,7 +124,7 @@ function AuthGate() {
   if (status === 'checking') {
     return (
       <div className="min-h-dvh bg-[#0E141B] flex items-center justify-center text-slate-300 text-sm gap-2">
-        <span className="material-symbols-outlined animate-spin text-[#05EAF5]">progress_activity</span>
+        <AppIcon name="progress_activity" size={18} className="animate-spin text-[#05EAF5]" />
         <span>Verifying admin session...</span>
       </div>
     );

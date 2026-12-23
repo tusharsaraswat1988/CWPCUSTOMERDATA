@@ -1,19 +1,44 @@
 import React from 'react';
+import { isChunkLoadError } from '../components/ui/ErrorBoundary';
 
-export const DashboardPage = React.lazy(() => import('../modules/DashboardPage'));
-export const ReportsPage = React.lazy(() => import('../modules/ReportsPage'));
-export const CustomersPage = React.lazy(() => import('../modules/CustomersPage'));
-export const LeadsPage = React.lazy(() => import('../modules/LeadsPage'));
-export const CataloguePage = React.lazy(() => import('../modules/CataloguePage'));
-export const PricingPackagesPage = React.lazy(() => import('../modules/PricingPackagesPage'));
-export const BookingsPage = React.lazy(() => import('../modules/BookingsPage'));
-export const RoutesPage = React.lazy(() => import('../modules/RoutesPage'));
-export const OperationsPage = React.lazy(() => import('../modules/OperationsPage'));
-export const ContractsPage = React.lazy(() => import('../modules/ContractsPage'));
-export const StaffPage = React.lazy(() => import('../modules/StaffPage'));
-export const FinancePage = React.lazy(() => import('../modules/FinancePage'));
-export const PayrollPage = React.lazy(() => import('../modules/PayrollPage'));
-export const SecuritySettingsPage = React.lazy(() => import('../modules/SecuritySettingsPage'));
+const CHUNK_RELOAD_KEY = 'cwp_admin_chunk_reload_at';
+
+/**
+ * Wraps React.lazy with automatic one-shot reload recovery when a deployment
+ * replaces hashed JS chunks while an older index.html is open in the browser.
+ */
+function lazyWithRetry(importer) {
+  return React.lazy(async () => {
+    try {
+      return await importer();
+    } catch (err) {
+      if (isChunkLoadError(err) && typeof window !== 'undefined') {
+        const lastReload = Number(window.sessionStorage.getItem(CHUNK_RELOAD_KEY) || 0);
+        if (Date.now() - lastReload > 30_000) {
+          window.sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
+          window.location.reload();
+          return new Promise(() => {});
+        }
+      }
+      throw err;
+    }
+  });
+}
+
+export const DashboardPage = lazyWithRetry(() => import('../modules/DashboardPage'));
+export const ReportsPage = lazyWithRetry(() => import('../modules/ReportsPage'));
+export const CustomersPage = lazyWithRetry(() => import('../modules/CustomersPage'));
+export const LeadsPage = lazyWithRetry(() => import('../modules/LeadsPage'));
+export const CataloguePage = lazyWithRetry(() => import('../modules/CataloguePage'));
+export const PricingPackagesPage = lazyWithRetry(() => import('../modules/PricingPackagesPage'));
+export const BookingsPage = lazyWithRetry(() => import('../modules/BookingsPage'));
+export const RoutesPage = lazyWithRetry(() => import('../modules/RoutesPage'));
+export const OperationsPage = lazyWithRetry(() => import('../modules/OperationsPage'));
+export const ContractsPage = lazyWithRetry(() => import('../modules/ContractsPage'));
+export const StaffPage = lazyWithRetry(() => import('../modules/StaffPage'));
+export const FinancePage = lazyWithRetry(() => import('../modules/FinancePage'));
+export const PayrollPage = lazyWithRetry(() => import('../modules/PayrollPage'));
+export const SecuritySettingsPage = lazyWithRetry(() => import('../modules/SecuritySettingsPage'));
 
 /**
  * Approved Information Architecture (SOT §11.2 / Stage 10.1):

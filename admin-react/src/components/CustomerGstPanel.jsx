@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Button, Card, Dialog, Input, Select, StatusBadge, Textarea, useToast } from './ui';
+import { AppIcon, Button, Card, Dialog, Input, Select, StatusBadge, Textarea, useToast } from './ui';
 import { restRequest } from '../lib/apiClient';
 import { useAuth } from '../lib/authContext';
 
@@ -251,7 +251,7 @@ export function CustomerGstPanel({ customerId, customerName = '', onChanged }) {
                       rel="noreferrer"
                       className="inline-flex items-center gap-1 font-semibold text-blue-700 hover:underline"
                     >
-                      <span className="material-symbols-outlined text-[15px]">open_in_new</span>
+                      <AppIcon name="open_in_new" size={15} />
                       Open Official GST Portal Taxpayer Search
                     </a>
                   </div>

@@ -1,4 +1,5 @@
 import React from 'react';
+import { AppIcon } from './AppIcon';
 
 export function Card({ title, subtitle, actions, children, className = '', padding = 'p-5' }) {
   return (
@@ -34,7 +35,7 @@ export function KpiCard({ label, value, hint, icon, tone = 'blue' }) {
       </div>
       {icon && (
         <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${toneClasses[tone] || toneClasses.blue}`}>
-          <span className="material-symbols-outlined text-[20px]" aria-hidden="true">{icon}</span>
+          <AppIcon name={icon} size={20} />
         </div>
       )}
     </div>

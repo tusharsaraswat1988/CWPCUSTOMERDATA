@@ -4,7 +4,7 @@ import { Link } from 'wouter';
 import { restRequest, formatIstDate, formatCurrency } from '../lib/apiClient';
 import { useAuth } from '../lib/authContext';
 import { buildDrillDownHref } from '../lib/drillDown';
-import { Button, Card, DatePicker, StatusBadge } from '../components/ui';
+import { AppIcon, Button, Card, DatePicker, StatusBadge } from '../components/ui';
 
 const STATUS_BADGE_MAP = {
   available: { label: 'Live', tone: 'success' },
@@ -748,7 +748,7 @@ export default function DashboardPage() {
                         className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:text-blue-700 shrink-0"
                       >
                         <span>{widget.drillDown?.label || 'Open View'}</span>
-                        <span className="material-symbols-outlined text-[14px]" aria-hidden="true">arrow_forward</span>
+                        <AppIcon name="arrow_forward" size={14} />
                       </Link>
                     </footer>
                   )}

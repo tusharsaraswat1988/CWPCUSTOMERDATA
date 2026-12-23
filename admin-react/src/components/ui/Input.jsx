@@ -1,4 +1,5 @@
 import React, { useId } from 'react';
+import { AppIcon } from './AppIcon';
 
 function FieldShell({ id, label, required, error, hint, children, className = '' }) {
   return (
@@ -34,9 +35,7 @@ export function Input({ label, error, hint, required, leadingIcon, className = '
     <FieldShell id={id} label={label} required={required} error={error} hint={hint} className={className}>
       <div className="relative flex items-center">
         {leadingIcon && (
-          <span className="material-symbols-outlined text-[18px] text-slate-400 absolute left-3 pointer-events-none" aria-hidden="true">
-            {leadingIcon}
-          </span>
+          <AppIcon name={leadingIcon} size={18} className="text-slate-400 absolute left-3 pointer-events-none" />
         )}
         <input
           id={id}

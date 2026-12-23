@@ -1,4 +1,5 @@
 import React from 'react';
+import { AppIcon } from './AppIcon';
 
 export function Tabs({ tabs, activeId, onChange, ariaLabel = 'Sections' }) {
   return (
@@ -22,7 +23,7 @@ export function Tabs({ tabs, activeId, onChange, ariaLabel = 'Sections' }) {
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            {tab.icon && <span className="material-symbols-outlined text-[17px]" aria-hidden="true">{tab.icon}</span>}
+            {tab.icon && <AppIcon name={tab.icon} size={17} />}
             <span>{tab.label}</span>
             {tab.badge !== undefined && tab.badge !== null && (
               <span className={`px-1.5 py-0.5 text-[11px] rounded-full ${selected ? 'bg-blue-50 text-blue-700' : 'bg-slate-200/80 text-slate-600'}`}>

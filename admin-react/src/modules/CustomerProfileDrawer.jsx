@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useLocation } from 'wouter';
 import {
+  AppIcon,
   Button,
   Card,
   Dialog,
@@ -723,7 +724,7 @@ export function CustomerProfileDrawer({
                               rel="noreferrer"
                               className="inline-flex items-center gap-1 text-[11px] text-blue-700 hover:underline"
                             >
-                              <span className="material-symbols-outlined text-[14px]">map</span>
+                              <AppIcon name="map" size={14} />
                               Open Map Link
                             </a>
                           )}
