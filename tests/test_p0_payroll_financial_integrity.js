@@ -168,8 +168,8 @@ async function runPgTests() {
         effectiveFrom: '2026-11-01',
         actor: 'p0_test',
       });
-      const oldRow = (await client.query(`SELECT effective_to FROM public.staff_compensation_configs WHERE id = $1`, [r1.id])).rows[0];
-      assert.strictEqual(String(oldRow.effective_to).slice(0, 10), '2026-10-31');
+      const oldRow = (await client.query(`SELECT effective_to::text AS effective_to FROM public.staff_compensation_configs WHERE id = $1`, [r1.id])).rows[0];
+      assert.strictEqual(oldRow.effective_to, '2026-10-31');
       assert.strictEqual(r2.versionNumber, 2);
     });
 

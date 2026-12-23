@@ -71,8 +71,8 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
       jobTypeRates: (adj.jobTypeRates && typeof adj.jobTypeRates === 'object') ? adj.jobTypeRates : {},
       fixedFuelAllowance: Number(adj.fixedFuelAllowance || 0),
       attendanceAdjustmentRules: adj,
-      effectiveFrom: r.effective_from ? String(r.effective_from).slice(0, 10) : null,
-      effectiveTo: r.effective_to ? String(r.effective_to).slice(0, 10) : null,
+      effectiveFrom: r.effective_from ? (r.effective_from instanceof Date ? operationalCalendarService.formatIstDate(r.effective_from) : String(r.effective_from).slice(0, 10)) : null,
+      effectiveTo: r.effective_to ? (r.effective_to instanceof Date ? operationalCalendarService.formatIstDate(r.effective_to) : String(r.effective_to).slice(0, 10)) : null,
       versionNumber: Number(r.version_number || 1),
       createdBy: r.created_by,
       createdAt: r.created_at
