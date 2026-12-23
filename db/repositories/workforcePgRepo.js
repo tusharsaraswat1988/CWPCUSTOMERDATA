@@ -17,6 +17,7 @@
 const defaultDb = require('../index');
 const orgScopeService = require('../../services/orgScopeService');
 const operationalCalendarService = require('../../services/operationalCalendarService');
+const mediaSecurityService = require('../../services/mediaSecurityService');
 const staffAttendanceRepo = require('./staffAttendanceRepo');
 const { createGeofencePgRepo } = require('./geofencePgRepo');
 const { withTransaction, createPersistenceUnavailableError } = require('./catalogueEntitlementsPgRepo');
@@ -410,13 +411,126 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       `SELECT id, staff_code, name, phone, status, designation_id, reports_to_id, team_name,
               business_unit_id, city_id, zone_id, employment_type, employment_status,
               joining_date, exit_date, emergency_contact_name, emergency_contact_phone,
-              emergency_contact_relation, created_at, updated_at
+              emergency_contact_relation, can_dcc, can_car_wash, can_solar, can_detailing,
+              weekly_off, shift_start_time, shift_end_time, address, photo_url, documents,
+              aadhar_number, pan_number, driving_license_number,
+              created_at, updated_at
        FROM public.staff
        WHERE ${where.join(' AND ')}
        ORDER BY name ASC`,
       params
     );
-    return res.rows.map(normalizeStaffRow);
+
+    const rows = res.rows || [];
+    if (rows.length === 0) return [];
+
+    const staffIds = rows.map((r) => r.id).filter(Boolean);
+    const [authRes, sessRes, buRes, cityRes, zoneRes, routeRes, kycDocRes] = await Promise.all([
+      runner.query(
+        'SELECT staff_id, (pin_hash IS NOT NULL) AS has_pin, failed_attempts, locked_until FROM public.staff_auth WHERE staff_id = ANY($1::uuid[])',
+        [staffIds]
+      ).catch(() => ({ rows: [] })),
+      runner.query(
+        `SELECT DISTINCT ON (staff_id) staff_id, device_id
+         FROM public.auth_sessions
+         WHERE user_type = 'staff' AND staff_id = ANY($1::uuid[])
+           AND revoked_at IS NULL AND expires_at > CURRENT_TIMESTAMP
+         ORDER BY staff_id, created_at DESC`,
+        [staffIds]
+      ).catch(() => ({ rows: [] })),
+      runner.query('SELECT id, name FROM public.business_units').catch(() => ({ rows: [] })),
+      runner.query('SELECT id, name FROM public.cities').catch(() => ({ rows: [] })),
+      runner.query('SELECT id, name FROM public.zones').catch(() => ({ rows: [] })),
+      runner.query(
+        `SELECT staff_id, STRING_AGG(name, ', ' ORDER BY name) AS route_names
+         FROM public.routes
+         WHERE deleted_at IS NULL AND is_active = TRUE AND staff_id = ANY($1::uuid[])
+         GROUP BY staff_id`,
+        [staffIds]
+      ).catch(() => ({ rows: [] })),
+      runner.query(
+        `SELECT staff_id, doc_type, doc_number_masked
+         FROM public.staff_kyc_documents
+         WHERE staff_id = ANY($1::uuid[])`,
+        [staffIds]
+      ).catch(() => ({ rows: [] }))
+    ]);
+
+    const authByStaff = new Map((authRes.rows || []).map((a) => [String(a.staff_id), a]));
+    const sessByStaff = new Map((sessRes.rows || []).map((s) => [String(s.staff_id), s]));
+    const buNameById = new Map((buRes.rows || []).map((b) => [String(b.id), b.name]));
+    const cityNameById = new Map((cityRes.rows || []).map((c) => [String(c.id), c.name]));
+    const zoneNameById = new Map((zoneRes.rows || []).map((z) => [String(z.id), z.name]));
+    const routeNameByStaffId = new Map((routeRes.rows || []).map((r) => [String(r.staff_id), r.route_names]));
+    const kycDocsByStaff = new Map();
+    for (const k of (kycDocRes.rows || [])) {
+      const key = String(k.staff_id);
+      if (!kycDocsByStaff.has(key)) kycDocsByStaff.set(key, []);
+      kycDocsByStaff.get(key).push(k);
+    }
+    const staffById = new Map(rows.map((r) => [String(r.id), r]));
+
+    return rows.map((r) => {
+      const base = normalizeStaffRow(r);
+      const auth = authByStaff.get(String(r.id)) || null;
+      const sess = sessByStaff.get(String(r.id)) || null;
+      const supervisor = r.reports_to_id ? (staffById.get(String(r.reports_to_id)) || null) : null;
+      const desigId = String(r.designation_id || 'cleaner').trim().toLowerCase() === 'supervisor' ? 'supervisor' : 'cleaner';
+      const kycSummary = mediaSecurityService.buildMaskedKycSummary(r);
+      const extraKycDocs = kycDocsByStaff.get(String(r.id)) || [];
+      const hasKycDocs = extraKycDocs.length > 0;
+      const aadharDoc = extraKycDocs.find((d) => d.doc_type === 'aadhaar');
+      const panDoc = extraKycDocs.find((d) => d.doc_type === 'pan');
+      const dlDoc = extraKycDocs.find((d) => d.doc_type === 'driving_license');
+      const isLocked = Boolean(auth && auth.locked_until && new Date() < new Date(auth.locked_until));
+
+      return {
+        ...base,
+        dbId: r.id,
+        name: r.name,
+        photoUrl: r.photo_url || '',
+        designationId: desigId,
+        designationName: desigId === 'supervisor' ? 'Supervisor' : 'Cleaner',
+        isSupervisory: desigId === 'supervisor',
+        hasPin: Boolean(auth && auth.has_pin),
+        isLocked,
+        failedAttempts: auth ? Number(auth.failed_attempts || 0) : 0,
+        lockedUntil: auth && auth.locked_until ? auth.locked_until : null,
+        hasActiveSession: Boolean(sess),
+        activeDeviceId: sess ? sess.device_id : null,
+        can_dcc: Boolean(r.can_dcc),
+        can_car_wash: Boolean(r.can_car_wash),
+        can_solar: Boolean(r.can_solar),
+        can_detailing: Boolean(r.can_detailing),
+        reportsToId: r.reports_to_id || null,
+        reportsToName: supervisor ? supervisor.name : '',
+        reportsToCode: supervisor ? supervisor.staff_code : '',
+        dateOfJoining: base.joiningDate || '',
+        weeklyOff: r.weekly_off || '',
+        shiftStartTime: r.shift_start_time ? String(r.shift_start_time).slice(0, 5) : '',
+        shiftEndTime: r.shift_end_time ? String(r.shift_end_time).slice(0, 5) : '',
+        address: r.address || '',
+        businessUnitName: r.business_unit_id ? (buNameById.get(String(r.business_unit_id)) || '') : '',
+        cityName: r.city_id ? (cityNameById.get(String(r.city_id)) || '') : '',
+        zoneName: r.zone_id ? (zoneNameById.get(String(r.zone_id)) || '') : '',
+        routeName: routeNameByStaffId.get(String(r.id)) || '',
+        employmentStatus: base.status,
+        emergencyContactName: r.emergency_contact_name || '',
+        emergencyContactPhone: r.emergency_contact_phone || '',
+        emergencyContactRelation: r.emergency_contact_relation || '',
+        aadharMasked: kycSummary.aadharMasked || (aadharDoc ? aadharDoc.doc_number_masked : '') || '',
+        panMasked: kycSummary.panMasked || (panDoc ? panDoc.doc_number_masked : '') || '',
+        drivingLicenseMasked: kycSummary.drivingLicenseMasked || (dlDoc ? dlDoc.doc_number_masked : '') || '',
+        kycFiles: kycSummary.kycFiles,
+        hasKyc: Boolean(
+          hasKycDocs ||
+          kycSummary.hasAadhar ||
+          kycSummary.hasPan ||
+          kycSummary.hasDrivingLicense ||
+          Object.keys(kycSummary.kycFiles || {}).length > 0
+        )
+      };
+    });
   }
 
   async function registerStaff({
