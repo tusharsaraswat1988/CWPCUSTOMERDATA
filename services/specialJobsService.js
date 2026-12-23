@@ -333,6 +333,63 @@ async function rescheduleServiceJob(payload = {}, { actor = 'admin', scope = nul
   return { success: true, job: enrichedJob, message: result.message };
 }
 
+async function enrollSpecialJob(jobId, payload = {}, { actor = 'staff', isStaff = false, staffId = null, scope = null, deps = {} } = {}) {
+  const r = deps.repos || repos;
+  const rtSvc = deps.realtimeEventService || realtimeEventService;
+
+  if (!jobId) throw createHttpError('Job ID is required', 400, 'VALIDATION_ERROR');
+  const existingJob = await r.serviceJobs.findById(jobId);
+  if (!existingJob) throw createHttpError('Job not found', 404, 'NOT_FOUND');
+
+  if (isStaff && String(existingJob.assigned_staff_id || existingJob.staffId || '') !== String(staffId || '')) {
+    throw createHttpError('Forbidden: You are not assigned to this job', 403, 'STAFF_IDOR_FORBIDDEN');
+  }
+  if (!isStaff) {
+    assertRecordScope(scope, existingJob);
+  }
+
+  if (existingJob.status === 'enrolled') {
+    return {
+      success: true,
+      idempotent: true,
+      job: existingJob,
+      message: 'Job already enrolled (idempotent replay)'
+    };
+  }
+  if (existingJob.status !== 'assigned') {
+    throw createHttpError(`Job must be assigned before enrolling (current status: '${existingJob.status}')`, 409, 'INVALID_STATE');
+  }
+
+  const enrolledJob = await r.serviceJobs.enrollJob(jobId, isStaff ? staffId : null);
+  if (!enrolledJob) {
+    throw createHttpError('Job could not be enrolled (invalid state or ownership)', 409, 'INVALID_STATE');
+  }
+
+  if (r.auditLogs && typeof r.auditLogs.logChange === 'function') {
+    await r.auditLogs.logChange({
+      entityType: 'service_job',
+      entityId: jobId,
+      action: 'JOB_ENROLLED',
+      changedBy: actor,
+      afterState: { customerId: existingJob.customer_id, status: 'enrolled' }
+    }).catch(() => null);
+  }
+
+  await rtSvc.broadcastAuthoritativeSpecialJobEvent('enrolled', {
+    jobId,
+    status: 'enrolled',
+    actor,
+    isStaffAction: Boolean(isStaff)
+  });
+
+  return {
+    success: true,
+    idempotent: false,
+    job: enrolledJob,
+    message: 'Job enrolled successfully'
+  };
+}
+
 async function startSpecialJob(jobId, payload = {}, { actor = 'staff', isStaff = false, staffId = null, scope = null, deps = {} } = {}) {
   const r = deps.repos || repos;
   const rtSvc = deps.realtimeEventService || realtimeEventService;
@@ -907,6 +964,7 @@ module.exports = {
   assignSpecialJob,
   reassignSpecialJob,
   rescheduleServiceJob,
+  enrollSpecialJob,
   startSpecialJob,
   uploadSpecialJobProofPhotos,
   completeSpecialJob,

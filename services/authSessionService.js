@@ -375,10 +375,10 @@ async function loginStaff({ req, res, payload = {}, deps = {} }) {
 
   const rateCheck = checkStaffRateLimit(clientIp, rateKey);
   if (!rateCheck.allowed) {
-    return sendJson(res, 429, { success: false, rateLimited: true, error: rateCheck.error });
+    return sendJson(res, 429, { success: false, code: 'RATE_LIMITED', rateLimited: true, error: rateCheck.error });
   }
   if ((!cleanPhone && !staffId) || !pin) {
-    return sendJson(res, 400, { success: false, error: 'पंजीकृत मोबाइल नंबर और 6-अंकों का पिन दोनों आवश्यक हैं।' });
+    return sendJson(res, 400, { success: false, code: 'MISSING_CREDENTIALS', error: 'पंजीकृत मोबाइल नंबर और 4–6 अंकों का पिन दोनों आवश्यक हैं।' });
   }
 
   const authSvc = deps.authService || authService;

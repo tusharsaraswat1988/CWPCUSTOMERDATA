@@ -167,7 +167,7 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     orgScopeService.assertPermission(scope, 'ops.attendance.self');
     const staffId = scope.staffId || authContext.actor.staffCode || authContext.actor.staffId;
     if (!staffId) return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
-    const body = await readJsonBody(req);
+    const body = await readJsonBody(req, 10 * 1024 * 1024);
     const dccExec = deps.dccExecutionService || require('../../services/dccExecutionService');
     const result = await dccExec.recordDailyCleanWithPhoto({
       payload: body,
@@ -181,7 +181,7 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     orgScopeService.assertPermission(scope, 'ops.attendance.self');
     const staffId = scope.staffId || authContext.actor.staffCode || authContext.actor.staffId;
     if (!staffId) return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
-    const body = await readJsonBody(req);
+    const body = await readJsonBody(req, 15 * 1024 * 1024);
     const offlineSyncService = deps.offlineSyncService || require('../../services/offlineSyncService');
     const mediaUploadService = deps.mediaUploadService || require('../../services/mediaUploadService');
     const realtimeEventService = deps.realtimeEventService || require('../../services/realtimeEventService');
@@ -344,7 +344,8 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
     const visitId = decodeURIComponent(meSolarMatch[1]);
     const action = meSolarMatch[2];
-    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const maxBodyBytes = action === 'complete' ? 10 * 1024 * 1024 : 256 * 1024;
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req, maxBodyBytes));
     const { createSolarContractLifecycleService } = require('../../services/solarContractLifecycleService');
     const solarLifecycle = createSolarContractLifecycleService({ db });
 
@@ -389,7 +390,7 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
 
   if (method === 'POST' && subPath === '/me/attendance/checkin') {
     orgScopeService.assertPermission(scope, 'ops.attendance.self');
-    const body = await readJsonBody(req);
+    const body = await readJsonBody(req, 10 * 1024 * 1024);
     const staffId = scope.staffId || authContext.actor.staffId;
     if (!staffId) {
       return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
@@ -459,7 +460,7 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
 
   if (method === 'POST' && subPath === '/me/attendance/checkout') {
     orgScopeService.assertPermission(scope, 'ops.attendance.self');
-    const body = await readJsonBody(req);
+    const body = await readJsonBody(req, 10 * 1024 * 1024);
     const staffId = scope.staffId || authContext.actor.staffId;
     if (!staffId) {
       return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
@@ -854,11 +855,20 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
   }
 
   if (method === 'GET' && subPath === '/leave-requests') {
+    if (scope.role === 'cleaner') {
+      orgScopeService.assertPermission(scope, 'workforce.leave.request');
+    } else {
+      orgScopeService.assertPermission(scope, 'workforce.staff.read');
+    }
+    const cleanerStaffId = scope.role === 'cleaner' ? (scope.staffId || authContext.actor.staffId || scope.actorId) : null;
+    if (scope.role === 'cleaner' && !cleanerStaffId) {
+      return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    }
     const params = {
-      businessUnitId: query && query.get('businessUnitId'),
-      cityId: query && query.get('cityId'),
+      businessUnitId: scope.role === 'cleaner' ? null : (query && query.get('businessUnitId')),
+      cityId: scope.role === 'cleaner' ? null : (query && query.get('cityId')),
       status: query && query.get('status'),
-      staffId: query && query.get('staffId'),
+      staffId: cleanerStaffId || (query && query.get('staffId')),
       limit: query && query.get('limit') ? Number(query.get('limit')) : 100,
       offset: query && query.get('offset') ? Number(query.get('offset')) : 0,
       scope
@@ -875,12 +885,23 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
   }
 
   if (method === 'POST' && subPath === '/leave-requests') {
-    const body = await readJsonBody(req);
+    if (scope.role === 'cleaner') {
+      orgScopeService.assertPermission(scope, 'workforce.leave.request');
+    } else {
+      orgScopeService.assertPermission(scope, 'ops.attendance.manage');
+    }
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const effectiveStaffId = scope.role === 'cleaner'
+      ? (scope.staffId || authContext.actor.staffId || scope.actorId)
+      : body.staffId;
+    if (!effectiveStaffId) {
+      return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    }
     if (usePg) {
-      const leaveRequest = await wfPg.requestLeave({ ...body, actor: actorName, scope });
+      const leaveRequest = await wfPg.requestLeave({ ...body, staffId: effectiveStaffId, actor: actorName, scope });
       return sendSuccess(res, { leaveRequest, persistenceMode: 'postgresql' }, 201);
     }
-    const leaveRequest = att.requestLeave({ ...body, actor: actorName, scope });
+    const leaveRequest = att.requestLeave({ ...body, staffId: effectiveStaffId, actor: actorName, scope });
     return sendSuccess(res, { leaveRequest }, 201);
   }
 

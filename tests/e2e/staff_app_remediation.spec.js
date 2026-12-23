@@ -11,6 +11,7 @@ function createMockStaffSession(page, {
   photoUrl = '',
   dccJobs = [],
   otherJobs = [],
+  solarVisits = [],
   attendanceRecord = null,
   fuelPolicyStatus = { status: 'policy_not_configured', eligible: true, configured: false },
   outsideGeofenceOnPunch = false,
@@ -140,7 +141,7 @@ function createMockStaffSession(page, {
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ success: true, data: { visits: [] } }),
+        body: JSON.stringify({ success: true, data: { visits: solarVisits } }),
       });
     }
 
@@ -217,6 +218,15 @@ function createMockStaffSession(page, {
             policyStatus: fuelPolicyStatus,
           },
         }),
+      });
+    }
+
+    if (pathname === '/api/v1/bookings/special-jobs/job-e2e-1/enroll' && method === 'POST') {
+      if (otherJobs[0]) otherJobs[0].status = 'enrolled';
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: { job: { id: 'job-e2e-1', status: 'enrolled' } } }),
       });
     }
 
@@ -302,23 +312,32 @@ test.describe('Staff App Remediation & Enhancement E2E', () => {
     await page.getByRole('button', { name: 'Confirm & Submit' }).click();
     await expect(page.getByText('Checked In').first()).toBeVisible();
 
-    // Navigate to Profile: Fuel policy not configured, Photo crop dialog, Hindi localization
+    // Navigate to Profile: Fuel policy not configured -> hidden (Section 5 UX), EN/HI switching + persistence
     await page.getByRole('link', { name: 'Profile' }).click();
-    await expect(page.getByText(/Fuel reimbursement policy is not configured/i)).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Submit Fuel Claim' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Submit Fuel Claim' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Change Photo|Upload Photo/i })).toHaveCount(0);
 
     // Switch to Hindi
     await page.getByRole('button', { name: /हिन्दी/i }).click();
     await expect(page.getByText('सेटिंग्स और ऐप')).toBeVisible();
-    await expect(page.getByText('पूर्ण किए गए कार्य')).toBeVisible();
 
-    // Verify Hindi across all 4 routes
+    // Verify Hindi across all 4 routes (including Jobs -> History)
     await page.getByRole('link', { name: 'आज' }).click();
     await expect(page.getByText('आज की प्रगति')).toBeVisible();
     await page.getByRole('link', { name: 'कार्य' }).click();
     await expect(page.getByPlaceholder('ग्राहक, वाहन, पता खोजें...')).toBeVisible();
+    await page.getByRole('tab', { name: 'इतिहास' }).click();
+    await expect(page.getByText('पूर्ण किए गए कार्य')).toBeVisible();
     await page.getByRole('link', { name: 'हाज़िरी' }).click();
     await expect(page.getByText('आज की हाज़िरी')).toBeVisible();
+
+    // Check zero nested interactive <a><button> and 320px responsiveness
+    const nestedCount = await page.locator('a button, button a').count();
+    expect(nestedCount).toBe(0);
+    await page.setViewportSize({ width: 320, height: 640 });
+    const overflow320 = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+    expect(overflow320).toBe(false);
+    await page.setViewportSize({ width: 390, height: 844 });
 
     // Persist after reload
     await page.reload();
@@ -340,5 +359,107 @@ test.describe('Staff App Remediation & Enhancement E2E', () => {
     await page.goto('/admin');
     await expect(page.getByText('CWP Admin Portal')).toBeVisible();
     await expect(page.getByText('Sign in with your administrator credentials')).toBeVisible();
+  });
+
+  test('Phase 2 E2E: Login EN/HI toggle, unified progress, special-job Accept, and offline PWA relaunch', async ({ page, context }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    // Clear auth to verify StaffLoginGate EN/HI toggle before login
+    await page.goto('/staff');
+    await expect(page.getByRole('button', { name: 'Sign In' })).toBeVisible();
+    await page.getByRole('button', { name: 'हिन्दी' }).click();
+    await expect(page.getByRole('button', { name: 'साइन इन करें' })).toBeVisible();
+    await page.getByRole('button', { name: 'EN', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Sign In' })).toBeVisible();
+
+    await createMockStaffSession(page, {
+      dccJobs: [
+        {
+          id: 'veh-e2e-2',
+          customerName: 'Amit Singh',
+          registrationNo: 'UP65EF9999',
+          apartmentName: 'Ganga Residency',
+          todayStatus: 'pending',
+          completedToday: false,
+        },
+      ],
+      otherJobs: [
+        {
+          id: 'job-e2e-1',
+          serviceType: 'Interior Deep Clean',
+          customerName: 'Priya Nair',
+          vehicle: 'UP65GH1111',
+          status: 'assigned',
+          scheduledTimeSlot: '11:00 AM',
+        },
+      ],
+      solarVisits: [
+        {
+          id: 'sol-e2e-1',
+          contractNumber: 'SOL-101',
+          customerName: 'Rohan Solar',
+          addressLine1: 'Sigra, Varanasi',
+          status: 'scheduled',
+          scheduledDate: '2026-12-23',
+        },
+      ],
+    });
+
+    await page.evaluate(() => {
+      sessionStorage.setItem('cwp_react_staff_token', 'mock-e2e-token-2');
+      sessionStorage.setItem(
+        'cwp_react_staff_profile',
+        JSON.stringify({
+          staffId: 'STF_E2E_01',
+          staffName: 'Ravi Kumar',
+          designationName: 'Field Technician',
+          serviceCapabilities: ['daily_car_cleaning', 'car_wash', 'solar'],
+          isDccEligible: true,
+        })
+      );
+    });
+
+    await page.goto('/staff');
+    // Unified progress across 1 DCC + 1 Special + 1 Solar = 0 / 3
+    await expect(page.getByText('0 / 3')).toBeVisible();
+
+    // Special-job Accept -> Enrolled
+    await page.getByRole('link', { name: 'Jobs' }).click();
+    await page.getByRole('tab', { name: /Service Jobs/i }).click();
+    await expect(page.getByText('Interior Deep Clean')).toBeVisible();
+    await page.getByRole('button', { name: 'Accept' }).click();
+    await expect(page.getByText('Accepted').first()).toBeVisible();
+
+    // Preload Attendance & Profile once online, then simulate standalone PWA offline relaunch
+    await page.getByRole('link', { name: 'Attendance' }).click();
+    await expect(page.getByText("Today's Attendance")).toBeVisible();
+    await page.getByRole('link', { name: 'Profile' }).click();
+    await expect(page.getByText('Ravi Kumar')).toBeVisible();
+    await page.getByRole('link', { name: 'Today' }).click();
+
+    await page.evaluate(async () => {
+      if ('serviceWorker' in navigator) {
+        await navigator.serviceWorker.ready;
+        if (!navigator.serviceWorker.controller) {
+          await new Promise((resolve) => {
+            navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true });
+            setTimeout(resolve, 2000);
+          });
+        }
+      }
+      sessionStorage.clear();
+    });
+    await context.setOffline(true);
+    try {
+      await page.reload();
+      await expect(page.getByText("Today's Progress")).toBeVisible();
+      await page.getByRole('link', { name: 'Jobs' }).click();
+      await expect(page.getByText('Amit Singh')).toBeVisible();
+      await page.getByRole('link', { name: 'Attendance' }).click();
+      await expect(page.getByText("Today's Attendance")).toBeVisible();
+      await page.getByRole('link', { name: 'Profile' }).click();
+      await expect(page.getByText('Ravi Kumar')).toBeVisible();
+    } finally {
+      await context.setOffline(false);
+    }
   });
 });

@@ -69,19 +69,24 @@ function readJsonBody(req, maxBytes = 256 * 1024) {
     }
     const chunks = [];
     let total = 0;
+    let settled = false;
     req.on('data', (chunk) => {
+      if (settled) return;
       total += chunk.length;
       if (total > maxBytes) {
+        settled = true;
         const err = new Error('Request payload too large');
         err.statusCode = 413;
         err.code = 'PAYLOAD_TOO_LARGE';
+        req.pause();
         reject(err);
-        req.destroy();
         return;
       }
       chunks.push(chunk);
     });
     req.on('end', () => {
+      if (settled) return;
+      settled = true;
       if (chunks.length === 0) return resolve({});
       try {
         const raw = Buffer.concat(chunks).toString('utf8').trim();
@@ -93,7 +98,11 @@ function readJsonBody(req, maxBytes = 256 * 1024) {
         reject(err);
       }
     });
-    req.on('error', reject);
+    req.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
   });
 }
 

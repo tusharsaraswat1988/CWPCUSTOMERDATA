@@ -37,11 +37,20 @@ export function StaffAuthProvider({ children }) {
           isDccEligible: Boolean(data.isDccEligible),
           serviceCapabilities: data.serviceCapabilities || [],
           weeklyOff: data.weeklyOff || '',
+          shiftStartTime: data.shiftStartTime || '',
+          shiftEndTime: data.shiftEndTime || '',
+          reportsToName: data.reportsToName || '',
+          teamName: data.teamName || '',
           dateOfJoining: data.dateOfJoining || '',
           email: data.email || '',
           photoUrl: data.photoUrl || '',
           businessUnitId: data.businessUnitId || data.business_unit_id || null,
         });
+        try {
+          window.localStorage.setItem('cwp_react_staff_hint', data.staffId);
+        } catch {
+          // ignore
+        }
         setLockReason('');
         setInactiveNotice(false);
         setStatus('authenticated');
@@ -51,10 +60,14 @@ export function StaffAuthProvider({ children }) {
       return { ok: false };
     } catch (err) {
       if (isNetworkOfflineError(err)) {
-        // Offline launch: verify if we have a remembered non-secret staffKey to read cached authorized roster ONLY if already authenticated in current browser context
+        // Offline launch: verify if we have a remembered non-secret staffKey to read cached authorized roster
         const lastStaffHint = (() => {
           try {
-            return window.sessionStorage.getItem('cwp_react_staff_hint') || '';
+            return (
+              window.localStorage.getItem('cwp_react_staff_hint') ||
+              window.sessionStorage.getItem('cwp_react_staff_hint') ||
+              ''
+            );
           } catch {
             return '';
           }
@@ -71,6 +84,10 @@ export function StaffAuthProvider({ children }) {
               isDccEligible: cached.isDccEligible,
               serviceCapabilities: cached.serviceCapabilities,
               weeklyOff: cached.weeklyOff,
+              shiftStartTime: cached.shiftStartTime || '',
+              shiftEndTime: cached.shiftEndTime || '',
+              reportsToName: cached.reportsToName || '',
+              teamName: cached.teamName || '',
               dateOfJoining: cached.dateOfJoining || '',
               email: cached.email || '',
               photoUrl: cached.photoUrl || '',
@@ -120,9 +137,12 @@ export function StaffAuthProvider({ children }) {
       if (res && res.success) {
         if (res.csrfToken) setStaffCsrfToken(res.csrfToken);
         const sId = res.staffCode || res.staffId;
-        // Store non-secret display identifier hint only in sessionStorage for offline reload continuity (never token, never PIN)
+        // Store non-secret display identifier hint in localStorage for offline PWA relaunch continuity (never token, never PIN)
         try {
-          if (sId) window.sessionStorage.setItem('cwp_react_staff_hint', sId);
+          if (sId) {
+            window.localStorage.setItem('cwp_react_staff_hint', sId);
+            window.sessionStorage.setItem('cwp_react_staff_hint', sId);
+          }
         } catch {
           // ignore
         }
@@ -170,6 +190,10 @@ export function StaffAuthProvider({ children }) {
               isDccEligible: Boolean(profileData.isDccEligible),
               serviceCapabilities: profileData.serviceCapabilities || [],
               weeklyOff: profileData.weeklyOff || '',
+              shiftStartTime: profileData.shiftStartTime || '',
+              shiftEndTime: profileData.shiftEndTime || '',
+              reportsToName: profileData.reportsToName || '',
+              teamName: profileData.teamName || '',
               dateOfJoining: profileData.dateOfJoining || '',
               email: profileData.email || '',
               photoUrl: profileData.photoUrl || '',
@@ -181,11 +205,18 @@ export function StaffAuthProvider({ children }) {
         }
         return { success: true };
       }
-      return { success: false, error: res?.error || 'Invalid mobile number or PIN.' };
+      return {
+        success: false,
+        code: res?.code || null,
+        error: res?.error || 'Invalid mobile number or PIN.',
+      };
     } catch (err) {
       return {
         success: false,
-        inactive: Boolean(err?.inactive),
+        code: err?.code || err?.data?.code || err?.data?.error?.code || null,
+        inactive: Boolean(err?.inactive || err?.data?.inactive),
+        attempts: err?.data?.attempts ?? null,
+        maxAttempts: err?.data?.maxAttempts ?? null,
         error: err?.message || 'Unable to verify PIN.',
       };
     }
@@ -203,6 +234,7 @@ export function StaffAuthProvider({ children }) {
       // allow client logout even if offline; queue remains durable!
     }
     try {
+      window.localStorage.removeItem('cwp_react_staff_hint');
       window.sessionStorage.removeItem('cwp_react_staff_hint');
     } catch {
       // ignore

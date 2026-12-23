@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Button, Dialog, StatusBadge, useToast } from './ui';
+import { useI18n } from '../lib/i18n';
 import {
   canNativeShareFile,
   copyImageBlobToClipboard,
@@ -25,6 +26,7 @@ import {
  */
 export function WhatsAppShareDialog({ shareData = null, onClose }) {
   const toast = useToast();
+  const { t } = useI18n();
   const [blob, setBlob] = useState(/** @type {Blob | null} */ (null));
   const [file, setFile] = useState(/** @type {File | null} */ (null));
   const [copiedNotice, setCopiedNotice] = useState('');
@@ -147,18 +149,18 @@ export function WhatsAppShareDialog({ shareData = null, onClose }) {
     <Dialog
       open={Boolean(shareData)}
       onClose={onClose}
-      title="Send Proof to WhatsApp Group"
+      title={t('wa.title')}
       subtitle={[shareData?.customerName, shareData?.vehicle].filter(Boolean).join(' · ')}
       footer={
         <>
-          <Button variant="secondary" onClick={onClose}>Done</Button>
+          <Button variant="secondary" onClick={onClose}>{t('wa.done')}</Button>
           {isMobile && nativeCapable ? (
             <Button variant="success" icon="share" loading={loadingFile} onClick={handleNativeShare}>
-              Share to WhatsApp
+              {t('wa.shareWhatsapp')}
             </Button>
           ) : (
             <Button variant="success" icon="open_in_new" onClick={handleOpenWhatsApp}>
-              Open WhatsApp
+              {t('wa.openWhatsapp')}
             </Button>
           )}
         </>
@@ -168,10 +170,10 @@ export function WhatsAppShareDialog({ shareData = null, onClose }) {
         <div className="space-y-3">
           <div className="flex items-center justify-between gap-2">
             <StatusBadge
-              label={shareData.isNotPresent ? 'Car Not Available' : 'Car Cleaned'}
+              label={shareData.isNotPresent ? t('wa.carNotAvailable') : t('wa.carCleaned')}
               tone={shareData.isNotPresent ? 'warning' : 'success'}
             />
-            {loadingFile && <span className="text-[11px] text-slate-500">Preparing image file...</span>}
+            {loadingFile && <span className="text-[11px] text-slate-500">{t('wa.preparing')}</span>}
           </div>
 
           {shareData.photoUrl && (
@@ -184,13 +186,13 @@ export function WhatsAppShareDialog({ shareData = null, onClose }) {
 
           <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold uppercase text-slate-500">Status Caption</span>
+              <span className="text-[11px] font-semibold uppercase text-slate-500">{t('wa.statusCaption')}</span>
               <button
                 type="button"
                 onClick={handleCopyCaption}
-                className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer"
+                className="min-h-11 px-2 text-xs font-semibold text-blue-700 hover:underline cursor-pointer"
               >
-                Copy Status
+                {t('wa.copyStatus')}
               </button>
             </div>
             <pre className="text-xs font-medium text-slate-900 whitespace-pre-wrap font-sans">{shareData.caption}</pre>

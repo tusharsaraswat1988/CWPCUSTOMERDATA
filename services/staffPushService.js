@@ -10,42 +10,36 @@ const db = require('../db');
 const adminPushService = require('./adminPushService');
 
 let schemaReady = false;
+let tableAvailable = false;
 const memoryStaffSubscriptions = new Map();
 
 function isDbConfigured() {
-  return Boolean(process.env.DATABASE_URL || process.env.DATABASE_URL_UNPOOLED);
+  return typeof db.isConfigured === 'function'
+    ? db.isConfigured()
+    : Boolean(process.env.DATABASE_URL || process.env.DATABASE_URL_UNPOOLED);
 }
 
+/**
+ * Checks read-only whether public.staff_push_subscriptions exists (no runtime DDL).
+ * Migration 089 is deferred pending separate owner authorization.
+ */
 async function ensureSchema() {
-  if (schemaReady) return;
+  if (schemaReady) return tableAvailable;
   await adminPushService.init();
   if (!isDbConfigured()) {
     schemaReady = true;
-    return;
+    tableAvailable = true;
+    return true;
   }
   try {
-    await db.query(`
-      CREATE TABLE IF NOT EXISTS public.staff_push_subscriptions (
-        id BIGSERIAL PRIMARY KEY,
-        staff_id UUID NULL,
-        staff_code VARCHAR(64) NOT NULL,
-        endpoint TEXT NOT NULL UNIQUE,
-        p256dh TEXT NOT NULL,
-        auth TEXT NOT NULL,
-        device_label VARCHAR(255) DEFAULT '',
-        user_agent TEXT DEFAULT '',
-        is_active BOOLEAN DEFAULT TRUE,
-        last_success_at TIMESTAMPTZ,
-        last_error TEXT,
-        created_at TIMESTAMPTZ DEFAULT NOW(),
-        updated_at TIMESTAMPTZ DEFAULT NOW()
-      );
-      CREATE INDEX IF NOT EXISTS idx_staff_push_sub_staff ON public.staff_push_subscriptions (staff_code, is_active);
-    `);
+    const reg = await db.query(`SELECT to_regclass('public.staff_push_subscriptions') IS NOT NULL AS exists`);
+    tableAvailable = Boolean(reg.rows[0]?.exists);
     schemaReady = true;
   } catch (err) {
-    console.warn('[StaffPush] Schema ensure warning:', err.message);
+    console.warn('[StaffPush] Schema check warning:', err.message);
+    tableAvailable = false;
   }
+  return tableAvailable;
 }
 
 async function getPublicKey() {
@@ -57,7 +51,10 @@ async function subscribe({ staffId = null, staffCode, subscription, deviceLabel 
   if (!subscription || !subscription.endpoint || !subscription.keys?.p256dh || !subscription.keys?.auth) {
     throw new Error('Valid Web Push subscription with endpoint and keys is required');
   }
-  await ensureSchema();
+  const ready = await ensureSchema();
+  if (isDbConfigured() && !ready) {
+    return { subscribed: false, schemaPending: true, reason: 'staff_push_subscriptions migration not yet applied' };
+  }
 
   const endpoint = String(subscription.endpoint);
   const p256dh = String(subscription.keys.p256dh);
@@ -97,7 +94,10 @@ async function subscribe({ staffId = null, staffCode, subscription, deviceLabel 
 
 async function unsubscribe({ staffCode, endpoint }) {
   if (!endpoint) return { unsubscribed: true };
-  await ensureSchema();
+  const ready = await ensureSchema();
+  if (isDbConfigured() && !ready) {
+    return { unsubscribed: true, schemaPending: true };
+  }
   if (!isDbConfigured()) {
     memoryStaffSubscriptions.delete(String(endpoint));
     return { unsubscribed: true };
@@ -112,7 +112,10 @@ async function unsubscribe({ staffCode, endpoint }) {
 }
 
 async function sendPushToStaff({ staffId = null, staffCode = null, payload }) {
-  await ensureSchema();
+  const ready = await ensureSchema();
+  if (isDbConfigured() && !ready) {
+    return { sent: 0, schemaPending: true };
+  }
   const body = JSON.stringify(payload || {});
   let subs = [];
 

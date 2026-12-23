@@ -237,12 +237,13 @@ async function loginStaff({ identifier, pin, ipAddress = null, userAgent = null,
   }
 
   if (!staff) {
-    return { success: false, error: 'स्टाफ सदस्य नहीं मिला। कृपया सही मोबाइल नंबर या आईडी दर्ज करें।' };
+    return { success: false, code: 'STAFF_NOT_FOUND', error: 'स्टाफ सदस्य नहीं मिला। कृपया सही मोबाइल नंबर या आईडी दर्ज करें।' };
   }
 
   if (!staffCapabilityService.isStaffActiveRecord(staff)) {
     return {
       success: false,
+      code: 'STAFF_INACTIVE',
       error: 'आपका स्टाफ अकाउंट निष्क्रिय (Inactive) कर दिया गया है। कृपया अपने एडमिन से संपर्क करें।',
       inactive: true
     };
@@ -251,7 +252,7 @@ async function loginStaff({ identifier, pin, ipAddress = null, userAgent = null,
   // Check auth credentials and rate limiting
   const auth = await repos.staffAuth.findByStaffId(staff.id);
   if (!auth) {
-    return { success: false, error: 'इस स्टाफ के लिए पिन सेट नहीं है। कृपया एडमिन से संपर्क करें।' };
+    return { success: false, code: 'PIN_NOT_SET', error: 'इस स्टाफ के लिए पिन सेट नहीं है। कृपया एडमिन से संपर्क करें।' };
   }
 
   // Rate Limiting & Cooldown Check
@@ -259,6 +260,7 @@ async function loginStaff({ identifier, pin, ipAddress = null, userAgent = null,
     const remainingSec = Math.ceil((new Date(auth.locked_until).getTime() - Date.now()) / 1000);
     return {
       success: false,
+      code: 'RATE_LIMITED',
       rateLimited: true,
       remainingSec,
       error: `Too many failed attempts. Please try again after ${Math.ceil(remainingSec / 60)} minutes. (Account temporarily locked for security)`
@@ -273,6 +275,7 @@ async function loginStaff({ identifier, pin, ipAddress = null, userAgent = null,
     if (attempts >= MAX_FAILED_ATTEMPTS) {
       return {
         success: false,
+        code: 'RATE_LIMITED',
         rateLimited: true,
         remainingSec: 300,
         error: 'Too many failed attempts. Please try again after 5 minutes. (Account temporarily locked for security)'
@@ -280,6 +283,9 @@ async function loginStaff({ identifier, pin, ipAddress = null, userAgent = null,
     }
     return {
       success: false,
+      code: 'WRONG_PIN',
+      attempts,
+      maxAttempts: MAX_FAILED_ATTEMPTS,
       error: `गलत पिन (Wrong PIN). प्रयास: ${attempts}/${MAX_FAILED_ATTEMPTS}`
     };
   }
@@ -307,6 +313,7 @@ async function loginStaff({ identifier, pin, ipAddress = null, userAgent = null,
     if (!isSameDevice) {
       return {
         success: false,
+        code: 'SESSION_CONFLICT',
         sessionConflict: true,
         error: 'यह स्टाफ अकाउंट पहले से किसी अन्य मोबाइल/डिवाइस पर एक्टिव है। सुरक्षा और गोपनीयता के लिए नया लॉगिन ब्लॉक किया गया है। कृपया पहले पुराने फोन से लॉगआउट करें या एडमिन से रीसेट करवाएं।'
       };

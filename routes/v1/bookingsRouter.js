@@ -1068,13 +1068,14 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     return sendSuccess(res, result);
   }
 
-  const specialJobActionMatch = subPath.match(/^\/special-jobs\/([^/]+)\/(assign|reassign|reschedule|start|proof-photos|complete|verify|reopen|cancel|fail)$/);
+  const specialJobActionMatch = subPath.match(/^\/special-jobs\/([^/]+)\/(assign|reassign|reschedule|enroll|start|proof-photos|complete|verify|reopen|cancel|fail)$/);
   if (method === 'POST' && specialJobActionMatch) {
     const jobId = decodeURIComponent(specialJobActionMatch[1]);
     const op = specialJobActionMatch[2];
-    const body = await readJsonBody(req);
+    const maxBodyBytes = ['start', 'proof-photos', 'complete'].includes(op) ? 10 * 1024 * 1024 : 256 * 1024;
+    const body = await readJsonBody(req, maxBodyBytes);
     const isStaff = authContext.actorType === 'staff';
-    const isStaffAllowed = ['start', 'proof-photos', 'complete', 'cancel', 'fail'].includes(op);
+    const isStaffAllowed = ['enroll', 'start', 'proof-photos', 'complete', 'fail'].includes(op);
     if (isStaff) {
       if (!isStaffAllowed) return sendError(res, 'Admin session required', 403, 'FORBIDDEN');
       orgScopeService.assertPermission(scope, 'ops.attendance.self');
@@ -1093,6 +1094,7 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     if (op === 'assign') result = await specialJobsService.assignSpecialJob({ ...body, jobId, id: jobId }, ctxOpts);
     else if (op === 'reassign') result = await specialJobsService.reassignSpecialJob({ ...body, jobId, id: jobId }, ctxOpts);
     else if (op === 'reschedule') result = await specialJobsService.rescheduleServiceJob({ ...body, jobId, id: jobId }, ctxOpts);
+    else if (op === 'enroll') result = await specialJobsService.enrollSpecialJob(jobId, body, ctxOpts);
     else if (op === 'start') result = await specialJobsService.startSpecialJob(jobId, body, ctxOpts);
     else if (op === 'proof-photos') result = await specialJobsService.uploadSpecialJobProofPhotos(jobId, body, ctxOpts);
     else if (op === 'complete') result = await specialJobsService.completeSpecialJob(jobId, body, ctxOpts);
@@ -1101,7 +1103,7 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     else if (op === 'cancel') result = await specialJobsService.cancelSpecialJob(jobId, body, ctxOpts);
     else if (op === 'fail') result = await specialJobsService.failServiceJob(jobId, body, ctxOpts);
 
-    if (['assign', 'reassign', 'reschedule', 'start', 'complete', 'verify', 'reopen', 'cancel', 'fail'].includes(op)) {
+    if (['assign', 'reassign', 'reschedule', 'enroll', 'start', 'complete', 'verify', 'reopen', 'cancel', 'fail'].includes(op)) {
       deps.invalidateLiveCustomersCache?.();
     }
     return sendSuccess(res, result);

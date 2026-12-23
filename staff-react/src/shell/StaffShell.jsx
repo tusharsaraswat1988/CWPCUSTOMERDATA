@@ -1,11 +1,12 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Link, useLocation } from 'wouter';
 import { useStaffAuth } from '../lib/staffAuthContext';
 import { useI18n } from '../lib/i18n';
+import { formatStaffTimeDisplay } from '../lib/dateTime';
 import { useSync } from '../lib/syncEngine';
 import { usePwa } from '../lib/pwa';
 import { useStaffNotifications } from '../lib/staffNotifications';
-import { StatusBadge } from '../components/ui';
+import { Button, Dialog, StatusBadge } from '../components/ui';
 
 const NAV_ITEMS = [
   { path: '/today', labelKey: 'nav.today', icon: 'today' },
@@ -16,11 +17,24 @@ const NAV_ITEMS = [
 
 export function StaffShell({ children }) {
   const { staff, logout } = useStaffAuth();
-  const { t } = useI18n();
-  const { isOnline, pendingCount, failedCount, syncing, flushQueue } = useSync();
+  const { lang, t } = useI18n();
+  const {
+    isOnline,
+    queue,
+    pendingCount,
+    failedCount,
+    recentConfirmed,
+    lastSyncedAt,
+    syncing,
+    flushQueue,
+    retryItem,
+    confirmOutsidePunch,
+    dismissFailedItem,
+  } = useSync();
   const { swUpdateAvailable, applySwUpdate } = usePwa();
   const { latestBookingAlert, dismissBookingAlert } = useStaffNotifications();
   const [location, setLocation] = useLocation();
+  const [syncSheetOpen, setSyncSheetOpen] = useState(false);
 
   return (
     <div className="min-h-dvh flex flex-col bg-[#F5F7FB] text-slate-900 pb-20">
@@ -42,9 +56,10 @@ export function StaffShell({ children }) {
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() => isOnline && pendingCount > 0 && flushQueue()}
+              onClick={() => setSyncSheetOpen(true)}
               className="min-h-11 inline-flex items-center cursor-pointer"
-              title={isOnline ? 'Tap to sync pending items' : 'Offline mode'}
+              aria-label={t('today.updatesConnection')}
+              title={t('today.updatesConnection')}
             >
               <StatusBadge
                 label={
@@ -145,7 +160,7 @@ export function StaffShell({ children }) {
                   dismissBookingAlert();
                   setLocation(jobId ? `/jobs?tab=special&jobId=${encodeURIComponent(jobId)}` : '/jobs?tab=special');
                 }}
-                className="min-h-9 px-2.5 rounded-lg bg-emerald-700 text-white font-semibold cursor-pointer"
+                className="min-h-11 px-3 rounded-lg bg-emerald-700 text-white font-semibold cursor-pointer"
               >
                 {t('shell.viewJob')}
               </button>
@@ -153,7 +168,7 @@ export function StaffShell({ children }) {
                 type="button"
                 onClick={dismissBookingAlert}
                 aria-label={t('shell.dismissAlert')}
-                className="min-h-9 px-2 rounded-lg text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+                className="min-w-11 min-h-11 inline-flex items-center justify-center rounded-lg text-emerald-800 hover:bg-emerald-100 cursor-pointer"
               >
                 <span className="material-symbols-outlined text-[18px]">close</span>
               </button>
@@ -166,6 +181,92 @@ export function StaffShell({ children }) {
       <main className="flex-1 w-full max-w-lg mx-auto px-4 py-4 space-y-4">
         {children}
       </main>
+
+      {/* Global Sync & Updates Drawer */}
+      <Dialog
+        open={syncSheetOpen}
+        onClose={() => setSyncSheetOpen(false)}
+        title={t('prof.pendingUpdates')}
+        subtitle={isOnline ? t('shell.connected') : t('today.offlineSaved')}
+        footer={
+          <>
+            {isOnline && pendingCount > 0 && (
+              <Button size="sm" variant="action" loading={syncing} onClick={() => flushQueue()}>
+                {t('shell.syncNow')}
+              </Button>
+            )}
+            <Button size="sm" variant="secondary" onClick={() => setSyncSheetOpen(false)}>
+              {t('jobs.close')}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          {lastSyncedAt && (
+            <div className="text-slate-600">
+              {t('today.lastSynced')} <strong>{formatStaffTimeDisplay(lastSyncedAt, lang)}</strong>
+            </div>
+          )}
+          {queue.length === 0 && recentConfirmed.length === 0 ? (
+            <p className="text-slate-500">{t('prof.allUpdatesSaved')}</p>
+          ) : (
+            <div className="space-y-2">
+              {queue.map((item) => {
+                const isOutsideErr = item.errorCode === 'OUTSIDE_GEOFENCE' && (item.kind === 'attendance_checkin' || item.kind === 'attendance_checkout');
+                return (
+                  <div key={item.clientMutationId} className="p-3 rounded-xl border border-slate-200 bg-slate-50 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-bold text-slate-900 truncate">{item.label}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {formatStaffTimeDisplay(item.createdAt, lang)}
+                        </div>
+                      </div>
+                      <StatusBadge
+                        label={
+                          item.syncStatus === 'sync_failed'
+                            ? t('prof.needsAttention')
+                            : item.syncStatus === 'waiting_sync'
+                            ? t('prof.pendingSend')
+                            : t('prof.savedOnPhone')
+                        }
+                        tone={item.syncStatus === 'sync_failed' ? 'danger' : item.syncStatus === 'waiting_sync' ? 'info' : 'warning'}
+                      />
+                    </div>
+                    {isOutsideErr ? (
+                      <p className="text-xs text-amber-900 font-medium">{t('att.offlineOutsideNeedsConfirm')}</p>
+                    ) : item.lastError ? (
+                      <p className="text-xs text-rose-700 font-medium">{item.lastError}</p>
+                    ) : null}
+                    {item.syncStatus === 'sync_failed' && (
+                      <div className="flex flex-wrap gap-2">
+                        {isOutsideErr ? (
+                          <Button size="sm" variant="primary" disabled={!isOnline || syncing} onClick={() => confirmOutsidePunch(item.clientMutationId)}>
+                            {t('att.confirmOutsideBtn')}
+                          </Button>
+                        ) : (
+                          <Button size="sm" variant="secondary" disabled={!isOnline || syncing} onClick={() => retryItem(item.clientMutationId)}>
+                            {t('att.tryAgain')}
+                          </Button>
+                        )}
+                        <Button size="sm" variant="danger" onClick={() => dismissFailedItem(item.clientMutationId)}>
+                          {t('att.remove')}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+              {recentConfirmed.map((c) => (
+                <div key={c.id} className="p-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 flex items-center justify-between gap-2">
+                  <span className="font-medium text-emerald-900">{c.label}</span>
+                  <StatusBadge label={t('prof.saved')} tone="success" />
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </Dialog>
 
       {/* Bottom Mobile Navigation */}
       <nav

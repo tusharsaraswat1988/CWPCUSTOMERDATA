@@ -1,20 +1,14 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { restStaffRequest, isNetworkOfflineError } from '../lib/apiClient';
+import { formatStaffDateDisplay } from '../lib/dateTime';
 import { createMutationId, loadAuthorizedSolarVisits, saveAuthorizedSolarVisits } from '../lib/offlineStore';
 import { useStaffAuth } from '../lib/staffAuthContext';
+import { useI18n } from '../lib/i18n';
 import { useSync } from '../lib/syncEngine';
 import { Button, Card, Dialog, Input, PhotoCaptureField, Select, StatusBadge, useToast } from '../components/ui';
 
 /** @typedef {import('../components/ui').PreparedPhoto} PreparedPhoto */
-
-function visitStatusLabel(status) {
-  const s = String(status || 'assigned').toLowerCase();
-  if (s === 'in_progress') return 'In Progress';
-  if (s === 'customer_unavailable') return 'Customer Unavailable';
-  if (s === 'company_missed') return 'Missed';
-  return s.replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
-}
 
 function visitTone(status) {
   const s = String(status || '').toLowerCase();
@@ -25,8 +19,9 @@ function visitTone(status) {
   return 'neutral';
 }
 
-export default function StaffSolarVisitsPanel() {
+export default function StaffSolarVisitsPanel({ highlightVisitId = '' }) {
   const { staff } = useStaffAuth();
+  const { lang, t } = useI18n();
   const { executeOrQueue, queue, retryItem, dismissFailedItem, syncing } = useSync();
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -37,6 +32,7 @@ export default function StaffSolarVisitsPanel() {
   const [completeTarget, setCompleteTarget] = useState(null);
   /** @type {[PreparedPhoto | null, Function]} */
   const [proofPhoto, setProofPhoto] = useState(null);
+  const [photoProcessing, setPhotoProcessing] = useState(false);
   const [proofNotes, setProofNotes] = useState('');
   const [panelsChecked, setPanelsChecked] = useState('');
   const [inverterStatus, setInverterStatus] = useState('normal');
@@ -51,6 +47,18 @@ export default function StaffSolarVisitsPanel() {
   const [outcomeType, setOutcomeType] = useState('customer_unavailable');
   const [outcomeNotes, setOutcomeNotes] = useState('');
   const [submittingOutcome, setSubmittingOutcome] = useState(false);
+
+  function visitStatusLabel(status) {
+    const s = String(status || 'assigned').toLowerCase();
+    if (s === 'in_progress') return t('solar.statusInProgress');
+    if (s === 'customer_unavailable') return t('solar.statusCustUnavailable');
+    if (s === 'company_missed') return t('solar.statusMissed');
+    if (s === 'assigned') return t('solar.statusAssigned');
+    if (s === 'rescheduled') return t('solar.statusRescheduled');
+    if (s === 'completed') return t('solar.statusCompleted');
+    if (s === 'cancelled') return t('solar.statusCancelled');
+    return s.replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
+  }
 
   const visitsQuery = useQuery({
     queryKey: ['staffSolarVisits', staffId],
@@ -73,6 +81,12 @@ export default function StaffSolarVisitsPanel() {
     retry: 1,
   });
 
+  useEffect(() => {
+    if (!highlightVisitId) return;
+    const el = document.getElementById(`solar-visit-${highlightVisitId}`);
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [highlightVisitId, visitsQuery.data]);
+
   const queuedByVisit = useMemo(() => {
     const map = new Map();
     for (const item of queue) {
@@ -84,7 +98,11 @@ export default function StaffSolarVisitsPanel() {
   }, [queue]);
 
   async function handleCompleteSubmit() {
-    if (!completeTarget || submittingComplete) return;
+    if (!completeTarget || submittingComplete || photoProcessing) return;
+    if (!proofPhoto?.base64) {
+      toast.error(t('jobs.photoRequiredErr'));
+      return;
+    }
     setSubmittingComplete(true);
     try {
       const visitId = String(completeTarget.id);
@@ -94,13 +112,11 @@ export default function StaffSolarVisitsPanel() {
           : createMutationId();
       attemptRef.current = { visitId, kind: 'solar_visit_complete', mutationId: stableMutId };
 
-      const photoUrl = proofPhoto?.base64
-        ? `data:${proofPhoto.mimeType || 'image/jpeg'};base64,${proofPhoto.base64}`
-        : null;
       const payload = {
         visitId,
         completionProof: {
-          photoUrl,
+          photoBase64: proofPhoto.base64,
+          mimeType: proofPhoto.mimeType || 'image/jpeg',
           notes: proofNotes.trim() || 'Solar visit completed by staff',
           clientMutationId: stableMutId,
         },
@@ -116,7 +132,7 @@ export default function StaffSolarVisitsPanel() {
 
       const outcome = await executeOrQueue({
         kind: 'solar_visit_complete',
-        label: `Solar Visit #${completeTarget.contract_visit_number || 1} — ${completeTarget.customer_name || 'Site'}`,
+        label: `${t('solar.visitNum', { num: completeTarget.contract_visit_number || 1 })} — ${completeTarget.customer_name || 'Site'}`,
         payload,
         clientMutationId: stableMutId,
         onlineExecutor: (mutId) =>
@@ -145,13 +161,14 @@ export default function StaffSolarVisitsPanel() {
       setPreCleanKw('');
       setPostCleanKw('');
       if (outcome.syncState === 'server_confirmed') {
-        toast.success(outcome.res?.idempotentReplay ? 'Solar visit already saved.' : 'Solar visit completed!');
+        toast.success(outcome.res?.idempotentReplay ? t('solar.alreadySavedToast') : t('solar.completedToast'));
         queryClient.invalidateQueries({ queryKey: ['staffSolarVisits'] });
+        queryClient.invalidateQueries({ queryKey: ['staff-history'] });
       } else {
-        toast.info('Saved on phone. Will send when connected.');
+        toast.info(t('att.savedOffline'));
       }
     } catch (/** @type {any} */ err) {
-      toast.error(err?.message || 'Failed to complete solar visit.');
+      toast.error(err?.message || t('jobs.updateSaveError', { msg: 'Error' }));
     } finally {
       setSubmittingComplete(false);
     }
@@ -165,10 +182,10 @@ export default function StaffSolarVisitsPanel() {
         method: 'POST',
         body: {},
       });
-      toast.success('Solar visit started.');
+      toast.success(t('solar.startedToast'));
       queryClient.invalidateQueries({ queryKey: ['staffSolarVisits'] });
     } catch (/** @type {any} */ err) {
-      toast.error(err?.message || 'Failed to start solar visit.');
+      toast.error(err?.message || t('jobs.updateSaveError', { msg: 'Error' }));
     } finally {
       setStartingVisitId(null);
     }
@@ -192,7 +209,7 @@ export default function StaffSolarVisitsPanel() {
       };
       const outcome = await executeOrQueue({
         kind: 'solar_visit_outcome',
-        label: `Solar Visit Issue — ${outcomeTarget.customer_name || 'Site'}`,
+        label: `${t('solar.reportIssue')} — ${outcomeTarget.customer_name || 'Site'}`,
         payload,
         clientMutationId: stableMutId,
         onlineExecutor: (mutId) =>
@@ -206,13 +223,13 @@ export default function StaffSolarVisitsPanel() {
       setOutcomeTarget(null);
       setOutcomeNotes('');
       if (outcome.syncState === 'server_confirmed') {
-        toast.success('Solar visit update saved.');
+        toast.success(t('solar.issueSavedToast'));
         queryClient.invalidateQueries({ queryKey: ['staffSolarVisits'] });
       } else {
-        toast.info('Saved on phone. Will send when connected.');
+        toast.info(t('att.savedOffline'));
       }
     } catch (/** @type {any} */ err) {
-      toast.error(err?.message || 'Failed to update visit outcome.');
+      toast.error(err?.message || t('jobs.updateSaveError', { msg: 'Error' }));
     } finally {
       setSubmittingOutcome(false);
     }
@@ -221,16 +238,21 @@ export default function StaffSolarVisitsPanel() {
   const visits = visitsQuery.data?.visits || [];
 
   if (visitsQuery.isLoading) {
-    return <Card title="Solar Visits"><p className="text-xs text-slate-500">Loading assigned solar visits...</p></Card>;
+    return (
+      <div className="space-y-3" aria-busy="true">
+        <div className="h-28 rounded-2xl bg-slate-200 animate-pulse" />
+        <div className="h-28 rounded-2xl bg-slate-100 animate-pulse" />
+      </div>
+    );
   }
 
   if (visitsQuery.isError) {
     return (
-      <Card title="Solar Visits">
+      <Card title={t('solar.title')}>
         <div role="alert" className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-2">
-          <span>Unable to load solar visits ({visitsQuery.error?.message || 'Network or server error'}).</span>
+          <span>{t('solar.loadError', { msg: visitsQuery.error?.message || t('shell.offline') })}</span>
           <Button size="sm" variant="secondary" onClick={() => visitsQuery.refetch()}>
-            Retry
+            {t('today.retry')}
           </Button>
         </div>
       </Card>
@@ -238,146 +260,151 @@ export default function StaffSolarVisitsPanel() {
   }
 
   if (visits.length === 0) {
-    return <Card title="Solar Visits"><p className="text-xs text-slate-500">No solar visits assigned to you.</p></Card>;
+    return <Card title={t('solar.title')}><p className="text-xs text-slate-500">{t('solar.empty')}</p></Card>;
   }
 
   return (
     <div className="space-y-3">
       {visitsQuery.data?.source === 'offline_cache' && (
         <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
-          You are offline — showing saved solar visits. Completed work will send when connected.
+          {t('solar.offlineBanner')}
         </div>
       )}
       {visits.map((v) => {
         const qItem = queuedByVisit.get(String(v.id));
         const isQueuedPending = Boolean(qItem && qItem.syncStatus !== 'sync_failed');
         const isSyncFailed = Boolean(qItem && qItem.syncStatus === 'sync_failed');
+        const isHighlighted = Boolean(highlightVisitId && String(v.id) === String(highlightVisitId));
         const effectiveBadge = isSyncFailed
-          ? { label: 'Needs attention', tone: 'danger' }
+          ? { label: t('jobs.statusSyncFailed'), tone: 'danger' }
           : isQueuedPending
-          ? { label: syncing ? 'Sending...' : (qItem.syncStatus === 'waiting_sync' ? 'Pending send' : 'Saved on phone'), tone: 'warning' }
+          ? { label: syncing ? t('shell.sending') : (qItem.syncStatus === 'waiting_sync' ? t('jobs.statusWaitingSync') : t('prof.savedOnPhone')), tone: 'warning' }
           : { label: visitStatusLabel(v.work_status), tone: visitTone(v.work_status) };
+        const panelCnt = v.panel_count_snapshot || v.current_panel_count || '—';
         return (
-        <Card
-          key={v.id}
-          title={v.customer_name || 'Solar Customer'}
-          subtitle={`${v.site_label || v.location_label || 'Solar Site'} · Visit #${v.contract_visit_number || 1}`}
-          actions={<StatusBadge label={effectiveBadge.label} tone={effectiveBadge.tone} />}
-        >
-          <div className="space-y-2 text-xs text-slate-700">
-            <div><strong>Contract:</strong> {v.contract_number || '—'} · <strong>Visit #{v.contract_visit_number || 1}</strong></div>
-            <div><strong>Scheduled:</strong> {String(v.scheduled_date || '').slice(0, 10)}</div>
-            <div>
-              <strong>Installed Panels:</strong> {v.panel_count_snapshot || v.current_panel_count || '—'}
-              {v.kw_load ? ` · ${v.kw_load} kW` : ''}
-            </div>
-            {v.address_text && <div><strong>Address:</strong> {v.address_text}</div>}
-            {v.google_maps_url && (
-              <div>
-                <a href={v.google_maps_url} target="_blank" rel="noopener noreferrer" className="text-sky-700 font-medium hover:underline">
-                  Open Site Location in Maps →
-                </a>
-              </div>
-            )}
-            <div><strong>Instructions:</strong> Clean {v.panel_count_snapshot || v.current_panel_count || ''} panels, inspect inverter &amp; upload proof.</div>
-            {isSyncFailed && (
-              <div role="alert" className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-900 space-y-2">
-                <div className="font-medium">Update could not be saved: {qItem.lastError || 'Please try again.'}</div>
-                <div className="flex gap-2">
-                  <Button size="sm" variant="secondary" onClick={() => retryItem(qItem.clientMutationId)}>
-                    Try Again
-                  </Button>
-                  <Button size="sm" variant="danger" onClick={() => dismissFailedItem(qItem.clientMutationId)}>
-                    Remove
-                  </Button>
+          <div id={`solar-visit-${v.id}`} key={v.id} className={isHighlighted ? 'ring-2 ring-blue-600 rounded-2xl' : ''}>
+            <Card
+              title={v.customer_name || 'Solar Customer'}
+              subtitle={`${v.site_label || v.location_label || 'Solar Site'} · ${t('solar.visitNum', { num: v.contract_visit_number || 1 })}`}
+              actions={<StatusBadge label={effectiveBadge.label} tone={effectiveBadge.tone} />}
+            >
+              <div className="space-y-2 text-xs text-slate-700">
+                <div><strong>{t('solar.contract')}</strong> {v.contract_number || '—'} · <strong>{t('solar.visitNum', { num: v.contract_visit_number || 1 })}</strong></div>
+                <div><strong>{t('solar.scheduled')}</strong> {formatStaffDateDisplay(v.scheduled_date, lang, { compact: true })}</div>
+                <div>
+                  <strong>{t('solar.installedPanels')}</strong> {panelCnt}
+                  {v.kw_load ? ` · ${v.kw_load} kW` : ''}
                 </div>
-              </div>
-            )}
-            {!['completed', 'cancelled'].includes(v.work_status) && !isQueuedPending && (
-              <div className="flex flex-wrap gap-2 pt-2">
-                {['assigned', 'rescheduled'].includes(v.work_status) && (
-                  <Button
-                    size="sm"
-                    variant="tonal"
-                    loading={startingVisitId === String(v.id)}
-                    onClick={() => handleStartVisit(v)}
-                  >
-                    Start Job
-                  </Button>
+                {v.address_text && <div><strong>{t('solar.address')}</strong> {v.address_text}</div>}
+                {v.google_maps_url && (
+                  <div>
+                    <a href={v.google_maps_url} target="_blank" rel="noopener noreferrer" className="min-h-11 inline-flex items-center text-sky-700 font-medium hover:underline">
+                      {t('solar.openMaps')}
+                    </a>
+                  </div>
                 )}
-                <Button
-                  size="sm"
-                  variant="primary"
-                  onClick={() => {
-                    setCompleteTarget(v);
-                    setPanelsChecked(String(v.panel_count_snapshot || v.current_panel_count || 1));
-                    setInverterStatus('normal');
-                    setHotspotDetected(false);
-                    setPreCleanKw('');
-                    setPostCleanKw('');
-                  }}
-                >
-                  Complete Visit
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => setOutcomeTarget(v)}
-                >
-                  Report Issue
-                </Button>
+                <div><strong>{t('solar.instructionsLabel')}</strong> {t('solar.instructionsText', { count: panelCnt })}</div>
+                {isSyncFailed && (
+                  <div role="alert" className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-900 space-y-2">
+                    <div className="font-medium">{t('jobs.updateSaveError', { msg: qItem.lastError || t('att.tryAgain') })}</div>
+                    <div className="flex gap-2">
+                      <Button size="sm" variant="secondary" onClick={() => retryItem(qItem.clientMutationId)}>
+                        {t('att.tryAgain')}
+                      </Button>
+                      <Button size="sm" variant="danger" onClick={() => dismissFailedItem(qItem.clientMutationId)}>
+                        {t('att.remove')}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+                {!['completed', 'cancelled'].includes(v.work_status) && !isQueuedPending && (
+                  <div className="flex flex-wrap gap-2 pt-2">
+                    {['assigned', 'rescheduled'].includes(v.work_status) && (
+                      <Button
+                        size="sm"
+                        variant="tonal"
+                        loading={startingVisitId === String(v.id)}
+                        onClick={() => handleStartVisit(v)}
+                      >
+                        {t('solar.startVisit')}
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() => {
+                        setCompleteTarget(v);
+                        setProofPhoto(null);
+                        setPanelsChecked(String(v.panel_count_snapshot || v.current_panel_count || 1));
+                        setInverterStatus('normal');
+                        setHotspotDetected(false);
+                        setPreCleanKw('');
+                        setPostCleanKw('');
+                      }}
+                    >
+                      {t('solar.completeVisit')}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setOutcomeTarget(v)}
+                    >
+                      {t('solar.reportIssue')}
+                    </Button>
+                  </div>
+                )}
               </div>
-            )}
+            </Card>
           </div>
-        </Card>
         );
       })}
 
       {completeTarget && (
         <Dialog
           open
-          title="Complete Solar Visit"
+          title={t('solar.completeTitle')}
           subtitle={completeTarget.customer_name || 'Solar Site'}
           busy={submittingComplete}
           onClose={() => !submittingComplete && setCompleteTarget(null)}
           footer={
             <>
-              <Button variant="secondary" disabled={submittingComplete} onClick={() => setCompleteTarget(null)}>Cancel</Button>
+              <Button variant="secondary" disabled={submittingComplete} onClick={() => setCompleteTarget(null)}>{t('jobs.cancel')}</Button>
               <Button
                 variant="primary"
                 loading={submittingComplete}
-                disabled={!proofNotes.trim() && !proofPhoto}
+                disabled={photoProcessing || !proofPhoto?.base64}
                 onClick={handleCompleteSubmit}
               >
-                Confirm Complete
+                {t('solar.confirmComplete')}
               </Button>
             </>
           }
         >
           <div className="space-y-3">
             <PhotoCaptureField
-              label="Solar Completion Proof Photo"
+              label={t('solar.proofPhotoLabel')}
               required
               captureMode="environment"
               photo={proofPhoto}
               onChange={(next) => setProofPhoto(next)}
+              onProcessingChange={setPhotoProcessing}
             />
             <Input
-              label="Panels Cleaned / Checked"
+              label={t('solar.panelsChecked')}
               type="number"
               value={panelsChecked}
               onChange={(e) => setPanelsChecked(e.target.value)}
             />
             <div className="grid grid-cols-2 gap-3">
               <Select
-                label="Inverter Status"
+                label={t('solar.inverterStatus')}
                 value={inverterStatus}
                 onChange={(e) => setInverterStatus(e.target.value)}
                 options={[
-                  { value: 'normal', label: 'Normal' },
-                  { value: 'fault', label: 'Fault / Warning' },
-                  { value: 'offline', label: 'Offline' },
-                  { value: 'not_applicable', label: 'Not Applicable' },
+                  { value: 'normal', label: t('solar.inverterNormal') },
+                  { value: 'fault', label: t('solar.inverterFault') },
+                  { value: 'offline', label: t('solar.inverterOffline') },
+                  { value: 'not_applicable', label: t('solar.inverterNa') },
                 ]}
               />
               <label className="flex items-center gap-2 text-xs font-medium text-slate-700 pt-5 cursor-pointer">
@@ -386,30 +413,30 @@ export default function StaffSolarVisitsPanel() {
                   checked={hotspotDetected}
                   onChange={(e) => setHotspotDetected(e.target.checked)}
                 />
-                Hotspot / Damage Detected
+                {t('solar.hotspotDetected')}
               </label>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <Input
-                label="Pre-Clean Output (kW)"
+                label={t('solar.preCleanKw')}
                 type="number"
                 step="0.1"
-                placeholder="Optional"
+                placeholder={t('solar.optional')}
                 value={preCleanKw}
                 onChange={(e) => setPreCleanKw(e.target.value)}
               />
               <Input
-                label="Post-Clean Output (kW)"
+                label={t('solar.postCleanKw')}
                 type="number"
                 step="0.1"
-                placeholder="Optional"
+                placeholder={t('solar.optional')}
                 value={postCleanKw}
                 onChange={(e) => setPostCleanKw(e.target.value)}
               />
             </div>
             <Input
-              label="Completion Notes"
-              placeholder="e.g. All panels cleaned, inverter normal"
+              label={t('jobs.completionNotes')}
+              placeholder={t('solar.notesPlaceholder')}
               value={proofNotes}
               onChange={(e) => setProofNotes(e.target.value)}
             />
@@ -420,36 +447,36 @@ export default function StaffSolarVisitsPanel() {
       {outcomeTarget && (
         <Dialog
           open
-          title="Report Solar Visit Issue"
+          title={t('solar.issueTitle')}
           subtitle={outcomeTarget.customer_name || 'Solar Site'}
           busy={submittingOutcome}
           onClose={() => !submittingOutcome && setOutcomeTarget(null)}
           footer={
             <>
-              <Button variant="secondary" disabled={submittingOutcome} onClick={() => setOutcomeTarget(null)}>Cancel</Button>
+              <Button variant="secondary" disabled={submittingOutcome} onClick={() => setOutcomeTarget(null)}>{t('jobs.cancel')}</Button>
               <Button
                 variant="primary"
                 loading={submittingOutcome}
                 onClick={handleOutcomeSubmit}
               >
-                Submit Issue
+                {t('solar.submitIssue')}
               </Button>
             </>
           }
         >
           <div className="space-y-3">
             <Select
-              label="Issue Reason"
+              label={t('solar.issueReason')}
               value={outcomeType}
               onChange={(e) => setOutcomeType(e.target.value)}
               options={[
-                { value: 'customer_unavailable', label: 'Customer Unavailable' },
-                { value: 'company_missed', label: 'Unable to Complete Visit' },
+                { value: 'customer_unavailable', label: t('solar.issueUnavailable') },
+                { value: 'company_missed', label: t('solar.issueMissed') },
               ]}
             />
             <Input
-              label="Notes"
-              placeholder="Reason / site notes"
+              label={t('jobs.notesOptional')}
+              placeholder={t('solar.issueNotesPlaceholder')}
               value={outcomeNotes}
               onChange={(e) => setOutcomeNotes(e.target.value)}
             />

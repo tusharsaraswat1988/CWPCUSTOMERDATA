@@ -1,4 +1,4 @@
-import React, { Suspense } from 'react';
+import React, { Suspense, useEffect } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Route, Router, Switch, useLocation } from 'wouter';
 import { StaffAuthProvider, useStaffAuth } from './lib/staffAuthContext';
@@ -52,6 +52,15 @@ function StaffAuthGate() {
   const { status } = useStaffAuth();
   const { t } = useI18n();
   const [location] = useLocation();
+
+  // Preload all 4 route chunks once authenticated so offline navigation never hits uncached chunks
+  useEffect(() => {
+    if (status !== 'authenticated') return;
+    import('./modules/TodayPage').catch(() => {});
+    import('./modules/JobsPage').catch(() => {});
+    import('./modules/AttendancePage').catch(() => {});
+    import('./modules/ProfilePage').catch(() => {});
+  }, [status]);
 
   if (status === 'checking') {
     return (

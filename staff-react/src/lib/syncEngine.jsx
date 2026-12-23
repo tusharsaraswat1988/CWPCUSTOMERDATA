@@ -84,7 +84,18 @@ export function SyncProvider({ children }) {
         solar_visit_complete: (item) => `/api/v1/workforce/me/solar-visits/${encodeURIComponent(item.payload?.visitId || item.payload?.id)}/complete`,
         solar_visit_outcome: (item) => `/api/v1/workforce/me/solar-visits/${encodeURIComponent(item.payload?.visitId || item.payload?.id)}/outcome`,
       };
+      let checkinBlocked = false;
       for (const item of otherItems) {
+        if (item.kind === 'attendance_checkout' && checkinBlocked) {
+          failedCount++;
+          await updateSyncItem(item.clientMutationId, {
+            syncStatus: 'sync_failed',
+            attempts: (item.attempts || 0) + 1,
+            errorCode: 'CHECKIN_REQUIRED',
+            lastError: 'Check-in must be saved before check-out can sync.',
+          });
+          continue;
+        }
         const target = routeMap[item.kind];
         const endpoint = typeof target === 'function' ? target(item) : target;
         if (!endpoint) {
@@ -125,20 +136,29 @@ export function SyncProvider({ children }) {
             });
             break;
           }
+          if (item.kind === 'attendance_checkin') {
+            checkinBlocked = true;
+          }
+          const errCode = err?.code || err?.data?.error?.code || null;
+          const errDetails = err?.data?.error?.details || null;
           failedCount++;
           await updateSyncItem(item.clientMutationId, {
             syncStatus: 'sync_failed',
             attempts: (item.attempts || 0) + 1,
+            errorCode: errCode,
+            errorDetails: errDetails,
             lastError: err.message || 'Update could not be saved.',
           });
         }
       }
 
-      // 2. Batch daily_clean and special_complete via offlineSyncService (/api syncCompletions)
+      // 2. Batch daily_clean and special_complete sequentially in small chunks (1-2 items per request)
+      // to protect low-end devices and stay well within mobile upload limits.
       const batchItems = pending.filter((i) => i.kind === 'daily_clean' || i.kind === 'special_complete');
-      if (batchItems.length > 0) {
+      for (let idx = 0; idx < batchItems.length; idx += 1) {
+        const chunk = [batchItems[idx]];
         try {
-          const completions = batchItems.map((i) => ({
+          const completions = chunk.map((i) => ({
             ...i.payload,
             clientMutationId: i.clientMutationId,
           }));
@@ -147,7 +167,7 @@ export function SyncProvider({ children }) {
             body: { completions },
           });
           const results = Array.isArray(batchRes?.results) ? batchRes.results : [];
-          for (const item of batchItems) {
+          for (const item of chunk) {
             const match = results.find((r) => r.mutationId === item.clientMutationId);
             if (match && match.status === 'synced') {
               await removeSyncItem(item.clientMutationId);
@@ -169,22 +189,24 @@ export function SyncProvider({ children }) {
           }
         } catch (batchErr) {
           if (isNetworkOfflineError(batchErr) || isTransientServerError(batchErr)) {
-            for (const item of batchItems) {
+            for (const item of chunk) {
               await updateSyncItem(item.clientMutationId, {
                 syncStatus: 'waiting_sync',
                 attempts: (item.attempts || 0) + 1,
                 lastError: isTransientServerError(batchErr) ? 'Service temporarily busy. Will try again automatically.' : null,
               });
             }
+            break;
           } else if (batchErr?.unauthorized || Number(batchErr?.status) === 401) {
-            for (const item of batchItems) {
+            for (const item of chunk) {
               await updateSyncItem(item.clientMutationId, {
                 syncStatus: 'waiting_sync',
                 lastError: 'Please sign in again to send pending updates.',
               });
             }
+            break;
           } else {
-            for (const item of batchItems) {
+            for (const item of chunk) {
               failedCount++;
               await updateSyncItem(item.clientMutationId, {
                 syncStatus: 'sync_failed',
@@ -270,11 +292,29 @@ export function SyncProvider({ children }) {
 
   const retryItem = useCallback(
     async (clientMutationId) => {
-      await updateSyncItem(clientMutationId, { syncStatus: 'waiting_sync', lastError: null });
+      await updateSyncItem(clientMutationId, { syncStatus: 'waiting_sync', lastError: null, errorCode: null });
       await refreshQueue();
       return flushQueue();
     },
     [refreshQueue, flushQueue]
+  );
+
+  const confirmOutsidePunch = useCallback(
+    async (clientMutationId) => {
+      const items = await getSyncQueue(staffId);
+      const target = items.find((i) => i.clientMutationId === clientMutationId);
+      if (!target) return { synced: 0, failed: 0 };
+      await updateSyncItem(clientMutationId, {
+        payload: { ...(target.payload || {}), outsideConfirmed: true },
+        syncStatus: 'waiting_sync',
+        lastError: null,
+        errorCode: null,
+        errorDetails: null,
+      });
+      await refreshQueue();
+      return flushQueue();
+    },
+    [staffId, refreshQueue, flushQueue]
   );
 
   const dismissFailedItem = useCallback(
@@ -297,10 +337,11 @@ export function SyncProvider({ children }) {
       executeOrQueue,
       flushQueue,
       retryItem,
+      confirmOutsidePunch,
       dismissFailedItem,
       refreshQueue,
     }),
-    [isOnline, queue, recentConfirmed, lastSyncedAt, syncing, executeOrQueue, flushQueue, retryItem, dismissFailedItem, refreshQueue]
+    [isOnline, queue, recentConfirmed, lastSyncedAt, syncing, executeOrQueue, flushQueue, retryItem, confirmOutsidePunch, dismissFailedItem, refreshQueue]
   );
 
   return <SyncContext.Provider value={value}>{children}</SyncContext.Provider>;

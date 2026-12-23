@@ -9,8 +9,15 @@ if ('serviceWorker' in navigator) {
       const regs = await navigator.serviceWorker.getRegistrations();
       for (const reg of regs) {
         const scriptUrl = reg?.active?.scriptURL || reg?.waiting?.scriptURL || reg?.installing?.scriptURL || '';
-        if (scriptUrl.endsWith('/staff/react/sw.js') || scriptUrl.endsWith('/sw.js')) {
-          await reg.unregister().catch(() => {});
+        if (scriptUrl) {
+          try {
+            const p = new URL(scriptUrl).pathname;
+            if (p === '/staff/react/sw.js' || p === '/sw.js') {
+              await reg.unregister().catch(() => {});
+            }
+          } catch {
+            // ignore malformed scriptURL
+          }
         }
       }
     } catch {

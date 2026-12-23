@@ -1,8 +1,8 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { restStaffRequest, formatIstTime, getOrCreateDeviceId, getTodayIst } from '../lib/apiClient';
+import { restStaffRequest, getOrCreateDeviceId, getTodayIst } from '../lib/apiClient';
 import { createMutationId } from '../lib/offlineStore';
-import { formatIstDateDisplay } from '../lib/dateTime';
+import { formatStaffDateDisplay, formatStaffTimeDisplay, localizeWeekday } from '../lib/dateTime';
 import { DatePicker } from '../components/DateTimeControls';
 import { captureSoftGps } from '../lib/geolocation';
 import { useStaffAuth } from '../lib/staffAuthContext';
@@ -12,8 +12,8 @@ import { Button, Card, Dialog, Input, PhotoCaptureField, Select, StatusBadge, us
 
 export default function AttendancePage() {
   const { staff } = useStaffAuth();
-  const { t } = useI18n();
-  const { executeOrQueue, queue, retryItem, dismissFailedItem, syncing, isOnline } = useSync();
+  const { lang, t } = useI18n();
+  const { executeOrQueue, queue, retryItem, confirmOutsidePunch, dismissFailedItem, syncing, isOnline } = useSync();
   const queryClient = useQueryClient();
   const toast = useToast();
 
@@ -230,7 +230,7 @@ export default function AttendancePage() {
     <div className="space-y-4">
       <Card
         title={t('att.title')}
-        subtitle={t('att.dateLabel', { date: formatIstDateDisplay(todayDate) })}
+        subtitle={t('att.dateLabel', { date: formatStaffDateDisplay(todayDate, lang) })}
         actions={
           <StatusBadge
             label={
@@ -261,41 +261,44 @@ export default function AttendancePage() {
           <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
             <div className="text-slate-500">{t('att.checkinTime')}</div>
             <div className="text-sm font-bold text-slate-900 mt-1">
-              {record?.checkin_at ? formatIstTime(record.checkin_at) : pendingCheckin ? t('att.pendingSend') : '—'}
+              {record?.checkin_at ? formatStaffTimeDisplay(record.checkin_at, lang) : pendingCheckin ? t('att.pendingSend') : '—'}
             </div>
           </div>
           <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
             <div className="text-slate-500">{t('att.checkoutTime')}</div>
             <div className="text-sm font-bold text-slate-900 mt-1">
-              {record?.checkout_at ? formatIstTime(record.checkout_at) : pendingCheckout ? t('att.pendingSend') : '—'}
+              {record?.checkout_at ? formatStaffTimeDisplay(record.checkout_at, lang) : pendingCheckout ? t('att.pendingSend') : '—'}
             </div>
           </div>
         </div>
 
         {staff?.weeklyOff && (
           <p className="text-xs text-slate-600 mt-3">
-            {t('att.weeklyOff')} <strong className="text-slate-900">{staff.weeklyOff}</strong>
+            {t('att.weeklyOff')} <strong className="text-slate-900">{localizeWeekday(staff.weeklyOff, lang)}</strong>
           </p>
         )}
-        {geofenceStatus && (
+        {isCheckedIn && isCheckedOut && (
+          <p className="text-xs font-medium text-emerald-700 mt-2">{t('att.completedTodayMsg')}</p>
+        )}
+        {geofenceStatus && geofenceStatus.status !== 'configured' && (
           <div
             role="status"
             className={`mt-3 p-2.5 rounded-xl border text-xs ${
-              geofenceStatus.status === 'configured'
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                : geofenceStatus.status === 'config_conflict'
+              geofenceStatus.status === 'config_conflict'
                 ? 'bg-rose-50 border-rose-200 text-rose-900'
                 : 'bg-amber-50 border-amber-200 text-amber-900'
             }`}
           >
             <div className="font-semibold">
-              {geofenceStatus.status === 'configured'
-                ? `${t('att.geofenceReady')}${geofenceStatus.locationLabel ? ` (${geofenceStatus.locationLabel})` : ''}`
-                : geofenceStatus.status === 'config_conflict'
+              {geofenceStatus.status === 'config_conflict'
                 ? t('att.geofenceConflict')
                 : t('att.geofenceNotConfigured')}
             </div>
-            <div className="mt-0.5">{geofenceStatus.message}</div>
+            <div className="mt-0.5">
+              {geofenceStatus.status === 'config_conflict'
+                ? t('att.geofenceConflictMsg')
+                : t('att.geofenceNotConfiguredMsg')}
+            </div>
           </div>
         )}
         {gpsStatusMsg && (
@@ -306,14 +309,28 @@ export default function AttendancePage() {
         {failedPunchItem && (
           <div role="alert" className="mt-3 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-2">
             <div className="font-semibold">
-              {failedPunchItem.label} could not be saved: {failedPunchItem.lastError || 'Please try again.'}
+              {failedPunchItem.errorCode === 'OUTSIDE_GEOFENCE'
+                ? t('att.offlineOutsideNeedsConfirm')
+                : `${failedPunchItem.label}: ${failedPunchItem.lastError || t('att.punchFailed')}`}
             </div>
-            <div className="flex gap-2">
-              <Button size="sm" variant="secondary" loading={syncing} disabled={!isOnline} onClick={() => retryItem(failedPunchItem.clientMutationId)}>
-                Try Again
-              </Button>
+            <div className="flex flex-wrap gap-2">
+              {failedPunchItem.errorCode === 'OUTSIDE_GEOFENCE' ? (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  loading={syncing}
+                  disabled={!isOnline}
+                  onClick={() => confirmOutsidePunch(failedPunchItem.clientMutationId)}
+                >
+                  {t('att.confirmOutsideBtn')}
+                </Button>
+              ) : (
+                <Button size="sm" variant="secondary" loading={syncing} disabled={!isOnline} onClick={() => retryItem(failedPunchItem.clientMutationId)}>
+                  {t('att.tryAgain')}
+                </Button>
+              )}
               <Button size="sm" variant="ghost" onClick={() => dismissFailedItem(failedPunchItem.clientMutationId)}>
-                Remove
+                {t('att.remove')}
               </Button>
             </div>
           </div>
@@ -479,9 +496,14 @@ export default function AttendancePage() {
               <div key={lr.id || idx} className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="font-semibold text-slate-900">
-                    {lr.leaveTypeCode || lr.leave_type_code || 'CL'} · {formatIstDateDisplay(lr.startDate || lr.start_date, { compact: true })} → {formatIstDateDisplay(lr.endDate || lr.end_date, { compact: true })}
+                    {lr.leaveTypeCode || lr.leave_type_code || 'CL'} · {formatStaffDateDisplay(lr.startDate || lr.start_date, lang, { compact: true })} → {formatStaffDateDisplay(lr.endDate || lr.end_date, lang, { compact: true })}
                   </div>
                   <div className="text-slate-500 truncate">{lr.reason}</div>
+                  {(lr.reviewNote || lr.review_note) && (
+                    <div className="text-[11px] text-slate-600 mt-0.5">
+                      {t('att.supervisorNote')} {lr.reviewNote || lr.review_note}
+                    </div>
+                  )}
                 </div>
                 <StatusBadge
                   label={lr.status || 'pending'}

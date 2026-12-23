@@ -5,22 +5,48 @@ import { Button, Input } from '../components/ui';
 
 export function StaffLoginGate() {
   const { login, lockReason, inactiveNotice } = useStaffAuth();
-  const { t } = useI18n();
+  const { lang, setLang, t } = useI18n();
   const [phone, setPhone] = useState('');
   const [pin, setPin] = useState('');
   const [showPin, setShowPin] = useState(false);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  function mapLoginError(res) {
+    const code = res?.code;
+    if (code === 'STAFF_NOT_FOUND') return t('login.errNotFound');
+    if (code === 'STAFF_INACTIVE' || res?.inactive) return t('login.errInactive');
+    if (code === 'PIN_NOT_SET') return t('login.errPinNotSet');
+    if (code === 'RATE_LIMITED') return t('login.errRateLimited');
+    if (code === 'SESSION_CONFLICT') return t('login.errSessionConflict');
+    if (code === 'MISSING_CREDENTIALS') return t('login.errMissingCreds');
+    if (code === 'WRONG_PIN') {
+      return res?.attempts && res?.maxAttempts
+        ? t('login.errWrongPin', { attempts: res.attempts, max: res.maxAttempts })
+        : t('login.errWrongPinGeneric');
+    }
+    return res?.error || t('login.unableToVerify');
+  }
+
   async function handleSubmit(e) {
     e.preventDefault();
     if (submitting) return;
     setError('');
+    const cleanPhone = String(phone || '').replace(/\D/g, '').slice(-10);
+    const cleanPin = String(pin || '').trim();
+    if (!/^[6-9]\d{9}$/.test(cleanPhone)) {
+      setError(t('login.invalidMobile'));
+      return;
+    }
+    if (!/^\d{4,6}$/.test(cleanPin)) {
+      setError(t('login.invalidPin'));
+      return;
+    }
     setSubmitting(true);
     try {
-      const res = await login({ phone, pin });
+      const res = await login({ phone: cleanPhone, pin: cleanPin });
       if (!res.success) {
-        setError(res.error || 'Login failed.');
+        setError(mapLoginError(res));
       }
     } finally {
       setSubmitting(false);
@@ -30,6 +56,26 @@ export function StaffLoginGate() {
   return (
     <div className="min-h-dvh bg-[#0E141B] flex flex-col justify-center p-4">
       <div className="w-full max-w-sm mx-auto bg-white rounded-3xl p-6 shadow-2xl border border-slate-200">
+        <div className="flex justify-end mb-2">
+          <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-0.5 text-xs font-semibold">
+            <button
+              type="button"
+              onClick={() => setLang('en')}
+              aria-pressed={lang === 'en'}
+              className={`min-h-9 px-2.5 rounded-lg cursor-pointer ${lang === 'en' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-600'}`}
+            >
+              EN
+            </button>
+            <button
+              type="button"
+              onClick={() => setLang('hi')}
+              aria-pressed={lang === 'hi'}
+              className={`min-h-9 px-2.5 rounded-lg cursor-pointer ${lang === 'hi' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-600'}`}
+            >
+              हिन्दी
+            </button>
+          </div>
+        </div>
         <div className="text-center mb-5">
           <img
             src="/cwp-logo.png"
@@ -52,7 +98,7 @@ export function StaffLoginGate() {
             <span className="material-symbols-outlined text-[17px] shrink-0">
               {inactiveNotice ? 'block' : 'error'}
             </span>
-            <span>{error || lockReason}</span>
+            <span>{error || (inactiveNotice ? t('login.inactiveNotice') : lockReason)}</span>
           </div>
         )}
 
@@ -82,8 +128,8 @@ export function StaffLoginGate() {
             <button
               type="button"
               onClick={() => setShowPin((v) => !v)}
-              aria-label={showPin ? 'Hide PIN' : 'Show PIN'}
-              className="absolute right-1 top-[24px] min-w-11 min-h-11 inline-flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900"
+              aria-label={showPin ? t('login.hidePin') : t('login.showPin')}
+              className="absolute right-1 top-[24px] min-w-11 min-h-11 inline-flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 cursor-pointer"
             >
               <span className="material-symbols-outlined text-[19px]">
                 {showPin ? 'visibility_off' : 'visibility'}
@@ -99,7 +145,7 @@ export function StaffLoginGate() {
         <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
           <span>CWP Detailers &amp; Motors</span>
           <a href="/" className="min-h-11 inline-flex items-center px-2 text-slate-600 font-medium hover:underline">
-            Public Website
+            {t('login.publicWebsite')}
           </a>
         </div>
       </div>

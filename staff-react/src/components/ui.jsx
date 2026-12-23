@@ -1,5 +1,6 @@
 import React, { Component, createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { formatFileSize, prepareUploadPhoto } from '../lib/imageUpload';
+import { useI18n } from '../lib/i18n';
 
 /* ---------------- Toast Context ---------------- */
 const ToastContext = createContext(null);
@@ -42,7 +43,7 @@ export function ToastProvider({ children }) {
             className={`pointer-events-auto flex items-center justify-between gap-2 px-4 py-3 rounded-2xl border shadow-xl text-sm font-medium ${toneCls[t.type] || toneCls.info}`}
           >
             <span className="flex-1">{t.message}</span>
-            <button type="button" onClick={() => dismiss(t.id)} aria-label="Dismiss" className="p-1 opacity-75 hover:opacity-100">
+            <button type="button" onClick={() => dismiss(t.id)} aria-label="Dismiss" className="min-w-11 min-h-11 inline-flex items-center justify-center -mr-2 opacity-80 hover:opacity-100 cursor-pointer">
               <span className="material-symbols-outlined text-[18px]">close</span>
             </button>
           </div>
@@ -91,8 +92,11 @@ export class ErrorBoundary extends Component {
             <Button size="sm" onClick={() => this.setState({ hasError: false, error: null })}>
               Retry
             </Button>
-            <a href="/staff/today">
-              <Button size="sm" variant="secondary">Return to Today</Button>
+            <a
+              href="/staff/today"
+              className="min-h-11 px-3.5 text-xs rounded-xl inline-flex items-center justify-center font-semibold border bg-white text-slate-800 hover:bg-slate-50 border-slate-300 shadow-xs"
+            >
+              Return to Today
             </a>
           </div>
         </div>
@@ -110,6 +114,7 @@ export function Button({ children = null, variant = 'primary', size = 'md', load
   const variants = {
     primary: 'bg-[#0E141B] text-[#05EAF5] hover:bg-slate-900 border-transparent shadow-xs',
     action: 'bg-blue-600 text-white hover:bg-blue-700 border-transparent shadow-xs',
+    tonal: 'bg-sky-50 text-sky-900 hover:bg-sky-100 border-sky-200 shadow-xs',
     success: 'bg-emerald-600 text-white hover:bg-emerald-700 border-transparent shadow-xs',
     secondary: 'bg-white text-slate-800 hover:bg-slate-50 border-slate-300 shadow-xs',
     danger: 'bg-rose-600 text-white hover:bg-rose-700 border-transparent shadow-xs',
@@ -352,14 +357,16 @@ export function PhotoCaptureField({
   onChange = undefined,
   onProcessingChange = undefined,
   externalError = '',
-  emptyHint = 'Take a live photo or select from gallery',
+  emptyHint = '',
 }) {
+  const { t } = useI18n();
   const inputRef = useRef(null);
   const inputId = useId();
   const [processing, setProcessing] = useState(false);
   const [localError, setLocalError] = useState('');
 
   const activeError = externalError || localError;
+  const resolvedEmptyHint = emptyHint || t('photo.emptyHint');
 
   const triggerPicker = (useCamera) => {
     const el = inputRef.current;
@@ -409,7 +416,7 @@ export function PhotoCaptureField({
         {photo?.compressedBytes ? (
           <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
             <span className="material-symbols-outlined text-[13px]" aria-hidden="true">check_circle</span>
-            Ready · {formatFileSize(photo.compressedBytes)}
+            {t('photo.ready')} · {formatFileSize(photo.compressedBytes)}
           </span>
         ) : null}
       </div>
@@ -436,13 +443,13 @@ export function PhotoCaptureField({
         {processing ? (
           <div className="py-5 flex flex-col items-center justify-center gap-2 text-slate-600" role="status">
             <span className="material-symbols-outlined animate-spin text-2xl text-[#0E141B]" aria-hidden="true">progress_activity</span>
-            <span className="text-xs font-semibold">Optimizing photo for upload...</span>
+            <span className="text-xs font-semibold">{t('photo.optimizing')}</span>
           </div>
         ) : photo?.previewUrl ? (
           <div className="space-y-2.5">
             <img
               src={photo.previewUrl}
-              alt={`${label} preview`}
+              alt={`${label}`}
               className="w-full max-h-44 object-cover rounded-xl border border-slate-200 bg-white"
             />
             <div className="flex items-center gap-2">
@@ -454,7 +461,7 @@ export function PhotoCaptureField({
                 className="flex-1"
                 onClick={() => triggerPicker(true)}
               >
-                Retake
+                {t('photo.retake')}
               </Button>
               <Button
                 type="button"
@@ -464,14 +471,14 @@ export function PhotoCaptureField({
                 className="flex-1"
                 onClick={() => triggerPicker(false)}
               >
-                Gallery
+                {t('photo.gallery')}
               </Button>
               <Button
                 type="button"
                 size="sm"
                 variant="ghost"
                 icon="delete"
-                aria-label="Remove photo"
+                aria-label={t('photo.remove')}
                 onClick={() => {
                   setLocalError('');
                   onChange?.(null);
@@ -483,8 +490,8 @@ export function PhotoCaptureField({
           <div className="space-y-3 py-1">
             <div className="flex flex-col items-center">
               <span className="material-symbols-outlined text-3xl text-slate-500" aria-hidden="true">add_a_photo</span>
-              <span className="text-xs font-semibold text-slate-700 mt-1">{emptyHint}</span>
-              <span className="text-[11px] text-slate-500 mt-0.5">Auto-optimized · JPG, PNG, WebP</span>
+              <span className="text-xs font-semibold text-slate-700 mt-1">{resolvedEmptyHint}</span>
+              <span className="text-[11px] text-slate-500 mt-0.5">{t('photo.autoOptimized')}</span>
             </div>
             <div className="grid grid-cols-2 gap-2">
               <Button
@@ -494,7 +501,7 @@ export function PhotoCaptureField({
                 icon="photo_camera"
                 onClick={() => triggerPicker(true)}
               >
-                Take Photo
+                {t('photo.takePhoto')}
               </Button>
               <Button
                 type="button"
@@ -503,7 +510,7 @@ export function PhotoCaptureField({
                 icon="photo_library"
                 onClick={() => triggerPicker(false)}
               >
-                Gallery
+                {t('photo.gallery')}
               </Button>
             </div>
           </div>

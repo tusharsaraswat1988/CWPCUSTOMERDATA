@@ -175,7 +175,13 @@ async function submitStaffCheckOut({
   const runCheckOut = async () => {
     if (typeof repos.staffAttendance.getTodayStatus === 'function') {
       const existing = await repos.staffAttendance.getTodayStatus(staffId, todayDate).catch(() => null);
-      if (existing && existing.checkout_at) {
+      if (!existing || !existing.checkin_at) {
+        const err = new Error(`Check-in is required before checking out for ${todayDate}.`);
+        err.statusCode = 409;
+        err.code = 'CHECKIN_REQUIRED';
+        throw err;
+      }
+      if (existing.checkout_at) {
         const err = new Error(`Check-out already recorded for ${todayDate}.`);
         err.statusCode = 409;
         err.code = 'DUPLICATE_CHECKOUT';

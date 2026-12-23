@@ -5,8 +5,8 @@
  * with the server's 5 MB payload limit across all capture/gallery/offline modes.
  */
 
-const MAX_UPLOAD_BYTES = 4 * 1024 * 1024; // Keep comfortable margin below 5 MB server cap
-const DEFAULT_MAX_DIMENSION = 1280;
+const MAX_UPLOAD_BYTES = 4 * 1024 * 1024; // Keep comfortable margin below server cap
+const DEFAULT_MAX_DIMENSION = 1024;
 const FALLBACK_DIRECT_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
 export function formatFileSize(bytes) {

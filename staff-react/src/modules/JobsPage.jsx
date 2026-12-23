@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useSearch } from 'wouter';
-import { useQueryClient } from '@tanstack/react-query';
-import { formatIstDateDisplay } from '../lib/dateTime';
-import { restStaffRequest } from '../lib/apiClient';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { getTodayIst, restStaffRequest } from '../lib/apiClient';
+import { formatStaffDateDisplay, formatStaffTimeDisplay, getCurrentIstMonthKey } from '../lib/dateTime';
+import { DatePicker } from '../components/DateTimeControls';
 import { vibrateSuccess } from '../lib/haptics';
 import { getFastSoftGps, prewarmSoftGps } from '../lib/geolocation';
 import { useStaffAuth } from '../lib/staffAuthContext';
@@ -54,7 +55,7 @@ function resolveStaffNavUrl(job) {
   return null;
 }
 
-function renderStaffAddressBlock(job) {
+function renderStaffAddressBlock(job, t) {
   const hasStructured = Boolean(job.houseUnitDetails || job.locality);
   const header = [job.locationLabel || 'Home', job.addressTypeLabel].filter(Boolean).join(' · ');
   const areaLine = [job.buildingSociety, job.streetRoad, job.locality].filter(Boolean).join(', ');
@@ -75,7 +76,7 @@ function renderStaffAddressBlock(job) {
             <div className="text-slate-600">{areaLine}</div>
           )}
           {job.landmark && (
-            <div className="text-[11px] text-slate-500">Landmark: {job.landmark}</div>
+            <div className="text-[11px] text-slate-500">{t('today.landmark')}: {job.landmark}</div>
           )}
         </div>
       ) : (
@@ -88,50 +89,138 @@ function renderStaffAddressBlock(job) {
       )}
       {job.gateEntryInstructions && (
         <p className="text-xs text-amber-900 bg-amber-50/80 px-2.5 py-1.5 rounded-xl border border-amber-200/70">
-          <strong>Entry:</strong> {job.gateEntryInstructions}
+          <strong>{t('today.entry')}:</strong> {job.gateEntryInstructions}
         </p>
       )}
       {job.parkingDetails && (
         <p className="text-xs text-slate-700 bg-sky-50/70 px-2.5 py-1.5 rounded-xl border border-sky-100">
-          <strong>Parking:</strong> {job.parkingDetails}
+          <strong>{t('today.parking')}:</strong> {job.parkingDetails}
         </p>
       )}
       {(job.onsiteContactName || job.onsiteContactMobile) && (
         <p className="text-[11px] text-slate-600">
-          <strong>On-site:</strong> {[job.onsiteContactName, job.onsiteContactMobile].filter(Boolean).join(' · ')}
+          <strong>{t('today.onsite')}:</strong> {[job.onsiteContactName, job.onsiteContactMobile].filter(Boolean).join(' · ')}
         </p>
       )}
     </div>
   );
 }
 
+const HISTORY_FILTERS = [
+  { id: 'all', labelKey: 'prof.filterAll' },
+  { id: 'dcc', labelKey: 'prof.filterDcc' },
+  { id: 'car_wash', labelKey: 'prof.filterCarWash' },
+  { id: 'solar', labelKey: 'prof.filterSolar' },
+  { id: 'detailing', labelKey: 'prof.filterDetailing' },
+];
+
 export default function JobsPage() {
   const { staff } = useStaffAuth();
-  const { t } = useI18n();
-  const { roster, isLoading, refetch, dataUpdatedAt } = useStaffRoster();
+  const { lang, t } = useI18n();
+  const { roster, isLoading, error, refetch, dataUpdatedAt } = useStaffRoster();
   const { executeOrQueue, queue, retryItem, dismissFailedItem, syncing, isOnline } = useSync();
   const queryClient = useQueryClient();
   const toast = useToast();
   const searchString = useSearch();
 
-  const [segment, setSegment] = useState(() => {
+  const urlParams = useMemo(() => {
     try {
-      return new URLSearchParams(searchString || '').get('tab') === 'special' ? 'special' : 'dcc';
+      return new URLSearchParams(searchString || '');
     } catch {
-      return 'dcc';
+      return new URLSearchParams();
     }
+  }, [searchString]);
+  const highlightJobId = urlParams.get('jobId') || '';
+
+  const dccJobsRaw = roster?.dailyCarCleaning || [];
+  const otherJobs = roster?.otherJobs || [];
+  const canDcc = Boolean(staff?.isDccEligible) || dccJobsRaw.length > 0;
+  const canSolar = (staff?.serviceCapabilities || []).some((c) =>
+    ['solar', 'solar_cleaning', 'solar_panel_cleaning'].includes(String(c).toLowerCase())
+  );
+  const hasOtherRoles =
+    (staff?.serviceCapabilities || []).some((c) => NON_DCC_CAPABILITIES.has(String(c).toLowerCase())) ||
+    otherJobs.length > 0;
+
+  const eligibleTabs = useMemo(() => {
+    const tabs = [];
+    if (canDcc) tabs.push('dcc');
+    if (hasOtherRoles) tabs.push('special');
+    if (canSolar) tabs.push('solar');
+    tabs.push('history');
+    return tabs;
+  }, [canDcc, hasOtherRoles, canSolar]);
+
+  const [segment, setSegment] = useState(() => {
+    const tab = urlParams.get('tab');
+    if (tab && ['dcc', 'special', 'solar', 'history'].includes(tab)) return tab;
+    return canDcc ? 'dcc' : hasOtherRoles ? 'special' : canSolar ? 'solar' : 'history';
   });
 
   useEffect(() => {
-    try {
-      const tab = new URLSearchParams(searchString || '').get('tab');
-      if (tab === 'special' || tab === 'dcc') {
-        setSegment(tab);
-      }
-    } catch {
-      // ignore invalid query
+    const tab = urlParams.get('tab');
+    if (tab && ['dcc', 'special', 'solar', 'history'].includes(tab)) {
+      setSegment(tab);
+    } else if (!eligibleTabs.includes(segment)) {
+      setSegment(eligibleTabs[0] || 'history');
     }
-  }, [searchString]);
+  }, [urlParams, eligibleTabs, segment]);
+
+  useEffect(() => {
+    if (!highlightJobId) return;
+    const el = document.getElementById(`job-card-${highlightJobId}`);
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [highlightJobId, segment, roster]);
+
+  // Completed Work History state (moved from ProfilePage per Section 5)
+  const [historyCategory, setHistoryCategory] = useState('all');
+  const [historyFrom, setHistoryFrom] = useState(() => `${getCurrentIstMonthKey()}-01`);
+  const [historyTo, setHistoryTo] = useState(() => getTodayIst());
+  const [historyOffset, setHistoryOffset] = useState(0);
+  const [historyItems, setHistoryItems] = useState([]);
+  const HISTORY_PAGE_SIZE = 20;
+
+  useEffect(() => {
+    setHistoryOffset(0);
+    setHistoryItems([]);
+  }, [historyCategory, historyFrom, historyTo]);
+
+  const historyQuery = useQuery({
+    queryKey: ['staff-history', staff?.staffId, historyCategory, historyFrom, historyTo, historyOffset],
+    queryFn: () => {
+      const qs = new URLSearchParams({
+        limit: String(HISTORY_PAGE_SIZE),
+        offset: String(historyOffset),
+      });
+      if (historyFrom) qs.set('dateFrom', historyFrom);
+      if (historyTo) qs.set('dateTo', historyTo);
+      if (historyCategory !== 'all') qs.set('serviceCategory', historyCategory);
+      return restStaffRequest(`/api/v1/workforce/me/history?${qs.toString()}`);
+    },
+    enabled: Boolean(staff?.staffId && segment === 'history'),
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  useEffect(() => {
+    const pageRows = historyQuery.data?.history;
+    if (!Array.isArray(pageRows)) return;
+    if (historyOffset === 0) {
+      setHistoryItems(pageRows);
+    } else {
+      setHistoryItems((prev) => {
+        const seen = new Set(prev.map((x) => `${x.source}:${x.id}`));
+        const next = [...prev];
+        for (const r of pageRows) {
+          const k = `${r.source}:${r.id}`;
+          if (!seen.has(k)) next.push(r);
+        }
+        return next;
+      });
+    }
+  }, [historyQuery.data, historyOffset]);
+
+  const hasMoreHistory = Boolean(historyQuery.data?.hasMore);
 
   const [search, setSearch] = useState('');
   /** @type {[string | null, Function]} */
@@ -189,7 +278,6 @@ export default function JobsPage() {
   const dccJobs = (roster?.dailyCarCleaning || []).filter(
     (j) => String(j.status || '').toLowerCase() !== 'cancelled'
   );
-  const otherJobs = roster?.otherJobs || [];
 
   // Reconcile optimistic local proof state whenever a fresh server roster arrives
   // (e.g. supervisor re-opens a stop or day rolls over to pending)
@@ -218,9 +306,7 @@ export default function JobsPage() {
       return changed ? next : prev;
     });
   }, [dataUpdatedAt, roster?.source, dccJobs, localProofByVehicle.size]);
-  const hasOtherRoles =
-    (staff?.serviceCapabilities || []).some((c) => NON_DCC_CAPABILITIES.has(String(c).toLowerCase())) ||
-    otherJobs.length > 0;
+  // Eligible role check handled above via eligibleTabs
 
   const queueByVehicle = useMemo(() => {
     const m = new Map();
@@ -372,15 +458,15 @@ export default function JobsPage() {
     const vehKey = String(dccTarget.vehicleId || dccTarget.id || '');
     const existingQueued = queueByVehicle.get(vehKey);
     if (existingQueued && existingQueued.syncStatus !== 'sync_failed') {
-      setDccFormError('This stop is already saved and waiting to send.');
+      setDccFormError(t('jobs.alreadyQueuedErr'));
       return;
     }
     if (dccPhotoProcessing) {
-      setDccFormError('Please wait while your photo finishes optimizing.');
+      setDccFormError(t('jobs.photoOptimizingErr'));
       return;
     }
     if (!dccPhoto?.base64) {
-      setDccFormError('Please capture or select a photo first.');
+      setDccFormError(t('jobs.photoRequiredErr'));
       return;
     }
 
@@ -446,7 +532,7 @@ export default function JobsPage() {
           });
           return next;
         });
-        toast.success(wasCarNotPresent ? 'Exception confirmed by server.' : 'Daily clean confirmed by server!');
+        toast.success(wasCarNotPresent ? t('jobs.dccExceptionToast') : t('jobs.dccConfirmedToast'));
         vibrateSuccess();
         queryClient.invalidateQueries({ queryKey: ['staff-data'] });
         await launchDccWhatsAppShare({
@@ -457,7 +543,7 @@ export default function JobsPage() {
           completedAt: completedAtDevice,
         });
       } else {
-        toast.info('Saved locally — share to WhatsApp once synced online.');
+        toast.info(t('jobs.dccOfflineToast'));
       }
     } catch (/** @type {any} */ err) {
       // Never close the dialog or advance the job when photo upload / save fails
@@ -478,6 +564,7 @@ export default function JobsPage() {
     setBusyJobId(jId);
     try {
       const opMap = {
+        enrollSpecialJob: 'enroll',
         startSpecialJob: 'start',
         completeSpecialJob: 'complete',
         failServiceJob: 'fail',
@@ -542,10 +629,10 @@ export default function JobsPage() {
       setSpecialBeforePhoto(null);
       if (outcome.syncState === 'server_confirmed') {
         vibrateSuccess();
-        toast.success('Job started!');
+        toast.success(t('jobs.jobStartedToast'));
         queryClient.invalidateQueries({ queryKey: ['staff-data'] });
       } else {
-        toast.info('Start saved locally — waiting for sync.');
+        toast.info(t('jobs.jobStartedOfflineToast'));
       }
     } catch (/** @type {any} */ err) {
       setSpecialStartError(err?.message || 'Could not start job. Please try again.');
@@ -567,11 +654,11 @@ export default function JobsPage() {
       return;
     }
     if (specialPhotoProcessing || specialPhoto2Processing) {
-      setSpecialFormError('Please wait while your photo finishes optimizing.');
+      setSpecialFormError(t('jobs.photoOptimizingErr'));
       return;
     }
     if (!specialPhoto?.base64) {
-      setSpecialFormError('Add an after-service photo before completing the job.');
+      setSpecialFormError(t('jobs.afterPhotoRequiredErr'));
       return;
     }
 
@@ -655,10 +742,10 @@ export default function JobsPage() {
       setSpecialFormError('');
       if (outcome.syncState === 'server_confirmed') {
         vibrateSuccess();
-        toast.success('Job completed and confirmed by server!');
+        toast.success(t('jobs.specialConfirmedToast'));
         queryClient.invalidateQueries({ queryKey: ['staff-data'] });
       } else {
-        toast.info('Completion saved locally — waiting for sync.');
+        toast.info(t('jobs.specialOfflineToast'));
       }
     } catch (/** @type {any} */ err) {
       // Fail closed: keep modal open & job in_progress so staff can fix/retry photo
@@ -714,10 +801,10 @@ export default function JobsPage() {
       setExceptionError('');
       if (outcome.syncState === 'server_confirmed') {
         vibrateSuccess();
-        toast.info('Exception reported to server.');
+        toast.info(t('jobs.exceptionSentToast'));
         queryClient.invalidateQueries({ queryKey: ['staff-data'] });
       } else {
-        toast.info('Exception saved locally — waiting for sync.');
+        toast.info(t('jobs.exceptionOfflineToast'));
       }
     } catch (/** @type {any} */ err) {
       setExceptionError(err?.message || 'Could not report exception.');
@@ -751,7 +838,7 @@ export default function JobsPage() {
     return (
       <div className="mt-2.5 p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
         <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
-          Service Checklist ({items.length})
+          {t('jobs.checklistTitle', { count: items.length })}
         </div>
         <ul className="space-y-1 text-xs text-slate-700">
           {items.map((item, idx) => {
@@ -775,70 +862,176 @@ export default function JobsPage() {
 
   return (
     <div className="space-y-4">
-      {/* Segment Tabs — full-width single-line mobile bar */}
-      <div className="grid grid-cols-3 p-1 rounded-2xl bg-slate-200/80 gap-1" role="tablist" aria-label="Job categories">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={segment === 'dcc'}
-          onClick={() => setSegment('dcc')}
-          className={`min-h-11 px-2 py-2 rounded-xl text-xs font-bold whitespace-nowrap cursor-pointer ${
-            segment === 'dcc' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-700'
-          }`}
-        >
-          {t('jobs.dccTab', { count: dccJobs.length })}
-        </button>
+      {/* Segment Tabs — dynamic eligible tabs + Completed History */}
+      <div
+        className={`grid p-1 rounded-2xl bg-slate-200/80 gap-1 ${
+          eligibleTabs.length >= 4
+            ? 'grid-cols-4'
+            : eligibleTabs.length === 3
+            ? 'grid-cols-3'
+            : eligibleTabs.length === 2
+            ? 'grid-cols-2'
+            : 'grid-cols-1'
+        }`}
+        role="tablist"
+        aria-label="Job categories"
+      >
+        {canDcc && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={segment === 'dcc'}
+            onClick={() => setSegment('dcc')}
+            className={`min-h-11 px-1.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold truncate cursor-pointer ${
+              segment === 'dcc' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-700'
+            }`}
+          >
+            {t('jobs.dccTab', { count: dccJobs.length })}
+          </button>
+        )}
         {hasOtherRoles && (
           <button
             type="button"
             role="tab"
             aria-selected={segment === 'special'}
             onClick={() => setSegment('special')}
-            className={`min-h-11 px-2 py-2 rounded-xl text-xs font-bold whitespace-nowrap cursor-pointer ${
+            className={`min-h-11 px-1.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold truncate cursor-pointer ${
               segment === 'special' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-700'
             }`}
           >
             {t('jobs.specialTab', { count: otherJobs.length })}
           </button>
         )}
+        {canSolar && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={segment === 'solar'}
+            onClick={() => setSegment('solar')}
+            className={`min-h-11 px-1.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold truncate cursor-pointer ${
+              segment === 'solar' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-700'
+            }`}
+          >
+            {t('solar.title')}
+          </button>
+        )}
         <button
           type="button"
           role="tab"
-          aria-selected={segment === 'solar'}
-          onClick={() => setSegment('solar')}
-          className={`min-h-11 px-2 py-2 rounded-xl text-xs font-bold whitespace-nowrap cursor-pointer ${
-            !hasOtherRoles ? 'col-span-2' : ''
-          } ${segment === 'solar' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-700'}`}
+          aria-selected={segment === 'history'}
+          onClick={() => setSegment('history')}
+          className={`min-h-11 px-1.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold truncate cursor-pointer ${
+            segment === 'history' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-700'
+          }`}
         >
-          Solar Visits
+          {t('jobs.historyTab')}
         </button>
       </div>
 
-      {/* Search + Refresh */}
-      <div className="flex items-center gap-2">
-        <Input
-          className="flex-1"
-          placeholder={t('jobs.searchPlaceholder')}
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-        <Button
-          size="md"
-          variant="secondary"
-          icon="refresh"
-          aria-label="Refresh jobs"
-          title="Refresh jobs"
-          onClick={() => refetch()}
-          disabled={!isOnline}
-        />
-      </div>
+      {/* Search + Refresh (for active job tabs) */}
+      {(segment === 'dcc' || segment === 'special') && (
+        <div className="flex items-center gap-2">
+          <Input
+            className="flex-1"
+            placeholder={t('jobs.searchPlaceholder')}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          <Button
+            size="md"
+            variant="secondary"
+            icon="refresh"
+            aria-label={t('jobs.refreshLabel')}
+            title={t('jobs.refreshLabel')}
+            onClick={() => refetch()}
+            disabled={!isOnline}
+          />
+        </div>
+      )}
 
-      {segment === 'solar' ? (
-        <StaffSolarVisitsPanel />
+      {segment === 'history' ? (
+        <Card title={t('prof.completedWork')} subtitle={t('prof.completedWorkSub')}>
+          <div className="flex flex-wrap gap-1.5 mb-3">
+            {HISTORY_FILTERS.map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                aria-pressed={historyCategory === f.id}
+                onClick={() => setHistoryCategory(f.id)}
+                className={`min-h-11 min-w-11 px-3 py-1.5 rounded-xl text-xs font-semibold border cursor-pointer ${
+                  historyCategory === f.id
+                    ? 'bg-[#0E141B] text-[#05EAF5] border-[#0E141B]'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                {t(f.labelKey)}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 mb-3">
+            <DatePicker label={t('prof.fromDate')} compact value={historyFrom} onChange={(v) => setHistoryFrom(v || '')} />
+            <DatePicker label={t('prof.toDate')} compact value={historyTo} minDate={historyFrom || undefined} onChange={(v) => setHistoryTo(v || '')} />
+          </div>
+
+          {historyQuery.isLoading && historyOffset === 0 ? (
+            <div className="h-16 rounded-xl bg-slate-100 animate-pulse" />
+          ) : historyQuery.isError ? (
+            <div role="alert" className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-2">
+              <span>{t('prof.historyError', { msg: historyQuery.error?.message || t('shell.offline') })}</span>
+              <Button size="sm" variant="secondary" onClick={() => historyQuery.refetch()}>
+                {t('att.tryAgain')}
+              </Button>
+            </div>
+          ) : historyItems.length === 0 ? (
+            <p className="text-xs text-slate-500 py-2">{t('prof.noHistory')}</p>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {historyItems.map((h, i) => (
+                <div key={`${h.source}:${h.id || i}`} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-slate-900 truncate">
+                      {h.customerName || 'Customer'}{h.registrationNo ? ` · ${h.registrationNo}` : ''}
+                    </div>
+                    <div className="text-slate-500">
+                      {h.serviceName || h.serviceCategory} · {formatStaffDateDisplay(h.serviceDate, lang, { compact: true })}
+                      {h.completedAt ? ` · ${formatStaffTimeDisplay(h.completedAt, lang)}` : ''}
+                    </div>
+                  </div>
+                  <StatusBadge label={h.status === 'verified' ? t('jobs.statusVerified') : t('jobs.statusCompleted')} tone="success" />
+                </div>
+              ))}
+              {hasMoreHistory && (
+                <div className="pt-3">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="w-full"
+                    loading={Boolean(/** @type {any} */ (historyQuery).isFetching)}
+                    onClick={() => setHistoryOffset((prev) => prev + HISTORY_PAGE_SIZE)}
+                  >
+                    {t('prof.loadMore')}
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+        </Card>
+      ) : segment === 'solar' ? (
+        <StaffSolarVisitsPanel highlightVisitId={highlightJobId} />
       ) : isLoading ? (
         <div className="space-y-3" aria-busy="true">
           {[1, 2, 3].map((i) => <div key={i} className="h-28 rounded-2xl bg-slate-200 animate-pulse" />)}
         </div>
+      ) : error && !roster ? (
+        <Card title={t('today.unableToLoad')}>
+          <div role="alert" className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-2">
+            <span>{t('jobs.loadError', { msg: error.message || t('shell.offline') })}</span>
+            <Button size="sm" variant="secondary" onClick={() => refetch()}>
+              {t('today.retry')}
+            </Button>
+          </div>
+        </Card>
       ) : segment === 'dcc' ? (
         filteredDcc.length === 0 ? (
           <Card title={t('jobs.noDcc')} />
@@ -858,16 +1051,16 @@ export default function JobsPage() {
               const telHref = safeTelHref(job.customerPhone || job.customerNumber || job.phone);
 
               const badgeLabel = syncFailed
-                ? 'Needs attention'
+                ? t('jobs.statusSyncFailed')
                 : syncWaiting
-                ? 'Pending send'
+                ? t('jobs.statusWaitingSync')
                 : isStopped
-                ? 'Paused'
+                ? t('jobs.paused')
                 : isCarMissing
-                ? 'Car Not Present'
+                ? t('jobs.carNotPresent')
                 : isDone
-                ? 'Saved'
-                : 'Pending';
+                ? t('jobs.statusSaved')
+                : t('jobs.statusPending');
 
               const badgeTone = syncFailed
                 ? 'danger'
@@ -881,12 +1074,15 @@ export default function JobsPage() {
                 ? 'success'
                 : 'info';
 
+              const isHighlighted = Boolean(highlightJobId && String(vehKey) === String(highlightJobId));
+
               return (
-                <Card key={vehKey}>
+                <div id={`job-card-${vehKey}`} key={vehKey} className={isHighlighted ? 'ring-2 ring-blue-600 rounded-2xl' : ''}>
+                <Card>
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="text-xs font-semibold text-slate-500">
-                        Stop #{job.stopOrder ?? idx + 1}
+                        {t('jobs.stopNumber', { num: job.stopOrder ?? idx + 1 })}
                         {job.frequency ? ` · ${job.frequency}` : ''}
                       </div>
                       <h3 className="text-base font-bold text-slate-900 truncate">{job.customerName}</h3>
@@ -899,7 +1095,7 @@ export default function JobsPage() {
                     <StatusBadge label={badgeLabel} tone={badgeTone} />
                   </div>
 
-                  {renderStaffAddressBlock(job)}
+                  {renderStaffAddressBlock(job, t)}
                   {job.instructions && job.instructions !== job.parkingDetails && (
                     <p className="text-xs text-slate-500 mt-1 bg-slate-50 p-2 rounded-xl border border-slate-100">
                       {job.instructions}
@@ -907,7 +1103,7 @@ export default function JobsPage() {
                   )}
                   {isStopped && (
                     <div className="mt-2 p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 font-medium">
-                      Service paused/stopped: {job.stoppedReason || 'Stopped by admin — do not clean today.'}
+                      {t('jobs.servicePausedNote', { reason: job.stoppedReason || t('jobs.defaultStoppedReason') })}
                     </div>
                   )}
 
@@ -916,7 +1112,7 @@ export default function JobsPage() {
                   {syncFailed && (
                     <div role="alert" className="mt-2.5 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-2">
                       <div className="font-semibold">
-                        Update could not be saved: {queued.lastError || 'Please try again.'}
+                        {t('jobs.updateSaveError', { msg: queued.lastError || t('att.tryAgain') })}
                       </div>
                       <div className="flex gap-2">
                         <Button
@@ -926,7 +1122,7 @@ export default function JobsPage() {
                           disabled={!isOnline}
                           onClick={() => retryItem(queued.clientMutationId)}
                         >
-                          Try Again
+                          {t('att.tryAgain')}
                         </Button>
                         <Button
                           size="sm"
@@ -934,7 +1130,7 @@ export default function JobsPage() {
                           icon="photo_camera"
                           onClick={() => openDccModal(job)}
                         >
-                          Retake Photo
+                          {t('photo.retake')}
                         </Button>
                       </div>
                     </div>
@@ -950,24 +1146,24 @@ export default function JobsPage() {
                       onClick={() => openDccModal(job)}
                     >
                       {isStopped
-                        ? 'Service Paused'
+                        ? t('jobs.servicePausedBtn')
                         : syncWaiting
-                        ? 'Pending Send'
+                        ? t('jobs.statusWaitingSync')
                         : isDone
-                        ? 'Completed'
+                        ? t('jobs.statusCompleted')
                         : syncFailed
-                        ? 'Retake & Save'
-                        : 'Complete Stop'}
+                        ? t('photo.retake')
+                        : t('jobs.completeStop')}
                     </Button>
                     {(proofPhotoUrl || job.vehiclePhotoUrl) && (
                       <Button
                         variant="secondary"
                         size="md"
                         icon="image"
-                        aria-label="View car or proof photo"
+                        aria-label={t('jobs.viewPhoto')}
                         onClick={() =>
                           setPreviewPhoto({
-                            title: proofPhotoUrl ? `${job.customerName} — Proof Photo` : `${job.customerName} — Vehicle Photo`,
+                            title: `${job.customerName} — ${t('jobs.photoPreview')}`,
                             url: proofPhotoUrl || job.vehiclePhotoUrl,
                           })
                         }
@@ -978,7 +1174,7 @@ export default function JobsPage() {
                         variant="success"
                         size="md"
                         icon="share"
-                        aria-label="Share proof to WhatsApp"
+                        aria-label={t('jobs.whatsappLabel')}
                         onClick={() =>
                           launchDccWhatsAppShare({
                             job,
@@ -988,24 +1184,35 @@ export default function JobsPage() {
                           })
                         }
                       >
-                        WhatsApp
+                        {t('jobs.whatsappShare')}
                       </Button>
                     )}
                     {telHref && (
-                      <a href={telHref}>
-                        <Button variant="secondary" size="md" icon="call" aria-label="Call customer" />
+                      <a
+                        href={telHref}
+                        aria-label={t('jobs.callCustomer')}
+                        className="min-h-11 min-w-11 px-3.5 text-sm rounded-xl inline-flex items-center justify-center font-semibold border bg-white text-slate-800 hover:bg-slate-50 border-slate-300 shadow-xs"
+                      >
+                        <span className="material-symbols-outlined text-[19px]" aria-hidden="true">call</span>
                       </a>
                     )}
                     {(() => {
                       const navUrl = resolveStaffNavUrl(job);
                       return navUrl ? (
-                        <a href={navUrl} target="_blank" rel="noopener noreferrer">
-                          <Button variant="secondary" size="md" icon="directions" aria-label="Navigate to service location" />
+                        <a
+                          href={navUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          aria-label={t('jobs.navigate')}
+                          className="min-h-11 min-w-11 px-3.5 text-sm rounded-xl inline-flex items-center justify-center font-semibold border bg-white text-slate-800 hover:bg-slate-50 border-slate-300 shadow-xs"
+                        >
+                          <span className="material-symbols-outlined text-[19px]" aria-hidden="true">directions</span>
                         </a>
                       ) : null;
                     })()}
                   </div>
                 </Card>
+                </div>
               );
             })}
           </div>
@@ -1023,13 +1230,16 @@ export default function JobsPage() {
             const isFinal = st === 'completed' || st === 'verified' || st === 'cancelled' || st === 'failed';
             const telHref = safeTelHref(job.customerPhone || job.customerNumber || job.phone);
 
+            const isHighlighted = Boolean(highlightJobId && String(jId) === String(highlightJobId));
+
             return (
-              <Card key={jId}>
+              <div id={`job-card-${jId}`} key={jId} className={isHighlighted ? 'ring-2 ring-blue-600 rounded-2xl' : ''}>
+              <Card>
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="text-xs font-semibold uppercase text-slate-500">
                       {job.serviceType || 'Service'}
-                      {job.scheduledDate ? ` · ${formatIstDateDisplay(job.scheduledDate, { compact: true })}` : ''}
+                      {job.scheduledDate ? ` · ${formatStaffDateDisplay(job.scheduledDate, lang, { compact: true })}` : ''}
                     </div>
                     <h3 className="text-base font-bold text-slate-900">{job.customerName}</h3>
                     <div className="text-xs text-slate-600 mt-0.5">
@@ -1040,11 +1250,21 @@ export default function JobsPage() {
                   <StatusBadge
                     label={
                       syncFailed
-                        ? 'Needs attention'
+                        ? t('jobs.statusSyncFailed')
                         : syncWaiting
-                        ? 'Pending send'
+                        ? t('jobs.statusWaitingSync')
                         : st === 'enrolled'
-                        ? 'Accepted'
+                        ? t('jobs.accepted')
+                        : st === 'in_progress'
+                        ? t('jobs.statusInProgress')
+                        : st === 'completed'
+                        ? t('jobs.statusCompleted')
+                        : st === 'verified'
+                        ? t('jobs.statusVerified')
+                        : st === 'assigned'
+                        ? t('jobs.statusAssigned')
+                        : st === 'cancelled'
+                        ? t('jobs.statusCancelled')
                         : st.replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase())
                     }
                     tone={
@@ -1061,7 +1281,7 @@ export default function JobsPage() {
                   />
                 </div>
 
-                {renderStaffAddressBlock(job)}
+                {renderStaffAddressBlock(job, t)}
                 {(job.specialInstructions || job.instructions) && (
                   <p className="text-xs text-slate-500 mt-1 bg-slate-50 p-2 rounded-xl border border-slate-100">
                     {job.specialInstructions || job.instructions}
@@ -1073,7 +1293,7 @@ export default function JobsPage() {
                 {syncFailed && (
                   <div role="alert" className="mt-2.5 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-2">
                     <div className="font-semibold">
-                      Update could not be saved: {queued.lastError || 'Please try again.'}
+                      {t('jobs.updateSaveError', { msg: queued.lastError || t('att.tryAgain') })}
                     </div>
                     <div className="flex gap-2">
                       <Button
@@ -1083,7 +1303,7 @@ export default function JobsPage() {
                         disabled={!isOnline}
                         onClick={() => retryItem(queued.clientMutationId)}
                       >
-                        Try Again
+                        {t('att.tryAgain')}
                       </Button>
                       <Button
                         size="sm"
@@ -1091,7 +1311,7 @@ export default function JobsPage() {
                         icon="photo_camera"
                         onClick={() => openSpecialCompleteModal(job)}
                       >
-                        Retake Photo
+                        {t('photo.retake')}
                       </Button>
                     </div>
                   </div>
@@ -1106,9 +1326,9 @@ export default function JobsPage() {
                         className="flex-1"
                         loading={busyJobId === jId}
                         disabled={!isOnline}
-                        onClick={() => transitionSpecialJob(job, 'enrollSpecialJob', 'Job accepted! Tap Start Job when ready.')}
+                        onClick={() => transitionSpecialJob(job, 'enrollSpecialJob', t('jobs.jobAcceptedToast'))}
                       >
-                        Accept Job
+                        {t('jobs.acceptJob')}
                       </Button>
                     )}
                     {st === 'enrolled' && (
@@ -1131,7 +1351,7 @@ export default function JobsPage() {
                         className="flex-1"
                         onClick={() => openSpecialCompleteModal(job)}
                       >
-                        {syncFailed ? 'Retake & Complete' : 'Complete'}
+                        {t('jobs.complete')}
                       </Button>
                     )}
                     <Button
@@ -1145,24 +1365,35 @@ export default function JobsPage() {
                         setExceptionError('');
                       }}
                     >
-                      Exception
+                      {t('jobs.reportException')}
                     </Button>
                     {telHref && (
-                      <a href={telHref}>
-                        <Button variant="secondary" size="md" icon="call" aria-label="Call customer" />
+                      <a
+                        href={telHref}
+                        aria-label={t('jobs.callCustomer')}
+                        className="min-h-11 min-w-11 px-3.5 text-sm rounded-xl inline-flex items-center justify-center font-semibold border bg-white text-slate-800 hover:bg-slate-50 border-slate-300 shadow-xs"
+                      >
+                        <span className="material-symbols-outlined text-[19px]" aria-hidden="true">call</span>
                       </a>
                     )}
                     {(() => {
                       const navUrl = resolveStaffNavUrl(job);
                       return navUrl ? (
-                        <a href={navUrl} target="_blank" rel="noopener noreferrer">
-                          <Button variant="secondary" size="md" icon="directions" aria-label="Navigate to service location" />
+                        <a
+                          href={navUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          aria-label={t('jobs.navigate')}
+                          className="min-h-11 min-w-11 px-3.5 text-sm rounded-xl inline-flex items-center justify-center font-semibold border bg-white text-slate-800 hover:bg-slate-50 border-slate-300 shadow-xs"
+                        >
+                          <span className="material-symbols-outlined text-[19px]" aria-hidden="true">directions</span>
                         </a>
                       ) : null;
                     })()}
                   </div>
                 )}
               </Card>
+              </div>
             );
           })}
         </div>
@@ -1172,8 +1403,8 @@ export default function JobsPage() {
       <Dialog
         open={Boolean(previewPhoto)}
         onClose={() => setPreviewPhoto(null)}
-        title={previewPhoto?.title || 'Photo Preview'}
-        footer={<Button variant="secondary" onClick={() => setPreviewPhoto(null)}>Close</Button>}
+        title={previewPhoto?.title || t('jobs.photoPreview')}
+        footer={<Button variant="secondary" onClick={() => setPreviewPhoto(null)}>{t('jobs.close')}</Button>}
       >
         {previewPhoto?.url && (
           <img
@@ -1196,11 +1427,11 @@ export default function JobsPage() {
         onClose={closeDccModal}
         busy={Boolean(busyJobId)}
         error={dccFormError}
-        title={dccTarget?.customerName || 'Capture Proof'}
-        subtitle={dccTarget?.vehicle || 'Daily Car Cleaning'}
+        title={dccTarget?.customerName || t('jobs.captureProofTitle')}
+        subtitle={dccTarget?.vehicle || t('today.dcc')}
         footer={
           <>
-            <Button variant="secondary" disabled={Boolean(busyJobId)} onClick={closeDccModal}>Cancel</Button>
+            <Button variant="secondary" disabled={Boolean(busyJobId)} onClick={closeDccModal}>{t('jobs.cancel')}</Button>
             <Button
               type="submit"
               form="dcc-proof-form"
@@ -1208,14 +1439,14 @@ export default function JobsPage() {
               loading={Boolean(busyJobId)}
               disabled={dccPhotoProcessing}
             >
-              {isOnline ? 'Confirm & Save' : 'Save on Phone'}
+              {isOnline ? t('jobs.confirmSave') : t('jobs.saveOnPhone')}
             </Button>
           </>
         }
       >
         <form id="dcc-proof-form" onSubmit={submitDccCompletion} className="space-y-4">
           <PhotoCaptureField
-            label={carNotPresent ? 'Empty Parking Proof Photo' : 'Cleaning Proof Photo'}
+            label={carNotPresent ? t('jobs.emptyParkingPhoto') : t('jobs.cleaningProofPhoto')}
             required
             captureMode="environment"
             photo={dccPhoto}
@@ -1224,7 +1455,7 @@ export default function JobsPage() {
               if (next) setDccFormError('');
             }}
             onProcessingChange={setDccPhotoProcessing}
-            emptyHint={carNotPresent ? 'Capture empty parking spot photo' : 'Take or select cleaning photo'}
+            emptyHint={carNotPresent ? t('jobs.captureEmptyParkingHint') : t('jobs.captureCleaningHint')}
           />
 
           <label className="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer">
@@ -1235,29 +1466,29 @@ export default function JobsPage() {
               className="w-4 h-4"
             />
             <span className="text-xs font-semibold text-slate-800">
-              Car Not Present / Customer Unavailable
+              {t('jobs.carNotPresentCheck')}
             </span>
           </label>
 
           {carNotPresent && (
             <Select
-              label="Exception Reason"
+              label={t('jobs.exceptionReason')}
               value={dccReason}
               onChange={(e) => setDccReason(e.target.value)}
               options={[
-                { value: 'car_not_present', label: 'Car Not Present in Parking' },
-                { value: 'customer_unavailable', label: 'Customer Unavailable' },
-                { value: 'parking_locked', label: 'Parking Locked / No Access' },
-                { value: 'reschedule_requested', label: 'Customer Requested Reschedule' },
+                { value: 'car_not_present', label: t('jobs.reasonCarMissing') },
+                { value: 'customer_unavailable', label: t('jobs.reasonCustUnavail') },
+                { value: 'parking_locked', label: t('jobs.reasonParkingLocked') },
+                { value: 'reschedule_requested', label: t('jobs.reasonReschedule') },
               ]}
             />
           )}
 
           <Input
-            label="Notes (Optional)"
+            label={t('jobs.notesOptional')}
             value={dccNotes}
             onChange={(e) => setDccNotes(e.target.value)}
-            placeholder="Remarks for supervisor..."
+            placeholder={t('jobs.remarksPlaceholder')}
           />
         </form>
       </Dialog>
@@ -1268,11 +1499,11 @@ export default function JobsPage() {
         onClose={closeSpecialStartModal}
         busy={Boolean(busyJobId)}
         error={specialStartError}
-        title="Start Service Job"
+        title={t('jobs.startServiceTitle')}
         subtitle={specialStartTarget?.customerName}
         footer={
           <>
-            <Button variant="secondary" disabled={Boolean(busyJobId)} onClick={closeSpecialStartModal}>Cancel</Button>
+            <Button variant="secondary" disabled={Boolean(busyJobId)} onClick={closeSpecialStartModal}>{t('jobs.cancel')}</Button>
             <Button
               type="submit"
               form="special-start-form"
@@ -1281,14 +1512,14 @@ export default function JobsPage() {
               loading={Boolean(busyJobId)}
               disabled={specialBeforeProcessing}
             >
-              Start Job Now
+              {t('jobs.startJobNow')}
             </Button>
           </>
         }
       >
         <form id="special-start-form" onSubmit={submitSpecialStart} className="space-y-4">
           <PhotoCaptureField
-            label="Before-Service Photo (Optional)"
+            label={t('jobs.beforePhotoLabel')}
             captureMode="environment"
             photo={specialBeforePhoto}
             onChange={(next) => {
@@ -1296,7 +1527,7 @@ export default function JobsPage() {
               if (next) setSpecialStartError('');
             }}
             onProcessingChange={setSpecialBeforeProcessing}
-            emptyHint="Optionally capture condition before starting"
+            emptyHint={t('jobs.beforePhotoHint')}
           />
         </form>
       </Dialog>
@@ -1307,11 +1538,11 @@ export default function JobsPage() {
         onClose={closeSpecialCompleteModal}
         busy={Boolean(busyJobId)}
         error={specialFormError}
-        title="Complete Service Job"
+        title={t('jobs.completeServiceTitle')}
         subtitle={specialCompleteTarget?.customerName}
         footer={
           <>
-            <Button variant="secondary" disabled={Boolean(busyJobId)} onClick={closeSpecialCompleteModal}>Cancel</Button>
+            <Button variant="secondary" disabled={Boolean(busyJobId)} onClick={closeSpecialCompleteModal}>{t('jobs.cancel')}</Button>
             <Button
               type="submit"
               form="special-complete-form"
@@ -1326,7 +1557,7 @@ export default function JobsPage() {
       >
         <form id="special-complete-form" onSubmit={submitSpecialCompletion} className="space-y-4">
           <PhotoCaptureField
-            label="After-Service Proof Photo"
+            label={t('jobs.afterPhotoLabel')}
             required
             captureMode="environment"
             photo={specialPhoto}
@@ -1335,7 +1566,7 @@ export default function JobsPage() {
               if (next) setSpecialFormError('');
             }}
             onProcessingChange={setSpecialPhotoProcessing}
-            emptyHint="Take or select after-service photo"
+            emptyHint={t('jobs.afterPhotoHint')}
           />
 
           {!showSecondSpecialPhoto ? (
@@ -1347,11 +1578,11 @@ export default function JobsPage() {
               className="w-full"
               onClick={() => setShowSecondSpecialPhoto(true)}
             >
-              Add 2nd Photo (Optional)
+              {t('jobs.addSecondPhoto')}
             </Button>
           ) : (
             <PhotoCaptureField
-              label="Second After-Service Photo (Optional)"
+              label={t('jobs.secondPhotoLabel')}
               captureMode="environment"
               photo={specialPhoto2}
               onChange={(next) => {
@@ -1359,15 +1590,15 @@ export default function JobsPage() {
                 if (next) setSpecialFormError('');
               }}
               onProcessingChange={setSpecialPhoto2Processing}
-              emptyHint="Take or select second angle photo"
+              emptyHint={t('jobs.secondPhotoHint')}
             />
           )}
 
           <Input
-            label="Completion Notes"
+            label={t('jobs.completionNotes')}
             value={specialNotes}
             onChange={(e) => setSpecialNotes(e.target.value)}
-            placeholder="Service remarks..."
+            placeholder={t('jobs.serviceRemarksPlaceholder')}
           />
         </form>
       </Dialog>
@@ -1378,35 +1609,35 @@ export default function JobsPage() {
         onClose={() => !busyJobId && setExceptionTarget(null)}
         busy={Boolean(busyJobId)}
         error={exceptionError}
-        title="Report Job Exception"
+        title={t('jobs.reportExceptionTitle')}
         subtitle={exceptionTarget?.customerName}
         footer={
           <>
-            <Button variant="secondary" disabled={Boolean(busyJobId)} onClick={() => setExceptionTarget(null)}>Cancel</Button>
+            <Button variant="secondary" disabled={Boolean(busyJobId)} onClick={() => setExceptionTarget(null)}>{t('jobs.cancel')}</Button>
             <Button type="submit" form="exception-form" variant="danger" loading={Boolean(busyJobId)}>
-              Submit Exception
+              {t('jobs.submitException')}
             </Button>
           </>
         }
       >
         <form id="exception-form" onSubmit={submitException} className="space-y-4">
           <Select
-            label="Reason"
+            label={t('jobs.reasonLabel')}
             value={excReason}
             onChange={(e) => setExcReason(e.target.value)}
             options={[
-              { value: 'customer_unavailable', label: 'Customer Unavailable' },
-              { value: 'reschedule_requested', label: 'Reschedule Requested' },
-              { value: 'vehicle_not_found', label: 'Vehicle / Asset Not Available' },
-              { value: 'water_power_issue', label: 'Water / Power Unavailable' },
-              { value: 'access_denied', label: 'Society / Gate Access Denied' },
+              { value: 'customer_unavailable', label: t('jobs.reasonCustUnavail') },
+              { value: 'reschedule_requested', label: t('jobs.reasonReschedule') },
+              { value: 'vehicle_not_found', label: t('jobs.reasonVehicleMissing') },
+              { value: 'water_power_issue', label: t('jobs.reasonWaterPower') },
+              { value: 'access_denied', label: t('jobs.reasonAccessDenied') },
             ]}
           />
           <Input
-            label="Details / Preferred Reschedule Time"
+            label={t('jobs.notesOptional')}
             value={excRemarks}
             onChange={(e) => setExcRemarks(e.target.value)}
-            placeholder="Describe issue or requested reschedule slot..."
+            placeholder={t('jobs.detailsPlaceholder')}
           />
         </form>
       </Dialog>

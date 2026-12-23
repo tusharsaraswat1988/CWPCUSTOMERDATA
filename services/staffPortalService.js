@@ -328,7 +328,20 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
   });
 
   const desigId = (staff.designation_id || staff.designationId || 'cleaner').toString().toLowerCase();
-  const designation = null; // staffDesignationService removed
+  let designationName = desigId
+    .split(/[_\s-]+/)
+    .filter(Boolean)
+    .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
+    .join(' ') || 'Cleaner';
+  try {
+    const desigRes = await db.query(
+      'SELECT name FROM public.designations WHERE LOWER(code) = LOWER($1) LIMIT 1',
+      [desigId]
+    );
+    if (desigRes.rows[0]?.name) {
+      designationName = desigRes.rows[0].name;
+    }
+  } catch (_) {}
 
   let manager = null;
   if (staff.reports_to_id) {
@@ -348,6 +361,8 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
     email: staff.email || '',
     dateOfJoining: staff.date_of_joining ? (staff.date_of_joining.toISOString ? staff.date_of_joining.toISOString().split('T')[0] : String(staff.date_of_joining).split('T')[0]) : '',
     weeklyOff: staff.weekly_off || '',
+    shiftStartTime: staff.shift_start_time ? String(staff.shift_start_time).slice(0, 5) : '',
+    shiftEndTime: staff.shift_end_time ? String(staff.shift_end_time).slice(0, 5) : '',
     // Salary amounts are strictly excluded from the staff app (D-18)
     aadharNumber: mediaSecurityService.maskTail(staff.aadhar_number || '', 4),
     panNumber: mediaSecurityService.maskTail(staff.pan_number || '', 4),
@@ -356,7 +371,7 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
     serviceCapabilities: effCaps.serviceCapabilities,
     isDccEligible: isDccAllowed,
     designationId: staff.designation_id || 'cleaner',
-    designationName: 'Cleaner',
+    designationName,
     designationLevel: 1,
     isSupervisory: false,
     authorities: {},
@@ -450,6 +465,7 @@ async function getStaffServiceHistory(staffCodeOrId, {
   const catFilter = resolveHistoryCategoryFilter(serviceCategory);
   const includeDcc = !catFilter || catFilter === 'dcc';
   const includeNonDcc = !catFilter || catFilter !== 'dcc';
+  const includeSolarVisits = (catFilter === 'solar') || (!catFilter && Boolean(staff.can_solar));
 
   const fetchLimit = Math.min(1000, Math.max(1, Number(limit || 50)) + Math.max(0, Number(offset || 0)) + 1);
   const history = [];
@@ -537,6 +553,57 @@ async function getStaffServiceHistory(staffCodeOrId, {
         completedAt: dj.completed_at || null,
         verifiedAt: null,
         notes: dj.notes || ''
+      });
+    }
+  }
+
+  if (includeSolarVisits) {
+    const solarConds = [
+      'wo.assigned_staff_id = $1',
+      "wo.work_status = 'completed'",
+      "c.contract_type = 'solar_amc'"
+    ];
+    const solarParams = [staff.id];
+    if (dateFrom) {
+      solarParams.push(dateFrom);
+      solarConds.push(`COALESCE((wo.completed_at AT TIME ZONE 'Asia/Kolkata')::date, wo.scheduled_date) >= $${solarParams.length}::date`);
+    }
+    if (dateTo) {
+      solarParams.push(dateTo);
+      solarConds.push(`COALESCE((wo.completed_at AT TIME ZONE 'Asia/Kolkata')::date, wo.scheduled_date) <= $${solarParams.length}::date`);
+    }
+    solarParams.push(fetchLimit);
+    const solarRes = await db.query(
+      `SELECT wo.id, wo.contract_visit_number, wo.scheduled_date, wo.completed_at, wo.outcome_notes,
+              cust.id AS customer_id, cust.name AS customer_name,
+              si.id AS solar_id, si.panel_count, c.panel_count_snapshot
+       FROM public.work_occurrences wo
+       JOIN public.contracts c ON c.id = wo.contract_id
+       JOIN public.customers cust ON cust.id = wo.customer_id
+       LEFT JOIN public.solar_installations si ON si.id = wo.solar_installation_id
+       WHERE ${solarConds.join(' AND ')}
+       ORDER BY wo.completed_at DESC NULLS LAST, wo.scheduled_date DESC
+       LIMIT $${solarParams.length}`,
+      solarParams
+    ).catch(() => ({ rows: [] }));
+
+    for (const sv of (solarRes.rows || [])) {
+      history.push({
+        id: sv.id,
+        source: 'work_occurrences',
+        serviceCategory: 'solar',
+        serviceName: `Solar AMC Visit #${sv.contract_visit_number || 1}`,
+        status: 'completed',
+        customerId: sv.customer_id,
+        customerName: sv.customer_name || '',
+        vehicleId: null,
+        registrationNo: '',
+        solarId: sv.solar_id || null,
+        panelCount: sv.panel_count_snapshot || sv.panel_count || null,
+        serviceDate: toIstYmd(sv.completed_at || sv.scheduled_date),
+        completedAt: sv.completed_at || null,
+        verifiedAt: null,
+        notes: sv.outcome_notes || ''
       });
     }
   }

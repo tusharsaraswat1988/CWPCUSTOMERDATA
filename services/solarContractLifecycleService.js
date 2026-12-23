@@ -21,6 +21,8 @@ const defaultDb = require('../db');
 const { createFinanceGstPgRepo } = require('../db/repositories/financeGstPgRepo');
 const operationalCalendarService = require('./operationalCalendarService');
 const { getIndianFinancialYear, toIstDateStr } = require('./cycleCalendarService');
+const mediaSecurityService = require('./mediaSecurityService');
+const mediaUploadService = require('./mediaUploadService');
 
 const SOLAR_CONTRACT_TRANSITIONS = Object.freeze({
   draft: ['quoted', 'accepted', 'cancelled'],
@@ -728,8 +730,50 @@ function createSolarContractLifecycleService({ db = defaultDb } = {}) {
     actor = 'staff',
     assertScope = null
   }) {
-    if (!completionProof || (typeof completionProof === 'object' && !completionProof.photoUrl && !(Array.isArray(completionProof.photoUrls) && completionProof.photoUrls.length > 0) && !completionProof.notes)) {
-      throw createSolarLifecycleError('Completion proof (photoUrl/photoUrls or verified inspection proof) is required', 400, 'PROOF_REQUIRED');
+    if (!completionProof || (typeof completionProof === 'object' && !completionProof.photoBase64 && !completionProof.photoUrl && !(Array.isArray(completionProof.photoUrls) && completionProof.photoUrls.length > 0) && !completionProof.notes)) {
+      throw createSolarLifecycleError('Completion proof (photo or verified inspection proof) is required', 400, 'PROOF_REQUIRED');
+    }
+
+    // Validate & upload any base64 / data-URI proof photo before opening DB transaction
+    // so raw Base64 is never persisted into work_occurrences.completion_proof.
+    let normalizedProof = completionProof && typeof completionProof === 'object' ? { ...completionProof } : completionProof;
+    if (normalizedProof && typeof normalizedProof === 'object') {
+      const resolvePhotoRef = async (rawVal, mimeHint = 'image/jpeg') => {
+        if (!rawVal || typeof rawVal !== 'string') return null;
+        if (/^(https?:\/\/|\/uploads\/)/i.test(rawVal.trim())) {
+          return rawVal.trim();
+        }
+        const check = mediaSecurityService.validateUploadPayload({ base64: rawVal, mimeType: mimeHint }, { allowPdf: false });
+        if (!check.valid) {
+          throw createSolarLifecycleError(check.error || 'Invalid solar proof photo', 400, 'INVALID_PROOF_PHOTO');
+        }
+        const uploadedUrl = await mediaUploadService.uploadToCloudinary({ base64: check.dataUri, mimeType: check.mimeType });
+        if (!uploadedUrl) {
+          throw createSolarLifecycleError('Failed to upload solar proof photo', 502, 'PHOTO_UPLOAD_FAILED');
+        }
+        return uploadedUrl;
+      };
+
+      if (normalizedProof.photoBase64) {
+        const url = await resolvePhotoRef(normalizedProof.photoBase64, normalizedProof.mimeType || 'image/jpeg');
+        if (url) normalizedProof.photoUrl = url;
+        delete normalizedProof.photoBase64;
+        delete normalizedProof.mimeType;
+      } else if (typeof normalizedProof.photoUrl === 'string' && normalizedProof.photoUrl.startsWith('data:')) {
+        normalizedProof.photoUrl = await resolvePhotoRef(normalizedProof.photoUrl);
+      }
+
+      if (Array.isArray(normalizedProof.photoUrls) && normalizedProof.photoUrls.length > 0) {
+        const resolvedList = [];
+        for (const u of normalizedProof.photoUrls.slice(0, 2)) {
+          const resolved = await resolvePhotoRef(u);
+          if (resolved) resolvedList.push(resolved);
+        }
+        normalizedProof.photoUrls = resolvedList;
+        if (!normalizedProof.photoUrl && resolvedList[0]) {
+          normalizedProof.photoUrl = resolvedList[0];
+        }
+      }
     }
 
     return db.withTransaction(async (client) => {
@@ -750,9 +794,9 @@ function createSolarContractLifecycleService({ db = defaultDb } = {}) {
         throw createSolarLifecycleError('Cannot complete a cancelled visit', 409, 'INVALID_VISIT_STATE');
       }
 
-      const storedCompletionProof = (completionProof && typeof completionProof === 'object' && idempotencyKey && !completionProof.clientMutationId)
-        ? { ...completionProof, clientMutationId: idempotencyKey }
-        : completionProof;
+      const storedCompletionProof = (normalizedProof && typeof normalizedProof === 'object' && idempotencyKey && !normalizedProof.clientMutationId)
+        ? { ...normalizedProof, clientMutationId: idempotencyKey }
+        : normalizedProof;
 
       const consumeIdem = idempotencyKey || `solar-visit-consume:${occ.id}`;
       let ledgerRow = (await client.query(

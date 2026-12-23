@@ -1,8 +1,12 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   MONTH_NAMES,
+  MONTH_NAMES_HI,
   WEEKDAY_SHORT,
+  WEEKDAY_SHORT_HI,
   formatIstDateDisplay,
+  formatStaffDateDisplay,
+  formatStaffTimeDisplay,
   formatIstDateKey,
   formatIstDateTime,
   formatIstDateTimeCompact,
@@ -11,6 +15,7 @@ import {
   getCurrentIstDate,
   getMonthCalendarDays,
 } from '../lib/dateTime';
+import { useI18n } from '../lib/i18n';
 
 /* ---------------- Display Components ---------------- */
 
@@ -76,7 +81,7 @@ export function DatePicker({
   label,
   value = '',
   onChange,
-  placeholder = 'Select date (IST)',
+  placeholder = '',
   required = false,
   disabled = false,
   minDate,
@@ -85,6 +90,7 @@ export function DatePicker({
   compact = false,
   className = '',
 }) {
+  const { lang, t } = useI18n();
   const id = useId();
   const dialogRef = useRef(/** @type {HTMLDialogElement | null} */ (null));
   const [open, setOpen] = useState(false);
@@ -117,7 +123,10 @@ export function DatePicker({
   }, [open]);
 
   const days = useMemo(() => getMonthCalendarDays(viewYear, viewMonth), [viewYear, viewMonth]);
-  const displayValue = selectedYmd ? formatIstDateDisplay(selectedYmd, { compact }) : '';
+  const displayValue = selectedYmd ? formatStaffDateDisplay(selectedYmd, lang, { compact }) : '';
+  const monthNames = lang === 'hi' ? MONTH_NAMES_HI : MONTH_NAMES;
+  const weekdayShort = lang === 'hi' ? WEEKDAY_SHORT_HI : WEEKDAY_SHORT;
+  const resolvedPlaceholder = placeholder || t('date.selectPlaceholder');
 
   const prevMonth = () => {
     if (viewMonth === 1) {
@@ -156,7 +165,7 @@ export function DatePicker({
             calendar_today
           </span>
           <span className={`truncate ${displayValue ? 'text-slate-900 font-medium' : 'text-slate-400'}`}>
-            {displayValue || placeholder}
+            {displayValue || resolvedPlaceholder}
           </span>
         </span>
         <span className="material-symbols-outlined text-[18px] text-slate-400 shrink-0" aria-hidden="true">
@@ -188,7 +197,7 @@ export function DatePicker({
                 <span className="material-symbols-outlined">chevron_left</span>
               </button>
               <div className="text-sm font-bold text-slate-900">
-                {MONTH_NAMES[viewMonth - 1]} {viewYear}
+                {monthNames[viewMonth - 1]} {viewYear}
               </div>
               <button
                 type="button"
@@ -201,7 +210,7 @@ export function DatePicker({
             </div>
 
             <div className="grid grid-cols-7 gap-1 mb-1">
-              {WEEKDAY_SHORT.map((wd) => (
+              {weekdayShort.map((wd) => (
                 <div key={wd} className="text-center text-[11px] font-semibold text-slate-400 py-1">
                   {wd}
                 </div>
@@ -259,7 +268,7 @@ export function DatePicker({
                 }}
                 className="min-h-10 px-3 rounded-xl font-semibold text-blue-700 hover:bg-blue-50 cursor-pointer"
               >
-                Today
+                {t('date.today')}
               </button>
               <div className="flex items-center gap-1">
                 {clearable && !required && (
@@ -271,7 +280,7 @@ export function DatePicker({
                     }}
                     className="min-h-10 px-3 rounded-xl font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
                   >
-                    Clear
+                    {t('date.clear')}
                   </button>
                 )}
                 <button
@@ -279,7 +288,7 @@ export function DatePicker({
                   onClick={() => setOpen(false)}
                   className="min-h-10 px-3 rounded-xl font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
                 >
-                  Close
+                  {t('date.close')}
                 </button>
               </div>
             </div>
