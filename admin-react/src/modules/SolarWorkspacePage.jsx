@@ -17,18 +17,6 @@ import { useAuth } from '../lib/authContext';
 import SolarPriceBookPanel from './SolarPriceBookPanel';
 import SolarContractsVisitsTab from './SolarContractsVisitsTab';
 
-const MASTER_ONETIME_RATE_CARD = [
-  { slab: '1 – 30 panels', rate: '₹60 / panel', notes: 'Standard One-Time rate (₹800 minimum billing)' },
-  { slab: '31 – 100 panels', rate: '₹50 / panel', notes: 'Commercial One-Time rate' },
-  { slab: '101+ panels', rate: 'Custom quotation', notes: 'Site inspection & authorized quotation required' },
-];
-
-const STANDARD_AMC_DISCOUNTS = [
-  { plan: 'One-Time Cleaning', discount: '0%', formula: 'MAX(Panels × One-Time Rate, ₹800)' },
-  { plan: '6-Month Solar AMC', discount: '7.5% default', formula: '(One-Time × Visits) × (1 − 0.075)' },
-  { plan: '12-Month Annual Solar AMC', discount: '15% default', formula: '(One-Time × Visits) × (1 − 0.15)' },
-];
-
 export default function SolarWorkspacePage() {
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -113,11 +101,37 @@ export default function SolarWorkspacePage() {
           p.includes_solar ||
           p.asset_type === 'solar' ||
           p.category === 'solar' ||
+          p.pricing_model === 'per_panel' ||
           /solar/i.test(p.name || '') ||
-          (Array.isArray(p.versions) && p.versions.some((v) => v?.pricing_json?.assetType === 'solar'))
+          (Array.isArray(p.versions) &&
+            p.versions.some((v) => v?.pricing_json?.assetType === 'solar' || v?.pricing_json?.planConfig?.plan_type))
       ),
     [allPackages]
   );
+
+  // Resolve live Master One-Time Solar Rate Card from published service version or one-time package version
+  const masterRateTarget = useMemo(() => {
+    for (const svc of solarServices) {
+      const vers = Array.isArray(svc.versions) ? svc.versions : [];
+      const pub = vers.find((v) => v.status === 'published' && (v.config_json?.plan_type === 'one_time' || !v.config_json?.plan_type));
+      if (pub) return { kind: 'services', entityName: svc.name, version: pub, cfg: pub.config_json || {} };
+    }
+    for (const pkg of solarPackages) {
+      const vers = Array.isArray(pkg.versions) ? pkg.versions : [];
+      const pub = vers.find((v) => v.status === 'published' && v.pricing_json?.planConfig?.plan_type === 'one_time');
+      if (pub) return { kind: 'packages', entityName: pkg.name, version: pub, cfg: pub.pricing_json?.planConfig || {} };
+    }
+    return null;
+  }, [solarServices, solarPackages]);
+
+  const masterSlabsQuery = useQuery({
+    queryKey: ['solarMasterRateCardSlabs', masterRateTarget?.kind, masterRateTarget?.version?.id],
+    enabled: Boolean(masterRateTarget?.version?.id),
+    queryFn: () =>
+      restRequest(`/api/v1/catalogue/${masterRateTarget.kind}/${encodeURIComponent(masterRateTarget.version.id)}/slabs`),
+    staleTime: 60_000,
+  });
+  const masterSlabs = masterSlabsQuery.data?.slabs || [];
 
   const saveServiceMutation = useMutation({
     mutationFn: (payload) =>
@@ -219,8 +233,9 @@ export default function SolarWorkspacePage() {
           <DataTable
             columns={[
               { key: 'name', label: 'Service Name', render: (r) => <span className="font-medium text-slate-900">{r.name}</span> },
-              { key: 'duration_minutes', label: 'Default Duration', render: (r) => (r.duration_minutes ? `${r.duration_minutes} mins` : 'Not configured') },
-              { key: 'required_team_size', label: 'Team Size', render: (r) => (r.required_team_size ? `${r.required_team_size} staff` : 'Default') },
+              { key: 'duration_minutes', label: 'Operational Duration', render: (r) => (r.duration_minutes ? `${r.duration_minutes} mins` : 'Not configured') },
+              { key: 'required_team_size', label: 'Required Team Size', render: (r) => (r.required_team_size ? `${r.required_team_size} staff` : 'Default') },
+              { key: 'description', label: 'Operational Requirements', render: (r) => <span className="text-xs text-slate-600">{r.description || 'Standard rooftop solar cleaning'}</span> },
               { key: 'status', label: 'Status', render: (r) => <StatusBadge status={r.is_active === false ? 'inactive' : 'active'} /> },
               {
                 key: 'actions',
@@ -259,53 +274,99 @@ export default function SolarWorkspacePage() {
         <div className="space-y-6">
           <Card
             title="Master One-Time Solar Rate Card"
-            subtitle="All standard AMC prices are derived from the One-Time Cleaning price multiplied by included visits, less the applicable AMC discount. Minimum billing ₹800; GST extra."
+            subtitle="Configure the standard per-panel price used to calculate One-Time Cleaning and all standard AMC quotations."
+            actions={
+              masterRateTarget?.version ? (
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="text-slate-500">
+                    {masterRateTarget.entityName} · v{masterRateTarget.version.version_number || 1}
+                  </span>
+                  <StatusBadge status={masterRateTarget.version.status} />
+                </div>
+              ) : null
+            }
           >
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-200 text-left text-xs text-slate-500">
-                      <th className="py-2 pr-4">Panel Range</th>
-                      <th className="py-2 pr-4">One-Time Rate</th>
-                      <th className="py-2 pr-4">Commercial Rule</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {MASTER_ONETIME_RATE_CARD.map((row) => (
-                      <tr key={row.slab} className="border-b border-slate-100">
-                        <td className="py-2 pr-4 font-medium text-slate-900">{row.slab}</td>
-                        <td className="py-2 pr-4 font-semibold text-sky-700">{row.rate}</td>
-                        <td className="py-2 pr-4 text-slate-600 text-xs">{row.notes}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+            {!masterRateTarget ? (
+              <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                No published Master One-Time Solar Rate Card found. Select a Solar service or One-Time plan below, create a draft version, save its panel slabs, and publish it.
               </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-200 text-left text-xs text-slate-500">
-                      <th className="py-2 pr-4">Purchase Plan</th>
-                      <th className="py-2 pr-4">Standard Discount</th>
-                      <th className="py-2 pr-4">Pricing Formula</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {STANDARD_AMC_DISCOUNTS.map((row) => (
-                      <tr key={row.plan} className="border-b border-slate-100">
-                        <td className="py-2 pr-4 font-medium text-slate-900">{row.plan}</td>
-                        <td className="py-2 pr-4 font-semibold text-emerald-700">{row.discount}</td>
-                        <td className="py-2 pr-4 text-slate-600 text-xs font-mono">{row.formula}</td>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-left text-xs text-slate-500">
+                        <th className="py-2 pr-4">Panel Range</th>
+                        <th className="py-2 pr-4">One-Time Rate</th>
+                        <th className="py-2 pr-4">Commercial Rule</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {masterSlabs.length === 0 ? (
+                        <tr>
+                          <td colSpan={3} className="py-3 text-xs text-slate-500">
+                            {masterSlabsQuery.isLoading ? 'Loading live rate card slabs...' : 'No panel slabs configured for this published version.'}
+                          </td>
+                        </tr>
+                      ) : (
+                        masterSlabs.map((slab) => {
+                          const rangeLabel = slab.slab_label || (slab.max_panels != null ? `${slab.min_panels} – ${slab.max_panels} panels` : `${slab.min_panels}+ panels`);
+                          const minCharge = Number(masterRateTarget.cfg?.min_visit_charge || 0);
+                          return (
+                            <tr key={slab.id || rangeLabel} className="border-b border-slate-100">
+                              <td className="py-2 pr-4 font-medium text-slate-900">{rangeLabel} panels</td>
+                              <td className="py-2 pr-4 font-semibold text-sky-700">
+                                {slab.requires_negotiated_quote ? 'Custom quotation' : `${formatCurrency(slab.per_panel_rate)} / panel`}
+                              </td>
+                              <td className="py-2 pr-4 text-slate-600 text-xs">
+                                {slab.requires_negotiated_quote
+                                  ? 'Site inspection & authorized quotation required'
+                                  : minCharge > 0 && Number(slab.min_panels) === 1
+                                  ? `Standard One-Time rate (${formatCurrency(minCharge)} minimum billing)`
+                                  : 'Standard One-Time panel rate'}
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-left text-xs text-slate-500">
+                        <th className="py-2 pr-4">Purchase Plan</th>
+                        <th className="py-2 pr-4">Default Visits</th>
+                        <th className="py-2 pr-4">Plan Discount</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {solarPackages.length === 0 ? (
+                        <tr>
+                          <td colSpan={3} className="py-3 text-xs text-slate-500">No Solar AMC plans configured yet.</td>
+                        </tr>
+                      ) : (
+                        solarPackages.map((pkg) => {
+                          const vers = Array.isArray(pkg.versions) ? pkg.versions : [];
+                          const ver = vers.find((v) => v.status === 'published') || vers[0] || null;
+                          const cfg = ver?.pricing_json?.planConfig || {};
+                          const disc = cfg.amc_discount_pct !== undefined && cfg.amc_discount_pct !== null ? `${cfg.amc_discount_pct}%` : '—';
+                          const visits = cfg.visits_count || '—';
+                          return (
+                            <tr key={pkg.id} className="border-b border-slate-100">
+                              <td className="py-2 pr-4 font-medium text-slate-900">{pkg.name}</td>
+                              <td className="py-2 pr-4 text-xs text-slate-600">{visits} {Number(visits) === 1 ? 'visit' : 'visits'}</td>
+                              <td className="py-2 pr-4 font-semibold text-emerald-700">{disc}</td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
               </div>
-            </div>
-            <p className="mt-3 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
-              Example (100 panels @ ₹50/panel): One-Time = ₹5,000 · 6-Month AMC (2 visits, −7.5%) = ₹9,250 · 12-Month Annual AMC (4 visits, −15%) = ₹17,000 (pre-GST).
-            </p>
+            )}
           </Card>
 
           <SolarPriceBookPanel
@@ -321,7 +382,7 @@ export default function SolarWorkspacePage() {
       {activeTab === 'amc_plans' && (
         <Card
           title="Solar AMC Plans & Custom Plan Builder"
-          subtitle="Define contract duration, included cleaning visits, visit frequency, and AMC discount (defaults: 7.5% for 6-month, 15% for 12-month)."
+          subtitle="Define contract duration, default visit quantity (editable defaults, not fixed restrictions), visit frequency, and standard AMC discounts."
           actions={
             canManageCatalogue && (
               <Button
@@ -355,6 +416,28 @@ export default function SolarWorkspacePage() {
             columns={[
               { key: 'name', label: 'Plan Name', render: (r) => <span className="font-medium text-slate-900">{r.name}</span> },
               { key: 'validity_days', label: 'Contract Validity', render: (r) => `${r.validity_days || 365} days` },
+              {
+                key: 'visits',
+                label: 'Default Visits & Frequency',
+                render: (r) => {
+                  const vers = Array.isArray(r.versions) ? r.versions : [];
+                  const ver = vers.find((v) => v.status === 'published') || vers[0] || null;
+                  const cfg = ver?.pricing_json?.planConfig || {};
+                  const vCount = cfg.visits_count || r.items?.[0]?.quantity || 'Editable';
+                  const freq = cfg.schedule_config?.interval || r.items?.[0]?.frequency || 'Custom';
+                  return <span className="text-xs text-slate-700">{vCount} visits · {String(freq).replace(/_/g, ' ')}</span>;
+                },
+              },
+              {
+                key: 'discount',
+                label: 'Standard Discount',
+                render: (r) => {
+                  const vers = Array.isArray(r.versions) ? r.versions : [];
+                  const ver = vers.find((v) => v.status === 'published') || vers[0] || null;
+                  const cfg = ver?.pricing_json?.planConfig || {};
+                  return cfg.amc_discount_pct !== undefined && cfg.amc_discount_pct !== null ? `${cfg.amc_discount_pct}%` : '—';
+                },
+              },
               {
                 key: 'versions',
                 label: 'Published Version',

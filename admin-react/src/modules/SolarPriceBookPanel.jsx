@@ -60,11 +60,28 @@ export default function SolarPriceBookPanel({
   const toast = useToast();
 
   const solarPackages = useMemo(
-    () => packages.filter((p) => p.includes_solar || /solar/i.test(p.name || '')),
+    () =>
+      packages.filter(
+        (p) =>
+          p.includes_solar ||
+          p.asset_type === 'solar' ||
+          p.category === 'solar' ||
+          p.pricing_model === 'per_panel' ||
+          /solar/i.test(p.name || '') ||
+          (Array.isArray(p.versions) &&
+            p.versions.some((v) => v?.pricing_json?.assetType === 'solar' || v?.pricing_json?.planConfig?.plan_type))
+      ),
     [packages]
   );
   const solarServices = useMemo(
-    () => services.filter((s) => s.category === 'solar' || /solar/i.test(s.name || '')),
+    () =>
+      services.filter(
+        (s) =>
+          s.category === 'solar' ||
+          s.service_category_id === 'solar' ||
+          s.asset_type === 'solar_installation' ||
+          /solar/i.test(s.name || '')
+      ),
     [services]
   );
 
@@ -124,7 +141,7 @@ export default function SolarPriceBookPanel({
 
   const versionedServicesQuery = useQuery({
     queryKey: ['catalogueServiceVersions'],
-    queryFn: () => restRequest('/api/v1/catalogue/services').catch(() => ({ services: [] })),
+    queryFn: () => restRequest('/api/v1/catalogue/services?includeInactive=true').catch(() => ({ services: [] })),
     staleTime: 60_000,
   });
   const versionedServices = versionedServicesQuery.data?.services || [];
@@ -132,7 +149,12 @@ export default function SolarPriceBookPanel({
   const availableEntities = targetKind === 'packages' ? solarPackages : solarServices;
 
   useEffect(() => {
-    if (!selectedEntityId && availableEntities.length > 0) {
+    if (availableEntities.length === 0) {
+      if (selectedEntityId) setSelectedEntityId('');
+      return;
+    }
+    const exists = availableEntities.some((e) => String(e.id) === String(selectedEntityId));
+    if (!selectedEntityId || !exists) {
       setSelectedEntityId(availableEntities[0].id);
     }
   }, [availableEntities, selectedEntityId]);
@@ -227,8 +249,11 @@ export default function SolarPriceBookPanel({
     },
     onSuccess: (res) => {
       toast.success('New draft version created.');
+      queryClient.invalidateQueries({ queryKey: ['packages'] });
+      queryClient.invalidateQueries({ queryKey: ['services'] });
       queryClient.invalidateQueries({ queryKey: ['cataloguePackageVersions'] });
       queryClient.invalidateQueries({ queryKey: ['catalogueServiceVersions'] });
+      queryClient.invalidateQueries({ queryKey: ['solarMasterRateCardSlabs'] });
       if (res?.version?.id) setSelectedVersionId(res.version.id);
     },
     onError: (err) => toast.error(err.message || 'Failed to create draft version.'),
@@ -268,6 +293,9 @@ export default function SolarPriceBookPanel({
     onSuccess: () => {
       toast.success('Solar plan & slabs saved.');
       queryClient.invalidateQueries({ queryKey: ['solarPlanSlabs', targetKind, selectedVersionId] });
+      queryClient.invalidateQueries({ queryKey: ['solarMasterRateCardSlabs'] });
+      queryClient.invalidateQueries({ queryKey: ['packages'] });
+      queryClient.invalidateQueries({ queryKey: ['services'] });
       queryClient.invalidateQueries({ queryKey: ['cataloguePackageVersions'] });
       queryClient.invalidateQueries({ queryKey: ['catalogueServiceVersions'] });
     },
@@ -282,8 +310,11 @@ export default function SolarPriceBookPanel({
       }),
     onSuccess: () => {
       toast.success('Solar price book version published.');
+      queryClient.invalidateQueries({ queryKey: ['packages'] });
+      queryClient.invalidateQueries({ queryKey: ['services'] });
       queryClient.invalidateQueries({ queryKey: ['cataloguePackageVersions'] });
       queryClient.invalidateQueries({ queryKey: ['catalogueServiceVersions'] });
+      queryClient.invalidateQueries({ queryKey: ['solarMasterRateCardSlabs'] });
     },
     onError: (err) => toast.error(err.message || 'Failed to publish version.'),
   });
@@ -323,7 +354,7 @@ export default function SolarPriceBookPanel({
     <div className="space-y-6">
       <Card
         title="Solar Rate Card & Panel Slabs"
-        subtitle="Configure per-panel rates and minimum billing for Solar Cleaning plans. Published versions are locked for audit integrity."
+        subtitle="Configure the standard per-panel price used to calculate One-Time Cleaning and all standard AMC quotations. Published versions are locked for audit integrity."
         actions={
           canManageCatalogue && selectedEntityId ? (
             <Button variant="tonal" size="sm" icon="add" loading={createDraftMutation.isPending} onClick={() => createDraftMutation.mutate()}>
@@ -357,7 +388,11 @@ export default function SolarPriceBookPanel({
               onChange={(e) => setSelectedEntityId(e.target.value)}
               className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
             >
-              {availableEntities.length === 0 && <option value="">No solar items found</option>}
+              {availableEntities.length === 0 && (
+                <option value="">
+                  {targetKind === 'packages' ? 'No Solar AMC plans configured' : 'No Solar services configured'}
+                </option>
+              )}
               {availableEntities.map((e) => (
                 <option key={e.id} value={e.id}>{e.name}</option>
               ))}
@@ -385,6 +420,41 @@ export default function SolarPriceBookPanel({
             </div>
           </div>
         </div>
+
+        {availableEntities.length === 0 && (
+          <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 mb-4">
+            {targetKind === 'packages'
+              ? 'No Solar AMC plans exist yet. Create a plan in the Solar AMC Plans tab first, or switch Catalogue Target to Solar One-Time Cleaning Service.'
+              : 'No Solar Cleaning services exist yet. Create a service in the Solar Services tab first.'}
+          </div>
+        )}
+
+        {availableEntities.length > 0 && versionsForSelected.length === 0 && (
+          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 mb-4">
+            No rate card versions exist for this item yet. Click <strong>New Draft Version</strong> above to configure panel slabs, minimum billing, and publish rates.
+          </div>
+        )}
+
+        {versionsForSelected.length > 0 && (
+          <div className="mb-4 flex flex-wrap items-center gap-2 text-xs text-slate-600">
+            <span className="font-medium text-slate-700">Version History:</span>
+            {versionsForSelected.map((v) => (
+              <button
+                key={v.id}
+                type="button"
+                onClick={() => setSelectedVersionId(v.id)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs transition ${
+                  String(v.id) === String(selectedVersionId)
+                    ? 'border-sky-500 bg-sky-50 text-sky-900 font-semibold'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <span>v{v.version_number || 1}</span>
+                <span className="capitalize">({v.status})</span>
+              </button>
+            ))}
+          </div>
+        )}
 
         {selectedVersionId && (
           <>
@@ -514,8 +584,8 @@ export default function SolarPriceBookPanel({
                   onChange={(e) => setPlanForm((f) => ({ ...f, tax_display_mode: e.target.value }))}
                   className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm bg-white"
                 >
-                  <option value="exclusive">exclusive (Base + GST)</option>
-                  <option value="inclusive">inclusive (GST-inclusive display)</option>
+                  <option value="exclusive">Excluding GST (Base + Tax)</option>
+                  <option value="inclusive">Including GST (Tax-Inclusive)</option>
                 </select>
               </div>
               <div>
@@ -814,7 +884,8 @@ export default function SolarPriceBookPanel({
           {quoteResult && (
             <div className="mt-4 p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-sm text-emerald-950 space-y-1">
               <p>
-                <strong>Final Total:</strong> ₹{quoteResult.totalAmount} (Pre-Tax ₹{quoteResult.baseAmount}, Tax ₹{quoteResult.taxAmount}, Display: <code>{quoteResult.taxDisplayMode}</code>)
+                <strong>Final Total:</strong> ₹{quoteResult.totalAmount} (Pre-Tax ₹{quoteResult.baseAmount}, Tax ₹{quoteResult.taxAmount},{' '}
+                {quoteResult.taxDisplayMode === 'inclusive' ? 'Tax-Inclusive' : 'Plus GST'})
               </p>
               {quoteResult.solarMeta && (
                 <p className="text-xs">

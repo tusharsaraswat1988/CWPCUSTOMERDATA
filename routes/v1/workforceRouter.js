@@ -238,7 +238,7 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     return sendSuccess(res, { visits: r.rows, persistenceMode: 'postgresql' });
   }
 
-  const meSolarMatch = subPath.match(/^\/me\/solar-visits\/([^/]+)\/(complete|outcome)$/);
+  const meSolarMatch = subPath.match(/^\/me\/solar-visits\/([^/]+)\/(start|complete|outcome)$/);
   if (method === 'POST' && meSolarMatch) {
     orgScopeService.assertPermission(scope, 'ops.attendance.self');
     const staffId = scope.staffId || authContext.actor.staffId;
@@ -261,6 +261,14 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
       }
     };
 
+    if (action === 'start') {
+      const data = await solarLifecycle.startVisit({
+        workOccurrenceId: visitId,
+        actor: actorName,
+        assertScope: assertStaffOwnsVisit
+      });
+      return sendSuccess(res, data);
+    }
     if (action === 'complete') {
       const data = await solarLifecycle.completeVisit({
         workOccurrenceId: visitId,

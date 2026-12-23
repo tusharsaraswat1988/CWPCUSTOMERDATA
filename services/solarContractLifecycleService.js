@@ -683,6 +683,39 @@ function createSolarContractLifecycleService({ db = defaultDb } = {}) {
   }
 
   /**
+   * Transition an assigned/rescheduled solar visit to in_progress when staff starts work.
+   */
+  async function startVisit({ workOccurrenceId, actor = 'staff', assertScope = null }) {
+    return db.withTransaction(async (client) => {
+      const occ = (await client.query(`SELECT * FROM public.work_occurrences WHERE id = $1 FOR UPDATE`, [workOccurrenceId])).rows[0];
+      if (!occ) throw createSolarLifecycleError('Solar visit not found', 404, 'VISIT_NOT_FOUND');
+      if (typeof assertScope === 'function') assertScope(occ);
+      if (occ.work_status === 'in_progress') {
+        return { visit: occ, idempotentReplay: true };
+      }
+      if (!['assigned', 'rescheduled'].includes(occ.work_status)) {
+        throw createSolarLifecycleError(`Cannot start visit in status '${occ.work_status}'`, 409, 'INVALID_VISIT_STATE');
+      }
+      const upd = (await client.query(
+        `UPDATE public.work_occurrences
+         SET work_status = 'in_progress', updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1
+         RETURNING *`,
+        [workOccurrenceId]
+      )).rows[0];
+      if (occ.contract_id) {
+        await client.query(
+          `INSERT INTO public.contract_events (
+             contract_id, event_type, from_status, to_status, actor, reason, metadata
+           ) VALUES ($1, 'visit_started', $2, 'in_progress', $3, 'Staff started solar visit', $4::jsonb)`,
+          [occ.contract_id, occ.work_status, actor, JSON.stringify({ workOccurrenceId })]
+        );
+      }
+      return { visit: upd, idempotentReplay: false };
+    });
+  }
+
+  /**
    * Complete a solar visit with required proof, consuming 1 visit entitlement idempotently,
    * recording solar_inspection_records, and confirming only performed add-ons.
    */
@@ -813,7 +846,7 @@ function createSolarContractLifecycleService({ db = defaultDb } = {}) {
         const remRes = await client.query(
           `SELECT COUNT(*)::int AS open_cnt, MIN(scheduled_date) AS next_dt
            FROM public.work_occurrences
-           WHERE contract_id = $1 AND work_status IN ('unassigned', 'assigned', 'rescheduled', 'company_missed', 'customer_unavailable')`,
+           WHERE contract_id = $1 AND work_status IN ('unassigned', 'assigned', 'in_progress', 'rescheduled', 'company_missed', 'customer_unavailable')`,
           [occ.contract_id]
         );
         const openCnt = Number(remRes.rows[0]?.open_cnt || 0);
@@ -1022,6 +1055,7 @@ function createSolarContractLifecycleService({ db = defaultDb } = {}) {
     rescheduleVisit,
     cancelVisit,
     markVisitOutcome,
+    startVisit,
     completeVisit,
     evaluateExpiry,
     bookExistingContractVisit,

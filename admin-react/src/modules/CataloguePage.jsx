@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'wouter';
 import { restRequest, formatCurrency } from '../lib/apiClient';
 import { useCitiesQuery } from '../lib/referenceQueries';
 import { formatIstDateDisplay } from '../lib/dateTime';
@@ -822,22 +823,30 @@ export default function CataloguePage() {
           <Select
             label="Category"
             value={svcForm.category}
+            disabled={svcForm.category === 'solar'}
             onChange={(e) => {
               const nextCat = e.target.value;
               setSvcForm((s) => ({
                 ...s,
                 category: nextCat,
-                durationMinutes: nextCat === 'solar' && !s.durationMinutes ? '45' : s.durationMinutes,
-                requiredTeamSize: nextCat === 'solar' && !s.requiredTeamSize ? '2' : s.requiredTeamSize,
               }));
             }}
             options={[
               { value: 'car_wash', label: 'Car Washing (car_wash)' },
               { value: 'dcc', label: 'Daily Car Cleaning (dcc)' },
-              { value: 'solar', label: 'Solar Cleaning (solar)' },
               { value: 'detailing', label: 'Detailing (detailing)' },
+              ...(svcForm.id && svcForm.category === 'solar' ? [{ value: 'solar', label: 'Solar Cleaning (solar)' }] : []),
             ]}
           />
+          {!svcForm.id && (
+            <p className="sm:col-span-2 text-xs text-slate-500">
+              Looking for Solar Panel Cleaning? Create and manage Solar services in{' '}
+              <Link href="/solar" className="text-sky-700 font-medium hover:underline">
+                Solar Cleaning
+              </Link>
+              .
+            </p>
+          )}
           {svcForm.category === 'solar' ? (
             <div className="sm:col-span-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800">
               Solar services are priced dynamically via <strong>Solar Rate Card</strong> (Solar Cleaning → Solar Rate Card), not vehicle-seater rates.

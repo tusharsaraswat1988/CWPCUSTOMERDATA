@@ -436,13 +436,28 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
               cust.name AS customer_name, cust.phone AS customer_phone,
               si.site_label, si.panel_count AS current_panel_count,
               loc.address_text,
-              st.name AS assigned_staff_name
+              st.name AS assigned_staff_name,
+              ea.purchased_qty AS entitlement_purchased_qty,
+              ea.remaining_qty AS entitlement_remaining_qty,
+              ea.status AS entitlement_status,
+              sir.id AS inspection_id,
+              sir.panel_count_checked,
+              sir.inverter_status,
+              sir.hotspot_detected
        FROM public.work_occurrences wo
        JOIN public.contracts c ON c.id = wo.contract_id
        JOIN public.customers cust ON cust.id = wo.customer_id
        LEFT JOIN public.solar_installations si ON si.id = wo.solar_installation_id
        LEFT JOIN public.service_locations loc ON loc.id = si.location_id
        LEFT JOIN public.staff st ON st.id = wo.assigned_staff_id
+       LEFT JOIN public.entitlement_accounts ea ON ea.id = wo.entitlement_account_id
+       LEFT JOIN LATERAL (
+         SELECT id, panel_count_checked, inverter_status, hotspot_detected
+         FROM public.solar_inspection_records
+         WHERE work_occurrence_id = wo.id
+         ORDER BY inspected_at DESC
+         LIMIT 1
+       ) sir ON TRUE
        WHERE ${where.join(' AND ')}
        ORDER BY wo.scheduled_date ASC, wo.contract_visit_number ASC
        LIMIT 200`,

@@ -3,6 +3,27 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Card, StatusBadge, statusToneFor, useToast } from '../components/ui';
 import { formatCurrency, restRequest } from '../lib/apiClient';
 
+function formatPricingModelLabel(model) {
+  if (model === 'discount_from_onetime') return 'Standard One-Time − AMC Discount';
+  if (model === 'negotiated_fixed') return 'Negotiated Fixed Contract';
+  if (model === 'annual_panel') return 'Annual Panel Rate';
+  if (model === 'per_visit_panel') return 'Per-Visit Panel Rate';
+  return model ? String(model).replace(/_/g, ' ') : 'Standard';
+}
+
+function formatVisitStatusLabel(status) {
+  const s = String(status || 'unassigned').toLowerCase();
+  if (s === 'unassigned') return 'Unassigned';
+  if (s === 'assigned') return 'Assigned';
+  if (s === 'in_progress') return 'In Progress';
+  if (s === 'rescheduled') return 'Rescheduled';
+  if (s === 'customer_unavailable') return 'Customer Unavailable';
+  if (s === 'company_missed') return 'Company Missed';
+  if (s === 'completed') return 'Completed';
+  if (s === 'cancelled') return 'Cancelled';
+  return s.replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
 export default function SolarContractsVisitsTab({ canManageContracts = false }) {
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -140,7 +161,7 @@ export default function SolarContractsVisitsTab({ canManageContracts = false }) 
                             </span>
                           );
                         }
-                        return <span>Standard ({q.pricing_model}) · {q.visit_count} visits</span>;
+                        return <span>{formatPricingModelLabel(q.pricing_model)} · {q.visit_count} visits</span>;
                       })()}
                     </td>
                     <td className="py-2 pr-3 font-medium">{formatCurrency(q.total_amount)}</td>
@@ -182,13 +203,20 @@ export default function SolarContractsVisitsTab({ canManageContracts = false }) 
                   <th className="py-2 pr-3">Customer</th>
                   <th className="py-2 pr-3">Panels</th>
                   <th className="py-2 pr-3">Period</th>
-                  <th className="py-2 pr-3">Model / Visits</th>
+                  <th className="py-2 pr-3">Visits (Done / Total)</th>
+                  <th className="py-2 pr-3">Amount</th>
                   <th className="py-2 pr-3">Status</th>
                   <th className="py-2">Action</th>
                 </tr>
               </thead>
               <tbody>
-                {contracts.map((c) => (
+                {contracts.map((c) => {
+                  const totalV = Number(c.planned_visits || c.commercial_snapshot?.visitCount || 1);
+                  const contractVisits = visits.filter((v) => String(v.contract_id) === String(c.id));
+                  const completedV = contractVisits.filter((v) => v.work_status === 'completed').length;
+                  const remainingV = Math.max(0, totalV - completedV);
+                  const contractAmt = c.commercial_snapshot?.totalAmount ?? c.total_amount ?? null;
+                  return (
                   <tr key={c.id} className="border-b border-slate-100">
                     <td className="py-2 pr-3 font-mono text-xs">{c.contract_number}</td>
                     <td className="py-2 pr-3 font-medium text-slate-800">{c.customer_name || c.customer_id}</td>
@@ -197,7 +225,11 @@ export default function SolarContractsVisitsTab({ canManageContracts = false }) 
                       {String(c.start_date || '').slice(0, 10)} → {String(c.end_date || '').slice(0, 10)}
                     </td>
                     <td className="py-2 pr-3 text-xs">
-                      {c.pricing_model || '—'} · {c.planned_visits || 1} visits
+                      <div>{completedV} / {totalV} completed ({remainingV} remaining)</div>
+                      <div className="text-slate-500">{formatPricingModelLabel(c.pricing_model)}</div>
+                    </td>
+                    <td className="py-2 pr-3 font-medium text-xs">
+                      {contractAmt !== null ? formatCurrency(contractAmt) : '—'}
                     </td>
                     <td className="py-2 pr-3">
                       <StatusBadge label={c.status} tone={statusToneFor(c.status)} />
@@ -225,7 +257,8 @@ export default function SolarContractsVisitsTab({ canManageContracts = false }) 
                       )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -247,6 +280,7 @@ export default function SolarContractsVisitsTab({ canManageContracts = false }) 
                   <th className="py-2 pr-3">Customer / Site</th>
                   <th className="py-2 pr-3">Scheduled Date</th>
                   <th className="py-2 pr-3">Assigned Staff</th>
+                  <th className="py-2 pr-3">Entitlement &amp; Evidence</th>
                   <th className="py-2 pr-3">Status</th>
                   <th className="py-2">Operations</th>
                 </tr>
@@ -264,8 +298,21 @@ export default function SolarContractsVisitsTab({ canManageContracts = false }) 
                     </td>
                     <td className="py-2 pr-3 text-xs">{String(v.scheduled_date || '').slice(0, 10)}</td>
                     <td className="py-2 pr-3 text-xs">{v.assigned_staff_name || 'Unassigned'}</td>
+                    <td className="py-2 pr-3 text-xs">
+                      <div>
+                        {v.entitlement_status
+                          ? `${v.entitlement_remaining_qty ?? '—'}/${v.entitlement_purchased_qty ?? '—'} credits (${v.entitlement_status})`
+                          : 'Not issued'}
+                      </div>
+                      {v.inspection_id && (
+                        <div className="text-emerald-700">
+                          Inspected: {v.panel_count_checked} panels · Inverter {v.inverter_status || 'normal'}
+                          {v.hotspot_detected ? ' · Hotspot!' : ''}
+                        </div>
+                      )}
+                    </td>
                     <td className="py-2 pr-3">
-                      <StatusBadge label={v.work_status} tone={statusToneFor(v.work_status)} />
+                      <StatusBadge label={formatVisitStatusLabel(v.work_status)} tone={statusToneFor(v.work_status)} />
                     </td>
                     <td className="py-2">
                       {canManageContracts && !['completed', 'cancelled'].includes(v.work_status) && (

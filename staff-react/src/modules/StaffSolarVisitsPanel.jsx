@@ -39,6 +39,11 @@ export default function StaffSolarVisitsPanel() {
   const [proofPhoto, setProofPhoto] = useState(null);
   const [proofNotes, setProofNotes] = useState('');
   const [panelsChecked, setPanelsChecked] = useState('');
+  const [inverterStatus, setInverterStatus] = useState('normal');
+  const [hotspotDetected, setHotspotDetected] = useState(false);
+  const [preCleanKw, setPreCleanKw] = useState('');
+  const [postCleanKw, setPostCleanKw] = useState('');
+  const [startingVisitId, setStartingVisitId] = useState(null);
   const [submittingComplete, setSubmittingComplete] = useState(false);
 
   /** @type {[any, Function]} */
@@ -101,6 +106,10 @@ export default function StaffSolarVisitsPanel() {
         },
         inspection: {
           panelCountChecked: Number(panelsChecked || 1),
+          inverterStatus,
+          hotspotDetected,
+          preCleanOutputKw: preCleanKw !== '' ? Number(preCleanKw) : null,
+          postCleanOutputKw: postCleanKw !== '' ? Number(postCleanKw) : null,
           notes: proofNotes.trim() || null,
         },
       };
@@ -131,6 +140,10 @@ export default function StaffSolarVisitsPanel() {
       setCompleteTarget(null);
       setProofPhoto(null);
       setProofNotes('');
+      setInverterStatus('normal');
+      setHotspotDetected(false);
+      setPreCleanKw('');
+      setPostCleanKw('');
       if (outcome.syncState === 'server_confirmed') {
         toast.success(outcome.res?.idempotentReplay ? 'Solar visit already saved.' : 'Solar visit completed!');
         queryClient.invalidateQueries({ queryKey: ['staffSolarVisits'] });
@@ -141,6 +154,23 @@ export default function StaffSolarVisitsPanel() {
       toast.error(err?.message || 'Failed to complete solar visit.');
     } finally {
       setSubmittingComplete(false);
+    }
+  }
+
+  async function handleStartVisit(visit) {
+    if (!visit || startingVisitId) return;
+    setStartingVisitId(String(visit.id));
+    try {
+      await restStaffRequest(`/api/v1/workforce/me/solar-visits/${encodeURIComponent(visit.id)}/start`, {
+        method: 'POST',
+        body: {},
+      });
+      toast.success('Solar visit started.');
+      queryClient.invalidateQueries({ queryKey: ['staffSolarVisits'] });
+    } catch (/** @type {any} */ err) {
+      toast.error(err?.message || 'Failed to start solar visit.');
+    } finally {
+      setStartingVisitId(null);
     }
   }
 
@@ -235,9 +265,20 @@ export default function StaffSolarVisitsPanel() {
           actions={<StatusBadge label={effectiveBadge.label} tone={effectiveBadge.tone} />}
         >
           <div className="space-y-2 text-xs text-slate-700">
+            <div><strong>Contract:</strong> {v.contract_number || '—'} · <strong>Visit #{v.contract_visit_number || 1}</strong></div>
             <div><strong>Scheduled:</strong> {String(v.scheduled_date || '').slice(0, 10)}</div>
-            <div><strong>Installed Panels:</strong> {v.panel_count_snapshot || v.current_panel_count || '—'}</div>
+            <div>
+              <strong>Installed Panels:</strong> {v.panel_count_snapshot || v.current_panel_count || '—'}
+              {v.kw_load ? ` · ${v.kw_load} kW` : ''}
+            </div>
             {v.address_text && <div><strong>Address:</strong> {v.address_text}</div>}
+            {v.google_maps_url && (
+              <div>
+                <a href={v.google_maps_url} target="_blank" rel="noopener noreferrer" className="text-sky-700 font-medium hover:underline">
+                  Open Site Location in Maps →
+                </a>
+              </div>
+            )}
             <div><strong>Instructions:</strong> Clean {v.panel_count_snapshot || v.current_panel_count || ''} panels, inspect inverter &amp; upload proof.</div>
             {isSyncFailed && (
               <div role="alert" className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-900 space-y-2">
@@ -253,13 +294,27 @@ export default function StaffSolarVisitsPanel() {
               </div>
             )}
             {!['completed', 'cancelled'].includes(v.work_status) && !isQueuedPending && (
-              <div className="flex gap-2 pt-2">
+              <div className="flex flex-wrap gap-2 pt-2">
+                {['assigned', 'rescheduled'].includes(v.work_status) && (
+                  <Button
+                    size="sm"
+                    variant="tonal"
+                    loading={startingVisitId === String(v.id)}
+                    onClick={() => handleStartVisit(v)}
+                  >
+                    Start Job
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   variant="primary"
                   onClick={() => {
                     setCompleteTarget(v);
                     setPanelsChecked(String(v.panel_count_snapshot || v.current_panel_count || 1));
+                    setInverterStatus('normal');
+                    setHotspotDetected(false);
+                    setPreCleanKw('');
+                    setPostCleanKw('');
                   }}
                 >
                   Complete Visit
@@ -313,6 +368,45 @@ export default function StaffSolarVisitsPanel() {
               value={panelsChecked}
               onChange={(e) => setPanelsChecked(e.target.value)}
             />
+            <div className="grid grid-cols-2 gap-3">
+              <Select
+                label="Inverter Status"
+                value={inverterStatus}
+                onChange={(e) => setInverterStatus(e.target.value)}
+                options={[
+                  { value: 'normal', label: 'Normal' },
+                  { value: 'fault', label: 'Fault / Warning' },
+                  { value: 'offline', label: 'Offline' },
+                  { value: 'not_applicable', label: 'Not Applicable' },
+                ]}
+              />
+              <label className="flex items-center gap-2 text-xs font-medium text-slate-700 pt-5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={hotspotDetected}
+                  onChange={(e) => setHotspotDetected(e.target.checked)}
+                />
+                Hotspot / Damage Detected
+              </label>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Input
+                label="Pre-Clean Output (kW)"
+                type="number"
+                step="0.1"
+                placeholder="Optional"
+                value={preCleanKw}
+                onChange={(e) => setPreCleanKw(e.target.value)}
+              />
+              <Input
+                label="Post-Clean Output (kW)"
+                type="number"
+                step="0.1"
+                placeholder="Optional"
+                value={postCleanKw}
+                onChange={(e) => setPostCleanKw(e.target.value)}
+              />
+            </div>
             <Input
               label="Completion Notes"
               placeholder="e.g. All panels cleaned, inverter normal"

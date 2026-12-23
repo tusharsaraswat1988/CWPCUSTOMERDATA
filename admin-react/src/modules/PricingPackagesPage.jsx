@@ -19,7 +19,6 @@ import {
   statusToneFor,
   useToast,
 } from '../components/ui';
-import SolarPriceBookPanel from './SolarPriceBookPanel';
 
 const DCC_FREQUENCIES = [
   { value: 'daily', label: 'Daily' },
@@ -562,26 +561,23 @@ export default function PricingPackagesPage() {
 
   return (
     <div className="space-y-5">
-      <Tabs
-        activeId={activeTab}
-        onChange={setActiveTab}
-        ariaLabel="Pricing and Packages Sections"
-        tabs={[
-          { id: 'packages', label: 'Packages', icon: 'inventory_2', badge: packages.length },
-          { id: 'solar_price_book', label: 'Solar Rate Card', icon: 'solar_power' },
-          { id: 'versions', label: 'Versions & Scope', icon: 'layers', badge: flattenedVersions.length },
-        ]}
-      />
-
-      {activeTab === 'solar_price_book' && (
-        <SolarPriceBookPanel
-          packages={packages}
-          services={services}
-          versionedPackages={versionedPackages}
-          canManageCatalogue={canManageCatalogue}
-          canPublishCatalogue={canPublishCatalogue}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Tabs
+          activeId={activeTab}
+          onChange={setActiveTab}
+          ariaLabel="Pricing and Packages Sections"
+          tabs={[
+            { id: 'packages', label: 'Packages', icon: 'inventory_2', badge: packages.length },
+            { id: 'versions', label: 'Versions & Scope', icon: 'layers', badge: flattenedVersions.length },
+          ]}
         />
-      )}
+        <Link
+          href="/solar"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50"
+        >
+          Solar Rate Card &amp; AMC Plans →
+        </Link>
+      </div>
 
       {activeTab === 'packages' && (
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
