@@ -140,7 +140,13 @@ export default function CataloguePage() {
     const rows = [];
     for (const s of list) {
       for (const v of Array.isArray(s.versions) ? s.versions : []) {
-        rows.push({ ...v, service_name: s.name, service_category: s.category, service_id: s.id });
+        rows.push({
+          ...v,
+          service_name: s.name,
+          service_category: s.category,
+          service_id: s.id,
+          duration_minutes: v.duration_minutes ?? s.duration_minutes ?? null,
+        });
       }
     }
     return rows;
@@ -151,7 +157,12 @@ export default function CataloguePage() {
     const rows = [];
     for (const a of list) {
       for (const v of Array.isArray(a.versions) ? a.versions : []) {
-        rows.push({ ...v, addon_name: a.name, addon_id: a.id });
+        rows.push({
+          ...v,
+          addon_name: a.name,
+          addon_id: a.id,
+          duration_minutes: v.duration_minutes ?? a.duration_minutes ?? null,
+        });
       }
     }
     return rows;
@@ -301,7 +312,7 @@ export default function CataloguePage() {
       key: 'status',
       label: 'Status',
       render: (r) => {
-        const st = r.is_active === false ? 'inactive' : (r.status || 'active');
+        const st = r.is_active === false ? 'inactive' : 'active';
         return <StatusBadge label={st} tone={statusToneFor(st)} dot />;
       },
     },
@@ -310,7 +321,7 @@ export default function CataloguePage() {
       label: '',
       render: (r) => {
         if (!canManageCatalogue) return null;
-        const isActive = r.is_active !== false && r.status !== 'inactive';
+        const isActive = r.is_active !== false;
         return (
           <div className="flex items-center justify-end gap-1">
             <Button
@@ -410,7 +421,7 @@ export default function CataloguePage() {
       key: 'status',
       label: 'Status',
       render: (r) => {
-        const st = r.is_active === false ? 'inactive' : (r.status || 'active');
+        const st = r.is_active === false ? 'inactive' : 'active';
         return <StatusBadge label={st} tone={statusToneFor(st)} dot />;
       },
     },
@@ -419,7 +430,7 @@ export default function CataloguePage() {
       label: '',
       render: (r) => {
         if (!canManageCatalogue) return null;
-        const isActive = r.is_active !== false && r.status !== 'inactive';
+        const isActive = r.is_active !== false;
         return (
           <div className="flex items-center justify-end gap-1">
             <Button
@@ -678,6 +689,15 @@ export default function CataloguePage() {
       </div>
 
       <Card padding="p-0">
+        <div className="px-4 py-2.5 border-b border-slate-100 bg-slate-50/60 text-xs text-slate-600">
+          {activeTab === 'services'
+            ? 'Master service definitions, base 5/5+ seater pricing, duration, and operational rules used across packages and bookings.'
+            : activeTab === 'addons'
+              ? 'Master add-on definitions and base prices that can be attached to bookings and packages.'
+              : activeTab === 'svc_versions'
+                ? 'City- and date-scoped pricing snapshots (Draft → Publish) for services. Create a version here only when overriding prices by city or effective date.'
+                : 'City- and date-scoped pricing snapshots (Draft → Publish) for add-ons. Create a version here only when overriding prices by city or effective date.'}
+        </div>
         {(activeTab === 'services' || activeTab === 'addons') && (
           <div className="p-4 border-b border-slate-100">
             <Input
