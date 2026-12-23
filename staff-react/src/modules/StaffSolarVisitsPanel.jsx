@@ -4,9 +4,17 @@ import { restStaffRequest, isNetworkOfflineError } from '../lib/apiClient';
 import { createMutationId, loadAuthorizedSolarVisits, saveAuthorizedSolarVisits } from '../lib/offlineStore';
 import { useStaffAuth } from '../lib/staffAuthContext';
 import { useSync } from '../lib/syncEngine';
-import { Button, Card, Dialog, Input, PhotoCaptureField, StatusBadge, useToast } from '../components/ui';
+import { Button, Card, Dialog, Input, PhotoCaptureField, Select, StatusBadge, useToast } from '../components/ui';
 
 /** @typedef {import('../components/ui').PreparedPhoto} PreparedPhoto */
+
+function visitStatusLabel(status) {
+  const s = String(status || 'assigned').toLowerCase();
+  if (s === 'in_progress') return 'In Progress';
+  if (s === 'customer_unavailable') return 'Customer Unavailable';
+  if (s === 'company_missed') return 'Missed';
+  return s.replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
 
 function visitTone(status) {
   const s = String(status || '').toLowerCase();
@@ -124,10 +132,10 @@ export default function StaffSolarVisitsPanel() {
       setProofPhoto(null);
       setProofNotes('');
       if (outcome.syncState === 'server_confirmed') {
-        toast.success(outcome.res?.idempotentReplay ? 'Solar visit already confirmed by server.' : 'Solar visit completed.');
+        toast.success(outcome.res?.idempotentReplay ? 'Solar visit already saved.' : 'Solar visit completed!');
         queryClient.invalidateQueries({ queryKey: ['staffSolarVisits'] });
       } else {
-        toast.info('Offline: Solar visit completion saved locally and queued for sync.');
+        toast.info('Saved on phone. Will send when connected.');
       }
     } catch (/** @type {any} */ err) {
       toast.error(err?.message || 'Failed to complete solar visit.');
@@ -168,10 +176,10 @@ export default function StaffSolarVisitsPanel() {
       setOutcomeTarget(null);
       setOutcomeNotes('');
       if (outcome.syncState === 'server_confirmed') {
-        toast.success('Solar visit outcome recorded.');
+        toast.success('Solar visit update saved.');
         queryClient.invalidateQueries({ queryKey: ['staffSolarVisits'] });
       } else {
-        toast.info('Offline: Solar visit outcome saved locally and queued for sync.');
+        toast.info('Saved on phone. Will send when connected.');
       }
     } catch (/** @type {any} */ err) {
       toast.error(err?.message || 'Failed to update visit outcome.');
@@ -206,8 +214,8 @@ export default function StaffSolarVisitsPanel() {
   return (
     <div className="space-y-3">
       {visitsQuery.data?.source === 'offline_cache' && (
-        <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
-          Offline mode — showing cached assigned solar visits. Completions will queue safely for sync.
+        <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+          You are offline — showing saved solar visits. Completed work will send when connected.
         </div>
       )}
       {visits.map((v) => {
@@ -215,10 +223,10 @@ export default function StaffSolarVisitsPanel() {
         const isQueuedPending = Boolean(qItem && qItem.syncStatus !== 'sync_failed');
         const isSyncFailed = Boolean(qItem && qItem.syncStatus === 'sync_failed');
         const effectiveBadge = isSyncFailed
-          ? { label: 'Sync Failed', tone: 'danger' }
+          ? { label: 'Needs attention', tone: 'danger' }
           : isQueuedPending
-          ? { label: syncing ? 'Syncing...' : (qItem.syncStatus === 'waiting_sync' ? 'Waiting for Sync' : 'Saved Locally'), tone: 'warning' }
-          : { label: String(v.work_status || 'assigned'), tone: visitTone(v.work_status) };
+          ? { label: syncing ? 'Sending...' : (qItem.syncStatus === 'waiting_sync' ? 'Pending send' : 'Saved on phone'), tone: 'warning' }
+          : { label: visitStatusLabel(v.work_status), tone: visitTone(v.work_status) };
         return (
         <Card
           key={v.id}
@@ -233,13 +241,13 @@ export default function StaffSolarVisitsPanel() {
             <div><strong>Instructions:</strong> Clean {v.panel_count_snapshot || v.current_panel_count || ''} panels, inspect inverter &amp; upload proof.</div>
             {isSyncFailed && (
               <div role="alert" className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-900 space-y-2">
-                <div className="font-medium">Sync error: {qItem.lastError || 'Server rejected this submission.'}</div>
+                <div className="font-medium">Update could not be saved: {qItem.lastError || 'Please try again.'}</div>
                 <div className="flex gap-2">
                   <Button size="sm" variant="secondary" onClick={() => retryItem(qItem.clientMutationId)}>
-                    Retry Sync
+                    Try Again
                   </Button>
                   <Button size="sm" variant="danger" onClick={() => dismissFailedItem(qItem.clientMutationId)}>
-                    Discard
+                    Remove
                   </Button>
                 </div>
               </div>
@@ -258,7 +266,7 @@ export default function StaffSolarVisitsPanel() {
                 </Button>
                 <Button
                   size="sm"
-                  variant="outline"
+                  variant="secondary"
                   onClick={() => setOutcomeTarget(v)}
                 >
                   Report Issue
@@ -274,7 +282,22 @@ export default function StaffSolarVisitsPanel() {
         <Dialog
           open
           title="Complete Solar Visit"
-          onClose={() => setCompleteTarget(null)}
+          subtitle={completeTarget.customer_name || 'Solar Site'}
+          busy={submittingComplete}
+          onClose={() => !submittingComplete && setCompleteTarget(null)}
+          footer={
+            <>
+              <Button variant="secondary" disabled={submittingComplete} onClick={() => setCompleteTarget(null)}>Cancel</Button>
+              <Button
+                variant="primary"
+                loading={submittingComplete}
+                disabled={!proofNotes.trim() && !proofPhoto}
+                onClick={handleCompleteSubmit}
+              >
+                Confirm Complete
+              </Button>
+            </>
+          }
         >
           <div className="space-y-3">
             <PhotoCaptureField
@@ -291,22 +314,11 @@ export default function StaffSolarVisitsPanel() {
               onChange={(e) => setPanelsChecked(e.target.value)}
             />
             <Input
-              label="Completion Proof / Notes"
+              label="Completion Notes"
               placeholder="e.g. All panels cleaned, inverter normal"
               value={proofNotes}
               onChange={(e) => setProofNotes(e.target.value)}
             />
-            <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={() => setCompleteTarget(null)}>Cancel</Button>
-              <Button
-                variant="primary"
-                loading={submittingComplete}
-                disabled={!proofNotes.trim() && !proofPhoto}
-                onClick={handleCompleteSubmit}
-              >
-                Confirm Complete
-              </Button>
-            </div>
           </div>
         </Dialog>
       )}
@@ -314,35 +326,39 @@ export default function StaffSolarVisitsPanel() {
       {outcomeTarget && (
         <Dialog
           open
-          title="Report Solar Visit Outcome"
-          onClose={() => setOutcomeTarget(null)}
+          title="Report Solar Visit Issue"
+          subtitle={outcomeTarget.customer_name || 'Solar Site'}
+          busy={submittingOutcome}
+          onClose={() => !submittingOutcome && setOutcomeTarget(null)}
+          footer={
+            <>
+              <Button variant="secondary" disabled={submittingOutcome} onClick={() => setOutcomeTarget(null)}>Cancel</Button>
+              <Button
+                variant="primary"
+                loading={submittingOutcome}
+                onClick={handleOutcomeSubmit}
+              >
+                Submit Issue
+              </Button>
+            </>
+          }
         >
           <div className="space-y-3">
-            <select
-              aria-label="Outcome"
+            <Select
+              label="Issue Reason"
               value={outcomeType}
               onChange={(e) => setOutcomeType(e.target.value)}
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
-            >
-              <option value="customer_unavailable">Customer Unavailable</option>
-              <option value="company_missed">Operational / Company Missed</option>
-            </select>
+              options={[
+                { value: 'customer_unavailable', label: 'Customer Unavailable' },
+                { value: 'company_missed', label: 'Unable to Complete Visit' },
+              ]}
+            />
             <Input
               label="Notes"
               placeholder="Reason / site notes"
               value={outcomeNotes}
               onChange={(e) => setOutcomeNotes(e.target.value)}
             />
-            <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={() => setOutcomeTarget(null)}>Cancel</Button>
-              <Button
-                variant="primary"
-                loading={submittingOutcome}
-                onClick={handleOutcomeSubmit}
-              >
-                Submit Outcome
-              </Button>
-            </div>
           </div>
         </Dialog>
       )}

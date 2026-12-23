@@ -15,8 +15,34 @@ const HISTORY_FILTERS = [
   { id: 'detailing', label: 'Detailing' },
 ];
 
+const CAPABILITY_LABELS = {
+  daily_car_cleaning: 'Daily Car Cleaning',
+  car_washing: 'Car Washing',
+  car_wash: 'Car Washing',
+  solar_cleaning: 'Solar Cleaning',
+  solar: 'Solar Cleaning',
+  detailing: 'Detailing',
+  car_detailing: 'Car Detailing',
+  interior_detailing: 'Interior Detailing',
+  exterior_detailing: 'Exterior Detailing',
+};
+
+function formatCapabilityLabel(cap) {
+  const key = String(cap || '').toLowerCase();
+  if (CAPABILITY_LABELS[key]) return CAPABILITY_LABELS[key];
+  return String(cap || '')
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+function formatStatusLabel(status) {
+  return String(status || 'pending')
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
 export default function ProfilePage() {
-  const { staff, logout } = useStaffAuth();
+  const { staff } = useStaffAuth();
   const { queue, recentConfirmed, retryItem, dismissFailedItem, flushQueue, isOnline, syncing } = useSync();
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -82,10 +108,10 @@ export default function ProfilePage() {
 
   /** @param {string} s */
   const syncLabel = (s) => {
-    if (s === 'server_confirmed') return 'Server confirmed';
-    if (s === 'sync_failed') return 'Sync failed';
-    if (s === 'waiting_sync') return 'Waiting for sync';
-    return 'Saved locally';
+    if (s === 'server_confirmed') return 'Saved';
+    if (s === 'sync_failed') return 'Needs attention';
+    if (s === 'waiting_sync') return 'Pending send';
+    return 'Saved on phone';
   };
 
   return (
@@ -110,7 +136,7 @@ export default function ProfilePage() {
             <dd className="flex flex-wrap gap-1.5 mt-1">
               {(staff?.serviceCapabilities || []).length > 0 ? (
                 staff.serviceCapabilities.map((cap) => (
-                  <StatusBadge key={cap} label={cap} tone="info" />
+                  <StatusBadge key={cap} label={formatCapabilityLabel(cap)} tone="info" />
                 ))
               ) : (
                 <span className="text-slate-600">{staff?.isDccEligible ? 'Daily Car Cleaning' : 'Standard'}</span>
@@ -120,20 +146,20 @@ export default function ProfilePage() {
         </dl>
       </Card>
 
-      {/* Durable Offline Sync Queue Inspector */}
+      {/* Pending Updates */}
       <Card
-        title="Offline Sync Queue"
-        subtitle="Durable IndexedDB log — preserved across reloads & logout"
+        title="Pending Updates"
+        subtitle="Saved safely on this phone until sent"
         actions={
           isOnline && queue.length > 0 ? (
             <Button size="sm" variant="action" loading={syncing} onClick={() => flushQueue()}>
-              Sync All
+              Sync Now
             </Button>
           ) : null
         }
       >
         {queue.length === 0 && recentConfirmed.length === 0 ? (
-          <p className="text-xs text-slate-500">All local actions are synchronized with the server.</p>
+          <p className="text-xs text-slate-500">All updates are saved.</p>
         ) : (
           <div className="space-y-2">
             {queue.map((item) => (
@@ -153,10 +179,10 @@ export default function ProfilePage() {
                 {item.syncStatus === 'sync_failed' && (
                   <div className="flex gap-2">
                     <Button size="sm" variant="secondary" disabled={!isOnline} onClick={() => retryItem(item.clientMutationId)}>
-                      Retry
+                      Try Again
                     </Button>
                     <Button size="sm" variant="danger" onClick={() => dismissFailedItem(item.clientMutationId)}>
-                      Discard
+                      Remove
                     </Button>
                   </div>
                 )}
@@ -166,22 +192,22 @@ export default function ProfilePage() {
             {recentConfirmed.map((c) => (
               <div key={c.id} className="p-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-emerald-900">{c.label}</span>
-                <StatusBadge label="Server confirmed" tone="success" />
+                <StatusBadge label="Saved" tone="success" />
               </div>
             ))}
           </div>
         )}
       </Card>
 
-      {/* Completed Service History */}
-      <Card title="Recent Completed History" subtitle="Server-recorded jobs from 1st of month onward">
+      {/* Completed Work */}
+      <Card title="Completed Work" subtitle="Completed jobs this month">
         <div className="flex flex-wrap gap-1.5 mb-3">
           {HISTORY_FILTERS.map((f) => (
             <button
               key={f.id}
               type="button"
               onClick={() => setHistoryCategory(f.id)}
-              className={`min-h-11 px-3 py-1.5 rounded-xl text-xs font-semibold border cursor-pointer ${
+              className={`min-h-11 min-w-11 px-3 py-1.5 rounded-xl text-xs font-semibold border cursor-pointer ${
                 historyCategory === f.id
                   ? 'bg-[#0E141B] text-[#05EAF5] border-[#0E141B]'
                   : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
@@ -196,13 +222,13 @@ export default function ProfilePage() {
           <div className="h-16 rounded-xl bg-slate-100 animate-pulse" />
         ) : historyQuery.isError ? (
           <div role="alert" className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-2">
-            <span>Unable to load history ({historyQuery.error?.message || 'Network or DB error'}).</span>
+            <span>Could not load completed work ({historyQuery.error?.message || 'Offline'}).</span>
             <Button size="sm" variant="secondary" onClick={() => historyQuery.refetch()}>
-              Retry
+              Try Again
             </Button>
           </div>
         ) : history.length === 0 ? (
-          <p className="text-xs text-slate-500">No recent completed history found.</p>
+          <p className="text-xs text-slate-500 py-2">No completed jobs found for this filter.</p>
         ) : (
           <div className="divide-y divide-slate-100">
             {history.slice(0, 15).map((h, i) => (
@@ -216,15 +242,15 @@ export default function ProfilePage() {
                     {h.completedAt ? ` · ${formatIstTime(h.completedAt)}` : ''}
                   </div>
                 </div>
-                <StatusBadge label={h.status || 'completed'} tone="success" />
+                <StatusBadge label={formatStatusLabel(h.status || 'completed')} tone="success" />
               </div>
             ))}
           </div>
         )}
       </Card>
 
-      {/* Fuel Claims Self-Service */}
-      <Card title="Fuel & Travel Claims" subtitle="Submit field travel distance for supervisor approval">
+      {/* Fuel Claims */}
+      <Card title="Fuel Claims" subtitle="Submit travel distance for supervisor approval">
         <form
           className="space-y-2.5 mb-4"
           onSubmit={(e) => {
@@ -235,7 +261,7 @@ export default function ProfilePage() {
               return;
             }
             if (!staff?.businessUnitId) {
-              toast.error('Business unit is not linked to your staff profile.');
+              toast.error('Your branch is not linked to your profile yet.');
               return;
             }
             submitFuelClaim({
@@ -249,6 +275,7 @@ export default function ProfilePage() {
           <div className="grid grid-cols-2 gap-2">
             <DatePicker
               label="Claim Date"
+              compact
               value={claimDate}
               maxDate={getTodayIst()}
               onChange={(val) => setClaimDate(val || getTodayIst())}
@@ -270,7 +297,7 @@ export default function ProfilePage() {
             onChange={(e) => setClaimNotes(e.target.value)}
           />
           <p className="text-[11px] text-slate-500">
-            Reimbursement rate is applied server-side from your Business Unit&apos;s approved fuel policy (D-10).
+            Reimbursement is calculated automatically based on your branch fuel policy.
           </p>
           <Button
             type="submit"
@@ -288,9 +315,9 @@ export default function ProfilePage() {
           <div className="h-12 rounded-xl bg-slate-100 animate-pulse" />
         ) : fuelClaimsQuery.isError ? (
           <div role="alert" className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-2">
-            <span>Unable to load fuel claims.</span>
+            <span>Could not load fuel claims.</span>
             <Button size="sm" variant="secondary" onClick={() => fuelClaimsQuery.refetch()}>
-              Retry
+              Try Again
             </Button>
           </div>
         ) : fuelClaims.length === 0 ? (
@@ -308,21 +335,12 @@ export default function ProfilePage() {
                     </div>
                     {fc.notes && <div className="text-slate-500 truncate">{fc.notes}</div>}
                   </div>
-                  <StatusBadge label={st} tone={tone} />
+                  <StatusBadge label={formatStatusLabel(st)} tone={tone} />
                 </div>
               );
             })}
           </div>
         )}
-      </Card>
-
-      {/* Account Actions */}
-      <Card title="App Controls">
-        <div className="flex flex-col gap-2.5">
-          <Button variant="danger" icon="logout" className="w-full" onClick={logout}>
-            Sign Out
-          </Button>
-        </div>
       </Card>
     </div>
   );

@@ -1,6 +1,6 @@
 import React, { Suspense } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Link, Route, Router, Switch, useLocation } from 'wouter';
+import { Route, Router, Switch, useLocation } from 'wouter';
 import { StaffAuthProvider, useStaffAuth } from './lib/staffAuthContext';
 import { SyncProvider } from './lib/syncEngine';
 import { Button, Card, ErrorBoundary, ToastProvider } from './components/ui';
@@ -31,15 +31,14 @@ function ScreenLoading() {
 }
 
 function StaffNotFound() {
+  const [, setLocation] = useLocation();
   return (
-    <Card title="404 — Screen Not Found" subtitle="This staff route does not exist">
+    <Card title="Page Not Found" subtitle="This screen is not available.">
       <div className="space-y-3">
-        <p className="text-xs text-slate-600">Return to your daily route overview.</p>
-        <Link href="/today" className="block w-full">
-          <Button variant="primary" size="md" icon="today" className="w-full">
-            Go to Today
-          </Button>
-        </Link>
+        <p className="text-xs text-slate-600">Return to your daily work overview.</p>
+        <Button variant="primary" size="md" icon="today" className="w-full" onClick={() => setLocation('/today')}>
+          Go to Today
+        </Button>
       </div>
     </Card>
   );

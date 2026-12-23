@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Link } from 'wouter';
+import { useLocation } from 'wouter';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { restStaffRequest, formatIstTime } from '../lib/apiClient';
 import { useStaffAuth } from '../lib/staffAuthContext';
@@ -13,6 +13,7 @@ export default function TodayPage() {
   const { queue, pendingCount, failedCount, recentConfirmed, lastSyncedAt, syncing, flushQueue, isOnline } = useSync();
   const queryClient = useQueryClient();
   const toast = useToast();
+  const [, setLocation] = useLocation();
 
   const attQuery = useQuery({
     queryKey: ['staff-attendance', staff?.staffId],
@@ -123,7 +124,7 @@ export default function TodayPage() {
         subtitle={`ID: ${staff?.staffId || '—'}${meToday?.profile?.zoneName ? ` · Zone: ${meToday.profile.zoneName}` : ''}`}
         actions={
           <StatusBadge
-            label={checkedIn ? (pendingCheckin ? 'Checked In (Queued)' : 'Checked In') : 'Check-In Required'}
+            label={checkedIn ? (pendingCheckin ? 'Checked In (Pending)' : 'Checked In') : 'Check In'}
             tone={checkedIn ? 'success' : 'warning'}
           />
         }
@@ -131,16 +132,14 @@ export default function TodayPage() {
         <div className="flex items-center justify-between gap-3 text-xs text-slate-600">
           <span>
             {attRec?.checkin_at
-              ? `Punched in at ${formatIstTime(attRec.checkin_at)}`
+              ? `Checked in at ${formatIstTime(attRec.checkin_at)}`
               : pendingCheckin
-              ? 'Check-in saved locally, waiting for sync'
-              : 'Tap Attendance to punch in before starting field stops.'}
+              ? 'Check-in saved on this phone — waiting to send'
+              : 'Tap Check In before starting your work.'}
           </span>
-          <Link href="/attendance" className="inline-block shrink-0">
-            <Button size="sm" variant={checkedIn ? 'secondary' : 'primary'}>
-              {checkedIn ? 'Attendance' : 'Check In'}
-            </Button>
-          </Link>
+          <Button size="sm" variant={checkedIn ? 'secondary' : 'primary'} className="shrink-0" onClick={() => setLocation('/attendance')}>
+            {checkedIn ? 'Attendance' : 'Check In'}
+          </Button>
         </div>
       </Card>
 
@@ -172,10 +171,10 @@ export default function TodayPage() {
         </Card>
       )}
 
-      {/* Route Progress */}
+      {/* Today's Progress */}
       <Card
-        title="Route Progress"
-        subtitle={roster?.source === 'offline_cache' ? `Cached offline (${roster.cachedAt ? formatIstTime(roster.cachedAt, { compact: true }) : 'local'})` : "Today's authorized DCC & service roster"}
+        title="Today's Progress"
+        subtitle={roster?.source === 'offline_cache' ? `Saved on phone (${roster.cachedAt ? formatIstTime(roster.cachedAt, { compact: true }) : 'local'})` : "Today's assigned work"}
         actions={<span className="text-sm font-bold text-slate-900">{completedDcc} / {totalDcc} ({pct}%)</span>}
       >
         <div className="w-full h-3 rounded-full bg-slate-100 overflow-hidden">
@@ -187,27 +186,27 @@ export default function TodayPage() {
         <div className="grid grid-cols-3 gap-2 mt-3 text-center">
           <div className="p-2 rounded-xl bg-slate-50">
             <div className="text-lg font-bold text-slate-900">{totalDcc - completedDcc}</div>
-            <div className="text-[11px] text-slate-500">Pending DCC</div>
+            <div className="text-[11px] text-slate-500">Remaining</div>
           </div>
           <div className="p-2 rounded-xl bg-emerald-50">
             <div className="text-lg font-bold text-emerald-700">{completedDcc}</div>
-            <div className="text-[11px] text-emerald-700">Done Today</div>
+            <div className="text-[11px] text-emerald-700">Completed</div>
           </div>
           <div className="p-2 rounded-xl bg-sky-50">
             <div className="text-lg font-bold text-sky-700">{otherJobs.length}</div>
-            <div className="text-[11px] text-sky-700">Special Jobs</div>
+            <div className="text-[11px] text-sky-700">Service Jobs</div>
           </div>
         </div>
       </Card>
 
-      {/* Next Actionable Stop */}
+      {/* Next Job */}
       <Card
-        title="Next Actionable Stop"
-        subtitle={nextDccStop ? 'Daily Car Cleaning Route' : nextSpecialJob ? 'Assigned Service Job' : 'All assigned stops handled'}
+        title="Next Job"
+        subtitle={nextDccStop ? 'Daily Car Cleaning' : nextSpecialJob ? 'Assigned Service Job' : 'All assigned jobs handled'}
         actions={
-          <Link href="/jobs" className="inline-block shrink-0">
-            <Button size="sm" variant="ghost">All Jobs</Button>
-          </Link>
+          <Button size="sm" variant="ghost" className="shrink-0" onClick={() => setLocation('/jobs')}>
+            All Jobs
+          </Button>
         }
       >
         {nextDccStop ? (
@@ -219,44 +218,38 @@ export default function TodayPage() {
               </div>
               {nextDccStop.address && <p className="text-xs text-slate-600 mt-1">{nextDccStop.address}</p>}
             </div>
-            <Link href="/jobs" className="block w-full">
-              <Button variant="primary" size="lg" icon="photo_camera" className="w-full">
-                Open Stop &amp; Capture Proof
-              </Button>
-            </Link>
+            <Button variant="primary" size="lg" icon="photo_camera" className="w-full" onClick={() => setLocation('/jobs')}>
+              Open &amp; Complete Stop
+            </Button>
           </div>
         ) : nextSpecialJob ? (
           <div className="space-y-3">
             <div>
               <div className="text-base font-bold text-slate-900">{nextSpecialJob.customerName}</div>
               <div className="text-xs font-semibold text-blue-700 mt-0.5">
-                {nextSpecialJob.serviceType || 'Service Job'} · {nextSpecialJob.status}
+                {nextSpecialJob.serviceType || 'Service Job'} · {String(nextSpecialJob.status || '').replace(/_/g, ' ')}
               </div>
             </div>
-            <Link href="/jobs?tab=special" className="block w-full">
-              <Button variant="primary" size="lg" icon="play_arrow" className="w-full">
-                Open Assigned Job
-              </Button>
-            </Link>
+            <Button variant="primary" size="lg" icon="play_arrow" className="w-full" onClick={() => setLocation('/jobs?tab=special')}>
+              Open Assigned Job
+            </Button>
           </div>
         ) : (
           <p className="text-sm text-emerald-700 font-semibold py-2 text-center">
-            All assigned stops for today are completed or queued.
+            All assigned stops for today are completed or saved to send.
           </p>
         )}
       </Card>
 
-      {/* Sync Status Card */}
+      {/* Updates & Connection Status */}
       <Card
-        title="Sync & Queue Status"
-        subtitle={isOnline ? 'Connected to CWP Server' : 'Offline Mode — IndexedDB Active'}
+        title="Updates & Connection"
+        subtitle={isOnline ? 'Connected' : 'Offline — updates saved on this phone'}
         actions={
           failedCount > 0 ? (
-            <Link href="/jobs" className="inline-block shrink-0">
-              <Button size="sm" variant="danger">
-                Review Failed ({failedCount})
-              </Button>
-            </Link>
+            <Button size="sm" variant="danger" className="shrink-0" onClick={() => setLocation('/profile')}>
+              Review ({failedCount})
+            </Button>
           ) : isOnline && pendingCount > 0 ? (
             <Button size="sm" variant="action" loading={syncing} onClick={() => flushQueue()}>
               Sync Now ({pendingCount})
@@ -265,15 +258,15 @@ export default function TodayPage() {
         }
       >
         <div className="text-xs text-slate-600 space-y-1">
-          <div>Waiting for sync: <strong>{pendingCount - failedCount}</strong> · Sync failed: <strong className={failedCount ? 'text-rose-600' : ''}>{failedCount}</strong></div>
+          <div>Pending updates: <strong>{pendingCount - failedCount}</strong> · Needs attention: <strong className={failedCount ? 'text-rose-600' : ''}>{failedCount}</strong></div>
           {lastSyncedAt && (
             <div className="text-slate-500">
-              Last synced: <strong>{formatIstTime(lastSyncedAt)} IST</strong>
+              Last synced: <strong>{formatIstTime(lastSyncedAt)}</strong>
             </div>
           )}
           {recentConfirmed.length > 0 && (
             <div className="text-emerald-700">
-              Latest server confirmed: <strong>{recentConfirmed[0].label}</strong>
+              Last saved: <strong>{recentConfirmed[0].label}</strong>
             </div>
           )}
         </div>

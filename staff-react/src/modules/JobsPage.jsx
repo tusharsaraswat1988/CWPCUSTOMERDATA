@@ -296,7 +296,7 @@ export default function JobsPage() {
     const vehKey = String(dccTarget.vehicleId || dccTarget.id || '');
     const existingQueued = queueByVehicle.get(vehKey);
     if (existingQueued && existingQueued.syncStatus !== 'sync_failed') {
-      setDccFormError('This stop is already queued for sync.');
+      setDccFormError('This stop is already saved and waiting to send.');
       return;
     }
     if (dccPhotoProcessing) {
@@ -694,49 +694,63 @@ export default function JobsPage() {
 
   return (
     <div className="space-y-4">
-      {/* Segment Filter + Refresh */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="inline-flex p-1 rounded-2xl bg-slate-200/80 gap-1">
+      {/* Segment Tabs — full-width single-line mobile bar */}
+      <div className="grid grid-cols-3 p-1 rounded-2xl bg-slate-200/80 gap-1" role="tablist" aria-label="Job categories">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={segment === 'dcc'}
+          onClick={() => setSegment('dcc')}
+          className={`min-h-11 px-2 py-2 rounded-xl text-xs font-bold whitespace-nowrap cursor-pointer ${
+            segment === 'dcc' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-700'
+          }`}
+        >
+          Daily ({dccJobs.length})
+        </button>
+        {hasOtherRoles && (
           <button
             type="button"
-            onClick={() => setSegment('dcc')}
-            className={`min-h-11 px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer ${
-              segment === 'dcc' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-700'
+            role="tab"
+            aria-selected={segment === 'special'}
+            onClick={() => setSegment('special')}
+            className={`min-h-11 px-2 py-2 rounded-xl text-xs font-bold whitespace-nowrap cursor-pointer ${
+              segment === 'special' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-700'
             }`}
           >
-            Daily Route ({dccJobs.length})
+            Service ({otherJobs.length})
           </button>
-          {hasOtherRoles && (
-            <button
-              type="button"
-              onClick={() => setSegment('special')}
-              className={`min-h-11 px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer ${
-                segment === 'special' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-700'
-              }`}
-            >
-              Service Jobs ({otherJobs.length})
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setSegment('solar')}
-            className={`min-h-11 px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer ${
-              segment === 'solar' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-700'
-            }`}
-          >
-            Solar Visits
-          </button>
-        </div>
-        <Button size="sm" variant="secondary" icon="refresh" onClick={() => refetch()} disabled={!isOnline}>
-          Refresh
-        </Button>
+        )}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={segment === 'solar'}
+          onClick={() => setSegment('solar')}
+          className={`min-h-11 px-2 py-2 rounded-xl text-xs font-bold whitespace-nowrap cursor-pointer ${
+            !hasOtherRoles ? 'col-span-2' : ''
+          } ${segment === 'solar' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-700'}`}
+        >
+          Solar Visits
+        </button>
       </div>
 
-      <Input
-        placeholder="Search customer, vehicle number, parking, address..."
-        value={search}
-        onChange={(e) => setSearch(e.target.value)}
-      />
+      {/* Search + Refresh */}
+      <div className="flex items-center gap-2">
+        <Input
+          className="flex-1"
+          placeholder="Search customer, vehicle, or address..."
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+        <Button
+          size="md"
+          variant="secondary"
+          icon="refresh"
+          aria-label="Refresh jobs"
+          title="Refresh jobs"
+          onClick={() => refetch()}
+          disabled={!isOnline}
+        />
+      </div>
 
       {segment === 'solar' ? (
         <StaffSolarVisitsPanel />
@@ -763,15 +777,15 @@ export default function JobsPage() {
               const telHref = safeTelHref(job.customerPhone || job.customerNumber || job.phone);
 
               const badgeLabel = syncFailed
-                ? 'Sync failed'
+                ? 'Needs attention'
                 : syncWaiting
-                ? 'Waiting for sync'
+                ? 'Pending send'
                 : isStopped
-                ? 'Stopped'
+                ? 'Paused'
                 : isCarMissing
                 ? 'Car Not Present'
                 : isDone
-                ? 'Server confirmed'
+                ? 'Saved'
                 : 'Pending';
 
               const badgeTone = syncFailed
@@ -826,7 +840,7 @@ export default function JobsPage() {
                   {syncFailed && (
                     <div role="alert" className="mt-2.5 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-2">
                       <div className="font-semibold">
-                        Photo/job sync failed: {queued.lastError || 'Server rejected this submission.'}
+                        Update could not be saved: {queued.lastError || 'Please try again.'}
                       </div>
                       <div className="flex gap-2">
                         <Button
@@ -836,7 +850,7 @@ export default function JobsPage() {
                           disabled={!isOnline}
                           onClick={() => retryItem(queued.clientMutationId)}
                         >
-                          Retry Sync
+                          Try Again
                         </Button>
                         <Button
                           size="sm"
@@ -860,14 +874,14 @@ export default function JobsPage() {
                       onClick={() => openDccModal(job)}
                     >
                       {isStopped
-                        ? 'Service Stopped'
+                        ? 'Service Paused'
                         : syncWaiting
-                        ? 'Queued for Sync'
+                        ? 'Pending Send'
                         : isDone
                         ? 'Completed'
                         : syncFailed
-                        ? 'Retake & Save Proof'
-                        : 'Capture Proof'}
+                        ? 'Retake & Save'
+                        : 'Complete Stop'}
                     </Button>
                     {(proofPhotoUrl || job.vehiclePhotoUrl) && (
                       <Button
@@ -945,7 +959,15 @@ export default function JobsPage() {
                     </div>
                   </div>
                   <StatusBadge
-                    label={syncFailed ? 'Sync failed' : syncWaiting ? 'Waiting for sync' : st}
+                    label={
+                      syncFailed
+                        ? 'Needs attention'
+                        : syncWaiting
+                        ? 'Pending send'
+                        : st === 'enrolled'
+                        ? 'Accepted'
+                        : st.replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase())
+                    }
                     tone={
                       syncFailed
                         ? 'danger'
@@ -977,7 +999,7 @@ export default function JobsPage() {
                 {syncFailed && (
                   <div role="alert" className="mt-2.5 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-2">
                     <div className="font-semibold">
-                      Sync failed: {queued.lastError || 'Server rejected this completion.'}
+                      Update could not be saved: {queued.lastError || 'Please try again.'}
                     </div>
                     <div className="flex gap-2">
                       <Button
@@ -987,7 +1009,7 @@ export default function JobsPage() {
                         disabled={!isOnline}
                         onClick={() => retryItem(queued.clientMutationId)}
                       >
-                        Retry Sync
+                        Try Again
                       </Button>
                       <Button
                         size="sm"
@@ -1109,7 +1131,7 @@ export default function JobsPage() {
               loading={Boolean(busyJobId)}
               disabled={dccPhotoProcessing}
             >
-              {isOnline ? 'Confirm & Save' : 'Save Offline'}
+              {isOnline ? 'Confirm & Save' : 'Save on Phone'}
             </Button>
           </>
         }
@@ -1220,7 +1242,7 @@ export default function JobsPage() {
               loading={Boolean(busyJobId)}
               disabled={specialPhotoProcessing || specialPhoto2Processing}
             >
-              {isOnline ? 'Upload & Complete' : 'Queue Offline'}
+              {isOnline ? 'Complete Job' : 'Save on Phone'}
             </Button>
           </>
         }

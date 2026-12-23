@@ -125,11 +125,11 @@ export default function AttendancePage() {
       setPhoto(null);
       setFormError('');
       if (outcome.syncState === 'server_confirmed') {
-        toast.success(mode === 'checkin' ? 'Check-in confirmed by server!' : 'Check-out confirmed by server!');
+        toast.success(mode === 'checkin' ? 'Check-in saved!' : 'Check-out saved!');
         queryClient.invalidateQueries({ queryKey: ['staff-attendance'] });
         queryClient.invalidateQueries({ queryKey: ['staff-today-v1'] });
       } else {
-        toast.info('Offline: Attendance punch saved locally and queued for sync.');
+        toast.info('Saved on phone. Will send when connected.');
       }
     } catch (/** @type {any} */ err) {
       setFormError(err?.message || 'Attendance punch failed. Photo or network error — please retry.');
@@ -180,17 +180,17 @@ export default function AttendancePage() {
     <div className="space-y-4">
       <Card
         title="Today's Attendance"
-        subtitle={`IST Date: ${formatIstDateDisplay(todayDate)}`}
+        subtitle={`Date: ${formatIstDateDisplay(todayDate)}`}
         actions={
           <StatusBadge
             label={
               isCheckedOut
                 ? pendingCheckout
-                  ? 'Checked Out (Queued)'
+                  ? 'Checked Out (Pending)'
                   : 'Checked Out'
                 : isCheckedIn
                 ? pendingCheckin
-                  ? 'Checked In (Queued)'
+                  ? 'Checked In (Pending)'
                   : 'Checked In'
                 : 'Not Checked In'
             }
@@ -200,9 +200,9 @@ export default function AttendancePage() {
       >
         {attQuery.isError && (
           <div role="alert" className="mb-3 p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-2">
-            <span>Unable to verify attendance status with server ({attQuery.error?.message || 'Offline/DB unavailable'}).</span>
+            <span>Could not refresh attendance status ({attQuery.error?.message || 'Offline'}).</span>
             <Button size="sm" variant="secondary" onClick={() => attQuery.refetch()}>
-              Retry
+              Try Again
             </Button>
           </div>
         )}
@@ -211,13 +211,13 @@ export default function AttendancePage() {
           <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
             <div className="text-slate-500">Check-In Time</div>
             <div className="text-sm font-bold text-slate-900 mt-1">
-              {record?.checkin_at ? formatIstTime(record.checkin_at) : pendingCheckin ? 'Waiting for sync' : '—'}
+              {record?.checkin_at ? formatIstTime(record.checkin_at) : pendingCheckin ? 'Pending send' : '—'}
             </div>
           </div>
           <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
             <div className="text-slate-500">Check-Out Time</div>
             <div className="text-sm font-bold text-slate-900 mt-1">
-              {record?.checkout_at ? formatIstTime(record.checkout_at) : pendingCheckout ? 'Waiting for sync' : '—'}
+              {record?.checkout_at ? formatIstTime(record.checkout_at) : pendingCheckout ? 'Pending send' : '—'}
             </div>
           </div>
         </div>
@@ -256,14 +256,14 @@ export default function AttendancePage() {
         {failedPunchItem && (
           <div role="alert" className="mt-3 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-2">
             <div className="font-semibold">
-              Previous {failedPunchItem.label} failed to sync: {failedPunchItem.lastError || 'Rejected by server.'}
+              {failedPunchItem.label} could not be saved: {failedPunchItem.lastError || 'Please try again.'}
             </div>
             <div className="flex gap-2">
               <Button size="sm" variant="secondary" loading={syncing} disabled={!isOnline} onClick={() => retryItem(failedPunchItem.clientMutationId)}>
-                Retry Sync
+                Try Again
               </Button>
               <Button size="sm" variant="ghost" onClick={() => dismissFailedItem(failedPunchItem.clientMutationId)}>
-                Dismiss
+                Remove
               </Button>
             </div>
           </div>
@@ -272,8 +272,8 @@ export default function AttendancePage() {
 
       {(!isCheckedIn || !isCheckedOut) && (
         <Card
-          title={!isCheckedIn ? 'Check-In Gate' : 'Shift Check-Out'}
-          subtitle="Attendance is independent of job completion. Selfie photo required."
+          title={!isCheckedIn ? 'Daily Check-In' : 'Daily Check-Out'}
+          subtitle="Take a quick selfie to record your attendance."
         >
           <div className="space-y-3">
             {formError && (
@@ -307,10 +307,10 @@ export default function AttendancePage() {
               {!isCheckedIn
                 ? isOnline
                   ? 'Submit Check-In'
-                  : 'Save Check-In Offline'
+                  : 'Save Check-In on Phone'
                 : isOnline
                 ? 'Submit Check-Out'
-                : 'Save Check-Out Offline'}
+                : 'Save Check-Out on Phone'}
             </Button>
           </div>
         </Card>
@@ -342,14 +342,14 @@ export default function AttendancePage() {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <DatePicker
-              label="Start Date (IST)"
+              label="Start Date"
               required
               compact
               value={leaveStartDate}
               onChange={(val) => setLeaveStartDate(val)}
             />
             <DatePicker
-              label="End Date (IST)"
+              label="End Date"
               required
               compact
               minDate={leaveStartDate}

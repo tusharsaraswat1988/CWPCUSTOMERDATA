@@ -114,14 +114,14 @@ export function SyncProvider({ children }) {
             await updateSyncItem(item.clientMutationId, {
               syncStatus: 'waiting_sync',
               attempts: (item.attempts || 0) + 1,
-              lastError: isTransientServerError(err) ? `Server temporarily unavailable (HTTP ${err.status}). Will retry.` : null,
+              lastError: isTransientServerError(err) ? 'Service temporarily busy. Will try again automatically.' : null,
             });
             break;
           }
           if (err?.unauthorized || Number(err?.status) === 401) {
             await updateSyncItem(item.clientMutationId, {
               syncStatus: 'waiting_sync',
-              lastError: 'Session expired. Sign in again to sync.',
+              lastError: 'Please sign in again to send pending updates.',
             });
             break;
           }
@@ -129,7 +129,7 @@ export function SyncProvider({ children }) {
           await updateSyncItem(item.clientMutationId, {
             syncStatus: 'sync_failed',
             attempts: (item.attempts || 0) + 1,
-            lastError: err.message || 'Sync error.',
+            lastError: err.message || 'Update could not be saved.',
           });
         }
       }
@@ -163,7 +163,7 @@ export function SyncProvider({ children }) {
               await updateSyncItem(item.clientMutationId, {
                 syncStatus: 'sync_failed',
                 attempts: (item.attempts || 0) + 1,
-                lastError: match?.error || 'Server rejected completion during sync.',
+                lastError: match?.error || 'Update could not be saved.',
               });
             }
           }
@@ -173,14 +173,14 @@ export function SyncProvider({ children }) {
               await updateSyncItem(item.clientMutationId, {
                 syncStatus: 'waiting_sync',
                 attempts: (item.attempts || 0) + 1,
-                lastError: isTransientServerError(batchErr) ? `Server temporarily unavailable (HTTP ${batchErr.status}). Will retry.` : null,
+                lastError: isTransientServerError(batchErr) ? 'Service temporarily busy. Will try again automatically.' : null,
               });
             }
           } else if (batchErr?.unauthorized || Number(batchErr?.status) === 401) {
             for (const item of batchItems) {
               await updateSyncItem(item.clientMutationId, {
                 syncStatus: 'waiting_sync',
-                lastError: 'Session expired. Sign in again to sync.',
+                lastError: 'Please sign in again to send pending updates.',
               });
             }
           } else {
@@ -189,7 +189,7 @@ export function SyncProvider({ children }) {
               await updateSyncItem(item.clientMutationId, {
                 syncStatus: 'sync_failed',
                 attempts: (item.attempts || 0) + 1,
-                lastError: batchErr.message || 'Batch sync failed.',
+                lastError: batchErr.message || 'Update could not be saved.',
               });
             }
           }

@@ -304,7 +304,7 @@ export function Dialog({ open, onClose = undefined, title = '', subtitle = '', e
           disabled={busy}
           onClick={() => !busy && onClose?.()}
           aria-label="Close"
-          className="p-1 rounded-full text-slate-300 hover:text-white cursor-pointer disabled:opacity-40"
+          className="min-w-11 min-h-11 inline-flex items-center justify-center rounded-full text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer disabled:opacity-40 -mr-2 -my-1"
         >
           <span className="material-symbols-outlined">close</span>
         </button>

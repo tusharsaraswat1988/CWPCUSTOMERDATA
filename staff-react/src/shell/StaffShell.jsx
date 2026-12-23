@@ -43,14 +43,14 @@ export function StaffShell({ children }) {
               <StatusBadge
                 label={
                   syncing
-                    ? 'Syncing...'
+                    ? 'Sending...'
                     : !isOnline
                     ? `Offline${pendingCount ? ` (${pendingCount})` : ''}`
                     : failedCount > 0
-                    ? `${failedCount} Failed`
+                    ? `${failedCount} Need attention`
                     : pendingCount > 0
-                    ? `${pendingCount} Queued`
-                    : 'Online'
+                    ? `${pendingCount} Pending`
+                    : 'Connected'
                 }
                 tone={
                   !isOnline
@@ -82,10 +82,10 @@ export function StaffShell({ children }) {
           <div className="max-w-lg mx-auto flex items-center justify-between gap-2">
             <span>
               {!isOnline
-                ? 'You are offline. Completed stops and attendance are saved locally in IndexedDB.'
+                ? 'You are offline. Completed stops and attendance are saved on this phone and will send when connected.'
                 : failedCount > 0
-                ? `${failedCount} queued action(s) failed server validation.`
-                : `${pendingCount} action(s) waiting for server sync.`}
+                ? `${failedCount} update(s) could not be saved. Review and try again.`
+                : `${pendingCount} pending update(s) waiting to send.`}
             </span>
             {isOnline && pendingCount > 0 && (
               <button
@@ -94,7 +94,7 @@ export function StaffShell({ children }) {
                 disabled={syncing}
                 className="min-h-11 inline-flex items-center px-2 font-bold text-blue-700 underline shrink-0 cursor-pointer"
               >
-                {syncing ? 'Syncing…' : 'Sync Now'}
+                {syncing ? 'Sending…' : 'Sync Now'}
               </button>
             )}
           </div>
