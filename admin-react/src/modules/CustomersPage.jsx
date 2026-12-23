@@ -281,24 +281,15 @@ export default function CustomersPage() {
             View
           </Button>
           {canWrite && (
-            <>
-              <Button
-                size="sm"
-                variant="secondary"
-                icon="edit"
-                aria-label={`Edit ${c.customerName || c.name}`}
-                onClick={() => setFormDialog({ open: true, mode: 'edit', customer: c })}
-              >
-                Edit
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                icon="inventory_2"
-                aria-label={`Archive or toggle status for ${c.customerName || c.name}`}
-                onClick={() => setArchiveDialog({ open: true, customer: c, mode: 'toggle' })}
-              />
-            </>
+            <Button
+              size="sm"
+              variant="secondary"
+              icon="edit"
+              aria-label={`Edit ${c.customerName || c.name}`}
+              onClick={() => setFormDialog({ open: true, mode: 'edit', customer: c })}
+            >
+              Edit
+            </Button>
           )}
         </div>
       ),
