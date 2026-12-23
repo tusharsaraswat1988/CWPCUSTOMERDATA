@@ -1,5 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AppIcon, Button, Dialog, Input, Select, StatusBadge, Textarea } from '../components/ui';
+import {
+  CustomerAddressForm,
+  createEmptyAddressDraft,
+  draftToLocationPayload,
+  validateAddressDraft,
+} from '../components/CustomerAddressForm';
 import { restRequest as getV1 } from '../lib/apiClient';
 import { useAuth } from '../lib/authContext';
 
@@ -38,12 +44,11 @@ function emptyVehicle() {
 }
 
 function emptyExtraLocation() {
-  return {
-    label: 'Office',
-    addressText: '',
-    parkingDetails: '',
-    googleMapsUrl: '',
-  };
+  return createEmptyAddressDraft({
+    identityPreset: 'Office',
+    addressType: 'commercial',
+    isPrimary: false,
+  });
 }
 
 export function CustomerFormDialog({
@@ -67,11 +72,9 @@ export function CustomerFormDialog({
   const [cityId, setCityId] = useState('');
   const [zoneId, setZoneId] = useState('');
 
-  const [primaryLabel, setPrimaryLabel] = useState('Home');
-  const [primaryAddress, setPrimaryAddress] = useState('');
-  const [primaryParking, setPrimaryParking] = useState('');
-  const [primaryMapsUrl, setPrimaryMapsUrl] = useState('');
+  const [primaryLocationDraft, setPrimaryLocationDraft] = useState(() => createEmptyAddressDraft({ isPrimary: true }));
   const [extraLocations, setExtraLocations] = useState([]);
+  const [showAddressErrors, setShowAddressErrors] = useState(false);
 
   const [showVehicles, setShowVehicles] = useState(false);
   const [initialVehicles, setInitialVehicles] = useState([]);
@@ -103,11 +106,9 @@ export function CustomerFormDialog({
       setBusinessUnitId(initialCustomer.businessUnitId || initialCustomer.business_unit_id || '');
       setCityId(initialCustomer.cityId || initialCustomer.city_id || '');
       setZoneId(initialCustomer.zoneId || initialCustomer.zone_id || '');
-      setPrimaryLabel('Home');
-      setPrimaryAddress('');
-      setPrimaryParking('');
-      setPrimaryMapsUrl('');
+      setPrimaryLocationDraft(createEmptyAddressDraft({ isPrimary: true }));
       setExtraLocations([]);
+      setShowAddressErrors(false);
       setShowVehicles(false);
       setInitialVehicles([]);
     } else {
@@ -121,11 +122,9 @@ export function CustomerFormDialog({
       setBusinessUnitId(defaultBu);
       setCityId(defaultCity);
       setZoneId('');
-      setPrimaryLabel('Home');
-      setPrimaryAddress('');
-      setPrimaryParking('');
-      setPrimaryMapsUrl('');
+      setPrimaryLocationDraft(createEmptyAddressDraft({ isPrimary: true }));
       setExtraLocations([]);
+      setShowAddressErrors(false);
       setShowVehicles(false);
       setInitialVehicles([]);
     }
@@ -287,9 +286,20 @@ export function CustomerFormDialog({
       setError('Please enter a valid 10-digit Indian mobile number (starting with 6, 7, 8, or 9).');
       return;
     }
-    if (!isEdit && !primaryAddress.trim()) {
-      setError('Primary service address is required.');
-      return;
+    if (!isEdit) {
+      setShowAddressErrors(true);
+      const primaryErrs = validateAddressDraft(primaryLocationDraft);
+      if (Object.keys(primaryErrs).length > 0) {
+        setError(Object.values(primaryErrs)[0]);
+        return;
+      }
+      for (let i = 0; i < extraLocations.length; i++) {
+        const extraErrs = validateAddressDraft(extraLocations[i]);
+        if (Object.keys(extraErrs).length > 0) {
+          setError(`Additional Location #${i + 2}: ${Object.values(extraErrs)[0]}`);
+          return;
+        }
+      }
     }
     if (email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
       setError('Please enter a valid email address.');
@@ -332,26 +342,18 @@ export function CustomerFormDialog({
         onSaved?.(initialCustomer.id, { mode: 'edit', customerName: trimmedName });
       } else {
         const locations = [
-          {
-            label: primaryLabel || 'Home',
-            addressText: primaryAddress.trim(),
-            parkingDetails: primaryParking.trim() || null,
-            googleMapsUrl: primaryMapsUrl.trim() || null,
+          draftToLocationPayload(primaryLocationDraft, {
             cityId: cityId || null,
             zoneId: zoneId || null,
             isPrimary: true,
-          },
-          ...extraLocations
-            .filter((l) => String(l.addressText || '').trim())
-            .map((l) => ({
-              label: l.label || 'Other',
-              addressText: String(l.addressText).trim(),
-              parkingDetails: String(l.parkingDetails || '').trim() || null,
-              googleMapsUrl: String(l.googleMapsUrl || '').trim() || null,
+          }),
+          ...extraLocations.map((l) =>
+            draftToLocationPayload(l, {
               cityId: cityId || null,
               zoneId: zoneId || null,
               isPrimary: false,
-            })),
+            })
+          ),
         ];
 
         const cleanedVehicles = initialVehicles
@@ -569,95 +571,47 @@ export function CustomerFormDialog({
 
             <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-700">Primary Location</span>
-                <Select
-                  aria-label="Primary Location Label"
-                  value={primaryLabel}
-                  onChange={(e) => {
-                    markDirty();
-                    setPrimaryLabel(e.target.value);
-                  }}
-                  options={LOCATION_LABELS}
-                  className="w-36"
-                />
+                <span className="text-xs font-semibold text-slate-700">Primary Service Address</span>
+                <StatusBadge label="Primary" tone="success" dot />
               </div>
 
-              <Input
-                label="Primary Service Address"
-                required
-                placeholder="House / Flat No., Society, Sector, Landmark"
-                value={primaryAddress}
-                onChange={(e) => {
+              <CustomerAddressForm
+                value={primaryLocationDraft}
+                onChange={(nextDraft) => {
                   markDirty();
-                  setPrimaryAddress(e.target.value);
+                  setPrimaryLocationDraft(nextDraft);
                 }}
+                errors={validateAddressDraft(primaryLocationDraft)}
+                showErrors={showAddressErrors}
+                disabled={submitting}
               />
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <Input
-                  label="Google Maps Link (optional)"
-                  type="url"
-                  placeholder="https://maps.google.com/..."
-                  value={primaryMapsUrl}
-                  onChange={(e) => {
-                    markDirty();
-                    setPrimaryMapsUrl(e.target.value);
-                  }}
-                />
-                <Input
-                  label="Parking / Access Instructions (optional)"
-                  placeholder="e.g. Gate 2 basement pillar B14"
-                  value={primaryParking}
-                  onChange={(e) => {
-                    markDirty();
-                    setPrimaryParking(e.target.value);
-                  }}
-                />
-              </div>
             </div>
 
             {extraLocations.map((loc, idx) => (
               <div key={idx} className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-slate-700">Additional Location #{idx + 2}</span>
-                  <div className="flex items-center gap-2">
-                    <Select
-                      aria-label={`Location ${idx + 2} Label`}
-                      value={loc.label}
-                      onChange={(e) => handleUpdateExtraLocation(idx, 'label', e.target.value)}
-                      options={LOCATION_LABELS}
-                      className="w-32"
-                    />
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      icon="delete"
-                      onClick={() => handleRemoveExtraLocation(idx)}
-                      aria-label={`Remove location ${idx + 2}`}
-                    >
-                      Remove
-                    </Button>
-                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    icon="delete"
+                    onClick={() => handleRemoveExtraLocation(idx)}
+                    aria-label={`Remove location ${idx + 2}`}
+                  >
+                    Remove
+                  </Button>
                 </div>
-                <Input
-                  label="Address"
-                  placeholder="Secondary residence, workplace, or site address"
-                  value={loc.addressText}
-                  onChange={(e) => handleUpdateExtraLocation(idx, 'addressText', e.target.value)}
+                <CustomerAddressForm
+                  value={loc}
+                  onChange={(nextDraft) => {
+                    markDirty();
+                    setExtraLocations((prev) => prev.map((item, i) => (i === idx ? nextDraft : item)));
+                  }}
+                  errors={validateAddressDraft(loc)}
+                  showErrors={showAddressErrors}
+                  disabled={submitting}
                 />
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <Input
-                    label="Google Maps Link (optional)"
-                    value={loc.googleMapsUrl}
-                    onChange={(e) => handleUpdateExtraLocation(idx, 'googleMapsUrl', e.target.value)}
-                  />
-                  <Input
-                    label="Parking / Access Instructions (optional)"
-                    value={loc.parkingDetails}
-                    onChange={(e) => handleUpdateExtraLocation(idx, 'parkingDetails', e.target.value)}
-                  />
-                </div>
               </div>
             ))}
           </section>
@@ -800,7 +754,7 @@ export function CustomerFormDialog({
           </div>
           {!isEdit && (
             <p className="text-slate-600">
-              Saving will persist {name.trim() || 'this customer'} with {1 + extraLocations.filter((l) => l.addressText.trim()).length} location(s) and {initialVehicles.length} vehicle(s). No booking, package purchase, entitlement, staff, or route assignment is created here.
+              Saving will persist {name.trim() || 'this customer'} with {1 + extraLocations.filter((l) => String(l.houseUnitDetails || l.locality || '').trim()).length} location(s) and {initialVehicles.length} vehicle(s). No booking, package purchase, entitlement, staff, or route assignment is created here.
             </p>
           )}
         </section>

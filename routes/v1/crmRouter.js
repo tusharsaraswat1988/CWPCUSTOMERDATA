@@ -6,6 +6,7 @@ const defaultCrmService = require('../../services/crmService');
 const orgScopeService = require('../../services/orgScopeService');
 const defaultDb = require('../../db');
 const { normalizeIndianMobile, isValidIndianMobile } = require('../../utils/phoneUtils');
+const addressFoundationService = require('../../services/addressFoundationService');
 
 function filterRecordsByScope(scope, records) {
   if (!Array.isArray(records)) return [];
@@ -471,7 +472,58 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
     ]);
     return sendSuccess(res, {
       persistenceMode: 'postgresql',
-      profile: { viewOnly: true, customer, addresses, vehicles, solarInstallations, bookings, serviceJobs, consumables, contracts, entitlements }
+      profile: {
+        viewOnly: true,
+        customer,
+        addresses: (addresses || []).map(addressFoundationService.formatLocationRecord),
+        vehicles,
+        solarInstallations,
+        bookings,
+        serviceJobs,
+        consumables,
+        contracts,
+        entitlements
+      }
+    });
+  }
+
+  // GET /api/v1/crm/locations/config
+  if (method === 'GET' && subPath === '/locations/config') {
+    orgScopeService.assertPermission(scope, 'crm.customers.read');
+    return sendSuccess(res, {
+      identities: addressFoundationService.ADDRESS_IDENTITIES,
+      addressTypes: addressFoundationService.ADDRESS_TYPES,
+      pinCodeRequired: false
+    });
+  }
+
+  // GET /api/v1/crm/locations/localities
+  if (method === 'GET' && subPath === '/locations/localities') {
+    orgScopeService.assertPermission(scope, 'crm.customers.read');
+    const q = urlObj.searchParams.get('q') || '';
+    const limit = urlObj.searchParams.get('limit') || 20;
+    const localities = await repos.serviceLocations.listLocalitySuggestions(q, { limit });
+    return sendSuccess(res, { localities });
+  }
+
+  // GET /api/v1/crm/customers/:id/locations
+  const custLocListMatch = subPath.match(/^\/customers\/([^/]+)\/locations$/);
+  if (method === 'GET' && custLocListMatch) {
+    const customerId = decodeURIComponent(custLocListMatch[1]);
+    if (authContext.actorType === 'customer' || scope.role === 'customer') {
+      orgScopeService.assertPermission(scope, 'portal.self.read', { customerId });
+      if (String(scope.customerId) !== String(customerId)) {
+        return sendError(res, 'Forbidden: Cannot access another customer locations', 403, 'SCOPE_DENIED');
+      }
+    } else {
+      orgScopeService.assertPermission(scope, 'crm.customers.read');
+      const existingCust = await repos.customers.findById(customerId);
+      if (!existingCust) return sendError(res, 'Customer not found', 404, 'CUSTOMER_NOT_FOUND');
+      await assertTargetCustomerScope(scope, 'crm.customers.read', customerId, repos);
+    }
+    const locations = await repos.serviceLocations.findByCustomerId(customerId);
+    return sendSuccess(res, {
+      locations: (locations || []).map(addressFoundationService.formatLocationRecord)
     });
   }
 
@@ -495,37 +547,113 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
     const cust = customerId ? await repos.customers.findById(customerId) : null;
     if (!cust) return sendError(res, 'Customer not found', 404, 'NOT_FOUND');
     await assertTargetCustomerScope(scope, 'crm.customers.write', cust.id, repos);
-    const addressText = String(d.addressText || d.address_text || '').trim();
+
     const locId = d.locationId || d.id || null;
-    if (!addressText && !locId) return sendError(res, 'addressText is required', 400, 'VALIDATION_ERROR');
+    if (locId) {
+      const existingLoc = await repos.serviceLocations.findById(locId);
+      if (!existingLoc) return sendError(res, 'Location not found', 404, 'NOT_FOUND');
+      if (String(existingLoc.customer_id) !== String(cust.id)) {
+        return sendError(res, 'Forbidden: Location does not belong to target customer', 403, 'SCOPE_DENIED');
+      }
+      // Primary-only toggle without re-submitting full address fields
+      const isPrimaryToggleOnly = d.isPrimary !== undefined &&
+        d.label === undefined && d.addressType === undefined && d.address_type === undefined &&
+        d.houseUnitDetails === undefined && d.house_unit_details === undefined &&
+        d.locality === undefined && d.addressText === undefined && d.address_text === undefined;
+      if (isPrimaryToggleOnly) {
+        const updated = await repos.serviceLocations.setPrimary(cust.id, existingLoc.id);
+        deps.invalidateLiveCustomersCache?.();
+        return sendSuccess(res, { location: addressFoundationService.formatLocationRecord(updated) });
+      }
+    }
+
+    const hasStructuredSignal = Boolean(
+      d.addressVersion === 'v1' ||
+      d.addressType !== undefined || d.address_type !== undefined ||
+      d.houseUnitDetails !== undefined || d.house_unit_details !== undefined ||
+      d.locality !== undefined ||
+      d.buildingSociety !== undefined || d.building_society !== undefined ||
+      d.streetRoad !== undefined || d.street_road !== undefined ||
+      d.landmark !== undefined ||
+      d.gateEntryInstructions !== undefined || d.gate_entry_instructions !== undefined ||
+      d.addressNotes !== undefined || d.address_notes !== undefined ||
+      d.onsiteContactName !== undefined || d.onsite_contact_name !== undefined ||
+      d.onsiteContactMobile !== undefined || d.onsite_contact_mobile !== undefined
+    );
+    const hasLegacyText = Boolean(String(d.addressText || d.address_text || '').trim());
+    const allowLegacyFallback = !hasStructuredSignal && hasLegacyText && d.addressVersion !== 'v1';
+
+    const validation = addressFoundationService.validateStructuredAddress(d, { allowLegacyFallback });
+    if (!validation.valid) {
+      return sendError(res, validation.message, 400, 'VALIDATION_ERROR', { errors: validation.errors });
+    }
+    const vData = validation.data;
+
     let location = null;
     if (locId) {
       location = await repos.serviceLocations.updateLocation(locId, {
-        label: d.label,
-        addressText: addressText || undefined,
+        label: vData.label,
+        locationName: vData.locationName,
+        addressType: vData.addressType,
+        addressText: vData.addressText,
         addressTextHi: d.addressTextHi !== undefined ? d.addressTextHi : d.address_text_hi,
-        parkingDetails: d.parkingDetails !== undefined ? d.parkingDetails : d.parking_details,
-        googleMapsUrl: d.googleMapsUrl !== undefined ? d.googleMapsUrl : d.google_maps_url,
-        latitude: d.latitude,
-        longitude: d.longitude,
-        cityId: d.cityId !== undefined ? d.cityId : d.city_id,
-        zoneId: d.zoneId !== undefined ? d.zoneId : d.zone_id,
+        houseUnitDetails: vData.houseUnitDetails,
+        locality: vData.locality,
+        buildingSociety: vData.buildingSociety,
+        streetRoad: vData.streetRoad,
+        landmark: vData.landmark,
+        gateEntryInstructions: vData.gateEntryInstructions,
+        addressNotes: vData.addressNotes,
+        onsiteContactName: vData.onsiteContactName,
+        onsiteContactMobile: vData.onsiteContactMobile,
+        needsAddressReview: vData.needsAddressReview,
+        parkingDetails: vData.parkingDetails,
+        googleMapsUrl: vData.googleMapsUrl,
+        latitude: vData.latitude,
+        longitude: vData.longitude,
+        cityId: vData.cityId !== undefined ? vData.cityId : undefined,
+        zoneId: vData.zoneId !== undefined ? vData.zoneId : undefined,
         isPrimary: d.isPrimary ?? d.is_primary
       });
       if (!location) return sendError(res, 'Location not found', 404, 'NOT_FOUND');
     } else {
+      if (vData.houseUnitDetails && vData.locality) {
+        const dup = await repos.serviceLocations.findDuplicateLocation({
+          customerId: cust.id,
+          label: vData.label,
+          addressType: vData.addressType,
+          houseUnitDetails: vData.houseUnitDetails,
+          locality: vData.locality
+        });
+        if (dup) {
+          return sendError(res, 'An identical active address already exists for this customer.', 409, 'DUPLICATE_LOCATION');
+        }
+      }
       location = await repos.serviceLocations.createLocation({
         customerId: cust.id,
-        label: d.label || 'Primary',
-        addressText,
+        label: vData.label,
+        locationName: vData.locationName,
+        addressType: vData.addressType,
+        addressText: vData.addressText,
         addressTextHi: d.addressTextHi || d.address_text_hi || null,
-        parkingDetails: d.parkingDetails || d.parking_details || null,
-        googleMapsUrl: d.googleMapsUrl || d.google_maps_url || null,
-        latitude: d.latitude ?? null,
-        longitude: d.longitude ?? null,
-        cityId: d.cityId || d.city_id || cust.city_id || null,
-        zoneId: d.zoneId || d.zone_id || cust.zone_id || null,
-        isPrimary: Boolean(d.isPrimary ?? d.is_primary)
+        houseUnitDetails: vData.houseUnitDetails,
+        locality: vData.locality,
+        buildingSociety: vData.buildingSociety,
+        streetRoad: vData.streetRoad,
+        landmark: vData.landmark,
+        gateEntryInstructions: vData.gateEntryInstructions,
+        addressNotes: vData.addressNotes,
+        onsiteContactName: vData.onsiteContactName,
+        onsiteContactMobile: vData.onsiteContactMobile,
+        legacyAddressText: vData.legacyAddressText,
+        needsAddressReview: vData.needsAddressReview,
+        parkingDetails: vData.parkingDetails,
+        googleMapsUrl: vData.googleMapsUrl,
+        latitude: vData.latitude,
+        longitude: vData.longitude,
+        cityId: vData.cityId || cust.city_id || null,
+        zoneId: vData.zoneId || cust.zone_id || null,
+        isPrimary: vData.isPrimary
       });
     }
     await repos.auditLogs.logChange({
@@ -534,10 +662,16 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
       action: locId ? 'LOCATION_UPDATED' : 'LOCATION_ADDED',
       changedBy: actorName,
       oldValues: null,
-      newValues: { locationId: location.id, label: location.label, addressText: location.address_text }
+      newValues: {
+        locationId: location.id,
+        label: location.label,
+        addressType: location.address_type,
+        locality: location.locality,
+        addressText: location.address_text
+      }
     }).catch(() => null);
     deps.invalidateLiveCustomersCache?.();
-    return sendSuccess(res, { location });
+    return sendSuccess(res, { location: addressFoundationService.formatLocationRecord(location) });
   }
 
   // DELETE /api/v1/crm/locations/:id

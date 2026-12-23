@@ -7,6 +7,7 @@
 
 const db = require('../db/index');
 const repos = require('../db/repositories/index');
+const addressFoundationService = require('./addressFoundationService');
 const authService = require('./authService');
 const indicService = require('./indicTransliterateService');
 const bilingualSearchService = require('./bilingualSearchService');
@@ -581,8 +582,21 @@ async function hydrateCustomerRows(customers, { category = null, staffId = null 
       locations: locs.map(l => ({
         id: l.id,
         customerId: l.customer_id,
-        locationName: l.location_name || (l.address_type ? l.address_type.charAt(0).toUpperCase() + l.address_type.slice(1) : 'Home'),
+        label: l.label || l.location_name || 'Home',
+        locationName: l.location_name || l.label || (l.address_type ? l.address_type.charAt(0).toUpperCase() + l.address_type.slice(1) : 'Home'),
         addressType: l.address_type || 'primary',
+        addressTypeLabel: addressFoundationService.getAddressTypeLabel(l.address_type),
+        houseUnitDetails: l.house_unit_details || null,
+        buildingSociety: l.building_society || null,
+        streetRoad: l.street_road || null,
+        locality: l.locality || null,
+        landmark: l.landmark || null,
+        gateEntryInstructions: l.gate_entry_instructions || null,
+        addressNotes: l.address_notes || null,
+        onsiteContactName: l.onsite_contact_name || null,
+        onsiteContactMobile: l.onsite_contact_mobile || null,
+        legacyAddressText: l.legacy_address_text || null,
+        needsAddressReview: Boolean(l.needs_address_review || (!l.house_unit_details && !l.locality && l.address_text)),
         addressText: l.address_text || '',
         addressTextHi: l.address_text_hi || '',
         googleMapsUrl: l.google_maps_url || '',
@@ -939,7 +953,9 @@ async function saveCustomer(custData, adminUser = 'admin') {
     const carMake = (custData.carMake || custData.car_make || '').trim() || null;
     const carColor = (custData.carColor || custData.car_color || '').trim() || null;
 
-    const incomingLocations = Array.isArray(custData.locations) ? custData.locations.filter(l => l && (l.addressText || l.address)) : [];
+    const incomingLocations = Array.isArray(custData.locations)
+      ? custData.locations.filter(l => l && (l.addressText || l.address || l.houseUnitDetails || l.house_unit_details || l.locality))
+      : [];
     const willHaveLocation = incomingLocations.length > 0 || Boolean(addr);
     const assetStoredInSolar = isSolarCustomer && willHaveLocation && (incomingSolarsRaw.length > 0 || (customerPanelCount && customerPanelCount > 0));
     const assetStoredInVehicle = !isSolarCustomer && willHaveLocation && Boolean(rawAssetText || (Array.isArray(custData.vehicles) && custData.vehicles.length > 0));
@@ -991,16 +1007,38 @@ async function saveCustomer(custData, adminUser = 'admin') {
       for (let idx = 0; idx < incomingLocations.length; idx++) {
         const item = incomingLocations[idx];
         const isPrim = hasExplicitPrimary ? Boolean(item.isPrimary || item.is_primary) : (idx === 0);
-        const lName = (item.label || item.locationName || item.name || item.addressType || (isPrim ? 'Home' : `Location ${idx + 1}`)).trim();
-        const aType = (item.addressType || (isPrim ? 'primary' : 'other')).trim().toLowerCase();
-        const aText = (item.addressText || item.address || '').trim();
+        const hasStructuredSignal = Boolean(
+          item.addressVersion === 'v1' ||
+          item.houseUnitDetails !== undefined || item.house_unit_details !== undefined ||
+          item.locality !== undefined ||
+          item.addressType !== undefined || item.address_type !== undefined
+        );
+        const hasLegacyText = Boolean((item.addressText || item.address || '').trim());
+        const allowLegacyFallback = !hasStructuredSignal && hasLegacyText && item.addressVersion !== 'v1';
+
+        const validation = addressFoundationService.validateStructuredAddress(
+          {
+            ...item,
+            label: item.label || item.locationName || item.name || (isPrim ? 'Home' : `Location ${idx + 1}`),
+            isPrimary: isPrim
+          },
+          { allowLegacyFallback }
+        );
+        if (!validation.valid) {
+          const err = new Error(validation.message || 'Invalid service address');
+          err.statusCode = 400;
+          throw err;
+        }
+        const vData = validation.data;
+
+        const aText = vData.addressText;
         let aHi = (item.addressTextHi || item.addressHi || '').trim() || null;
         if (!aHi && aText) {
           try { aHi = await indicService.transliterateAddress(aText); } catch (e) { aHi = aText; }
         }
-        const mUrl = (item.googleMapsUrl || item.mapsUrl || item.mapLink || '').trim() || null;
-        let lat = item.latitude != null ? parseFloat(item.latitude) : null;
-        let lng = item.longitude != null ? parseFloat(item.longitude) : null;
+        const mUrl = vData.googleMapsUrl;
+        let lat = vData.latitude;
+        let lng = vData.longitude;
         if ((lat == null || lng == null || isNaN(lat) || isNaN(lng)) && mUrl) {
           const coords = extractCoordinates(mUrl);
           if (coords.latitude != null) {
@@ -1008,19 +1046,29 @@ async function saveCustomer(custData, adminUser = 'admin') {
             lng = coords.longitude;
           }
         }
-        const pDetails = (item.parkingDetails || item.parking || '').trim() || null;
 
         const createdLoc = await repos.serviceLocations.createLocation({
           customerId: customer.id,
-          label: lName,
-          locationName: lName,
-          addressType: aType,
+          label: vData.label,
+          locationName: vData.locationName,
+          addressType: vData.addressType,
           addressText: aText,
           addressTextHi: aHi,
+          houseUnitDetails: vData.houseUnitDetails,
+          locality: vData.locality,
+          buildingSociety: vData.buildingSociety,
+          streetRoad: vData.streetRoad,
+          landmark: vData.landmark,
+          gateEntryInstructions: vData.gateEntryInstructions,
+          addressNotes: vData.addressNotes,
+          onsiteContactName: vData.onsiteContactName,
+          onsiteContactMobile: vData.onsiteContactMobile,
+          legacyAddressText: vData.legacyAddressText,
+          needsAddressReview: vData.needsAddressReview,
           googleMapsUrl: mUrl,
           latitude: lat,
           longitude: lng,
-          parkingDetails: pDetails,
+          parkingDetails: vData.parkingDetails,
           cityId: item.cityId || item.city_id || custData.cityId || custData.city_id || null,
           zoneId: item.zoneId || item.zone_id || custData.zoneId || custData.zone_id || null,
           isPrimary: isPrim,

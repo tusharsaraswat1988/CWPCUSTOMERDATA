@@ -2990,7 +2990,7 @@ export default function BookingsPage() {
                   { value: '', label: 'Select address…' },
                   ...(customerAssets.addresses || []).map((a) => ({
                     value: a.id,
-                    label: `${a.label || 'Primary'} — ${String(a.address_text || '').slice(0, 40)}`,
+                    label: `${a.label || 'Primary'}${a.addressTypeLabel ? ` (${a.addressTypeLabel})` : ''} — ${a.house_unit_details ? `${a.house_unit_details}${a.locality ? `, ${a.locality}` : ''}` : String(a.address_text || '').slice(0, 44)}`,
                   })),
                 ]}
                 onChange={(e) => setCreateForm((f) => ({ ...f, locationId: e.target.value }))}

@@ -62,6 +62,17 @@ async function createLocation({
   addressType = null,
   addressText,
   addressTextHi = null,
+  houseUnitDetails = null,
+  locality = null,
+  buildingSociety = null,
+  streetRoad = null,
+  landmark = null,
+  gateEntryInstructions = null,
+  addressNotes = null,
+  onsiteContactName = null,
+  onsiteContactMobile = null,
+  legacyAddressText = null,
+  needsAddressReview = false,
   googleMapsUrl = null,
   latitude = null,
   longitude = null,
@@ -78,6 +89,7 @@ async function createLocation({
       throw new Error('addressText is required for service_locations.');
     }
     const resolvedLabel = (label || locationName || (addressType ? (addressType.charAt(0).toUpperCase() + addressType.slice(1)) : 'Home')).trim();
+    const resolvedAddressType = addressType ? String(addressType).trim().toLowerCase() : 'other';
 
     let shouldBePrimary = Boolean(isPrimary);
     if (!shouldBePrimary) {
@@ -96,13 +108,14 @@ async function createLocation({
     }
 
     const insertCols = [
-      'customer_id', 'label', 'address_text', 'address_text_hi',
+      'customer_id', 'label', 'address_type', 'address_text', 'address_text_hi',
       'latitude', 'longitude', 'google_maps_url', 'parking_details',
       'is_primary', 'is_active'
     ];
     const values = [
       customerId,
       resolvedLabel,
+      resolvedAddressType,
       cleanAddr,
       addressTextHi ? String(addressTextHi).trim() : null,
       latitude !== undefined && latitude !== null && latitude !== '' ? Number(latitude) : null,
@@ -112,6 +125,30 @@ async function createLocation({
       shouldBePrimary,
       Boolean(isActive)
     ];
+
+    const optionalColMap = [
+      ['location_name', locationName || resolvedLabel],
+      ['house_unit_details', houseUnitDetails ? String(houseUnitDetails).trim() : null],
+      ['locality', locality ? String(locality).trim() : null],
+      ['building_society', buildingSociety ? String(buildingSociety).trim() : null],
+      ['street_road', streetRoad ? String(streetRoad).trim() : null],
+      ['landmark', landmark ? String(landmark).trim() : null],
+      ['gate_entry_instructions', gateEntryInstructions ? String(gateEntryInstructions).trim() : null],
+      ['address_notes', addressNotes ? String(addressNotes).trim() : null],
+      ['onsite_contact_name', onsiteContactName ? String(onsiteContactName).trim() : null],
+      ['onsite_contact_mobile', onsiteContactMobile ? String(onsiteContactMobile).trim() : null],
+      ['legacy_address_text', legacyAddressText ? String(legacyAddressText).trim() : null],
+    ];
+    for (const [colName, val] of optionalColMap) {
+      if (cols.has(colName) && val !== undefined && val !== null) {
+        insertCols.push(colName);
+        values.push(val);
+      }
+    }
+    if (cols.has('needs_address_review')) {
+      insertCols.push('needs_address_review');
+      values.push(Boolean(needsAddressReview));
+    }
     if (cols.has('city_id') && cityId !== undefined && cityId !== null && cityId !== '') {
       insertCols.push('city_id');
       values.push(cityId);
@@ -137,8 +174,19 @@ async function createLocation({
 async function updateLocation(id, {
   label,
   locationName,
+  addressType,
   addressText,
   addressTextHi,
+  houseUnitDetails,
+  locality,
+  buildingSociety,
+  streetRoad,
+  landmark,
+  gateEntryInstructions,
+  addressNotes,
+  onsiteContactName,
+  onsiteContactMobile,
+  needsAddressReview,
   googleMapsUrl,
   latitude,
   longitude,
@@ -164,8 +212,17 @@ async function updateLocation(id, {
 
     const effLabel = label !== undefined ? label : locationName;
     if (effLabel !== undefined) {
-      params.push(effLabel ? String(effLabel).trim() : 'Home');
+      const cleanLabel = effLabel ? String(effLabel).trim() : 'Home';
+      params.push(cleanLabel);
       updates.push(`label = $${params.length}`);
+      if (cols.has('location_name')) {
+        params.push(cleanLabel);
+        updates.push(`location_name = $${params.length}`);
+      }
+    }
+    if (addressType !== undefined && addressType !== null && String(addressType).trim() !== '') {
+      params.push(String(addressType).trim().toLowerCase());
+      updates.push(`address_type = $${params.length}`);
     }
     if (addressText !== undefined) {
       const cleanAddr = String(addressText || '').trim();
@@ -176,6 +233,27 @@ async function updateLocation(id, {
     if (addressTextHi !== undefined) {
       params.push(addressTextHi ? String(addressTextHi).trim() : null);
       updates.push(`address_text_hi = $${params.length}`);
+    }
+    const optionalUpdates = [
+      ['house_unit_details', houseUnitDetails],
+      ['locality', locality],
+      ['building_society', buildingSociety],
+      ['street_road', streetRoad],
+      ['landmark', landmark],
+      ['gate_entry_instructions', gateEntryInstructions],
+      ['address_notes', addressNotes],
+      ['onsite_contact_name', onsiteContactName],
+      ['onsite_contact_mobile', onsiteContactMobile],
+    ];
+    for (const [colName, val] of optionalUpdates) {
+      if (val !== undefined && cols.has(colName)) {
+        params.push(val ? String(val).trim() : null);
+        updates.push(`${colName} = $${params.length}`);
+      }
+    }
+    if (needsAddressReview !== undefined && cols.has('needs_address_review')) {
+      params.push(Boolean(needsAddressReview));
+      updates.push(`needs_address_review = $${params.length}`);
     }
     if (googleMapsUrl !== undefined) {
       params.push(googleMapsUrl ? String(googleMapsUrl).trim() : null);
@@ -252,10 +330,62 @@ async function softDelete(id, client = null) {
   return res.rows[0] || null;
 }
 
+async function findDuplicateLocation({ customerId, label, addressType, houseUnitDetails, locality }, client = null) {
+  const runner = client || db;
+  if (!customerId || !houseUnitDetails || !locality) return null;
+  const res = await runner.query(
+    `SELECT * FROM public.service_locations
+     WHERE customer_id = $1
+       AND deleted_at IS NULL
+       AND LOWER(TRIM(COALESCE(label, ''))) = LOWER(TRIM($2))
+       AND LOWER(TRIM(COALESCE(address_type, ''))) = LOWER(TRIM($3))
+       AND LOWER(TRIM(COALESCE(house_unit_details, ''))) = LOWER(TRIM($4))
+       AND LOWER(TRIM(COALESCE(locality, ''))) = LOWER(TRIM($5))
+     LIMIT 1`,
+    [customerId, label || '', addressType || '', houseUnitDetails, locality]
+  );
+  return res.rows[0] || null;
+}
+
+async function listLocalitySuggestions(query = '', { limit = 20, client = null } = {}) {
+  const runner = client || db;
+  const cleanQ = String(query || '').trim();
+  const safeLimit = Math.min(Math.max(Number(limit) || 20, 1), 50);
+  if (cleanQ) {
+    const res = await runner.query(
+      `SELECT TRIM(locality) AS locality, COUNT(*)::int AS usage_count
+       FROM public.service_locations
+       WHERE deleted_at IS NULL
+         AND locality IS NOT NULL
+         AND TRIM(locality) <> ''
+         AND LOWER(TRIM(locality)) LIKE LOWER($1)
+       GROUP BY TRIM(locality)
+       ORDER BY usage_count DESC, locality ASC
+       LIMIT $2`,
+      [`%${cleanQ}%`, safeLimit]
+    );
+    return res.rows;
+  }
+  const res = await runner.query(
+    `SELECT TRIM(locality) AS locality, COUNT(*)::int AS usage_count
+     FROM public.service_locations
+     WHERE deleted_at IS NULL
+       AND locality IS NOT NULL
+       AND TRIM(locality) <> ''
+     GROUP BY TRIM(locality)
+     ORDER BY usage_count DESC, locality ASC
+     LIMIT $1`,
+    [safeLimit]
+  );
+  return res.rows;
+}
+
 module.exports = {
   findByCustomerId,
   findById,
   findPrimaryByCustomerId,
+  findDuplicateLocation,
+  listLocalitySuggestions,
   createLocation,
   updateLocation,
   setPrimary,

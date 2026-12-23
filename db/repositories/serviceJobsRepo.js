@@ -7,6 +7,27 @@
 'use strict';
 
 const db = require('../index');
+const addressFoundationService = require('../../services/addressFoundationService');
+
+const JOB_FROZEN_STATUSES = `('completed', 'verified', 'cancelled')`;
+const JOB_LOCATION_SELECT = `
+  CASE WHEN j.status IN ${JOB_FROZEN_STATUSES} AND j.address_snapshot IS NOT NULL THEN COALESCE(j.address_snapshot->>'label', loc.label) ELSE loc.label END AS location_label,
+  CASE WHEN j.status IN ${JOB_FROZEN_STATUSES} AND j.address_snapshot IS NOT NULL THEN COALESCE(j.address_snapshot->>'addressType', loc.address_type) ELSE loc.address_type END AS address_type,
+  CASE WHEN j.status IN ${JOB_FROZEN_STATUSES} AND j.address_snapshot IS NOT NULL THEN COALESCE(j.address_snapshot->>'houseUnitDetails', loc.house_unit_details) ELSE loc.house_unit_details END AS house_unit_details,
+  CASE WHEN j.status IN ${JOB_FROZEN_STATUSES} AND j.address_snapshot IS NOT NULL THEN COALESCE(j.address_snapshot->>'buildingSociety', loc.building_society) ELSE loc.building_society END AS building_society,
+  CASE WHEN j.status IN ${JOB_FROZEN_STATUSES} AND j.address_snapshot IS NOT NULL THEN COALESCE(j.address_snapshot->>'streetRoad', loc.street_road) ELSE loc.street_road END AS street_road,
+  CASE WHEN j.status IN ${JOB_FROZEN_STATUSES} AND j.address_snapshot IS NOT NULL THEN COALESCE(j.address_snapshot->>'locality', loc.locality) ELSE loc.locality END AS locality,
+  CASE WHEN j.status IN ${JOB_FROZEN_STATUSES} AND j.address_snapshot IS NOT NULL THEN COALESCE(j.address_snapshot->>'landmark', loc.landmark) ELSE loc.landmark END AS landmark,
+  CASE WHEN j.status IN ${JOB_FROZEN_STATUSES} AND j.address_snapshot IS NOT NULL THEN COALESCE(j.address_snapshot->>'gateEntryInstructions', loc.gate_entry_instructions) ELSE loc.gate_entry_instructions END AS gate_entry_instructions,
+  CASE WHEN j.status IN ${JOB_FROZEN_STATUSES} AND j.address_snapshot IS NOT NULL THEN COALESCE(j.address_snapshot->>'addressNotes', loc.address_notes) ELSE loc.address_notes END AS address_notes,
+  CASE WHEN j.status IN ${JOB_FROZEN_STATUSES} AND j.address_snapshot IS NOT NULL THEN COALESCE(j.address_snapshot->>'onsiteContactName', loc.onsite_contact_name) ELSE loc.onsite_contact_name END AS onsite_contact_name,
+  CASE WHEN j.status IN ${JOB_FROZEN_STATUSES} AND j.address_snapshot IS NOT NULL THEN COALESCE(j.address_snapshot->>'onsiteContactMobile', loc.onsite_contact_mobile) ELSE loc.onsite_contact_mobile END AS onsite_contact_mobile,
+  CASE WHEN j.status IN ${JOB_FROZEN_STATUSES} AND j.address_snapshot IS NOT NULL THEN COALESCE(j.address_snapshot->>'addressText', loc.address_text) ELSE loc.address_text END AS address_text,
+  CASE WHEN j.status IN ${JOB_FROZEN_STATUSES} AND j.address_snapshot IS NOT NULL THEN COALESCE(j.address_snapshot->>'addressTextHi', loc.address_text_hi) ELSE loc.address_text_hi END AS address_text_hi,
+  CASE WHEN j.status IN ${JOB_FROZEN_STATUSES} AND j.address_snapshot IS NOT NULL THEN COALESCE(j.address_snapshot->>'googleMapsUrl', loc.google_maps_url) ELSE loc.google_maps_url END AS google_maps_url,
+  CASE WHEN j.status IN ${JOB_FROZEN_STATUSES} AND j.address_snapshot IS NOT NULL THEN COALESCE(j.address_snapshot->>'parkingDetails', loc.parking_details) ELSE loc.parking_details END AS parking_details,
+  loc.latitude, loc.longitude
+`;
 
 const NON_DCC_CATEGORIES = ['car_wash', 'solar', 'detailing'];
 const JOB_STATUSES = ['scheduled', 'assigned', 'enrolled', 'in_progress', 'completed', 'verified', 'cancelled'];
@@ -70,7 +91,7 @@ async function findAll({
             c.name AS customer_name, c.name_hi AS customer_name_hi, c.phone AS customer_phone, c.customer_code,
             v.registration_no, v.seater_type, v.car_model, v.car_color, v.photo_url AS vehicle_photo_url,
             si.panel_count, si.kw_load,
-            loc.label AS location_label, loc.address_text, loc.address_text_hi, loc.google_maps_url, loc.parking_details, loc.latitude, loc.longitude,
+            ${JOB_LOCATION_SELECT},
             s.name AS assigned_staff_name, s.staff_code AS assigned_staff_code, s.phone AS assigned_staff_phone,
             svc.name AS service_name,
             b.payment_status, b.total_amount AS booking_total_amount
@@ -97,7 +118,7 @@ async function findById(id, client = null) {
             c.name AS customer_name, c.name_hi AS customer_name_hi, c.phone AS customer_phone, c.customer_code,
             v.registration_no, v.seater_type, v.car_model, v.car_color, v.photo_url AS vehicle_photo_url,
             si.panel_count, si.kw_load,
-            loc.label AS location_label, loc.address_text, loc.address_text_hi, loc.google_maps_url, loc.parking_details, loc.latitude, loc.longitude,
+            ${JOB_LOCATION_SELECT},
             s.name AS assigned_staff_name, s.staff_code AS assigned_staff_code, s.phone AS assigned_staff_phone,
             svc.name AS service_name
      FROM public.service_jobs j
@@ -153,7 +174,7 @@ async function findDispatchedForStaff(staffId, client = null) {
             c.name AS customer_name, c.name_hi AS customer_name_hi, c.phone AS customer_phone, c.customer_code,
             v.registration_no, v.seater_type, v.car_model, v.car_color, v.photo_url AS vehicle_photo_url,
             si.panel_count, si.kw_load,
-            loc.label AS location_label, loc.address_text, loc.address_text_hi, loc.google_maps_url, loc.parking_details, loc.latitude, loc.longitude,
+            ${JOB_LOCATION_SELECT},
             svc.name AS service_name
      FROM public.service_jobs j
      JOIN public.customers c ON j.customer_id = c.id
@@ -214,11 +235,14 @@ async function createJob({
     resolvedServiceId = svcRes.rows[0]?.id || null;
   }
 
+  const locRes = await runner.query('SELECT * FROM public.service_locations WHERE id = $1 LIMIT 1', [locationId]);
+  const addressSnapshot = addressFoundationService.buildAddressSnapshot(locRes.rows[0] || null);
+
   const res = await runner.query(
     `INSERT INTO public.service_jobs (
        booking_id, customer_id, service_category, service_id, asset_type,
-       vehicle_id, solar_id, location_id, assigned_staff_id, status, scheduled_date, scheduled_time, notes
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+       vehicle_id, solar_id, location_id, assigned_staff_id, status, scheduled_date, scheduled_time, notes, address_snapshot
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
      RETURNING *`,
     [
       bookingId || null,
@@ -233,7 +257,8 @@ async function createJob({
       resolvedStatus,
       scheduledDate || null,
       scheduledTime ? String(scheduledTime).trim() : null,
-      notes ? String(notes).trim() : null
+      notes ? String(notes).trim() : null,
+      addressSnapshot ? JSON.stringify(addressSnapshot) : null
     ]
   );
   return res.rows[0];

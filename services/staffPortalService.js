@@ -10,6 +10,7 @@ const db = require('../db/index');
 const repos = require('../db/repositories/index');
 const staffCapabilityService = require('./staffCapabilityService');
 const mediaSecurityService = require('./mediaSecurityService');
+const addressFoundationService = require('./addressFoundationService');
 
 function getCategoryMeta(categoryId) {
   const CAT_MAP = {
@@ -166,6 +167,18 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
       phone: dj.customer_phone || '',
       address: dj.address_text || '',
       addressHi: dj.address_text_hi || '',
+      locationLabel: dj.location_label || 'Home',
+      addressType: dj.address_type || null,
+      addressTypeLabel: addressFoundationService.getAddressTypeLabel(dj.address_type),
+      houseUnitDetails: dj.house_unit_details || null,
+      buildingSociety: dj.building_society || null,
+      streetRoad: dj.street_road || null,
+      locality: dj.locality || null,
+      landmark: dj.landmark || null,
+      gateEntryInstructions: dj.gate_entry_instructions || null,
+      addressNotes: dj.address_notes || null,
+      onsiteContactName: dj.onsite_contact_name || null,
+      onsiteContactMobile: dj.onsite_contact_mobile || null,
       googleMapsUrl: dj.google_maps_url || '',
       parkingDetails: dj.parking_details || '',
       vehicle: dj.registration_no || '',
@@ -252,6 +265,18 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
       phone: j.customer_phone,
       address: j.address_text,
       addressHi: j.address_text_hi || '',
+      locationLabel: j.location_label || 'Home',
+      addressType: j.address_type || null,
+      addressTypeLabel: addressFoundationService.getAddressTypeLabel(j.address_type),
+      houseUnitDetails: j.house_unit_details || null,
+      buildingSociety: j.building_society || null,
+      streetRoad: j.street_road || null,
+      locality: j.locality || null,
+      landmark: j.landmark || null,
+      gateEntryInstructions: j.gate_entry_instructions || null,
+      addressNotes: j.address_notes || null,
+      onsiteContactName: j.onsite_contact_name || null,
+      onsiteContactMobile: j.onsite_contact_mobile || null,
       googleMapsUrl: j.google_maps_url,
       parkingDetails: j.parking_details,
       vehicle: j.registration_no ? (j.car_model ? `${j.registration_no} (${j.car_model})` : j.registration_no) : '',

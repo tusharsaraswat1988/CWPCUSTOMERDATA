@@ -8,6 +8,7 @@
 'use strict';
 
 const db = require('../index');
+const addressFoundationService = require('../../services/addressFoundationService');
 
 function computeIstServiceDate(dateInput = new Date()) {
   const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
@@ -161,12 +162,15 @@ async function generateForDate(istDate = null, { staffId = null, vehicleId = nul
       continue;
     }
 
+    const locSnapRes = await runner.query('SELECT * FROM public.service_locations WHERE id = $1 LIMIT 1', [row.location_id]);
+    const addressSnapshot = addressFoundationService.buildAddressSnapshot(locSnapRes.rows[0] || null);
+
     const insRes = await runner.query(
       `INSERT INTO public.dcc_daily_jobs (
          job_date, booking_id, contract_id, entitlement_account_id,
          route_id, route_stop_id, vehicle_id, customer_id, location_id,
-         assigned_staff_id, frequency, status
-       ) VALUES ($1::date, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'auto_generated')
+         assigned_staff_id, frequency, status, address_snapshot
+       ) VALUES ($1::date, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'auto_generated', $12)
        ON CONFLICT (job_date, vehicle_id) DO UPDATE
          SET status = 'auto_generated',
              contract_id = COALESCE(EXCLUDED.contract_id, public.dcc_daily_jobs.contract_id),
@@ -175,6 +179,7 @@ async function generateForDate(istDate = null, { staffId = null, vehicleId = nul
              assigned_staff_id = EXCLUDED.assigned_staff_id,
              route_id = EXCLUDED.route_id,
              route_stop_id = EXCLUDED.route_stop_id,
+             address_snapshot = COALESCE(EXCLUDED.address_snapshot, public.dcc_daily_jobs.address_snapshot),
              updated_at = CURRENT_TIMESTAMP
        WHERE public.dcc_daily_jobs.status = 'auto_generated'
          AND public.dcc_daily_jobs.actual_staff_id IS NULL
@@ -191,7 +196,8 @@ async function generateForDate(istDate = null, { staffId = null, vehicleId = nul
         row.customer_id,
         row.location_id,
         row.effective_staff_id,
-        freq
+        freq,
+        addressSnapshot ? JSON.stringify(addressSnapshot) : null
       ]
     );
     if (insRes.rows[0]) inserted.push(insRes.rows[0]);
@@ -206,7 +212,22 @@ async function findByStaffAndDate(staffId, istDate = null, client = null) {
     `SELECT dj.*,
             v.registration_no, v.seater_type, v.car_model, v.car_color, v.photo_url AS vehicle_photo_url,
             c.name AS customer_name, c.name_hi AS customer_name_hi, c.phone AS customer_phone, c.customer_code,
-            loc.label AS location_label, loc.address_text, loc.address_text_hi, loc.google_maps_url, loc.parking_details, loc.latitude, loc.longitude,
+            CASE WHEN dj.status IN ('completed', 'car_not_available', 'missed') AND dj.address_snapshot IS NOT NULL THEN COALESCE(dj.address_snapshot->>'label', loc.label) ELSE loc.label END AS location_label,
+            CASE WHEN dj.status IN ('completed', 'car_not_available', 'missed') AND dj.address_snapshot IS NOT NULL THEN COALESCE(dj.address_snapshot->>'addressType', loc.address_type) ELSE loc.address_type END AS address_type,
+            CASE WHEN dj.status IN ('completed', 'car_not_available', 'missed') AND dj.address_snapshot IS NOT NULL THEN COALESCE(dj.address_snapshot->>'houseUnitDetails', loc.house_unit_details) ELSE loc.house_unit_details END AS house_unit_details,
+            CASE WHEN dj.status IN ('completed', 'car_not_available', 'missed') AND dj.address_snapshot IS NOT NULL THEN COALESCE(dj.address_snapshot->>'buildingSociety', loc.building_society) ELSE loc.building_society END AS building_society,
+            CASE WHEN dj.status IN ('completed', 'car_not_available', 'missed') AND dj.address_snapshot IS NOT NULL THEN COALESCE(dj.address_snapshot->>'streetRoad', loc.street_road) ELSE loc.street_road END AS street_road,
+            CASE WHEN dj.status IN ('completed', 'car_not_available', 'missed') AND dj.address_snapshot IS NOT NULL THEN COALESCE(dj.address_snapshot->>'locality', loc.locality) ELSE loc.locality END AS locality,
+            CASE WHEN dj.status IN ('completed', 'car_not_available', 'missed') AND dj.address_snapshot IS NOT NULL THEN COALESCE(dj.address_snapshot->>'landmark', loc.landmark) ELSE loc.landmark END AS landmark,
+            CASE WHEN dj.status IN ('completed', 'car_not_available', 'missed') AND dj.address_snapshot IS NOT NULL THEN COALESCE(dj.address_snapshot->>'gateEntryInstructions', loc.gate_entry_instructions) ELSE loc.gate_entry_instructions END AS gate_entry_instructions,
+            CASE WHEN dj.status IN ('completed', 'car_not_available', 'missed') AND dj.address_snapshot IS NOT NULL THEN COALESCE(dj.address_snapshot->>'addressNotes', loc.address_notes) ELSE loc.address_notes END AS address_notes,
+            CASE WHEN dj.status IN ('completed', 'car_not_available', 'missed') AND dj.address_snapshot IS NOT NULL THEN COALESCE(dj.address_snapshot->>'onsiteContactName', loc.onsite_contact_name) ELSE loc.onsite_contact_name END AS onsite_contact_name,
+            CASE WHEN dj.status IN ('completed', 'car_not_available', 'missed') AND dj.address_snapshot IS NOT NULL THEN COALESCE(dj.address_snapshot->>'onsiteContactMobile', loc.onsite_contact_mobile) ELSE loc.onsite_contact_mobile END AS onsite_contact_mobile,
+            CASE WHEN dj.status IN ('completed', 'car_not_available', 'missed') AND dj.address_snapshot IS NOT NULL THEN COALESCE(dj.address_snapshot->>'addressText', loc.address_text) ELSE loc.address_text END AS address_text,
+            CASE WHEN dj.status IN ('completed', 'car_not_available', 'missed') AND dj.address_snapshot IS NOT NULL THEN COALESCE(dj.address_snapshot->>'addressTextHi', loc.address_text_hi) ELSE loc.address_text_hi END AS address_text_hi,
+            CASE WHEN dj.status IN ('completed', 'car_not_available', 'missed') AND dj.address_snapshot IS NOT NULL THEN COALESCE(dj.address_snapshot->>'googleMapsUrl', loc.google_maps_url) ELSE loc.google_maps_url END AS google_maps_url,
+            CASE WHEN dj.status IN ('completed', 'car_not_available', 'missed') AND dj.address_snapshot IS NOT NULL THEN COALESCE(dj.address_snapshot->>'parkingDetails', loc.parking_details) ELSE loc.parking_details END AS parking_details,
+            loc.latitude, loc.longitude,
             rs.sequence_order,
             r.name AS route_name,
             p.name AS package_name

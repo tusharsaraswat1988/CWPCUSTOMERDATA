@@ -30,6 +30,57 @@ const NON_DCC_CAPABILITIES = new Set([
   'exterior_detailing',
 ]);
 
+function renderStaffAddressBlock(job) {
+  const hasStructured = Boolean(job.houseUnitDetails || job.locality);
+  const header = [job.locationLabel || 'Home', job.addressTypeLabel].filter(Boolean).join(' · ');
+  const areaLine = [job.buildingSociety, job.streetRoad, job.locality].filter(Boolean).join(', ');
+  if (!hasStructured && !job.address && !job.parkingDetails && !job.gateEntryInstructions) {
+    return null;
+  }
+  return (
+    <div className="mt-2 space-y-1 text-xs">
+      {hasStructured ? (
+        <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-2.5 py-2 space-y-0.5">
+          {header && (
+            <div className="text-[11px] font-semibold text-slate-700">{header}</div>
+          )}
+          {job.houseUnitDetails && (
+            <div className="font-medium text-slate-900">{job.houseUnitDetails}</div>
+          )}
+          {areaLine && (
+            <div className="text-slate-600">{areaLine}</div>
+          )}
+          {job.landmark && (
+            <div className="text-[11px] text-slate-500">Landmark: {job.landmark}</div>
+          )}
+        </div>
+      ) : (
+        job.address && (
+          <div className="text-xs text-slate-600">
+            {header && <span className="font-semibold text-slate-700">{header}: </span>}
+            {job.address}
+          </div>
+        )
+      )}
+      {job.gateEntryInstructions && (
+        <p className="text-xs text-amber-900 bg-amber-50/80 px-2.5 py-1.5 rounded-xl border border-amber-200/70">
+          <strong>Entry:</strong> {job.gateEntryInstructions}
+        </p>
+      )}
+      {job.parkingDetails && (
+        <p className="text-xs text-slate-700 bg-sky-50/70 px-2.5 py-1.5 rounded-xl border border-sky-100">
+          <strong>Parking:</strong> {job.parkingDetails}
+        </p>
+      )}
+      {(job.onsiteContactName || job.onsiteContactMobile) && (
+        <p className="text-[11px] text-slate-600">
+          <strong>On-site:</strong> {[job.onsiteContactName, job.onsiteContactMobile].filter(Boolean).join(' · ')}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export default function JobsPage() {
   const { staff } = useStaffAuth();
   const { roster, isLoading, refetch, dataUpdatedAt } = useStaffRoster();
@@ -818,12 +869,7 @@ export default function JobsPage() {
                     <StatusBadge label={badgeLabel} tone={badgeTone} />
                   </div>
 
-                  {job.address && <p className="text-xs text-slate-600 mt-2">{job.address}</p>}
-                  {job.parkingDetails && (
-                    <p className="text-xs text-slate-700 mt-1.5 bg-sky-50/70 px-2.5 py-1.5 rounded-xl border border-sky-100">
-                      <strong>Parking:</strong> {job.parkingDetails}
-                    </p>
-                  )}
+                  {renderStaffAddressBlock(job)}
                   {job.instructions && job.instructions !== job.parkingDetails && (
                     <p className="text-xs text-slate-500 mt-1 bg-slate-50 p-2 rounded-xl border border-slate-100">
                       {job.instructions}
@@ -982,12 +1028,7 @@ export default function JobsPage() {
                   />
                 </div>
 
-                {job.address && <p className="text-xs text-slate-600 mt-2">{job.address}</p>}
-                {job.parkingDetails && (
-                  <p className="text-xs text-slate-700 mt-1.5 bg-sky-50/70 px-2.5 py-1.5 rounded-xl border border-sky-100">
-                    <strong>Location / Parking:</strong> {job.parkingDetails}
-                  </p>
-                )}
+                {renderStaffAddressBlock(job)}
                 {(job.specialInstructions || job.instructions) && (
                   <p className="text-xs text-slate-500 mt-1 bg-slate-50 p-2 rounded-xl border border-slate-100">
                     {job.specialInstructions || job.instructions}

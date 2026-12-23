@@ -18,6 +18,14 @@ import { restRequest } from '../lib/apiClient';
 import { formatIstDateDisplay } from '../lib/dateTime';
 import { useAuth } from '../lib/authContext';
 import { CustomerGstPanel } from '../components/CustomerGstPanel';
+import {
+  CustomerAddressForm,
+  createEmptyAddressDraft,
+  draftToLocationPayload,
+  formatStructuredAddressLines,
+  locationRecordToDraft,
+  validateAddressDraft,
+} from '../components/CustomerAddressForm';
 
 const SEATER_OPTIONS = [
   { value: '5_seater', label: 'Hatchback / Sedan (Up to 5 Seater)' },
@@ -74,7 +82,14 @@ export function CustomerProfileDrawer({
   const [ledgerModal, setLedgerModal] = useState({ open: false, account: null, loading: false, entries: [], error: '' });
 
   // Asset / Location inline modal state
-  const [locModal, setLocModal] = useState({ open: false, editing: null, label: 'Home', addressText: '', parkingDetails: '', googleMapsUrl: '', isPrimary: false, saving: false, error: '' });
+  const [locModal, setLocModal] = useState({
+    open: false,
+    editing: null,
+    draft: createEmptyAddressDraft(),
+    showErrors: false,
+    saving: false,
+    error: '',
+  });
   const [vehModal, setVehModal] = useState({ open: false, editing: null, locationId: '', registrationNo: '', carModel: '', seaterType: '5_seater', carColor: '', saving: false, error: '' });
   const [solarModal, setSolarModal] = useState({ open: false, editing: null, locationId: '', panelCount: '', kwLoad: '', notes: '', saving: false, error: '' });
   const [deleteConfirm, setDeleteConfirm] = useState({ open: false, kind: '', item: null, deleting: false, error: '' });
@@ -196,23 +211,33 @@ export function CustomerProfileDrawer({
   ];
 
   // Location Save
-  const openAddLocation = () => setLocModal({ open: true, editing: null, label: 'Office', addressText: '', parkingDetails: '', googleMapsUrl: '', isPrimary: addresses.length === 0, saving: false, error: '' });
+  const openAddLocation = () => setLocModal({
+    open: true,
+    editing: null,
+    draft: createEmptyAddressDraft({
+      identityPreset: addresses.length === 0 ? 'Home' : 'Office',
+      addressType: addresses.length === 0 ? 'house' : 'commercial',
+      isPrimary: addresses.length === 0,
+    }),
+    showErrors: false,
+    saving: false,
+    error: '',
+  });
   const openEditLocation = (loc) => setLocModal({
     open: true,
     editing: loc,
-    label: loc.label || 'Home',
-    addressText: loc.address_text || '',
-    parkingDetails: loc.parking_details || '',
-    googleMapsUrl: loc.google_maps_url || '',
-    isPrimary: Boolean(loc.is_primary),
+    draft: locationRecordToDraft(loc),
+    showErrors: false,
     saving: false,
     error: '',
   });
 
   const handleSaveLocation = async (e) => {
     e.preventDefault();
-    if (!locModal.addressText.trim()) {
-      setLocModal((p) => ({ ...p, error: 'Address is required.' }));
+    if (locModal.saving) return;
+    const errs = validateAddressDraft(locModal.draft);
+    if (Object.keys(errs).length > 0) {
+      setLocModal((p) => ({ ...p, showErrors: true, error: Object.values(errs)[0] }));
       return;
     }
     setLocModal((p) => ({ ...p, saving: true, error: '' }));
@@ -220,15 +245,10 @@ export function CustomerProfileDrawer({
       const res = await restRequest('/api/v1/crm/locations', {
         method: 'POST',
         body: {
-          location: {
+          location: draftToLocationPayload(locModal.draft, {
             id: locModal.editing?.id || undefined,
             customerId,
-            label: locModal.label || 'Home',
-            addressText: locModal.addressText.trim(),
-            parkingDetails: locModal.parkingDetails.trim() || null,
-            googleMapsUrl: locModal.googleMapsUrl.trim() || null,
-            isPrimary: Boolean(locModal.isPrimary),
-          },
+          }),
         },
       });
       if (!res || res.success === false) throw new Error(res?.error || 'Failed to save location.');
@@ -706,53 +726,75 @@ export function CustomerProfileDrawer({
                   <p className="text-sm text-slate-500">No service locations saved.</p>
                 ) : (
                   <div className="space-y-2.5">
-                    {addresses.map((loc) => (
-                      <div key={loc.id} className="rounded-xl border border-slate-200 p-3.5 flex flex-wrap items-start justify-between gap-3">
-                        <div className="space-y-1 max-w-xl">
-                          <div className="flex items-center gap-2">
-                            <span className="text-sm font-semibold text-slate-900">{loc.label || 'Location'}</span>
-                            {loc.is_primary && <StatusBadge label="Primary" tone="success" dot />}
+                    {addresses.map((loc) => {
+                      const lines = formatStructuredAddressLines(loc);
+                      return (
+                        <div key={loc.id} className="rounded-xl border border-slate-200 p-3.5 flex flex-wrap items-start justify-between gap-3">
+                          <div className="space-y-1 max-w-xl">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-sm font-semibold text-slate-900">{lines.header || loc.label || 'Location'}</span>
+                              {loc.is_primary && <StatusBadge label="Primary" tone="success" dot />}
+                              {lines.isLegacy && <StatusBadge label="Legacy Review Needed" tone="warning" />}
+                            </div>
+                            {lines.primaryLine && (
+                              <p className="text-xs font-medium text-slate-800">{lines.primaryLine}</p>
+                            )}
+                            {lines.areaLine && (
+                              <p className="text-xs text-slate-600">{lines.areaLine}</p>
+                            )}
+                            {lines.landmarkLine && (
+                              <p className="text-[11px] text-slate-500">{lines.landmarkLine}</p>
+                            )}
+                            {(loc.gate_entry_instructions || loc.parking_details) && (
+                              <p className="text-[11px] text-slate-500">
+                                {[
+                                  loc.gate_entry_instructions ? `Entry: ${loc.gate_entry_instructions}` : null,
+                                  loc.parking_details ? `Parking: ${loc.parking_details}` : null,
+                                ].filter(Boolean).join(' · ')}
+                              </p>
+                            )}
+                            {(loc.onsite_contact_name || loc.onsite_contact_mobile) && (
+                              <p className="text-[11px] text-slate-500">
+                                On-site Contact: {[loc.onsite_contact_name, loc.onsite_contact_mobile].filter(Boolean).join(' · ')}
+                              </p>
+                            )}
+                            {loc.google_maps_url && (
+                              <a
+                                href={loc.google_maps_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 text-[11px] text-blue-700 hover:underline"
+                              >
+                                <AppIcon name="map" size={14} />
+                                Open Map Link
+                              </a>
+                            )}
                           </div>
-                          <p className="text-xs text-slate-700">{loc.address_text}</p>
-                          {loc.parking_details && (
-                            <p className="text-[11px] text-slate-500">Access / Parking: {loc.parking_details}</p>
-                          )}
-                          {loc.google_maps_url && (
-                            <a
-                              href={loc.google_maps_url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-1 text-[11px] text-blue-700 hover:underline"
-                            >
-                              <AppIcon name="map" size={14} />
-                              Open Map Link
-                            </a>
-                          )}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {canWrite && !loc.is_primary && (
+                              <Button size="sm" variant="tonal" onClick={() => handleSetPrimaryLocation(loc)}>
+                                Set Primary
+                              </Button>
+                            )}
+                            {canWrite && (
+                              <Button size="sm" variant="secondary" icon="edit" onClick={() => openEditLocation(loc)}>
+                                Edit
+                              </Button>
+                            )}
+                            {canDeleteAsset && !loc.is_primary && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                icon="delete"
+                                onClick={() => setDeleteConfirm({ open: true, kind: 'location', item: loc, deleting: false, error: '' })}
+                              >
+                                Delete
+                              </Button>
+                            )}
+                          </div>
                         </div>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {canWrite && !loc.is_primary && (
-                            <Button size="sm" variant="tonal" onClick={() => handleSetPrimaryLocation(loc)}>
-                              Set Primary
-                            </Button>
-                          )}
-                          {canWrite && (
-                            <Button size="sm" variant="secondary" icon="edit" onClick={() => openEditLocation(loc)}>
-                              Edit
-                            </Button>
-                          )}
-                          {canDeleteAsset && !loc.is_primary && (
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              icon="delete"
-                              onClick={() => setDeleteConfirm({ open: true, kind: 'location', item: loc, deleting: false, error: '' })}
-                            >
-                              Delete
-                            </Button>
-                          )}
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </Card>
@@ -1039,7 +1081,7 @@ export function CustomerProfileDrawer({
         open={locModal.open}
         onClose={() => !locModal.saving && setLocModal((p) => ({ ...p, open: false }))}
         title={locModal.editing ? 'Edit Service Location' : 'Add Service Location'}
-        size="md"
+        size="lg"
         footer={
           <>
             <Button variant="secondary" onClick={() => setLocModal((p) => ({ ...p, open: false }))} disabled={locModal.saving}>Cancel</Button>
@@ -1047,35 +1089,20 @@ export function CustomerProfileDrawer({
           </>
         }
       >
-        <form id="location-subform" onSubmit={handleSaveLocation} className="space-y-3">
+        <form id="location-subform" onSubmit={handleSaveLocation} className="space-y-3" noValidate>
           {locModal.error && <p role="alert" className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-2.5">{locModal.error}</p>}
-          <Select
-            label="Location Label"
-            value={locModal.label}
-            onChange={(e) => setLocModal((p) => ({ ...p, label: e.target.value }))}
-            options={LOCATION_LABELS}
+          <CustomerAddressForm
+            value={locModal.draft}
+            onChange={(nextDraft) => setLocModal((p) => ({ ...p, draft: nextDraft }))}
+            errors={validateAddressDraft(locModal.draft)}
+            showErrors={locModal.showErrors}
+            disabled={locModal.saving}
           />
-          <Input
-            label="Address"
-            required
-            value={locModal.addressText}
-            onChange={(e) => setLocModal((p) => ({ ...p, addressText: e.target.value }))}
-          />
-          <Input
-            label="Google Maps Link (optional)"
-            value={locModal.googleMapsUrl}
-            onChange={(e) => setLocModal((p) => ({ ...p, googleMapsUrl: e.target.value }))}
-          />
-          <Input
-            label="Parking / Access Details (optional)"
-            value={locModal.parkingDetails}
-            onChange={(e) => setLocModal((p) => ({ ...p, parkingDetails: e.target.value }))}
-          />
-          <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+          <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer pt-1">
             <input
               type="checkbox"
-              checked={locModal.isPrimary}
-              onChange={(e) => setLocModal((p) => ({ ...p, isPrimary: e.target.checked }))}
+              checked={locModal.draft.isPrimary}
+              onChange={(e) => setLocModal((p) => ({ ...p, draft: { ...p.draft, isPrimary: e.target.checked } }))}
             />
             <span>Set as Primary Location</span>
           </label>

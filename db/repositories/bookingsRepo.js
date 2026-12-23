@@ -7,6 +7,7 @@
 
 const db = require('../index');
 const { createCatalogueEntitlementsPgRepo } = require('./catalogueEntitlementsPgRepo');
+const addressFoundationService = require('../../services/addressFoundationService');
 
 function getCanonicalEntitlementsRepo() {
   return createCatalogueEntitlementsPgRepo({ db });
@@ -126,7 +127,10 @@ const BOOKING_SELECT_BASE = `
          (${BOOKING_RESOLVED_CATEGORY_SQL}) AS resolved_category,
          v.registration_no, v.seater_type, v.car_model, v.car_color,
          si.panel_count, si.kw_load,
-         loc.label AS location_label, loc.address_text, loc.address_text_hi, loc.google_maps_url, loc.latitude, loc.longitude,
+         loc.label AS location_label, loc.address_type, loc.house_unit_details, loc.building_society,
+         loc.street_road, loc.locality, loc.landmark, loc.gate_entry_instructions, loc.parking_details,
+         loc.address_notes, loc.onsite_contact_name, loc.onsite_contact_mobile, loc.needs_address_review,
+         loc.address_text, loc.address_text_hi, loc.google_maps_url, loc.latitude, loc.longitude,
          r_info.route_id,
          r_info.route_name,
          r_info.route_sequence_order,
@@ -479,13 +483,16 @@ async function createBooking({
     // Financial invariant: a new booking cannot be marked paid/partial without a confirmed payment allocation
     const effPaymentStatus = 'unpaid';
 
+    const locRes = await runner.query('SELECT * FROM public.service_locations WHERE id = $1 LIMIT 1', [locationId]);
+    const addressSnapshot = addressFoundationService.buildAddressSnapshot(locRes.rows[0] || null);
+
     const bRes = await runner.query(
       `INSERT INTO public.bookings (
          customer_id, package_id, service_id, asset_type, vehicle_id, solar_id, location_id,
          business_unit_id, assigned_dcc_staff_id, frequency, start_date, end_date,
          total_amount, paid_amount, due_amount, payment_status, historical_classification,
-         total_count, remaining_count, status, notes
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, COALESCE($11::date, (NOW() AT TIME ZONE 'Asia/Kolkata')::date), $12::date, $13, $14, $15, $16, 'verified', $17, $18, $19, $20)
+         total_count, remaining_count, status, notes, address_snapshot
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, COALESCE($11::date, (NOW() AT TIME ZONE 'Asia/Kolkata')::date), $12::date, $13, $14, $15, $16, 'verified', $17, $18, $19, $20, $21)
        RETURNING *`,
       [
         customerId,
@@ -507,7 +514,8 @@ async function createBooking({
         effTotalCount,
         effRemaining,
         status || 'active',
-        notes ? String(notes).trim() : null
+        notes ? String(notes).trim() : null,
+        addressSnapshot ? JSON.stringify(addressSnapshot) : null
       ]
     );
 

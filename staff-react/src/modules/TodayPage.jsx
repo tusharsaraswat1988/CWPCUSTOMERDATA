@@ -216,7 +216,19 @@ export default function TodayPage() {
               <div className="text-xs font-semibold text-blue-700 mt-0.5">
                 {nextDccStop.vehicle || 'Vehicle'} {nextDccStop.carMake ? `· ${nextDccStop.carMake}` : ''}
               </div>
-              {nextDccStop.address && <p className="text-xs text-slate-600 mt-1">{nextDccStop.address}</p>}
+              {nextDccStop.houseUnitDetails ? (
+                <div className="text-xs text-slate-600 mt-1 space-y-0.5">
+                  <p className="font-semibold text-slate-700">
+                    {[nextDccStop.locationLabel || 'Home', nextDccStop.addressTypeLabel].filter(Boolean).join(' · ')}
+                  </p>
+                  <p>{nextDccStop.houseUnitDetails}{nextDccStop.locality ? `, ${nextDccStop.locality}` : ''}</p>
+                  {nextDccStop.landmark && <p className="text-[11px] text-slate-500">Landmark: {nextDccStop.landmark}</p>}
+                  {nextDccStop.gateEntryInstructions && <p className="text-[11px] text-amber-800">Entry: {nextDccStop.gateEntryInstructions}</p>}
+                  {nextDccStop.parkingDetails && <p className="text-[11px] text-sky-800">Parking: {nextDccStop.parkingDetails}</p>}
+                </div>
+              ) : (
+                nextDccStop.address && <p className="text-xs text-slate-600 mt-1">{nextDccStop.address}</p>
+              )}
             </div>
             <Button variant="primary" size="lg" icon="photo_camera" className="w-full" onClick={() => setLocation('/jobs')}>
               Open &amp; Complete Stop
@@ -229,6 +241,17 @@ export default function TodayPage() {
               <div className="text-xs font-semibold text-blue-700 mt-0.5">
                 {nextSpecialJob.serviceType || 'Service Job'} · {String(nextSpecialJob.status || '').replace(/_/g, ' ')}
               </div>
+              {nextSpecialJob.houseUnitDetails ? (
+                <div className="text-xs text-slate-600 mt-1 space-y-0.5">
+                  <p className="font-semibold text-slate-700">
+                    {[nextSpecialJob.locationLabel || 'Home', nextSpecialJob.addressTypeLabel].filter(Boolean).join(' · ')}
+                  </p>
+                  <p>{nextSpecialJob.houseUnitDetails}{nextSpecialJob.locality ? `, ${nextSpecialJob.locality}` : ''}</p>
+                  {nextSpecialJob.landmark && <p className="text-[11px] text-slate-500">Landmark: {nextSpecialJob.landmark}</p>}
+                </div>
+              ) : (
+                nextSpecialJob.address && <p className="text-xs text-slate-600 mt-1">{nextSpecialJob.address}</p>
+              )}
             </div>
             <Button variant="primary" size="lg" icon="play_arrow" className="w-full" onClick={() => setLocation('/jobs?tab=special')}>
               Open Assigned Job
