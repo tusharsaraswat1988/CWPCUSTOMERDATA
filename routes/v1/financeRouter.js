@@ -943,8 +943,23 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     const idempotencyKey = requireIdempotencyKey(req, body);
     if (usePg) {
       const crSvc = deps.creditAndRefundService || createCreditAndRefundService({ db });
-      const out = await db.withTransaction((client) =>
-        runWithDbIdempotency(client, {
+      const out = await db.withTransaction(async (client) => {
+        // Authoritative source-payment ownership check BEFORE idempotency-key recording
+        if (!scope.isSuperadmin) {
+          const authPayRes = await client.query(
+            `SELECT id, business_unit_id FROM public.payments WHERE id = $1 LIMIT 1 FOR UPDATE`,
+            [paymentId]
+          );
+          const authPay = authPayRes.rows[0];
+          if (!authPay) {
+            const err = new Error('Payment not found');
+            err.statusCode = 404;
+            err.code = 'NOT_FOUND';
+            throw err;
+          }
+          assertRecordBuAccess(scope, authPay, 'Payment');
+        }
+        return runWithDbIdempotency(client, {
           operation: 'allocate_payment',
           scopeId: paymentId,
           idempotencyKey,
@@ -955,9 +970,10 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
             allocations: body.allocations || [],
             idempotencyKey,
             actor: actorName,
+            scope,
           }),
-        })
-      );
+        });
+      });
       return sendSuccess(res, out.body, out.statusCode);
     }
     const resData = receivables.allocatePayment({ paymentId, allocations: body.allocations || [], idempotencyKey, actor: actorName, scope });

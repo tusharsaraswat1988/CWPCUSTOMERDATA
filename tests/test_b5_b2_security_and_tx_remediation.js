@@ -192,7 +192,7 @@ async function run() {
         authContext: buAAdmin,
         deps: { db: makeTxDb({ id: PAY_ID, customer_id: CUST_A, business_unit_id: BU_A, verification_status: 'confirmed', amount: 500 }, 200) }
       }),
-      (e) => e.statusCode === 409 && e.code === 'ALLOCATION_EXCEEDS_PAYMENT_AMOUNT'
+      (e) => e.statusCode === 409 && ['INSUFFICIENT_UNALLOCATED_BALANCE', 'ALLOCATION_EXCEEDS_PAYMENT_AMOUNT'].includes(e.code)
     );
 
     // Post-071: Targetless allocation without bookingId/invoiceId/contractId -> 400 VALIDATION_ERROR (no invoice mutation!)

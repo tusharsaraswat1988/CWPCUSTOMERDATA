@@ -78,7 +78,12 @@ async function runTests() {
       deps: {
         db: {
           isConfigured: () => true,
-          withTransaction: async (fn) => fn({ query: async () => ({ rows: [] }) }),
+          withTransaction: async (fn) => fn({
+            query: async (sql) => {
+              if (sql.includes('FROM public.payments')) return { rows: [{ id: PAY_ID, business_unit_id: BU_A }] };
+              return { rows: [] };
+            },
+          }),
         },
         creditAndRefundService: {
           allocatePaymentToDocuments: async () => ({ allocatedCount: 1 }),
@@ -98,7 +103,12 @@ async function runTests() {
         deps: {
           db: {
             isConfigured: () => true,
-            withTransaction: async (fn) => fn({ query: async () => ({ rows: [] }) }),
+            withTransaction: async (fn) => fn({
+              query: async (sql) => {
+                if (sql.includes('FROM public.payments')) return { rows: [{ id: PAY_ID, business_unit_id: BU_B }] };
+                return { rows: [] };
+              },
+            }),
           },
           creditAndRefundService: {
             allocatePaymentToDocuments: async () => {

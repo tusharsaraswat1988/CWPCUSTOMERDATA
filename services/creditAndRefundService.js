@@ -15,6 +15,7 @@ const crypto = require('crypto');
 const defaultDb = require('../db');
 const defaultRepos = require('../db/repositories');
 const operationalCalendarService = require('./operationalCalendarService');
+const orgScopeService = require('./orgScopeService');
 const { round2 } = require('./financialLedgerService');
 const {
   normalizeAllocationItems,
@@ -1165,7 +1166,7 @@ function createCreditAndRefundService({ db = defaultDb, repos = defaultRepos, po
   /**
    * Allocates a confirmed payment to one or multiple billing documents (v2.3 locking & invariants).
    */
-  async function allocatePaymentToDocuments(client, { paymentId, allocations = [], idempotencyKey = null, actor = 'admin' }) {
+  async function allocatePaymentToDocuments(client, { paymentId, allocations = [], idempotencyKey = null, actor = 'admin', scope = null }) {
     if (!Array.isArray(allocations) || allocations.length === 0) {
       throw makeCrError('allocations array is required', 400, 'VALIDATION_ERROR');
     }
@@ -1185,6 +1186,12 @@ function createCreditAndRefundService({ db = defaultDb, repos = defaultRepos, po
     const pRes = await client.query(`SELECT * FROM public.payments WHERE id = $1 FOR UPDATE`, [paymentId]);
     const payment = pRes.rows[0];
     if (!payment) throw makeCrError('Payment not found', 404, 'NOT_FOUND');
+    if (scope && !scope.isSuperadmin) {
+      if (!payment.business_unit_id) {
+        throw makeCrError('Forbidden: Payment is outside assigned business unit scope', 403, 'CROSS_BU_DENIED');
+      }
+      orgScopeService.assertBusinessUnitAccess(scope, payment.business_unit_id);
+    }
     if (payment.verification_status !== 'confirmed') {
       throw makeCrError('Only confirmed payments can be allocated', 409, 'PAYMENT_NOT_CONFIRMED');
     }
@@ -1227,6 +1234,23 @@ function createCreditAndRefundService({ db = defaultDb, repos = defaultRepos, po
       payment,
       items: normalizedItems,
     });
+
+    // Defense-in-depth: verify every destination entity belongs to actor scope & payment BU
+    if (scope && !scope.isSuperadmin) {
+      for (const item of normalizedItems) {
+        const doc = item.invoiceId ? docMap.get(String(item.invoiceId)) : null;
+        const booking = item.bookingId ? bookingMap.get(String(item.bookingId)) : null;
+        const contract = item.contractId ? contractMap.get(String(item.contractId)) : null;
+        for (const [label, target] of [['document', doc], ['booking', booking], ['contract', contract]]) {
+          if (target) {
+            if (!target.business_unit_id || String(target.business_unit_id) !== String(payment.business_unit_id)) {
+              throw makeCrError(`Business unit mismatch between payment and ${label}`, 403, 'CROSS_BU_DENIED');
+            }
+            orgScopeService.assertBusinessUnitAccess(scope, target.business_unit_id);
+          }
+        }
+      }
+    }
 
     for (const item of normalizedItems) {
       if (item.invoiceId) {
