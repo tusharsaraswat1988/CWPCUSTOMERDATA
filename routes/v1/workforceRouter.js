@@ -582,11 +582,12 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
   if (method === 'POST' && subPath.startsWith('/staff/') && subPath.endsWith('/status')) {
     const staffId = subPath.slice('/staff/'.length, -'/status'.length);
     const body = await readJsonBody(req);
+    const normalizedStatus = body.newStatus || body.employmentStatus || body.status || (body.active === true ? 'active' : body.active === false ? 'inactive' : undefined);
     if (usePg) {
-      const staff = await wfPg.updateEmploymentState({ ...body, staffId, actor: actorName, scope });
+      const staff = await wfPg.updateEmploymentState({ ...body, newStatus: normalizedStatus, staffId, actor: actorName, scope });
       return sendSuccess(res, { staff, persistenceMode: 'postgresql' });
     }
-    const staff = wf.updateEmploymentState({ ...body, staffId, actor: actorName, scope });
+    const staff = wf.updateEmploymentState({ ...body, newStatus: normalizedStatus, staffId, actor: actorName, scope });
     return sendSuccess(res, { staff });
   }
 

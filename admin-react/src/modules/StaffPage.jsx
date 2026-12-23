@@ -396,6 +396,7 @@ export default function StaffPage() {
       restRequest(`/api/v1/workforce/staff/${encodeURIComponent(staff.dbId || staff.id || staff.staffCode)}/status`, {
         method: 'POST',
         body: {
+          newStatus: nextActive ? 'active' : 'inactive',
           employmentStatus: nextActive ? 'active' : 'inactive',
           status: nextActive ? 'active' : 'inactive',
           active: nextActive,
