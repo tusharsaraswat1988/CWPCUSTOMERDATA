@@ -21,7 +21,7 @@ function isDbConfigured() {
 
 /**
  * Checks read-only whether public.staff_push_subscriptions exists (no runtime DDL).
- * Migration 089 is deferred pending separate owner authorization.
+ * Provisioned by Migration 091_smart_attendance_reminders.sql (DB-DEV first).
  */
 async function ensureSchema() {
   if (schemaReady) return tableAvailable;
@@ -111,12 +111,13 @@ async function unsubscribe({ staffCode, endpoint }) {
   return { unsubscribed: true };
 }
 
-async function sendPushToStaff({ staffId = null, staffCode = null, payload }) {
+async function sendPushToStaff({ staffId = null, staffCode = null, payload, ttlSeconds = 900 }) {
   const ready = await ensureSchema();
   if (isDbConfigured() && !ready) {
     return { sent: 0, schemaPending: true };
   }
   const body = JSON.stringify(payload || {});
+  const safeTtl = Math.max(60, Math.min(86400, Number(ttlSeconds) || 900));
   let subs = [];
 
   if (!isDbConfigured()) {
@@ -152,7 +153,8 @@ async function sendPushToStaff({ staffId = null, staffCode = null, payload }) {
     try {
       await webpush.sendNotification(
         { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
-        body
+        body,
+        { TTL: safeTtl }
       );
       sent += 1;
       if (isDbConfigured() && sub.id) {
