@@ -204,10 +204,17 @@ async function runTests() {
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
     const port = server.address().port;
     try {
-      const res = await fetch(`http://127.0.0.1:${port}/api/v1/crm/customers/merge`, {
+      const mergeRes = await fetch(`http://127.0.0.1:${port}/api/v1/crm/customers/merge`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ role: 'superadmin', sourceCustomerId: 'a', targetCustomerId: 'b' })
+      });
+      assert.strictEqual(mergeRes.status, 404);
+
+      const res = await fetch(`http://127.0.0.1:${port}/api/v1/crm/customers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role: 'finance_admin', customerName: 'Test', phone: '9876543210' })
       });
       assert.strictEqual(res.status, 403);
       const body = await res.json();

@@ -180,7 +180,7 @@ function buildActionPolicyMap() {
     readOnly: true,
     requiredPermissions: ['ops.bookings.manage', 'ops.contracts.manage']
   });
-  register(['getDailyCleanReports', 'getDccDailyJobs', 'getSpecialJobs'], {
+  register(['getDccDailyJobs', 'getSpecialJobs'], {
     actor: 'admin',
     readOnly: true,
     requiredPermissions: ['ops.work.verify', 'ops.routes.manage', 'ops.bookings.manage', 'ops.staff.progress.view']
@@ -214,8 +214,6 @@ function buildActionPolicyMap() {
     requiredPermissions: ['finance.allocation.reverse', 'finance.payment.record']
   });
 
-  register(['getStaffSequence', 'getDailyCleanAssignments'], { actor: 'admin', readOnly: true });
-
   // D-17 Scoped Admin Mutations (Stage 10.2)
   register(['createBooking', 'createServiceJob', 'createServiceBooking', 'rescheduleServiceJob', 'bulkScheduleConsumables'], {
     actor: 'admin',
@@ -232,7 +230,7 @@ function buildActionPolicyMap() {
     readOnly: false,
     requiredPermissions: ['ops.routes.manage', 'ops.bookings.manage']
   });
-  register(['updateDailyCleanReportStatus', 'verifySpecialJob', 'reopenSpecialJob'], {
+  register(['verifySpecialJob', 'reopenSpecialJob'], {
     actor: 'admin',
     readOnly: false,
     requiredPermissions: ['ops.work.verify']
@@ -330,17 +328,13 @@ function buildActionPolicyMap() {
     'removeStopFromRoute',
     'moveStopBetweenRoutes',
     'reorderRouteStops',
-    'moveStopInRoute',
-    'assignDailyCleanCustomer',
-    'unassignDailyCleanCustomer'
+    'moveStopInRoute'
   ], {
     actor: 'admin',
     readOnly: false,
     requiredPermissions: ['ops.routes.manage']
   });
   register([
-    'assignCustomerService',
-    'stopCustomerService',
     'renewCustomerDccSubscription',
     'stopCustomerDccSubscription',
     'cancelCustomerDccSubscription',
@@ -356,7 +350,7 @@ function buildActionPolicyMap() {
     readOnly: false,
     requiredPermissions: ['ops.work.verify', 'ops.bookings.manage']
   });
-  register(['deleteSpecialJob', 'deleteDailyCleanReport'], {
+  register(['deleteSpecialJob'], {
     actor: 'admin',
     readOnly: false,
     requiredPermissions: ['ops.bookings.manage']
@@ -369,8 +363,6 @@ function buildActionPolicyMap() {
     'deleteStaffMember',
     'unlockStaff',
     'cleanAndSyncStaff',
-    'saveStaffSequence',
-    'resetStaffSequence',
     'saveDesignation',
     'deleteDesignation'
   ], {

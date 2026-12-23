@@ -172,63 +172,10 @@ function parseCSV(text) {
  *
  * NOTE: String handling only. Never uses parseInt, parseFloat, or Number conversion.
  */
-function normalizeIndianMobile(value) {
-  if (value === null || value === undefined) return '';
-  let str = String(value).trim();
-  if (!str) return '';
-
-  // Remove leading single apostrophe if present
-  str = str.replace(/^'+/, '').trim();
-  if (!str) return '';
-
-  // Reject any alphabetic input immediately
-  if (/[a-zA-Z]/.test(str)) {
-    return '';
-  }
-
-  // If string contains '+', ensure it is an Indian prefix (+91)
-  if (str.includes('+')) {
-    if (!/^\s*\+\s*91/.test(str)) {
-      return '';
-    }
-  }
-
-  // Only allow digits, +, -, spaces, and parentheses
-  if (/[^\d+\s\-()]/.test(str)) {
-    return '';
-  }
-
-  // Strip non-digits and non-plus
-  let cleaned = str.replace(/[^\d+]/g, '');
-
-  if (cleaned.startsWith('+91')) {
-    cleaned = cleaned.substring(3);
-  } else if (cleaned.startsWith('+')) {
-    return '';
-  }
-
-  let digits = cleaned.replace(/\D/g, '');
-
-  // Strip leading zero for 11-digit representation (e.g. 09876543210)
-  if (digits.length === 11 && digits.startsWith('0')) {
-    digits = digits.substring(1);
-  } else if (digits.length === 12 && digits.startsWith('91')) {
-    // Strip 91 country code for 12-digit representation (e.g. 919876543210)
-    digits = digits.substring(2);
-  }
-
-  return digits;
-}
-
-/**
- * Validates whether a value is a valid Indian mobile number.
- * Must normalize to exactly 10 digits and begin with 6, 7, 8, or 9.
- */
-function isValidIndianMobile(value) {
-  if (value === null || value === undefined) return false;
-  const digits = normalizeIndianMobile(value);
-  return /^[6-9]\d{9}$/.test(digits);
-}
+const {
+  normalizeIndianMobile,
+  isValidIndianMobile
+} = require('./utils/phoneUtils');
 
 const { UPLOADS_DIR, isCloudinaryConfigured, saveLocalUpload, uploadToCloudinary, uploadJobProofPhotoList } = mediaUploadService;
 
@@ -950,11 +897,6 @@ function parseVehicleDetails(vehicleStr) {
   };
 }
 
-function getStaffSequences() { return []; }
-function saveStaffSequence() { return []; }
-function resetStaffSequence() { return true; }
-function applyStaffSequenceOrder(customers) { return Array.isArray(customers) ? customers : []; }
-
 /**
  * Sanitizes staff list for public / staff use (Removes PIN and Phone completely)
  */
@@ -1272,7 +1214,7 @@ function formatStaffDataResponse(staffId, fetchResult) {
     };
   });
 
-  const dailyCarCleaning = applyStaffSequenceOrder(rawDailyCarCleaning, staffObj ? staffObj.id : staffId);
+  const dailyCarCleaning = rawDailyCarCleaning;
 
   const carWashing = assignedActiveCustomers.filter(c =>
     c.serviceCategory === 'Car Washing'
@@ -2409,16 +2351,16 @@ async function handleHttpRequest(req, res) {
         const payload = JSON.parse(body || '{}');
         const name = (payload.name || payload.customerName || '').trim();
         const rawPhone = (payload.phone || payload.customerNumber || '').trim();
-        const cleanPhone = rawPhone.replace(/\D/g, '').slice(-10);
 
         if (!name) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
           return res.end(JSON.stringify({ success: false, error: 'Name is required' }));
         }
-        if (cleanPhone.length < 10) {
+        if (!rawPhone || !isValidIndianMobile(rawPhone)) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
-          return res.end(JSON.stringify({ success: false, error: 'Valid 10-digit phone number is required' }));
+          return res.end(JSON.stringify({ success: false, error: 'Please enter a valid 10-digit Indian mobile number (starting with 6, 7, 8, or 9).' }));
         }
+        const cleanPhone = normalizeIndianMobile(rawPhone);
 
         const leadData = {
           customerName: name,
@@ -2434,25 +2376,29 @@ async function handleHttpRequest(req, res) {
           leadStatus: 'open'
         };
 
-        let saved = null;
-        if (isNeonConfigured()) {
-          try {
-            saved = await adminService.createCustomer(leadData);
-          } catch (nErr) {
-            console.warn('[Leads] Neon create lead error, saving to memory:', nErr.message);
-          }
-        }
-
-        if (!saved) {
+        if (!isNeonConfigured()) {
           res.writeHead(503, { 'Content-Type': 'application/json' });
           return res.end(JSON.stringify({ success: false, error: 'Lead storage unavailable' }));
         }
 
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify({ success: true, lead: (saved && saved.customer) ? saved.customer : (saved && saved.lead ? saved.lead : saved) }));
+        const saved = await adminService.createCustomer(leadData);
+        if (!saved || saved.success === false) {
+          const status = Number(saved?.statusCode) || 400;
+          res.writeHead(status, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({
+            success: false,
+            error: saved?.error || 'Failed to save lead.',
+            ...(saved?.duplicateType ? { duplicateType: saved.duplicateType } : {}),
+            ...(saved?.match ? { match: saved.match } : {})
+          }));
+        }
+
+        res.writeHead(201, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ success: true, lead: saved.customer || saved.lead || saved }));
       } catch (err) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify({ success: false, error: err.message }));
+        const status = err instanceof SyntaxError ? 400 : (Number(err?.statusCode) || 500);
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ success: false, error: err instanceof SyntaxError ? 'Invalid JSON payload' : 'Internal server error' }));
       }
     });
     return;
@@ -2702,47 +2648,6 @@ async function handleHttpRequest(req, res) {
       }
     });
     return;
-  }
-
-  // GET /api/staff-sequence - Requires valid Admin Session
-  if (req.method === 'GET' && pathname === '/api/staff-sequence') {
-    const seqAuth = await securityPolicyService.authenticateRequest(
-      req,
-      { actor: 'admin', readOnly: true },
-      null,
-      { resolveAdminSession, resolveStaffSession }
-    );
-    if (!seqAuth.ok) {
-      res.writeHead(seqAuth.status || 401, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ success: false, error: seqAuth.error || 'Unauthorized: Admin session required to view sequence management.', ...(seqAuth.unauthorized ? { unauthorized: true } : {}) }));
-    }
-
-    const reqStaffId = parsedUrl.searchParams.get('staffId') || 'STF01';
-    try {
-      if (isNeonConfigured()) {
-        const seqRes = await adminService.getStaffSequence(reqStaffId);
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify(seqRes));
-      }
-
-      const fetchResult = await fetchAllLiveCustomers();
-      const staffData = formatStaffDataResponse(reqStaffId, fetchResult);
-      const sequences = getStaffSequences(staffData.staffId || reqStaffId);
-
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({
-        success: true,
-        staffId: staffData.staffId || reqStaffId,
-        staffName: staffData.staffName,
-        customers: staffData.dailyCarCleaning || [],
-        totalCount: (staffData.dailyCarCleaning || []).length,
-        hasCustomSequence: sequences.length > 0,
-        sequences: sequences
-      }));
-    } catch (err) {
-      res.writeHead(500, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ success: false, error: err.message }));
-    }
   }
 
   // GET /api/staff-data - Requires valid Staff Session or Admin Session (Query token rejected!)
@@ -3324,10 +3229,6 @@ module.exports = {
   getLastKnownGoodDataset: () => lastKnownGoodDataset,
   getCustomerStableId,
   parseVehicleDetails,
-  getStaffSequences,
-  saveStaffSequence,
-  resetStaffSequence,
-  applyStaffSequenceOrder,
   adminSecurityService,
   broadcastAdminRealtimeEvent,
   broadcastAuthoritativeDailyCleanEvent,

@@ -1103,7 +1103,7 @@ export default function OperationsPage() {
             />
           </Card>
 
-          <Card title="Unassigned Active DCC Vehicles" subtitle="Active DCC subscriptions awaiting route placement.">
+          <Card title="Unassigned Active DCC Vehicles" subtitle="Active DCC bookings and contracts awaiting route placement.">
             <DataTable
               columns={[
                 {

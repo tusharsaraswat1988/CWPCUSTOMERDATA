@@ -5,6 +5,19 @@
 'use strict';
 
 const db = require('../index');
+const { normalizeIndianMobile, isValidIndianMobile } = require('../../utils/phoneUtils');
+
+function normalizePhoneBoundary(phone) {
+  if (phone === undefined) return undefined;
+  if (phone === null || String(phone).trim() === '') return null;
+  if (!isValidIndianMobile(phone)) {
+    const err = new Error('Please enter a valid 10-digit Indian mobile number (starting with 6, 7, 8, or 9).');
+    err.statusCode = 400;
+    err.code = 'INVALID_INDIAN_MOBILE';
+    throw err;
+  }
+  return normalizeIndianMobile(phone);
+}
 
 let cachedCustomerColumns = null;
 async function getCustomerColumns(runner) {
@@ -119,12 +132,14 @@ async function findByCode(customerCode, client = null) {
   return res.rows[0] || null;
 }
 
-async function findByPhone(phone, client = null) {
+async function findByPhone(phone, client = null, { includeDeleted = false } = {}) {
   const runner = client || db;
   if (!phone || !String(phone).trim()) return [];
+  const lookupPhone = isValidIndianMobile(phone) ? normalizeIndianMobile(phone) : String(phone).trim();
+  const deletedClause = includeDeleted ? '' : ' AND deleted_at IS NULL';
   const res = await runner.query(
-    'SELECT * FROM public.customers WHERE phone = $1 AND deleted_at IS NULL ORDER BY created_at DESC',
-    [String(phone).trim()]
+    `SELECT * FROM public.customers WHERE phone = $1${deletedClause} ORDER BY created_at DESC`,
+    [lookupPhone]
   );
   return res.rows;
 }
@@ -155,6 +170,7 @@ async function createCustomer({
 }, client = null) {
   const runner = client || db;
   const cols = await getCustomerColumns(runner);
+  const normPhone = normalizePhoneBoundary(phone);
   const code = (customerCode || (`${isLead ? 'LEAD' : 'CUST'}_${Date.now()}_${Math.floor(Math.random() * 1000)}`)).trim();
   const effectiveLeadStage = leadStage !== undefined ? leadStage : (leadStatus !== undefined ? leadStatus : (isLead ? 'open' : null));
   const normalizedLeadNotes = normalizeLeadNotesInput(leadNotes);
@@ -167,7 +183,7 @@ async function createCustomer({
     code,
     String(name || '').trim(),
     nameHi ? String(nameHi).trim() : null,
-    phone ? String(phone).trim() : null,
+    normPhone,
     email ? String(email).trim() : null,
     Boolean(isActive),
     Boolean(isLead),
@@ -246,7 +262,8 @@ async function updateCustomer(id, {
     updates.push(`name_hi = $${params.length}`);
   }
   if (phone !== undefined) {
-    params.push(phone ? String(phone).trim() : null);
+    const normPhone = normalizePhoneBoundary(phone);
+    params.push(normPhone);
     updates.push(`phone = $${params.length}`);
   }
   if (altPhone !== undefined && cols.has('alt_phone')) {
@@ -325,7 +342,8 @@ async function convertLeadToCustomer(id, { phone = null } = {}, client = null) {
   const params = [id];
   let phoneClause = '';
   if (phone) {
-    params.push(String(phone).trim());
+    const normPhone = normalizePhoneBoundary(phone);
+    params.push(normPhone);
     phoneClause = `, phone = $${params.length}`;
   }
   const res = await runner.query(

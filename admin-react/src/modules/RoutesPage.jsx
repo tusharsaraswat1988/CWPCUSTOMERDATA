@@ -600,7 +600,7 @@ export default function RoutesPage() {
       {/* Unassigned DCC Vehicles Queue */}
       <Card
         title="Unassigned DCC Vehicles Queue"
-        subtitle="Active DCC subscriptions not yet mapped to any route stop"
+        subtitle="Active DCC bookings and contracts not yet mapped to any route stop"
         actions={
           <StatusBadge
             label={`${unassignedVehicles.length} unassigned`}

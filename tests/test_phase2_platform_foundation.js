@@ -411,28 +411,11 @@ async function runTests() {
     assert.strictEqual(delSol2.success, true);
   });
 
-  await test('CRM: Customer merge enforces same-city/BU, dry-run preview, and transactional asset reassignment', async () => {
-    const h = createInMemoryCrmHarness();
-    h.state.customers.set('c-src', { id: 'c-src', customer_code: 'C1', name: 'Src', business_unit_id: 'bu-noi-hq', city_id: 'city-noi' });
-    h.state.customers.set('c-tgt', { id: 'c-tgt', customer_code: 'C2', name: 'Tgt', business_unit_id: 'bu-noi-hq', city_id: 'city-noi' });
-    h.state.customers.set('c-vns', { id: 'c-vns', customer_code: 'C3', name: 'Vns', business_unit_id: 'bu-vns-hq', city_id: 'city-vns' });
-    h.state.vehicles.set('v-src', { id: 'v-src', customer_id: 'c-src', registration_no: 'UP16BB0001' });
-
-    await assert.rejects(
-      () => crmService.mergeCustomers({ sourceCustomerId: 'c-src', targetCustomerId: 'c-vns' }, { db: h.db, repos: h.repos }),
-      (e) => e.statusCode === 403 && e.code === 'CROSS_BU_MERGE_DENIED'
-    );
-
-    const dry = await crmService.mergeCustomers({ sourceCustomerId: 'c-src', targetCustomerId: 'c-tgt', dryRun: true }, { db: h.db, repos: h.repos });
-    assert.strictEqual(dry.dryRun, true);
-    assert.strictEqual(dry.summary.reassignedVehicles, 1);
-    assert.strictEqual(h.state.vehicles.get('v-src').customer_id, 'c-src');
-
-    const merged = await crmService.mergeCustomers({ sourceCustomerId: 'c-src', targetCustomerId: 'c-tgt', actor: 'owner' }, { db: h.db, repos: h.repos });
-    assert.strictEqual(merged.success, true);
-    assert.strictEqual(h.state.vehicles.get('v-src').customer_id, 'c-tgt');
-    assert.ok(h.state.customers.get('c-src').deleted_at);
-    assert.strictEqual(h.state.auditLogs.some((a) => a.action === 'merge' && a.entityId === 'c-tgt'), true);
+  await test('DOM-A-02 Retirement: Customer merge is eliminated from crmService and orgScopeService', async () => {
+    assert.strictEqual(crmService.mergeCustomers, undefined);
+    assert.strictEqual(crmService.detectDuplicateCustomers, undefined);
+    assert.strictEqual(orgScopeService.D17_ROLE_PERMISSIONS.superadmin['crm.customer.merge'], undefined);
+    assert.strictEqual(orgScopeService.D17_ROLE_PERMISSIONS.business_unit_admin['crm.customer.merge'], undefined);
   });
 
   await test('Security (S-13): Persistent rate limit survives simulated replica restart & fails closed on DB error', async () => {
@@ -638,41 +621,8 @@ async function runTests() {
     }
   });
 
-  await test('Remaining Scope: mergeCustomers preserves payments/outbox, atomic rate-limit & job array count', async () => {
-    const h = createInMemoryCrmHarness();
-    const outboxEvents = [];
-    const mockOutboxRepo = {
-      async isOutboxTableReady() { return true; },
-      async enqueueEvent(env) { outboxEvents.push(env); return env; }
-    };
-    h.state.customers.set('c-src-p', { id: 'c-src-p', customer_code: 'CP1', name: 'SrcP', business_unit_id: 'bu-noi-hq', city_id: 'city-noi' });
-    h.state.customers.set('c-tgt-p', { id: 'c-tgt-p', customer_code: 'CP2', name: 'TgtP', business_unit_id: 'bu-noi-hq', city_id: 'city-noi' });
-
-    const queriedSql = [];
-    const origQuery = h.db.withTransaction;
-    const wrappedDb = {
-      async withTransaction(fn) {
-        return origQuery(async (client) => {
-          const proxyClient = {
-            async query(sql, params) {
-              queriedSql.push(sql);
-              if (sql.includes("to_regclass('public.subscriptions')")) return { rows: [{ exists: true }] };
-              return client.query(sql, params);
-            }
-          };
-          return fn(proxyClient);
-        });
-      }
-    };
-
-    const merged = await crmService.mergeCustomers(
-      { sourceCustomerId: 'c-src-p', targetCustomerId: 'c-tgt-p', actor: 'owner' },
-      { db: wrappedDb, repos: h.repos, outboxRepo: mockOutboxRepo }
-    );
-    assert.strictEqual(merged.success, true);
-    assert.strictEqual(queriedSql.some((s) => s.includes('UPDATE public.payments SET customer_id')), true);
-    assert.strictEqual(queriedSql.some((s) => s.includes('UPDATE public.subscriptions SET customer_id')), true);
-    assert.strictEqual(outboxEvents.some((e) => e.eventType === 'crm.customer.merged' && e.aggregateId === 'c-tgt-p'), true);
+  await test('Remaining Scope: mergeCustomers retired & atomic rate-limit lockout triggers CAPTCHA', async () => {
+    assert.strictEqual(crmService.mergeCustomers, undefined);
 
     // Atomic rate-limit bump + expired lockout triggers CAPTCHA
     const atomicBuckets = new Map();

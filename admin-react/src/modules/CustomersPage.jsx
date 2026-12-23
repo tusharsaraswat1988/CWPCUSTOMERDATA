@@ -29,7 +29,6 @@ export default function CustomersPage() {
   const canRead = hasPermission('crm.customers.read');
   const canWrite = hasPermission('crm.customers.write');
   const canDeleteAsset = hasPermission('crm.asset.delete');
-  const canMerge = hasPermission('crm.customer.merge');
   const canViewFinance = hasPermission('finance.ar.view');
   const canViewContracts = hasPermission('ops.contracts.read');
 
@@ -57,68 +56,6 @@ export default function CustomersPage() {
   const [formDialog, setFormDialog] = useState({ open: false, mode: 'create', customer: null });
   const [profileCustomer, setProfileCustomer] = useState(null);
   const [archiveDialog, setArchiveDialog] = useState({ open: false, customer: null, mode: 'toggle' });
-  const [duplicatesOpen, setDuplicatesOpen] = useState(false);
-  const [dupPhone, setDupPhone] = useState('');
-  const [dupLoading, setDupLoading] = useState(false);
-  const [duplicates, setDuplicates] = useState([]);
-  const [mergeSourceId, setMergeSourceId] = useState('');
-  const [mergeTargetId, setMergeTargetId] = useState('');
-  const [mergeReason, setMergeReason] = useState('Duplicate customer merge');
-  const [mergePreview, setMergePreview] = useState(null);
-  const [merging, setMerging] = useState(false);
-
-  const loadDuplicates = useCallback(async (phoneOverride) => {
-    setDupLoading(true);
-    setMergePreview(null);
-    try {
-      const q = (phoneOverride ?? dupPhone).trim();
-      const qs = q ? `?phone=${encodeURIComponent(q)}` : '';
-      const res = await getV1(`/api/v1/crm/customers/duplicates${qs}`);
-      setDuplicates(Array.isArray(res?.duplicates) ? res.duplicates : []);
-    } catch (err) {
-      toast.error(err?.message || 'Failed to check duplicate customers.');
-    } finally {
-      setDupLoading(false);
-    }
-  }, [dupPhone, toast]);
-
-  const executeMerge = async (dryRun) => {
-    if (!mergeSourceId || !mergeTargetId) {
-      toast.error('Select both source (to merge away) and target (to keep) customers.');
-      return;
-    }
-    if (mergeSourceId === mergeTargetId) {
-      toast.error('Source and target customer must be different.');
-      return;
-    }
-    setMerging(true);
-    try {
-      const res = await getV1('/api/v1/crm/customers/merge', {
-        method: 'POST',
-        body: {
-          sourceCustomerId: mergeSourceId,
-          targetCustomerId: mergeTargetId,
-          reason: mergeReason.trim() || 'Duplicate customer merge',
-          dryRun,
-        },
-      });
-      if (dryRun) {
-        setMergePreview(res);
-        toast.info('Dry-run merge preview ready.');
-      } else {
-        toast.success('Duplicate customer merged cleanly.');
-        setDuplicatesOpen(false);
-        setMergePreview(null);
-        setMergeSourceId('');
-        setMergeTargetId('');
-        loadDirectory(true);
-      }
-    } catch (err) {
-      toast.error(err?.message || 'Customer merge failed.');
-    } finally {
-      setMerging(false);
-    }
-  };
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -401,18 +338,6 @@ export default function CustomersPage() {
         >
           Refresh
         </Button>
-        {canMerge && (
-          <Button
-            variant="secondary"
-            icon="merge_type"
-            onClick={() => {
-              setDuplicatesOpen(true);
-              loadDuplicates('');
-            }}
-          >
-            Duplicates &amp; Merge
-          </Button>
-        )}
         {canWrite && (
           <Button
             variant="primary"
@@ -603,108 +528,6 @@ export default function CustomersPage() {
         onClose={() => setArchiveDialog({ open: false, customer: null, mode: 'toggle' })}
         onCompleted={handleLifecycleCompleted}
       />
-
-      {/* Duplicate Customer Detection & Merge Dialog */}
-      <Dialog
-        open={duplicatesOpen}
-        onClose={() => setDuplicatesOpen(false)}
-        title="Duplicate Customer Detection & Merge"
-        subtitle="Find matching records and combine their history into one primary customer profile"
-      >
-        <div className="space-y-4">
-          <div className="flex items-end gap-2">
-            <Input
-              label="Filter by Phone (optional)"
-              placeholder="e.g. 9876543210"
-              value={dupPhone}
-              onChange={(e) => setDupPhone(e.target.value)}
-              className="flex-1"
-            />
-            <Button variant="secondary" icon="search" loading={dupLoading} onClick={() => loadDuplicates()}>
-              Scan
-            </Button>
-          </div>
-
-          <div className="max-h-48 overflow-y-auto rounded-xl border border-slate-200 divide-y divide-slate-100">
-            {dupLoading ? (
-              <div className="p-4 text-xs text-slate-500">Scanning for duplicate customers...</div>
-            ) : duplicates.length === 0 ? (
-              <div className="p-4 text-xs text-slate-500">No duplicate customer records detected.</div>
-            ) : (
-              duplicates.map((d) => (
-                <div key={d.id} className="p-2.5 flex items-center justify-between gap-2 text-xs">
-                  <div>
-                    <div className="font-semibold text-slate-900">{d.name || d.customer_name}</div>
-                    <div className="text-slate-500">{d.phone} · {d.customer_code || d.id}</div>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <Button size="sm" variant="secondary" onClick={() => setMergeSourceId(d.id)}>
-                      Set Source
-                    </Button>
-                    <Button size="sm" variant="tonal" onClick={() => setMergeTargetId(d.id)}>
-                      Set Target
-                    </Button>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Select label="Source Customer (will be merged & archived)" value={mergeSourceId} onChange={(e) => setMergeSourceId(e.target.value)}>
-              <option value="">Select source...</option>
-              {customers.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name || c.customerName} ({c.phone})
-                </option>
-              ))}
-            </Select>
-            <Select label="Target Customer (kept primary)" value={mergeTargetId} onChange={(e) => setMergeTargetId(e.target.value)}>
-              <option value="">Select target...</option>
-              {customers.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name || c.customerName} ({c.phone})
-                </option>
-              ))}
-            </Select>
-          </div>
-
-          <Input
-            label="Audit Reason"
-            value={mergeReason}
-            onChange={(e) => setMergeReason(e.target.value)}
-            placeholder="Reason for merging duplicate records..."
-          />
-
-          {mergePreview && (
-            <div className="p-3.5 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-900 space-y-1.5">
-              <div className="font-semibold">Merge Preview Ready</div>
-              <div className="text-sky-800">
-                Records from the source profile will be transferred to the target profile and the source will be archived.
-                {mergePreview.movedCounts && typeof mergePreview.movedCounts === 'object' ? (
-                  <div className="mt-1 flex flex-wrap gap-2">
-                    {Object.entries(mergePreview.movedCounts).map(([k, v]) => (
-                      <span key={k} className="px-2 py-0.5 rounded bg-white border border-sky-200">
-                        {k.replace(/_/g, ' ')}: <strong>{String(v)}</strong>
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
-            </div>
-          )}
-
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="secondary" onClick={() => setDuplicatesOpen(false)}>Close</Button>
-            <Button variant="tonal" loading={merging} onClick={() => executeMerge(true)}>
-              Preview Merge
-            </Button>
-            <Button variant="primary" loading={merging} onClick={() => executeMerge(false)}>
-              Confirm Merge
-            </Button>
-          </div>
-        </div>
-      </Dialog>
     </div>
   );
 }

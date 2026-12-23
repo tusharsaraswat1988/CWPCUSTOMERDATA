@@ -5,18 +5,7 @@ const { sendSuccess, sendError, readJsonBody } = require('./apiResponse');
 const defaultCrmService = require('../../services/crmService');
 const orgScopeService = require('../../services/orgScopeService');
 const defaultDb = require('../../db');
-
-function normalizePhone10(raw) {
-  const digits = String(raw || '').replace(/\D/g, '');
-  if (digits.length === 10) return digits;
-  if (digits.length === 12 && digits.startsWith('91')) return digits.slice(2);
-  if (digits.length === 11 && digits.startsWith('0')) return digits.slice(1);
-  return digits.slice(-10);
-}
-
-function isValidMobile10(raw) {
-  return /^[6-9]\d{9}$/.test(normalizePhone10(raw));
-}
+const { normalizeIndianMobile, isValidIndianMobile } = require('../../utils/phoneUtils');
 
 function filterRecordsByScope(scope, records) {
   if (!Array.isArray(records)) return [];
@@ -97,42 +86,6 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
       scope,
       deps: deps.crmDeps || {}
     });
-    return sendSuccess(res, result, 200);
-  }
-
-  // GET /api/v1/crm/customers/duplicates
-  if (method === 'GET' && subPath === '/customers/duplicates') {
-    orgScopeService.assertPermission(scope, 'crm.customers.read');
-    const url = new URL(req.url, 'http://localhost');
-    const phone = url.searchParams.get('phone');
-    const customerCode = url.searchParams.get('customerCode');
-    const businessUnitId = url.searchParams.get('businessUnitId');
-    const cityId = url.searchParams.get('cityId');
-    if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
-    if (cityId) orgScopeService.assertCityAccess(scope, cityId, businessUnitId || null);
-    const matches = await crmService.detectDuplicateCustomers({ phone, customerCode, businessUnitId, cityId }, deps.crmDeps || {});
-    const filtered = scope.isSuperadmin
-      ? matches
-      : matches.filter((m) => {
-        if (m.business_unit_id && !scope.businessUnitIds.has(String(m.business_unit_id))) return false;
-        if (scope.role === 'city_manager' && m.city_id && !scope.cityIds.has(String(m.city_id))) return false;
-        return true;
-      });
-    return sendSuccess(res, { duplicates: filtered }, 200);
-  }
-
-  // POST /api/v1/crm/customers/merge
-  if (method === 'POST' && subPath === '/customers/merge') {
-    orgScopeService.assertPermission(scope, 'crm.customer.merge');
-    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
-    const result = await crmService.mergeCustomers({
-      sourceCustomerId: body.sourceCustomerId,
-      targetCustomerId: body.targetCustomerId,
-      reason: body.reason || 'Duplicate customer merge',
-      actor: actorName,
-      scope,
-      dryRun: !!body.dryRun
-    }, deps.crmDeps || {});
     return sendSuccess(res, result, 200);
   }
 
@@ -243,7 +196,7 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
     orgScopeService.assertPermission(scope, 'crm.customers.read');
     const rawPhone = (urlObj.searchParams.get('phone') || '').trim();
     const excludeId = urlObj.searchParams.get('excludeId') || null;
-    if (!rawPhone || !isValidMobile10(rawPhone)) {
+    if (!rawPhone || !isValidIndianMobile(rawPhone)) {
       return sendSuccess(res, { valid: false, phone: '', customer: null, lead: null });
     }
     const matchRes = await adminService.lookupPhoneMatch(rawPhone, { excludeId });
@@ -271,8 +224,8 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
     if (!rawName) return sendError(res, 'Customer name is required.', 400, 'VALIDATION_ERROR');
     const rawPhone = String(cust.customerNumber || cust.phone || cust.custPhone || cust.mobile || '').trim();
     if (rawPhone) {
-      if (!isValidMobile10(rawPhone)) return sendError(res, 'Please enter a valid 10-digit Indian mobile number.', 400, 'VALIDATION_ERROR');
-      const norm = normalizePhone10(rawPhone);
+      if (!isValidIndianMobile(rawPhone)) return sendError(res, 'Please enter a valid 10-digit Indian mobile number.', 400, 'VALIDATION_ERROR');
+      const norm = normalizeIndianMobile(rawPhone);
       cust.customerNumber = norm;
       if (cust.phone !== undefined) cust.phone = norm;
     } else if (!isLeadSave) {
@@ -297,6 +250,17 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
       cityId: cust.cityId || cust.city_id || null
     });
     await assertTargetCustomerScope(scope, 'crm.customers.write', custId, repos);
+    const rawPatchPhone = (cust.customerNumber ?? cust.phone ?? cust.custPhone ?? cust.mobile);
+    if (rawPatchPhone !== undefined && String(rawPatchPhone).trim() !== '') {
+      if (!isValidIndianMobile(rawPatchPhone)) {
+        return sendError(res, 'Please enter a valid 10-digit Indian mobile number.', 400, 'VALIDATION_ERROR');
+      }
+      const normPatch = normalizeIndianMobile(rawPatchPhone);
+      if (cust.customerNumber !== undefined) cust.customerNumber = normPatch;
+      if (cust.phone !== undefined) cust.phone = normPatch;
+      if (cust.custPhone !== undefined) cust.custPhone = normPatch;
+      if (cust.mobile !== undefined) cust.mobile = normPatch;
+    }
     const resObj = await adminService.updateCustomer(cust, actorName);
     if (!resObj || resObj.success === false) {
       return sendError(res, resObj?.error || 'Failed to update customer.', resObj?.statusCode || 400, 'UPDATE_FAILED');
@@ -608,8 +572,8 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
     if (!rawName) return sendError(res, 'Customer name is required.', 400, 'VALIDATION_ERROR');
     const rawPhone = String(lead.customerNumber || lead.phone || '').trim();
     if (rawPhone) {
-      if (!isValidMobile10(rawPhone)) return sendError(res, 'Please enter a valid 10-digit Indian mobile number.', 400, 'VALIDATION_ERROR');
-      const norm = normalizePhone10(rawPhone);
+      if (!isValidIndianMobile(rawPhone)) return sendError(res, 'Please enter a valid 10-digit Indian mobile number.', 400, 'VALIDATION_ERROR');
+      const norm = normalizeIndianMobile(rawPhone);
       lead.customerNumber = norm;
       if (lead.phone !== undefined) lead.phone = norm;
     }
@@ -633,12 +597,15 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
     if (!rawName) return sendError(res, 'Lead name is required.', 400, 'VALIDATION_ERROR');
     const rawPhone = String(leadData.customerNumber || leadData.phone || '').trim();
     if (rawPhone) {
-      if (!isValidMobile10(rawPhone)) return sendError(res, 'Please enter a valid 10-digit Indian mobile number.', 400, 'VALIDATION_ERROR');
-      const norm = normalizePhone10(rawPhone);
+      if (!isValidIndianMobile(rawPhone)) return sendError(res, 'Please enter a valid 10-digit Indian mobile number.', 400, 'VALIDATION_ERROR');
+      const norm = normalizeIndianMobile(rawPhone);
       leadData.customerNumber = norm;
       if (leadData.phone !== undefined) leadData.phone = norm;
     }
     const resObj = await adminService.updateLead(leadData, actorName);
+    if (!resObj || resObj.success === false) {
+      return sendError(res, resObj?.error || 'Failed to update lead.', resObj?.statusCode || 400, 'UPDATE_FAILED');
+    }
     deps.invalidateLiveCustomersCache?.();
     return sendSuccess(res, resObj);
   }

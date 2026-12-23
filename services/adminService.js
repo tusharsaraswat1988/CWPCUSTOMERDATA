@@ -8,11 +8,15 @@
 const db = require('../db/index');
 const repos = require('../db/repositories/index');
 const authService = require('./authService');
-const staffPortalService = require('./staffPortalService');
 const indicService = require('./indicTransliterateService');
 const bilingualSearchService = require('./bilingualSearchService');
 const bookingService = require('./bookingService');
 const mediaSecurityService = require('./mediaSecurityService');
+const {
+  normalizeIndianMobile,
+  isValidIndianMobile,
+  isUniquePhoneViolation
+} = require('../utils/phoneUtils');
 const CANONICAL_CATEGORIES = {
   daily_car_cleaning: { id: 'daily_car_cleaning', name: 'Daily Car Cleaning' },
   car_washing: { id: 'car_washing', name: 'Car Washing' },
@@ -59,29 +63,72 @@ const staffDesignationService = {
   deleteDesignation: async () => true
 };
 
-const seeExecutionService = {
-  detectSeeManagedJob: async () => false,
-  releaseJobEntitlementReservations: async () => {}
-};
+function buildPhoneConflictResponse(rows, { excludeId = null, isLeadRecord = false } = {}) {
+  const matches = (rows || []).filter((c) => !excludeId || String(c.id) !== String(excludeId));
+  if (matches.length === 0) return null;
 
-function normalizeIndianMobile(value) {
-  if (value === null || value === undefined) return '';
-  let str = String(value).trim().replace(/^'+/, '').trim();
-  if (!str || /[a-zA-Z]/.test(str)) return '';
-  if (str.includes('+') && !/^\s*\+\s*91/.test(str)) return '';
-  if (/[^\d+\s\-()]/.test(str)) return '';
-  let cleaned = str.replace(/[^\d+]/g, '');
-  if (cleaned.startsWith('+91')) cleaned = cleaned.substring(3);
-  else if (cleaned.startsWith('+')) return '';
-  let digits = cleaned.replace(/\D/g, '');
-  if (digits.length === 11 && digits.startsWith('0')) digits = digits.substring(1);
-  else if (digits.length === 12 && digits.startsWith('91')) digits = digits.substring(2);
-  return digits;
+  const activeCustomerDup = matches.find((c) => !c.deleted_at && !c.is_lead);
+  const activeLeadDup = matches.find((c) => !c.deleted_at && c.is_lead);
+  const deletedCustomerDup = matches.find((c) => c.deleted_at && !c.is_lead);
+  const deletedLeadDup = matches.find((c) => c.deleted_at && c.is_lead);
+
+  if (activeCustomerDup) {
+    return {
+      success: false,
+      statusCode: 409,
+      duplicateType: 'customer',
+      match: formatPhoneMatchRecord(activeCustomerDup),
+      error: isLeadRecord
+        ? `This mobile number already belongs to an active Customer (${activeCustomerDup.name}${activeCustomerDup.customer_code ? ` • ${activeCustomerDup.customer_code}` : ''}).`
+        : `Customer phone number already exists (${activeCustomerDup.name}${activeCustomerDup.customer_code ? ` • ${activeCustomerDup.customer_code}` : ''})`
+    };
+  }
+  if (activeLeadDup) {
+    const stageLabel = activeLeadDup.lead_stage || activeLeadDup.lead_status || 'open';
+    return {
+      success: false,
+      statusCode: 409,
+      duplicateType: 'lead',
+      match: formatPhoneMatchRecord(activeLeadDup),
+      error: isLeadRecord
+        ? `A lead with this mobile number already exists (${activeLeadDup.name}).`
+        : `This mobile number is already present in Leads (${activeLeadDup.name} • ${stageLabel}). Please open Leads to convert this lead.`
+    };
+  }
+  if (deletedCustomerDup) {
+    return {
+      success: false,
+      statusCode: 409,
+      duplicateType: 'deleted_customer',
+      match: formatPhoneMatchRecord(deletedCustomerDup),
+      error: `This mobile number belongs to a previously archived Customer (${deletedCustomerDup.name}${deletedCustomerDup.customer_code ? ` • ${deletedCustomerDup.customer_code}` : ''}). Permanent mobile identity rules prevent creating a second customer with this number.`
+    };
+  }
+  if (deletedLeadDup) {
+    return {
+      success: false,
+      statusCode: 409,
+      duplicateType: 'deleted_lead',
+      match: formatPhoneMatchRecord(deletedLeadDup),
+      error: `This mobile number belongs to a previously archived Lead (${deletedLeadDup.name}${deletedLeadDup.customer_code ? ` • ${deletedLeadDup.customer_code}` : ''}). Permanent mobile identity rules prevent reusing this number for a new identity.`
+    };
+  }
+  return null;
 }
 
-function isValidIndianMobile(value) {
-  const digits = normalizeIndianMobile(value);
-  return /^[6-9]\d{9}$/.test(digits);
+async function resolvePhoneUniqueViolation(normPhone, { excludeId = null, isLeadRecord = false } = {}) {
+  try {
+    const rows = await repos.customers.findByPhone(normPhone, null, { includeDeleted: true });
+    const conflict = buildPhoneConflictResponse(rows, { excludeId, isLeadRecord });
+    if (conflict) return conflict;
+  } catch (_) {}
+  return {
+    success: false,
+    statusCode: 409,
+    duplicateType: 'customer',
+    match: null,
+    error: 'This mobile number is already registered to an existing customer identity.'
+  };
 }
 
 /**
@@ -844,54 +891,13 @@ async function saveCustomer(custData, adminUser = 'admin') {
   }
 
   if (normPhone) {
-    const existingByPhone = await repos.customers.findByPhone(normPhone);
-    const activeRows = (existingByPhone || []).filter(c => !c.deleted_at);
-    const activeCustomerDup = activeRows.find(c => !c.is_lead);
-    const activeLeadDup = activeRows.find(c => c.is_lead);
-
-    if (!isLeadRecord) {
-      if (activeCustomerDup) {
-        return {
-          success: false,
-          statusCode: 409,
-          duplicateType: 'customer',
-          match: formatPhoneMatchRecord(activeCustomerDup),
-          error: `Customer phone number already exists (${activeCustomerDup.name}${activeCustomerDup.customer_code ? ` • ${activeCustomerDup.customer_code}` : ''})`
-        };
-      }
-      if (activeLeadDup) {
-        const stageLabel = activeLeadDup.lead_stage || activeLeadDup.lead_status || 'open';
-        return {
-          success: false,
-          statusCode: 409,
-          duplicateType: 'lead',
-          match: formatPhoneMatchRecord(activeLeadDup),
-          error: `This mobile number is already present in Leads (${activeLeadDup.name} • ${stageLabel}). Please open Leads to convert this lead.`
-        };
-      }
-    } else {
-      if (activeCustomerDup) {
-        return {
-          success: false,
-          statusCode: 409,
-          duplicateType: 'customer',
-          match: formatPhoneMatchRecord(activeCustomerDup),
-          error: `This mobile number already belongs to an active Customer (${activeCustomerDup.name}${activeCustomerDup.customer_code ? ` • ${activeCustomerDup.customer_code}` : ''}).`
-        };
-      }
-      if (activeLeadDup) {
-        return {
-          success: false,
-          statusCode: 409,
-          duplicateType: 'lead',
-          match: formatPhoneMatchRecord(activeLeadDup),
-          error: `A lead with this mobile number already exists (${activeLeadDup.name}).`
-        };
-      }
-    }
+    const existingByPhone = await repos.customers.findByPhone(normPhone, null, { includeDeleted: true });
+    const conflict = buildPhoneConflictResponse(existingByPhone, { isLeadRecord });
+    if (conflict) return conflict;
   }
 
-  return db.withTransaction(async (client) => {
+  try {
+    return await db.withTransaction(async (client) => {
     // Generate unique customer_code
     const uniqueSuffix = Date.now().toString().slice(-4);
     let customerCode = '';
@@ -1258,6 +1264,12 @@ async function saveCustomer(custData, adminUser = 'admin') {
       message: 'Customer profile saved successfully'
     };
   });
+  } catch (err) {
+    if (normPhone && isUniquePhoneViolation(err)) {
+      return await resolvePhoneUniqueViolation(normPhone, { isLeadRecord });
+    }
+    throw err;
+  }
 }
 
 /**
@@ -1309,33 +1321,14 @@ async function updateCustomer(custData, adminUser = 'admin') {
     }
     validatedIncomingPhone = normalizeIndianMobile(rawIncomingPhone);
     if (validatedIncomingPhone !== customer.phone) {
-      const existingByPhone = await repos.customers.findByPhone(validatedIncomingPhone);
-      const otherRows = (existingByPhone || []).filter((c) => !c.deleted_at && String(c.id) !== String(customer.id));
-      const dupCustomer = otherRows.find((c) => !c.is_lead);
-      const dupLead = otherRows.find((c) => c.is_lead);
-      if (dupCustomer) {
-        return {
-          success: false,
-          statusCode: 409,
-          duplicateType: 'customer',
-          match: formatPhoneMatchRecord(dupCustomer),
-          error: `Customer phone number already exists (${dupCustomer.name}${dupCustomer.customer_code ? ` • ${dupCustomer.customer_code}` : ''})`
-        };
-      }
-      if (dupLead) {
-        const stageLabel = dupLead.lead_stage || dupLead.lead_status || 'open';
-        return {
-          success: false,
-          statusCode: 409,
-          duplicateType: 'lead',
-          match: formatPhoneMatchRecord(dupLead),
-          error: `This mobile number is already present in Leads (${dupLead.name} • ${stageLabel}).`
-        };
-      }
+      const existingByPhone = await repos.customers.findByPhone(validatedIncomingPhone, null, { includeDeleted: true });
+      const conflict = buildPhoneConflictResponse(existingByPhone, { excludeId: customer.id });
+      if (conflict) return conflict;
     }
   }
 
-  return db.withTransaction(async (client) => {
+  try {
+    return await db.withTransaction(async (client) => {
     // Hybrid packages can only be assigned through hybridPackageService.purchase.
     // Reject attempts to route a Hybrid catalogue identity through the legacy
     // customer editor, even if a client bypasses the display-only UI control.
@@ -1968,6 +1961,12 @@ async function updateCustomer(custData, adminUser = 'admin') {
       message: 'Customer updated successfully'
     };
   });
+  } catch (err) {
+    if (validatedIncomingPhone && isUniquePhoneViolation(err)) {
+      return await resolvePhoneUniqueViolation(validatedIncomingPhone, { excludeId: customer.id });
+    }
+    throw err;
+  }
 }
 
 /**
@@ -2967,383 +2966,6 @@ async function toggleStaffActive(staffCodeOrId, isActive, adminUser = 'admin') {
   };
 }
 
-/**
- * Route Sequence Management
- */
-async function getStaffSequence(staffCode) {
-  let staff = null;
-  if (/^[0-9a-f]{8}-[0-9a-f]{4}/i.test(String(staffCode || ''))) {
-    staff = await repos.staff.findById(staffCode);
-  }
-  if (!staff) {
-    staff = await repos.staff.findByStaffCode(staffCode);
-  }
-  if (!staff) {
-    return { success: false, error: 'Staff member not found.' };
-  }
-
-  const staffData = await staffPortalService.getStaffData(staff.id);
-  const customers = staffData.dailyCarCleaning || [];
-  const stops = await repos.staffRouteSequences.getStaffRoute(staff.id);
-
-  return {
-    success: true,
-    staffId: staff.staff_code,
-    staffName: staff.name,
-    customers: customers,
-    sequences: stops,
-    hasCustomSequence: stops.length > 0,
-    totalCount: customers.length
-  };
-}
-
-async function saveStaffSequence(staffCode, sequenceStops, adminUser = 'admin') {
-  let staff = null;
-  if (/^[0-9a-f]{8}-[0-9a-f]{4}/i.test(String(staffCode || ''))) {
-    staff = await repos.staff.findById(staffCode);
-  }
-  if (!staff) {
-    staff = await repos.staff.findByStaffCode(staffCode);
-  }
-  if (!staff) {
-    return { success: false, error: 'Staff member not found.' };
-  }
-
-  // Fetch active subscriptions for this staff member to resolve any customerId -> subscriptionId mappings
-  const staffSubs = await db.query(
-    `SELECT sub.id AS subscription_id, sub.customer_id, sv.id AS subscription_vehicle_id
-     FROM public.staff_assignments sa
-     JOIN public.subscriptions sub ON sa.subscription_id = sub.id
-     LEFT JOIN public.subscription_vehicles sv ON sv.subscription_id = sub.id
-     WHERE sa.staff_id = $1 AND sa.is_active = TRUE AND sub.status = 'active'`,
-    [staff.id]
-  );
-
-  const custSubMap = new Map();
-  for (const row of staffSubs.rows) {
-    if (!custSubMap.has(row.customer_id)) {
-      custSubMap.set(row.customer_id, row);
-    }
-  }
-
-  const mappedStops = sequenceStops.map(s => {
-    if (typeof s === 'string') {
-      const sub = custSubMap.get(s);
-      return { subscriptionId: sub?.subscription_id, subscriptionVehicleId: sub?.subscription_vehicle_id };
-    }
-    if (s.subscriptionId) return s;
-    if (s.customerId && custSubMap.has(s.customerId)) {
-      const sub = custSubMap.get(s.customerId);
-      return {
-        ...s,
-        subscriptionId: sub.subscription_id,
-        subscriptionVehicleId: s.subscriptionVehicleId || sub.subscription_vehicle_id
-      };
-    }
-    return s;
-  });
-
-  const saved = await repos.staffRouteSequences.setStaffRoute(staff.id, mappedStops, adminUser);
-
-  await repos.auditLogs.logChange({
-    entityType: 'staff_route_sequences',
-    entityId: staff.id,
-    action: 'save_sequence',
-    changedBy: adminUser,
-    afterState: { stopCount: saved.length }
-  });
-
-  return {
-    success: true,
-    staffId: staff.staff_code,
-    message: `Route sequence saved with ${saved.length} stops.`
-  };
-}
-
-async function resetStaffSequence(staffCode, adminUser = 'admin') {
-  let staff = null;
-  if (/^[0-9a-f]{8}-[0-9a-f]{4}/i.test(String(staffCode || ''))) {
-    staff = await repos.staff.findById(staffCode);
-  }
-  if (!staff) {
-    staff = await repos.staff.findByStaffCode(staffCode);
-  }
-  if (!staff) {
-    return { success: false, error: 'Staff member not found.' };
-  }
-
-  await repos.staffRouteSequences.resetStaffRoute(staff.id);
-
-  await repos.auditLogs.logChange({
-    entityType: 'staff_route_sequences',
-    entityId: staff.id,
-    action: 'reset_sequence',
-    changedBy: adminUser,
-    afterState: { reset: true }
-  });
-
-  return {
-    success: true,
-    staffId: staff.staff_code,
-    message: `Route sequence reset to default order.`
-  };
-}
-
-function computeConsecutiveTimes(records) {
-  if (!Array.isArray(records) || records.length === 0) return records;
-  const staffMap = {};
-  records.forEach(r => {
-    const sKey = r.staff_id || r.staff_code || 'unknown';
-    if (!staffMap[sKey]) staffMap[sKey] = [];
-    staffMap[sKey].push(r);
-  });
-
-  Object.values(staffMap).forEach(list => {
-    list.sort((a, b) => new Date(a.completed_at_device || 0) - new Date(b.completed_at_device || 0));
-    list.forEach((curr, idx) => {
-      const cleanDuration = (curr.device_metadata && curr.device_metadata.durationMinutes) ? curr.device_metadata.durationMinutes : 10;
-      curr.cleaningDurationMinutes = cleanDuration;
-      if (idx === 0) {
-        curr.transitDurationMinutes = null;
-        curr.prevLocation = null;
-      } else {
-        const prev = list[idx - 1];
-        const diffMs = new Date(curr.completed_at_device || 0).getTime() - new Date(prev.completed_at_device || 0).getTime();
-        const totalCycle = Math.max(1, Math.round(diffMs / 60000));
-        curr.transitDurationMinutes = Math.max(1, totalCycle - cleanDuration);
-        curr.prevLocation = prev.address_text || prev.parking_details || null;
-      }
-    });
-  });
-
-  return records;
-}
-
-async function getDailyCleanReports(filters = {}, adminUser = 'admin') {
-  const result = await repos.serviceLogs.queryDailyCleanReports(filters);
-  const records = computeConsecutiveTimes(result.records || []);
-
-  let pendingRecords = [];
-  const staffMatrixMap = {};
-
-  try {
-    const todayIst = filters.startDate || repos.serviceLogs.computeIstServiceDate(new Date().toISOString());
-    const allStaff = await repos.staff.findAll({ includeInactive: false });
-    
-    allStaff.forEach(s => {
-      staffMatrixMap[s.id] = {
-        staffId: s.id,
-        staffCode: s.staff_code,
-        staffName: s.name,
-        photoUrl: s.photo_url || null,
-        phone: s.phone,
-        cleanedCount: 0,
-        pendingCount: 0,
-        totalAssigned: 0,
-        lastPunchTime: null,
-        lastLocation: null,
-        status: 'Shift Starting ⏳'
-      };
-    });
-
-    records.forEach(r => {
-      const sId = r.staff_id;
-      if (staffMatrixMap[sId]) {
-        staffMatrixMap[sId].cleanedCount++;
-        if (!staffMatrixMap[sId].lastPunchTime || new Date(r.completed_at_device) > new Date(staffMatrixMap[sId].lastPunchTime)) {
-          staffMatrixMap[sId].lastPunchTime = r.completed_at_device;
-          staffMatrixMap[sId].lastLocation = r.address_text || r.parking_details || 'Field';
-        }
-      }
-    });
-
-    const pendingSql = `
-      SELECT 
-        sv.subscription_id, sv.vehicle_id, srs.sequence_order,
-        s.id AS staff_id, s.name AS staff_name, s.staff_code,
-        c.id AS customer_id, c.customer_code, c.name AS customer_name, c.phone AS customer_phone,
-        v.registration_no, v.brand_or_model, v.car_make, v.car_color,
-        loc.address_text, loc.parking_details, loc.google_maps_url
-      FROM public.subscription_vehicles sv
-      JOIN public.subscriptions sub ON sv.subscription_id = sub.id AND sub.status = 'active' AND sub.deleted_at IS NULL AND sub.service_category_id = 'daily_car_cleaning'
-      JOIN public.customers c ON sub.customer_id = c.id AND c.is_active = TRUE AND c.deleted_at IS NULL
-      JOIN public.vehicles v ON sv.vehicle_id = v.id AND v.deleted_at IS NULL
-      LEFT JOIN public.service_locations loc ON sv.location_id = loc.id
-      LEFT JOIN public.staff_assignments sa ON sa.subscription_id = sub.id AND sa.is_active = TRUE
-      LEFT JOIN public.staff s ON sa.staff_id = s.id
-      LEFT JOIN LATERAL (
-        SELECT srs_inner.sequence_order
-        FROM public.staff_route_sequences srs_inner
-        WHERE srs_inner.subscription_id = sub.id
-          AND (sa.staff_id IS NULL OR srs_inner.staff_id = sa.staff_id)
-        ORDER BY srs_inner.sequence_order ASC NULLS LAST
-        LIMIT 1
-      ) srs ON TRUE
-      WHERE NOT EXISTS (
-        SELECT 1 FROM public.service_logs sl
-        WHERE sl.subscription_id = sv.subscription_id
-          AND sl.vehicle_id = sv.vehicle_id
-          AND sl.service_date = $1
-      )
-      ORDER BY srs.sequence_order ASC NULLS LAST, sv.created_at ASC
-    `;
-
-    const pendingRes = await db.query(pendingSql, [todayIst]);
-    if (pendingRes && pendingRes.rows) {
-      pendingRecords = pendingRes.rows.map((row, idx) => {
-        if (row.staff_id && staffMatrixMap[row.staff_id]) {
-          staffMatrixMap[row.staff_id].pendingCount++;
-        }
-        return {
-          id: 'pending_' + (row.subscription_id || '') + '_' + (row.vehicle_id || '') + '_' + idx,
-          isPending: true,
-          status: 'pending',
-          service_date: todayIst,
-          sequence_order: row.sequence_order || (idx + 1),
-          staff_id: row.staff_id,
-          staff_name: row.staff_name || 'Unassigned',
-          staff_code: row.staff_code || '',
-          customer_id: row.customer_id,
-          customer_code: row.customer_code,
-          customer_name: row.customer_name,
-          customer_phone: row.customer_phone,
-          registration_no: row.registration_no,
-          brand_or_model: row.brand_or_model,
-          car_make: row.car_make,
-          car_color: row.car_color,
-          address_text: row.address_text,
-          parking_details: row.parking_details,
-          google_maps_url: row.google_maps_url,
-          photo_url: null,
-          cleaningDurationMinutes: null,
-          transitDurationMinutes: null
-        };
-      });
-    }
-
-    const now = Date.now();
-    Object.values(staffMatrixMap).forEach(s => {
-      s.totalAssigned = s.cleanedCount + s.pendingCount;
-      if (s.cleanedCount > 0 && s.pendingCount === 0) {
-        s.status = 'Route Finished 🏁';
-      } else if (s.lastPunchTime) {
-        const minsSince = Math.round((now - new Date(s.lastPunchTime).getTime()) / 60000);
-        if (minsSince <= 20) s.status = 'Active on Route 🟢';
-        else if (minsSince <= 45) s.status = 'In Transit 🟡';
-        else s.status = 'Idle / Break 🟠';
-      }
-    });
-  } catch (err) {
-    console.error('getDailyCleanReports pending query error:', err.message);
-  }
-
-  const staffMatrix = Object.values(staffMatrixMap);
-  const totalPending = pendingRecords.length;
-  const totalCleaned = result.summary ? result.summary.totalCleaned : records.length;
-  const totalScheduled = totalCleaned + totalPending;
-
-  return {
-    success: true,
-    records,
-    pendingRecords,
-    summary: {
-      ...(result.summary || {}),
-      totalCleaned,
-      totalPending,
-      totalScheduled,
-      staffMatrix
-    },
-    filterApplied: result.filterApplied,
-    fetchedAt: new Date().toISOString()
-  };
-}
-
-async function updateDailyCleanReportStatus({ reportId, status, reason = '', adminUser = 'admin' }) {
-  if (!reportId) throw Object.assign(new Error('reportId is required'), { statusCode: 400 });
-  const validStatuses = ['completed', 'car_not_present', 'customer_absent', 'vehicle_not_available', 'skipped', 'unable_to_complete'];
-  if (!status || !validStatuses.includes(status)) {
-    throw Object.assign(new Error(`Valid status (${validStatuses.join(', ')}) is required`), { statusCode: 400 });
-  }
-
-  const existing = await repos.serviceLogs.findById(reportId);
-  if (!existing) {
-    throw Object.assign(new Error(`Service report with id '${reportId}' not found`), { statusCode: 404 });
-  }
-  if (existing.job_id || !existing.subscription_id) {
-    throw Object.assign(
-      new Error('Cannot modify special, SEE, or non-DCC service log history through Daily Clean report status endpoint.'),
-      { statusCode: 400 }
-    );
-  }
-
-  const updated = await repos.serviceLogs.updateStatusAndReason(reportId, {
-    status,
-    adminNotes: reason,
-    adminUser
-  });
-  if (!updated) {
-    throw Object.assign(new Error(`Service report with id '${reportId}' could not be updated as a Daily Clean report.`), { statusCode: 400 });
-  }
-
-  try {
-    await repos.auditLogs.logChange({
-      entityType: 'service_log',
-      entityId: reportId,
-      action: 'update_clean_report_status',
-      changedBy: adminUser,
-      beforeState: { status: existing.status, car_not_present: existing.car_not_present, tag: existing.tag },
-      afterState: { status: updated.status, car_not_present: updated.car_not_present, admin_notes: reason }
-    });
-  } catch (aErr) {
-    console.warn('[AuditLog] Failed to log clean report status update:', aErr.message);
-  }
-
-  return {
-    success: true,
-    report: updated,
-    message: `Report status updated to '${status}' successfully`
-  };
-}
-
-async function deleteDailyCleanReport({ reportId, reason = '', adminUser = 'admin' }) {
-  if (!reportId) throw Object.assign(new Error('reportId is required'), { statusCode: 400 });
-
-  const existing = await repos.serviceLogs.findById(reportId);
-  if (!existing) {
-    throw Object.assign(new Error(`Service report with id '${reportId}' not found`), { statusCode: 404 });
-  }
-  if (existing.job_id || !existing.subscription_id) {
-    throw Object.assign(
-      new Error('Cannot delete special, SEE, or non-DCC service log history through Daily Clean report endpoint.'),
-      { statusCode: 400 }
-    );
-  }
-
-  const deleted = await repos.serviceLogs.deleteReport(reportId);
-  if (!deleted) {
-    throw Object.assign(new Error(`Service report with id '${reportId}' could not be deleted as a Daily Clean report.`), { statusCode: 400 });
-  }
-
-  try {
-    await repos.auditLogs.logChange({
-      entityType: 'service_log',
-      entityId: reportId,
-      action: 'delete_clean_report',
-      changedBy: adminUser,
-      beforeState: existing,
-      afterState: { deleted: true, reason }
-    });
-  } catch (aErr) {
-    console.warn('[AuditLog] Failed to log clean report deletion:', aErr.message);
-  }
-
-  return {
-    success: true,
-    deleted: true,
-    message: 'Report deleted successfully'
-  };
-}
-
 async function backfillHindiCustomerData(adminUser = 'admin') {
   const allCusts = await repos.customers.findAll({ includeDeleted: false, limit: 1000 });
   let updatedCount = 0;
@@ -3441,13 +3063,14 @@ function formatPhoneMatchRecord(row) {
     name: row.name || '',
     phone: row.phone || '',
     isLead: Boolean(row.is_lead),
+    isDeleted: Boolean(row.deleted_at),
     leadStatus: row.lead_stage || row.lead_status || (row.is_lead ? 'open' : null),
     interestedService: row.interested_service || null
   };
 }
 
 /**
- * Cross-check a mobile number against active Customers and Leads.
+ * Cross-check a mobile number against Customers and Leads (including soft-deleted permanent identities).
  * Mobile number is the primary identity source.
  */
 async function lookupPhoneMatch(rawPhone, { excludeId = null } = {}) {
@@ -3456,14 +3079,13 @@ async function lookupPhoneMatch(rawPhone, { excludeId = null } = {}) {
     return { success: true, valid: false, phone: '', customer: null, lead: null };
   }
   const normPhone = normalizeIndianMobile(cleanRaw);
-  const rows = await repos.customers.findByPhone(normPhone);
-  const activeRows = (rows || []).filter(c => {
-    if (c.deleted_at) return false;
+  const rows = await repos.customers.findByPhone(normPhone, null, { includeDeleted: true });
+  const filteredRows = (rows || []).filter(c => {
     if (excludeId && (c.id === excludeId || c.customer_code === excludeId)) return false;
     return true;
   });
-  const matchedCustomer = activeRows.find(c => !c.is_lead) || null;
-  const matchedLead = activeRows.find(c => c.is_lead) || null;
+  const matchedCustomer = filteredRows.find(c => !c.is_lead && !c.deleted_at) || filteredRows.find(c => !c.is_lead) || null;
+  const matchedLead = filteredRows.find(c => c.is_lead && !c.deleted_at) || filteredRows.find(c => c.is_lead) || null;
 
   return {
     success: true,
@@ -3501,44 +3123,27 @@ async function updateLead(leadData, adminUser = 'admin') {
     return { success: false, error: 'Lead not found.' };
   }
 
-  return db.withTransaction(async (client) => {
-    const rawName = (leadData.customerName || leadData.name || customer.name).toString().trim();
-    const rawPhone = (leadData.customerNumber || leadData.phone || '').toString().trim();
-    let normPhone = customer.phone;
-    if (rawPhone) {
-      if (!isValidIndianMobile(rawPhone)) {
-        return {
-          success: false,
-          statusCode: 400,
-          error: 'Please enter a valid 10-digit Indian mobile number (starting with 6, 7, 8, or 9).'
-        };
-      }
-      normPhone = normalizeIndianMobile(rawPhone);
-      const existingByPhone = await repos.customers.findByPhone(normPhone, client);
-      const otherRows = (existingByPhone || []).filter(c => !c.deleted_at && c.id !== customer.id);
-      const dupCustomer = otherRows.find(c => !c.is_lead);
-      const dupLead = otherRows.find(c => c.is_lead);
-      if (dupCustomer) {
-        return {
-          success: false,
-          statusCode: 409,
-          duplicateType: 'customer',
-          match: formatPhoneMatchRecord(dupCustomer),
-          error: `This mobile number already belongs to an active Customer (${dupCustomer.name}${dupCustomer.customer_code ? ` • ${dupCustomer.customer_code}` : ''}).`
-        };
-      }
-      if (dupLead) {
-        return {
-          success: false,
-          statusCode: 409,
-          duplicateType: 'lead',
-          match: formatPhoneMatchRecord(dupLead),
-          error: `Another lead with this mobile number already exists (${dupLead.name}).`
-        };
-      }
-    } else if (leadData.customerNumber === '' || leadData.phone === '') {
-      normPhone = null;
+  let normPhone = customer.phone;
+  const rawPhone = (leadData.customerNumber || leadData.phone || '').toString().trim();
+  if (rawPhone) {
+    if (!isValidIndianMobile(rawPhone)) {
+      return {
+        success: false,
+        statusCode: 400,
+        error: 'Please enter a valid 10-digit Indian mobile number (starting with 6, 7, 8, or 9).'
+      };
     }
+    normPhone = normalizeIndianMobile(rawPhone);
+    const existingByPhone = await repos.customers.findByPhone(normPhone, null, { includeDeleted: true });
+    const conflict = buildPhoneConflictResponse(existingByPhone, { excludeId: customer.id, isLeadRecord: true });
+    if (conflict) return conflict;
+  } else if (leadData.customerNumber === '' || leadData.phone === '') {
+    normPhone = null;
+  }
+
+  try {
+    return await db.withTransaction(async (client) => {
+      const rawName = (leadData.customerName || leadData.name || customer.name).toString().trim();
 
     let nameHi = leadData.nameHi !== undefined ? leadData.nameHi : leadData.name_hi;
     if (nameHi === undefined && rawName) {
@@ -3671,6 +3276,12 @@ async function updateLead(leadData, adminUser = 'admin') {
 
     return { success: true, customerId: customer.id, message: 'Lead updated successfully' };
   });
+  } catch (err) {
+    if (normPhone && isUniquePhoneViolation(err)) {
+      return await resolvePhoneUniqueViolation(normPhone, { excludeId: customer.id, isLeadRecord: true });
+    }
+    throw err;
+  }
 }
 
 async function createConversionBooking({
@@ -4328,719 +3939,6 @@ function computeWashSolarElapsed(job, nowTime) {
   return 0;
 }
 
-async function getDailyOperationsSummary(date = null) {
-  return await getDailyCleanReports({ startDate: date, endDate: date });
-}
-
-/**
- * Assign Daily Car Cleaning customer/vehicle to a staff cleaner (Route Allocation)
- * Supports customerId, subscriptionId, and/or vehicleId for vehicle-level precision
- */
-async function assignDailyCleanCustomer({ customerId, subscriptionId = null, vehicleId = null, staffId, adminUser = 'admin' }) {
-  if (!customerId && !subscriptionId && !vehicleId) return { success: false, error: 'Customer ID, Subscription ID, or Vehicle ID is required.' };
-  if (!staffId) return { success: false, error: 'Staff ID is required.' };
-
-  return db.withTransaction(async (client) => {
-    let sub = null;
-    let customer = null;
-
-    // 1. Resolve Subscription if explicit subscriptionId or vehicleId is provided
-    if (subscriptionId) {
-      const isSubUuid = /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(String(subscriptionId).trim());
-      if (isSubUuid) {
-        sub = await repos.subscriptions.findById(String(subscriptionId).trim(), client);
-      }
-    }
-
-    if (!sub && vehicleId) {
-      const vTarget = String(vehicleId).trim();
-      const isVehUuid = /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(vTarget);
-      const svRes = await client.query(
-        `SELECT sub.*, sv.customer_id as sv_customer_id FROM public.subscription_vehicles sv
-         JOIN public.subscriptions sub ON sv.subscription_id = sub.id
-         WHERE (sv.vehicle_id = $1 OR ($2 = FALSE AND sv.vehicle_id::text = $1))
-           AND sub.status = 'active' AND sub.deleted_at IS NULL
-         LIMIT 1`,
-        [vTarget, isVehUuid]
-      );
-      if (svRes.rows.length > 0) {
-        sub = svRes.rows[0];
-      }
-    }
-
-    if (sub && sub.customer_id) {
-      customer = await repos.customers.findById(sub.customer_id, client);
-    }
-
-    if (!customer && customerId) {
-      const target = String(customerId).trim();
-      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(target);
-      if (isUuid) customer = await repos.customers.findById(target, client);
-      if (!customer) customer = await repos.customers.findByCode(target, client);
-      if (!customer) {
-        const all = await repos.customers.findAll({ client });
-        customer = all.find(c => c.id === target || c.customer_code === target || c.phone === target || c.name === target) || null;
-      }
-    }
-    if (!customer) return { success: false, error: `Customer not found.` };
-
-    // 2. Resolve Staff
-    const sTarget = String(staffId).trim();
-    const isStaffUuid = /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(sTarget);
-    let staff = isStaffUuid ? await repos.staff.findById(sTarget, client) : null;
-    if (!staff) staff = await repos.staff.findByStaffCode(sTarget, client);
-    if (!staff) {
-      const allStaff = await repos.staff.findAll({ client });
-      staff = allStaff.find(s => s.id === sTarget || s.staff_code?.toLowerCase() === sTarget.toLowerCase() || s.name?.toLowerCase() === sTarget.toLowerCase()) || null;
-    }
-    if (!staff) return { success: false, error: `Staff member '${sTarget}' not found.` };
-    if (!staff.is_active) {
-      return { success: false, error: `Cannot assign daily clean route to deactivated staff member '${staff.name}'.` };
-    }
-    if (!staffCapabilityService.isDccEligible(staff)) {
-      return { success: false, error: `Staff member '${staff.name}' is classified as 'services_only' and is not eligible for Daily Car Cleaning.` };
-    }
-
-    // 3. Resolve or Create Active Subscription
-    if (!sub) {
-      sub = await repos.subscriptions.findActiveByCustomerId(customer.id, client);
-      if (!sub) {
-        const allSubs = await repos.subscriptions.findByCustomerId(customer.id, { client });
-        sub = allSubs.find(s => s.status === 'active' && s.service_category_id === 'daily_car_cleaning') || allSubs.find(s => s.status === 'active') || null;
-      }
-      if (!sub) {
-        sub = await repos.subscriptions.createSubscription({
-          customerId: customer.id,
-          serviceCategoryId: 'daily_car_cleaning',
-          packageName: customer.interested_service || 'DCC ONLY',
-          status: 'active'
-        }, client);
-      }
-    }
-
-    // Dynamic split: If this sub currently shares multiple vehicles and vehicleId was specified, split this vehicle into its own subscription!
-    if (sub && vehicleId) {
-      const svCountRes = await client.query('SELECT count(*) FROM public.subscription_vehicles WHERE subscription_id = $1', [sub.id]);
-      if (parseInt(svCountRes.rows[0].count, 10) > 1) {
-        const newSub = await repos.subscriptions.createSubscription({
-          customerId: customer.id,
-          serviceCategoryId: 'daily_car_cleaning',
-          packageName: sub.package_name || 'Daily Clean',
-          packagesPurchased: 1,
-          rotationType: sub.rotation_type || 'none',
-          rotationNotes: sub.rotation_notes || null,
-          status: 'active'
-        }, client);
-        await client.query('UPDATE public.subscription_vehicles SET subscription_id = $1 WHERE vehicle_id = $2', [newSub.id, vehicleId]);
-        sub = newSub;
-      }
-    }
-
-    // 4. Update Customer's interestedService / status
-    await repos.customers.updateCustomer(customer.id, {
-      interestedService: 'Daily Car Cleaning',
-      isActive: true
-    }, client);
-
-    // 5. Assign in staff_assignments ledger
-    const assignment = await repos.staffAssignments.assignStaffToSubscription({
-      staffId: staff.id,
-      subscriptionId: sub.id,
-      assignedBy: adminUser
-    }, client);
-
-    // 6. Append to staff route sequences if not already present & clean old assignments
-    try {
-      await client.query(
-        'DELETE FROM public.staff_route_sequences WHERE subscription_id = $1 AND staff_id != $2',
-        [sub.id, staff.id]
-      );
-      const existingSeqs = await client.query(
-        'SELECT * FROM public.staff_route_sequences WHERE staff_id = $1 AND subscription_id = $2',
-        [staff.id, sub.id]
-      );
-      if (existingSeqs.rows.length === 0) {
-        const maxSeqRes = await client.query(
-          'SELECT COALESCE(MAX(sequence_order), 0) AS max_seq FROM public.staff_route_sequences WHERE staff_id = $1',
-          [staff.id]
-        );
-        const nextSeq = (parseInt(maxSeqRes.rows[0]?.max_seq, 10) || 0) + 1;
-        await client.query(
-          `INSERT INTO public.staff_route_sequences (staff_id, subscription_id, sequence_order, updated_by, updated_at)
-           VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP)`,
-          [staff.id, sub.id, nextSeq, adminUser || 'admin']
-        );
-      }
-    } catch (seqErr) {
-      console.warn('Route sequence auto-append non-fatal error:', seqErr.message);
-    }
-
-    // 7. Audit Log
-    await repos.auditLogs.logChange({
-      entityType: 'subscription',
-      entityId: sub.id,
-      action: 'assign_daily_clean_route',
-      changedBy: adminUser,
-      afterState: {
-        customerId: customer.id,
-        customerName: customer.name,
-        subscriptionId: sub.id,
-        vehicleId: vehicleId || null,
-        staffId: staff.staff_code,
-        staffName: staff.name
-      }
-    }, client);
-
-    return {
-      success: true,
-      message: `${customer.name} allocated to ${staff.name}'s daily route.`,
-      customerId: customer.id,
-      subscriptionId: sub.id,
-      vehicleId: vehicleId || null,
-      staffId: staff.staff_code,
-      staffName: staff.name,
-      assignmentId: assignment.id
-    };
-  });
-}
-
-/**
- * Unassign Daily Car Cleaning customer / vehicle from active staff route
- */
-async function unassignDailyCleanCustomer({ customerId, subscriptionId = null, vehicleId = null, reason = 'Unassigned by admin', adminUser = 'admin' }) {
-  if (!customerId && !subscriptionId && !vehicleId) return { success: false, error: 'Customer ID, Subscription ID, or Vehicle ID is required.' };
-
-  return db.withTransaction(async (client) => {
-    let sub = null;
-    let customer = null;
-
-    if (subscriptionId) {
-      const isSubUuid = /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(String(subscriptionId).trim());
-      if (isSubUuid) {
-        sub = await repos.subscriptions.findById(String(subscriptionId).trim(), client);
-      }
-    }
-
-    if (!sub && vehicleId) {
-      const vTarget = String(vehicleId).trim();
-      const isVehUuid = /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(vTarget);
-      const svRes = await client.query(
-        `SELECT sub.* FROM public.subscription_vehicles sv
-         JOIN public.subscriptions sub ON sv.subscription_id = sub.id
-         WHERE (sv.vehicle_id = $1 OR ($2 = FALSE AND sv.vehicle_id::text = $1))
-           AND sub.status = 'active' AND sub.deleted_at IS NULL
-         LIMIT 1`,
-        [vTarget, isVehUuid]
-      );
-      if (svRes.rows.length > 0) {
-        sub = svRes.rows[0];
-      }
-    }
-
-    if (sub && sub.customer_id) {
-      customer = await repos.customers.findById(sub.customer_id, client);
-    }
-
-    if (!customer && customerId) {
-      const target = String(customerId).trim();
-      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(target);
-      if (isUuid) customer = await repos.customers.findById(target, client);
-      if (!customer) customer = await repos.customers.findByCode(target, client);
-    }
-
-    if (!sub && customer) {
-      sub = await repos.subscriptions.findActiveByCustomerId(customer.id, client);
-    }
-
-    if (sub) {
-      await repos.staffAssignments.unassignSubscription({
-        subscriptionId: sub.id,
-        unassignedBy: adminUser,
-        reason: reason || 'Customer unassigned from daily clean route'
-      }, client);
-
-      try {
-        await client.query('DELETE FROM public.staff_route_sequences WHERE subscription_id = $1', [sub.id]);
-      } catch (e) {}
-
-      await repos.auditLogs.logChange({
-        entityType: 'subscription',
-        entityId: sub.id,
-        action: 'unassign_daily_clean_route',
-        changedBy: adminUser,
-        afterState: { customerId: customer?.id || sub.customer_id, customerName: customer?.name, subscriptionId: sub.id, vehicleId, unassigned: true, reason }
-      }, client);
-    }
-
-    return {
-      success: true,
-      message: `${customer ? customer.name : 'Subscription'} unassigned from daily clean route.`,
-      customerId: customer?.id || sub?.customer_id,
-      subscriptionId: sub?.id,
-      vehicleId: vehicleId || null
-    };
-  });
-}
-
-/**
- * Fetch all Daily Car Cleaning assignments and unassigned subscribers
- */
-async function getDailyCleanAssignments({ staffId = null, unassignedOnly = false } = {}) {
-  const sql = `
-    SELECT c.id AS customer_id, c.customer_code, c.name AS customer_name, c.name_hi AS customer_name_hi,
-           c.phone AS customer_phone, c.is_active,
-           v.id AS vehicle_id, v.registration_no, v.car_model AS brand_or_model, v.car_model AS car_make, v.car_color,
-           COALESCE(v_loc.id, loc.id) AS location_id,
-           COALESCE(v_loc.label, loc.label, 'Home') AS location_name,
-           COALESCE(v_loc.address_text, loc.address_text) AS address_text,
-           COALESCE(v_loc.google_maps_url, loc.google_maps_url) AS google_maps_url,
-           COALESCE(v_loc.latitude, loc.latitude) AS latitude,
-           COALESCE(v_loc.longitude, loc.longitude) AS longitude,
-           COALESCE(v_loc.parking_details, loc.parking_details) AS parking_details,
-           b.id AS subscription_id, COALESCE(p.name, 'DCC ONLY') AS package_name, b.status AS subscription_status,
-           COALESCE(r.staff_id, b.assigned_dcc_staff_id) AS staff_id, st.name AS staff_name, st.staff_code,
-           rs.sequence_order
-    FROM public.route_stops rs
-    JOIN public.routes r ON rs.route_id = r.id AND r.is_active = TRUE
-    JOIN public.vehicles v ON rs.vehicle_id = v.id AND v.deleted_at IS NULL AND v.is_active = TRUE
-    JOIN public.customers c ON v.customer_id = c.id AND c.deleted_at IS NULL AND c.is_active = TRUE
-    LEFT JOIN public.bookings b ON rs.booking_id = b.id
-    LEFT JOIN public.packages p ON b.package_id = p.id
-    LEFT JOIN public.staff st ON COALESCE(r.staff_id, b.assigned_dcc_staff_id) = st.id
-    LEFT JOIN public.service_locations v_loc ON v_loc.id = v.location_id AND v_loc.deleted_at IS NULL
-    LEFT JOIN public.service_locations loc ON loc.customer_id = c.id AND loc.is_primary = TRUE AND loc.deleted_at IS NULL
-    WHERE rs.is_active = TRUE
-      AND (
-        (b.id IS NOT NULL AND b.status = 'active')
-        OR (
-          b.id IS NULL
-          AND (
-            EXISTS (
-              SELECT 1 FROM public.bookings b2
-              LEFT JOIN public.services svc2 ON b2.service_id = svc2.id
-              LEFT JOIN public.packages pkg2 ON b2.package_id = pkg2.id
-              WHERE b2.vehicle_id = v.id
-                AND b2.status = 'active'
-                AND (
-                  b2.frequency IN ('daily', 'alternate')
-                  OR svc2.category = 'dcc'
-                  OR svc2.name ILIKE '%Daily Car Cleaning%'
-                  OR pkg2.name ILIKE '%DCC%'
-                  OR pkg2.name ILIKE '%Daily Car Cleaning%'
-                  OR EXISTS (
-                    SELECT 1 FROM public.package_items pi2
-                    JOIN public.services s3 ON pi2.service_id = s3.id
-                    WHERE pi2.package_id = b2.package_id AND (s3.category = 'dcc' OR s3.name ILIKE '%Daily Car Cleaning%')
-                  )
-                )
-            )
-            OR EXISTS (
-              SELECT 1 FROM public.subscription_vehicles sv
-              JOIN public.subscriptions s ON s.id = sv.subscription_id
-              WHERE sv.vehicle_id = v.id
-                AND s.deleted_at IS NULL
-                AND s.status = 'active'
-                AND s.service_category_id = 'daily_car_cleaning'
-            )
-          )
-        )
-      )
-    ORDER BY (st.name IS NULL) DESC, st.name ASC, rs.sequence_order ASC NULLS LAST, c.name ASC
-  `;
-  const res = await db.query(sql);
-  let rows = res.rows.map(r => ({
-    customerId: r.customer_id,
-    customerCode: r.customer_code,
-    customerName: r.customer_name,
-    customerNameHi: r.customer_name_hi,
-    phone: r.customer_phone,
-    vehicleId: r.vehicle_id,
-    vehicleNumber: r.registration_no || (r.brand_or_model ? `${r.brand_or_model}` : 'Unregistered'),
-    brandOrModel: r.brand_or_model,
-    carMake: r.car_make,
-    carColor: r.car_color,
-    locationId: r.location_id,
-    locationName: r.location_name || 'Home',
-    address: r.address_text || '',
-    locality: r.address_text || '',
-    googleMapsUrl: r.google_maps_url,
-    latitude: r.latitude != null ? parseFloat(r.latitude) : null,
-    longitude: r.longitude != null ? parseFloat(r.longitude) : null,
-    parkingDetails: r.parking_details,
-    subscriptionId: r.subscription_id,
-    packageType: r.package_name || 'DCC ONLY',
-    packageName: r.package_name || 'DCC ONLY',
-    staffId: r.staff_id,
-    staffName: r.staff_name,
-    staffCode: r.staff_code,
-    isAssigned: Boolean(r.staff_id),
-    sequenceOrder: r.sequence_order
-  }));
-
-  if (unassignedOnly) {
-    rows = rows.filter(r => !r.isAssigned);
-  } else if (staffId) {
-    const norm = String(staffId).toLowerCase().trim();
-    rows = rows.filter(r => (r.staffId && r.staffId.toLowerCase() === norm) || (r.staffCode && r.staffCode.toLowerCase() === norm));
-  }
-
-  const unassignedCount = rows.filter(r => !r.isAssigned).length;
-  const assignedCount = rows.filter(r => r.isAssigned).length;
-
-  return {
-    success: true,
-    data: rows,
-    assignments: rows,
-    summary: {
-      total: rows.length,
-      assigned: assignedCount,
-      unassigned: unassignedCount
-    }
-  };
-}
-
-/**
- * Assign or update service and staff assignment for a customer
- */
-async function assignCustomerService(serviceData, adminUser = 'admin') {
-  const custId = serviceData.customerId || serviceData.id;
-  if (!custId) return { success: false, error: 'Customer ID is required.' };
-
-  const target = String(custId).trim();
-  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(target);
-  let customer = isUuid ? await repos.customers.findById(target) : null;
-  if (!customer) customer = await repos.customers.findByCode(target);
-  if (!customer) {
-    const all = await repos.customers.findAll();
-    customer = all.find(c => c.id === target || c.customer_code === target || c.phone === target) || null;
-  }
-  if (!customer) return { success: false, error: `Customer '${target}' not found.` };
-
-  return db.withTransaction(async (client) => {
-    const cat = (serviceData.serviceCategory || serviceData.serviceType || 'Daily Car Cleaning').trim();
-    const isDaily = cat === 'Daily Car Cleaning' || cat === 'Daily Clean' || cat === 'daily_car_cleaning';
-    const isSolar = cat === 'Solar Panel Cleaning' || cat === 'solar_cleaning';
-
-    const carMake = (serviceData.carMake || serviceData.car_make || '').trim() || null;
-    const carColor = (serviceData.carColor || serviceData.car_color || '').trim() || null;
-    const seaterType = isSolar ? null : (serviceData.seaterType || serviceData.seater_type || '5_seater');
-    const panelCount = isSolar ? (parseInt(serviceData.panelCount || serviceData.panel_count, 10) || 10) : null;
-    const pkgType = serviceData.packageType || serviceData.packageName || (isDaily ? 'DCC ONLY' : 'Standard');
-    const photoUrl = serviceData.photoUrl || null;
-
-    // Resolve Target Service Location
-    let targetLoc = null;
-    if (serviceData.locationId) {
-      targetLoc = await repos.serviceLocations.findById(serviceData.locationId, client);
-    }
-    if (!targetLoc) {
-      targetLoc = await repos.serviceLocations.findPrimaryByCustomerId(customer.id, client);
-    }
-
-    // 1. Upsert Customer Vehicle if provided
-    const rawVeh = (serviceData.vehicle || serviceData.vehicleNumbers || '').trim();
-    let targetVehicle = null;
-    if (rawVeh && !isSolar) {
-      const parsed = parseVehicleString(rawVeh);
-      const existingVehs = await repos.vehicles.findByCustomerId(customer.id, { client });
-      if (existingVehs.length > 0) {
-        await repos.vehicles.updateVehicle(existingVehs[0].id, {
-          registrationNo: parsed.reg || existingVehs[0].registration_no,
-          brandOrModel: parsed.model || existingVehs[0].brand_or_model,
-          photoUrl: photoUrl || existingVehs[0].photo_url,
-          carMake: carMake || existingVehs[0].car_make,
-          carColor: carColor || existingVehs[0].car_color,
-          seaterType: seaterType || existingVehs[0].seater_type,
-          defaultLocationId: targetLoc?.id || existingVehs[0].default_location_id
-        }, client);
-        targetVehicle = existingVehs[0];
-      } else if (parsed.reg) {
-        targetVehicle = await repos.vehicles.createVehicle({
-          customerId: customer.id,
-          defaultLocationId: targetLoc?.id || null,
-          registrationNo: parsed.reg,
-          brandOrModel: parsed.model || null,
-          photoUrl: photoUrl,
-          carMake: carMake,
-          carColor: carColor,
-          seaterType: seaterType
-        }, client);
-      }
-    }
-
-    // 2. Resolve Staff Member Assignment
-    let targetStaff = null;
-    const sName = (serviceData.staffName || '').trim();
-    const sId = (serviceData.staffId || '').trim();
-    if (sId && sId.toLowerCase() !== 'unassigned' && sId.toLowerCase() !== 'none') {
-      targetStaff = await repos.staff.findByStaffCode(sId, client);
-      if (!targetStaff) targetStaff = await repos.staff.findById(sId, client);
-    } else if (sName && sName.toLowerCase() !== 'unassigned' && sName.toLowerCase() !== 'none') {
-      const allStaff = await repos.staff.findAll({ client });
-      targetStaff = allStaff.find(s => s.name.toLowerCase() === sName.toLowerCase() || s.staff_code?.toLowerCase() === sName.toLowerCase()) || null;
-    }
-
-    // 3. Update Customer interestedService
-    await repos.customers.updateCustomer(customer.id, {
-      interestedService: isDaily ? 'Daily Car Cleaning' : cat,
-      isActive: true,
-      carMake: carMake || customer.car_make,
-      carColor: carColor || customer.car_color,
-      panelCount: panelCount || customer.panel_count
-    }, client);
-
-    // 4. Handle Daily Car Cleaning vs On-Demand Job
-    let subId = null;
-    let jobId = null;
-
-    if (isDaily) {
-      let sub = null;
-      if (targetVehicle) {
-        const svRes = await client.query(
-          `SELECT sub.* FROM public.subscription_vehicles sv
-           JOIN public.subscriptions sub ON sv.subscription_id = sub.id
-           WHERE sv.vehicle_id = $1 AND sub.deleted_at IS NULL AND sub.status = 'active'
-           LIMIT 1`,
-          [targetVehicle.id]
-        );
-        sub = svRes.rows[0] || null;
-      }
-      if (!sub) {
-        const allSubs = await repos.subscriptions.findByCustomerId(customer.id, { client });
-        for (const s of allSubs) {
-          if (s.status === 'active' && s.service_category_id === 'daily_car_cleaning') {
-            const countRes = await client.query('SELECT count(*) FROM public.subscription_vehicles WHERE subscription_id = $1', [s.id]);
-            if (parseInt(countRes.rows[0].count, 10) === 0) {
-              sub = s;
-              break;
-            }
-          }
-        }
-      }
-
-      if (sub) {
-        await client.query(
-          `UPDATE public.subscriptions 
-           SET status = 'active', package_name = $1, stopped_at = NULL, stopped_reason = NULL, stopped_by = NULL, updated_at = CURRENT_TIMESTAMP 
-           WHERE id = $2`,
-          [pkgType, sub.id]
-        );
-      } else {
-        sub = await repos.subscriptions.createSubscription({
-          customerId: customer.id,
-          serviceCategoryId: 'daily_car_cleaning',
-          packageName: pkgType,
-          status: 'active'
-        }, client);
-      }
-      subId = sub.id;
-
-      // Link vehicle to subscription with chosen location
-      if (targetVehicle) {
-        const existingSv = await client.query('SELECT id FROM public.subscription_vehicles WHERE subscription_id = $1 AND vehicle_id = $2', [sub.id, targetVehicle.id]);
-        if (existingSv.rows.length === 0) {
-          await repos.subscriptionVehicles.addVehicleToSubscription({
-            subscriptionId: sub.id,
-            customerId: customer.id,
-            vehicleId: targetVehicle.id,
-            locationId: targetLoc?.id || null,
-            scheduleTag: 'daily'
-          }, client);
-        }
-      }
-
-      // Handle staff assignment
-      if (targetStaff) {
-        await repos.staffAssignments.assignStaffToSubscription({
-          staffId: targetStaff.id,
-          subscriptionId: sub.id,
-          assignedBy: adminUser
-        }, client);
-
-        // Append to route sequence
-        try {
-          const existingSeqs = await client.query(
-            'SELECT * FROM public.staff_route_sequences WHERE staff_id = $1 AND subscription_id = $2',
-            [targetStaff.id, sub.id]
-          );
-          if (existingSeqs.rows.length === 0) {
-            const maxSeqRes = await client.query(
-              'SELECT COALESCE(MAX(sequence_order), 0) AS max_seq FROM public.staff_route_sequences WHERE staff_id = $1',
-              [targetStaff.id]
-            );
-            const nextSeq = (parseInt(maxSeqRes.rows[0]?.max_seq, 10) || 0) + 1;
-            await client.query(
-              `INSERT INTO public.staff_route_sequences (staff_id, subscription_id, sequence_order, updated_by, updated_at)
-               VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP)`,
-              [targetStaff.id, sub.id, nextSeq, adminUser || 'admin']
-            );
-          }
-        } catch (e) {}
-      } else if (sName.toLowerCase() === 'unassigned' || sId.toLowerCase() === 'unassigned') {
-        await repos.staffAssignments.unassignSubscription({
-          subscriptionId: sub.id,
-          unassignedBy: adminUser,
-          reason: 'Customer unassigned by admin'
-        }, client);
-      }
-    } else {
-      // On-Demand Job (Decoupled: does not alter active recurring subscriptions)
-      const sCatId = resolveCanonicalCategory(cat);
-      const existingJobs = await repos.serviceJobs.findByCustomerId(customer.id, client);
-      const primaryLoc = await repos.serviceLocations.findPrimaryByCustomerId(customer.id, client);
-
-      let jobId = null;
-      if (existingJobs.length > 0) {
-        jobId = existingJobs[0].id;
-        await repos.serviceJobs.updateJob(jobId, {
-          serviceCategoryId: sCatId,
-          serviceType: cat,
-          packageDetails: pkgType,
-          seaterType: seaterType,
-          panelCount: panelCount,
-          siteDetails: isSolar ? { panelCount: panelCount, roofType: 'RCC' } : null,
-          locationId: targetLoc?.id || null,
-          status: targetStaff ? 'assigned' : 'pending'
-        }, client);
-      } else {
-        const newJob = await repos.serviceJobs.createJob({
-          customerId: customer.id,
-          vehicleId: targetVehicle?.id || null,
-          locationId: targetLoc?.id || null,
-          serviceCategoryId: sCatId,
-          serviceType: cat,
-          packageDetails: pkgType,
-          seaterType: seaterType,
-          panelCount: panelCount,
-          siteDetails: isSolar ? { panelCount: panelCount, roofType: 'RCC' } : null,
-          status: targetStaff ? 'assigned' : 'pending'
-        }, client);
-        jobId = newJob.id;
-      }
-
-      if (targetStaff && jobId) {
-        await repos.staffAssignments.assignStaffToJob({
-          staffId: targetStaff.id,
-          jobId: jobId,
-          assignedBy: adminUser
-        }, client);
-      }
-    }
-
-    await repos.auditLogs.logChange({
-      entityType: 'customer_service',
-      entityId: customer.id,
-      action: 'assign_service',
-      changedBy: adminUser,
-      afterState: { customerId: customer.id, serviceCategory: cat, packageType: pkgType, staffId: targetStaff?.id }
-    }, client);
-
-    return {
-      success: true,
-      customerId: customer.id,
-      customerCode: customer.customer_code,
-      subscriptionId: subId,
-      jobId: jobId,
-      message: `Service '${cat}' assigned successfully to ${customer.name}`
-    };
-  });
-}
-
-/**
- * Stop customer service cleanly without deactivating customer profile
- */
-async function stopCustomerService({ customerId, reason = 'Customer requested service stop', adminUser = 'admin' } = {}) {
-  if (!customerId) return { success: false, error: 'Customer ID is required.' };
-
-  const target = String(customerId).trim();
-  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(target);
-  let customer = isUuid ? await repos.customers.findById(target) : null;
-  if (!customer) customer = await repos.customers.findByCode(target);
-  if (!customer) {
-    const all = await repos.customers.findAll();
-    customer = all.find(c => c.id === target || c.customer_code === target || c.phone === target) || null;
-  }
-  if (!customer) return { success: false, error: `Customer '${target}' not found.` };
-
-  return db.withTransaction(async (client) => {
-    // 1. Mark active subscriptions stopped
-    const subRes = await client.query(
-      `UPDATE public.subscriptions 
-       SET status = 'stopped', stopped_at = CURRENT_TIMESTAMP, stopped_reason = $1, stopped_by = $2, updated_at = CURRENT_TIMESTAMP 
-       WHERE customer_id = $3 AND status = 'active'
-       RETURNING id`,
-      [reason, adminUser, customer.id]
-    );
-
-    // 1b. Cancel active bookings & deallocate DCC route stops / pending daily jobs
-    const custBookings = await repos.bookings.findAll({ customerId: customer.id, client });
-    for (const b of custBookings) {
-      if (b.status === 'active') {
-        await repos.bookings.cancelBooking(b.id, { notes: `Service stopped: ${reason}` }, client);
-        await bookingService.deallocateBookingOperationalState({
-          bookingId: b.id,
-          vehicleId: b.vehicle_id,
-          customerId: customer.id,
-          reason: `Service stopped: ${reason}`,
-          actor: adminUser,
-          targetStatus: 'cancelled'
-        }, client);
-      }
-    }
-    await bookingService.deallocateDccVehicleOperationalState({ customerId: customer.id }, client);
-
-    // 2. Lock and cancel pending / requested / booked / assigned jobs, releasing any SEE reservations atomically
-    const openJobsRes = await client.query(
-      `SELECT * FROM public.service_jobs
-       WHERE customer_id = $1 AND deleted_at IS NULL AND status IN ('pending', 'requested', 'booked', 'assigned')
-       FOR UPDATE`,
-      [customer.id]
-    );
-    await client.query(
-      `UPDATE public.service_jobs 
-       SET status = 'cancelled', cancellation_reason = $1, cancelled_at = CURRENT_TIMESTAMP, cancelled_by = $2, updated_at = CURRENT_TIMESTAMP 
-       WHERE customer_id = $3 AND deleted_at IS NULL AND status IN ('pending', 'requested', 'booked', 'assigned')`,
-      [reason, adminUser, customer.id]
-    );
-    for (const openJob of (openJobsRes.rows || [])) {
-      if (repos.staffAssignments && typeof repos.staffAssignments.unassignJob === 'function') {
-        await repos.staffAssignments.unassignJob({
-          jobId: openJob.id,
-          unassignedBy: adminUser,
-          reason
-        }, client);
-      }
-      if (await seeExecutionService.detectSeeManagedJob(openJob, client)) {
-        await seeExecutionService.releaseJobEntitlementReservations(openJob, {
-          outcome: 'cancelled',
-          actor: adminUser,
-          reason
-        }, client);
-      }
-    }
-
-    // 3. Keep customer profile Active
-    await repos.customers.updateCustomer(customer.id, {
-      isActive: true
-    }, client);
-
-    await repos.auditLogs.logChange({
-      entityType: 'subscription',
-      entityId: customer.id,
-      action: 'stop_service',
-      changedBy: adminUser,
-      afterState: { customerId: customer.id, customerName: customer.name, status: 'stopped', reason }
-    }, client);
-
-    return {
-      success: true,
-      customerId: customer.id,
-      stoppedSubscriptions: subRes.rowCount,
-      message: `Service stopped successfully for ${customer.name}. Customer profile remains active in CRM.`
-    };
-  });
-}
-
 /**
  * Designation & Hierarchy Management for Admin
  */
@@ -5221,8 +4119,6 @@ async function getDashboardSummary({ date = null } = {}) {
 
 module.exports = {
   createCustomer: saveCustomer,
-  assignCustomerService,
-  stopCustomerService,
   normalizeIndianMobile,
   isValidIndianMobile,
   parseVehicleString,
@@ -5238,15 +4134,8 @@ module.exports = {
   saveStaffMember,
   deleteStaffMember,
   toggleStaffActive,
-  getStaffSequence,
-  saveStaffSequence,
-  resetStaffSequence,
-  getDailyCleanReports,
-  updateDailyCleanReportStatus,
-  deleteDailyCleanReport,
   calculateConsecutiveTimes,
   computeWashSolarElapsed,
-  getDailyOperationsSummary,
   getDashboardSummary,
   backfillHindiCustomerData,
   getLeads,
@@ -5257,9 +4146,6 @@ module.exports = {
   assignSpecialJob,
   reassignSpecialJob,
   getSpecialJobsAdmin,
-  assignDailyCleanCustomer,
-  unassignDailyCleanCustomer,
-  getDailyCleanAssignments,
   getDesignationsList,
   saveDesignation,
   deleteDesignation,
