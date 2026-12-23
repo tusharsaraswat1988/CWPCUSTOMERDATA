@@ -591,7 +591,7 @@ export default function JobsPage() {
     if (!specialStartTarget || busyJobId) return;
     setSpecialStartError('');
     if (specialBeforeProcessing) {
-      setSpecialStartError('Please wait while your photo finishes optimizing.');
+      setSpecialStartError(t('jobs.photoOptimizingErr'));
       return;
     }
 

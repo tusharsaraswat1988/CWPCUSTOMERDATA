@@ -120,7 +120,7 @@ export default function AttendancePage() {
         } else if (gps.punchLocationStatus === 'gps_timeout' || gps.punchLocationStatus === 'gps_unavailable' || gps.punchLocationStatus === 'gps_unsupported') {
           setGpsStatusMsg(t('att.gpsUnavailable'));
         } else {
-          setGpsStatusMsg(gps.message);
+          setGpsStatusMsg('');
         }
         currentPayload = {
           photoBase64: photo.base64,
@@ -384,19 +384,7 @@ export default function AttendancePage() {
         </Card>
       )}
 
-      <AttendanceAssistantPanel
-        attendanceLabel={
-          isCheckedOut
-            ? pendingCheckout
-              ? t('att.checkedOutPending')
-              : t('att.checkedOut')
-            : isCheckedIn
-            ? pendingCheckin
-              ? t('att.checkedInPending')
-              : t('att.checkedIn')
-            : t('att.notCheckedIn')
-        }
-      />
+      <AttendanceAssistantPanel />
 
       <Card
         title={t('att.leaveRequestsTitle')}

@@ -1,5 +1,5 @@
 import React, { Component, createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { formatFileSize, prepareUploadPhoto } from '../lib/imageUpload';
+import { prepareUploadPhoto } from '../lib/imageUpload';
 import { useI18n } from '../lib/i18n';
 
 /* ---------------- Toast Context ---------------- */
@@ -416,7 +416,7 @@ export function PhotoCaptureField({
         {photo?.compressedBytes ? (
           <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
             <span className="material-symbols-outlined text-[13px]" aria-hidden="true">check_circle</span>
-            {t('photo.ready')} · {formatFileSize(photo.compressedBytes)}
+            {t('photo.ready')}
           </span>
         ) : null}
       </div>
@@ -491,7 +491,6 @@ export function PhotoCaptureField({
             <div className="flex flex-col items-center">
               <span className="material-symbols-outlined text-3xl text-slate-500" aria-hidden="true">add_a_photo</span>
               <span className="text-xs font-semibold text-slate-700 mt-1">{resolvedEmptyHint}</span>
-              <span className="text-[11px] text-slate-500 mt-0.5">{t('photo.autoOptimized')}</span>
             </div>
             <div className="grid grid-cols-2 gap-2">
               <Button

@@ -9,7 +9,7 @@
  * - Provides offline app-shell launch for /staff and /staff/*.
  */
 
-const CACHE_NAME = 'cwp-staff-react-v1.3.0';
+const CACHE_NAME = 'cwp-staff-react-v1.3.1';
 
 const SHELL_PRECACHE = [
   '/staff',
