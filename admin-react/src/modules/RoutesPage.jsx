@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'wouter';
 import { useAuth } from '../lib/authContext';
 import { restRequest } from '../lib/apiClient';
+import { useOpsRoutesQueries } from '../lib/useOpsRoutesQueries';
 import {
   Button,
   Card,
@@ -47,16 +49,17 @@ export default function RoutesPage() {
     isActive: true,
   });
 
-  const routesQuery = useQuery({
-    queryKey: ['routes', 'planning'],
-    queryFn: () => restRequest('/api/v1/ops/routes?activeOnly=false'),
-    staleTime: 30_000,
-  });
-
-  const unassignedDccQuery = useQuery({
-    queryKey: ['unassigned-dcc-vehicles'],
-    queryFn: () => restRequest('/api/v1/ops/routes/unassigned-vehicles'),
-    staleTime: 25_000,
+  const {
+    routesQuery,
+    unassignedDccQuery,
+    routes,
+    routesPersistence,
+    unassignedVehicles,
+  } = useOpsRoutesQueries({
+    activeOnly: false,
+    queryKeySuffix: 'planning',
+    routesStaleTime: 30_000,
+    unassignedStaleTime: 25_000,
   });
 
   const staffQuery = useQuery({
@@ -64,20 +67,6 @@ export default function RoutesPage() {
     queryFn: () => restRequest('/api/v1/workforce/staff?status=active'),
     staleTime: 120_000,
   });
-
-  const routes = useMemo(() => {
-    const payload = routesQuery.data;
-    if (Array.isArray(payload)) return payload;
-    if (Array.isArray(payload?.routes)) return payload.routes;
-    return [];
-  }, [routesQuery.data]);
-  const routesPersistence =
-    routesQuery.data?.persistenceMode || (routesQuery.isSuccess ? 'postgresql' : 'unknown');
-
-  const unassignedVehicles = useMemo(
-    () => unassignedDccQuery.data?.unassigned || unassignedDccQuery.data?.vehicles || [],
-    [unassignedDccQuery.data]
-  );
 
   const staffList = staffQuery.data?.staff || staffQuery.data?.staffList || [];
   const dccStaffOptions = useMemo(
@@ -310,7 +299,12 @@ export default function RoutesPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <Link href="/operations?tab=routes">
+            <Button variant="secondary" size="sm" icon="swap_horiz">
+              Manage Temporary Cover →
+            </Button>
+          </Link>
           <Button
             variant="secondary"
             size="sm"
@@ -442,19 +436,21 @@ export default function RoutesPage() {
                       </div>
 
                       <div className="mt-2.5 flex items-center justify-between gap-2 flex-wrap">
-                        <div className="text-xs">
+                        <div className="text-xs flex items-center gap-2 flex-wrap">
                           {route.staff_name ? (
                             <span className="text-slate-700 font-medium">
-                              Staff: {route.staff_name}
+                              Primary: {route.staff_name}
                               {route.staff_code ? ` (${route.staff_code})` : ''}
                             </span>
                           ) : (
                             <span className="text-amber-700 font-medium">No primary staff assigned</span>
                           )}
                           {route.active_cover?.cover_staff_name ? (
-                            <span className="ml-2 text-blue-700">
-                              (Cover: {route.active_cover.cover_staff_name})
-                            </span>
+                            <StatusBadge
+                              label={`Active Cover: ${route.active_cover.cover_staff_name}`}
+                              tone="info"
+                              dot
+                            />
                           ) : null}
                         </div>
 

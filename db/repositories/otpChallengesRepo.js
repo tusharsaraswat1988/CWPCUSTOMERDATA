@@ -60,7 +60,7 @@ function createOtpChallengesRepo({ db = defaultDb } = {}) {
     const res = await runner.query(
       `SELECT * FROM public.otp_challenges
        WHERE mobile_hash = $1 AND purpose = $2
-       ORDER BY created_at DESC
+       ORDER BY created_at DESC, id DESC
        LIMIT 1 ${lock}`,
       [mobileHash, purpose]
     );

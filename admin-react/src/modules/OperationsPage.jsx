@@ -10,6 +10,7 @@ import {
 } from '../lib/apiClient';
 import { formatIstDateDisplay, formatIstTime, getCurrentIstMonthKey } from '../lib/dateTime';
 import { useAuth } from '../lib/authContext';
+import { useOpsRoutesQueries } from '../lib/useOpsRoutesQueries';
 import {
   matchesOrgScopeParams,
   parseDrillDownSearch,
@@ -213,21 +214,21 @@ export default function OperationsPage() {
     staleTime: 20_000,
   });
 
-  const routesQuery = useQuery({
-    queryKey: ['routes', 'operations'],
-    queryFn: () => restRequest('/api/v1/ops/routes'),
-    staleTime: 45_000,
+  const {
+    routesQuery,
+    unassignedDccQuery,
+    routes,
+    unassignedCount,
+  } = useOpsRoutesQueries({
+    activeOnly: true,
+    queryKeySuffix: 'operations',
+    routesStaleTime: 45_000,
+    unassignedStaleTime: 30_000,
   });
 
   const tempCoversQuery = useQuery({
     queryKey: ['route-temp-assignments'],
     queryFn: () => restRequest('/api/v1/ops/routes/temp-assignments?activeOnly=true'),
-    staleTime: 30_000,
-  });
-
-  const unassignedDccQuery = useQuery({
-    queryKey: ['unassigned-dcc-vehicles'],
-    queryFn: () => restRequest('/api/v1/ops/routes/unassigned-vehicles'),
     staleTime: 30_000,
   });
 
@@ -247,11 +248,7 @@ export default function OperationsPage() {
   const dccPersistence = dccQuery.data?.persistenceMode || (dccQuery.isSuccess ? 'postgresql' : 'unknown');
   const rawJobs = Array.isArray(jobsQuery.data?.jobs) ? jobsQuery.data.jobs : [];
   const jobsPersistence = jobsQuery.data?.persistenceMode || (jobsQuery.isSuccess ? 'postgresql' : 'unknown');
-  const routes = Array.isArray(routesQuery.data?.routes) ? routesQuery.data.routes : (Array.isArray(routesQuery.data) ? routesQuery.data : []);
   const tempCovers = Array.isArray(tempCoversQuery.data?.assignments) ? tempCoversQuery.data.assignments : [];
-  const unassignedDccVehicles = Array.isArray(unassignedDccQuery.data?.unassigned)
-    ? unassignedDccQuery.data.unassigned
-    : (Array.isArray(unassignedDccQuery.data?.vehicles) ? unassignedDccQuery.data.vehicles : []);
   const staffList = Array.isArray(staffQuery.data?.staff)
     ? staffQuery.data.staff
     : (Array.isArray(staffQuery.data?.staffList) ? staffQuery.data.staffList : []);
@@ -991,9 +988,18 @@ export default function OperationsPage() {
 
       {activeTab === 'routes' ? (
         <div className="space-y-6">
+          {routesQuery.isError ? (
+            <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 flex items-center justify-between gap-3">
+              <span>Failed to load active DCC routes: {routesQuery.error?.message || 'API error'}</span>
+              <Button size="sm" variant="secondary" onClick={() => routesQuery.refetch()}>
+                Retry
+              </Button>
+            </div>
+          ) : null}
+
           <Card
             title="DCC Routes & Temporary Cover"
-            subtitle="Active cleaning routes and temporary staff cover windows."
+            subtitle="Read-only active cleaning routes and temporary staff cover windows."
             actions={
               canSubstitute ? (
                 <Button
@@ -1033,9 +1039,24 @@ export default function OperationsPage() {
                   label: 'Primary Cleaner',
                   render: (r) => (
                     <span className="text-xs font-medium text-slate-800">
-                      {r.staff_name ? `${r.staff_name} (${r.staff_code || ''})` : 'Unassigned'}
+                      {r.staff_name ? `${r.staff_name}${r.staff_code ? ` (${r.staff_code})` : ''}` : 'Unassigned'}
                     </span>
                   ),
+                },
+                {
+                  key: 'active_cover',
+                  label: 'Active Cover',
+                  render: (r) =>
+                    r.active_cover?.cover_staff_name ? (
+                      <div>
+                        <StatusBadge label={r.active_cover.cover_staff_name} tone="info" dot />
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          {formatIstDateDisplay(r.active_cover.start_date, { compact: true })} → {formatIstDateDisplay(r.active_cover.end_date, { compact: true })}
+                        </p>
+                      </div>
+                    ) : (
+                      <span className="text-xs text-slate-400">—</span>
+                    ),
                 },
                 {
                   key: 'stops',
@@ -1050,7 +1071,7 @@ export default function OperationsPage() {
               ]}
               rows={routes}
               loading={routesQuery.isLoading}
-              emptyTitle="No DCC routes configured"
+              emptyTitle={routesQuery.isError ? 'Unable to load DCC routes' : 'No DCC routes configured'}
             />
           </Card>
 
@@ -1103,29 +1124,40 @@ export default function OperationsPage() {
             />
           </Card>
 
-          <Card title="Unassigned Active DCC Vehicles" subtitle="Active DCC bookings and contracts awaiting route placement.">
-            <DataTable
-              columns={[
-                {
-                  key: 'veh',
-                  label: 'Vehicle & Customer',
-                  render: (v) => (
-                    <div>
-                      <p className="font-semibold text-slate-900">{v.registration_no}</p>
-                      <p className="text-xs text-slate-500">{v.customer_name} · {v.customer_phone || ''}</p>
-                    </div>
-                  ),
-                },
-                {
-                  key: 'addr',
-                  label: 'Address',
-                  render: (v) => <span className="text-xs text-slate-600">{v.address_text || v.location_label || '—'}</span>,
-                },
-              ]}
-              rows={unassignedDccVehicles}
-              loading={unassignedDccQuery.isLoading}
-              emptyTitle="No unassigned DCC vehicles"
-            />
+          <Card
+            title="Route Management"
+            subtitle="Manage permanent DCC routes, staff assignments, vehicle stops and route sequencing."
+            actions={
+              <Link href="/routes">
+                <Button size="sm" variant="secondary" icon="alt_route">
+                  Manage Routes &amp; Unassigned Queue →
+                </Button>
+              </Link>
+            }
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              {unassignedDccQuery.isError ? (
+                <div className="flex items-center gap-2 text-xs text-red-700">
+                  <span>Failed to check unassigned vehicles: {unassignedDccQuery.error?.message || 'API error'}</span>
+                  <Button size="sm" variant="secondary" onClick={() => unassignedDccQuery.refetch()}>
+                    Retry
+                  </Button>
+                </div>
+              ) : unassignedDccQuery.isLoading ? (
+                <span className="text-xs text-slate-500">Checking unassigned DCC vehicles…</span>
+              ) : unassignedCount > 0 ? (
+                <StatusBadge
+                  label={`${unassignedCount} Unassigned Vehicle${unassignedCount === 1 ? '' : 's'}`}
+                  tone="warning"
+                  dot
+                />
+              ) : (
+                <StatusBadge label="All DCC vehicles mapped" tone="success" dot />
+              )}
+              <span className="text-xs text-slate-500">
+                Permanent route &amp; stop editing is managed exclusively in Route Planning.
+              </span>
+            </div>
           </Card>
         </div>
       ) : null}

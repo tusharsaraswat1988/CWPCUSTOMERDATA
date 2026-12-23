@@ -1,6 +1,7 @@
 # CWP Communication Center — Implementation Report
 
-**Authorization Scope:** Local Development + DB-DEV (`ep-weathered-frost-bi6gwflo`) only  
+**Audit Status:** Final Acceptance Audit Completed (Local Development + DB-DEV)  
+**Target Environment:** Local Development + DB-DEV (`ep-weathered-frost-bi6gwflo`, database `neondb`)  
 **Live Provider Status:** Disabled (`COMM_MOCK_MODE=true`, `COMM_*_LIVE_ENABLED=false`)  
 **Production Status:** Offline / No-Touch
 
@@ -16,49 +17,58 @@ The CWP Communication Center is implemented inside the existing Node.js modular 
 
 ---
 
-## 2. Files Created & Modified
+## 2. Canonical Behavior Across the Four Audited Areas
+
+### A. OTP Failure & Worker Lease Recovery (`OTP-RETRY-01`)
+- `security_otp` / `is_security_critical` messages enforce `retry_budget = 0` at DB (`chk_comm_msg_security_zero_retry`), worker, and API layers.
+- Any OTP dispatch failure — whether **provider explicit rejection** (`permanent_failure` / `transient_failure`), **uncertain timeout** (`uncertain_acceptance`), **lease expiry before dispatch**, or **worker crash after provider acceptance before Phase 3** — transitions deterministically to terminal `status = 'failed'` with `retry_count = 0`, scrubs `rendered_content_enc = NULL`, and never enters `queued` or `dead_letter` (`dead_letter` is reserved for non-OTP messages that exhausted `retry_budget > 0`).
+- Neither automatic retries (`claimDueMessages` queries `status = 'queued'`) nor Admin Manual Retries (`409 OTP_MANUAL_RETRY_FORBIDDEN`) can resend an OTP. Only an explicit customer-initiated `POST /api/v1/communications/otp/resend` can issue a new challenge.
+
+### B. Resend OTP — Challenge Lifecycle
+- `otpService.resendOtp` **always creates a new `otp_challenges` row** with a fresh 6-digit HMAC-SHA256-hashed OTP, a fresh `dispatch_group_id`, `parent_challenge_id` pointing to the prior challenge, and `resend_count = latest.resend_count + 1`.
+- Executed under `pg_advisory_xact_lock(hashtext('otp_mobile:' || mobileHash || ':' || purpose))`, it atomically enforces hourly mobile/IP rate limits and the 60s resend cooldown (`429 OTP_COOLDOWN_ACTIVE`) — serializing concurrent resend requests — and calls `otpChallengesRepo.supersedeActiveChallenges` to mark all prior active challenges `status = 'superseded'`.
+- `verifyOtp` rejects `status = 'superseded'` (`409 OTP_SUPERSEDED`), locks after 5 failed attempts (`429 OTP_MAX_ATTEMPTS_EXCEEDED`), rejects expired challenges (`410 OTP_EXPIRED`), and consumes verified challenges atomically (`consumed_at`, `409 OTP_ALREADY_USED`).
+
+### C. Canonical Message Categories & Unified Consent Mapping
+Implemented in `services/communications/consentPolicy.js` and shared across dispatch (`communicationEngineService.js`), worker pre-send recheck (`communicationWorkerService.js`), and manual retry compliance recheck (`communicationRepo.js`):
+
+| Implemented `message_category` | Canonical Category | Consent Rule | Suppression Rule |
+|---|---|---|---|
+| `security_otp` | `security_otp` | Never blocked by marketing opt-in/opt-out, email complaint, or promotional channel opt-outs | Suppressed only by `Global Mandatory Deny` (`routing`), `otp_emergency_shutdown`, or missing destination address |
+| `transactional` | `transactional` | Never suppressed by `marketing_opt_out` or `email_complaint_recorded` (`COMM-D26`) | Suppressed by `Global Mandatory Deny`, channel disabled in matrix, `transactional_eligible = FALSE`, channel opt-out (`*_opt_in = FALSE`), or `email_bounced = TRUE` |
+| `operational_alert` | `operational` | Never suppressed by `marketing_opt_out` or `email_complaint_recorded` | Suppressed by `Global Mandatory Deny`, channel disabled in matrix, channel opt-out (`*_opt_in = FALSE`), or `email_bounced = TRUE` |
+| `reminder` | `transactional` | Service reminders (`respects_marketing_opt_out = FALSE`) remain eligible after marketing opt-out | Suppressed by `Global Mandatory Deny`, channel disabled in matrix, channel opt-out (`*_opt_in = FALSE`), or `email_bounced = TRUE` |
+| `marketing` | `marketing` | Requires `marketing_opt_in = TRUE` and `marketing_opt_out = FALSE` | Suppressed by `Global Mandatory Deny`, channel disabled, missing marketing opt-in, `marketing_opt_out = TRUE`, `email_complaint_recorded = TRUE` (email), `email_bounced = TRUE` (email), or channel opt-out (`*_opt_in = FALSE`) |
+
+### D. Phase 1C Regression Isolation
+- `migrations/086_communication_center.sql` and `services/communications/*` / `db/repositories/communicationRepo.js` / `otpChallengesRepo.js` contain **zero** references to `customer_code_seq` or `lead_code_seq`.
+- The `test_phase1c_migration_safety.js` `schemaPreflight` failure (`customer_code_seq`, `lead_code_seq`) is caused solely by pre-existing uncommitted customer standardization changes (`db/repositories/customersRepo.js` + `migrations/087_customer_id_standardization.sql`). Excluding those two unrelated files yields `schemaPreflight` status `COMPATIBLE` with `missing: []`.
+
+---
+
+## 3. Files Created & Modified
 
 ### Database & Environment
-- `migrations/086_communication_center.sql` — 9+ core tables, 3 mandatory corrections, triggers, indexes, seeds.
+- `migrations/086_communication_center.sql` — 10 tables/extensions, Corrections A, B, C, triggers, indexes, seeds.
 - `lib/commEnvConfig.js` — Environment parsing, validation, and secret-free sanitized config summary.
-- `.env.example` — Updated with full Communication Center variable contract (live providers disabled by default).
-- `.env.development.example` — Local mock-mode development template targeting DB-DEV only.
+- `.env.example` & `.env.development.example` — Communication Center variable contract (live providers disabled by default).
 
 ### Backend Services & Repositories
 - `db/index.js` — Hardened `withTransaction` client error listener & socket disposal on transient disconnects.
-- `db/repositories/communicationRepo.js` — Routing Matrix, templates, preferences/complaints, messages, lifecycle events, 3-phase worker DB primitives, lease recovery, atomic manual retry (`executeAtomicManualRetry`), and Unified Inbox.
-- `db/repositories/otpChallengesRepo.js` — OTP challenge persistence, rate-limit counts, attempt locking, single-use consumption.
+- `db/repositories/communicationRepo.js` — Routing Matrix, templates, preferences/complaints, messages, lifecycle events, 3-phase worker DB primitives, lease recovery (with OTP `rendered_content_enc` scrub), atomic manual retry (`executeAtomicManualRetry` with live routing + consent/compliance recheck), and Unified Inbox.
+- `db/repositories/otpChallengesRepo.js` — OTP challenge persistence, rate-limit counts, attempt locking, single-use consumption, deterministic `ORDER BY created_at DESC, id DESC`.
 - `db/repositories/index.js` — Exports `communication` and `otpChallenges`.
 - `services/orgScopeService.js` — Added `comm.*` D-17 RBAC permissions (`superadmin`, `business_unit_admin`, `city_manager`; zero `comm.*` or payroll access for `cleaner`).
 - `services/communications/commCrypto.js` — AES-256-GCM payload encryption, HMAC-SHA256 OTP hashing, masking, and deep PII/secret redaction.
+- `services/communications/consentPolicy.js` — Shared canonical category mapping and consent/compliance evaluator.
 - `services/communications/templateRenderService.js` — Safe bilingual (`en`/`hi`) template interpolation and preview.
-- `services/communications/communicationEngineService.js` — Universal Parallel Delivery (`COMM-D21`), consent gate (`COMM-D26`), outbox enqueueing.
-- `services/communications/communicationWorkerService.js` — 3-phase worker (`FOR UPDATE SKIP LOCKED` + 60s lease), lease recovery, live matrix recheck, `COMM-D25` receipt wait monitor, webhook verification & `COMM-D24`/`COMM-D26` processing.
-- `services/communications/otpService.js` — Phase 5 OTP engine & `OTP-RETRY-01` Option A (zero auto-retry, explicit resend new dispatch group, 60s cooldown, mobile/IP rate limits, 5 attempts, single-use, emergency shutdown).
-- `services/communications/adapters/baseAdapter.js` — Error classification & HMAC signature verification.
-- `services/communications/adapters/mockAdapter.js` — Full local/test simulation adapter per channel.
-- `services/communications/adapters/emailResendAdapter.js` — Resend-ready adapter (`open_tracking` permanently OFF; live disabled by default).
-- `services/communications/adapters/whatsappBspAdapter.js` — Vendor-neutral BSP scaffold (awaits Owner BSP selection).
-- `services/communications/adapters/smsDltAdapter.js` — Vendor-neutral Indian DLT scaffold (awaits Owner vendor selection).
-- `services/communications/adapters/adapterRegistry.js` — Per-channel mock/live adapter selection.
+- `services/communications/communicationEngineService.js` — Universal Parallel Delivery (`COMM-D21`), shared consent gate, outbox enqueueing.
+- `services/communications/communicationWorkerService.js` — 3-phase worker (`FOR UPDATE SKIP LOCKED` + 60s lease), lease recovery, live matrix & consent recheck, `COMM-D25` receipt wait monitor, webhook verification & `COMM-D24`/`COMM-D26` processing.
+- `services/communications/otpService.js` — Phase 5 OTP engine & `OTP-RETRY-01` Option A.
+- `services/communications/adapters/*` — `baseAdapter.js`, `mockAdapter.js`, `emailResendAdapter.js`, `whatsappBspAdapter.js`, `smsDltAdapter.js`, `adapterRegistry.js`.
 
-### APIs & Server
-- `routes/v1/communicationsRouter.js` — All `/api/v1/communications/*` endpoints.
-- `routes/v1/router.js` — Mounts `/api/v1/communications/*`.
-- `server.js` — Exempts signed webhooks & public OTP endpoints from admin cookie pre-auth while keeping admin routes fully authenticated + CSRF-protected; optionally starts `CommWorker` & `CommReceiptMonitor` when `COMM_ENGINE_ENABLED=true` and `COMM_WORKER_ENABLED=true`.
-
-### Admin Frontend (`admin-react/`)
-- `admin-react/src/modules/CommunicationsPage.jsx` — Scope selector bar (BU/City), Dashboard KPIs & channel stats, Tab navigation.
-- `admin-react/src/modules/communications/CommRoutingTab.jsx` — Global/BU/City Routing Matrix, Global Mandatory Deny, effective preview, audit history (Superadmin-only writes).
-- `admin-react/src/modules/communications/CommLogsTab.jsx` — Filtered logs, sibling group drawer, lifecycle timeline, and atomic Manual Retry modal.
-- `admin-react/src/modules/communications/CommTemplatesTab.jsx` — Bilingual EN/HI templates, versioning, approval workflow, and live preview.
-- `admin-react/src/modules/communications/CommConsentTab.jsx` — Consent, marketing opt-in/out, complaint evidence, and audit logs.
-- `admin-react/src/modules/communications/CommInboxTab.jsx` — BU/City-isolated Unified Inbox with thread history, status, and replies.
-- `admin-react/src/modules/communications/CommOtpSecurityTab.jsx` — OTP emergency shutdown controls, limits, and audit log.
-- `admin-react/src/shell/routeRegistry.js` — Registers `/communications` route under Command Centre.
-
-### Automated Tests & Documentation
-- `tests/test_communication_center.js` — 30-scenario unit + DB-DEV integration test suite.
-- `tests/test_communication_center_e2e.js` — Real Chromium Playwright E2E test suite across all Communication Center screens.
-- `package.json` — Added `test:comm` script.
-- `docs/communication/*` — Full implementation, schema, API, environment, test, and handover documentation.
+### APIs, Admin Frontend, Tests & Docs
+- `routes/v1/communicationsRouter.js`, `routes/v1/router.js`, `server.js`
+- `admin-react/src/modules/CommunicationsPage.jsx`, `admin-react/src/modules/communications/*`, `admin-react/src/shell/routeRegistry.js`, `public/admin-react/*`
+- `tests/test_communication_center.js`, `tests/test_communication_center_e2e.js`, `tests/test_phase10_stage10_1_command_centre.js`, `package.json`
+- `docs/communication/*`

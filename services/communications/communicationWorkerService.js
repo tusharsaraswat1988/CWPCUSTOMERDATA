@@ -22,6 +22,7 @@ const defaultCommRepo = require('../../db/repositories/communicationRepo');
 const outboxService = require('../outboxService');
 const realtimeEventService = require('../realtimeEventService');
 const commCrypto = require('./commCrypto');
+const consentPolicy = require('./consentPolicy');
 const { createCommunicationEngineService } = require('./communicationEngineService');
 const { createAdapterRegistry } = require('./adapters/adapterRegistry');
 const { ADAPTER_OUTCOMES } = require('./adapters/baseAdapter');
@@ -147,20 +148,28 @@ function createCommunicationWorkerService({
         });
       }
 
-      // Recheck consent for marketing messages before send
-      if ((claimedMsg.message_category === 'marketing' || liveRouting.messageTypeRecord?.respects_marketing_opt_out) && claimedMsg.recipient_id) {
-        const pref = await commRepo.getPreference({
-          partyType: claimedMsg.recipient_type,
-          partyId: claimedMsg.recipient_id,
+      // Recheck consent & compliance for all categories immediately before send
+      if (!isOtpOrSecurity && liveRouting.messageTypeRecord) {
+        const pref = (claimedMsg.recipient_id && ['customer', 'staff', 'lead'].includes(claimedMsg.recipient_type))
+          ? await commRepo.getPreference({
+              partyType: claimedMsg.recipient_type,
+              partyId: claimedMsg.recipient_id,
+            })
+          : null;
+        const liveConsent = consentPolicy.evaluateChannelConsent({
+          messageTypeRecord: liveRouting.messageTypeRecord,
+          channel: claimedMsg.channel,
+          preference: pref,
+          requireDestinationAddress: false,
         });
-        if (!pref || pref.marketing_opt_out || !pref.marketing_opt_in || (claimedMsg.channel === 'email' && pref.email_complaint_recorded)) {
+        if (!liveConsent.eligible) {
           return await commRepo.persistWorkerSendOutcome({
             messageId: claimedMsg.id,
             workerId,
             outcome: 'suppressed',
             acceptanceState: 'none',
-            errorCode: pref?.email_complaint_recorded ? 'email_complaint_suppressed' : 'marketing_opted_out',
-            errorMessage: 'Suppressed by live consent check prior to provider send',
+            errorCode: liveConsent.reason,
+            errorMessage: 'Suppressed by live consent/compliance check prior to provider send',
             clearEncryptedContent: isOtpOrSecurity,
           });
         }

@@ -68,14 +68,14 @@ export function preloadRouteModule(pathname) {
 }
 
 /**
- * Approved Information Architecture (SOT §11.2 / Stage 10.1):
- *   1. Command Centre
- *   2. Customers & Assets
- *   3. Sales & Catalogue
- *   4. Bookings & Operations
- *   5. Workforce
- *   6. Finance
- *   7. Security & Settings — authorized administrative roles only
+ * Reorganized Information Architecture by Business Priority & Operational Proximity:
+ *   1. Command Centre — daily operational command & exceptions
+ *   2. Customers & Engagement — customer records, everyday customer communications & leads
+ *   3. Bookings & Operations — daily bookings, execution & route planning
+ *   4. Workforce — staff directory, attendance & dispatch
+ *   5. Services & Contracts — active contracts, solar cleaning & service catalogue setup
+ *   6. Finance & Reporting — billing, payroll & periodic exports
+ *   7. System Administration — advanced security, users & organization setup
  *
  * Every permission declaration MUST match canonical keys in
  * services/orgScopeService.js D17_ROLE_PERMISSIONS.
@@ -92,36 +92,9 @@ export const ROUTE_REGISTRY = [
     component: DashboardPage,
   },
   {
-    id: 'communications',
-    path: '/communications',
-    group: 'Command Centre',
-    title: 'Communication Center',
-    subtitle: 'Parallel routing, delivery logs, templates, consent, inbox & OTP security',
-    icon: 'notifications_active',
-    permission: ['comm.dashboard.read', 'comm.routing.read', 'comm.logs.read', 'comm.inbox.read'],
-    component: CommunicationsPage,
-  },
-  {
-    id: 'reports',
-    path: '/reports',
-    group: 'Command Centre',
-    title: 'Reports & Exports',
-    subtitle: 'Operational, customer, finance & payroll reports with CSV export',
-    icon: 'analytics',
-    permission: [
-      'crm.customers.read',
-      'ops.work.verify',
-      'ops.contracts.read',
-      'workforce.staff.read',
-      'finance.ar.view',
-      'workforce.payroll.view',
-    ],
-    component: ReportsPage,
-  },
-  {
     id: 'customers',
     path: '/customers',
-    group: 'Customers & Assets',
+    group: 'Customers & Engagement',
     title: 'Customers & Assets',
     subtitle: 'Customer profiles, vehicles, solar sites & service locations',
     icon: 'folder_shared',
@@ -129,54 +102,24 @@ export const ROUTE_REGISTRY = [
     component: CustomersPage,
   },
   {
+    id: 'communications',
+    path: '/communications',
+    group: 'Customers & Engagement',
+    title: 'Communication Center',
+    subtitle: 'Customer conversations, delivery tracking & communication preferences',
+    icon: 'notifications_active',
+    permission: ['comm.dashboard.read', 'comm.routing.read', 'comm.logs.read', 'comm.inbox.read'],
+    component: CommunicationsPage,
+  },
+  {
     id: 'leads',
     path: '/leads',
-    group: 'Sales & Catalogue',
+    group: 'Customers & Engagement',
     title: 'Leads & Pipeline',
     subtitle: 'Incoming inquiries, follow-ups & customer conversion pipeline',
     icon: 'contact_mail',
     permission: 'crm.leads.read',
     component: LeadsPage,
-  },
-  {
-    id: 'catalogue',
-    path: '/catalogue',
-    group: 'Sales & Catalogue',
-    title: 'Services & Add-ons',
-    subtitle: 'Service definitions, add-ons & city availability',
-    icon: 'cleaning_services',
-    permission: 'ops.bookings.manage',
-    component: CataloguePage,
-  },
-  {
-    id: 'pricing',
-    path: '/pricing',
-    group: 'Sales & Catalogue',
-    title: 'Pricing & Packages',
-    subtitle: 'Service packages, pricing & quote calculator',
-    icon: 'inventory_2',
-    permission: 'ops.bookings.manage',
-    component: PricingPackagesPage,
-  },
-  {
-    id: 'solar',
-    path: '/solar',
-    group: 'Sales & Catalogue',
-    title: 'Solar Cleaning',
-    subtitle: 'Solar services, rate card, AMC plans, quotations, contracts & visits',
-    icon: 'solar_power',
-    permission: 'ops.bookings.manage',
-    component: SolarWorkspacePage,
-  },
-  {
-    id: 'contracts',
-    path: '/contracts',
-    group: 'Sales & Catalogue',
-    title: 'Contracts & Entitlements',
-    subtitle: 'DCC & Solar contract lifecycle, renewals & entitlement ledger',
-    icon: 'description',
-    permission: 'ops.contracts.read',
-    component: ContractsPage,
   },
   {
     id: 'bookings',
@@ -189,16 +132,6 @@ export const ROUTE_REGISTRY = [
     component: BookingsPage,
   },
   {
-    id: 'routes',
-    path: '/routes',
-    group: 'Bookings & Operations',
-    title: 'Route Planning',
-    subtitle: 'DCC recurring routes, staff assignments & vehicle stop sequencing',
-    icon: 'alt_route',
-    permission: ['ops.routes.manage', 'ops.work.verify'],
-    component: RoutesPage,
-  },
-  {
     id: 'operations',
     path: '/operations',
     group: 'Bookings & Operations',
@@ -207,6 +140,16 @@ export const ROUTE_REGISTRY = [
     icon: 'directions_car',
     permission: ['ops.work.verify', 'ops.routes.manage'],
     component: OperationsPage,
+  },
+  {
+    id: 'routes',
+    path: '/routes',
+    group: 'Bookings & Operations',
+    title: 'Route Planning',
+    subtitle: 'DCC recurring routes, staff assignments & vehicle stop sequencing',
+    icon: 'alt_route',
+    permission: ['ops.routes.manage', 'ops.work.verify'],
+    component: RoutesPage,
   },
   {
     id: 'staff',
@@ -225,9 +168,49 @@ export const ROUTE_REGISTRY = [
     component: StaffPage,
   },
   {
+    id: 'contracts',
+    path: '/contracts',
+    group: 'Services & Contracts',
+    title: 'Contracts & Entitlements',
+    subtitle: 'DCC & Solar contract lifecycle, renewals & entitlement ledger',
+    icon: 'description',
+    permission: 'ops.contracts.read',
+    component: ContractsPage,
+  },
+  {
+    id: 'solar',
+    path: '/solar',
+    group: 'Services & Contracts',
+    title: 'Solar Cleaning',
+    subtitle: 'Solar services, rate card, AMC plans, quotations, contracts & visits',
+    icon: 'solar_power',
+    permission: 'ops.bookings.manage',
+    component: SolarWorkspacePage,
+  },
+  {
+    id: 'catalogue',
+    path: '/catalogue',
+    group: 'Services & Contracts',
+    title: 'Services & Add-ons',
+    subtitle: 'Service definitions, add-ons & city availability',
+    icon: 'cleaning_services',
+    permission: 'ops.bookings.manage',
+    component: CataloguePage,
+  },
+  {
+    id: 'pricing',
+    path: '/pricing',
+    group: 'Services & Contracts',
+    title: 'Pricing & Packages',
+    subtitle: 'Service packages, pricing & quote calculator',
+    icon: 'inventory_2',
+    permission: 'ops.bookings.manage',
+    component: PricingPackagesPage,
+  },
+  {
     id: 'finance',
     path: '/finance',
-    group: 'Finance',
+    group: 'Finance & Reporting',
     title: 'Finance & Billing',
     subtitle: 'Payments, verification queue, GST invoices, receivables & reconciliation',
     icon: 'receipt_long',
@@ -243,7 +226,7 @@ export const ROUTE_REGISTRY = [
   {
     id: 'payroll',
     path: '/payroll',
-    group: 'Finance',
+    group: 'Finance & Reporting',
     title: 'Payroll',
     subtitle: 'Compensation rules, payroll runs & salary settlement',
     icon: 'engineering',
@@ -251,10 +234,27 @@ export const ROUTE_REGISTRY = [
     component: PayrollPage,
   },
   {
+    id: 'reports',
+    path: '/reports',
+    group: 'Finance & Reporting',
+    title: 'Reports & Exports',
+    subtitle: 'Operational, customer, finance & payroll reports with CSV export',
+    icon: 'analytics',
+    permission: [
+      'crm.customers.read',
+      'ops.work.verify',
+      'ops.contracts.read',
+      'workforce.staff.read',
+      'finance.ar.view',
+      'workforce.payroll.view',
+    ],
+    component: ReportsPage,
+  },
+  {
     id: 'security',
     path: '/security',
-    group: 'Security & Settings',
-    title: 'Security & Settings',
+    group: 'System Administration',
+    title: 'System Administration',
     subtitle: 'Admin security center, trusted devices, active sessions & org settings',
     icon: 'shield',
     permission: ['admin.users.manage', 'org.bu.manage'],
@@ -264,10 +264,10 @@ export const ROUTE_REGISTRY = [
 
 export const NAV_GROUPS = [
   'Command Centre',
-  'Customers & Assets',
-  'Sales & Catalogue',
+  'Customers & Engagement',
   'Bookings & Operations',
   'Workforce',
-  'Finance',
-  'Security & Settings',
+  'Services & Contracts',
+  'Finance & Reporting',
+  'System Administration',
 ];

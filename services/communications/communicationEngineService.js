@@ -15,6 +15,7 @@ const defaultCommRepo = require('../../db/repositories/communicationRepo');
 const defaultOutboxRepo = require('../../db/repositories/outboxRepo');
 const outboxService = require('../outboxService');
 const commCrypto = require('./commCrypto');
+const consentPolicy = require('./consentPolicy');
 const templateRenderService = require('./templateRenderService');
 const { createAdapterRegistry } = require('./adapters/adapterRegistry');
 const commEnvConfig = require('../../lib/commEnvConfig');
@@ -36,48 +37,13 @@ function createCommunicationEngineService({
   }
 
   function evaluateChannelConsent({ messageTypeRecord, channel, preference, destinationAddress }) {
-    if (!destinationAddress || !String(destinationAddress).trim()) {
-      return { eligible: false, reason: 'missing_recipient_address' };
-    }
-
-    const category = messageTypeRecord.message_category;
-    const isMarketing = category === 'marketing' || Boolean(messageTypeRecord.respects_marketing_opt_out);
-
-    // Security OTP & transactional messages remain eligible even if customer opted out or complained on marketing (COMM-D26)
-    if (!isMarketing) {
-      if (channel === 'email' && preference && preference.email_bounced) {
-        return { eligible: false, reason: 'email_hard_bounced' };
-      }
-      return { eligible: true, reason: null };
-    }
-
-    // Marketing eligibility requires explicit consent and absence of email complaint / opt-out
-    if (!preference) {
-      return { eligible: false, reason: 'marketing_consent_not_granted' };
-    }
-    if (channel === 'email' && preference.email_complaint_recorded) {
-      return { eligible: false, reason: 'email_complaint_suppressed' };
-    }
-    if (preference.marketing_opt_out) {
-      return { eligible: false, reason: 'marketing_opted_out' };
-    }
-    if (!preference.marketing_opt_in) {
-      return { eligible: false, reason: 'marketing_consent_not_granted' };
-    }
-    if (channel === 'email' && preference.email_bounced) {
-      return { eligible: false, reason: 'email_hard_bounced' };
-    }
-    if (channel === 'sms' && !preference.sms_opt_in) {
-      return { eligible: false, reason: 'channel_opt_out_sms' };
-    }
-    if (channel === 'whatsapp' && !preference.whatsapp_opt_in) {
-      return { eligible: false, reason: 'channel_opt_out_whatsapp' };
-    }
-    if (channel === 'email' && !preference.email_opt_in) {
-      return { eligible: false, reason: 'channel_opt_out_email' };
-    }
-
-    return { eligible: true, reason: null };
+    return consentPolicy.evaluateChannelConsent({
+      messageTypeRecord,
+      channel,
+      preference,
+      destinationAddress,
+      requireDestinationAddress: true,
+    });
   }
 
   /**

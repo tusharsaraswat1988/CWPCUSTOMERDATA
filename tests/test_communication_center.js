@@ -482,19 +482,30 @@ async function runTests() {
       (e) => e.code === 'OTP_COOLDOWN_ACTIVE'
     );
 
-    // 9. Explicit Resend OTP (after cooldown cleared) -> creates brand new dispatch_group_id
+    // 9. Concurrent Explicit Resend OTP (after cooldown cleared) -> exactly 1 succeeds, creates brand new dispatch_group_id, and supersedes old challenge
     await db.query(`UPDATE public.otp_challenges SET cooldown_until = CURRENT_TIMESTAMP - INTERVAL '5 seconds' WHERE id = $1`, [otpReq1.challengeId]);
-    const otpResend = await otpSvc.resendOtp({
-      mobile: otpMobile,
-      purpose: 'otp.verification',
-      businessUnitId: BU_A,
-      cityId: CITY_A,
-      clientIp: '192.168.1.55',
-    });
+    const concResends = await Promise.allSettled([
+      otpSvc.resendOtp({ mobile: otpMobile, purpose: 'otp.verification', businessUnitId: BU_A, cityId: CITY_A, clientIp: '192.168.1.55' }),
+      otpSvc.resendOtp({ mobile: otpMobile, purpose: 'otp.verification', businessUnitId: BU_A, cityId: CITY_A, clientIp: '192.168.1.55' }),
+    ]);
+    const resendWin = concResends.filter((r) => r.status === 'fulfilled');
+    const resendLose = concResends.filter((r) => r.status === 'rejected');
+    assert.strictEqual(resendWin.length, 1, 'Only 1 concurrent OTP resend may succeed');
+    assert.strictEqual(resendLose.length, 1, 'Second concurrent OTP resend must be blocked by cooldown');
+    assert.strictEqual(resendLose[0].reason.code, 'OTP_COOLDOWN_ACTIVE');
+
+    const otpResend = resendWin[0].value;
     createdOtpIds.push(otpResend.challengeId);
     createdMsgIds.push(...otpResend.dispatchedChannels.map((c) => c.messageId));
     assert.notStrictEqual(otpResend.dispatchGroupId, otpReq1.dispatchGroupId);
     assert.strictEqual(otpResend.resendCount, 1);
+    assert.ok(otpResend.supersededChallengeIds.includes(otpReq1.challengeId));
+
+    // Superseded challenge must be rejected on verify attempt
+    await assert.rejects(
+      () => otpSvc.verifyOtp({ challengeId: otpReq1.challengeId, otpCode: '123456', clientIp: '192.168.1.55' }),
+      (e) => e.code === 'OTP_SUPERSEDED'
+    );
 
     // 11. Verification: max 5 failed attempts locks challenge; single-use consumption; expiry
     for (let i = 1; i <= 4; i++) {
@@ -846,6 +857,87 @@ async function runTests() {
     createdMsgIds.push(...txEmail.messages.map((m) => m.id));
     assert.strictEqual(txEmail.messages[0].status, 'queued');
 
+    // 20b. COMM-D23 Manual Retry rechecks consent & compliance (complained customer cannot be retried on marketing email)
+    const failedMktId = crypto.randomUUID();
+    await db.query(
+      `INSERT INTO public.communication_messages (
+         id, dispatch_group_id, idempotency_key, message_type, message_category,
+         channel, provider_key, recipient_type, recipient_id, recipient_address_masked,
+         business_unit_id, city_id, status, provider_acceptance_state, error_code
+       ) VALUES ($1, $2, $3, 'marketing.promo', 'marketing', 'email', 'mock_email', 'customer', $4, 'cu***@example.com', $5, $6, 'failed', 'rejected', 'SIM_ERR')`,
+      [failedMktId, crypto.randomUUID(), `fail_mkt_comp_${tag}`, CUST_A, BU_A, CITY_A]
+    );
+    createdMsgIds.push(failedMktId);
+    const retryAfterComp = await commRepo.executeAtomicManualRetry({
+      sourceMessageId: failedMktId,
+      scope: buildAuth('superadmin').scope,
+      actorKey: 'test-superadmin',
+      actorRole: 'superadmin',
+      reason: 'Verify COMM-D23 compliance recheck on manual retry',
+    });
+    createdMsgIds.push(retryAfterComp.childMessage.id);
+    assert.strictEqual(retryAfterComp.suppressedByConsent, true);
+    assert.strictEqual(retryAfterComp.childMessage.status, 'suppressed');
+    assert.strictEqual(retryAfterComp.childMessage.suppression_reason, 'email_complaint_suppressed');
+
+    // 20c. Channel-specific consent respected for reminder, while security_otp remains unblocked
+    await commRepo.upsertPreference({
+      partyType: 'customer',
+      partyId: CUST_B,
+      businessUnitId: BU_B,
+      cityId: CITY_B,
+      whatsappOptIn: false,
+      smsOptIn: false,
+      marketingOptIn: false,
+      marketingOptOut: true,
+      actor: 'test_superadmin',
+    });
+    await commRepo.upsertRoutingRule({
+      messageType: 'solar.amc_visit_due',
+      scopeLevel: 'city',
+      businessUnitId: BU_B,
+      cityId: CITY_B,
+      whatsappEnabled: true,
+      emailEnabled: true,
+      smsEnabled: false,
+      actor: 'test_superadmin',
+    });
+    const remDisp = await engine.enqueueDispatch({
+      messageType: 'solar.amc_visit_due',
+      recipient: { partyType: 'customer', partyId: CUST_B, phone: phoneB, email: 'custb@example.com' },
+      businessUnitId: BU_B,
+      cityId: CITY_B,
+      idempotencyKey: `rem_ch_${tag}`,
+    });
+    createdMsgIds.push(...remDisp.messages.map((m) => m.id));
+    assert.strictEqual(remDisp.messages.find((m) => m.channel === 'whatsapp').status, 'suppressed');
+    assert.strictEqual(remDisp.messages.find((m) => m.channel === 'whatsapp').suppression_reason, 'channel_opt_out_whatsapp');
+    assert.strictEqual(remDisp.messages.find((m) => m.channel === 'email').status, 'queued');
+
+    // Security OTP for CUST_B is NEVER blocked by marketing_opt_out or channel opt-outs
+    await commRepo.upsertRoutingRule({
+      messageType: 'otp.verification',
+      scopeLevel: 'city',
+      businessUnitId: BU_B,
+      cityId: CITY_B,
+      smsEnabled: true,
+      whatsappEnabled: false,
+      emailEnabled: false,
+      actor: 'test_superadmin',
+    });
+    const otpCustB = await otpSvc.requestOtp({
+      mobile: phoneB,
+      purpose: 'otp.verification',
+      recipientType: 'customer',
+      recipientId: CUST_B,
+      businessUnitId: BU_B,
+      cityId: CITY_B,
+      clientIp: '10.0.0.77',
+    });
+    createdOtpIds.push(otpCustB.challengeId);
+    createdMsgIds.push(...otpCustB.dispatchedChannels.map((c) => c.messageId));
+    assert.strictEqual(otpCustB.dispatchedChannels[0].status, 'queued');
+
     // 23 & 22. Receipt timeout -> receipt_unconfirmed, then late webhook heals to delivered!
     await workerCustom.runWorkerCycle({ concurrency: 50 });
     const txEmailAccepted = await commRepo.getMessageById(txEmail.messages[0].id);
@@ -951,10 +1043,10 @@ async function runTests() {
       `INSERT INTO public.communication_messages (
          id, dispatch_group_id, idempotency_key, message_type, message_category,
          is_security_critical, channel, provider_key, recipient_type, recipient_address_masked,
-         business_unit_id, city_id, status, retry_count, retry_budget, claimed_by, lease_expires_at
+         rendered_content_enc, business_unit_id, city_id, status, retry_count, retry_budget, claimed_by, lease_expires_at
        ) VALUES
-         ($1, $2, $3, 'booking.confirmed', 'transactional', FALSE, 'whatsapp', 'mock_whatsapp', 'customer', '******0001', $4, $5, 'claimed', 0, 3, 'dead-worker', CURRENT_TIMESTAMP - INTERVAL '10 seconds'),
-         ($6, $7, $8, 'otp.verification', 'security_otp', TRUE, 'sms', 'mock_sms', 'customer', '******0001', $4, $5, 'claimed', 0, 0, 'dead-worker', CURRENT_TIMESTAMP - INTERVAL '10 seconds')`,
+         ($1, $2, $3, 'booking.confirmed', 'transactional', FALSE, 'whatsapp', 'mock_whatsapp', 'customer', '******0001', NULL, $4, $5, 'claimed', 0, 3, 'dead-worker', CURRENT_TIMESTAMP - INTERVAL '10 seconds'),
+         ($6, $7, $8, 'otp.verification', 'security_otp', TRUE, 'sms', 'mock_sms', 'customer', '******0001', 'v1:enc_otp_secret', $4, $5, 'claimed', 0, 0, 'dead-worker', CURRENT_TIMESTAMP - INTERVAL '10 seconds')`,
       [stuckNormalId, crypto.randomUUID(), `stuck_norm_${tag}`, BU_A, CITY_A, stuckOtpId, crypto.randomUUID(), `stuck_otp_${tag}`]
     );
     createdMsgIds.push(stuckNormalId, stuckOtpId);
@@ -965,6 +1057,8 @@ async function runTests() {
     assert.strictEqual(recNormal.retry_count, 1);
     assert.strictEqual(recOtp.status, 'failed', 'Expired OTP lease must NEVER be re-queued');
     assert.strictEqual(recOtp.retry_count, 0);
+    const encCheck = await db.query(`SELECT rendered_content_enc FROM public.communication_messages WHERE id = $1`, [stuckOtpId]);
+    assert.strictEqual(encCheck.rows[0].rendered_content_enc, null, 'Expired OTP encrypted payload must be scrubbed on lease recovery');
     console.log('PASS: 28. Worker lease recovery verified (normal re-queued, OTP failed)');
 
     // =========================================================================

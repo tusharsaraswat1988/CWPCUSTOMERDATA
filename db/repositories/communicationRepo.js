@@ -16,6 +16,7 @@
 const crypto = require('crypto');
 const defaultDb = require('../index');
 const auditLogsRepo = require('./auditLogsRepo');
+const consentPolicy = require('../../services/communications/consentPolicy');
 
 function createHttpError(message, statusCode, code, details = null) {
   const err = new Error(message);
@@ -1124,12 +1125,13 @@ function createCommunicationRepo({ db = defaultDb } = {}) {
                lease_expires_at = NULL,
                next_attempt_at = CASE WHEN $2::varchar(30) = 'queued' THEN CURRENT_TIMESTAMP + INTERVAL '15 seconds' ELSE next_attempt_at END,
                failed_at = CASE WHEN $2::varchar(30) IN ('failed', 'dead_letter') THEN CURRENT_TIMESTAMP ELSE failed_at END,
+               rendered_content_enc = CASE WHEN $4::boolean THEN NULL ELSE rendered_content_enc END,
                error_code = COALESCE(error_code, 'WORKER_LEASE_EXPIRED'),
                error_message = COALESCE(error_message, 'Worker lease expired before completion'),
                updated_at = CURRENT_TIMESTAMP
            WHERE id = $1
            RETURNING *`,
-          [row.id, nextStatus, nextRetryCount]
+          [row.id, nextStatus, nextRetryCount, isSecurityZeroRetry]
         );
         await appendStatusEvent({
           messageId: row.id,
@@ -1533,7 +1535,7 @@ function createCommunicationRepo({ db = defaultDb } = {}) {
         throw createHttpError(`60-second dispatch group cooldown active (${remainingSec}s remaining)`, 429, 'GROUP_RETRY_COOLDOWN');
       }
 
-      // COMM-D21: Recheck live Routing Matrix before creating child message!
+      // COMM-D21 & COMM-D23: Recheck live Routing Matrix, consent & compliance before creating child message!
       const effectiveRouting = await resolveEffectiveRouting({
         messageType: source.message_type,
         businessUnitId: source.business_unit_id,
@@ -1546,11 +1548,28 @@ function createCommunicationRepo({ db = defaultDb } = {}) {
         effectiveRouting.channels[source.channel]
       );
 
+      let consentStillEligible = true;
+      let consentReason = null;
+      if (channelStillEnabled && effectiveRouting.messageTypeRecord) {
+        const pref = (source.recipient_id && ['customer', 'staff', 'lead'].includes(source.recipient_type))
+          ? await getPreference({ partyType: source.recipient_type, partyId: source.recipient_id }, tx)
+          : null;
+        const consentEval = consentPolicy.evaluateChannelConsent({
+          messageTypeRecord: effectiveRouting.messageTypeRecord,
+          channel: source.channel,
+          preference: pref,
+          requireDestinationAddress: false,
+        });
+        consentStillEligible = consentEval.eligible;
+        consentReason = consentEval.reason;
+      }
+
+      const allowDispatch = channelStillEnabled && consentStillEligible;
       const nextSeq = groupCount + 1;
-      const childStatus = channelStillEnabled ? 'queued' : 'suppressed';
+      const childStatus = allowDispatch ? 'queued' : 'suppressed';
       const suppressionReason = !channelStillEnabled
         ? (effectiveRouting.globalMandatoryDeny ? 'global_mandatory_deny' : 'channel_disabled_in_routing_matrix')
-        : null;
+        : (!consentStillEligible ? consentReason : null);
 
       const childId = crypto.randomUUID();
       const childIdemKey = `manual_retry:${source.id}:${nextSeq}`;
@@ -1625,13 +1644,13 @@ function createCommunicationRepo({ db = defaultDb } = {}) {
           cleanReason,
           Boolean(duplicateRiskAcknowledged),
           reconciliationResult,
-          channelStillEnabled ? 'dispatched' : 'suppressed',
+          allowDispatch ? 'dispatched' : 'suppressed',
         ]
       );
 
       await appendStatusEvent({
         messageId: child.id,
-        eventType: channelStillEnabled ? 'manual_retry_queued' : 'suppressed',
+        eventType: allowDispatch ? 'manual_retry_queued' : 'suppressed',
         statusAfter: childStatus,
         providerKey: child.provider_key,
         rawPayloadRedacted: {
@@ -1647,7 +1666,7 @@ function createCommunicationRepo({ db = defaultDb } = {}) {
       await auditLogsRepo.logChange({
         entityType: 'comm_manual_retry',
         entityId: child.id,
-        action: channelStillEnabled ? 'manual_retry_created' : 'manual_retry_suppressed_by_matrix',
+        action: allowDispatch ? 'manual_retry_created' : (channelStillEnabled ? 'manual_retry_suppressed_by_consent' : 'manual_retry_suppressed_by_matrix'),
         changedBy: actorKey,
         beforeState: {
           sourceMessageId: source.id,
@@ -1670,6 +1689,7 @@ function createCommunicationRepo({ db = defaultDb } = {}) {
         childMessage: sanitizeMessageRow(child),
         reservation: reservationRes.rows[0],
         suppressedByMatrix: !channelStillEnabled,
+        suppressedByConsent: channelStillEnabled && !consentStillEligible,
       };
     });
   }
