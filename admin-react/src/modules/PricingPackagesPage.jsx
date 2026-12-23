@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'wouter';
 import { restRequest, formatCurrency } from '../lib/apiClient';
 import { formatIstDateDisplay } from '../lib/dateTime';
 import { useAuth } from '../lib/authContext';
@@ -81,6 +82,7 @@ export default function PricingPackagesPage() {
   const [activeTab, setActiveTab] = useState('packages');
   const [search, setSearch] = useState('');
   const [pkgOpen, setPkgOpen] = useState(false);
+  const [pkgFormError, setPkgFormError] = useState('');
   const [pkgForm, setPkgForm] = useState({
     id: '',
     name: '',
@@ -88,7 +90,7 @@ export default function PricingPackagesPage() {
     price5Seater: '',
     price5PlusSeater: '',
     items: [],
-    status: 'active',
+    status: 'draft',
     description: '',
   });
 
@@ -129,13 +131,13 @@ export default function PricingPackagesPage() {
 
   const packagesQuery = useQuery({
     queryKey: ['packages'],
-    queryFn: () => restRequest('/api/v1/catalogue/packages'),
+    queryFn: () => restRequest('/api/v1/catalogue/packages?includeInactive=true'),
     staleTime: 60_000,
   });
 
   const servicesQuery = useQuery({
     queryKey: ['services'],
-    queryFn: () => restRequest('/api/v1/catalogue/services'),
+    queryFn: () => restRequest('/api/v1/catalogue/services?includeInactive=true'),
     staleTime: 60_000,
   });
 
@@ -153,7 +155,7 @@ export default function PricingPackagesPage() {
 
   const catalogueVersionsQuery = useQuery({
     queryKey: ['cataloguePackageVersions'],
-    queryFn: () => restRequest('/api/v1/catalogue/packages').catch(() => ({ packages: [] })),
+    queryFn: () => restRequest('/api/v1/catalogue/packages?includeInactive=true').catch(() => ({ packages: [] })),
     staleTime: 60_000,
   });
 
@@ -192,12 +194,18 @@ export default function PricingPackagesPage() {
   }, [services]);
 
   const hasCarServiceInForm = useMemo(() => {
-    if (!pkgForm.items?.length) return true;
-    return pkgForm.items.some((it) => {
+    const selected = (pkgForm.items || []).filter((it) => it.service_id);
+    if (selected.length === 0) return true;
+    return selected.some((it) => {
       const cat = serviceById.get(String(it.service_id))?.category;
       return ['dcc', 'car_wash', 'detailing'].includes(cat);
     });
   }, [pkgForm.items, serviceById]);
+
+  const hasDccServiceInCatalogue = useMemo(
+    () => activeServices.some((s) => s.category === 'dcc'),
+    [activeServices]
+  );
 
   const selectedQuotePkg = useMemo(
     () => packages.find((p) => String(p.id) === String(quotePkgId)) || null,
@@ -232,10 +240,26 @@ export default function PricingPackagesPage() {
     mutationFn: (payload) => restRequest('/api/v1/catalogue/packages/upsert', { method: 'POST', body: { packageData: payload } }),
     onSuccess: () => {
       toast.success('Package saved.');
+      setPkgFormError('');
       setPkgOpen(false);
       queryClient.invalidateQueries({ queryKey: ['packages'] });
+      queryClient.invalidateQueries({ queryKey: ['cataloguePackageVersions'] });
     },
-    onError: (err) => toast.error(err.message || 'Failed to save package.'),
+    onError: (err) => {
+      const msg = err.message || 'Failed to save package.';
+      setPkgFormError(msg);
+      toast.error(msg);
+    },
+  });
+
+  const archivePkgMutation = useMutation({
+    mutationFn: (id) => restRequest(`/api/v1/catalogue/packages/${encodeURIComponent(id)}/archive`, { method: 'POST', body: {} }),
+    onSuccess: () => {
+      toast.success('Package retired.');
+      queryClient.invalidateQueries({ queryKey: ['packages'] });
+      queryClient.invalidateQueries({ queryKey: ['cataloguePackageVersions'] });
+    },
+    onError: (err) => toast.error(err.message || 'Failed to retire package.'),
   });
 
   const quoteMutation = useMutation({
@@ -368,12 +392,9 @@ export default function PricingPackagesPage() {
                       frequency: it.frequency || defaultFreqForCategory(it.service_category || serviceById.get(String(it.service_id))?.category),
                       duration_months: it.duration_months != null ? String(it.duration_months) : '',
                     }))
-                  : [{
-                      service_id: activeServices[0]?.id || '',
-                      quantity: '1',
-                      frequency: defaultFreqForCategory(activeServices[0]?.category),
-                      duration_months: '',
-                    }];
+                  : [];
+                const pkgStatus = r.status || (r.is_active === false ? 'retired' : 'active');
+                setPkgFormError('');
                 setPkgForm({
                   id: r.id,
                   name: r.name || r.packageName || '',
@@ -381,7 +402,7 @@ export default function PricingPackagesPage() {
                   price5Seater: r.price_5_seater ?? r.price ?? r.base_price ?? '',
                   price5PlusSeater: r.price_5_plus_seater ?? '',
                   items: existingItems,
-                  status: isActive ? 'active' : 'retired',
+                  status: pkgStatus,
                   description: r.description || '',
                 });
                 setPkgOpen(true);
@@ -393,14 +414,18 @@ export default function PricingPackagesPage() {
               icon={isActive ? 'archive' : 'unarchive'}
               aria-label={`${isActive ? 'Retire' : 'Activate'} ${r.name || r.packageName || 'package'}`}
               onClick={() => {
+                if (isActive) {
+                  archivePkgMutation.mutate(r.id);
+                  return;
+                }
                 const itemsPayload = (Array.isArray(r.items) ? r.items : []).map((it) => ({
                   service_id: it.service_id || it.serviceId,
                   quantity: Math.max(1, Number(it.quantity || 1)),
-                  frequency: it.frequency || null,
+                  frequency: it.frequency || defaultFreqForCategory(it.service_category || serviceById.get(String(it.service_id))?.category),
                   duration_months: it.duration_months || null,
                 }));
                 if (!itemsPayload.length) {
-                  toast.error('Cannot update status: package has no included services.');
+                  toast.error('Cannot activate: add at least one included service in Edit Package first.');
                   return;
                 }
                 savePkgMutation.mutate({
@@ -410,7 +435,8 @@ export default function PricingPackagesPage() {
                   price_5_seater: r.price_5_seater ?? null,
                   price_5_plus_seater: r.price_5_plus_seater ?? null,
                   items: itemsPayload,
-                  is_active: !isActive,
+                  status: 'active',
+                  is_active: true,
                   description: r.description || '',
                 });
               }}
@@ -579,20 +605,15 @@ export default function PricingPackagesPage() {
                 variant="primary"
                 icon="add"
                 onClick={() => {
-                  const firstSvc = activeServices[0];
+                  setPkgFormError('');
                   setPkgForm({
                     id: '',
                     name: '',
                     validityDays: '30',
                     price5Seater: '',
                     price5PlusSeater: '',
-                    items: [{
-                      service_id: firstSvc?.id || '',
-                      quantity: '1',
-                      frequency: defaultFreqForCategory(firstSvc?.category),
-                      duration_months: '',
-                    }],
-                    status: 'active',
+                    items: [],
+                    status: 'draft',
                     description: '',
                   });
                   setPkgOpen(true);
@@ -780,17 +801,16 @@ export default function PricingPackagesPage() {
                 variant="primary"
                 icon="add"
                 onClick={() => {
-                  const firstPkg = packages[0];
                   setVerForm({
-                    packageId: firstPkg?.id || '',
+                    packageId: '',
                     versionNumber: '1',
-                    validityDays: String(firstPkg?.validity_days || 30),
+                    validityDays: '30',
                     allCities: true,
                     cityId: cities[0]?.id || '',
                     effectiveFrom: '',
                     effectiveTo: '',
-                    price5Seater: firstPkg?.price_5_seater ?? '',
-                    price5PlusSeater: firstPkg?.price_5_plus_seater ?? '',
+                    price5Seater: '',
+                    price5PlusSeater: '',
                   });
                   setVerOpen(true);
                 }}
@@ -827,47 +847,97 @@ export default function PricingPackagesPage() {
       >
         <form
           id="pkg-form"
+          noValidate
           onSubmit={(e) => {
             e.preventDefault();
-            const cleanedItems = (pkgForm.items || [])
-              .filter((it) => it.service_id)
-              .map((it) => {
-                const svcCat = serviceById.get(String(it.service_id))?.category;
-                const validFreqs = frequencyOptionsForCategory(svcCat).map((f) => f.value);
-                const freq = validFreqs.includes(it.frequency) ? it.frequency : defaultFreqForCategory(svcCat);
-                return {
-                  service_id: it.service_id,
-                  quantity: Math.max(1, parseInt(it.quantity || 1, 10)),
-                  frequency: freq,
-                  duration_months: it.duration_months !== '' && it.duration_months != null
-                    ? Math.max(1, parseInt(it.duration_months, 10))
-                    : null,
-                };
-              });
-
-            if (cleanedItems.length === 0) {
-              toast.error('Add at least one included service.');
+            setPkgFormError('');
+            const cleanName = pkgForm.name.trim();
+            if (!cleanName) {
+              setPkgFormError('Package name is required.');
               return;
             }
-            const uniqueIds = new Set(cleanedItems.map((it) => String(it.service_id)));
-            if (uniqueIds.size !== cleanedItems.length) {
-              toast.error('Each service can only be added once per package. Adjust its quantity instead.');
+            const vDays = parseInt(pkgForm.validityDays, 10);
+            if (!Number.isInteger(vDays) || vDays <= 0) {
+              setPkgFormError('Validity (days) must be a positive whole number.');
               return;
+            }
+            const rows = pkgForm.items || [];
+            if (rows.length === 0) {
+              setPkgFormError('Add at least one included service before saving.');
+              return;
+            }
+            const cleanedItems = [];
+            const uniqueIds = new Set();
+            for (let idx = 0; idx < rows.length; idx++) {
+              const it = rows[idx];
+              if (!it.service_id) {
+                setPkgFormError(`Select a service for row ${idx + 1}, or remove the empty row.`);
+                return;
+              }
+              const key = String(it.service_id);
+              if (uniqueIds.has(key)) {
+                setPkgFormError('Each service can only be added once per package. Adjust its quantity instead.');
+                return;
+              }
+              uniqueIds.add(key);
+              const svc = serviceById.get(key);
+              const svcCat = svc?.category;
+              const qty = parseInt(it.quantity, 10);
+              if (!Number.isInteger(qty) || qty < 1) {
+                setPkgFormError(`Quantity for row ${idx + 1} must be at least 1.`);
+                return;
+              }
+              const validFreqs = frequencyOptionsForCategory(svcCat).map((f) => f.value);
+              const freq = validFreqs.includes(it.frequency) ? it.frequency : '';
+              if (!freq) {
+                setPkgFormError(`Select a valid frequency for '${svc?.name || `row ${idx + 1}`}'.`);
+                return;
+              }
+              const durRaw = String(it.duration_months ?? '').trim();
+              let dur = null;
+              if (durRaw !== '') {
+                dur = parseInt(durRaw, 10);
+                if (!Number.isInteger(dur) || dur < 1) {
+                  setPkgFormError(`Duration (months) for row ${idx + 1} must be a positive whole number.`);
+                  return;
+                }
+              }
+              cleanedItems.push({
+                service_id: it.service_id,
+                quantity: qty,
+                frequency: freq,
+                duration_months: dur,
+              });
+            }
+
+            if (hasCarServiceInForm) {
+              const p5 = pkgForm.price5Seater === '' ? NaN : Number(pkgForm.price5Seater);
+              const p5p = pkgForm.price5PlusSeater === '' ? NaN : Number(pkgForm.price5PlusSeater);
+              if (!Number.isFinite(p5) || p5 < 0 || !Number.isFinite(p5p) || p5p < 0) {
+                setPkgFormError('Both 5-seater and 5+ seater prices (≥ 0) are required for car packages.');
+                return;
+              }
             }
 
             savePkgMutation.mutate({
               id: pkgForm.id || undefined,
-              name: pkgForm.name.trim(),
-              validity_days: Number(pkgForm.validityDays || 30),
-              price_5_seater: hasCarServiceInForm && pkgForm.price5Seater !== '' ? Number(pkgForm.price5Seater) : null,
-              price_5_plus_seater: hasCarServiceInForm && pkgForm.price5PlusSeater !== '' ? Number(pkgForm.price5PlusSeater) : null,
+              name: cleanName,
+              validity_days: vDays,
+              price_5_seater: hasCarServiceInForm ? Number(pkgForm.price5Seater) : null,
+              price_5_plus_seater: hasCarServiceInForm ? Number(pkgForm.price5PlusSeater) : null,
               items: cleanedItems,
+              status: pkgForm.status,
               is_active: pkgForm.status === 'active',
               description: pkgForm.description.trim(),
             });
           }}
           className="space-y-4"
         >
+          {pkgFormError && (
+            <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 font-medium">
+              {pkgFormError}
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Input
               label="Package Name"
@@ -962,12 +1032,13 @@ export default function PricingPackagesPage() {
               </div>
             )}
             <Select
-              label="Status"
+              label="Lifecycle Status"
               value={pkgForm.status}
               onChange={(e) => setPkgForm((s) => ({ ...s, status: e.target.value }))}
               options={[
-                { value: 'active', label: 'Active' },
-                { value: 'retired', label: 'Retired' },
+                { value: 'draft', label: 'Draft (Not Published)' },
+                { value: 'active', label: 'Active (Published)' },
+                { value: 'retired', label: 'Retired (Archived)' },
               ]}
             />
           </div>
@@ -984,16 +1055,15 @@ export default function PricingPackagesPage() {
                 size="sm"
                 icon="add"
                 onClick={() => {
-                  const usedIds = new Set((pkgForm.items || []).map((it) => String(it.service_id)));
-                  const nextSvc = activeServices.find((s) => !usedIds.has(String(s.id))) || activeServices[0];
+                  setPkgFormError('');
                   setPkgForm((s) => ({
                     ...s,
                     items: [
                       ...(s.items || []),
                       {
-                        service_id: nextSvc?.id || '',
+                        service_id: '',
                         quantity: '1',
-                        frequency: defaultFreqForCategory(nextSvc?.category),
+                        frequency: 'one_time',
                         duration_months: '',
                       },
                     ],
@@ -1004,7 +1074,26 @@ export default function PricingPackagesPage() {
               </Button>
             </div>
 
+            {!hasDccServiceInCatalogue && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  No active <strong>Daily Car Cleaning (dcc)</strong> service found in your Service Catalogue. Create one in{' '}
+                  <strong>Services &amp; Add-ons</strong> to offer Daily Cleaning-only or DCC + Wash packages.
+                </span>
+                <Link href="/catalogue">
+                  <Button type="button" size="sm" variant="secondary" icon="open_in_new">
+                    Go to Services &amp; Add-ons
+                  </Button>
+                </Link>
+              </div>
+            )}
+
             <div className="space-y-2.5">
+              {(pkgForm.items || []).length === 0 && (
+                <div className="rounded-lg border border-dashed border-slate-300 bg-white px-4 py-5 text-center text-xs text-slate-500">
+                  No services added yet. Click <strong>Add Service</strong> to select a catalogue service (nothing is preselected automatically).
+                </div>
+              )}
               {(pkgForm.items || []).map((item, idx) => {
                 const svcCat = serviceById.get(String(item.service_id))?.category;
                 const freqOptions = frequencyOptionsForCategory(svcCat);
@@ -1026,6 +1115,7 @@ export default function PricingPackagesPage() {
                         required
                         value={item.service_id}
                         onChange={(e) => {
+                          setPkgFormError('');
                           const newSvcId = e.target.value;
                           const newCat = serviceById.get(String(newSvcId))?.category;
                           const validFreqs = frequencyOptionsForCategory(newCat).map((f) => f.value);
@@ -1123,19 +1213,27 @@ export default function PricingPackagesPage() {
                         size="sm"
                         icon="delete"
                         aria-label={`Remove service ${idx + 1}`}
-                        disabled={(pkgForm.items || []).length <= 1}
-                        onClick={() =>
+                        title="Remove service row"
+                        onClick={() => {
                           setPkgForm((s) => ({
                             ...s,
-                            items: s.items.filter((_, i) => i !== idx),
-                          }))
-                        }
+                            items: (s.items || []).filter((_, i) => i !== idx),
+                          }));
+                        }}
                       />
                     </div>
+                    {svcCat === 'dcc' && (
+                      <div className="sm:col-span-12 text-[11px] text-sky-800 bg-sky-50 border border-sky-200 rounded-md px-2.5 py-1.5">
+                        <strong>Daily Car Cleaning (DCC):</strong> Fulfilled on a recurring {item.frequency === 'alternate' ? 'alternate-day' : 'daily'} schedule (respecting weekly offs &amp; operational closures). No car wash credits are added unless you add a Car Wash service separately.
+                      </div>
+                    )}
                   </div>
                 );
               })}
             </div>
+            <p className="text-[11px] text-slate-500">
+              All rows can be added or removed freely. At least one valid service is required to save the package. Click <strong>Add Service</strong> to combine Daily Car Cleaning with independent Car Wash credits.
+            </p>
           </div>
 
           {(() => {

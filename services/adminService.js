@@ -1329,27 +1329,6 @@ async function updateCustomer(custData, adminUser = 'admin') {
 
   try {
     return await db.withTransaction(async (client) => {
-    // Hybrid packages can only be assigned through hybridPackageService.purchase.
-    // Reject attempts to route a Hybrid catalogue identity through the legacy
-    // customer editor, even if a client bypasses the display-only UI control.
-    const requestedLegacyPackage = String(custData.packageType || custData.packageName || '').trim();
-    if (!custData.profileOnly && requestedLegacyPackage) {
-      const hybridTable = await client.query("SELECT to_regclass('public.hybrid_packages') AS table_name");
-      if (hybridTable.rows[0]?.table_name) {
-        const hybridMatch = await client.query(
-          `SELECT id FROM public.hybrid_packages
-           WHERE id::text = $1 OR lower(package_code) = lower($1) OR lower(name) = lower($1)
-           LIMIT 1`,
-          [requestedLegacyPackage]
-        );
-        if (hybridMatch.rows.length) {
-          const err = new Error('Hybrid packages must be assigned through the Hybrid purchase and provisioning workflow.');
-          err.code = 'HYBRID_PACKAGE_REQUIRES_ORCHESTRATION';
-          throw err;
-        }
-      }
-    }
-
     const rawBefore = await getCustomerById(customer.id);
 
     // 1. Update Customer Core (Strict Partial Update — never clear omitted fields)
@@ -1695,7 +1674,7 @@ async function updateCustomer(custData, adminUser = 'admin') {
           }
         });
 
-        // Pass 3: Positional pairing for remaining unmatched (preserves subscription_vehicles FKs when editing plate)
+        // Pass 3: Positional pairing for remaining unmatched (preserves vehicle IDs for route_stops & contracts when editing plate)
         const remainingExisting = existingVehs.filter(ev => !matchedExistingIds.has(ev.id));
         let remCursor = 0;
         normalizedIncoming.forEach((inc, idx) => {

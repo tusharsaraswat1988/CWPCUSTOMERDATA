@@ -151,6 +151,7 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
     const includeInactive = query && query.get('includeInactive') === 'true';
     if (cityId) orgScopeService.assertCityAccess(scope, cityId, query.get('businessUnitId') || null);
     if (usePg) {
+      const catalogRepo = deps.catalogRepo || require('../../db/repositories').catalog;
       const r = await db.query(
         `SELECT s.*, COALESCE(json_agg(sv.*) FILTER (WHERE sv.id IS NOT NULL), '[]') AS versions
          FROM public.services s
@@ -159,7 +160,13 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
          GROUP BY s.id
          ORDER BY s.sort_order ASC, s.name ASC`
       );
-      return sendSuccess(res, { services: r.rows, persistenceMode: 'postgresql' });
+      const services = r.rows.map((row) => ({
+        ...row,
+        category: catalogRepo.ALLOWED_CATEGORIES.includes(catalogRepo.canonicalizeServiceCategory(row.category, row.service_category_id))
+          ? catalogRepo.canonicalizeServiceCategory(row.category, row.service_category_id)
+          : (row.category || null),
+      }));
+      return sendSuccess(res, { services, persistenceMode: 'postgresql' });
     }
     const items = cat.listPublishedServices({ cityId: cityId || null });
     return sendSuccess(res, { services: items });
@@ -221,17 +228,25 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
   if (method === 'GET' && subPath === '/packages') {
     orgScopeService.assertPermission(scope, 'org.read');
     const cityId = query && query.get('cityId');
+    const includeInactive = query && query.get('includeInactive') === 'true';
     if (cityId) orgScopeService.assertCityAccess(scope, cityId, query.get('businessUnitId') || null);
     if (usePg) {
-      const r = await db.query(
-        `SELECT p.*, COALESCE(json_agg(pv.*) FILTER (WHERE pv.id IS NOT NULL), '[]') AS versions
+      const catalogRepo = deps.catalogRepo || require('../../db/repositories').catalog;
+      const pkgRows = await db.query(
+        `SELECT p.*, COALESCE(json_agg(pv.* ORDER BY pv.version_number DESC) FILTER (WHERE pv.id IS NOT NULL), '[]') AS versions
          FROM public.packages p
          LEFT JOIN public.package_versions pv ON pv.package_id = p.id
-         WHERE p.is_active = TRUE
+         ${includeInactive ? '' : 'WHERE p.is_active = TRUE'}
          GROUP BY p.id
          ORDER BY p.name ASC`
       );
-      return sendSuccess(res, { packages: r.rows, persistenceMode: 'postgresql' });
+      const versionsByPkg = new Map(pkgRows.rows.map((row) => [String(row.id), row.versions || []]));
+      const hydrated = await catalogRepo.hydratePackages(pkgRows.rows, db);
+      const packages = hydrated.map((pkg) => ({
+        ...pkg,
+        versions: versionsByPkg.get(String(pkg.id)) || [],
+      }));
+      return sendSuccess(res, { packages, persistenceMode: 'postgresql' });
     }
     const items = cat.listPublishedPackages({ cityId: cityId || null });
     return sendSuccess(res, { packages: items });
@@ -243,6 +258,7 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
     const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
     const catalogRepo = deps.catalogRepo || require('../../db/repositories').catalog;
     const pkg = await catalogRepo.savePackage(body.packageData || body);
+    if (!pkg) return sendError(res, 'Package not found', 404, 'NOT_FOUND');
     return sendSuccess(res, { package: pkg });
   }
 
@@ -321,10 +337,15 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
            WHERE package_id = $1 AND status = 'published' AND id <> $2`,
           [curVer.package_id, versionId]
         );
-        return client.query(
+        const pubRes = await client.query(
           `UPDATE public.package_versions SET status = 'published', published_at = CURRENT_TIMESTAMP, published_by = $1 WHERE id = $2 RETURNING *`,
           [actorName, versionId]
         );
+        await client.query(
+          `UPDATE public.packages SET status = 'active', is_active = TRUE, archived_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+          [curVer.package_id]
+        );
+        return pubRes;
       });
       return sendSuccess(res, { version: r.rows[0] });
     }
@@ -422,7 +443,7 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
       const fkCol = kind === 'packages' ? 'package_id' : kind === 'services' ? 'service_id' : 'addon_id';
       const archived = await db.withTransaction(async (client) => {
         const upd = await client.query(
-          `UPDATE ${tbl} SET is_active = FALSE, archived_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = $1 RETURNING *`,
+          `UPDATE ${tbl} SET is_active = FALSE, status = 'retired', archived_at = COALESCE(archived_at, CURRENT_TIMESTAMP), updated_at = CURRENT_TIMESTAMP WHERE id = $1 RETURNING *`,
           [entityId]
         );
         if (!upd.rows[0]) return null;

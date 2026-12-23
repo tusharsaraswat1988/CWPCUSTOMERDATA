@@ -12,9 +12,35 @@ const db = require('../index');
 
 const ALLOWED_CATEGORIES = ['dcc', 'car_wash', 'solar', 'detailing'];
 const ALLOWED_SKILLS = ['dcc', 'car_wash', 'solar', 'detailing'];
+const DCC_ALLOWED_FREQUENCIES = ['daily', 'alternate'];
+const NON_DCC_ALLOWED_FREQUENCIES = ['one_time', 'weekly', 'biweekly', 'monthly', 'quarterly', 'semi_annual', 'annual'];
+const PACKAGE_STATUSES = ['draft', 'active', 'retired'];
 const MAX_DURATION_MINUTES = 1440;
 const MAX_BUFFER_MINUTES = 240;
 const MAX_TEAM_SIZE = 20;
+
+const SERVICE_CATEGORY_METADATA = Object.freeze({
+  dcc: { serviceCategoryId: 'daily_cleaning', serviceModel: 'recurring', assetType: 'vehicle' },
+  car_wash: { serviceCategoryId: 'car_wash', serviceModel: 'visit_credit', assetType: 'vehicle' },
+  detailing: { serviceCategoryId: 'car_wash', serviceModel: 'one_time', assetType: 'vehicle' },
+  solar: { serviceCategoryId: 'solar', serviceModel: 'site_quantity', assetType: 'solar_installation' },
+});
+
+function createValidationError(message, code = 'VALIDATION_ERROR') {
+  const err = new Error(message);
+  err.statusCode = 400;
+  err.code = code;
+  return err;
+}
+
+function canonicalizeServiceCategory(rawCategory, serviceCategoryId = null) {
+  const cat = String(rawCategory || serviceCategoryId || '').trim().toLowerCase();
+  if (cat === 'daily_cleaning' || cat === 'daily_car_cleaning' || cat === 'dcc') return 'dcc';
+  if (cat === 'car_washing' || cat === 'car_wash') return 'car_wash';
+  if (cat === 'solar_cleaning' || cat === 'solar_panel_cleaning' || cat === 'solar') return 'solar';
+  if (cat === 'detailing' || cat === 'car_detailing') return 'detailing';
+  return cat;
+}
 
 function parseStrictInt(val, fieldLabel) {
   if (typeof val === 'boolean') {
@@ -103,8 +129,10 @@ function toNum(v) {
 function normalizeServiceRow(row) {
   if (!row) return null;
   const dur = toNum(row.duration_minutes);
+  const canonicalCategory = canonicalizeServiceCategory(row.category, row.service_category_id);
   return {
     ...row,
+    category: ALLOWED_CATEGORIES.includes(canonicalCategory) ? canonicalCategory : (row.category || null),
     price_5_seater: toNum(row.price_5_seater),
     price_5_plus_seater: toNum(row.price_5_plus_seater),
     duration_minutes: dur,
@@ -206,12 +234,12 @@ async function saveService(input = {}, client = null) {
   const effSkills = requiredSkills !== undefined ? requiredSkills : (required_skills !== undefined ? required_skills : []);
 
   const runner = client || db;
-  const cleanCat = String(category || '').trim().toLowerCase();
+  const cleanCat = canonicalizeServiceCategory(category);
   if (!ALLOWED_CATEGORIES.includes(cleanCat)) {
-    throw new Error(`Invalid service category '${category}'. Allowed: ${ALLOWED_CATEGORIES.join(', ')}`);
+    throw createValidationError(`Invalid service category '${category}'. Allowed: ${ALLOWED_CATEGORIES.join(', ')}`, 'INVALID_SERVICE_CATEGORY');
   }
   const cleanName = String(name || '').trim();
-  if (!cleanName) throw new Error('Service name is required.');
+  if (!cleanName) throw createValidationError('Service name is required.', 'SERVICE_NAME_REQUIRED');
 
   const ops = validateServiceOperationalSettings({
     durationMinutes: effDurationMinutes,
@@ -222,31 +250,45 @@ async function saveService(input = {}, client = null) {
     isActive: Boolean(effIsActive)
   });
 
+  const catMeta = SERVICE_CATEGORY_METADATA[cleanCat];
   const p5 = effPrice5Seater !== undefined && effPrice5Seater !== null && effPrice5Seater !== '' ? Number(effPrice5Seater) : null;
   const p5p = effPrice5PlusSeater !== undefined && effPrice5PlusSeater !== null && effPrice5PlusSeater !== '' ? Number(effPrice5PlusSeater) : null;
+  if (p5 !== null && (!Number.isFinite(p5) || p5 < 0)) {
+    throw createValidationError('5-seater price must be a non-negative number.', 'INVALID_PRICE');
+  }
+  if (p5p !== null && (!Number.isFinite(p5p) || p5p < 0)) {
+    throw createValidationError('5+ seater price must be a non-negative number.', 'INVALID_PRICE');
+  }
   const isActiveBool = Boolean(effIsActive);
+  const serviceStatus = isActiveBool ? 'active' : 'retired';
   const sortOrderNum = Number(effSortOrder || 0);
 
   if (id) {
     const res = await runner.query(
       `UPDATE public.services
        SET category = $2,
-           name = $3,
-           description = $4,
-           price_5_seater = $5,
-           price_5_plus_seater = $6,
-           is_active = $7,
-           sort_order = $8,
-           duration_minutes = $9,
-           buffer_before_minutes = $10,
-           buffer_after_minutes = $11,
-           required_team_size = $12,
-           required_skills = $13,
+           service_category_id = $3,
+           service_model = $4,
+           asset_type = $5,
+           name = $6,
+           description = $7,
+           price_5_seater = $8,
+           price_5_plus_seater = $9,
+           is_active = $10,
+           status = $11,
+           archived_at = CASE WHEN $10::boolean THEN NULL ELSE COALESCE(archived_at, CURRENT_TIMESTAMP) END,
+           sort_order = $12,
+           duration_minutes = $13,
+           buffer_before_minutes = $14,
+           buffer_after_minutes = $15,
+           required_team_size = $16,
+           required_skills = $17,
            updated_at = CURRENT_TIMESTAMP
        WHERE id = $1
        RETURNING *`,
       [
-        id, cleanCat, cleanName, description || null, p5, p5p, isActiveBool, sortOrderNum,
+        id, cleanCat, catMeta.serviceCategoryId, catMeta.serviceModel, catMeta.assetType,
+        cleanName, description || null, p5, p5p, isActiveBool, serviceStatus, sortOrderNum,
         ops.durationMinutes, ops.bufferBeforeMinutes, ops.bufferAfterMinutes, ops.requiredTeamSize, ops.requiredSkills
       ]
     );
@@ -255,12 +297,14 @@ async function saveService(input = {}, client = null) {
 
   const res = await runner.query(
     `INSERT INTO public.services (
-       category, name, description, price_5_seater, price_5_plus_seater, is_active, sort_order,
+       category, service_category_id, service_model, asset_type,
+       name, description, price_5_seater, price_5_plus_seater, is_active, status, sort_order,
        duration_minutes, buffer_before_minutes, buffer_after_minutes, required_team_size, required_skills
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
      RETURNING *`,
     [
-      cleanCat, cleanName, description || null, p5, p5p, isActiveBool, sortOrderNum,
+      cleanCat, catMeta.serviceCategoryId, catMeta.serviceModel, catMeta.assetType,
+      cleanName, description || null, p5, p5p, isActiveBool, serviceStatus, sortOrderNum,
       ops.durationMinutes, ops.bufferBeforeMinutes, ops.bufferAfterMinutes, ops.requiredTeamSize, ops.requiredSkills
     ]
   );
@@ -272,7 +316,7 @@ async function deleteService(id, client = null) {
   // Soft-retire & archive instead of hard DELETE so historical bookings/invoices stay intact (GAP-006 / B3)
   const res = await runner.query(
     `UPDATE public.services
-     SET is_active = FALSE, archived_at = COALESCE(archived_at, CURRENT_TIMESTAMP), updated_at = CURRENT_TIMESTAMP
+     SET is_active = FALSE, status = 'retired', archived_at = COALESCE(archived_at, CURRENT_TIMESTAMP), updated_at = CURRENT_TIMESTAMP
      WHERE id = $1
      RETURNING *`,
     [id]
@@ -294,7 +338,7 @@ async function hydratePackages(pkgRows, runner) {
   if (!pkgRows || pkgRows.length === 0) return [];
   const ids = pkgRows.map(p => p.id);
   const itemsRes = await runner.query(
-    `SELECT pi.*, s.name AS service_name, s.category AS service_category
+    `SELECT pi.*, s.name AS service_name, s.category AS service_category, s.service_category_id AS service_category_id, s.is_active AS service_is_active
      FROM public.package_items pi
      JOIN public.services s ON pi.service_id = s.id
      WHERE pi.package_id = ANY($1::uuid[])
@@ -303,8 +347,13 @@ async function hydratePackages(pkgRows, runner) {
   );
   const itemsByPkg = new Map();
   for (const item of itemsRes.rows) {
+    const canonicalCat = canonicalizeServiceCategory(item.service_category, item.service_category_id);
+    const normalizedItem = {
+      ...item,
+      service_category: ALLOWED_CATEGORIES.includes(canonicalCat) ? canonicalCat : item.service_category,
+    };
     if (!itemsByPkg.has(item.package_id)) itemsByPkg.set(item.package_id, []);
-    itemsByPkg.get(item.package_id).push(item);
+    itemsByPkg.get(item.package_id).push(normalizedItem);
   }
   return pkgRows.map(p => {
     const items = itemsByPkg.get(p.id) || [];
@@ -312,6 +361,9 @@ async function hydratePackages(pkgRows, runner) {
     const validityDays = p.validity_days != null
       ? Number(p.validity_days)
       : (p.validity_value != null ? Number(p.validity_value) : 30);
+    const derivedStatus = PACKAGE_STATUSES.includes(String(p.status || '').toLowerCase())
+      ? (p.is_active === false && p.status === 'active' ? 'retired' : String(p.status).toLowerCase())
+      : (p.is_active === false ? 'retired' : 'active');
     return {
       id: p.id,
       package_code: p.package_code || null,
@@ -321,9 +373,10 @@ async function hydratePackages(pkgRows, runner) {
       price_5_seater: toNum(p.price_5_seater),
       price_5_plus_seater: toNum(p.price_5_plus_seater),
       is_active: p.is_active !== false,
-      status: p.is_active === false ? 'retired' : 'active',
+      status: derivedStatus,
       created_at: p.created_at,
       updated_at: p.updated_at,
+      archived_at: p.archived_at || null,
       items,
       includes_dcc: categories.has('dcc'),
       includes_solar: categories.has('solar'),
@@ -349,60 +402,147 @@ async function findPackageById(id, client = null) {
   return hydrated[0];
 }
 
-async function savePackage({
-  id = null,
-  name,
-  description = null,
-  validityDays,
-  price5Seater = null,
-  price5PlusSeater = null,
-  isActive = true,
-  items = []
-}, client = null) {
+async function savePackage(input = {}, client = null) {
+  const {
+    id = null,
+    name,
+    description = null,
+    validityDays,
+    validity_days,
+    price5Seater,
+    price_5_seater,
+    price5PlusSeater,
+    price_5_plus_seater,
+    isActive,
+    is_active,
+    status = null,
+    items = [],
+    addons = [],
+  } = input;
+
+  const effValidityDays = validityDays !== undefined ? validityDays : validity_days;
+  const effPrice5 = price5Seater !== undefined ? price5Seater : price_5_seater;
+  const effPrice5Plus = price5PlusSeater !== undefined ? price5PlusSeater : price_5_plus_seater;
+  const rawStatus = status ? String(status).trim().toLowerCase() : null;
+  if (rawStatus && !PACKAGE_STATUSES.includes(rawStatus)) {
+    throw createValidationError(`Invalid package status '${status}'. Allowed: ${PACKAGE_STATUSES.join(', ')}`, 'INVALID_PACKAGE_STATUS');
+  }
+  const effIsActive = rawStatus
+    ? rawStatus === 'active'
+    : (isActive !== undefined ? Boolean(isActive) : (is_active !== undefined ? Boolean(is_active) : true));
+  const effStatus = rawStatus || (effIsActive ? 'active' : 'retired');
+
   const execute = async (runner) => {
     const cleanName = String(name || '').trim();
-    if (!cleanName) throw new Error('Package name is required.');
-    const vDays = parseInt(validityDays, 10);
+    if (!cleanName) throw createValidationError('Package name is required.', 'PACKAGE_NAME_REQUIRED');
+    const vDays = parseInt(effValidityDays, 10);
     if (!Number.isInteger(vDays) || vDays <= 0) {
-      throw new Error('validityDays must be a positive integer (> 0).');
+      throw createValidationError('validityDays must be a positive integer (> 0).', 'INVALID_VALIDITY_DAYS');
     }
     if (!Array.isArray(items) || items.length === 0) {
-      throw new Error('At least one included service item is required for a package.');
+      throw createValidationError('At least one included service item is required for a package.', 'PACKAGE_ITEMS_REQUIRED');
     }
 
-    // Verify included service categories to enforce mandatory 5/5+ car pricing per BRD §12.3
-    const serviceIds = items.map(i => i.serviceId || i.service_id).filter(Boolean);
-    if (serviceIds.length !== items.length) {
-      throw new Error('Each package item must reference a valid serviceId.');
+    // Validate item structure, uniqueness, and service IDs
+    const seenServiceIds = new Set();
+    const serviceIds = [];
+    for (let idx = 0; idx < items.length; idx++) {
+      const sId = items[idx]?.serviceId || items[idx]?.service_id || '';
+      if (!sId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(sId))) {
+        throw createValidationError(`Package item ${idx + 1} must reference a valid serviceId.`, 'INVALID_SERVICE_ID');
+      }
+      const key = String(sId).toLowerCase();
+      if (seenServiceIds.has(key)) {
+        throw createValidationError('Each service can only be added once per package. Adjust its quantity instead.', 'DUPLICATE_PACKAGE_SERVICE');
+      }
+      seenServiceIds.add(key);
+      serviceIds.push(sId);
     }
+
     const svcRes = await runner.query(
-      'SELECT id, category FROM public.services WHERE id = ANY($1::uuid[])',
+      'SELECT id, name, category, service_category_id, is_active FROM public.services WHERE id = ANY($1::uuid[])',
       [serviceIds]
     );
-    const svcMap = new Map(svcRes.rows.map(s => [s.id, s]));
-    const hasCarService = items.some(i => {
-      const svc = svcMap.get(i.serviceId || i.service_id);
-      return svc && ['dcc', 'car_wash', 'detailing'].includes(svc.category);
-    });
+    const svcMap = new Map(svcRes.rows.map((s) => {
+      const canonicalCat = canonicalizeServiceCategory(s.category, s.service_category_id);
+      return [String(s.id), { ...s, category: canonicalCat }];
+    }));
+
+    // Existing items on this package (to allow keeping a retired service when updating/retiring an existing package)
+    let existingItemIds = new Set();
+    if (id) {
+      const exRes = await runner.query('SELECT service_id FROM public.package_items WHERE package_id = $1', [id]);
+      existingItemIds = new Set(exRes.rows.map((r) => String(r.service_id)));
+    }
+
+    // Validate every service exists, is active (when newly attached or activating), and has valid category/frequency combo
+    const validatedItems = [];
+    for (let idx = 0; idx < items.length; idx++) {
+      const rawItem = items[idx];
+      const sId = String(rawItem.serviceId || rawItem.service_id);
+      const svc = svcMap.get(sId);
+      if (!svc) {
+        throw createValidationError(`Package item ${idx + 1} references a service that does not exist.`, 'SERVICE_NOT_FOUND');
+      }
+      if (!ALLOWED_CATEGORIES.includes(svc.category)) {
+        throw createValidationError(`Service '${svc.name}' has an unsupported category '${svc.category}'.`, 'INVALID_SERVICE_CATEGORY');
+      }
+      if (effStatus === 'active' && svc.is_active === false && !existingItemIds.has(sId)) {
+        throw createValidationError(`Service '${svc.name}' is inactive/retired and cannot be added to an active package.`, 'INACTIVE_SERVICE_NOT_ALLOWED');
+      }
+      const rawQty = rawItem.quantity ?? 1;
+      const qty = parseStrictInt(rawQty, `Item ${idx + 1} quantity`);
+      if (qty < 1) {
+        throw createValidationError(`Item ${idx + 1} quantity must be at least 1.`, 'INVALID_QUANTITY');
+      }
+      const isDcc = svc.category === 'dcc';
+      const rawFreq = rawItem.frequency ? String(rawItem.frequency).trim().toLowerCase() : (isDcc ? 'daily' : 'one_time');
+      if (isDcc && !DCC_ALLOWED_FREQUENCIES.includes(rawFreq)) {
+        throw createValidationError(
+          `Invalid frequency '${rawFreq}' for Daily Car Cleaning service '${svc.name}'. Allowed: ${DCC_ALLOWED_FREQUENCIES.join(', ')}.`,
+          'INVALID_DCC_FREQUENCY'
+        );
+      }
+      if (!isDcc && !NON_DCC_ALLOWED_FREQUENCIES.includes(rawFreq)) {
+        throw createValidationError(
+          `Invalid frequency '${rawFreq}' for non-DCC service '${svc.name}' (${svc.category}). DCC frequencies (daily/alternate) are only allowed for DCC services.`,
+          'INVALID_NON_DCC_FREQUENCY'
+        );
+      }
+      const rawDur = rawItem.durationMonths !== undefined ? rawItem.durationMonths : rawItem.duration_months;
+      let dur = null;
+      if (rawDur !== undefined && rawDur !== null && rawDur !== '') {
+        dur = parseStrictInt(rawDur, `Item ${idx + 1} duration (months)`);
+        if (dur <= 0) {
+          throw createValidationError(`Item ${idx + 1} duration (months) must be a positive integer.`, 'INVALID_DURATION_MONTHS');
+        }
+      }
+      validatedItems.push({
+        serviceId: sId,
+        serviceName: svc.name,
+        category: svc.category,
+        quantity: qty,
+        frequency: rawFreq,
+        durationMonths: dur,
+      });
+    }
+
+    const hasCarService = validatedItems.some((i) => ['dcc', 'car_wash', 'detailing'].includes(i.category));
 
     // B2a Add-on Cap on package save (if bundled add-on count/items provided)
-    const rawBundledAddons = Array.isArray(arguments[0]?.addons) ? arguments[0].addons : [];
+    const rawBundledAddons = Array.isArray(addons) ? addons : [];
     if (rawBundledAddons.length > 0) {
       const catalogueService = require('../../services/catalogueService');
-      const itemsWithCats = items.map(i => ({
-        ...i,
-        category: svcMap.get(i.serviceId || i.service_id)?.category || null
-      }));
-      const washCount = catalogueService.resolveActualWashCount({ items: itemsWithCats });
+      const washCount = catalogueService.resolveActualWashCount({ items: validatedItems });
       const totalAddonUnits = rawBundledAddons.reduce((acc, a) => acc + Math.max(1, parseInt(a.quantity || 1, 10)), 0);
       catalogueService.validateAddonCap({ totalAddonUnits, washCount });
     }
 
-    const p5 = price5Seater !== undefined && price5Seater !== null && price5Seater !== '' ? Number(price5Seater) : null;
-    const p5p = price5PlusSeater !== undefined && price5PlusSeater !== null && price5PlusSeater !== '' ? Number(price5PlusSeater) : null;
+    const p5 = effPrice5 !== undefined && effPrice5 !== null && effPrice5 !== '' ? Number(effPrice5) : null;
+    const p5p = effPrice5Plus !== undefined && effPrice5Plus !== null && effPrice5Plus !== '' ? Number(effPrice5Plus) : null;
 
     if (hasCarService && (p5 === null || p5p === null || !Number.isFinite(p5) || !Number.isFinite(p5p) || p5 < 0 || p5p < 0)) {
-      throw new Error('Both 5-seater and 5+ seater prices are mandatory for packages containing car services.');
+      throw createValidationError('Both 5-seater and 5+ seater prices are mandatory for packages containing car services.', 'CAR_PRICING_REQUIRED');
     }
 
     let pkgRow;
@@ -415,10 +555,12 @@ async function savePackage({
              price_5_seater = $5,
              price_5_plus_seater = $6,
              is_active = $7,
+             status = $8::varchar,
+             archived_at = CASE WHEN $8::varchar = 'retired' THEN COALESCE(archived_at, CURRENT_TIMESTAMP) ELSE NULL END,
              updated_at = CURRENT_TIMESTAMP
          WHERE id = $1
          RETURNING *`,
-        [id, cleanName, description || null, vDays, p5, p5p, Boolean(isActive)]
+        [id, cleanName, description || null, vDays, p5, p5p, effIsActive, effStatus]
       );
       pkgRow = uRes.rows[0];
       if (!pkgRow) return null;
@@ -426,36 +568,23 @@ async function savePackage({
     } else {
       const iRes = await runner.query(
         `INSERT INTO public.packages (
-           name, description, validity_days, price_5_seater, price_5_plus_seater, is_active
-         ) VALUES ($1, $2, $3, $4, $5, $6)
+           name, description, validity_days, price_5_seater, price_5_plus_seater, is_active, status
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7)
          RETURNING *`,
-        [cleanName, description || null, vDays, p5, p5p, Boolean(isActive)]
+        [cleanName, description || null, vDays, p5, p5p, effIsActive, effStatus]
       );
       pkgRow = iRes.rows[0];
     }
 
-    for (const item of items) {
-      const sId = item.serviceId || item.service_id;
-      const qty = Math.max(1, parseInt(item.quantity || 1, 10));
-      let freq = item.frequency || null;
-      if (sId && (freq === 'daily' || freq === 'alternate')) {
-        const svcCatRes = await runner.query(
-          'SELECT category FROM public.services WHERE id = $1 LIMIT 1',
-          [sId]
-        );
-        if (svcCatRes.rows[0] && svcCatRes.rows[0].category !== 'dcc') {
-          freq = 'one_time';
-        }
-      }
-      const dur = item.durationMonths || item.duration_months || null;
+    for (const item of validatedItems) {
       await runner.query(
         `INSERT INTO public.package_items (package_id, service_id, quantity, frequency, duration_months)
          VALUES ($1, $2, $3, $4, $5)`,
-        [pkgRow.id, sId, qty, freq, dur ? parseInt(dur, 10) : null]
+        [pkgRow.id, item.serviceId, item.quantity, item.frequency, item.durationMonths]
       );
     }
 
-    // B3: Create a new published package_version snapshot (retiring any prior published version)
+    // B3: Keep public.package_versions synchronized with package_items & lifecycle status
     const verCheck = await runner.query(`SELECT to_regclass('public.package_versions') AS tbl`);
     if (verCheck.rows[0]?.tbl) {
       const nextVerRes = await runner.query(
@@ -463,16 +592,20 @@ async function savePackage({
         [pkgRow.id]
       );
       const nextVer = nextVerRes.rows[0]?.next_ver || 1;
-      await runner.query(
-        `UPDATE public.package_versions SET status = 'retired' WHERE package_id = $1 AND status = 'published'`,
-        [pkgRow.id]
-      );
-      const includedJson = items.map((i) => ({
-        serviceId: i.serviceId || i.service_id,
-        category: svcMap.get(i.serviceId || i.service_id)?.category || null,
-        quantity: Math.max(1, parseInt(i.quantity || 1, 10)),
-        frequency: i.frequency || null,
-        durationMonths: i.durationMonths || i.duration_months || null
+      const versionStatus = effStatus === 'active' ? 'published' : (effStatus === 'draft' ? 'draft' : 'retired');
+      if (versionStatus === 'published') {
+        await runner.query(
+          `UPDATE public.package_versions SET status = 'retired' WHERE package_id = $1 AND status = 'published'`,
+          [pkgRow.id]
+        );
+      }
+      const includedJson = validatedItems.map((i) => ({
+        serviceId: i.serviceId,
+        serviceName: i.serviceName,
+        category: i.category,
+        quantity: i.quantity,
+        frequency: i.frequency,
+        durationMonths: i.durationMonths
       }));
       const pricingJson = {
         assetType: hasCarService ? 'vehicle' : 'solar',
@@ -488,12 +621,12 @@ async function savePackage({
         [
           pkgRow.id,
           nextVer,
-          Boolean(isActive) ? 'published' : 'retired',
+          versionStatus,
           vDays,
           JSON.stringify(pricingJson),
           JSON.stringify(includedJson),
-          Boolean(isActive) ? new Date().toISOString() : null,
-          Boolean(isActive) ? 'catalog_save' : null
+          versionStatus === 'published' ? new Date().toISOString() : null,
+          versionStatus === 'published' ? 'catalog_save' : null
         ]
       );
     }
@@ -512,6 +645,7 @@ async function deletePackage(id, client = null) {
   const res = await runner.query(
     `UPDATE public.packages
      SET is_active = FALSE,
+         status = 'retired',
          archived_at = COALESCE(archived_at, CURRENT_TIMESTAMP),
          updated_at = CURRENT_TIMESTAMP
      WHERE id = $1
@@ -713,7 +847,7 @@ async function deleteAddon(id, client = null) {
   // Soft-retire & archive instead of hard DELETE to preserve historical references (GAP-006 / B3)
   const res = await runner.query(
     `UPDATE public.addons
-     SET is_active = FALSE, archived_at = COALESCE(archived_at, CURRENT_TIMESTAMP), updated_at = CURRENT_TIMESTAMP
+     SET is_active = FALSE, status = 'retired', archived_at = COALESCE(archived_at, CURRENT_TIMESTAMP), updated_at = CURRENT_TIMESTAMP
      WHERE id = $1
      RETURNING *`,
     [id]
@@ -729,11 +863,17 @@ async function deleteAddon(id, client = null) {
 
 module.exports = {
   ALLOWED_CATEGORIES,
+  DCC_ALLOWED_FREQUENCIES,
+  NON_DCC_ALLOWED_FREQUENCIES,
+  PACKAGE_STATUSES,
+  SERVICE_CATEGORY_METADATA,
+  canonicalizeServiceCategory,
   findAllServices,
   findServiceById,
   saveService,
   validateServiceOperationalSettings,
   deleteService,
+  hydratePackages,
   findAllPackages,
   findPackageById,
   savePackage,

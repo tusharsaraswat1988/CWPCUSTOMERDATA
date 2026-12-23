@@ -186,6 +186,7 @@ export default function CataloguePage() {
       toast.success('Service saved.');
       setSvcOpen(false);
       queryClient.invalidateQueries({ queryKey: ['services'] });
+      queryClient.invalidateQueries({ queryKey: ['packages'] });
     },
     onError: (err) => toast.error(err.message || 'Failed to save service.'),
   });
@@ -195,6 +196,7 @@ export default function CataloguePage() {
     onSuccess: () => {
       toast.success('Service retired.');
       queryClient.invalidateQueries({ queryKey: ['services'] });
+      queryClient.invalidateQueries({ queryKey: ['packages'] });
     },
     onError: (err) => toast.error(err.message || 'Could not retire service.'),
   });
@@ -649,29 +651,27 @@ export default function CataloguePage() {
                 setAddonForm({ id: '', name: '', price: '', defaultQuantity: '1', status: 'active' });
                 setAddonOpen(true);
               } else if (activeTab === 'svc_versions') {
-                const firstSvc = services[0];
                 setSvcVerForm({
-                  serviceId: firstSvc?.id || '',
+                  serviceId: '',
                   versionNumber: '1',
                   allCities: true,
                   cityId: cities[0]?.id || '',
                   effectiveFrom: '',
                   effectiveTo: '',
-                  price5Seater: firstSvc?.price_5_seater ?? '',
-                  price5PlusSeater: firstSvc?.price_5_plus_seater ?? '',
-                  serviceModel: firstSvc?.category === 'dcc' ? 'recurring' : firstSvc?.category === 'solar' ? 'site_quantity' : 'one_time',
+                  price5Seater: '',
+                  price5PlusSeater: '',
+                  serviceModel: 'one_time',
                 });
                 setSvcVerOpen(true);
               } else {
-                const firstAddon = addons[0];
                 setAddonVerForm({
-                  addonId: firstAddon?.id || '',
+                  addonId: '',
                   versionNumber: '1',
                   allCities: true,
                   cityId: cities[0]?.id || '',
                   minQty: '1',
                   maxQty: '10',
-                  price: firstAddon?.price ?? '',
+                  price: '',
                 });
                 setAddonVerOpen(true);
               }
@@ -691,12 +691,12 @@ export default function CataloguePage() {
       <Card padding="p-0">
         <div className="px-4 py-2.5 border-b border-slate-100 bg-slate-50/60 text-xs text-slate-600">
           {activeTab === 'services'
-            ? 'Master service definitions, base 5/5+ seater pricing, duration, and operational rules used across packages and bookings.'
+            ? 'Current live setup: Master service definitions, base 5/5+ seater pricing, and duration currently used across bookings, packages, and contracts.'
             : activeTab === 'addons'
-              ? 'Master add-on definitions and base prices that can be attached to bookings and packages.'
+              ? 'Current live setup: Master add-on definitions and base prices currently used across bookings and packages.'
               : activeTab === 'svc_versions'
-                ? 'City- and date-scoped pricing snapshots (Draft → Publish) for services. Create a version here only when overriding prices by city or effective date.'
-                : 'City- and date-scoped pricing snapshots (Draft → Publish) for add-ons. Create a version here only when overriding prices by city or effective date.'}
+                ? 'For new city launches & scheduled rate changes (Services only): Create city- or effective-date-specific pricing snapshots for main services without affecting existing contracts.'
+                : 'For new city launches & scheduled rate changes (Add-ons only): Create city- or effective-date-specific pricing snapshots for add-ons without affecting existing contracts.'}
         </div>
         {(activeTab === 'services' || activeTab === 'addons') && (
           <div className="p-4 border-b border-slate-100">

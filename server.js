@@ -28,7 +28,6 @@ const crypto = require('crypto');
 const cloudinary = require('cloudinary').v2;
 const adminSecurityService = require('./services/adminSecurityService');
 const requestContext = require('./lib/requestContext');
-const crmService = require('./services/crmService');
 const jobRunnerService = require('./services/jobRunnerService');
 const orgScopeService = require('./services/orgScopeService');
 const { handleApiV1Request } = require('./routes/v1/router');
@@ -64,19 +63,13 @@ const repos = require('./db/repositories/index');
 const authService = require('./services/authService');
 const adminService = require('./services/adminService');
 const staffPortalService = require('./services/staffPortalService');
-const staffAttendanceService = require('./services/staffAttendanceService');
-const offlineSyncService = require('./services/offlineSyncService');
 const indicService = require('./services/indicTransliterateService');
 const homepageConfigService = require('./services/homepageConfigService');
 const careerService = require('./services/careerService');
 const seoConfig = require('./services/seoConfig');
-const bookingService = require('./services/bookingService');
-const paymentService = require('./services/paymentService');
 const mediaUploadService = require('./services/mediaUploadService');
 const realtimeEventService = require('./services/realtimeEventService');
-const { createDccEntitlementService } = require('./services/dccEntitlementService');
-const dccEntitlementService = createDccEntitlementService({ db });
-const routeService = require('./services/routeService');
+const dccSchedulerService = require('./services/dccSchedulerService');
 const staffCapabilityService = require('./services/staffCapabilityService');
 const adminPushService = require('./services/adminPushService');
 const securityPolicyService = require('./services/securityPolicyService');
@@ -86,69 +79,8 @@ function isNeonConfigured() {
   return db.isConfigured();
 }
 
-function getCanonicalEntitlementsRepo() {
-  if (repos && repos.catalogueEntitlementsPg && typeof repos.catalogueEntitlementsPg.createCatalogueEntitlementsPgRepo === 'function') {
-    return repos.catalogueEntitlementsPg.createCatalogueEntitlementsPgRepo({ db });
-  }
-  return null;
-}
-
 const PORT = process.env.PORT || 3000;
 const DOMAIN = process.env.CUSTOM_DOMAIN || process.env.RAILWAY_PUBLIC_DOMAIN || 'cwpdetailers.in';
-
-/**
- * RFC 4180 compliant CSV parser that preserves exact cell text types,
- * quotes, commas, and newlines without dropping values.
- */
-function parseCSV(text) {
-  const lines = [];
-  let row = [];
-  let cell = '';
-  let inQuotes = false;
-
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    const next = text[i + 1];
-
-    if (inQuotes) {
-      if (ch === '"') {
-        if (next === '"') {
-          cell += '"';
-          i++;
-        } else {
-          inQuotes = false;
-        }
-      } else {
-        cell += ch;
-      }
-    } else {
-      if (ch === '"') {
-        inQuotes = true;
-      } else if (ch === ',') {
-        row.push(cell.trim());
-        cell = '';
-      } else if (ch === '\r') {
-        // ignore carriage return
-      } else if (ch === '\n') {
-        row.push(cell.trim());
-        if (row.some(v => v !== '')) {
-          lines.push(row);
-        }
-        row = [];
-        cell = '';
-      } else {
-        cell += ch;
-      }
-    }
-  }
-  if (cell || row.length > 0) {
-    row.push(cell.trim());
-    if (row.some(v => v !== '')) {
-      lines.push(row);
-    }
-  }
-  return lines;
-}
 
 /**
  * =========================================================================
@@ -177,59 +109,7 @@ const {
   isValidIndianMobile
 } = require('./utils/phoneUtils');
 
-const { UPLOADS_DIR, isCloudinaryConfigured, saveLocalUpload, uploadToCloudinary, uploadJobProofPhotoList } = mediaUploadService;
-
-function normalizeBookingPaymentStatus(val) {
-  if (!val) return 'unpaid';
-  const s = String(val).trim().toLowerCase();
-  if (['paid', 'cash', 'upi', 'package_covered', 'completed'].includes(s)) return 'paid';
-  if (['partial', 'partially_paid'].includes(s)) return 'partial';
-  if (['refunded', 'refund_pending', 'overpaid', 'legacy_unverified'].includes(s)) return s;
-  return 'unpaid';
-}
-
-async function processVehiclePhotos(vehicles) {
-  if (!Array.isArray(vehicles) || vehicles.length === 0) return;
-  for (const v of vehicles) {
-    if (!v || typeof v !== 'object') continue;
-    let b64 = null;
-    let mime = 'image/jpeg';
-    if (v.photoFile && v.photoFile.base64) {
-      b64 = v.photoFile.base64;
-      mime = v.photoFile.mimeType || mime;
-    } else if (v.photoData && v.photoData.base64) {
-      b64 = v.photoData.base64;
-      mime = v.photoData.mimeType || mime;
-    } else if (typeof v.photo === 'string' && v.photo.startsWith('data:')) {
-      b64 = v.photo;
-    } else if (typeof v.photoUrl === 'string' && v.photoUrl.startsWith('data:')) {
-      b64 = v.photoUrl;
-    } else if (typeof v.photo_url === 'string' && v.photo_url.startsWith('data:')) {
-      b64 = v.photo_url;
-    }
-
-    if (b64) {
-      try {
-        const uUrl = await uploadToCloudinary({ base64: b64, mimeType: mime });
-        if (uUrl) {
-          v.photoUrl = uUrl;
-          v.photo_url = uUrl;
-          v.photo = uUrl;
-        }
-      } catch (err) {
-        console.error('Vehicle photo upload failed:', err);
-      }
-      delete v.photoFile;
-      delete v.photoData;
-    } else {
-      const existingUrl = v.photoUrl || v.photo_url || (typeof v.photo === 'string' && !v.photo.startsWith('data:') ? v.photo : null);
-      if (existingUrl) {
-        v.photoUrl = existingUrl;
-        v.photo_url = existingUrl;
-      }
-    }
-  }
-}
+const { UPLOADS_DIR, isCloudinaryConfigured } = mediaUploadService;
 
 /**
  * =========================================================================
@@ -461,34 +341,6 @@ function clearRateLimit(clientIp, identifier) {
 }
 
 /**
- * Clears failed logins and lockout rate limits across ALL client IPs for a staff identifier
- * (e.g. staff ID, phone number, or normalized digits).
- */
-function clearAllRateLimitsForIdentifier(identifier) {
-  if (!identifier) return;
-  const idStr = String(identifier).trim().toLowerCase();
-  const digits = idStr.replace(/\D/g, '');
-  const last10 = digits.slice(-10);
-
-  for (const key of Array.from(failedLogins.keys())) {
-    const colonIdx = key.indexOf(':');
-    if (colonIdx === -1) continue;
-    const keyTarget = key.slice(colonIdx + 1).toLowerCase();
-    const keyDigits = keyTarget.replace(/\D/g, '');
-    const keyLast10 = keyDigits.slice(-10);
-
-    if (
-      keyTarget === idStr ||
-      (last10 && keyLast10 && last10 === keyLast10) ||
-      keyTarget.endsWith(idStr) ||
-      idStr.endsWith(keyTarget)
-    ) {
-      failedLogins.delete(key);
-    }
-  }
-}
-
-/**
  * =========================================================================
  * SECURITY: SERVER-ISSUED SESSIONS (ADMIN & STAFF) - 12-Hour TTL
  * Tokens have 12-hour expiry, explicit revocation, and in-memory TTL store.
@@ -671,113 +523,6 @@ async function resolveAdminSession(token) {
   return null;
 }
 
-function recordMatchesAdminScope(scope, record = {}) {
-  if (!scope || scope.isSuperadmin) return true;
-  if (!record || typeof record !== 'object') return false;
-  const buId = record.business_unit_id || record.businessUnitId || record.bu_id || null;
-  const cityId = record.city_id || record.cityId || null;
-  const zoneId = record.zone_id || record.zoneId || null;
-  const routeId = record.route_id || record.routeId || (record.stops !== undefined ? record.id : null);
-  const teamId = record.team_id || record.teamId || null;
-  const staffId = record.assigned_staff_id || record.assigned_dcc_staff_id || record.staff_id || record.staffId || record.cover_staff_id || null;
-
-  if (buId && !scope.businessUnitIds.has(String(buId))) {
-    return false;
-  }
-  if ((scope.role === 'business_unit_admin' || scope.role === 'finance_admin') && scope.businessUnitIds.size === 0) {
-    return false;
-  }
-  if (scope.role === 'city_manager') {
-    if (scope.cityIds.size === 0) return false;
-    if (cityId && !scope.cityIds.has(String(cityId))) return false;
-  }
-  if (scope.role === 'supervisor') {
-    if (scope.routeIds.size === 0 && scope.zoneIds.size === 0 && scope.teamIds.size === 0 && scope.businessUnitIds.size === 0) {
-      return false;
-    }
-    if (routeId && scope.routeIds.size > 0 && !scope.routeIds.has(String(routeId))) return false;
-    if (zoneId && scope.zoneIds.size > 0 && !scope.zoneIds.has(String(zoneId))) return false;
-    if (teamId && scope.teamIds.size > 0 && !scope.teamIds.has(String(teamId))) return false;
-    if (!routeId && !zoneId && !teamId && staffId && scope.teamIds.size > 0 && !scope.teamIds.has(String(staffId))) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function filterRecordsByAdminScope(scope, records) {
-  if (!Array.isArray(records)) return [];
-  if (!scope || scope.isSuperadmin) return records;
-  return records.filter((rec) => recordMatchesAdminScope(scope, rec));
-}
-
-function isRecordOutsideAdminScope(scope, record) {
-  return Boolean(scope && !scope.isSuperadmin && record && !recordMatchesAdminScope(scope, record));
-}
-
-/**
- * Softly resolves punch GPS coordinates and verifies distance against the customer's
- * service location (200m radius). Never throws or blocks job submission.
- */
-async function computePunchLocationMetrics(payload, { locationId = null, customerId = null } = {}) {
-  const rawLat = payload && payload.punchLatitude;
-  const rawLng = payload && payload.punchLongitude;
-  const rawAcc = payload && payload.punchAccuracyMeters;
-  const clientStatus = payload && payload.punchLocationStatus
-    ? String(payload.punchLocationStatus).slice(0, 30)
-    : null;
-
-  const lat = (rawLat !== undefined && rawLat !== null && rawLat !== '') ? Number(rawLat) : NaN;
-  const lng = (rawLng !== undefined && rawLng !== null && rawLng !== '') ? Number(rawLng) : NaN;
-  const acc = (rawAcc !== undefined && rawAcc !== null && rawAcc !== '') ? Number(rawAcc) : null;
-
-  const hasValidCoords = Number.isFinite(lat) && Number.isFinite(lng) &&
-    lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180 && !(lat === 0 && lng === 0);
-
-  if (!hasValidCoords) {
-    return {
-      gpsLat: null,
-      gpsLng: null,
-      gpsAccuracy: null,
-      gpsDistanceMeters: null,
-      gpsVerified: null,
-      punchStatus: clientStatus || 'pending'
-    };
-  }
-
-  let gpsDistanceMeters = null;
-  let gpsVerified = null;
-  let punchStatus = clientStatus || 'unverified';
-
-  if (isNeonConfigured()) {
-    try {
-      const custLoc = locationId
-        ? await repos.serviceLocations.findById(locationId)
-        : (customerId ? await repos.serviceLocations.findPrimaryByCustomerId(customerId) : null);
-      if (custLoc && custLoc.latitude && custLoc.longitude) {
-        gpsDistanceMeters = repos.staffTracking.calculateHaversineDistanceMeters(
-          custLoc.latitude, custLoc.longitude, lat, lng
-        );
-        gpsVerified = gpsDistanceMeters <= 200;
-        punchStatus = gpsVerified ? 'verified' : 'out_of_range';
-      } else {
-        punchStatus = 'no_customer_coords';
-      }
-    } catch (_) {
-      punchStatus = 'unverified';
-    }
-  }
-
-  return {
-    gpsLat: lat,
-    gpsLng: lng,
-    gpsAccuracy: Number.isFinite(acc) ? acc : null,
-    gpsDistanceMeters,
-    gpsVerified,
-    punchStatus
-  };
-}
-
 async function resolveStaffSession(token) {
   if (!token) return null;
   const sess = await getSessionInfo(token);
@@ -789,42 +534,6 @@ async function resolveStaffSession(token) {
     return { userType: 'staff', ...staffMem, token };
   }
   return null;
-}
-
-/**
- * Extracts authorization token strictly from Bearer headers or POST JSON body.
- * Tokens from URL query strings are explicitly rejected to prevent leakage.
- */
-function extractAuthToken(req, payload) {
-  if (payload && typeof payload === 'object') {
-    if (payload.action === 'getStaffData' && payload.staffToken) {
-      return payload.staffToken.trim();
-    }
-    if (payload.action === 'logoutStaff' && payload.staffToken) {
-      return payload.staffToken.trim();
-    }
-  }
-  const authHeader = req.headers['authorization'] || '';
-  if (authHeader.startsWith('Bearer ')) {
-    return authHeader.substring(7).trim();
-  }
-  // Check HttpOnly admin session cookie
-  const cookies = adminSecurityService.parseCookies(req);
-  if (cookies[adminSecurityService.COOKIE_SESSION]) {
-    return cookies[adminSecurityService.COOKIE_SESSION].trim();
-  }
-  // URL query tokens are rejected. Only secure POST payload is accepted as fallback.
-  if (payload && typeof payload === 'object') {
-    return (payload.token || payload.adminToken || payload.staffToken || '').trim();
-  }
-  return '';
-}
-
-function isAdminCookieAuth(req) {
-  const authHeader = req.headers['authorization'] || '';
-  if (authHeader.startsWith('Bearer ')) return false;
-  const cookies = adminSecurityService.parseCookies(req);
-  return !!(cookies[adminSecurityService.COOKIE_SESSION]);
 }
 
 function getCustomerStableId(c) {
@@ -1098,22 +807,16 @@ function isActiveStatus(val) {
  * NEON POSTGRESQL DATA RETRIEVAL (Exclusive Application Database)
  * =========================================================================
  */
-let lastSyncTimestamp = null;
-
-let liveCustomersCache = null;
-let liveCustomersCacheExpiry = 0;
 let lastKnownGoodDataset = null;
 
 function invalidateLiveCustomersCache() {
-  liveCustomersCache = null;
-  liveCustomersCacheExpiry = 0;
   broadcastAdminRealtimeEvent('CUSTOMERS_CHANGED', {});
 }
 
 // =========================================================================
 // ADMIN REALTIME SERVER-SENT EVENTS (SSE) BROADCAST ENGINE
 // =========================================================================
-const { adminRealtimeClients, broadcastAdminRealtimeEvent, emitAdminNotification, broadcastAuthoritativeDailyCleanEvent, broadcastAuthoritativeSpecialJobEvent } = realtimeEventService;
+const { adminRealtimeClients, broadcastAdminRealtimeEvent, broadcastAuthoritativeDailyCleanEvent, broadcastAuthoritativeSpecialJobEvent } = realtimeEventService;
 
 async function fetchAllLiveCustomers() {
   if (isNeonConfigured()) {
@@ -1133,32 +836,6 @@ async function fetchAllLiveCustomers() {
   }
 
   return { records: [], dataSource: 'unavailable', isLive: false, lastSync: new Date().toISOString() };
-}
-
-function getCombinedCustomerRecords() { return []; }
-
-async function fetchLeads() {
-  if (isNeonConfigured()) {
-    try {
-      const neonLeads = await adminService.getLeads();
-      if (Array.isArray(neonLeads)) {
-        return {
-          leads: neonLeads,
-          dataSource: 'neon_postgresql',
-          isLive: true
-        };
-      }
-    } catch (e) {
-      console.warn('[Leads] Neon fetch failed:', e.message);
-    }
-  }
-
-  const localLeads = [];
-  return {
-    leads: localLeads,
-    dataSource: 'local_storage',
-    isLive: false
-  };
 }
 
 /**
@@ -1341,91 +1018,6 @@ function computeStaffDataVersion(staffData) {
  * HTTP SERVER & ROUTING ENGINE
  * =========================================================================
  */
-let _indexTemplateCache = null;
-let _indexTemplateMtime = 0;
-function getCachedIndexTemplate(filePath) {
-  try {
-    const stat = fs.statSync(filePath);
-    if (!_indexTemplateCache || stat.mtimeMs !== _indexTemplateMtime) {
-      _indexTemplateCache = fs.readFileSync(filePath, 'utf8');
-      _indexTemplateMtime = stat.mtimeMs;
-    }
-    return _indexTemplateCache;
-  } catch (err) {
-    return fs.readFileSync(filePath, 'utf8');
-  }
-}
-
-function enrichJobForApi(job, staffRecord = null) {
-  if (!job) return job;
-  const rawCat = job.service_category_id || job.service_category || job.serviceCategoryId || job.serviceCategory || '';
-  const normCat = String(rawCat).toLowerCase().trim().replace(/[\s-]+/g, '_');
-  const serviceCategoryId = (normCat === 'car_wash' || normCat === 'car_washing')
-    ? 'car_washing'
-    : ((normCat === 'solar' || normCat === 'solar_cleaning' || normCat === 'solar_panel_cleaning')
-      ? 'solar_cleaning'
-      : ((normCat === 'detailing' || normCat.includes('detail')) ? 'detailing' : (rawCat || 'car_washing')));
-  const serviceCategoryLabel = serviceCategoryId === 'car_washing'
-    ? 'Car Wash'
-    : (serviceCategoryId === 'solar_cleaning'
-      ? 'Solar Panel Cleaning'
-      : (serviceCategoryId === 'detailing' ? 'Detailing' : (job.serviceCategory || 'Service')));
-
-  const staffCode = job.assigned_staff_code || (staffRecord && staffRecord.staff_code) || null;
-  const staffDbId = job.assigned_staff_id || job.staff_id || (staffRecord && staffRecord.id) || null;
-  const staffName = job.assigned_staff_name || (staffRecord && staffRecord.name) || null;
-  const regNo = job.registration_no || job.registrationNo || null;
-  const model = job.car_model || job.brandOrModel || null;
-  const vehicle = job.vehicle || [regNo, model].filter(Boolean).join(' · ') || null;
-
-  return {
-    ...job,
-    id: job.id,
-    jobId: job.id,
-    customerId: job.customer_id || job.customerId || null,
-    customerName: job.customer_name || job.customerName || null,
-    customerPhone: job.customer_phone || job.customerPhone || null,
-    customerCode: job.customer_code || job.customerCode || null,
-    serviceCategoryId,
-    serviceCategory: serviceCategoryLabel,
-    serviceType: job.service_type || job.service_name || job.service_name_snapshot || job.serviceType || serviceCategoryLabel,
-    packageCode: job.package_code || null,
-    packageDetails: job.package_details || null,
-    registrationNo: regNo,
-    brandOrModel: model,
-    vehicle,
-    seaterType: job.seater_type || null,
-    panelCount: job.panel_count ?? null,
-    address: job.address || job.address_text || job.location_label || null,
-    googleMapsUrl: job.google_maps_url || job.googleMapsUrl || null,
-    parkingDetails: job.parking_details || job.parkingDetails || null,
-    scheduledDate: job.scheduled_date || null,
-    scheduledTime: job.scheduled_time || '',
-    tentativeTime: job.scheduled_time || '',
-    sequenceOrder: job.sequence_order ?? null,
-    staff_id: staffCode || staffDbId,
-    staff_db_id: staffDbId,
-    staffId: staffCode || staffDbId || '',
-    staffName: staffName || 'Unassigned',
-    assignedStaffId: staffCode || staffDbId,
-    assignedStaffName: staffName,
-    beforePhotos: Array.isArray(job.beforePhotos) ? job.beforePhotos : (Array.isArray(job.before_photos) ? job.before_photos : []),
-    afterPhotos: Array.isArray(job.afterPhotos) ? job.afterPhotos : (Array.isArray(job.after_photos) ? job.after_photos : [])
-  };
-}
-
-const AUTH_BRIDGE_ACTIONS = new Set([
-  'getAdminCaptcha',
-  'verifyAdminPassword',
-  'logoutAdmin',
-  'verifyStaffPin',
-  'logoutStaff',
-  'getAdminSecurityOverview',
-  'revokeAdminDevice',
-  'logoutAdminSession',
-  'logoutOtherAdminSessions'
-]);
-
 const server = http.createServer((req, res) => {
   const requestId = requestContext.resolveRequestId(req);
   res.setHeader('X-Request-Id', requestId);
@@ -1539,15 +1131,6 @@ async function handleHttpRequest(req, res) {
       cloudinary: isCloudinaryConfigured(),
       dataSource: 'neon_postgresql',
       time: new Date().toISOString()
-    }));
-  }
-
-  // Cloudinary Status endpoint
-  if (pathname === '/api/cloudinary-status') {
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    return res.end(JSON.stringify({
-      configured: isCloudinaryConfigured(),
-      cloudName: process.env.CLOUDINARY_CLOUD_NAME || process.env.CLOUD_NAME || (process.env.CLOUDINARY_URL ? 'Configured via CLOUDINARY_URL' : 'Not configured')
     }));
   }
 
@@ -2225,7 +1808,8 @@ async function handleHttpRequest(req, res) {
         return res.end(JSON.stringify({ success: false, error: 'Database error loading customer records' }));
       }
     } else {
-      records = getCombinedCustomerRecords();
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: 'Database not configured' }));
     }
     const scopedRecords = filterLegacyCrmByScope(scopeCtx.scope, scopeCtx.buFilter, scopeCtx.cityFilter, records);
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -2830,7 +2414,7 @@ async function handleHttpRequest(req, res) {
   }
 
   // =========================================================================
-  // MAIN UI ROUTE (Index.html) - In-Memory Cached for High Concurrency
+  // MAIN HTTP ROUTES (Careers, Canonical Admin/Staff React Portals, Public Homepage)
   // =========================================================================
   if (pathname.startsWith('/api/')) {
     if (!res.headersSent && !res.writableEnded && !res.destroyed) {
@@ -3079,7 +2663,7 @@ if (require.main === module) {
       console.log(`[OK] Admin Password: ${hasAdminPasswordConfigured() ? 'Configured' : 'NOT CONFIGURED (Must set ADMIN_PASSWORD)'}`);
       console.log(`=======================================================`);
 
-      // ── BRD IST Schedulers ─────────────────────────────────────────────
+      // ── BRD IST Schedulers (delegated to services/dccSchedulerService.js) ──
       function msUntilISTTime(hh, mm) {
         const now = new Date();
         const ist = new Date(now.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
@@ -3088,41 +2672,13 @@ if (require.main === module) {
         if (target <= ist) target.setDate(target.getDate() + 1);
         return target - ist;
       }
-      async function runDailyDccRenewalAndJobCycle(jobName) {
-        const { createDccRenewalService } = require('./services/dccRenewalService');
-        const renewalSvc = createDccRenewalService({ db });
-        let advisoryAcquired = false;
-        try {
-          const lockRes = await db.query(`SELECT pg_try_advisory_lock(hashtext('cwp_dcc_renewal_scheduler')) AS locked`);
-          advisoryAcquired = Boolean(lockRes.rows[0]?.locked);
-          if (!advisoryAcquired) {
-            console.log(`[Scheduler] ${jobName} skipped (advisory lock held by another worker).`);
-            return { recordsProcessed: 0, skippedLock: true };
-          }
-          const todayIst = repos.routes.getTodayIstDate();
-          const expired = await repos.bookings.expireEndedBookings(todayIst);
-          const entExpiry = await dccEntitlementService.expireElapsedDccEntitlements({
-            asOfIst: todayIst,
-            actor: 'system_scheduler',
-          });
-          const stageB = await renewalSvc.activateDueRenewalContracts({ asOfIst: todayIst, actor: 'system_scheduler' });
-          const expiredContracts = await renewalSvc.expireStoppedContracts({ asOfIst: todayIst, actor: 'system_scheduler' });
-          const stageA = await renewalSvc.generateDueRenewals({ asOfIst: todayIst, actor: 'system_scheduler' });
-          const reconciled = await bookingService.reconcileInactiveDccOperationalState();
-          const generated = await repos.dccDailyJobs.generateForDate(todayIst);
-          console.log(`[Scheduler] ${jobName} (expired=${expired.length}, entExpired=${entExpiry.expiredAccounts.length}, stageB=${stageB.activated.length}, expContracts=${expiredContracts.expiredContracts.length}, stageA=${stageA.generated.length}/${stageA.failed.length}fail, reconciledStops=${reconciled.removedStops}, generated=${generated.length})`);
-          return { recordsProcessed: generated.length + stageA.generated.length + stageB.activated.length };
-        } finally {
-          if (advisoryAcquired) {
-            await db.query(`SELECT pg_advisory_unlock(hashtext('cwp_dcc_renewal_scheduler'))`).catch(() => {});
-          }
-        }
-      }
       function scheduleDCCGeneration() {
         const ms = msUntilISTTime(5, 0);
         setTimeout(async () => {
           try {
-            await jobRunnerService.runTrackedJob('dcc_daily_generation', () => runDailyDccRenewalAndJobCycle('DCC 05:00 IST'));
+            await jobRunnerService.runTrackedJob('dcc_daily_generation', () =>
+              dccSchedulerService.runDailyDccRenewalAndJobCycle('DCC 05:00 IST')
+            );
           } catch (e) { console.error('[Scheduler] DCC generation error:', e.message); }
           scheduleDCCGeneration();
         }, ms);
@@ -3130,7 +2686,9 @@ if (require.main === module) {
       }
       async function catchUpDCCGeneration() {
         try {
-          await jobRunnerService.runTrackedJob('dcc_startup_catchup', () => runDailyDccRenewalAndJobCycle('DCC startup catch-up'));
+          await jobRunnerService.runTrackedJob('dcc_startup_catchup', () =>
+            dccSchedulerService.runDailyDccRenewalAndJobCycle('DCC startup catch-up')
+          );
         } catch (e) {
           console.error('[Scheduler] DCC startup catch-up failed:', e.message);
         }
@@ -3163,28 +2721,11 @@ if (require.main === module) {
 }
 
 async function runDccMissedSweep(istDate = null) {
-  const outcome = await jobRunnerService.runTrackedJob('dcc_missed_sweep', async () => {
-    const targetDate = istDate || repos.dccDailyJobs.getTodayIstDate();
-    const swept = await repos.dccDailyJobs.sweepMissedForDate(targetDate);
-    if (Array.isArray(swept) && swept.length > 0) {
-      console.log(`[Scheduler] DCC missed jobs marked for ${targetDate}: ${swept.length}`);
-    }
-    return swept || [];
-  });
-  return outcome.result;
+  return dccSchedulerService.runDccMissedSweep(istDate);
 }
 
 async function runAutoVerifyExpiredJobs() {
-  const outcome = await jobRunnerService.runTrackedJob('auto_verify_expired_jobs', async () => {
-    if (repos.serviceJobs && typeof repos.serviceJobs.autoVerifyExpiredJobs === 'function') {
-      const verified = await repos.serviceJobs.autoVerifyExpiredJobs();
-      const count = Array.isArray(verified) ? verified.length : Number(verified || 0);
-      if (count > 0) console.log('[Scheduler] Auto-verified ' + count + ' service job(s)');
-      return verified || [];
-    }
-    return [];
-  });
-  return outcome.result;
+  return dccSchedulerService.runAutoVerifyExpiredJobs();
 }
 
 module.exports = {
