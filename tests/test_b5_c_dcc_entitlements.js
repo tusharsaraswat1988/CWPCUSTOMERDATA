@@ -1053,10 +1053,10 @@ async function main() {
       const invId = crypto.randomUUID();
       createdIds.invoice.push(invId);
       await pool.query(
-        `INSERT INTO public.invoices (
-           id, invoice_number, financial_year, doc_type, status, business_unit_id, city_id, customer_id, contract_id,
+        `INSERT INTO public.billing_documents (
+           id, document_number, financial_year, doc_type, document_status, business_unit_id, numbering_scope_id, city_id, customer_id, contract_id,
            total_amount, outstanding_balance, issue_date, due_date
-         ) VALUES ($1, $2, '2026-27', 'tax_invoice', 'issued', $3, $4, $5, $6, 1000, 1000, '2026-11-01', '2026-11-15')`,
+         ) VALUES ($1, $2, '2026-27', 'tax_invoice', 'issued', $3, $3, $4, $5, $6, 1000, 1000, '2026-11-01', '2026-11-15')`,
         [invId, `B5C-INV-${suffix}`, buId, cityId, f.customerId, c1.id]
       );
 
@@ -1103,7 +1103,7 @@ async function main() {
       assert.strictEqual(allocRows[0].booking_id, null);
       assert.strictEqual(allocRows[1].booking_id, null);
 
-      const invAfter = (await pool.query(`SELECT allocated_amount, outstanding_balance FROM public.invoices WHERE id = $1`, [invId])).rows[0];
+      const invAfter = (await pool.query(`SELECT allocated_amount, outstanding_balance FROM public.billing_documents WHERE id = $1`, [invId])).rows[0];
       assert.strictEqual(Number(invAfter.allocated_amount), 600);
       assert.strictEqual(Number(invAfter.outstanding_balance), 400);
 
@@ -1118,7 +1118,7 @@ async function main() {
         actor: 'b5c_fin',
       });
       assert.strictEqual(revRes.allocation.status, 'reversed');
-      const invRestored = (await pool.query(`SELECT allocated_amount, outstanding_balance FROM public.invoices WHERE id = $1`, [invId])).rows[0];
+      const invRestored = (await pool.query(`SELECT allocated_amount, outstanding_balance FROM public.billing_documents WHERE id = $1`, [invId])).rows[0];
       assert.strictEqual(Number(invRestored.allocated_amount), 0);
       assert.strictEqual(Number(invRestored.outstanding_balance), 1000);
 
@@ -1160,10 +1160,10 @@ async function main() {
       const otherCust = await createCustomerWithVehicle('c11_other');
       const otherInvId = crypto.randomUUID();
       await pool.query(
-        `INSERT INTO public.invoices (
-           id, invoice_number, financial_year, doc_type, status, business_unit_id, city_id, customer_id,
+        `INSERT INTO public.billing_documents (
+           id, document_number, financial_year, doc_type, document_status, business_unit_id, numbering_scope_id, city_id, customer_id,
            total_amount, outstanding_balance, issue_date, due_date
-         ) VALUES ($1, $2, '2026-27', 'tax_invoice', 'issued', $3, $4, $5, 500, 500, '2026-11-01', '2026-11-15')`,
+         ) VALUES ($1, $2, '2026-27', 'tax_invoice', 'issued', $3, $3, $4, $5, 500, 500, '2026-11-01', '2026-11-15')`,
         [otherInvId, `B5C-OINV-${suffix}`, buId, cityId, otherCust.customerId]
       );
       await expectTriggerFail(() => pool.query(
@@ -1450,10 +1450,10 @@ async function main() {
           const invId = crypto.randomUUID();
           createdIds.invoice.push(invId);
           await pool.query(
-            `INSERT INTO public.invoices (
-               id, invoice_number, financial_year, doc_type, status, business_unit_id, city_id, customer_id,
+            `INSERT INTO public.billing_documents (
+               id, document_number, financial_year, doc_type, document_status, business_unit_id, numbering_scope_id, city_id, customer_id,
                total_amount, allocated_amount, outstanding_balance, issue_date, due_date
-             ) VALUES ($1, $2, '2026-27', 'tax_invoice', 'issued', $3, $4, $5, 1000, 400, 600, '2026-11-01', '2026-11-15')`,
+             ) VALUES ($1, $2, '2026-27', 'tax_invoice', 'issued', $3, $3, $4, $5, 1000, 400, 600, '2026-11-01', '2026-11-15')`,
             [invId, `B5C-CC5-INV-${suffix}`, buId, cityId, f.customerId]
           );
           const payId = crypto.randomUUID();
@@ -1475,9 +1475,9 @@ async function main() {
           // txA allocates 300 on same payment & invoice following Hierarchy 2 (payments -> payment_allocations -> invoices)
           await client.query(`SELECT * FROM public.payments WHERE id = $1 FOR UPDATE`, [ctx.payId]);
           await client.query(`SELECT id, allocated_amount FROM public.payment_allocations WHERE payment_id = $1 AND status = 'active' ORDER BY id FOR UPDATE`, [ctx.payId]);
-          await client.query(`SELECT * FROM public.invoices WHERE id = $1 FOR UPDATE`, [ctx.invId]);
+          await client.query(`SELECT * FROM public.billing_documents WHERE id = $1 FOR UPDATE`, [ctx.invId]);
           await sleep(120);
-          await client.query(`UPDATE public.invoices SET allocated_amount = allocated_amount + 300, outstanding_balance = outstanding_balance - 300 WHERE id = $1`, [ctx.invId]);
+          await client.query(`UPDATE public.billing_documents SET allocated_amount = allocated_amount + 300, outstanding_balance = outstanding_balance - 300 WHERE id = $1`, [ctx.invId]);
           const pa = await client.query(
             `INSERT INTO public.payment_allocations (payment_id, booking_id, invoice_id, allocated_amount, status, allocated_by)
              VALUES ($1, NULL, $2, 300, 'active', 'b5c_txA') RETURNING *`,
@@ -1490,18 +1490,18 @@ async function main() {
           await client.query(`SELECT * FROM public.payments WHERE id = $1 FOR UPDATE`, [ctx.payId]);
           const aRes = await client.query(`SELECT * FROM public.payment_allocations WHERE id = $1 FOR UPDATE`, [ctx.allocAId]);
           assert.strictEqual(aRes.rows[0].status, 'active');
-          await client.query(`SELECT * FROM public.invoices WHERE id = $1 FOR UPDATE`, [ctx.invId]);
+          await client.query(`SELECT * FROM public.billing_documents WHERE id = $1 FOR UPDATE`, [ctx.invId]);
           await client.query(
             `UPDATE public.payment_allocations SET status = 'reversed', reversed_by = 'b5c_txB', reversed_at = CURRENT_TIMESTAMP, reversal_reason = 'Concurrent reversal' WHERE id = $1`,
             [ctx.allocAId]
           );
-          await client.query(`UPDATE public.invoices SET allocated_amount = GREATEST(0, allocated_amount - 400), outstanding_balance = outstanding_balance + 400 WHERE id = $1`, [ctx.invId]);
+          await client.query(`UPDATE public.billing_documents SET allocated_amount = GREATEST(0, allocated_amount - 400), outstanding_balance = outstanding_balance + 400 WHERE id = $1`, [ctx.invId]);
           return { reversed: ctx.allocAId };
         },
         verify: async (ctx, outA, outB) => {
           assert.strictEqual(outA.status, 'COMMIT');
           assert.strictEqual(outB.status, 'COMMIT');
-          const inv = (await pool.query(`SELECT allocated_amount, outstanding_balance FROM public.invoices WHERE id = $1`, [ctx.invId])).rows[0];
+          const inv = (await pool.query(`SELECT allocated_amount, outstanding_balance FROM public.billing_documents WHERE id = $1`, [ctx.invId])).rows[0];
           const activeSum = (await pool.query(`SELECT COALESCE(SUM(allocated_amount),0)::numeric AS s FROM public.payment_allocations WHERE invoice_id = $1 AND status = 'active'`, [ctx.invId])).rows[0].s;
           assert.strictEqual(Number(activeSum), 300);
           assert.strictEqual(Number(inv.allocated_amount), 300);
@@ -1526,7 +1526,7 @@ async function main() {
         await tryDel(`DELETE FROM public.payment_allocations WHERE payment_id = ANY($1::uuid[])`, [createdIds.payment]);
       }
       if (createdIds.invoice.length) {
-        await tryDel(`DELETE FROM public.invoices WHERE id = ANY($1::uuid[])`, [createdIds.invoice]);
+        await tryDel(`DELETE FROM public.billing_documents WHERE id = ANY($1::uuid[])`, [createdIds.invoice]);
       }
       if (custIds.length) {
         await tryDel(`DELETE FROM public.dcc_daily_jobs WHERE customer_id = ANY($1::uuid[])`, [custIds]);

@@ -158,7 +158,7 @@ async function run() {
               return { rows: usedAmt > 0 ? [{ id: 'a1', allocated_amount: usedAmt }] : [] };
             }
             if (sql.includes('SUM(allocated_amount)')) return { rows: [{ used: usedAmt }] };
-            if (sql.includes('FROM public.invoices')) return { rows: [{ id: INV_ID, customer_id: CUST_A, business_unit_id: BU_A, outstanding_balance: 1000 }] };
+            if (sql.includes('FROM public.billing_documents')) return { rows: [{ id: INV_ID, customer_id: CUST_A, business_unit_id: BU_A, outstanding_balance: 1000 }] };
             if (sql.includes('FROM public.bookings')) return { rows: [{ id: '11111111-1111-4111-8111-111111111111', customer_id: CUST_A, business_unit_id: BU_A }] };
             throw new Error(`Unexpected SQL: ${sql}`);
           }
@@ -201,7 +201,7 @@ async function run() {
         query: async (sql) => {
           if (sql.includes('FROM public.payments')) return { rows: [{ id: PAY_ID, customer_id: CUST_A, business_unit_id: BU_A, verification_status: 'confirmed', amount: 500, booking_id: null }] };
           if (sql.includes('FROM public.payment_allocations')) return { rows: [] };
-          if (sql.includes('UPDATE public.invoices')) { invoiceUpdated = true; return { rows: [] }; }
+          if (sql.includes('UPDATE public.billing_documents')) { invoiceUpdated = true; return { rows: [] }; }
           return { rows: [] };
         }
       })
@@ -283,8 +283,8 @@ async function run() {
             if (sql.includes('FROM public.contracts')) {
               return { rows: [{ id: 'cnt-1', contract_number: 'CNT-1', contract_type: 'dcc', customer_id: CUST_A, business_unit_id: BU_A, city_id: CITY_A, commercial_snapshot: { totalAmount: 1200 } }] };
             }
-            if (sql.includes('FROM public.invoices WHERE idempotency_key')) return { rows: [] };
-            if (sql.includes('INSERT INTO public.invoices')) return { rows: [{ id: INV_ID, invoice_number: 'ADV-1' }] };
+            if (sql.includes('FROM public.billing_documents') && sql.includes('idempotency_key')) return { rows: [] };
+            if (sql.includes('INSERT INTO public.billing_documents')) return { rows: [{ id: INV_ID, document_number: 'ADV-1' }] };
             if (sql.includes('INSERT INTO public.invoice_lines')) return { rows: [{ id: 'line-1' }] };
             if (sql.includes('FROM public.financial_ledger_entries WHERE idempotency_key')) return { rows: [] };
             if (sql.includes('INSERT INTO public.financial_ledger_entries')) {

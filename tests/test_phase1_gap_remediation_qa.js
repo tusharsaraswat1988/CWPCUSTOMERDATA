@@ -446,21 +446,21 @@ async function run() {
       isConfigured: () => true,
       async query(sql, params = []) {
         if (sql.includes('to_regclass(')) return { rows: [{ ready: true }] };
-        if (sql.includes('FROM public.invoices WHERE id = $1 FOR UPDATE')) {
+        if (sql.includes('FROM public.billing_documents WHERE id = $1 FOR UPDATE')) {
           return {
             rows: [{
               id: params[0],
-              invoice_number: 'INV-1',
+              document_number: 'INV-1',
               financial_year: '2026-27',
-              status: 'issued',
+              document_status: 'issued',
               business_unit_id: 'bu-1',
               customer_id: 'cust-1',
               outstanding_balance: 1000
             }]
           };
         }
-        if (sql.includes('INSERT INTO public.invoices')) return { rows: [{ id: 'cn-1', invoice_number: params[0], total_amount: 400 }] };
-        if (sql.includes('UPDATE public.invoices')) return { rows: [{ id: params[0], outstanding_balance: 600 }] };
+        if (sql.includes('INSERT INTO public.billing_documents')) return { rows: [{ id: 'cn-1', document_number: params[0], total_amount: 400 }] };
+        if (sql.includes('UPDATE public.billing_documents')) return { rows: [{ id: params[0], outstanding_balance: 600 }] };
         if (sql.includes('FROM public.financial_ledger_entries WHERE idempotency_key')) return { rows: [] };
         if (sql.includes('INSERT INTO public.financial_ledger_entries')) return { rows: [{ id: 'led-1', entry_type: params[7] }] };
         if (sql.includes('INSERT INTO public.write_off_records')) return { rows: [{ id: 'wo-1', amount: params[3] }] };

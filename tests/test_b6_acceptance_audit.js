@@ -240,7 +240,7 @@ async function run() {
       withTransaction: (fn) => db.withTransaction(async (client) => {
         const proxyClient = {
           query: (sql, params) => {
-            if (typeof sql === 'string' && sql.includes('INSERT INTO public.invoices')) {
+            if (typeof sql === 'string' && sql.includes('INSERT INTO public.billing_documents')) {
               throw new Error('SIMULATED_INVOICE_FAILURE');
             }
             return client.query(sql, params);

@@ -359,8 +359,8 @@ async function seedCustomerTestFixtures(dbUrl) {
     );
 
     const invRich = (await client.query(
-      `INSERT INTO public.invoices (invoice_number, financial_year, doc_type, billing_trigger, status, business_unit_id, city_id, customer_id, booking_id, total_amount, allocated_amount, outstanding_balance, issue_date, due_date, issued_by)
-       VALUES ('INV-TEST-001', '2026-27', 'advance_receipt', 'advance', 'issued', $1, $2, $3, $4, 5000, 3000, 2000, CURRENT_DATE, CURRENT_DATE + 15, 'test_fin_admin_a')
+      `INSERT INTO public.billing_documents (document_number, financial_year, doc_type, billing_trigger, document_status, business_unit_id, numbering_scope_id, city_id, customer_id, booking_id, total_amount, allocated_amount, outstanding_balance, issue_date, due_date, issued_by)
+       VALUES ('INV-TEST-001', '2026-27', 'advance_receipt', 'advance', 'issued', $1, $1, $2, $3, $4, 5000, 3000, 2000, CURRENT_DATE, CURRENT_DATE + 15, 'test_fin_admin_a')
        RETURNING *`,
       [buA.id, cityA1.id, custRichA1.id, bookingRich.id]
     )).rows[0];

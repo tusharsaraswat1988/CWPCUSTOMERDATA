@@ -358,7 +358,7 @@ async function runTests() {
     createdChildren.forEach((r) => created.contractIds.push(r.id));
     assert.strictEqual(createdChildren.length, 1, 'Concurrent Stage A must produce exactly 1 child contract');
     const createdInvs = (await db.query(
-      `SELECT id FROM public.invoices WHERE contract_id = $1 AND status <> 'cancelled'`,
+      `SELECT id FROM public.billing_documents WHERE contract_id = $1 AND document_status <> 'cancelled'`,
       [createdChildren[0].id]
     )).rows;
     assert.strictEqual(createdInvs.length, 1, 'Concurrent Stage A must produce exactly 1 invoice');

@@ -181,7 +181,7 @@ async function main() {
     const preSnaps = (await pg.query('SELECT COUNT(*)::int AS cnt FROM public.purchase_snapshots')).rows[0].cnt;
     const preEnts = (await pg.query('SELECT COUNT(*)::int AS cnt FROM public.entitlement_accounts')).rows[0].cnt;
     const prePays = (await pg.query('SELECT COUNT(*)::int AS cnt FROM public.payments')).rows[0].cnt;
-    const preInvs = (await pg.query('SELECT COUNT(*)::int AS cnt FROM public.invoices')).rows[0].cnt;
+    const preInvs = (await pg.query('SELECT COUNT(*)::int AS cnt FROM public.billing_documents')).rows[0].cnt;
 
     // A1: Basic profile only (no vehicles)
     const cBasicRes = await sa.callApi('saveCustomer', {
@@ -251,7 +251,7 @@ async function main() {
     assert.strictEqual((await pg.query('SELECT COUNT(*)::int AS cnt FROM public.purchase_snapshots')).rows[0].cnt, preSnaps);
     assert.strictEqual((await pg.query('SELECT COUNT(*)::int AS cnt FROM public.entitlement_accounts')).rows[0].cnt, preEnts);
     assert.strictEqual((await pg.query('SELECT COUNT(*)::int AS cnt FROM public.payments')).rows[0].cnt, prePays);
-    assert.strictEqual((await pg.query('SELECT COUNT(*)::int AS cnt FROM public.invoices')).rows[0].cnt, preInvs);
+    assert.strictEqual((await pg.query('SELECT COUNT(*)::int AS cnt FROM public.billing_documents')).rows[0].cnt, preInvs);
     check('Customer creation produced ZERO bookings, service jobs, DCC jobs, routes, purchases, entitlements, or payments');
 
     // =========================================================================
@@ -353,7 +353,7 @@ async function main() {
 
     // Verify Rich customer financial tables & SEE counts remained untouched by edits
     assert.strictEqual((await pg.query('SELECT COUNT(*)::int AS cnt FROM public.payments')).rows[0].cnt, prePays);
-    assert.strictEqual((await pg.query('SELECT COUNT(*)::int AS cnt FROM public.invoices')).rows[0].cnt, preInvs);
+    assert.strictEqual((await pg.query('SELECT COUNT(*)::int AS cnt FROM public.billing_documents')).rows[0].cnt, preInvs);
     assert.strictEqual((await pg.query('SELECT COUNT(*)::int AS cnt FROM public.entitlement_accounts')).rows[0].cnt, preEnts);
     check('Canonical SEE entitlements/ledger, Contracts, Finance summary & GST fail-closed verified');
 

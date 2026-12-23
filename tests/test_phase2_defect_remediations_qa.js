@@ -172,10 +172,10 @@ async function expectHttpError(fn, expectedStatus, expectedCode) {
     const mockFinanceDb = {
       isConfigured: () => true,
       async query(sql, params = []) {
-        if (sql.includes('FROM public.invoices WHERE id = $1')) return { rows: [{ id: bu2InvoiceId, business_unit_id: BU_2 }] };
+        if (sql.includes('FROM public.billing_documents WHERE id = $1')) return { rows: [{ id: bu2InvoiceId, business_unit_id: BU_2 }] };
         if (sql.includes('FROM public.refund_requests WHERE id = $1')) return { rows: [{ id: bu2RefundId, business_unit_id: BU_2 }] };
         if (sql.includes('FROM public.contracts WHERE id = $1')) return { rows: [{ id: bu2ContractId, business_unit_id: BU_2, city_id: CITY_2 }] };
-        if (sql.includes('FROM public.bookings') || sql.includes('FROM public.invoices') || sql.includes('FROM public.payments') || sql.includes('FROM public.financial_ledger_entries')) {
+        if (sql.includes('FROM public.bookings') || sql.includes('FROM public.billing_documents') || sql.includes('FROM public.payments') || sql.includes('FROM public.financial_ledger_entries')) {
           assert(sql.includes('business_unit_id'), `Reconcile query must filter by business_unit_id: ${sql}`);
           return { rows: [{ count: 1, total_amount: 1000, paid_amount: 500, due_amount: 500, outstanding_balance: 500 }] };
         }

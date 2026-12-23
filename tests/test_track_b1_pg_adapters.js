@@ -158,7 +158,7 @@ async function run() {
 
   await test('Workstream E: refund request rejects pending_verification payment; invoice defaults to advance', async () => {
     const db = makeMockDb(async (sql, params) => {
-      if (sql.startsWith('INSERT INTO public.invoices')) return { rows: [{ id: 'inv-1', billing_trigger: params[3] }] };
+      if (sql.startsWith('INSERT INTO public.billing_documents')) return { rows: [{ id: 'inv-1', billing_trigger: params[3] }] };
       return { rows: [] };
     });
     const repo = createFinanceGstPgRepo({ db });
