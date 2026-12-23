@@ -431,7 +431,7 @@ const REPORT_EXPORT_SPECS = Object.freeze({
     zoneExpr: null,
     dateExpr: 'i.issue_date',
     baseFrom: `
-      FROM public.invoices i
+      FROM public.billing_documents i
       LEFT JOIN public.customers c ON c.id = i.customer_id
     `,
     baseWhere: ['1=1'],
@@ -586,7 +586,7 @@ async function fetchAggregateReceivables({ db, scope, businessUnitId }) {
     db.query(
       `SELECT COUNT(*) FILTER (WHERE outstanding_balance > 0)::int AS cnt,
               COALESCE(SUM(outstanding_balance), 0)::numeric(12,2) AS total
-       FROM public.invoices WHERE ${invConds.join(' AND ')}`,
+       FROM public.billing_documents WHERE ${invConds.join(' AND ')}`,
       invParams
     ),
     db.query(

@@ -327,7 +327,7 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
                 c.contract_number,
                 c.contract_type,
                 c.status AS contract_status
-         FROM public.invoices i
+         FROM public.billing_documents i
          LEFT JOIN public.customers cust ON cust.id = i.customer_id
          LEFT JOIN public.contracts c ON c.id = i.contract_id
          WHERE ${conds.join(' AND ')}
@@ -417,7 +417,7 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     const body = await readJsonBody(req);
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
     if (usePg) {
-      const invRes = await db.query('SELECT id, business_unit_id FROM public.invoices WHERE id = $1 LIMIT 1', [invoiceId]);
+      const invRes = await db.query('SELECT id, business_unit_id FROM public.billing_documents WHERE id = $1 LIMIT 1', [invoiceId]);
       const inv = invRes.rows[0];
       if (!inv) return sendError(res, 'Invoice not found', 404, 'NOT_FOUND');
       assertRecordBuAccess(scope, inv, 'Invoice');
@@ -484,7 +484,7 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
       }
 
       const tblRes = await db.query(
-        `SELECT (to_regclass('public.invoices') IS NOT NULL) AS inv_ready,
+        `SELECT (to_regclass('public.billing_documents') IS NOT NULL) AS inv_ready,
                 (to_regclass('public.financial_ledger_entries') IS NOT NULL) AS led_ready,
                 (to_regclass('public.refund_requests') IS NOT NULL) AS ref_ready`
       );
@@ -502,7 +502,15 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
 
       if (flags.inv_ready) {
         const invRes = await db.query(
-          'SELECT * FROM public.invoices WHERE customer_id = $1 ORDER BY created_at DESC LIMIT 100',
+          `SELECT id, document_number, document_number AS invoice_number, financial_year, doc_type, billing_trigger,
+                  document_status, document_status AS status, business_unit_id, city_id, customer_id, booking_id,
+                  contract_id, parent_document_id, parent_document_id AS parent_invoice_id,
+                  subtotal, discount_amount, taxable_value, cgst_amount, sgst_amount, igst_amount,
+                  round_off_amount, total_amount, allocated_amount, credited_amount, written_off_amount,
+                  outstanding_balance, settlement_status, issue_date, due_date, issued_at, created_at
+           FROM public.billing_documents
+           WHERE customer_id = $1
+           ORDER BY created_at DESC LIMIT 100`,
           [customerId]
         );
         invoices = invRes.rows;
@@ -1007,7 +1015,7 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     const [invRes, bookRes] = await Promise.all([
       db.query(
         `SELECT i.*, i.document_number AS invoice_number, i.document_status AS status, c.contract_number, c.contract_type, c.status AS contract_status
-         FROM public.invoices i
+         FROM public.billing_documents i
          LEFT JOIN public.contracts c ON c.id = i.contract_id
          WHERE i.customer_id = $1 AND i.document_status = 'issued' AND i.outstanding_balance > 0
          ORDER BY i.due_date ASC`,
@@ -1072,7 +1080,7 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
       }
 
       const [invAgg, bAgg] = await Promise.all([
-        db.query(`SELECT COUNT(*)::int AS cnt, COALESCE(SUM(outstanding_balance),0)::numeric AS outstanding FROM public.invoices WHERE ${invConds.join(' AND ')}`, invParams),
+        db.query(`SELECT COUNT(*)::int AS cnt, COALESCE(SUM(outstanding_balance),0)::numeric AS outstanding FROM public.billing_documents WHERE ${invConds.join(' AND ')}`, invParams),
         db.query(`SELECT COUNT(*)::int AS cnt, COALESCE(SUM(due_amount),0)::numeric AS due_total FROM public.bookings WHERE ${bConds.join(' AND ')}`, bParams)
       ]);
       const invOut = Number(invAgg.rows[0]?.outstanding || 0);
@@ -1241,7 +1249,7 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
 
       const [bRes, iRes, pRes, lRes] = await Promise.all([
         db.query(`SELECT COUNT(*)::int AS count, COALESCE(SUM(total_amount),0)::numeric AS total_amount, COALESCE(SUM(paid_amount),0)::numeric AS paid_amount, COALESCE(SUM(due_amount),0)::numeric AS due_amount FROM public.bookings ${whereClause}`, buParams),
-        db.query(`SELECT COUNT(*)::int AS count, COALESCE(SUM(total_amount),0)::numeric AS total_amount, COALESCE(SUM(outstanding_balance),0)::numeric AS outstanding_balance FROM public.invoices ${whereClause}`, buParams),
+        db.query(`SELECT COUNT(*)::int AS count, COALESCE(SUM(total_amount),0)::numeric AS total_amount, COALESCE(SUM(outstanding_balance),0)::numeric AS outstanding_balance FROM public.billing_documents ${whereClause}`, buParams),
         db.query(`SELECT COUNT(*)::int AS count, COALESCE(SUM(amount),0)::numeric AS total_amount FROM public.payments ${payWhere}`, buParams),
         db.query(`SELECT COUNT(*)::int AS count FROM public.financial_ledger_entries ${whereClause}`, buParams)
       ]);
