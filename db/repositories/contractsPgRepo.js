@@ -876,9 +876,9 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
         LIMIT 1
       ) ea ON TRUE
       LEFT JOIN LATERAL (
-        SELECT id, invoice_number, total_amount, outstanding_balance, allocated_amount, due_date, status
+        SELECT id, document_number AS invoice_number, total_amount, outstanding_balance, allocated_amount, due_date, document_status AS status
         FROM public.invoices
-        WHERE contract_id = c.id AND status <> 'cancelled'
+        WHERE contract_id = c.id AND document_status <> 'cancelled'
         ORDER BY created_at DESC
         LIMIT 1
       ) inv ON TRUE

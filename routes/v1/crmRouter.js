@@ -46,13 +46,142 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
   if (!authContext || !authContext.actor) {
     return sendError(res, 'Authentication required', 401, 'UNAUTHORIZED');
   }
+
+  const scope = authContext.scope || orgScopeService.buildActorScope(authContext.actor);
+  const actorName = scope.username || scope.customerId || 'admin';
+  const db = deps.db || defaultDb;
+  const repos = deps.repos || require('../../db/repositories');
+  const { createGstinLookupService } = require('../../services/gstinLookupService');
+  const { requireIdempotencyKey, runWithDbIdempotency } = require('../../services/idempotencyPgHelper');
+  const gstinSvc = deps.gstinLookupService || createGstinLookupService({ db, repos });
+
+  // GET /api/v1/crm/customers/:id/gst-registrations (Admin BU/City OR customer self-read)
+  const gstListMatch = subPath.match(/^\/customers\/([^/]+)\/gst-registrations$/);
+  if (method === 'GET' && gstListMatch) {
+    const custId = decodeURIComponent(gstListMatch[1]);
+    if (authContext.actorType === 'customer' || scope.role === 'customer') {
+      orgScopeService.assertPermission(scope, 'portal.self.read', { customerId: custId });
+      if (String(scope.customerId) !== String(custId)) {
+        return sendError(res, 'Forbidden: Cannot access another customer GST registrations', 403, 'SCOPE_FORBIDDEN');
+      }
+    } else {
+      try {
+        orgScopeService.assertPermission(scope, 'crm.gstin.lookup');
+      } catch (_) {
+        orgScopeService.assertPermission(scope, 'crm.customers.read');
+      }
+      const existingCust = await repos.customers.findById(custId);
+      if (!existingCust) return sendError(res, 'Customer not found', 404, 'CUSTOMER_NOT_FOUND');
+      await assertTargetCustomerScope(scope, 'crm.customers.read', custId, repos);
+    }
+    const registrations = await gstinSvc.listCustomerGstRegistrations(custId);
+    if (repos?.auditLogs?.logChange) {
+      await repos.auditLogs.logChange({
+        entityType: 'customer_gst_registration',
+        entityId: custId,
+        action: 'CUSTOMER_GSTIN_LIST_ACCESSED',
+        changedBy: actorName,
+        afterState: { count: registrations.length },
+      }).catch(() => null);
+    }
+    return sendSuccess(res, { registrations });
+  }
+
   if (authContext.actorType !== 'admin') {
     return sendError(res, 'Admin session required', 403, 'FORBIDDEN');
   }
 
+  // POST /api/v1/crm/gstin/lookup (Preview only; never silently overwrites customer master)
+  if (method === 'POST' && subPath === '/gstin/lookup') {
+    orgScopeService.assertPermission(scope, 'crm.gstin.lookup');
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const result = await gstinSvc.lookupGstin({
+      gstin: body.gstin,
+      forceRefresh: Boolean(body.forceRefresh),
+      customerId: body.customerId || null,
+      actor: actorName,
+      scope,
+    });
+    return sendSuccess(res, result);
+  }
+
+  // POST /api/v1/crm/customers/:id/gst-registrations (Review-before-save)
+  const gstSaveMatch = subPath.match(/^\/customers\/([^/]+)\/gst-registrations$/);
+  if (method === 'POST' && gstSaveMatch) {
+    const custId = decodeURIComponent(gstSaveMatch[1]);
+    orgScopeService.assertPermission(scope, 'crm.gstin.manage');
+    const existingCust = await repos.customers.findById(custId);
+    if (!existingCust) return sendError(res, 'Customer not found', 404, 'CUSTOMER_NOT_FOUND');
+    await assertTargetCustomerScope(scope, 'crm.gstin.manage', custId, repos);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const idempotencyKey = requireIdempotencyKey(req, body);
+
+    const out = await db.withTransaction(async (client) => {
+      return runWithDbIdempotency(client, {
+        operation: 'save_customer_gstin',
+        scopeId: custId,
+        idempotencyKey,
+        payload: { custId, ...body },
+        statusCode: 201,
+        handler: async () => {
+          const registration = await gstinSvc.saveCustomerGstRegistration(client, {
+            customerId: custId,
+            gstin: body.gstin,
+            legalName: body.legalName,
+            tradeName: body.tradeName || null,
+            stateCode: body.stateCode || null,
+            principalPlaceOfBusiness: body.principalPlaceOfBusiness || null,
+            constitutionOfBusiness: body.constitutionOfBusiness || null,
+            registrationDate: body.registrationDate || null,
+            jurisdictionInfo: body.jurisdictionInfo || {},
+            isDefault: Boolean(body.isDefault),
+            verificationLogId: body.verificationLogId || null,
+            manualPortalEvidence: body.manualPortalEvidence || null,
+            actor: actorName,
+          });
+          return { registration };
+        },
+      });
+    });
+    return sendSuccess(res, out.body, out.statusCode);
+  }
+
+  // PATCH /api/v1/crm/customers/:id/gst-registrations/:regId (Set default or deactivate)
+  const gstPatchMatch = subPath.match(/^\/customers\/([^/]+)\/gst-registrations\/([^/]+)$/);
+  if (method === 'PATCH' && gstPatchMatch) {
+    const custId = decodeURIComponent(gstPatchMatch[1]);
+    const regId = decodeURIComponent(gstPatchMatch[2]);
+    orgScopeService.assertPermission(scope, 'crm.gstin.manage');
+    const existingCust = await repos.customers.findById(custId);
+    if (!existingCust) return sendError(res, 'Customer not found', 404, 'CUSTOMER_NOT_FOUND');
+    await assertTargetCustomerScope(scope, 'crm.gstin.manage', custId, repos);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const idempotencyKey = requireIdempotencyKey(req, body);
+
+    const out = await db.withTransaction(async (client) => {
+      return runWithDbIdempotency(client, {
+        operation: 'update_customer_gstin',
+        scopeId: regId,
+        idempotencyKey,
+        payload: { custId, regId, ...body },
+        statusCode: 200,
+        handler: async () => {
+          const registration = await gstinSvc.updateCustomerGstRegistration(client, {
+            customerId: custId,
+            regId,
+            isDefault: body.isDefault,
+            isActive: body.isActive,
+            deactivationReason: body.deactivationReason || null,
+            actor: actorName,
+          });
+          return { registration };
+        },
+      });
+    });
+    return sendSuccess(res, out.body, out.statusCode);
+  }
+
   const crmService = deps.crmService || defaultCrmService;
-  const scope = authContext.scope || orgScopeService.buildActorScope(authContext.actor);
-  const actorName = scope.username || 'admin';
 
   // POST /api/v1/crm/leads/:id/transition
   const transitionMatch = subPath.match(/^\/leads\/([^/]+)\/transition$/);
@@ -117,8 +246,6 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
 
   const adminService = deps.adminService || require('../../services/adminService');
   const bookingService = deps.bookingService || require('../../services/bookingService');
-  const repos = deps.repos || require('../../db/repositories');
-  const db = deps.db || defaultDb;
   const urlObj = new URL(req.url, 'http://localhost');
 
   // GET /api/v1/crm/customers

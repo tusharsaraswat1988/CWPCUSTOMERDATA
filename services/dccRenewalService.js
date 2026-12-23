@@ -973,7 +973,7 @@ function createDccRenewalService({ db = defaultDb } = {}) {
         const child = childRes.rows[0];
         const invRes = await client.query(
           `SELECT * FROM public.invoices
-           WHERE contract_id = $1 AND status <> 'cancelled'
+           WHERE contract_id = $1 AND document_status <> 'cancelled'
            ORDER BY created_at DESC
            FOR UPDATE`,
           [child.id]

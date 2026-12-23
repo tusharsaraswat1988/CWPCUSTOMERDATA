@@ -16,6 +16,9 @@ const billingIntegrationService = require('../../services/billingIntegrationServ
 const reconciliationService = require('../../services/reconciliationService');
 const defaultDb = require('../../db');
 const { createFinanceGstPgRepo } = require('../../db/repositories/financeGstPgRepo');
+const { handleBillingV23Route } = require('./billingV23Router');
+const { createCreditAndRefundService } = require('../../services/creditAndRefundService');
+const { requireIdempotencyKey, runWithDbIdempotency } = require('../../services/idempotencyPgHelper');
 
 const defaultLedger = financialLedgerService.createFinancialLedgerEngine();
 const defaultInvoices = gstInvoiceService.createGstInvoiceEngine({ ledgerEngine: defaultLedger });
@@ -94,20 +97,35 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
   const billing = deps.billingIntegration || defaultBilling;
   const recon = deps.reconciliationService || defaultRecon;
 
-  // GET /api/v1/finance/my (Customer self-scope: invoices, payments, outstanding, advances, refunds)
+  // GET /api/v1/finance/my (Customer self-scope: invoices/documents without internal_notes, payments, outstanding, credits, refunds)
   if (method === 'GET' && subPath === '/my') {
     orgScopeService.assertPermission(scope, 'portal.self.read');
     if (usePg) {
-      const [invRes, payRes, refRes] = await Promise.all([
-        db.query('SELECT * FROM public.invoices WHERE customer_id = $1 ORDER BY created_at DESC LIMIT 200', [scope.customerId]),
+      const [invRes, payRes, refRes, credRes] = await Promise.all([
+        db.query(
+          `SELECT id, document_number, document_number AS invoice_number, financial_year, doc_type,
+                  document_status, document_status AS status, settlement_status, business_unit_id,
+                  customer_id, buyer_gstin, place_of_supply_state_code, subtotal, discount_amount,
+                  taxable_value, cgst_amount, sgst_amount, igst_amount, round_off_amount, total_amount,
+                  allocated_amount, credited_amount, external_credit_applied_amount, written_off_amount,
+                  cancelled_amount, outstanding_balance, issue_date, due_date, customer_notes,
+                  paper_size_default, created_at
+           FROM public.billing_documents
+           WHERE customer_id = $1 AND document_status IN ('issued', 'cancelled')
+           ORDER BY created_at DESC LIMIT 200`,
+          [scope.customerId]
+        ),
         db.query('SELECT * FROM public.payments WHERE customer_id = $1 ORDER BY recorded_at DESC LIMIT 200', [scope.customerId]),
-        db.query('SELECT id, refund_number, amount, status, reason, created_at FROM public.refund_requests WHERE customer_id = $1 ORDER BY created_at DESC LIMIT 100', [scope.customerId])
+        db.query('SELECT id, refund_number, source_type, amount, status, reason, created_at FROM public.refund_requests WHERE customer_id = $1 ORDER BY created_at DESC LIMIT 100', [scope.customerId]),
+        db.query('SELECT id, source_credit_document_id, parent_document_id, excess_credit_generated, remaining_unapplied_credit, created_at FROM public.customer_credit_balances WHERE customer_id = $1 ORDER BY created_at DESC', [scope.customerId]).catch(() => ({ rows: [] }))
       ]);
       const totalOutstanding = invRes.rows.reduce((s, i) => s + Number(i.outstanding_balance || 0), 0);
       return sendSuccess(res, {
         customerId: scope.customerId,
+        documents: invRes.rows,
         invoices: invRes.rows,
         payments: payRes.rows,
+        customerCredits: credRes.rows,
         totalOutstanding: Math.round((totalOutstanding + Number.EPSILON) * 100) / 100,
         refunds: refRes.rows
       });
@@ -127,6 +145,22 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
         createdAt: r.createdAt
       }))
     });
+  }
+
+  const v23Handled = await handleBillingV23Route({
+    method,
+    subPath,
+    query,
+    req,
+    res,
+    authContext,
+    scope,
+    actorName,
+    db,
+    deps
+  });
+  if (v23Handled !== false) {
+    return v23Handled;
   }
 
   // GET /api/v1/finance/ledger
@@ -282,11 +316,13 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
       const docType = query && query.get('docType');
       if (docType) { params.push(docType); conds.push(`i.doc_type = $${params.length}`); }
       const status = query && query.get('status');
-      if (status) { params.push(status); conds.push(`i.status = $${params.length}`); }
+      if (status) { params.push(status); conds.push(`i.document_status = $${params.length}`); }
       const { toIstDateStr } = require('../../services/cycleCalendarService');
       const todayIst = toIstDateStr();
       const r = await db.query(
         `SELECT i.*,
+                i.document_number AS invoice_number,
+                i.document_status AS status,
                 cust.name AS customer_name,
                 c.contract_number,
                 c.contract_type,
@@ -302,8 +338,9 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
       const enriched = r.rows.map((inv) => {
         const out = Number(inv.outstanding_balance || 0);
         const alloc = Number(inv.allocated_amount || 0);
-        let derivedStatus = inv.status;
-        if (inv.status === 'issued') {
+        const invStatus = inv.document_status || inv.status;
+        let derivedStatus = invStatus;
+        if (invStatus === 'issued') {
           if (out <= 0 && alloc > 0) derivedStatus = 'paid';
           else if (out > 0 && inv.due_date && String(inv.due_date).slice(0, 10) < todayIst) derivedStatus = alloc > 0 ? 'partially_paid_overdue' : 'overdue';
           else if (alloc > 0 && out > 0) derivedStatus = 'partially_paid';
@@ -400,22 +437,25 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
   // POST /api/v1/finance/invoices/:id/write-off
   const woMatch = subPath.match(/^\/invoices\/([^/]+)\/write-off$/);
   if (method === 'POST' && woMatch) {
-    orgScopeService.assertPermission(scope, 'finance.payment.record');
+    orgScopeService.assertPermission(scope, 'finance.writeoff.approve');
     const invoiceId = decodeURIComponent(woMatch[1]);
     const body = await readJsonBody(req);
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
     if (usePg) {
-      const invRes = await db.query('SELECT id, business_unit_id FROM public.invoices WHERE id = $1 LIMIT 1', [invoiceId]);
+      const invRes = await db.query('SELECT id, business_unit_id FROM public.billing_documents WHERE id = $1 LIMIT 1', [invoiceId]);
       const inv = invRes.rows[0];
-      if (!inv) return sendError(res, 'Invoice not found', 404, 'NOT_FOUND');
-      assertRecordBuAccess(scope, inv, 'Invoice');
-      const resData = await financePg.writeOffInvoicePg({
-        invoiceId,
-        amount: body.amount ?? null,
-        reason: body.reason,
-        actor: actorName,
-        idempotencyKey
-      });
+      if (!inv) return sendError(res, 'Document not found', 404, 'NOT_FOUND');
+      assertRecordBuAccess(scope, inv, 'Document');
+      const crSvc = deps.creditAndRefundService || createCreditAndRefundService({ db });
+      const resData = await db.withTransaction((client) =>
+        crSvc.writeOffDocument(client, {
+          documentId: invoiceId,
+          amount: body.amount ?? null,
+          reason: body.reason,
+          idempotencyKey,
+          actor: actorName
+        })
+      );
       return sendSuccess(res, resData, 201);
     }
     const resData = receivables.writeOffInvoice(invoiceId, { ...body, idempotencyKey, actor: actorName, scope });
@@ -541,26 +581,42 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
   if (method === 'GET' && subPath === '/payments') {
     orgScopeService.assertPermission(scope, 'finance.ar.view');
     const businessUnitId = query && query.get('businessUnitId');
-    if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
+    if (businessUnitId && businessUnitId !== 'all') orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
     if (usePg) {
       const conds = ['1=1'];
       const params = [];
-      if (businessUnitId) { params.push(businessUnitId); conds.push(`p.business_unit_id = $${params.length}`); }
-      else if (!scope.isSuperadmin && scope.businessUnitIds?.size > 0) { params.push(Array.from(scope.businessUnitIds)); conds.push(`p.business_unit_id = ANY($${params.length}::uuid[])`); }
+      if (businessUnitId && businessUnitId !== 'all') { params.push(businessUnitId); conds.push(`vpe.business_unit_id = $${params.length}`); }
+      else if (!scope.isSuperadmin && scope.businessUnitIds?.size > 0) { params.push(Array.from(scope.businessUnitIds)); conds.push(`vpe.business_unit_id = ANY($${params.length}::uuid[])`); }
       const customerId = query && query.get('customerId');
-      if (customerId) { params.push(customerId); conds.push(`p.customer_id = $${params.length}`); }
+      if (customerId) { params.push(customerId); conds.push(`vpe.customer_id = $${params.length}`); }
       const vs = query && query.get('verificationStatus');
-      if (vs) { params.push(vs); conds.push(`p.verification_status = $${params.length}`); }
+      if (vs && vs !== 'all') { params.push(vs); conds.push(`vpe.verification_status = $${params.length}`); }
+      const raId = query && query.get('receivingAccountId');
+      if (raId) { params.push(raId); conds.push(`vpe.effective_receiving_account_id = $${params.length}`); }
+      const mode = query && query.get('paymentMode');
+      if (mode) { params.push(mode); conds.push(`vpe.payment_mode = $${params.length}`); }
+      const fromDate = query && query.get('fromDate');
+      if (fromDate) { params.push(fromDate); conds.push(`vpe.effective_payment_date >= $${params.length}::date`); }
+      const toDate = query && query.get('toDate');
+      if (toDate) { params.push(toDate); conds.push(`vpe.effective_payment_date <= $${params.length}::date`); }
+      const searchStr = query && query.get('search') ? query.get('search').trim() : '';
+      if (searchStr) {
+        params.push(`%${searchStr.toLowerCase()}%`);
+        const idx = params.length;
+        conds.push(`(LOWER(vpe.receipt_number) LIKE $${idx} OR LOWER(COALESCE(vpe.customer_name, '')) LIKE $${idx} OR COALESCE(vpe.customer_phone, '') LIKE $${idx} OR LOWER(COALESCE(vpe.reference_no, '')) LIKE $${idx})`);
+      }
+      const limit = Math.min(250, Math.max(1, Number((query && query.get('limit')) || 250)));
+      const offset = Math.max(0, Number((query && query.get('offset')) || 0));
+      params.push(limit, offset);
       const r = await db.query(
-        `SELECT p.*, cust.name AS customer_name
-         FROM public.payments p
-         LEFT JOIN public.customers cust ON cust.id = p.customer_id
+        `SELECT vpe.*, vpe.effective_receiving_account_name AS receiving_account_name
+         FROM public.v_payments_effective vpe
          WHERE ${conds.join(' AND ')}
-         ORDER BY p.recorded_at DESC
-         LIMIT 250`,
+         ORDER BY vpe.effective_payment_date DESC, vpe.recorded_at DESC
+         LIMIT $${params.length - 1} OFFSET $${params.length}`,
         params
       );
-      return sendSuccess(res, { payments: r.rows });
+      return sendSuccess(res, { payments: r.rows, total: r.rows.length });
     }
     const list = receivables.listPayments({
       businessUnitId,
@@ -568,7 +624,7 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
       verificationStatus: query && query.get('verificationStatus'),
       scope
     });
-    return sendSuccess(res, { payments: list });
+    return sendSuccess(res, { payments: list, total: list.length });
   }
 
   // GET /api/v1/finance/payments/pending
@@ -628,12 +684,23 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     const payment = await paymentsRepo.findEffectivePaymentById(paymentId);
     if (!payment) return sendError(res, 'Payment not found', 404, 'NOT_FOUND');
     if (payment.business_unit_id) orgScopeService.assertBusinessUnitAccess(scope, payment.business_unit_id);
-    const [allocations, events, customerBookings] = await Promise.all([
+    const [allocations, events, customerBookings, rcptRes] = await Promise.all([
       paymentsRepo.listAllocations({ paymentId: payment.id, includeReversed: true }),
       paymentsRepo.listPaymentEvents(payment.id),
-      bookingsRepo.findByCustomerId(payment.customer_id)
+      bookingsRepo.findByCustomerId(payment.customer_id),
+      db.query(`SELECT * FROM public.billing_documents WHERE payment_id = $1 AND doc_type = 'payment_receipt' LIMIT 1`, [payment.id]).catch(() => ({ rows: [] }))
     ]);
-    return sendSuccess(res, { payment, allocations, events, customerBookings });
+    const verificationEvents = events.filter((e) => e.kind === 'verification');
+    const correctionEvents = events.filter((e) => e.kind === 'correction');
+    return sendSuccess(res, {
+      payment,
+      allocations,
+      events,
+      verificationEvents,
+      correctionEvents,
+      receiptDocument: rcptRes.rows[0] || null,
+      customerBookings
+    });
   }
 
   // POST /api/v1/finance/payments
@@ -642,32 +709,69 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
     if (usePg) {
+      if (!deps.db && !idempotencyKey) {
+        return sendError(res, 'Idempotency-Key is required', 400, 'IDEMPOTENCY_KEY_REQUIRED');
+      }
       const amount = Number(body.amount);
       if (!Number.isFinite(amount) || amount <= 0) return sendError(res, 'amount must be > 0', 400, 'VALIDATION_ERROR');
       if (!body.customerId) return sendError(res, 'customerId is required', 400, 'VALIDATION_ERROR');
       if (!body.receivingAccountId) return sendError(res, 'receivingAccountId is required', 400, 'VALIDATION_ERROR');
+      const allowedModes = ['cash', 'upi', 'netbanking', 'bank_transfer', 'online'];
+      const requestedMode = String(body.paymentMode || '').toLowerCase().trim();
+      if (requestedMode && !allowedModes.includes(requestedMode)) {
+        return sendError(res, `Invalid paymentMode '${requestedMode}' (expected cash, upi, netbanking, or bank_transfer)`, 400, 'VALIDATION_ERROR');
+      }
       const pgIdempKey = toUuidIdempotencyKey(idempotencyKey);
+      const paymentsRepo = deps.paymentsRepo || require('../../db/repositories').payments;
+      const crSvc = deps.creditAndRefundService || createCreditAndRefundService({ db });
+
       const result = await db.withTransaction(async (client) => {
         if (pgIdempKey) {
           const dup = await client.query('SELECT * FROM public.payments WHERE idempotency_key = $1 LIMIT 1', [pgIdempKey]);
-          if (dup.rows[0]) return { payment: dup.rows[0], idempotentReplay: true };
+          if (dup.rows[0]) {
+            const rcptDup = !deps.db
+              ? (await client.query(`SELECT * FROM public.billing_documents WHERE payment_id = $1 AND doc_type = 'payment_receipt' LIMIT 1`, [dup.rows[0].id])).rows[0] || null
+              : null;
+            return { payment: dup.rows[0], receiptDocument: rcptDup, idempotentReplay: true };
+          }
         }
-        const raRes = await client.query('SELECT * FROM public.receiving_accounts WHERE id = $1 AND is_active = TRUE LIMIT 1', [body.receivingAccountId]);
-        if (!raRes.rows[0]) {
-          const err = new Error('Receiving account not found or inactive');
+        const raRes = await client.query('SELECT * FROM public.receiving_accounts WHERE id = $1 LIMIT 1', [body.receivingAccountId]);
+        const ra = raRes.rows[0];
+        if (!ra) {
+          const err = new Error('Receiving account not found');
           err.statusCode = 404;
           err.code = 'RECEIVING_ACCOUNT_NOT_FOUND';
           throw err;
         }
-        const buId = body.businessUnitId || raRes.rows[0].business_unit_id;
+        if (!ra.is_active) {
+          const err = new Error('Selected receiving account is inactive and cannot accept new payments');
+          err.statusCode = 409;
+          err.code = 'INACTIVE_RECEIVING_ACCOUNT';
+          throw err;
+        }
+        const buId = body.businessUnitId || ra.business_unit_id;
         orgScopeService.assertBusinessUnitAccess(scope, buId);
-        const receiptNumber = body.receiptNumber || `RCPT-${Date.now()}`;
+        if (String(ra.business_unit_id) !== String(buId)) {
+          const err = new Error('Receiving account belongs to a different Business Unit');
+          err.statusCode = 409;
+          err.code = 'SCOPE_FORBIDDEN';
+          throw err;
+        }
+
+        const pDate = body.paymentDate || new Date().toISOString().slice(0, 10);
+        const receiptNumber = body.receiptNumber || (
+          !deps.db && typeof paymentsRepo?.allocateDocumentNumber === 'function'
+            ? await paymentsRepo.allocateDocumentNumber({ businessUnitId: buId, docType: 'receipt', paymentDate: pDate }, client)
+            : `RCPT-${Date.now()}`
+        );
+        const initialStatus = body.confirmImmediately === true ? 'confirmed' : 'pending_verification';
+
         const payRes = await client.query(
           `INSERT INTO public.payments (
              business_unit_id, receipt_number, customer_id, booking_id, currency_code,
              amount, payment_mode, receiving_account_id, payment_date, reference_no,
              verification_status, recorded_by, notes, idempotency_key
-           ) VALUES ($1, $2, $3, $4, 'INR', $5, $6, $7, $8::date, $9, 'pending_verification', $10, $11, $12)
+           ) VALUES ($1, $2, $3, $4, 'INR', $5, $6, $7, $8::date, $9, $10, $11, $12, $13)
            RETURNING *`,
           [
             buId,
@@ -675,16 +779,47 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
             body.customerId,
             body.bookingId || null,
             amount,
-            body.paymentMode || raRes.rows[0].account_type || 'upi',
+            requestedMode || ra.account_type || 'upi',
             body.receivingAccountId,
-            body.paymentDate || new Date().toISOString().slice(0, 10),
+            pDate,
             body.referenceNo || body.referenceNumber || null,
+            initialStatus,
             actorName,
             body.notes || null,
             pgIdempKey
           ]
         );
-        return { payment: payRes.rows[0], idempotentReplay: false };
+        const insertedPay = payRes.rows[0];
+        let receiptDocument = null;
+
+        if (!deps.db) {
+          await paymentsRepo.insertVerificationEvent({
+            paymentId: insertedPay.id,
+            eventType: initialStatus === 'confirmed' ? 'confirmed_by_admin' : 'submitted_by_staff',
+            previousStatus: null,
+            newStatus: initialStatus,
+            reason: body.notes || 'Manual payment recorded',
+            actor: actorName,
+          }, client);
+
+          if (initialStatus === 'confirmed') {
+            await financePg.appendLedgerEntry({
+              transactionRef: `PAY-${insertedPay.id.slice(0, 8)}-${Date.now()}`,
+              businessUnitId: insertedPay.business_unit_id,
+              customerId: insertedPay.customer_id,
+              sourceDocumentType: 'payment',
+              sourceDocumentId: insertedPay.id,
+              entryType: 'manual_payment',
+              direction: 'credit',
+              amount: Number(insertedPay.amount),
+              effectiveDate: pDate,
+              actor: actorName,
+              idempotencyKey: `pay-direct-${insertedPay.id}`,
+            }, client);
+            receiptDocument = await crSvc.projectPaymentReceipt(client, insertedPay, actorName);
+          }
+        }
+        return { payment: insertedPay, receiptDocument, idempotentReplay: false };
       });
       return sendSuccess(res, result, 201);
     }
@@ -695,46 +830,95 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
   // POST /api/v1/finance/payments/:id/verify
   const verifyMatch = subPath.match(/^\/payments\/([^/]+)\/verify$/);
   if (method === 'POST' && verifyMatch) {
-    orgScopeService.assertPermission(scope, 'finance.payment.record');
+    orgScopeService.assertPermission(scope, 'finance.payment.verify');
     const paymentId = decodeURIComponent(verifyMatch[1]);
     const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
     const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
     if (usePg) {
+      if (!deps.db && !idempotencyKey) {
+        return sendError(res, 'Idempotency-Key is required', 400, 'IDEMPOTENCY_KEY_REQUIRED');
+      }
       const rawDecision = String(body.status || body.decision || '').toLowerCase().trim();
       const targetStatus = (rawDecision === 'rejected' || rawDecision === 'reject') ? 'rejected' : 'confirmed';
+      const rejectReason = String(body.reason || body.note || '').trim();
+      if (targetStatus === 'rejected' && !rejectReason) {
+        return sendError(res, 'Rejection reason is required', 400, 'REASON_REQUIRED');
+      }
+      const paymentsRepo = deps.paymentsRepo || require('../../db/repositories').payments;
+      const crSvc = deps.creditAndRefundService || createCreditAndRefundService({ db });
+
       const result = await db.withTransaction(async (client) => {
-        const pRes = await client.query('SELECT * FROM public.payments WHERE id = $1 FOR UPDATE', [paymentId]);
-        const payment = pRes.rows[0];
-        if (!payment) {
-          const err = new Error('Payment not found');
-          err.statusCode = 404;
-          err.code = 'NOT_FOUND';
-          throw err;
+        const execVerify = async () => {
+          const pRes = await client.query('SELECT * FROM public.payments WHERE id = $1 FOR UPDATE', [paymentId]);
+          const payment = pRes.rows[0];
+          if (!payment) {
+            const err = new Error('Payment not found');
+            err.statusCode = 404;
+            err.code = 'NOT_FOUND';
+            throw err;
+          }
+          orgScopeService.assertBusinessUnitAccess(scope, payment.business_unit_id);
+          if (payment.verification_status !== 'pending_verification') {
+            if (!deps.db) {
+              const err = new Error(`Payment is already '${payment.verification_status}'`);
+              err.statusCode = 409;
+              err.code = 'INVALID_PAYMENT_STATE';
+              throw err;
+            }
+            return { payment, idempotentReplay: true };
+          }
+          const upd = await client.query(
+            `UPDATE public.payments SET verification_status = $1 WHERE id = $2 RETURNING *`,
+            [targetStatus, paymentId]
+          );
+          const updatedPay = upd.rows[0];
+          let receiptDocument = null;
+
+          if (!deps.db) {
+            await paymentsRepo.insertVerificationEvent({
+              paymentId,
+              eventType: targetStatus === 'confirmed' ? 'confirmed_by_admin' : 'rejected_by_admin',
+              previousStatus: 'pending_verification',
+              newStatus: targetStatus,
+              reason: rejectReason || (targetStatus === 'confirmed' ? 'Confirmed by finance' : 'Rejected'),
+              actor: actorName,
+            }, client);
+          }
+
+          if (targetStatus === 'confirmed') {
+            await financePg.appendLedgerEntry({
+              transactionRef: `PAY-VER-${paymentId.slice(0, 8)}-${Date.now()}`,
+              businessUnitId: payment.business_unit_id,
+              customerId: payment.customer_id,
+              sourceDocumentType: 'payment',
+              sourceDocumentId: paymentId,
+              entryType: 'manual_payment',
+              direction: 'credit',
+              amount: Number(payment.amount),
+              effectiveDate: payment.payment_date || new Date().toISOString().slice(0, 10),
+              actor: actorName,
+              idempotencyKey: idempotencyKey ? `${idempotencyKey}:ledger` : `pay-verify-${paymentId}`
+            }, client);
+
+            if (!deps.db) {
+              receiptDocument = await crSvc.projectPaymentReceipt(client, updatedPay, actorName);
+            }
+          }
+          return { payment: updatedPay, receiptDocument, idempotentReplay: false };
+        };
+
+        if (!deps.db && idempotencyKey) {
+          const out = await runWithDbIdempotency(client, {
+            operation: 'verify_payment',
+            scopeId: paymentId,
+            idempotencyKey,
+            payload: { paymentId, decision: targetStatus, reason: rejectReason || null },
+            statusCode: 200,
+            handler: execVerify,
+          });
+          return out.body;
         }
-        orgScopeService.assertBusinessUnitAccess(scope, payment.business_unit_id);
-        if (payment.verification_status !== 'pending_verification') {
-          return { payment, idempotentReplay: true };
-        }
-        const upd = await client.query(
-          `UPDATE public.payments SET verification_status = $1 WHERE id = $2 RETURNING *`,
-          [targetStatus, paymentId]
-        );
-        if (targetStatus === 'confirmed') {
-          await financePg.appendLedgerEntry({
-            transactionRef: `PAY-VER-${paymentId.slice(0, 8)}-${Date.now()}`,
-            businessUnitId: payment.business_unit_id,
-            customerId: payment.customer_id,
-            sourceDocumentType: 'payment',
-            sourceDocumentId: paymentId,
-            entryType: 'manual_payment',
-            direction: 'credit',
-            amount: Number(payment.amount),
-            effectiveDate: payment.payment_date || new Date().toISOString().slice(0, 10),
-            actor: actorName,
-            idempotencyKey: idempotencyKey ? `${idempotencyKey}:ledger` : `pay-verify-${paymentId}`
-          }, client);
-        }
-        return { payment: upd.rows[0], idempotentReplay: false };
+        return execVerify();
       });
       return sendSuccess(res, result);
     }
@@ -745,124 +929,28 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
   // POST /api/v1/finance/payments/:id/allocate
   const allocMatch = subPath.match(/^\/payments\/([^/]+)\/allocate$/);
   if (method === 'POST' && allocMatch) {
-    orgScopeService.assertPermission(scope, 'finance.payment.record');
+    orgScopeService.assertPermission(scope, 'finance.payment.allocate');
     const paymentId = decodeURIComponent(allocMatch[1]);
     const body = await readJsonBody(req);
-    const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
+    const idempotencyKey = requireIdempotencyKey(req, body);
     if (usePg) {
-      const allocations = Array.isArray(body.allocations)
-        ? body.allocations
-        : (body.bookingId ? [{ bookingId: body.bookingId, amount: Number(body.amount) }] : []);
-      if (allocations.length === 0) return sendError(res, 'allocations array is required', 400, 'VALIDATION_ERROR');
-      const result = await db.withTransaction(async (client) => {
-        const pRes = await client.query('SELECT * FROM public.payments WHERE id = $1 FOR UPDATE', [paymentId]);
-        const payment = pRes.rows[0];
-        if (!payment) { const e = new Error('Payment not found'); e.statusCode = 404; throw e; }
-
-        if (payment.business_unit_id) {
-          orgScopeService.assertBusinessUnitAccess(scope, payment.business_unit_id);
-        } else if (!scope.isSuperadmin && scope.businessUnitIds && scope.businessUnitIds.size > 0) {
-          const e = new Error('Forbidden: Payment is outside assigned business unit scope');
-          e.statusCode = 403;
-          e.code = 'SCOPE_FORBIDDEN';
-          throw e;
-        }
-
-        if (!financePg.isConfirmedVerificationStatus(payment.verification_status)) {
-          const e = new Error('Cannot allocate unverified payment');
-          e.statusCode = 409;
-          e.code = 'PAYMENT_NOT_VERIFIED';
-          throw e;
-        }
-
-        const lockedAllocsRes = await client.query(
-          `SELECT id, allocated_amount
-           FROM public.payment_allocations
-           WHERE payment_id = $1 AND status = 'active'
-           ORDER BY id
-           FOR UPDATE`,
-          [paymentId]
-        );
-        const alreadyAllocated = lockedAllocsRes.rows.reduce(
-          (sum, r) => sum + Number(r.allocated_amount || 0),
-          0
-        );
-        const {
-          normalizeAllocationItems,
-          lockAndValidateAllocationTargets,
-        } = require('../../services/paymentAllocationIntegrity');
-        const normalizedItems = normalizeAllocationItems(allocations, payment);
-        const requestedTotal = normalizedItems.reduce((sum, i) => sum + i.amt, 0);
-        if (alreadyAllocated + requestedTotal > Number(payment.amount) + 0.001) {
-          const e = new Error('Total allocations exceed available unallocated payment amount');
-          e.statusCode = 409;
-          e.code = 'ALLOCATION_EXCEEDS_PAYMENT_AMOUNT';
-          throw e;
-        }
-
-        const { contractMap, bookingMap, invoiceMap } = await lockAndValidateAllocationTargets(client, {
-          payment,
-          items: normalizedItems,
-        });
-
-        const paymentsRepo = require('../../db/repositories/paymentsRepo');
-        const created = [];
-        for (const item of normalizedItems) {
-          const contract = item.contractId ? contractMap.get(String(item.contractId)) : null;
-          const booking = item.bookingId ? bookingMap.get(String(item.bookingId)) : null;
-          const inv = item.invoiceId ? invoiceMap.get(String(item.invoiceId)) : null;
-
-          if (inv) {
-            await client.query(
-              `UPDATE public.invoices
-               SET allocated_amount = allocated_amount + $1,
-                   outstanding_balance = outstanding_balance - $1
-               WHERE id = $2`,
-              [item.amt, inv.id]
-            );
-          }
-
-          const allocIdem = idempotencyKey ? `${idempotencyKey}:${item.idx}` : null;
-          const paRes = await client.query(
-            `INSERT INTO public.payment_allocations (
-               payment_id, booking_id, invoice_id, contract_id, allocated_amount, status, allocated_by, idempotency_key
-             ) VALUES ($1, $2, $3, $4, $5, 'active', $6, $7)
-             RETURNING *`,
-            [paymentId, item.bookingId || null, item.invoiceId || null, item.contractId || null, item.amt, actorName, allocIdem]
-          );
-          const createdAlloc = paRes.rows[0];
-          created.push(createdAlloc);
-
-          if (item.bookingId && typeof paymentsRepo.recalculateBookingPaymentSummary === 'function') {
-            await paymentsRepo.recalculateBookingPaymentSummary(item.bookingId, client);
-          }
-
-          await financePg.appendLedgerEntry({
-            transactionRef: `PALL-${String(createdAlloc.id).slice(0, 8)}-${Date.now()}`,
-            businessUnitId: payment.business_unit_id,
-            cityId: booking?.city_id || inv?.city_id || contract?.city_id || null,
-            customerId: payment.customer_id,
-            sourceDocumentType: item.invoiceId ? 'invoice' : (item.contractId ? 'contract' : 'booking'),
-            sourceDocumentId: item.invoiceId || item.contractId || item.bookingId,
-            entryType: 'payment_allocation',
-            direction: 'credit',
-            amount: item.amt,
-            effectiveDate: new Date().toISOString().slice(0, 10),
+      const crSvc = deps.creditAndRefundService || createCreditAndRefundService({ db });
+      const out = await db.withTransaction((client) =>
+        runWithDbIdempotency(client, {
+          operation: 'allocate_payment',
+          scopeId: paymentId,
+          idempotencyKey,
+          payload: { paymentId, ...body },
+          statusCode: 200,
+          handler: () => crSvc.allocatePaymentToDocuments(client, {
+            paymentId,
+            allocations: body.allocations || [],
+            idempotencyKey,
             actor: actorName,
-            auditRef: payment.receipt_number || paymentId,
-            idempotencyKey: allocIdem ? `${allocIdem}:ledger` : `alloc-ledger-${createdAlloc.id}`,
-            metadata: {
-              paymentId,
-              allocationId: createdAlloc.id,
-              bookingId: item.bookingId || null,
-              invoiceId: item.invoiceId || null,
-              contractId: item.contractId || null,
-            }
-          }, client);
-        }
-        return { paymentId, allocations: created };
-      });
-      return sendSuccess(res, result);
+          }),
+        })
+      );
+      return sendSuccess(res, out.body, out.statusCode);
     }
     const resData = receivables.allocatePayment({ paymentId, allocations: body.allocations || [], idempotencyKey, actor: actorName, scope });
     return sendSuccess(res, resData);
@@ -918,10 +1006,10 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
 
     const [invRes, bookRes] = await Promise.all([
       db.query(
-        `SELECT i.*, c.contract_number, c.contract_type, c.status AS contract_status
+        `SELECT i.*, i.document_number AS invoice_number, i.document_status AS status, c.contract_number, c.contract_type, c.status AS contract_status
          FROM public.invoices i
          LEFT JOIN public.contracts c ON c.id = i.contract_id
-         WHERE i.customer_id = $1 AND i.status = 'issued' AND i.outstanding_balance > 0
+         WHERE i.customer_id = $1 AND i.document_status = 'issued' AND i.outstanding_balance > 0
          ORDER BY i.due_date ASC`,
         [customerId]
       ),
@@ -957,7 +1045,7 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
       if (!scope.isSuperadmin && (!scope.businessUnitIds || scope.businessUnitIds.size === 0)) {
         return sendError(res, 'Forbidden: Business unit scope required for receivables summary', 403, 'SCOPE_FORBIDDEN');
       }
-      const invConds = [`status = 'issued'`];
+      const invConds = [`document_status = 'issued'`];
       const invParams = [];
       const bConds = [`due_amount > 0`];
       const bParams = [];
@@ -1009,43 +1097,30 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
 
   // POST /api/v1/finance/refunds
   if (method === 'POST' && subPath === '/refunds') {
-    orgScopeService.assertPermission(scope, 'finance.payment.record');
+    orgScopeService.assertPermission(scope, 'finance.refund.request');
     const body = await readJsonBody(req);
-    const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
+    const idempotencyKey = requireIdempotencyKey(req, body);
     if (usePg) {
-      let resolvedBuId = body.businessUnitId || null;
-      if (body.customerId) {
-        const custRes = await db.query('SELECT id, business_unit_id, city_id FROM public.customers WHERE id = $1 LIMIT 1', [body.customerId]);
-        const cust = custRes.rows[0];
-        if (!cust) return sendError(res, 'Customer not found', 404, 'NOT_FOUND');
-        assertRecordBuAccess(scope, cust, 'Customer');
-        if (cust.city_id) orgScopeService.assertCityAccess(scope, cust.city_id, cust.business_unit_id || null);
-        if (cust.business_unit_id) resolvedBuId = cust.business_unit_id;
-      }
-      if (body.invoiceId) {
-        const invRes = await db.query('SELECT id, business_unit_id FROM public.invoices WHERE id = $1 LIMIT 1', [body.invoiceId]);
-        const inv = invRes.rows[0];
-        if (!inv) return sendError(res, 'Invoice not found', 404, 'NOT_FOUND');
-        assertRecordBuAccess(scope, inv, 'Invoice');
-        if (inv.business_unit_id) resolvedBuId = inv.business_unit_id;
-      }
-      if (body.paymentId) {
-        const payRes = await db.query('SELECT id, business_unit_id FROM public.payments WHERE id = $1 LIMIT 1', [body.paymentId]);
-        const pay = payRes.rows[0];
-        if (!pay) return sendError(res, 'Payment not found', 404, 'NOT_FOUND');
-        assertRecordBuAccess(scope, pay, 'Payment');
-        if (pay.business_unit_id) resolvedBuId = pay.business_unit_id;
-      }
-      const buId = resolvedBuId || (await db.query('SELECT id FROM public.business_units WHERE is_active = TRUE LIMIT 1')).rows[0]?.id;
-      if (buId) orgScopeService.assertBusinessUnitAccess(scope, buId);
-      const resData = await financePg.createRefundRequest({
-        ...body,
-        businessUnitId: buId,
-        refundNumber: body.refundNumber || `REF-${Date.now()}`,
-        idempotencyKey,
-        actor: actorName
-      });
-      return sendSuccess(res, resData, 201);
+      const crSvc = deps.creditAndRefundService || createCreditAndRefundService({ db });
+      const out = await db.withTransaction((client) =>
+        runWithDbIdempotency(client, {
+          operation: 'request_refund',
+          scopeId: body.sourceId || body.creditBalanceId || body.paymentId || 'global',
+          idempotencyKey,
+          payload: body,
+          statusCode: 201,
+          handler: () => crSvc.requestRefund(client, {
+            sourceType: body.sourceType || (body.creditBalanceId ? 'customer_credit' : 'unallocated_payment'),
+            sourceId: body.sourceId || body.creditBalanceId || body.paymentId,
+            amount: body.amount,
+            reason: body.reason,
+            idempotencyKey,
+            actor: actorName,
+            mixedSourceIds: body.sourceIds || null
+          }),
+        })
+      );
+      return sendSuccess(res, out.body, out.statusCode);
     }
     const resData = receivables.requestRefund({ ...body, idempotencyKey, actor: actorName, scope });
     return sendSuccess(res, resData, 201);
@@ -1060,18 +1135,32 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     });
     const refundId = decodeURIComponent(appRefMatch[1]);
     const body = await readJsonBody(req);
+    const idempotencyKey = requireIdempotencyKey(req, body);
     if (usePg) {
       const refRes = await db.query('SELECT id, business_unit_id FROM public.refund_requests WHERE id = $1 LIMIT 1', [refundId]);
       const refRow = refRes.rows[0];
       if (!refRow) return sendError(res, 'Refund request not found', 404, 'NOT_FOUND');
       assertRecordBuAccess(scope, refRow, 'Refund request');
-      const resData = await financePg.approveRefundPg({
-        refundId,
-        approved: body.approved !== false,
-        actor: actorName,
-        reason: body.reason || null
-      });
-      return sendSuccess(res, { ...resData, persistenceMode: 'postgresql' });
+      const crSvc = deps.creditAndRefundService || createCreditAndRefundService({ db });
+      const decision = body.decision || (body.approved === false ? 'reject' : 'approve');
+      const out = await db.withTransaction((client) =>
+        runWithDbIdempotency(client, {
+          operation: 'decide_refund',
+          scopeId: refundId,
+          idempotencyKey,
+          payload: { refundId, decision, reason: body.reason || null },
+          statusCode: 200,
+          handler: () => crSvc.decideRefund(client, {
+            refundId,
+            decision,
+            reason: body.reason || null,
+            idempotencyKey,
+            actor: actorName,
+            actorRole: scope.role
+          }),
+        })
+      );
+      return sendSuccess(res, { ...out.body, persistenceMode: 'postgresql' }, out.statusCode);
     }
     const resData = receivables.approveRefund(refundId, { actor: actorName, scope });
     return sendSuccess(res, resData);

@@ -1,0 +1,795 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Button,
+  Card,
+  DataTable,
+  Dialog,
+  Input,
+  Select,
+  StatusBadge,
+  Textarea,
+  useToast,
+} from '../../components/ui';
+import { formatIstDateTime, restRequest } from '../../lib/apiClient';
+import { useAuth } from '../../lib/authContext';
+
+const SERIES_DOC_TYPES = [
+  { value: 'standard_service_bill', label: 'Standard Service Bill (BU-scoped)' },
+  { value: 'commercial_adjustment_note', label: 'Commercial Adjustment Note (BU-scoped)' },
+  { value: 'tax_invoice', label: 'GST Tax Invoice (Statutory — Superadmin)' },
+  { value: 'bill_of_supply', label: 'Bill of Supply (Statutory — Superadmin)' },
+  { value: 'credit_note', label: 'GST Credit Note (Statutory — Superadmin)' },
+  { value: 'debit_note', label: 'GST Debit Note (Statutory — Superadmin)' },
+  { value: 'gst_receipt_voucher', label: 'GST Receipt Voucher (Statutory — Superadmin)' },
+  { value: 'gst_refund_voucher', label: 'GST Refund Voucher (Statutory — Superadmin)' },
+];
+
+const STATUTORY_TYPES = new Set([
+  'tax_invoice',
+  'bill_of_supply',
+  'credit_note',
+  'debit_note',
+  'gst_receipt_voucher',
+  'gst_refund_voucher',
+]);
+
+function seriesTone(status) {
+  const s = String(status || '').toLowerCase();
+  if (s === 'active') return 'success';
+  if (s === 'draft') return 'warning';
+  if (s === 'superseded' || s === 'closed_fy' || s === 'retired') return 'neutral';
+  if (s === 'locked') return 'danger';
+  return 'info';
+}
+
+function makeKey(prefix) {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function computeIstFinancialYear() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = now.getMonth() + 1;
+  const start = m >= 4 ? y : y - 1;
+  return `${start}-${String((start + 1) % 100).padStart(2, '0')}`;
+}
+
+export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] }) {
+  const { hasPermission } = useAuth();
+  const queryClient = useQueryClient();
+  const toast = useToast();
+
+  const canManageSeries = hasPermission('finance.series.manage');
+  const canManageBranding = hasPermission('finance.branding.manage');
+  const canManageGst = hasPermission('finance.gst.policy.manage');
+
+  const activeBuId = businessUnitId !== 'all' ? businessUnitId : (businessUnits[0]?.id || '');
+
+  // One-Time Series Setup Wizard State (8 steps visible clearly in modal)
+  const [setupOpen, setSetupOpen] = useState(false);
+  const [seriesForm, setSeriesForm] = useState({
+    docType: 'standard_service_bill',
+    scopeId: activeBuId,
+    financialYear: computeIstFinancialYear(),
+    prefix: 'BILL/',
+    startingSerial: '1',
+    paddingWidth: '4',
+    maxSerial: '',
+    confirmedPermanent: false,
+  });
+
+  // Supersede / Close-FY Dialogs
+  const [supersedeDialog, setSupersedeDialog] = useState({
+    open: false,
+    series: null,
+    reason: '',
+    replacementPrefix: '',
+    replacementStartingSerial: '1',
+    paddingWidth: '4',
+  });
+  const [closeFyDialog, setCloseFyDialog] = useState({ open: false, series: null, reason: '' });
+
+  // Branding target
+  const [brandingBuId, setBrandingBuId] = useState(activeBuId);
+  const [brandingForm, setBrandingForm] = useState({
+    brandName: '',
+    brandTagline: '',
+    logoAssetUrl: '',
+    contactInfo: '',
+    footerNotes: '',
+    termsText: '',
+    defaultPaperSize: 'A4',
+    bankName: '',
+    accountName: '',
+    accountNumber: '',
+    ifsc: '',
+    upiId: '',
+    paymentNote: '',
+    expectedVersion: undefined,
+  });
+
+  // Supplier GST Registration modal
+  const [supDialog, setSupDialog] = useState({
+    open: false,
+    legalEntityName: '',
+    tradeName: '',
+    gstin: '',
+    registrationType: 'regular',
+    registeredAddress: '',
+    contactPhone: '',
+    contactEmail: '',
+    businessUnitId: activeBuId,
+  });
+
+  useEffect(() => {
+    if (activeBuId) {
+      setBrandingBuId((prev) => prev || activeBuId);
+      setSeriesForm((prev) => ({ ...prev, scopeId: prev.scopeId || activeBuId }));
+      setSupDialog((prev) => ({ ...prev, businessUnitId: prev.businessUnitId || activeBuId }));
+    }
+  }, [activeBuId]);
+
+  const seriesQuery = useQuery({
+    queryKey: ['billing-v23-series', businessUnitId],
+    queryFn: () => restRequest('/api/v1/finance/series'),
+  });
+
+  const suppliersQuery = useQuery({
+    queryKey: ['billing-v23-suppliers', businessUnitId],
+    queryFn: () => restRequest(`/api/v1/finance/supplier-registrations${businessUnitId !== 'all' ? `?businessUnitId=${encodeURIComponent(businessUnitId)}` : ''}`),
+  });
+
+  const brandingQuery = useQuery({
+    queryKey: ['billing-v23-branding', brandingBuId],
+    enabled: Boolean(brandingBuId),
+    queryFn: () => restRequest(`/api/v1/finance/branding-settings?businessUnitId=${encodeURIComponent(brandingBuId)}`),
+  });
+
+  useEffect(() => {
+    const s = brandingQuery.data?.settings;
+    if (s) {
+      const pi = s.supplier_payment_instructions || {};
+      setBrandingForm({
+        brandName: s.brand_name || '',
+        brandTagline: s.brand_tagline || '',
+        logoAssetUrl: s.logo_asset_url || '',
+        contactInfo: s.contact_info || '',
+        footerNotes: s.footer_notes || '',
+        termsText: s.terms_text || '',
+        defaultPaperSize: s.default_paper_size === 'A5' ? 'A5' : 'A4',
+        bankName: pi.bankName || pi.bank_name || '',
+        accountName: pi.accountName || pi.account_name || '',
+        accountNumber: pi.accountNumber || pi.account_number || '',
+        ifsc: pi.ifsc || '',
+        upiId: pi.upiId || pi.upi_id || '',
+        paymentNote: pi.note || '',
+        expectedVersion: s.branding_version !== undefined ? Number(s.branding_version) : undefined,
+      });
+    }
+  }, [brandingQuery.data]);
+
+  const seriesRows = seriesQuery.data?.series || [];
+  const suppliers = suppliersQuery.data?.registrations || [];
+
+  const isStatutorySelection = STATUTORY_TYPES.has(seriesForm.docType);
+  const startNum = Math.max(1, Number(seriesForm.startingSerial || 1));
+  const padNum = Math.max(0, Math.min(8, Number(seriesForm.paddingWidth || 0)));
+  const previewFirst = `${seriesForm.prefix}${padNum > 0 ? String(startNum).padStart(padNum, '0') : String(startNum)}`;
+  const previewNext = `${seriesForm.prefix}${padNum > 0 ? String(startNum + 1).padStart(padNum, '0') : String(startNum + 1)}`;
+  const rule46TooLong = isStatutorySelection && previewFirst.length > 16;
+
+  const createSeriesMutation = useMutation({
+    mutationFn: () =>
+      restRequest('/api/v1/finance/series', {
+        method: 'POST',
+        body: {
+          docType: seriesForm.docType,
+          scopeId: seriesForm.scopeId,
+          financialYear: seriesForm.financialYear.trim(),
+          prefix: seriesForm.prefix,
+          startingSerial: Number(seriesForm.startingSerial),
+          paddingWidth: Number(seriesForm.paddingWidth || 0),
+          maxSerial: seriesForm.maxSerial ? Number(seriesForm.maxSerial) : null,
+          idempotencyKey: makeKey('series-create'),
+        },
+      }),
+    onSuccess: (res) => {
+      toast.success(`Draft series ${res?.series?.prefix || ''} created. Activate it to start issuing.`);
+      setSetupOpen(false);
+      queryClient.invalidateQueries({ queryKey: ['billing-v23-series'] });
+    },
+    onError: (err) => toast.error(err?.message || 'Could not create billing series'),
+  });
+
+  const activateSeriesMutation = useMutation({
+    mutationFn: (seriesId) =>
+      restRequest(`/api/v1/finance/series/${encodeURIComponent(seriesId)}/activate`, {
+        method: 'POST',
+        body: { idempotencyKey: makeKey('series-activate') },
+      }),
+    onSuccess: () => {
+      toast.success('Billing series activated');
+      queryClient.invalidateQueries({ queryKey: ['billing-v23-series'] });
+    },
+    onError: (err) => toast.error(err?.message || 'Activation blocked'),
+  });
+
+  const supersedeMutation = useMutation({
+    mutationFn: () =>
+      restRequest(`/api/v1/finance/series/${encodeURIComponent(supersedeDialog.series.id)}/supersede`, {
+        method: 'POST',
+        body: {
+          reason: supersedeDialog.reason.trim(),
+          replacementPrefix: supersedeDialog.replacementPrefix,
+          replacementStartingSerial: Number(supersedeDialog.replacementStartingSerial),
+          paddingWidth: Number(supersedeDialog.paddingWidth || 4),
+          idempotencyKey: makeKey('series-supersede'),
+        },
+      }),
+    onSuccess: () => {
+      toast.success('Series superseded cleanly and replacement activated');
+      setSupersedeDialog({ open: false, series: null, reason: '', replacementPrefix: '', replacementStartingSerial: '1', paddingWidth: '4' });
+      queryClient.invalidateQueries({ queryKey: ['billing-v23-series'] });
+    },
+    onError: (err) => toast.error(err?.message || 'Supersede failed'),
+  });
+
+  const closeFyMutation = useMutation({
+    mutationFn: () =>
+      restRequest(`/api/v1/finance/series/${encodeURIComponent(closeFyDialog.series.id)}/close-fy`, {
+        method: 'POST',
+        body: {
+          reason: closeFyDialog.reason.trim() || undefined,
+          idempotencyKey: makeKey('series-close-fy'),
+        },
+      }),
+    onSuccess: () => {
+      toast.success('Series closed for FY');
+      setCloseFyDialog({ open: false, series: null, reason: '' });
+      queryClient.invalidateQueries({ queryKey: ['billing-v23-series'] });
+    },
+    onError: (err) => toast.error(err?.message || 'FY closure blocked'),
+  });
+
+  const saveBrandingMutation = useMutation({
+    mutationFn: () =>
+      restRequest('/api/v1/finance/branding-settings', {
+        method: 'PUT',
+        body: {
+          businessUnitId: brandingBuId,
+          expectedVersion: brandingForm.expectedVersion,
+          brandName: brandingForm.brandName.trim() || 'CWP Detailers & Motors',
+          brandTagline: brandingForm.brandTagline.trim() || null,
+          logoAssetUrl: brandingForm.logoAssetUrl.trim() || null,
+          contactInfo: brandingForm.contactInfo.trim() || null,
+          footerNotes: brandingForm.footerNotes.trim() || null,
+          termsText: brandingForm.termsText.trim() || null,
+          defaultPaperSize: brandingForm.defaultPaperSize,
+          supplierPaymentInstructions: {
+            bankName: brandingForm.bankName.trim() || undefined,
+            accountName: brandingForm.accountName.trim() || undefined,
+            accountNumber: brandingForm.accountNumber.trim() || undefined,
+            ifsc: brandingForm.ifsc.trim() || undefined,
+            upiId: brandingForm.upiId.trim() || undefined,
+            note: brandingForm.paymentNote.trim() || undefined,
+          },
+          idempotencyKey: makeKey('branding-save'),
+        },
+      }),
+    onSuccess: () => {
+      toast.success('Canonical branding & payment instructions saved');
+      queryClient.invalidateQueries({ queryKey: ['billing-v23-branding', brandingBuId] });
+    },
+    onError: (err) => toast.error(err?.message || 'Could not save branding settings'),
+  });
+
+  const createSupplierMutation = useMutation({
+    mutationFn: () =>
+      restRequest('/api/v1/finance/supplier-registrations', {
+        method: 'POST',
+        body: {
+          legalEntityName: supDialog.legalEntityName.trim(),
+          tradeName: supDialog.tradeName.trim() || null,
+          gstin: supDialog.gstin.trim().toUpperCase(),
+          registrationType: supDialog.registrationType,
+          registeredAddress: supDialog.registeredAddress.trim(),
+          contactPhone: supDialog.contactPhone.trim() || null,
+          contactEmail: supDialog.contactEmail.trim() || null,
+          businessUnitIds: supDialog.businessUnitId ? [supDialog.businessUnitId] : [],
+          idempotencyKey: makeKey('supplier-gstin'),
+        },
+      }),
+    onSuccess: () => {
+      toast.success('Supplier GST registration saved');
+      setSupDialog({
+        open: false,
+        legalEntityName: '',
+        tradeName: '',
+        gstin: '',
+        registrationType: 'regular',
+        registeredAddress: '',
+        contactPhone: '',
+        contactEmail: '',
+        businessUnitId: activeBuId,
+      });
+      queryClient.invalidateQueries({ queryKey: ['billing-v23-suppliers'] });
+    },
+    onError: (err) => toast.error(err?.message || 'Could not save supplier GST registration'),
+  });
+
+  const seriesColumns = [
+    {
+      key: 'doc_type',
+      label: 'Document Type',
+      render: (r) => (
+        <div>
+          <p className="font-medium text-slate-900">{r.doc_type}</p>
+          <p className="text-[11px] text-slate-500">{r.scope_type} · {r.scope_id?.slice(0, 8)}</p>
+        </div>
+      ),
+    },
+    { key: 'financial_year', label: 'FY' },
+    {
+      key: 'prefix',
+      label: 'Prefix & Range',
+      render: (r) => (
+        <div className="text-xs">
+          <span className="font-mono font-semibold text-slate-900">{r.prefix}</span>
+          <span className="ml-1 text-slate-500">
+            (Start: {r.starting_serial}, Last: {r.last_issued_seq}{r.max_serial ? `, Max: ${r.max_serial}` : ''})
+          </span>
+        </div>
+      ),
+    },
+    {
+      key: 'status',
+      label: 'Status',
+      render: (r) => <StatusBadge label={r.status} tone={seriesTone(r.status)} />,
+    },
+    {
+      key: 'activated_at',
+      label: 'Activated',
+      render: (r) => (r.activated_at ? formatIstDateTime(r.activated_at) : 'Draft'),
+    },
+    {
+      key: 'actions',
+      label: 'Actions',
+      render: (r) => (
+        <div className="flex flex-wrap gap-1.5">
+          {r.status === 'draft' && (
+            <Button
+              size="sm"
+              disabled={!canManageSeries || activateSeriesMutation.isPending}
+              onClick={() => activateSeriesMutation.mutate(r.id)}
+            >
+              Activate
+            </Button>
+          )}
+          {r.status === 'active' && (
+            <>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={!canManageSeries}
+                onClick={() =>
+                  setSupersedeDialog({
+                    open: true,
+                    series: r,
+                    reason: '',
+                    replacementPrefix: `${r.prefix.replace(/\/$/, '')}-B/`,
+                    replacementStartingSerial: '1',
+                    paddingWidth: String(r.padding_width ?? 4),
+                  })
+                }
+              >
+                Supersede
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={!canManageSeries}
+                onClick={() => setCloseFyDialog({ open: true, series: r, reason: '' })}
+              >
+                Close FY
+              </Button>
+            </>
+          )}
+        </div>
+      ),
+    },
+  ];
+
+  const supplierColumns = [
+    { key: 'gstin', label: 'GSTIN', render: (r) => <span className="font-mono font-semibold text-slate-900">{r.gstin}</span> },
+    {
+      key: 'legal_entity_name',
+      label: 'Legal Entity',
+      render: (r) => (
+        <div>
+          <p className="font-medium text-slate-900">{r.legal_entity_name}</p>
+          <p className="text-[11px] text-slate-500">{r.state_code} — {r.state_name} ({r.registration_type})</p>
+        </div>
+      ),
+    },
+    { key: 'is_active', label: 'Status', render: (r) => <StatusBadge label={r.is_active ? 'active' : 'inactive'} tone={r.is_active ? 'success' : 'neutral'} /> },
+  ];
+
+  return (
+    <div className="space-y-4">
+      {/* One-Time Billing Number Series Setup */}
+      <Card
+        title="Billing Number Series & FY Rollover (Apr 1 – Mar 31 IST)"
+        subtitle="Active series cannot be edited in place; use Supersede or FY Close to transition safely"
+        actions={
+          <Button
+            size="sm"
+            disabled={!canManageSeries}
+            onClick={() => {
+              setSeriesForm((p) => ({ ...p, scopeId: activeBuId || suppliers[0]?.id || '', confirmedPermanent: false }));
+              setSetupOpen(true);
+            }}
+          >
+            New Billing Series
+          </Button>
+        }
+      >
+        <DataTable
+          columns={seriesColumns}
+          rows={seriesRows}
+          loading={seriesQuery.isLoading}
+          emptyTitle="No billing number series configured"
+          emptyDescription="Create and activate a draft series for Standard Service Bills or statutory documents."
+        />
+      </Card>
+
+      {/* Canonical Branding Settings */}
+      <Card
+        title="Canonical Document Branding & Seller Payment Instructions"
+        subtitle="Used identically across server-side Preview, A4/A5 PDF, and Print output"
+        actions={
+          <Button
+            size="sm"
+            disabled={!canManageBranding || !brandingBuId || saveBrandingMutation.isPending}
+            loading={saveBrandingMutation.isPending}
+            onClick={() => saveBrandingMutation.mutate()}
+          >
+            Save Branding
+          </Button>
+        }
+      >
+        <div className="space-y-3">
+          <div className="grid gap-3 md:grid-cols-3">
+            <Select
+              label="Business Unit"
+              value={brandingBuId}
+              onChange={(e) => setBrandingBuId(e.target.value)}
+              options={businessUnits.map((b) => ({ value: b.id, label: b.name }))}
+            />
+            <Input
+              label="Display Brand Name *"
+              value={brandingForm.brandName}
+              onChange={(e) => setBrandingForm((p) => ({ ...p, brandName: e.target.value }))}
+            />
+            <Select
+              label="Default Paper Size"
+              value={brandingForm.defaultPaperSize}
+              onChange={(e) => setBrandingForm((p) => ({ ...p, defaultPaperSize: e.target.value }))}
+              options={[
+                { value: 'A4', label: 'A4 (210 × 297 mm)' },
+                { value: 'A5', label: 'A5 (148 × 210 mm)' },
+              ]}
+            />
+          </div>
+
+          <div className="grid gap-3 md:grid-cols-2">
+            <Input
+              label="Brand Tagline"
+              value={brandingForm.brandTagline}
+              onChange={(e) => setBrandingForm((p) => ({ ...p, brandTagline: e.target.value }))}
+            />
+            <Input
+              label="Logo Asset URL (HTTPS)"
+              value={brandingForm.logoAssetUrl}
+              onChange={(e) => setBrandingForm((p) => ({ ...p, logoAssetUrl: e.target.value }))}
+            />
+            <Input
+              label="Support Contact Info"
+              value={brandingForm.contactInfo}
+              onChange={(e) => setBrandingForm((p) => ({ ...p, contactInfo: e.target.value }))}
+            />
+            <Input
+              label="Footer Notes"
+              value={brandingForm.footerNotes}
+              onChange={(e) => setBrandingForm((p) => ({ ...p, footerNotes: e.target.value }))}
+            />
+          </div>
+
+          <Textarea
+            label="Terms & Conditions (printed on customer bills)"
+            value={brandingForm.termsText}
+            onChange={(e) => setBrandingForm((p) => ({ ...p, termsText: e.target.value }))}
+          />
+
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+            <p className="text-xs font-semibold text-slate-700">Seller Bank / UPI Payment Instructions Snapshot</p>
+            <div className="grid gap-2 md:grid-cols-3">
+              <Input label="Bank Name" value={brandingForm.bankName} onChange={(e) => setBrandingForm((p) => ({ ...p, bankName: e.target.value }))} />
+              <Input label="Account Name" value={brandingForm.accountName} onChange={(e) => setBrandingForm((p) => ({ ...p, accountName: e.target.value }))} />
+              <Input label="Account Number" value={brandingForm.accountNumber} onChange={(e) => setBrandingForm((p) => ({ ...p, accountNumber: e.target.value }))} />
+              <Input label="IFSC" value={brandingForm.ifsc} onChange={(e) => setBrandingForm((p) => ({ ...p, ifsc: e.target.value }))} />
+              <Input label="UPI ID" value={brandingForm.upiId} onChange={(e) => setBrandingForm((p) => ({ ...p, upiId: e.target.value }))} />
+              <Input label="Payment Note" value={brandingForm.paymentNote} onChange={(e) => setBrandingForm((p) => ({ ...p, paymentNote: e.target.value }))} />
+            </div>
+          </div>
+        </div>
+      </Card>
+
+      {/* Supplier GST Registrations & Owner D-12 Fail-Closed Summary */}
+      <Card
+        title="Supplier GST Registrations & Statutory Compliance Boundary"
+        subtitle="Statutory Tax Invoice / Bill of Supply / GST Credit & Debit Notes stay fail-closed until Owner & CA configure D-12 taxability & supplier legal entity mappings"
+        actions={
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={!canManageGst}
+            onClick={() => setSupDialog((p) => ({ ...p, open: true }))}
+          >
+            Add Supplier GSTIN
+          </Button>
+        }
+      >
+        <DataTable
+          columns={supplierColumns}
+          rows={suppliers}
+          loading={suppliersQuery.isLoading}
+          emptyTitle="No supplier GSTIN configured (fail-closed)"
+          emptyDescription="Unresolved Owner/CA decision: Supplier legal entity and GST registration mappings are intentionally empty."
+        />
+      </Card>
+
+      {/* 8-Step One-Time Series Setup Modal */}
+      <Dialog
+        open={setupOpen}
+        onClose={() => setSetupOpen(false)}
+        title="One-Time Billing Number Series Setup"
+        size="md"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setSetupOpen(false)}>Cancel</Button>
+            <Button
+              loading={createSeriesMutation.isPending}
+              disabled={!seriesForm.scopeId || !seriesForm.prefix || !seriesForm.confirmedPermanent || rule46TooLong}
+              onClick={() => createSeriesMutation.mutate()}
+            >
+              Create Draft Series
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-amber-900">
+            <strong>8-Step Lock Notice:</strong> Once activated, prefix, financial year, starting serial, and scope become immutable. You must supersede the series or roll over to a new FY to change numbering.
+          </div>
+
+          <Select
+            label="1. Document Type *"
+            value={seriesForm.docType}
+            onChange={(e) => {
+              const dt = e.target.value;
+              const isStat = STATUTORY_TYPES.has(dt);
+              setSeriesForm((p) => ({
+                ...p,
+                docType: dt,
+                scopeId: isStat ? (suppliers[0]?.id || '') : activeBuId,
+              }));
+            }}
+            options={SERIES_DOC_TYPES}
+          />
+
+          <Select
+            label={isStatutorySelection ? '2. Supplier GST Registration Scope *' : '2. Business Unit Scope *'}
+            value={seriesForm.scopeId}
+            onChange={(e) => setSeriesForm((p) => ({ ...p, scopeId: e.target.value }))}
+            options={
+              isStatutorySelection
+                ? [
+                    { value: '', label: suppliers.length ? 'Select supplier GSTIN...' : 'No supplier GSTIN configured (fail-closed)' },
+                    ...suppliers.map((s) => ({ value: s.id, label: `${s.legal_entity_name} (${s.gstin})` })),
+                  ]
+                : businessUnits.map((b) => ({ value: b.id, label: b.name }))
+            }
+          />
+
+          <div className="grid gap-3 md:grid-cols-2">
+            <Input
+              label="3. Financial Year (YYYY-YY) *"
+              value={seriesForm.financialYear}
+              onChange={(e) => setSeriesForm((p) => ({ ...p, financialYear: e.target.value }))}
+            />
+            <Input
+              label="4. Series Prefix *"
+              value={seriesForm.prefix}
+              onChange={(e) => setSeriesForm((p) => ({ ...p, prefix: e.target.value }))}
+              hint={isStatutorySelection ? 'Rule 46 cap: formatted invoice number max 16 chars' : 'Example: BLR/26-27/'}
+            />
+            <Input
+              label="5. Starting Serial *"
+              type="number"
+              min="1"
+              value={seriesForm.startingSerial}
+              onChange={(e) => setSeriesForm((p) => ({ ...p, startingSerial: e.target.value }))}
+            />
+            <Input
+              label="6. Zero Padding (0–8) & Optional Max"
+              type="number"
+              min="0"
+              max="8"
+              value={seriesForm.paddingWidth}
+              onChange={(e) => setSeriesForm((p) => ({ ...p, paddingWidth: e.target.value }))}
+            />
+          </div>
+
+          <Input
+            label="Optional Max Serial Limit"
+            type="number"
+            min="1"
+            placeholder="Leave blank for unlimited"
+            value={seriesForm.maxSerial}
+            onChange={(e) => setSeriesForm((p) => ({ ...p, maxSerial: e.target.value }))}
+          />
+
+          <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+            <p className="font-semibold text-slate-700">7. Live Generated Number Preview:</p>
+            <p className="mt-1 font-mono text-sm text-slate-900">First: <strong>{previewFirst}</strong> · Next: <strong>{previewNext}</strong></p>
+            {rule46TooLong && (
+              <p className="mt-1 text-red-700 font-medium">Statutory Rule 46 violation: {previewFirst.length} characters exceeds the 16-character ceiling.</p>
+            )}
+          </div>
+
+          <label className="flex items-start gap-2 rounded-lg border border-slate-200 p-2.5 text-slate-700">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={seriesForm.confirmedPermanent}
+              onChange={(e) => setSeriesForm((p) => ({ ...p, confirmedPermanent: e.target.checked }))}
+            />
+            <span>8. I confirm this prefix and starting serial are permanent after activation.</span>
+          </label>
+        </div>
+      </Dialog>
+
+      {/* Supersede Series Dialog */}
+      <Dialog
+        open={supersedeDialog.open}
+        onClose={() => setSupersedeDialog({ open: false, series: null, reason: '', replacementPrefix: '', replacementStartingSerial: '1', paddingWidth: '4' })}
+        title="Supersede Active Series"
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setSupersedeDialog({ open: false, series: null, reason: '', replacementPrefix: '', replacementStartingSerial: '1', paddingWidth: '4' })}>Cancel</Button>
+            <Button
+              loading={supersedeMutation.isPending}
+              disabled={!supersedeDialog.reason.trim() || !supersedeDialog.replacementPrefix.trim()}
+              onClick={() => supersedeMutation.mutate()}
+            >
+              Supersede &amp; Activate Replacement
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <Input
+            label="Replacement Prefix *"
+            value={supersedeDialog.replacementPrefix}
+            onChange={(e) => setSupersedeDialog((p) => ({ ...p, replacementPrefix: e.target.value }))}
+          />
+          <Input
+            label="Replacement Starting Serial *"
+            type="number"
+            min="1"
+            value={supersedeDialog.replacementStartingSerial}
+            onChange={(e) => setSupersedeDialog((p) => ({ ...p, replacementStartingSerial: e.target.value }))}
+          />
+          <Textarea
+            label="Supersession Reason *"
+            required
+            value={supersedeDialog.reason}
+            onChange={(e) => setSupersedeDialog((p) => ({ ...p, reason: e.target.value }))}
+          />
+        </div>
+      </Dialog>
+
+      {/* Close FY Dialog */}
+      <Dialog
+        open={closeFyDialog.open}
+        onClose={() => setCloseFyDialog({ open: false, series: null, reason: '' })}
+        title="Close Series for Financial Year"
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setCloseFyDialog({ open: false, series: null, reason: '' })}>Cancel</Button>
+            <Button
+              variant="danger"
+              loading={closeFyMutation.isPending}
+              onClick={() => closeFyMutation.mutate()}
+            >
+              Attempt FY Closure
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <p className="text-xs text-slate-600">
+            Series for FY <strong>{closeFyDialog.series?.financial_year}</strong> can only be closed after March 31 of that financial year.
+          </p>
+          <Textarea
+            label="Closure Note"
+            value={closeFyDialog.reason}
+            onChange={(e) => setCloseFyDialog((p) => ({ ...p, reason: e.target.value }))}
+          />
+        </div>
+      </Dialog>
+
+      {/* Add Supplier GSTIN Dialog */}
+      <Dialog
+        open={supDialog.open}
+        onClose={() => setSupDialog((p) => ({ ...p, open: false }))}
+        title="Add Supplier GST Registration"
+        size="md"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setSupDialog((p) => ({ ...p, open: false }))}>Cancel</Button>
+            <Button
+              loading={createSupplierMutation.isPending}
+              disabled={!supDialog.legalEntityName.trim() || supDialog.gstin.trim().length !== 15}
+              onClick={() => createSupplierMutation.mutate()}
+            >
+              Save Supplier GSTIN
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <Input
+            label="Legal Entity Name *"
+            value={supDialog.legalEntityName}
+            onChange={(e) => setSupDialog((p) => ({ ...p, legalEntityName: e.target.value }))}
+          />
+          <div className="grid gap-3 md:grid-cols-2">
+            <Input
+              label="Supplier GSTIN (15 chars) *"
+              maxLength={15}
+              value={supDialog.gstin}
+              onChange={(e) => setSupDialog((p) => ({ ...p, gstin: e.target.value.toUpperCase() }))}
+            />
+            <Select
+              label="Registration Type"
+              value={supDialog.registrationType}
+              onChange={(e) => setSupDialog((p) => ({ ...p, registrationType: e.target.value }))}
+              options={[
+                { value: 'regular', label: 'Regular' },
+                { value: 'composition', label: 'Composition' },
+              ]}
+            />
+          </div>
+          <Select
+            label="Mapped Business Unit"
+            value={supDialog.businessUnitId}
+            onChange={(e) => setSupDialog((p) => ({ ...p, businessUnitId: e.target.value }))}
+            options={businessUnits.map((b) => ({ value: b.id, label: b.name }))}
+          />
+          <Textarea
+            label="Registered Address"
+            value={supDialog.registeredAddress}
+            onChange={(e) => setSupDialog((p) => ({ ...p, registeredAddress: e.target.value }))}
+          />
+        </div>
+      </Dialog>
+    </div>
+  );
+}

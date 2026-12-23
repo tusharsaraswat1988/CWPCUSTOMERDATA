@@ -29,6 +29,9 @@ import {
   PersistenceStatusPill,
 } from '../components/OperationalStatePanel';
 import { CustomerSearchSelector } from '../components/CustomerSearchSelector';
+import { BillingDocumentsTab } from './billing/BillingDocumentsTab';
+import { CustomerCreditsAndRefundsTab } from './billing/CustomerCreditsAndRefundsTab';
+import { BillingSettingsTab } from './billing/BillingSettingsTab';
 
 export function isPaymentConfirmed(payment) {
   const vs = String(payment?.verification_status || payment?.verificationStatus || payment?.status || '')
@@ -95,6 +98,7 @@ export default function FinancePage() {
 
   const canRecordPayment = hasPermission('finance.payment.record');
   const canReverseAllocation = hasPermission('finance.allocation.reverse');
+  const canReversePayment = hasPermission('finance.payment.reverse');
   const canApproveRefund = hasPermission('finance.refund.approve');
   const canManageGst = hasPermission('finance.gst.policy.manage');
 
@@ -122,6 +126,12 @@ export default function FinancePage() {
   const [allocInvoiceId, setAllocInvoiceId] = useState('');
   const [allocAmount, setAllocAmount] = useState('');
   const [reverseReason, setReverseReason] = useState('');
+  const [payReverseForm, setPayReverseForm] = useState({
+    eventType: 'bank_upi_bounce',
+    effectiveReceivingAccountId: '',
+    effectivePaymentDate: '',
+    reason: '',
+  });
 
   // Phase 6 Billing / Credit Note / Write-off / Refund / GST Policy state
   const [creditNoteTarget, setCreditNoteTarget] = useState(null);
@@ -372,7 +382,12 @@ export default function FinancePage() {
     mutationFn: ({ paymentId, decision, note }) =>
       restRequest(`/api/v1/finance/payments/${encodeURIComponent(paymentId)}/verify`, {
         method: 'POST',
-        body: { decision, note },
+        body: {
+          decision,
+          note,
+          reason: note || undefined,
+          idempotencyKey: `fin-verify-${paymentId}-${decision}-${Date.now()}`,
+        },
       }),
     onSuccess: (_res, vars) => {
       toast.success(`Payment ${vars.decision === 'confirm' ? 'confirmed' : 'rejected'}.`);
@@ -383,6 +398,7 @@ export default function FinancePage() {
       queryClient.invalidateQueries({ queryKey: ['admin-finance-receivables'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-reconcile'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-invoices'] });
+      queryClient.invalidateQueries({ queryKey: ['billing-v23-docs'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-customer-bookings'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-audit-logs'] });
       if (selectedPaymentId) {
@@ -390,6 +406,40 @@ export default function FinancePage() {
       }
     },
     onError: (err) => toast.error(err.message || 'Payment verification failed.'),
+  });
+
+  const reversePaymentMutation = useMutation({
+    mutationFn: ({ paymentId, ...payload }) =>
+      restRequest(`/api/v1/finance/payments/${encodeURIComponent(paymentId)}/reverse`, {
+        method: 'POST',
+        body: {
+          ...payload,
+          idempotencyKey: `fin-payrev-${paymentId}-${Date.now()}`,
+        },
+      }),
+    onSuccess: () => {
+      toast.success('Payment event recorded cleanly.');
+      setPayReverseForm({
+        eventType: 'bank_upi_bounce',
+        effectiveReceivingAccountId: '',
+        effectivePaymentDate: '',
+        reason: '',
+      });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-payments'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-bootstrap'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-receiving-report'] });
+      if (selectedPaymentId) {
+        queryClient.invalidateQueries({ queryKey: ['admin-finance-payment-detail', selectedPaymentId] });
+      }
+    },
+    onError: (err) => toast.error(err.message || 'Payment correction/reversal blocked.'),
+  });
+
+  const accountsReportQuery = useQuery({
+    queryKey: ['admin-finance-receiving-report', businessUnitId],
+    enabled: activeTab === 'accounts_report',
+    queryFn: () =>
+      restRequest(`/api/v1/finance/reports/receiving-accounts${businessUnitId !== 'all' ? `?businessUnitId=${encodeURIComponent(businessUnitId)}` : ''}`),
   });
 
   const allocateMutation = useMutation({
@@ -739,7 +789,11 @@ export default function FinancePage() {
           { id: 'ledger', label: 'Payment Ledger', badge: payments.length },
           { id: 'verification', label: 'Verification Queue', badge: pendingQueue.length || null },
           { id: 'record', label: 'Record Payment' },
-          { id: 'billing', label: 'Invoices & Refunds' },
+          { id: 'documents', label: 'Billing Documents' },
+          { id: 'credits', label: 'Credits & Refunds' },
+          { id: 'accounts_report', label: 'Receiving Accounts' },
+          { id: 'settings', label: 'Billing Settings' },
+          { id: 'billing', label: 'Contracts & Legacy Invoices' },
           { id: 'audit', label: 'Reconciliation' },
         ]}
       />
@@ -944,6 +998,7 @@ export default function FinancePage() {
                   { value: 'upi', label: 'UPI (Manual)' },
                   { value: 'cash', label: 'Cash' },
                   { value: 'bank_transfer', label: 'Bank Transfer / NEFT / IMPS' },
+                  { value: 'netbanking', label: 'Netbanking' },
                   { value: 'cheque', label: 'Cheque' },
                 ]}
               />
@@ -979,6 +1034,53 @@ export default function FinancePage() {
             </div>
           )}
         </Card>
+      ) : null}
+
+      {activeTab === 'documents' ? (
+        <BillingDocumentsTab businessUnitId={businessUnitId} businessUnits={businessUnits} />
+      ) : null}
+
+      {activeTab === 'credits' ? (
+        <CustomerCreditsAndRefundsTab businessUnitId={businessUnitId} businessUnits={businessUnits} />
+      ) : null}
+
+      {activeTab === 'accounts_report' ? (
+        <Card
+          title="Receiving Accounts Collection Report"
+          subtitle="Aggregated through v_payments_effective so corrected accounts/dates reflect accurately while preserving payment history"
+        >
+          <DataTable
+            columns={[
+              {
+                key: 'name',
+                label: 'Account Name',
+                render: (a) => (
+                  <div>
+                    <div className="font-semibold text-slate-900">{a.name}</div>
+                    <div className="text-[11px] text-slate-500">{a.accountType}</div>
+                  </div>
+                ),
+              },
+              {
+                key: 'isActive',
+                label: 'Status',
+                render: (a) => <StatusBadge label={a.isActive ? 'active' : 'inactive'} tone={a.isActive ? 'success' : 'neutral'} />,
+              },
+              { key: 'confirmedTotal', label: 'Confirmed', align: 'right', render: (a) => <span className="font-semibold text-emerald-700">{formatCurrency(a.confirmedTotal)}</span> },
+              { key: 'pendingTotal', label: 'Pending Verification', align: 'right', render: (a) => formatCurrency(a.pendingTotal) },
+              { key: 'reversedTotal', label: 'Reversed', align: 'right', render: (a) => formatCurrency(a.reversedTotal) },
+              { key: 'transactionCount', label: 'Txns', align: 'right' },
+            ]}
+            rows={accountsReportQuery.data?.accounts || []}
+            loading={accountsReportQuery.isLoading}
+            keyField="receivingAccountId"
+            emptyTitle="No receiving accounts found"
+          />
+        </Card>
+      ) : null}
+
+      {activeTab === 'settings' ? (
+        <BillingSettingsTab businessUnitId={businessUnitId} businessUnits={businessUnits} />
       ) : null}
 
       {activeTab === 'billing' ? (
@@ -1513,7 +1615,7 @@ export default function FinancePage() {
           <div className="text-xs text-rose-700">Failed to load payment details: {detailQuery.error?.message}</div>
         ) : activePayment ? (
           <div className="space-y-5">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <StatusBadge
                 label={activePayment.verification_status || activePayment.status || 'unknown'}
                 tone={paymentVerificationTone(activePayment.verification_status || activePayment.status)}
@@ -1522,7 +1624,80 @@ export default function FinancePage() {
               {!isPaymentConfirmed(activePayment) ? (
                 <StatusBadge label="Allocation & Refund Blocked" tone="warning" />
               ) : null}
+              {detailQuery.data?.receiptDocument ? (
+                <a
+                  href={`/api/v1/finance/documents/${encodeURIComponent(detailQuery.data.receiptDocument.id)}/render?format=pdf&paperSize=A5`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-slate-50"
+                >
+                  Download Receipt ({detailQuery.data.receiptDocument.document_number})
+                </a>
+              ) : null}
             </div>
+
+            {canReversePayment && String(activePayment.verification_status || '').toLowerCase() === 'confirmed' ? (
+              <div className="p-3.5 rounded-xl bg-rose-50/70 border border-rose-200 space-y-2.5">
+                <h4 className="text-xs font-semibold uppercase text-rose-800">Payment Reversal / Account or Date Correction</h4>
+                <p className="text-[11px] text-rose-700">
+                  Append-only payment events preserve history. Reversal is blocked if active allocations remain unreversed.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <Select
+                    label="Event Type"
+                    value={payReverseForm.eventType}
+                    onChange={(e) => setPayReverseForm((p) => ({ ...p, eventType: e.target.value }))}
+                    options={[
+                      { value: 'bank_upi_bounce', label: 'Reverse — Bank / UPI Bounce' },
+                      { value: 'false_confirmation_reversal', label: 'Reverse — False Confirmation' },
+                      { value: 'data_entry_reversal', label: 'Reverse — Data Entry Error' },
+                      { value: 'account_reclassification', label: 'Correct Receiving Account' },
+                      { value: 'date_correction', label: 'Correct Payment Date' },
+                    ]}
+                  />
+                  {payReverseForm.eventType === 'account_reclassification' ? (
+                    <Select
+                      label="New Receiving Account"
+                      value={payReverseForm.effectiveReceivingAccountId}
+                      onChange={(e) => setPayReverseForm((p) => ({ ...p, effectiveReceivingAccountId: e.target.value }))}
+                      options={[
+                        { value: '', label: 'Select active receiving account...' },
+                        ...receivingAccounts.filter((ra) => ra.is_active !== false).map((ra) => ({ value: ra.id, label: ra.name })),
+                      ]}
+                    />
+                  ) : payReverseForm.eventType === 'date_correction' ? (
+                    <DatePicker
+                      label="Corrected Payment Date (IST)"
+                      value={payReverseForm.effectivePaymentDate}
+                      onChange={(val) => setPayReverseForm((p) => ({ ...p, effectivePaymentDate: val }))}
+                    />
+                  ) : null}
+                </div>
+                <div className="flex gap-2">
+                  <Input
+                    placeholder="Reason for reversal/correction *"
+                    value={payReverseForm.reason}
+                    onChange={(e) => setPayReverseForm((p) => ({ ...p, reason: e.target.value }))}
+                  />
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    disabled={reversePaymentMutation.isPending || !payReverseForm.reason.trim()}
+                    onClick={() =>
+                      reversePaymentMutation.mutate({
+                        paymentId: activePayment.id,
+                        eventType: payReverseForm.eventType,
+                        effectiveReceivingAccountId: payReverseForm.effectiveReceivingAccountId || undefined,
+                        effectivePaymentDate: payReverseForm.effectivePaymentDate || undefined,
+                        reason: payReverseForm.reason.trim(),
+                      })
+                    }
+                  >
+                    Submit
+                  </Button>
+                </div>
+              </div>
+            ) : null}
 
             {canRecordPayment && isPaymentConfirmed(activePayment) ? (
               <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">

@@ -1224,7 +1224,7 @@ async function getOverview({
                 `SELECT COUNT(*)::int AS overdue_cnt
                  FROM public.invoices
                  WHERE business_unit_id = ANY($2::uuid[])
-                   AND status = 'issued'
+                   AND document_status = 'issued'
                    AND outstanding_balance > 0
                    AND due_date < $1::date`,
                 [operationalDate, filters.buIds]
@@ -1287,7 +1287,7 @@ async function getOverview({
                   `SELECT COUNT(*)::int AS overdue_cnt
                    FROM public.invoices
                    WHERE business_unit_id = $2
-                     AND status = 'issued'
+                     AND document_status = 'issued'
                      AND outstanding_balance > 0
                      AND due_date < $1::date`,
                   [operationalDate, buArg]
@@ -1295,7 +1295,7 @@ async function getOverview({
               : dbClient.query(
                   `SELECT COUNT(*)::int AS overdue_cnt
                    FROM public.invoices
-                   WHERE status = 'issued'
+                   WHERE document_status = 'issued'
                      AND outstanding_balance > 0
                      AND due_date < $1::date`,
                   [operationalDate]

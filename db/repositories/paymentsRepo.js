@@ -335,7 +335,7 @@ async function listAllocations({ paymentId = null, bookingId = null, invoiceId =
   const res = await runner.query(
     `SELECT pa.*, p.receipt_number, p.payment_mode, p.payment_date, p.verification_status,
             b.total_amount AS booking_total_amount, b.status AS booking_status,
-            inv.invoice_number, inv.outstanding_balance AS invoice_outstanding_balance
+            inv.document_number AS invoice_number, inv.outstanding_balance AS invoice_outstanding_balance
      FROM public.payment_allocations pa
      JOIN public.payments p ON pa.payment_id = p.id
      LEFT JOIN public.bookings b ON pa.booking_id = b.id

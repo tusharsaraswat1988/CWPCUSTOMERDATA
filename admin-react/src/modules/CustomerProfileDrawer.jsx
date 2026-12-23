@@ -16,6 +16,7 @@ import {
 import { restRequest } from '../lib/apiClient';
 import { formatIstDateDisplay } from '../lib/dateTime';
 import { useAuth } from '../lib/authContext';
+import { CustomerGstPanel } from '../components/CustomerGstPanel';
 
 const SEATER_OPTIONS = [
   { value: '5_seater', label: 'Hatchback / Sedan (Up to 5 Seater)' },
@@ -183,6 +184,7 @@ export function CustomerProfileDrawer({
 
   const tabs = [
     { id: 'overview', label: 'Overview', icon: 'person' },
+    { id: 'gst', label: 'GST Registrations', icon: 'receipt_long' },
     { id: 'assets', label: 'Assets', icon: 'directions_car', badge: totalAssets },
     { id: 'locations', label: 'Locations', icon: 'location_on', badge: addresses.length },
     { id: 'packages', label: 'Packages & Entitlements', icon: 'loyalty' },
@@ -542,6 +544,8 @@ export function CustomerProfileDrawer({
                   </dl>
                 </Card>
 
+                <CustomerGstPanel customerId={customer.id} customerName={customer.name} onChanged={onProfileMutated} />
+
                 <div className="rounded-xl bg-blue-50/70 border border-blue-200 px-3.5 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-blue-950">
                   <span>
                     <strong>Ownership Separation:</strong> Customer Profile stores identity, addresses, and assets. Schedule on-demand bookings in <strong>Assign Booking</strong> and recurring cycles in <strong>Contracts</strong>.
@@ -558,6 +562,11 @@ export function CustomerProfileDrawer({
                   </div>
                 </div>
               </div>
+            )}
+
+            {/* 1B. GST REGISTRATIONS TAB */}
+            {activeTab === 'gst' && (
+              <CustomerGstPanel customerId={customer.id} customerName={customer.name} onChanged={onProfileMutated} />
             )}
 
             {/* 2. ASSETS TAB (Vehicles + Solar Installations) */}

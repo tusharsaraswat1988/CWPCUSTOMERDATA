@@ -26,7 +26,7 @@ function normalizeAllocationItems(allocations = [], payment) {
       throw makeAllocErr('Allocation amount must be a positive number', 400, 'VALIDATION_ERROR');
     }
     const explicitBookingId = alloc.bookingId || alloc.booking_id || null;
-    const invoiceId = alloc.invoiceId || alloc.invoice_id || null;
+    const invoiceId = alloc.invoiceId || alloc.invoice_id || alloc.billingDocumentId || alloc.billing_document_id || null;
     const contractId = alloc.contractId || alloc.contract_id || null;
     const bookingId = explicitBookingId || (!invoiceId && !contractId ? payment.booking_id : null) || null;
     if (!bookingId && !invoiceId && !contractId) {

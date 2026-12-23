@@ -435,7 +435,7 @@ const REPORT_EXPORT_SPECS = Object.freeze({
       LEFT JOIN public.customers c ON c.id = i.customer_id
     `,
     baseWhere: ['1=1'],
-    selectCols: `i.id, i.invoice_number, c.name AS customer_name, i.total_amount, i.outstanding_balance, i.allocated_amount, i.status, i.due_date`,
+    selectCols: `i.id, i.document_number AS invoice_number, c.name AS customer_name, i.total_amount, i.outstanding_balance, i.allocated_amount, i.document_status AS status, i.due_date`,
     orderBy: 'i.created_at DESC, i.id ASC',
     columns: [
       { key: 'invoice_number', label: 'Invoice #', accessor: (r) => r.invoice_number || String(r.id || '').slice(0, 8) },
@@ -564,7 +564,7 @@ async function fetchAggregateReceivables({ db, scope, businessUnitId }) {
   if (!scope.isSuperadmin && (!scope.businessUnitIds || scope.businessUnitIds.size === 0)) {
     throw createExportError('Forbidden: Business unit scope required for receivables export', 403, 'SCOPE_FORBIDDEN');
   }
-  const invConds = [`status = 'issued'`];
+  const invConds = [`document_status = 'issued'`];
   const invParams = [];
   const bConds = [`due_amount > 0`];
   const bParams = [];
