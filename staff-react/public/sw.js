@@ -9,7 +9,7 @@
  * - Provides offline app-shell launch for /staff and /staff/*.
  */
 
-const CACHE_NAME = 'cwp-staff-react-v1.2.0';
+const CACHE_NAME = 'cwp-staff-react-v1.3.0';
 
 const SHELL_PRECACHE = [
   '/staff',
@@ -132,17 +132,39 @@ self.addEventListener('push', (event) => {
   } catch {
     payload = { title: 'CWP Staff', body: event.data ? event.data.text() : 'New update' };
   }
-  const title = payload.title || 'New Service Booking';
+  if (!payload || typeof payload !== 'object') {
+    payload = { title: 'CWP Staff', body: 'New update' };
+  }
+
+  const isAttendanceReminder = payload.category === 'attendance_reminder';
+  const rawUrl = typeof payload.url === 'string' ? payload.url : '';
+  const safeUrl = rawUrl.startsWith('/staff')
+    ? rawUrl
+    : isAttendanceReminder
+    ? '/staff/attendance'
+    : '/staff/jobs?tab=special';
+
+  const title = payload.title || (isAttendanceReminder ? 'CWP हाज़िरी अनुस्मारक' : 'New Service Booking');
+  const defaultTag = isAttendanceReminder
+    ? `cwp-att-${payload.operationalDate || 'today'}-${payload.reminderType || 'reminder'}-${payload.slotKey || 'slot'}`
+    : payload.jobId
+    ? `staff-booking-${payload.jobId}`
+    : 'cwp-staff-notif';
+
   const options = {
-    body: payload.body || 'You have a new assigned service booking.',
+    body: payload.body || (isAttendanceReminder ? 'कृपया अपनी हाज़िरी पूरी कर लें।' : 'You have a new assigned service booking.'),
     icon: '/icons/icon-192x192.png',
     badge: '/icons/favicon-32x32.png',
-    tag: payload.tag || (payload.jobId ? `staff-booking-${payload.jobId}` : 'cwp-staff-notif'),
+    tag: typeof payload.tag === 'string' && payload.tag ? payload.tag : defaultTag,
     renotify: true,
     vibrate: [180, 90, 180, 90, 260],
     data: {
-      url: payload.url || '/staff/jobs?tab=special',
+      url: safeUrl,
       jobId: payload.jobId || null,
+      category: payload.category || null,
+      reminderId: payload.reminderId || null,
+      reminderType: payload.reminderType || null,
+      body: payload.body || null,
     },
   };
   event.waitUntil(self.registration.showNotification(title, options));
@@ -150,12 +172,29 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = (event.notification.data && event.notification.data.url) || '/staff/jobs?tab=special';
+  const data = (event.notification && event.notification.data) || {};
+  const rawUrl = typeof data.url === 'string' ? data.url : '';
+  const targetUrl = rawUrl.startsWith('/staff')
+    ? rawUrl
+    : data.category === 'attendance_reminder'
+    ? '/staff/attendance'
+    : '/staff/jobs?tab=special';
+
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
       for (const client of clientList) {
         if (client.url.includes('/staff') && 'focus' in client) {
           return client.focus().then(() => {
+            if (data.category === 'attendance_reminder' && data.reminderId && 'postMessage' in client) {
+              try {
+                client.postMessage({
+                  type: 'ATTENDANCE_REMINDER_OPENED',
+                  reminderId: data.reminderId,
+                  reminderType: data.reminderType || null,
+                  body: data.body || null,
+                });
+              } catch (_) {}
+            }
             if ('navigate' in client) return client.navigate(targetUrl).catch(() => {});
           });
         }
