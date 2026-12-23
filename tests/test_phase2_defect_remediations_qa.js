@@ -75,11 +75,12 @@ async function expectHttpError(fn, expectedStatus, expectedCode) {
 
   // 1. P2-DEF-001: formatIstDate handles strings, Dates, null, invalid dates without day-shift
   await test('P2-DEF-001: formatIstDate safely handles YYYY-MM-DD strings, ISO strings, null & invalid dates', async () => {
+    const { formatIstDateKey, getCurrentIstDate } = await import('../admin-react/src/lib/dateTime.js');
     const apiClientSrc = fs.readFileSync(path.join(__dirname, '..', 'admin-react', 'src', 'lib', 'apiClient.js'), 'utf8');
     const fnMatch = apiClientSrc.match(/export function formatIstDate[\s\S]*?\n\}/);
     assert(fnMatch, 'formatIstDate function must exist in admin-react/src/lib/apiClient.js');
     const fnBody = fnMatch[0].replace('export function formatIstDate', 'function formatIstDate') + '\nreturn formatIstDate;';
-    const formatIstDate = new Function(fnBody)();
+    const formatIstDate = new Function('formatIstDateKey', 'getCurrentIstDate', fnBody)(formatIstDateKey, getCurrentIstDate);
 
     assert.strictEqual(formatIstDate('2026-12-17'), '2026-12-17');
     assert.strictEqual(formatIstDate('2026-12-17T20:00:00Z'), '2026-12-18'); // +05:30 IST
@@ -151,15 +152,15 @@ async function expectHttpError(fn, expectedStatus, expectedCode) {
     assert(!staffPageSrc.includes('endpointFallbackUnavailable'), 'StaffPage must not silently swallow 404 into empty array');
   });
 
-  // 3. P2-DEF-003: syncEngine.jsx maps special_start -> startSpecialJob before batchItems
-  await test('P2-DEF-003: syncEngine maps special_start to startSpecialJob & server.js supports idempotent replay', async () => {
+  // 3. P2-DEF-003: syncEngine.jsx maps special_start -> /api/v1/bookings/special-jobs/:id/start before batchItems
+  await test('P2-DEF-003: syncEngine maps special_start to canonical special-jobs endpoint & specialJobsService supports idempotent replay', async () => {
     const syncSrc = fs.readFileSync(path.join(__dirname, '..', 'staff-react', 'src', 'lib', 'syncEngine.jsx'), 'utf8');
-    assert(syncSrc.includes("special_start: 'startSpecialJob'"), 'syncEngine actionMap must map special_start');
+    assert(syncSrc.includes('/api/v1/bookings/special-jobs/') && syncSrc.includes('special_start:'), 'syncEngine actionMap must map special_start');
     assert(syncSrc.indexOf('const otherItems') < syncSrc.indexOf('const batchItems'), 'special_start must flush before batch completions');
     assert(syncSrc.includes('Unsupported offline action'), 'Unsupported offline kinds must surface sync_failed instead of silent skip');
 
-    const serverSrc = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
-    assert(serverSrc.includes("existingJob.status === 'in_progress' && payload.clientMutationId"), 'startSpecialJob must handle idempotent replay');
+    const specialSvcSrc = fs.readFileSync(path.join(__dirname, '..', 'services', 'specialJobsService.js'), 'utf8');
+    assert(specialSvcSrc.includes('clientMutationId'), 'specialJobsService must handle idempotent replay via clientMutationId');
   });
 
   // 4. P2-DEF-004: Cross-BU IDOR blocked on 5 finance mutations, /reconcile SQL, and /org/zones

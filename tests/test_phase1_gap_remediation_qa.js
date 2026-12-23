@@ -182,6 +182,7 @@ async function run() {
             }]
           };
         }
+        if (sql.includes('FROM public.addon_versions WHERE id = $1')) return { rows: [{ id: params[0], addon_id: 'add-1', status: 'draft' }] };
         if (sql.includes('UPDATE public.addon_versions')) return { rows: [{ id: params[1], status: 'published' }] };
         if (sql.includes('FROM public.customers WHERE id = $1')) {
           return { rows: [{ id: params[0], business_unit_id: 'bu-1', city_id: 'city-1' }] };
@@ -498,7 +499,11 @@ async function run() {
   await test('P1-08 & P1-09: dccDailyJobsRepo & React Admin modules enforce mandatory overrides & d?.logs attendance key', async () => {
     const dccRepoSrc = fs.readFileSync(path.join(ROOT, 'db/repositories/dccDailyJobsRepo.js'), 'utf8');
     assert.ok(dccRepoSrc.includes("'customer_skipped'"), 'dccDailyJobsRepo must support customer_skipped');
-    assert.ok(dccRepoSrc.includes("WHEN $2::varchar IN ('auto_generated', 'missed') THEN NULL"), 'dccDailyJobsRepo must clear completed_at on reset');
+    assert.ok(
+      dccRepoSrc.includes("WHEN $2::varchar = 'completed' THEN COALESCE(completed_at, $4::timestamptz, CURRENT_TIMESTAMP)") &&
+      dccRepoSrc.includes('ELSE NULL'),
+      'dccDailyJobsRepo must clear completed_at on non-completed status'
+    );
 
     const opsSrc = fs.readFileSync(path.join(ROOT, 'admin-react/src/modules/OperationsPage.jsx'), 'utf8');
     assert.ok(opsSrc.includes('Manual Complete (Override)'), 'OperationsPage must expose Manual Complete (Override)');
@@ -559,13 +564,13 @@ async function run() {
             purchase_snapshot_id: params[0],
             customer_id: params[1],
             service_id: params[2],
-            purchased_qty: params[4],
+            purchased_qty: params[5],
             adjusted_qty: 0,
             reserved_qty: 0,
             consumed_qty: 0,
             expired_qty: 0,
             refunded_qty: 0,
-            remaining_qty: params[4],
+            remaining_qty: params[5],
             status: 'active'
           };
           return { rows: [state.account] };
@@ -592,13 +597,14 @@ async function run() {
           return { rows: [state.account] };
         }
         if (sql.includes('INSERT INTO public.entitlement_ledger')) {
+          const isShortIssue = params.length === 5;
           const entry = {
             id: `led-${state.ledger.length + 1}`,
             entitlement_account_id: params[0],
-            event_type: params.length === 5 ? 'issue' : params[1],
-            quantity: params.length === 5 ? params[1] : params[2],
-            balance_after: params.length === 5 ? params[1] : params[3],
-            idempotency_key: params.length === 5 ? params[2] : params[5]
+            event_type: isShortIssue ? 'issue' : params[2],
+            quantity: isShortIssue ? params[1] : params[3],
+            balance_after: isShortIssue ? params[1] : params[4],
+            idempotency_key: isShortIssue ? params[2] : params[10]
           };
           state.ledger.push(entry);
           return { rows: [entry] };

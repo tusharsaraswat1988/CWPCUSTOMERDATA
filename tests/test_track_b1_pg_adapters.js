@@ -195,9 +195,11 @@ async function run() {
   await test('Workstream F: salary settlement rejects non-finalized payroll run and records audit event', async () => {
     let runStatus = 'calculated';
     const db = makeMockDb(async (sql) => {
-      if (sql.includes('FROM public.payroll_runs WHERE id')) return { rows: [{ id: 'pr-1', status: runStatus }] };
-      if (sql.startsWith('INSERT INTO public.salary_settlements')) return { rows: [{ id: 'ss-1' }] };
-      if (sql.startsWith('INSERT INTO public.payroll_audit_events')) return { rows: [{ id: 'pae-1' }] };
+      if (sql.includes('FROM public.payroll_runs WHERE id')) return { rows: [{ id: 'pr-1', status: runStatus, net_payable: 12000, total_net_payable: 12000 }] };
+      if (sql.includes('FROM public.payroll_items')) return { rows: [{ amount: 12000, is_deduction: false }] };
+      if (sql.includes('INSERT INTO public.financial_ledger_entries')) return { rows: [{ id: 'fle-1' }] };
+      if (sql.includes('INSERT INTO public.salary_settlements')) return { rows: [{ id: 'ss-1' }] };
+      if (sql.includes('INSERT INTO public.payroll_audit_events')) return { rows: [{ id: 'pae-1' }] };
       return { rows: [] };
     });
     const repo = createWorkforcePayrollPgRepo({ db });
@@ -226,7 +228,7 @@ async function run() {
       actor: 'finance_admin',
     });
     assert.strictEqual(settled.settlement.id, 'ss-1');
-    assert(db.queries.some((q) => q.sql.startsWith('INSERT INTO public.payroll_audit_events')));
+    assert(db.queries.some((q) => q.sql.includes('INSERT INTO public.payroll_audit_events')));
   });
 
   console.log(`\nTrack B1 PG Adapter Tests (Mocked): ${passed} passed, ${failed} failed\n`);
