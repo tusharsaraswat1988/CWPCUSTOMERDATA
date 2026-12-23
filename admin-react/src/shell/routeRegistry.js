@@ -33,6 +33,7 @@ export const CustomersPage = lazyWithRetry(() => import('../modules/CustomersPag
 export const LeadsPage = lazyWithRetry(() => import('../modules/LeadsPage'));
 export const CataloguePage = lazyWithRetry(() => import('../modules/CataloguePage'));
 export const PricingPackagesPage = lazyWithRetry(() => import('../modules/PricingPackagesPage'));
+export const SolarWorkspacePage = lazyWithRetry(() => import('../modules/SolarWorkspacePage'));
 export const BookingsPage = lazyWithRetry(() => import('../modules/BookingsPage'));
 export const RoutesPage = lazyWithRetry(() => import('../modules/RoutesPage'));
 export const OperationsPage = lazyWithRetry(() => import('../modules/OperationsPage'));
@@ -141,10 +142,20 @@ export const ROUTE_REGISTRY = [
     path: '/pricing',
     group: 'Sales & Catalogue',
     title: 'Pricing & Packages',
-    subtitle: 'Service packages, solar price book & quote calculator',
+    subtitle: 'Service packages, pricing & quote calculator',
     icon: 'inventory_2',
     permission: 'ops.bookings.manage',
     component: PricingPackagesPage,
+  },
+  {
+    id: 'solar',
+    path: '/solar',
+    group: 'Sales & Catalogue',
+    title: 'Solar Cleaning',
+    subtitle: 'Solar services, rate card, AMC plans, quotations, contracts & visits',
+    icon: 'solar_power',
+    permission: 'ops.bookings.manage',
+    component: SolarWorkspacePage,
   },
   {
     id: 'contracts',

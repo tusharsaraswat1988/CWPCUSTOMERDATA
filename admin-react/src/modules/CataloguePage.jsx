@@ -822,7 +822,15 @@ export default function CataloguePage() {
           <Select
             label="Category"
             value={svcForm.category}
-            onChange={(e) => setSvcForm((s) => ({ ...s, category: e.target.value }))}
+            onChange={(e) => {
+              const nextCat = e.target.value;
+              setSvcForm((s) => ({
+                ...s,
+                category: nextCat,
+                durationMinutes: nextCat === 'solar' && !s.durationMinutes ? '45' : s.durationMinutes,
+                requiredTeamSize: nextCat === 'solar' && !s.requiredTeamSize ? '2' : s.requiredTeamSize,
+              }));
+            }}
             options={[
               { value: 'car_wash', label: 'Car Washing (car_wash)' },
               { value: 'dcc', label: 'Daily Car Cleaning (dcc)' },
@@ -832,7 +840,7 @@ export default function CataloguePage() {
           />
           {svcForm.category === 'solar' ? (
             <div className="sm:col-span-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800">
-              Solar services are priced dynamically via <strong>Solar Pricing Tiers</strong> (Pricing & Packages → Solar Pricing Tiers), not vehicle-seater rates.
+              Solar services are priced dynamically via <strong>Solar Rate Card</strong> (Solar Cleaning → Solar Rate Card), not vehicle-seater rates.
             </div>
           ) : (
             <>

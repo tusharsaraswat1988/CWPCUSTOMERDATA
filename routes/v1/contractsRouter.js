@@ -332,6 +332,50 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
     return sendSuccess(res, data);
   }
 
+  // POST /api/v1/contracts/:id/solar-book-visit
+  const solarBookVisitMatch = subPath.match(/^\/([^/]+)\/solar-book-visit$/);
+  if (method === 'POST' && solarBookVisitMatch) {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const contractId = decodeURIComponent(solarBookVisitMatch[1]);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const solarLifecycle = createSolarContractLifecycleService({ db });
+    const data = await solarLifecycle.bookExistingContractVisit({
+      contractId,
+      scheduledDate: body.scheduledDate || undefined,
+      scheduledTime: body.scheduledTime || null,
+      assignedStaffId: body.assignedStaffId || null,
+      notes: body.notes || null,
+      actor: actorName,
+      assertScope: (c) => assertPgContractScope(c, scope)
+    });
+    return sendSuccess(res, data, 201);
+  }
+
+  // POST /api/v1/contracts/:id/solar-renew
+  const solarRenewMatch = subPath.match(/^\/([^/]+)\/solar-renew$/);
+  if (method === 'POST' && solarRenewMatch) {
+    orgScopeService.assertPermission(scope, 'ops.contracts.manage');
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const contractId = decodeURIComponent(solarRenewMatch[1]);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    if (!body.quoteId) return sendError(res, 'quoteId is required', 400, 'VALIDATION_ERROR');
+    const solarLifecycle = createSolarContractLifecycleService({ db });
+    const data = await solarLifecycle.renewSolarContract({
+      contractId,
+      quoteId: body.quoteId,
+      startDate: body.startDate || null,
+      endDate: body.endDate || null,
+      billingFrequency: body.billingFrequency || 'annual',
+      serviceFrequency: body.serviceFrequency || 'quarterly',
+      billingModel: body.billingModel || 'advance',
+      idempotencyKey: (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null,
+      actor: actorName,
+      assertScope: (c) => assertPgContractScope(c, scope)
+    });
+    return sendSuccess(res, data, 201);
+  }
+
   // GET /api/v1/contracts/consumables/due
   if (method === 'GET' && subPath === '/consumables/due') {
     orgScopeService.assertPermission(scope, 'ops.contracts.read');

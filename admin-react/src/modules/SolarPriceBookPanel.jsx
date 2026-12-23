@@ -75,12 +75,14 @@ export default function SolarPriceBookPanel({
   // Zero pre-filled rates
   const [planForm, setPlanForm] = useState({
     plan_type: 'one_time',
-    pricing_model: 'per_visit_panel',
+    pricing_model: 'discount_from_onetime',
     slab_calculation_method: 'single_slab',
     visits_count: '1',
     validity_days: '30',
     schedule_interval: 'once',
     min_visit_charge: '',
+    min_billing_scope: 'per_visit',
+    amc_discount_pct: '0',
     tax_display_mode: 'exclusive',
     effectiveFrom: '',
     effectiveTo: '',
@@ -170,12 +172,14 @@ export default function SolarPriceBookPanel({
       const cfg = pj.planConfig || activeVersion.config_json || {};
       setPlanForm({
         plan_type: cfg.plan_type || 'one_time',
-        pricing_model: cfg.pricing_model || 'per_visit_panel',
+        pricing_model: cfg.pricing_model || 'discount_from_onetime',
         slab_calculation_method: cfg.slab_calculation_method || 'single_slab',
         visits_count: cfg.visits_count !== undefined ? String(cfg.visits_count) : '1',
         validity_days: String(cfg.validity_days ?? activeVersion.validity_days ?? 30),
         schedule_interval: cfg.schedule_config?.interval || 'once',
         min_visit_charge: cfg.min_visit_charge !== undefined && cfg.min_visit_charge !== null ? String(cfg.min_visit_charge) : '',
+        min_billing_scope: cfg.min_billing_scope || 'per_visit',
+        amc_discount_pct: cfg.amc_discount_pct !== undefined && cfg.amc_discount_pct !== null ? String(cfg.amc_discount_pct) : '0',
         tax_display_mode: activeVersion.tax_display_mode || 'exclusive',
         effectiveFrom: activeVersion.effective_from ? String(activeVersion.effective_from).slice(0, 10) : '',
         effectiveTo: activeVersion.effective_to ? String(activeVersion.effective_to).slice(0, 10) : '',
@@ -245,6 +249,8 @@ export default function SolarPriceBookPanel({
             validity_days: Number(planForm.validity_days),
             schedule_config: { interval: planForm.schedule_interval },
             min_visit_charge: planForm.min_visit_charge === '' ? 0 : Number(planForm.min_visit_charge),
+            min_billing_scope: planForm.min_billing_scope || 'per_visit',
+            amc_discount_pct: planForm.amc_discount_pct === '' ? 0 : Number(planForm.amc_discount_pct),
           },
           slabs: slabs.map((s) => ({
             slab_label: s.slab_label || (s.max_panels ? `${s.min_panels}-${s.max_panels}` : `${s.min_panels}+`),
@@ -316,8 +322,8 @@ export default function SolarPriceBookPanel({
   return (
     <div className="space-y-6">
       <Card
-        title="Solar Price Book (Plan Type × Panel Slab)"
-        subtitle="Configure versioned solar plans, per-visit minimums, and panel slabs. No rates are pre-filled; published versions are immutable."
+        title="Solar Rate Card & Panel Slabs"
+        subtitle="Configure per-panel rates and minimum billing for Solar Cleaning plans. Published versions are locked for audit integrity."
         actions={
           canManageCatalogue && selectedEntityId ? (
             <Button variant="tonal" size="sm" icon="add" loading={createDraftMutation.isPending} onClick={() => createDraftMutation.mutate()}>
@@ -339,8 +345,8 @@ export default function SolarPriceBookPanel({
               }}
               className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
             >
-              <option value="packages">Solar AMC / Multi-Visit Packages</option>
-              <option value="services">Solar One-Time Service</option>
+              <option value="packages">Solar AMC &amp; Multi-Visit Plans</option>
+              <option value="services">Solar One-Time Cleaning Service</option>
             </select>
           </div>
           <div>
@@ -392,9 +398,10 @@ export default function SolarPriceBookPanel({
                   onChange={(e) => setPlanForm((f) => ({ ...f, plan_type: e.target.value }))}
                   className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm bg-white"
                 >
-                  <option value="one_time">one_time</option>
-                  <option value="6_month">6_month</option>
-                  <option value="12_month">12_month</option>
+                  <option value="one_time">One-Time Cleaning</option>
+                  <option value="6_month">6-Month AMC</option>
+                  <option value="12_month">12-Month Annual AMC</option>
+                  <option value="custom">Custom AMC Plan</option>
                 </select>
               </div>
               <div>
@@ -406,11 +413,28 @@ export default function SolarPriceBookPanel({
                   onChange={(e) => setPlanForm((f) => ({ ...f, pricing_model: e.target.value }))}
                   className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm bg-white"
                 >
-                  <option value="per_visit_panel">Per-Visit × Panel</option>
-                  <option value="annual_panel">Annual × Panel</option>
-                  <option value="negotiated_fixed">Negotiated Fixed AMC</option>
+                  <option value="discount_from_onetime">One-Time Rate × Visits − AMC Discount %</option>
+                  <option value="negotiated_fixed">Negotiated Fixed Contract</option>
+                  <option value="annual_panel">Legacy: Annual Panel Rate</option>
+                  <option value="per_visit_panel">Legacy: Per-Visit Panel Rate</option>
                 </select>
               </div>
+              {planForm.pricing_model === 'discount_from_onetime' && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">AMC Discount (%)</label>
+                  <input
+                    aria-label="AMC Discount Percentage"
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="0.5"
+                    disabled={isPublished}
+                    value={planForm.amc_discount_pct}
+                    onChange={(e) => setPlanForm((f) => ({ ...f, amc_discount_pct: e.target.value }))}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm bg-white"
+                  />
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-medium text-slate-600 mb-1">Slab Method</label>
                 <select
@@ -457,14 +481,18 @@ export default function SolarPriceBookPanel({
                   onChange={(e) => setPlanForm((f) => ({ ...f, schedule_interval: e.target.value }))}
                   className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm bg-white"
                 >
-                  <option value="once">once</option>
-                  <option value="monthly">monthly</option>
-                  <option value="quarterly">quarterly</option>
-                  <option value="fortnightly">fortnightly</option>
+                  <option value="once">One-Time</option>
+                  <option value="monthly">Monthly</option>
+                  <option value="quarterly">Quarterly</option>
+                  <option value="semi_annual">Half-Yearly</option>
+                  <option value="fortnightly">Fortnightly</option>
+                  <option value="custom">Custom Dates</option>
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">Per-Visit Minimum (₹)</label>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  {planForm.pricing_model === 'annual_panel' ? 'Contract Minimum Billing (₹)' : 'Per-Visit Minimum Billing (₹)'}
+                </label>
                 <input
                   aria-label="Per-Visit Minimum"
                   type="number"
@@ -786,13 +814,24 @@ export default function SolarPriceBookPanel({
           {quoteResult && (
             <div className="mt-4 p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-sm text-emerald-950 space-y-1">
               <p>
-                <strong>Total:</strong> ₹{quoteResult.totalAmount} (Base ₹{quoteResult.baseAmount}, Tax ₹{quoteResult.taxAmount}, Display: <code>{quoteResult.taxDisplayMode}</code>)
+                <strong>Final Total:</strong> ₹{quoteResult.totalAmount} (Pre-Tax ₹{quoteResult.baseAmount}, Tax ₹{quoteResult.taxAmount}, Display: <code>{quoteResult.taxDisplayMode}</code>)
               </p>
               {quoteResult.solarMeta && (
                 <p className="text-xs">
-                  Slab: <strong>{quoteResult.solarMeta.tierName}</strong> · Per Visit: ₹{quoteResult.solarMeta.perVisitAmount} × {quoteResult.solarMeta.visitCount} visits
-                  {quoteResult.solarMeta.minFloorApplied ? ' (Per-visit minimum applied)' : ''}
-                  {quoteResult.solarMeta.negotiatedQuote ? ` · Approved by ${quoteResult.solarMeta.negotiatedQuote.approver} (${quoteResult.solarMeta.negotiatedQuote.approverRole})` : ''}
+                  Slab: <strong>{quoteResult.solarMeta.tierName}</strong>
+                  {quoteResult.solarMeta.pricingModel === 'discount_from_onetime' ? (
+                    <>
+                      {' '}· One-Time: ₹{quoteResult.solarMeta.oneTimeAmount} (₹{quoteResult.solarMeta.oneTimeRate}/panel)
+                      {' '}× {quoteResult.solarMeta.visitCount} visits = ₹{quoteResult.solarMeta.amcBaseAmount}
+                      {quoteResult.solarMeta.amcDiscountPct > 0
+                        ? ` − ${quoteResult.solarMeta.amcDiscountPct}% AMC Discount (−₹${quoteResult.solarMeta.amcDiscountAmount})`
+                        : ''}
+                    </>
+                  ) : (
+                    <> · Per Visit: ₹{quoteResult.solarMeta.perVisitAmount} × {quoteResult.solarMeta.visitCount} visits</>
+                  )}
+                  {quoteResult.solarMeta.minFloorApplied ? ` · Min ₹${quoteResult.solarMeta.minBillingAmount} applied (${quoteResult.solarMeta.minBillingScope || 'per_visit'})` : ''}
+                  {quoteResult.solarMeta.negotiatedQuote ? ` · Negotiated (Approved by ${quoteResult.solarMeta.negotiatedQuote.approver})` : ''}
                 </p>
               )}
             </div>

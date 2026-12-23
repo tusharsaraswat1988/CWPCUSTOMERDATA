@@ -280,9 +280,10 @@ function createCatalogueEngine(store = createInMemoryCatalogueStore()) {
   };
 }
 
-const SOLAR_PLAN_TYPES = Object.freeze(['one_time', '6_month', '12_month']);
-const SOLAR_PRICING_MODELS = Object.freeze(['annual_panel', 'per_visit_panel', 'negotiated_fixed']);
+const SOLAR_PLAN_TYPES = Object.freeze(['one_time', '6_month', '12_month', 'custom']);
+const SOLAR_PRICING_MODELS = Object.freeze(['discount_from_onetime', 'annual_panel', 'per_visit_panel', 'negotiated_fixed']);
 const SOLAR_SLAB_CALCULATION_METHODS = Object.freeze(['single_slab', 'progressive']);
+const DEFAULT_SOLAR_AMC_DISCOUNT_PCT = Object.freeze({ one_time: 0, '6_month': 7.5, '12_month': 15, custom: 0 });
 
 function validateSolarPackageConfig(config) {
   if (!config || typeof config !== 'object' || Array.isArray(config)) {
@@ -339,6 +340,14 @@ function validateSolarPackageConfig(config) {
   const cityMinBilling = config.city_min_billing || config.cityMinBilling || null;
   const buMinBilling = config.bu_min_billing || config.buMinBilling || null;
   const allowCustomVisitCount = Boolean(config.allow_custom_visit_count ?? config.allowCustomVisitCount ?? false);
+  const amcDiscountRaw = config.amc_discount_pct ?? config.amcDiscountPct;
+  const amcDiscountPct = amcDiscountRaw !== undefined && amcDiscountRaw !== null && amcDiscountRaw !== ''
+    ? Number(amcDiscountRaw)
+    : (DEFAULT_SOLAR_AMC_DISCOUNT_PCT[planType] ?? 0);
+  if (!Number.isFinite(amcDiscountPct) || amcDiscountPct < 0 || amcDiscountPct > 100) {
+    throw createCatalogueError('Solar config_json.amc_discount_pct must be between 0 and 100', 400, 'INVALID_SOLAR_PLAN_CONFIG');
+  }
+  const minBillingScope = config.min_billing_scope === 'per_contract' ? 'per_contract' : 'per_visit';
 
   return {
     plan_type: planType,
@@ -348,6 +357,8 @@ function validateSolarPackageConfig(config) {
     validity_days: validityDays,
     schedule_config: scheduleCfg,
     min_visit_charge: minVisitCharge,
+    min_billing_scope: minBillingScope,
+    amc_discount_pct: amcDiscountPct,
     ...(minAnnualCharge !== null ? { min_annual_charge: minAnnualCharge } : {}),
     ...(cityMinBilling && typeof cityMinBilling === 'object' ? { city_min_billing: cityMinBilling } : {}),
     ...(buMinBilling && typeof buMinBilling === 'object' ? { bu_min_billing: buMinBilling } : {}),

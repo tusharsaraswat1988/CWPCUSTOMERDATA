@@ -128,7 +128,9 @@ function createSolarContractLifecycleService({ db = defaultDb } = {}) {
       }
 
       const effStart = startDate || operationalCalendarService.formatIstDate();
-      const validityDays = Number(quote.quote_snapshot?.solarMeta?.planType === '6_month' ? 180 : 365);
+      const planType = quote.quote_snapshot?.solarMeta?.planType || null;
+      const defaultValidityDays = planType === 'one_time' ? 30 : (planType === '6_month' ? 180 : 365);
+      const validityDays = Number(defaultValidityDays);
       const effEnd = endDate || addDaysYmd(effStart, validityDays);
       const contractNumber = `SOL-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
 
@@ -259,8 +261,8 @@ function createSolarContractLifecycleService({ db = defaultDb } = {}) {
       }
 
       const plannedVisits = Math.max(1, Number(contract.planned_visits || contract.commercial_snapshot?.visitCount || 1));
-      const startYmd = String(contract.start_date instanceof Date ? contract.start_date.toISOString().slice(0, 10) : contract.start_date).slice(0, 10);
-      const endYmd = String(contract.end_date instanceof Date ? contract.end_date.toISOString().slice(0, 10) : contract.end_date).slice(0, 10);
+      const startYmd = toIstDateStr(contract.start_date);
+      const endYmd = toIstDateStr(contract.end_date);
 
       // Issue entitlement account idempotently
       let entAcc = (await client.query(
@@ -838,7 +840,7 @@ function createSolarContractLifecycleService({ db = defaultDb } = {}) {
     return db.withTransaction(async (client) => {
       const c = (await client.query(`SELECT * FROM public.contracts WHERE id = $1 FOR UPDATE`, [contractId])).rows[0];
       if (!c) throw createSolarLifecycleError('Contract not found', 404, 'CONTRACT_NOT_FOUND');
-      const endYmd = String(c.end_date instanceof Date ? c.end_date.toISOString().slice(0, 10) : c.end_date).slice(0, 10);
+      const endYmd = toIstDateStr(c.end_date);
       if (['active', 'visits_due'].includes(c.status) && endYmd < asOfDate) {
         const upd = (await client.query(
           `UPDATE public.contracts SET status = 'expired', updated_by = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $1 RETURNING *`,
@@ -855,6 +857,162 @@ function createSolarContractLifecycleService({ db = defaultDb } = {}) {
     });
   }
 
+  /**
+   * Books/schedules a visit against an existing active Solar AMC contract without creating a second AMC or charging again.
+   * Enforces remaining_qty > 0 and prevents over-scheduling beyond purchased_qty.
+   */
+  async function bookExistingContractVisit({
+    contractId,
+    scheduledDate = operationalCalendarService.formatIstDate(),
+    scheduledTime = null,
+    assignedStaffId = null,
+    notes = null,
+    actor = 'admin',
+    assertScope = null
+  }) {
+    return db.withTransaction(async (client) => {
+      const c = (await client.query(`SELECT * FROM public.contracts WHERE id = $1 FOR UPDATE`, [contractId])).rows[0];
+      if (!c) throw createSolarLifecycleError('Contract not found', 404, 'CONTRACT_NOT_FOUND');
+      if (c.contract_type !== 'solar_amc') {
+        throw createSolarLifecycleError('Only solar_amc contracts support solar visit booking', 400, 'NOT_SOLAR_CONTRACT');
+      }
+      if (typeof assertScope === 'function') assertScope(c);
+      if (!['active', 'visits_due'].includes(c.status)) {
+        throw createSolarLifecycleError(`Cannot book visit against contract in status '${c.status}'`, 409, 'INVALID_CONTRACT_STATUS');
+      }
+
+      const endYmd = toIstDateStr(c.end_date);
+      const targetDate = String(scheduledDate).slice(0, 10);
+      if (endYmd && targetDate > endYmd) {
+        throw createSolarLifecycleError(`Scheduled date ${targetDate} exceeds contract end date ${endYmd}`, 409, 'CONTRACT_EXPIRED_FOR_DATE');
+      }
+
+      const acc = (await client.query(
+        `SELECT * FROM public.entitlement_accounts WHERE contract_id = $1 AND entitlement_kind = 'solar_visit' AND status = 'active' LIMIT 1 FOR UPDATE`,
+        [c.id]
+      )).rows[0];
+      if (!acc || Number(acc.remaining_qty) < 1) {
+        throw createSolarLifecycleError('No remaining visit entitlements on this Solar AMC contract', 409, 'ENTITLEMENT_EXHAUSTED');
+      }
+
+      const occStats = (await client.query(
+        `SELECT COUNT(*)::int AS active_cnt, COALESCE(MAX(contract_visit_number), 0)::int AS max_num
+         FROM public.work_occurrences
+         WHERE contract_id = $1 AND work_status <> 'cancelled'`,
+        [c.id]
+      )).rows[0];
+      if (Number(occStats.active_cnt) >= Number(acc.purchased_qty)) {
+        throw createSolarLifecycleError(
+          `All ${acc.purchased_qty} included visits are already scheduled or completed for this contract`,
+          409,
+          'ALL_VISITS_ALREADY_SCHEDULED'
+        );
+      }
+
+      const visitNum = Number(occStats.max_num) + 1;
+      const vIns = (await client.query(
+        `INSERT INTO public.work_occurrences (
+           booking_id, contract_id, contract_visit_number, customer_id,
+           solar_installation_id, entitlement_account_id,
+           business_unit_id, city_id, zone_id,
+           scheduled_date, scheduled_time, assigned_staff_id, work_status, outcome_notes
+         ) VALUES (
+           NULL, $1, $2, $3,
+           $4, $5,
+           $6, $7, $8,
+           $9::date, $10::time, $11, $12, $13
+         ) RETURNING *`,
+        [
+          c.id,
+          visitNum,
+          c.customer_id,
+          c.asset_id || null,
+          acc.id,
+          c.business_unit_id || null,
+          c.city_id || null,
+          c.zone_id || null,
+          targetDate,
+          scheduledTime || null,
+          assignedStaffId || null,
+          assignedStaffId ? 'assigned' : 'unassigned',
+          notes ? String(notes).trim() : null
+        ]
+      )).rows[0];
+
+      const nextRes = await client.query(
+        `SELECT MIN(scheduled_date) AS next_dt FROM public.work_occurrences
+         WHERE contract_id = $1 AND work_status IN ('unassigned', 'assigned', 'rescheduled')`,
+        [c.id]
+      );
+      await client.query(
+        `UPDATE public.contracts SET next_visit_date = $2, updated_by = $3, updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+        [c.id, nextRes.rows[0]?.next_dt || null, actor]
+      );
+
+      await client.query(
+        `INSERT INTO public.contract_events (
+           contract_id, event_type, from_status, to_status, actor, reason, metadata
+         ) VALUES ($1, 'visit_booked_against_amc', $2, $2, $3, $4, $5::jsonb)`,
+        [c.id, c.status, actor, notes || `Booked visit #${visitNum} against active AMC`, JSON.stringify({ workOccurrenceId: vIns.id, scheduledDate: targetDate })]
+      );
+
+      return { visit: vIns, contract: c, remainingEntitlements: Number(acc.remaining_qty) };
+    });
+  }
+
+  /**
+   * Renews a Solar AMC contract from an accepted/quoted solar_quotes row while preserving the prior contract snapshot.
+   */
+  async function renewSolarContract({
+    contractId,
+    quoteId,
+    startDate = null,
+    endDate = null,
+    billingFrequency = 'annual',
+    serviceFrequency = 'quarterly',
+    billingModel = 'advance',
+    idempotencyKey = null,
+    actor = 'admin',
+    assertScope = null
+  }) {
+    const oldContract = (await db.query(`SELECT * FROM public.contracts WHERE id = $1 LIMIT 1`, [contractId])).rows[0];
+    if (!oldContract) throw createSolarLifecycleError('Contract not found', 404, 'CONTRACT_NOT_FOUND');
+    if (typeof assertScope === 'function') assertScope(oldContract);
+    if (!['active', 'completed', 'expired', 'renewal_pending'].includes(oldContract.status)) {
+      throw createSolarLifecycleError(`Cannot renew contract in status '${oldContract.status}'`, 409, 'INVALID_CONTRACT_STATUS');
+    }
+
+    const created = await createContractFromQuote({
+      quoteId,
+      startDate: startDate || addDaysYmd(toIstDateStr(oldContract.end_date), 1),
+      endDate,
+      billingFrequency,
+      serviceFrequency,
+      billingModel,
+      idempotencyKey: idempotencyKey || `renew:${oldContract.id}:${quoteId}`,
+      actor,
+      assertScope
+    });
+
+    await db.withTransaction(async (client) => {
+      await client.query(
+        `UPDATE public.contracts SET parent_contract_id = $2, version_number = $3 WHERE id = $1`,
+        [created.contract.id, oldContract.id, Number(oldContract.version_number || 1) + 1]
+      );
+      await client.query(
+        `UPDATE public.contracts SET status = 'renewed', renewed_to_contract_id = $2, updated_by = $3, updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+        [oldContract.id, created.contract.id, actor]
+      );
+      await client.query(
+        `INSERT INTO public.contract_events (contract_id, event_type, from_status, to_status, actor, reason, metadata)
+         VALUES ($1, 'renewed', $2, 'renewed', $3, $4, $5::jsonb)`,
+        [oldContract.id, oldContract.status, actor, `Renewed to ${created.contract.contract_number}`, JSON.stringify({ renewedToContractId: created.contract.id })]
+      );
+    });
+
+    return { previousContractId: oldContract.id, renewedContract: { ...created.contract, parent_contract_id: oldContract.id } };
+  }
+
   return {
     SOLAR_CONTRACT_TRANSITIONS,
     createSolarLifecycleError,
@@ -865,7 +1023,9 @@ function createSolarContractLifecycleService({ db = defaultDb } = {}) {
     cancelVisit,
     markVisitOutcome,
     completeVisit,
-    evaluateExpiry
+    evaluateExpiry,
+    bookExistingContractVisit,
+    renewSolarContract
   };
 }
 

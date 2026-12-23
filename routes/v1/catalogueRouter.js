@@ -524,6 +524,9 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
     const negotiatedQuoteInput = body.negotiatedQuote
       ? { amount: body.negotiatedQuote.amount, reason: body.negotiatedQuote.reason }
       : null;
+    const amcDiscountInput = body.amcDiscount
+      ? { pct: body.amcDiscount.pct, reason: body.amcDiscount.reason }
+      : null;
 
     let resolvedCustomerId = body.customerId || null;
     let resolvedSolarInstallationId = body.solarInstallationId || null;
@@ -601,6 +604,7 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
       solarSlabs,
       planConfig: pkgVer?.config || pkgVer?.config_json || svcVer?.config || svcVer?.config_json || null,
       negotiatedQuote: negotiatedQuoteInput,
+      amcDiscount: amcDiscountInput,
       allowedApproverRoles,
       priceBookEnforced,
       customerId: resolvedCustomerId,
@@ -630,6 +634,18 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
           String(body.packageVersionId || body.serviceVersionId || 'quote'),
           String(quote.solarMeta.negotiatedQuote.approver || actorName),
           JSON.stringify({ ...quote.solarMeta.negotiatedQuote, panelCount: resolvedPanelCount, totalAmount: quote.totalAmount })
+        ]
+      ).catch(() => {});
+    }
+    if (usePg && quote.solarMeta && quote.solarMeta.discountAudit) {
+      await db.query(
+        `INSERT INTO public.audit_logs (entity_type, entity_id, action, changed_by, before_state, after_state)
+         VALUES ('pricing_quote', $1, 'v1.pricing.amc_discount_override', $2, $3::jsonb, $4::jsonb)`,
+        [
+          String(body.packageVersionId || body.serviceVersionId || 'quote'),
+          String(quote.solarMeta.discountAudit.approver || actorName),
+          JSON.stringify({ discountPct: quote.solarMeta.discountAudit.previousDiscountPct }),
+          JSON.stringify({ ...quote.solarMeta.discountAudit, panelCount: resolvedPanelCount, totalAmount: quote.totalAmount })
         ]
       ).catch(() => {});
     }

@@ -127,7 +127,21 @@ export default function SolarContractsVisitsTab({ canManageContracts = false }) 
                     </td>
                     <td className="py-2 pr-3">{q.panel_count_snapshot}</td>
                     <td className="py-2 pr-3 text-xs">
-                      {q.pricing_model} · {q.visit_count} visits
+                      {(() => {
+                        const sm = q.quote_snapshot?.solarMeta;
+                        if (q.pricing_model === 'negotiated_fixed' || sm?.requiresNegotiatedQuote) {
+                          return <span className="text-amber-700 font-medium">Negotiated Fixed · {q.visit_count} visits</span>;
+                        }
+                        if (sm?.pricingModel === 'discount_from_onetime') {
+                          return (
+                            <span>
+                              One-Time {formatCurrency(sm.oneTimeAmount)} × {q.visit_count}
+                              {sm.amcDiscountPct > 0 ? ` (−${sm.amcDiscountPct}% / −${formatCurrency(sm.amcDiscountAmount)})` : ''}
+                            </span>
+                          );
+                        }
+                        return <span>Standard ({q.pricing_model}) · {q.visit_count} visits</span>;
+                      })()}
                     </td>
                     <td className="py-2 pr-3 font-medium">{formatCurrency(q.total_amount)}</td>
                     <td className="py-2 pr-3">

@@ -81,8 +81,9 @@ function calculateSolarPrice({ panelCount, tiers = [], mode = 'single_slab', isA
   };
 }
 
-const SOLAR_PRICING_MODELS = Object.freeze(['annual_panel', 'per_visit_panel', 'negotiated_fixed']);
+const SOLAR_PRICING_MODELS = Object.freeze(['discount_from_onetime', 'annual_panel', 'per_visit_panel', 'negotiated_fixed']);
 const SOLAR_SLAB_CALCULATION_METHODS = Object.freeze(['single_slab', 'progressive']);
+const DEFAULT_AMC_DISCOUNT_PCT = Object.freeze({ one_time: 0, '6_month': 7.5, '12_month': 15, custom: 0 });
 
 function resolveScopedSolarMinBilling({ planConfig = null, pricingModel = 'per_visit_panel', cityId = null, businessUnitId = null, versionPricing = null } = {}) {
   const cfg = planConfig || {};
@@ -144,6 +145,7 @@ function calculateSolarPlanPrice({
   businessUnitId = null,
   versionPricing = null,
   negotiatedQuote = null,
+  amcDiscount = null,
   actorScope = null,
   allowedApproverRoles = ['superadmin'],
 } = {}) {
@@ -307,6 +309,81 @@ function calculateSolarPlanPrice({
     versionPricing
   }));
 
+  if (resolvedModel === 'discount_from_onetime') {
+    const planType = planConfig?.plan_type || planConfig?.planType || 'one_time';
+    const minBillingScope = planConfig?.min_billing_scope === 'per_contract' ? 'per_contract' : 'per_visit';
+    const defaultDiscountPct = Number(planConfig?.amc_discount_pct ?? planConfig?.amcDiscountPct ?? DEFAULT_AMC_DISCOUNT_PCT[planType] ?? 0);
+    let effectiveDiscountPct = defaultDiscountPct;
+    let discountAudit = null;
+
+    if (amcDiscount && amcDiscount.pct !== undefined && amcDiscount.pct !== null && amcDiscount.pct !== '') {
+      const requestedPct = Number(amcDiscount.pct);
+      if (!Number.isFinite(requestedPct) || requestedPct < 0 || requestedPct > 100) {
+        throw createPricingError('AMC discount percentage must be between 0 and 100', 400, 'INVALID_AMC_DISCOUNT');
+      }
+      const maxAllowedWithoutApproval = Number(planConfig?.max_discount_pct ?? defaultDiscountPct);
+      if (requestedPct > maxAllowedWithoutApproval) {
+        const sessionRole = String((actorScope && actorScope.role) || '').trim();
+        const allowedRoles = Array.isArray(allowedApproverRoles) && allowedApproverRoles.length > 0
+          ? allowedApproverRoles
+          : ['superadmin'];
+        if (!actorScope || (!actorScope.isSuperadmin && !allowedRoles.includes(sessionRole))) {
+          throw createPricingError(
+            `Role '${sessionRole || 'unknown'}' is not authorized to approve AMC discount ${requestedPct}% above ${maxAllowedWithoutApproval}%`,
+            403,
+            'AMC_DISCOUNT_FORBIDDEN'
+          );
+        }
+        const reason = String(amcDiscount.reason || '').trim();
+        if (!reason) {
+          throw createPricingError('Custom AMC discount above standard default requires an approval reason', 400, 'AMC_DISCOUNT_REASON_REQUIRED');
+        }
+      }
+      effectiveDiscountPct = requestedPct;
+      discountAudit = {
+        previousDiscountPct: defaultDiscountPct,
+        newDiscountPct: requestedPct,
+        reason: String(amcDiscount.reason || 'Custom plan discount').trim(),
+        approver: (actorScope && (actorScope.username || actorScope.actorId || actorScope.id)) || 'admin',
+        approverRole: (actorScope && actorScope.role) || (actorScope?.isSuperadmin ? 'superadmin' : null),
+        timestamp: new Date().toISOString()
+      };
+    }
+
+    const oneTimeMinApplied = minBillingScope === 'per_visit' && rawAmount < minBillingAmount;
+    const oneTimeAmount = minBillingScope === 'per_visit' ? round2(Math.max(rawAmount, minBillingAmount)) : round2(rawAmount);
+    const amcBaseAmount = round2(oneTimeAmount * visits);
+    const amcDiscountAmount = round2(amcBaseAmount * (effectiveDiscountPct / 100));
+    const discountedTotal = round2(amcBaseAmount - amcDiscountAmount);
+    const contractMinApplied = minBillingScope === 'per_contract' && discountedTotal < minBillingAmount;
+    const baseAmount = minBillingScope === 'per_contract' ? round2(Math.max(discountedTotal, minBillingAmount)) : discountedTotal;
+
+    return {
+      pricingModel: 'discount_from_onetime',
+      slabCalculationMethod: resolvedMethod,
+      baseAmount,
+      rawBaseBeforeMin: amcBaseAmount,
+      oneTimeRate: resolvedMethod === 'single_slab' ? Number(matched.per_panel_rate) : null,
+      oneTimeAmount,
+      rawOneTimeAmount: round2(rawAmount),
+      amcBaseAmount,
+      amcDiscountPct: effectiveDiscountPct,
+      amcDiscountAmount,
+      discountAudit,
+      minBillingScope,
+      perVisitAmount: round2(baseAmount / visits),
+      perPanelRate: resolvedMethod === 'single_slab' ? Number(matched.per_panel_rate) : null,
+      visitCount: visits,
+      minBillingAmount,
+      minFloorApplied: oneTimeMinApplied || contractMinApplied,
+      tierName: matched.slab_label || null,
+      slabBreakdown,
+      planType,
+      requiresNegotiatedQuote: false,
+      negotiatedQuote: null
+    };
+  }
+
   if (resolvedModel === 'annual_panel') {
     const baseAmount = round2(Math.max(rawAmount, minBillingAmount));
     return {
@@ -386,6 +463,7 @@ function calculateQuote({
   solarSlabs = null, // B2a versioned slabs (preferred when provided)
   planConfig = null,
   negotiatedQuote = null,
+  amcDiscount = null,
   allowedApproverRoles = ['superadmin'],
   priceBookEnforced = false,
   customerId = null,
@@ -441,6 +519,7 @@ function calculateQuote({
         businessUnitId,
         versionPricing: primary.pricing || null,
         negotiatedQuote,
+        amcDiscount,
         actorScope,
         allowedApproverRoles
       });
@@ -623,6 +702,7 @@ function calculateQuote({
 module.exports = {
   SOLAR_PRICING_MODELS,
   SOLAR_SLAB_CALCULATION_METHODS,
+  DEFAULT_AMC_DISCOUNT_PCT,
   createPricingError,
   calculateSolarPrice,
   calculateSolarPlanPrice,

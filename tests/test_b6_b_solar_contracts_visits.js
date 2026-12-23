@@ -80,8 +80,8 @@ async function run() {
   const staffB = staffRows[1];
 
   // Create 2 temporary service_locations + 2 solar_installations for multi-site testing
-  const loc1 = (await db.query(`INSERT INTO public.service_locations (customer_id, label, address_text) VALUES ($1, 'Site A', 'Roof A') RETURNING id`, [cust.id])).rows[0];
-  const loc2 = (await db.query(`INSERT INTO public.service_locations (customer_id, label, address_text) VALUES ($1, 'Site B', 'Roof B') RETURNING id`, [cust.id])).rows[0];
+  const loc1 = (await db.query(`INSERT INTO public.service_locations (customer_id, label, address_text, is_primary) VALUES ($1, 'Site A', 'Roof A', FALSE) RETURNING id`, [cust.id])).rows[0];
+  const loc2 = (await db.query(`INSERT INTO public.service_locations (customer_id, label, address_text, is_primary) VALUES ($1, 'Site B', 'Roof B', FALSE) RETURNING id`, [cust.id])).rows[0];
   const site1 = (await db.query(`INSERT INTO public.solar_installations (customer_id, location_id, panel_count, site_label) VALUES ($1, $2, 10, 'Site A') RETURNING *`, [cust.id, loc1.id])).rows[0];
   const site2 = (await db.query(`INSERT INTO public.solar_installations (customer_id, location_id, panel_count, site_label) VALUES ($1, $2, 20, 'Site B') RETURNING *`, [cust.id, loc2.id])).rows[0];
 

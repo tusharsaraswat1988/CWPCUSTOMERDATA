@@ -264,6 +264,10 @@ export default function BookingsPage() {
 
   const [createOpen, setCreateOpen] = useState(false);
   const [customerSearch, setCustomerSearch] = useState('');
+  const [addingSolarSite, setAddingSolarSite] = useState(false);
+  const [newSolarSiteForm, setNewSolarSiteForm] = useState({ siteLabel: '', panelCount: '', kwLoad: '' });
+  const [solarQuotePreview, setSolarQuotePreview] = useState(null);
+  const [solarQuoteError, setSolarQuoteError] = useState(null);
   const [createForm, setCreateForm] = useState({
     customerId: '',
     assetType: 'vehicle',
@@ -278,6 +282,12 @@ export default function BookingsPage() {
     startDate: formatIstDate(),
     endDate: '',
     notes: '',
+    solarBookingMode: 'new_purchase',
+    solarContractId: '',
+    solarPlanTarget: '',
+    solarVisitsCount: '1',
+    solarFrequency: 'quarterly',
+    solarCustomDates: '',
   });
 
   // Primary Data Queries
@@ -337,6 +347,12 @@ export default function BookingsPage() {
     queryKey: ['customer-profile', createForm.customerId],
     queryFn: () => restRequest(`/api/v1/crm/customers/${encodeURIComponent(createForm.customerId)}/profile`),
     enabled: canReadCustomers && createOpen && Boolean(createForm.customerId),
+  });
+
+  const customerSolarContractsQuery = useQuery({
+    queryKey: ['customer-solar-contracts', createForm.customerId],
+    queryFn: () => restRequest(`/api/v1/contracts?contractType=solar_amc&customerId=${encodeURIComponent(createForm.customerId)}`),
+    enabled: createOpen && createForm.assetType === 'solar' && Boolean(createForm.customerId),
   });
 
   const selectedCustomerProfileQuery = useQuery({
@@ -725,6 +741,87 @@ export default function BookingsPage() {
     onError: (err) => toast.error(err?.message || 'Failed to reschedule job'),
   });
 
+  const addSolarSiteMutation = useMutation({
+    mutationFn: (body) => restRequest('/api/v1/crm/solar-installations', { method: 'POST', body }),
+    onSuccess: (res) => {
+      toast.success('Solar installation added.');
+      setAddingSolarSite(false);
+      setNewSolarSiteForm({ siteLabel: '', panelCount: '', kwLoad: '' });
+      queryClient.invalidateQueries({ queryKey: ['customer-profile', createForm.customerId] });
+      const newId = res?.solarInstallation?.id;
+      if (newId) setCreateForm((f) => ({ ...f, solarId: newId }));
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to add solar installation'),
+  });
+
+  const solarBookingMutation = useMutation({
+    mutationFn: async (params) => {
+      if (params.solarBookingMode === 'existing_amc') {
+        return restRequest(`/api/v1/contracts/${encodeURIComponent(params.solarContractId)}/solar-book-visit`, {
+          method: 'POST',
+          body: {
+            scheduledDate: params.startDate,
+            notes: params.notes || undefined,
+          },
+        });
+      }
+      const quoteRes = await restRequest('/api/v1/catalogue/pricing/quote', {
+        method: 'POST',
+        body: {
+          ...(params.targetKind === 'package'
+            ? { packageVersionId: params.versionId }
+            : { serviceVersionId: params.versionId }),
+          customerId: params.customerId,
+          solarInstallationId: params.solarId,
+          visitCount: Number(params.visitsCount || 1),
+          saveQuote: true,
+        },
+      });
+      const savedQuoteId = quoteRes?.savedQuote?.id;
+      if (!savedQuoteId) throw new Error('Failed to save Solar quote.');
+      const contractRes = await restRequest('/api/v1/contracts/solar/from-quote', {
+        method: 'POST',
+        body: {
+          quoteId: savedQuoteId,
+          startDate: params.startDate,
+          serviceFrequency: params.frequency,
+          billingModel: 'advance',
+        },
+      });
+      const contractId = contractRes?.contract?.id;
+      if (!contractId) throw new Error('Failed to create Solar contract.');
+      const customDatesList = params.frequency === 'custom' && params.customDates
+        ? String(params.customDates).split(',').map((d) => d.trim()).filter(Boolean)
+        : null;
+      return restRequest(`/api/v1/contracts/${encodeURIComponent(contractId)}/solar-activate`, {
+        method: 'POST',
+        body: {
+          issueAdvanceInvoice: true,
+          ...(customDatesList && customDatesList.length > 0 ? { customVisitDates: customDatesList } : {}),
+        },
+      });
+    },
+    onSuccess: () => {
+      setCreateError(null);
+      toast.success(
+        createForm.solarBookingMode === 'existing_amc'
+          ? 'Visit scheduled against active Solar AMC contract.'
+          : 'Solar contract created, entitlements issued & visits scheduled.'
+      );
+      queryClient.invalidateQueries({ queryKey: ['bookings'] });
+      queryClient.invalidateQueries({ queryKey: ['solarContracts'] });
+      queryClient.invalidateQueries({ queryKey: ['solarVisits'] });
+      queryClient.invalidateQueries({ queryKey: ['solarQuotes'] });
+      queryClient.invalidateQueries({ queryKey: ['customer-solar-contracts', createForm.customerId] });
+      setCreateOpen(false);
+    },
+    onError: (err) => {
+      const msg = err?.message || 'Failed to complete Solar booking';
+      setCreateError(msg);
+      toast.error(msg);
+    },
+  });
+
   const createBookingMutation = useMutation({
     mutationFn: (body) => restRequest('/api/v1/bookings/legacy-create', { method: 'POST', body }),
     onSuccess: () => {
@@ -836,10 +933,37 @@ export default function BookingsPage() {
   const handleSubmitCreateBooking = (e) => {
     e.preventDefault();
     if (!createForm.customerId) return toast.error('Select a customer');
+    if (createForm.assetType === 'solar') {
+      if (!createForm.solarId) return toast.error('Select a solar installation');
+      if (!createForm.locationId) return toast.error('Select a service location');
+      if (createForm.solarBookingMode === 'existing_amc') {
+        if (!createForm.solarContractId) return toast.error('Select an active Solar AMC contract');
+        solarBookingMutation.mutate({
+          solarBookingMode: 'existing_amc',
+          solarContractId: createForm.solarContractId,
+          startDate: createForm.startDate || formatIstDate(),
+          notes: createForm.notes || '',
+        });
+        return;
+      }
+      if (!createForm.solarPlanTarget) return toast.error('Select a published Solar plan or service');
+      const [targetKind, versionId] = String(createForm.solarPlanTarget).split(':');
+      solarBookingMutation.mutate({
+        solarBookingMode: 'new_purchase',
+        targetKind,
+        versionId,
+        customerId: createForm.customerId,
+        solarId: createForm.solarId,
+        visitsCount: createForm.solarVisitsCount || '1',
+        frequency: createForm.solarFrequency || 'quarterly',
+        customDates: createForm.solarCustomDates || '',
+        startDate: createForm.startDate || formatIstDate(),
+      });
+      return;
+    }
     if (createForm.mode === 'package' && !createForm.packageId) return toast.error('Select a package');
     if (createForm.mode === 'service' && !createForm.serviceId) return toast.error('Select a service');
     if (createForm.assetType === 'vehicle' && !createForm.vehicleId) return toast.error('Select a vehicle asset');
-    if (createForm.assetType === 'solar' && !createForm.solarId) return toast.error('Select a solar installation');
     if (!createForm.locationId) return toast.error('Select a service location');
 
     const selectedCreatePkg = createForm.mode === 'package'
@@ -2861,8 +2985,14 @@ export default function BookingsPage() {
         footer={
           <>
             <Button variant="secondary" onClick={() => setCreateOpen(false)}>Cancel</Button>
-            <Button variant="primary" loading={createBookingMutation.isPending} onClick={handleSubmitCreateBooking}>
-              Create Booking
+            <Button
+              variant="primary"
+              loading={createForm.assetType === 'solar' ? solarBookingMutation.isPending : createBookingMutation.isPending}
+              onClick={handleSubmitCreateBooking}
+            >
+              {createForm.assetType === 'solar'
+                ? (createForm.solarBookingMode === 'existing_amc' ? 'Schedule AMC Visit' : 'Confirm Solar Purchase')
+                : 'Create Booking'}
             </Button>
           </>
         }
@@ -2913,6 +3043,8 @@ export default function BookingsPage() {
               ]}
               onChange={(e) => {
                 const nextAsset = e.target.value;
+                setSolarQuotePreview(null);
+                setSolarQuoteError(null);
                 setCreateForm((f) => ({
                   ...f,
                   assetType: nextAsset,
@@ -2920,20 +3052,38 @@ export default function BookingsPage() {
                   solarId: '',
                   packageId: '',
                   serviceId: '',
+                  solarPlanTarget: '',
+                  solarContractId: '',
                   frequency: nextAsset === 'solar' ? 'quarterly' : 'monthly',
                   endDate: '',
                 }));
               }}
             />
-            <Select
-              label="Catalog Mode"
-              value={createForm.mode}
-              options={[
-                { value: 'package', label: 'Package (From Catalog)' },
-                { value: 'service', label: 'Single Service' },
-              ]}
-              onChange={(e) => setCreateForm((f) => ({ ...f, mode: e.target.value, packageId: '', serviceId: '' }))}
-            />
+            {createForm.assetType === 'solar' ? (
+              <Select
+                label="Solar Booking Mode"
+                value={createForm.solarBookingMode}
+                options={[
+                  { value: 'new_purchase', label: 'New Solar Purchase / AMC' },
+                  { value: 'existing_amc', label: 'Visit Against Existing AMC' },
+                ]}
+                onChange={(e) => {
+                  setSolarQuotePreview(null);
+                  setSolarQuoteError(null);
+                  setCreateForm((f) => ({ ...f, solarBookingMode: e.target.value, solarContractId: '' }));
+                }}
+              />
+            ) : (
+              <Select
+                label="Catalog Mode"
+                value={createForm.mode}
+                options={[
+                  { value: 'package', label: 'Package (From Catalog)' },
+                  { value: 'service', label: 'Single Service' },
+                ]}
+                onChange={(e) => setCreateForm((f) => ({ ...f, mode: e.target.value, packageId: '', serviceId: '' }))}
+              />
+            )}
           </div>
 
           {createForm.customerId && customerAssets ? (
@@ -2960,26 +3110,92 @@ export default function BookingsPage() {
                   }}
                 />
               ) : (
-                <Select
-                  label="Customer Solar System"
-                  required
-                  value={createForm.solarId}
-                  options={[
-                    { value: '', label: 'Select solar installation…' },
-                    ...(customerAssets.solarInstallations || []).map((s) => ({
-                      value: s.id,
-                      label: `${s.panel_count} panels (${s.kw_load || '?'} kW)`,
-                    })),
-                  ]}
-                  onChange={(e) => {
-                    const sol = (customerAssets.solarInstallations || []).find((s) => String(s.id) === String(e.target.value));
-                    setCreateForm((f) => ({
-                      ...f,
-                      solarId: e.target.value,
-                      locationId: f.locationId || sol?.location_id || '',
-                    }));
-                  }}
-                />
+                <div className="space-y-2">
+                  <Select
+                    label="Customer Solar System"
+                    required
+                    value={createForm.solarId}
+                    options={[
+                      {
+                        value: '',
+                        label: (customerAssets.solarInstallations || []).length
+                          ? 'Select solar installation…'
+                          : 'No solar installations — add one below',
+                      },
+                      ...(customerAssets.solarInstallations || []).map((s) => ({
+                        value: s.id,
+                        label: `${s.site_label || 'Solar Site'} · ${s.panel_count} panels${s.kw_load ? ` (${s.kw_load} kW)` : ''}`,
+                      })),
+                    ]}
+                    onChange={(e) => {
+                      const sol = (customerAssets.solarInstallations || []).find((s) => String(s.id) === String(e.target.value));
+                      setSolarQuotePreview(null);
+                      setCreateForm((f) => ({
+                        ...f,
+                        solarId: e.target.value,
+                        locationId: f.locationId || sol?.location_id || '',
+                      }));
+                    }}
+                  />
+                  {!addingSolarSite ? (
+                    <button
+                      type="button"
+                      className="text-xs font-medium text-sky-700 hover:text-sky-800"
+                      onClick={() => setAddingSolarSite(true)}
+                    >
+                      + Add Solar Installation for Customer
+                    </button>
+                  ) : (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                      <div className="grid grid-cols-3 gap-2">
+                        <Input
+                          label="Site Label"
+                          placeholder="Rooftop"
+                          value={newSolarSiteForm.siteLabel}
+                          onChange={(e) => setNewSolarSiteForm((s) => ({ ...s, siteLabel: e.target.value }))}
+                        />
+                        <Input
+                          label="Panel Count *"
+                          type="number"
+                          min="1"
+                          value={newSolarSiteForm.panelCount}
+                          onChange={(e) => setNewSolarSiteForm((s) => ({ ...s, panelCount: e.target.value }))}
+                        />
+                        <Input
+                          label="kW Load"
+                          type="number"
+                          step="0.1"
+                          value={newSolarSiteForm.kwLoad}
+                          onChange={(e) => setNewSolarSiteForm((s) => ({ ...s, kwLoad: e.target.value }))}
+                        />
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="primary"
+                          loading={addSolarSiteMutation.isPending}
+                          onClick={() => {
+                            const pc = Number(newSolarSiteForm.panelCount);
+                            if (!Number.isInteger(pc) || pc <= 0) return toast.error('Panel count must be a positive integer.');
+                            addSolarSiteMutation.mutate({
+                              customerId: createForm.customerId,
+                              locationId: createForm.locationId || customerAssets.addresses?.[0]?.id || undefined,
+                              siteLabel: newSolarSiteForm.siteLabel.trim() || 'Solar Rooftop',
+                              panelCount: pc,
+                              kwLoad: newSolarSiteForm.kwLoad ? Number(newSolarSiteForm.kwLoad) : undefined,
+                            });
+                          }}
+                        >
+                          Save Solar Site
+                        </Button>
+                        <Button type="button" size="xs" variant="ghost" onClick={() => setAddingSolarSite(false)}>
+                          Cancel
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </div>
               )}
 
               <Select
@@ -3000,6 +3216,199 @@ export default function BookingsPage() {
 
           {(() => {
             const isSolarAsset = createForm.assetType === 'solar';
+            if (isSolarAsset) {
+              const selectedSolar = (customerAssets?.solarInstallations || []).find(
+                (s) => String(s.id) === String(createForm.solarId)
+              );
+              const activeSolarContracts = (customerSolarContractsQuery.data?.contracts || []).filter(
+                (c) => ['active', 'visits_due'].includes(c.status) && Number(c.remaining_visits ?? c.planned_visits ?? 1) > 0
+              );
+              if (createForm.solarBookingMode === 'existing_amc') {
+                return (
+                  <div className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5">
+                    <Select
+                      label="Active Solar AMC Contract"
+                      required
+                      value={createForm.solarContractId}
+                      options={[
+                        {
+                          value: '',
+                          label: activeSolarContracts.length
+                            ? 'Select active Solar AMC…'
+                            : 'No active Solar AMC contracts with remaining visits',
+                        },
+                        ...activeSolarContracts.map((c) => ({
+                          value: c.id,
+                          label: `${c.contract_number} · ${c.panel_count_snapshot || '?'} panels · ${c.planned_visits || 1} visits (ends ${extractIstDate(c.end_date)})`,
+                        })),
+                      ]}
+                      onChange={(e) => setCreateForm((f) => ({ ...f, solarContractId: e.target.value }))}
+                    />
+                    <p className="text-xs text-emerald-800">
+                      Scheduling a visit against an existing AMC creates a visit without creating a duplicate contract or charging the customer again.
+                    </p>
+                  </div>
+                );
+              }
+
+              const publishedSolarOptions = [];
+              for (const p of packages) {
+                if (p.is_active === false || p.status === 'retired') continue;
+                const isSolarPkg = Boolean(
+                  p.includes_solar ||
+                    p.asset_type === 'solar' ||
+                    p.category === 'solar' ||
+                    /\bsolar\b/i.test(p.name || '') ||
+                    (Array.isArray(p.versions) && p.versions.some((v) => v?.pricing_json?.assetType === 'solar'))
+                );
+                if (!isSolarPkg) continue;
+                const pubVer = (p.versions || []).find((v) => v.status === 'published');
+                if (pubVer) {
+                  const cfg = pubVer.pricing_json?.planConfig || {};
+                  publishedSolarOptions.push({
+                    value: `package:${pubVer.id}`,
+                    label: `${p.name} (v${pubVer.version_number || 1} · ${cfg.validity_days || pubVer.validity_days || 365}d)`,
+                    cfg,
+                    validityDays: Number(cfg.validity_days || pubVer.validity_days || 365),
+                  });
+                }
+              }
+              for (const s of services) {
+                if (s.is_active === false || s.category !== 'solar') continue;
+                const pubVer = (s.versions || []).find((v) => v.status === 'published');
+                if (pubVer) {
+                  const cfg = pubVer.config_json || {};
+                  publishedSolarOptions.push({
+                    value: `service:${pubVer.id}`,
+                    label: `${s.name} — One-Time (v${pubVer.version_number || 1})`,
+                    cfg,
+                    validityDays: Number(cfg.validity_days || 30),
+                  });
+                }
+              }
+              const chosenOpt = publishedSolarOptions.find((o) => o.value === createForm.solarPlanTarget) || null;
+              const calcEnd = chosenOpt && createForm.startDate
+                ? new Date(Date.parse(`${createForm.startDate}T00:00:00Z`) + chosenOpt.validityDays * 86400000)
+                    .toISOString()
+                    .slice(0, 10)
+                : null;
+
+              return (
+                <div className="space-y-3 rounded-xl border border-sky-200 bg-sky-50/50 p-3.5">
+                  <Select
+                    label="Published Solar Plan / Service"
+                    required
+                    value={createForm.solarPlanTarget}
+                    options={[
+                      {
+                        value: '',
+                        label: publishedSolarOptions.length
+                          ? 'Select published Solar plan…'
+                          : 'No published Solar plans found — publish one in Solar Cleaning → Solar Rate Card',
+                      },
+                      ...publishedSolarOptions.map((o) => ({ value: o.value, label: o.label })),
+                    ]}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      const opt = publishedSolarOptions.find((o) => o.value === val);
+                      setSolarQuotePreview(null);
+                      setSolarQuoteError(null);
+                      setCreateForm((f) => ({
+                        ...f,
+                        solarPlanTarget: val,
+                        solarVisitsCount: opt?.cfg?.visits_count ? String(opt.cfg.visits_count) : f.solarVisitsCount,
+                        solarFrequency: opt?.cfg?.schedule_config?.interval || f.solarFrequency,
+                      }));
+                    }}
+                  />
+                  <div className="grid grid-cols-2 gap-3">
+                    <Input
+                      label="Included Visits"
+                      type="number"
+                      min="1"
+                      value={createForm.solarVisitsCount}
+                      onChange={(e) => {
+                        setSolarQuotePreview(null);
+                        setCreateForm((f) => ({ ...f, solarVisitsCount: e.target.value }));
+                      }}
+                    />
+                    <Select
+                      label="Visit Frequency"
+                      value={createForm.solarFrequency}
+                      options={[
+                        { value: 'one_time', label: 'One-Time' },
+                        { value: 'monthly', label: 'Monthly' },
+                        { value: 'quarterly', label: 'Quarterly' },
+                        { value: 'semi_annual', label: 'Half-Yearly' },
+                        { value: 'custom', label: 'Custom Dates' },
+                      ]}
+                      onChange={(e) => setCreateForm((f) => ({ ...f, solarFrequency: e.target.value }))}
+                    />
+                  </div>
+                  {createForm.solarFrequency === 'custom' && (
+                    <Input
+                      label="Custom Visit Dates (comma-separated YYYY-MM-DD)"
+                      placeholder="2027-01-15, 2027-04-15, 2027-07-15"
+                      value={createForm.solarCustomDates}
+                      onChange={(e) => setCreateForm((f) => ({ ...f, solarCustomDates: e.target.value }))}
+                    />
+                  )}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs text-slate-600">
+                      {selectedSolar ? `Installed Panels: ${selectedSolar.panel_count}` : 'Select a solar installation'}
+                      {calcEnd ? ` · Contract Ends: ${formatIstDateDisplay(calcEnd)}` : ''}
+                    </div>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="tonal"
+                      disabled={!createForm.solarId || !createForm.solarPlanTarget}
+                      onClick={async () => {
+                        try {
+                          setSolarQuoteError(null);
+                          const [targetKind, versionId] = String(createForm.solarPlanTarget).split(':');
+                          const res = await restRequest('/api/v1/catalogue/pricing/quote', {
+                            method: 'POST',
+                            body: {
+                              ...(targetKind === 'package' ? { packageVersionId: versionId } : { serviceVersionId: versionId }),
+                              customerId: createForm.customerId,
+                              solarInstallationId: createForm.solarId,
+                              visitCount: Number(createForm.solarVisitsCount || 1),
+                            },
+                          });
+                          setSolarQuotePreview(res.quote || res);
+                        } catch (err) {
+                          setSolarQuotePreview(null);
+                          setSolarQuoteError(err?.message || 'Unable to calculate Solar quote');
+                        }
+                      }}
+                    >
+                      Calculate Quote
+                    </Button>
+                  </div>
+                  {solarQuoteError && (
+                    <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-800">
+                      {solarQuoteError}
+                    </div>
+                  )}
+                  {solarQuotePreview && (
+                    <div className="rounded-lg bg-white border border-sky-200 px-3 py-2.5 text-xs space-y-1">
+                      <div className="font-semibold text-slate-900 flex justify-between">
+                        <span>Quote Total ({solarQuotePreview.visitCount || 1} visits)</span>
+                        <span>{formatCurrency(solarQuotePreview.totalAmount)}</span>
+                      </div>
+                      <div className="text-slate-600">
+                        Panels: {solarQuotePreview.panelCount} · Slab: {solarQuotePreview.solarMeta?.tierName || 'Slab'}
+                        {solarQuotePreview.solarMeta?.pricingModel === 'discount_from_onetime'
+                          ? ` · One-Time ${formatCurrency(solarQuotePreview.solarMeta.oneTimeAmount)} × ${solarQuotePreview.visitCount} = ${formatCurrency(solarQuotePreview.solarMeta.amcBaseAmount)}${solarQuotePreview.solarMeta.amcDiscountPct > 0 ? ` − ${solarQuotePreview.solarMeta.amcDiscountPct}% (${formatCurrency(solarQuotePreview.solarMeta.amcDiscountAmount)})` : ''}`
+                          : ''}
+                        {solarQuotePreview.minFloorApplied ? ` · Min ${formatCurrency(solarQuotePreview.minBillingAmount)} applied (${solarQuotePreview.solarMeta?.minBillingScope || 'per_visit'})` : ''}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            }
             const filteredPackages = packages.filter((p) => {
               if (p.is_active === false || p.status === 'retired') return false;
               const items = Array.isArray(p.items) ? p.items : [];

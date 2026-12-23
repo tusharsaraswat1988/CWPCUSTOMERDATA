@@ -568,8 +568,7 @@ export default function PricingPackagesPage() {
         ariaLabel="Pricing and Packages Sections"
         tabs={[
           { id: 'packages', label: 'Packages', icon: 'inventory_2', badge: packages.length },
-          { id: 'solar_price_book', label: 'Solar Price Book', icon: 'table_chart' },
-          { id: 'solar', label: 'Solar Slabs', icon: 'solar_power', badge: solarTiersQuery.isSuccess ? solarTiers.length : undefined },
+          { id: 'solar_price_book', label: 'Solar Rate Card', icon: 'solar_power' },
           { id: 'versions', label: 'Versions & Scope', icon: 'layers', badge: flattenedVersions.length },
         ]}
       />
