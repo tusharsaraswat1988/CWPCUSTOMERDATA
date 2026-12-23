@@ -66,49 +66,36 @@ async function getStopsByRouteIds(routeIds = [], { activeOnly = true, client = n
             loc.latitude,
             loc.longitude,
             loc.parking_details,
-            b.frequency,
-            b.start_date AS booking_start_date,
-            b.end_date AS booking_end_date,
-            b.status AS booking_status,
-            b.package_id,
-            p.name AS package_name
+            COALESCE(b.frequency, cnt.service_frequency, 'daily') AS frequency,
+            COALESCE(b.start_date, cnt.start_date) AS booking_start_date,
+            COALESCE(b.end_date, cnt.end_date) AS booking_end_date,
+            COALESCE(b.status, cnt.status) AS booking_status,
+            COALESCE(b.package_id, cnt.package_id) AS package_id,
+            COALESCE(p.name, cp.name) AS package_name,
+            cnt.id AS contract_id,
+            cnt.contract_number
      FROM public.route_stops rs
      JOIN public.vehicles v ON rs.vehicle_id = v.id
      JOIN public.customers c ON v.customer_id = c.id
-     JOIN public.service_locations loc ON v.location_id = loc.id
+     JOIN public.service_locations loc ON COALESCE(rs.location_id, v.location_id, v.default_location_id) = loc.id
      LEFT JOIN public.bookings b ON rs.booking_id = b.id
      LEFT JOIN public.packages p ON b.package_id = p.id
+     LEFT JOIN LATERAL (
+       SELECT cnt2.id, cnt2.contract_number, cnt2.package_id, cnt2.service_frequency,
+              cnt2.start_date, cnt2.end_date, cnt2.status
+       FROM public.contracts cnt2
+       WHERE cnt2.asset_id = v.id
+         AND cnt2.contract_type = 'dcc'
+         AND cnt2.status = 'active'
+       ORDER BY cnt2.created_at DESC
+       LIMIT 1
+     ) cnt ON TRUE
+     LEFT JOIN public.packages cp ON cnt.package_id = cp.id
      WHERE rs.route_id = ANY($1::uuid[]) ${activeClause}
        AND v.deleted_at IS NULL
        AND v.is_active = TRUE
        AND c.deleted_at IS NULL
-       AND (
-         (b.id IS NOT NULL AND b.status = 'active')
-         OR (
-           b.id IS NULL
-           AND (
-             EXISTS (
-               SELECT 1 FROM public.bookings b2
-               LEFT JOIN public.services svc2 ON b2.service_id = svc2.id
-               LEFT JOIN public.packages pkg2 ON b2.package_id = pkg2.id
-               WHERE b2.vehicle_id = v.id
-                 AND b2.status = 'active'
-                 AND (
-                   b2.frequency IN ('daily', 'alternate')
-                   OR svc2.category = 'dcc'
-                   OR svc2.name ILIKE '%Daily Car Cleaning%'
-                   OR pkg2.name ILIKE '%DCC%'
-                   OR pkg2.name ILIKE '%Daily Car Cleaning%'
-                   OR EXISTS (
-                     SELECT 1 FROM public.package_items pi2
-                     JOIN public.services s3 ON pi2.service_id = s3.id
-                     WHERE pi2.package_id = b2.package_id AND (s3.category = 'dcc' OR s3.name ILIKE '%Daily Car Cleaning%')
-                   )
-                 )
-             )
-           )
-         )
-       )
+       AND (b.id IS NULL OR b.status = 'active')
      ORDER BY rs.route_id ASC, rs.sequence_order ASC`,
     [cleanIds]
   );
@@ -554,7 +541,8 @@ async function reorderStops(routeId, orderedStopIds = [], client = null) {
 async function findUnassignedDccVehicles(client = null) {
   const runner = client || db;
   const res = await runner.query(
-    `SELECT v.*,
+    `SELECT DISTINCT ON (v.id)
+            v.*,
             v.id AS vehicle_id,
             c.business_unit_id,
             c.city_id,
@@ -563,39 +551,68 @@ async function findUnassignedDccVehicles(client = null) {
             c.phone AS customer_phone,
             loc.label AS location_label,
             loc.address_text,
-            b.id AS booking_id,
-            b.id AS subscription_id,
-            b.frequency,
-            b.assigned_dcc_staff_id,
-            COALESCE(p.name, svc.name, 'Daily Car Cleaning') AS package_name
-     FROM public.bookings b
-     JOIN public.vehicles v ON b.vehicle_id = v.id
-     JOIN public.customers c ON v.customer_id = c.id
-     JOIN public.service_locations loc ON v.location_id = loc.id
-     LEFT JOIN public.services svc ON b.service_id = svc.id
-     LEFT JOIN public.packages p ON b.package_id = p.id
-     WHERE b.status = 'active'
-       AND (
-         svc.category = 'dcc'
-         OR svc.name ILIKE '%Daily Car Cleaning%'
-         OR p.name ILIKE '%DCC%'
-         OR p.name ILIKE '%Daily Car Cleaning%'
-         OR EXISTS (
-           SELECT 1 FROM public.package_items pi
-           JOIN public.services s2 ON pi.service_id = s2.id
-           WHERE pi.package_id = b.package_id AND (s2.category = 'dcc' OR s2.name ILIKE '%Daily Car Cleaning%')
+            src.booking_id,
+            src.subscription_id,
+            src.contract_id,
+            src.frequency,
+            src.assigned_dcc_staff_id,
+            src.package_name
+     FROM (
+       SELECT cnt.asset_id AS vehicle_id,
+              NULL::uuid AS booking_id,
+              NULL::uuid AS subscription_id,
+              cnt.id AS contract_id,
+              COALESCE(cnt.service_frequency, 'daily') AS frequency,
+              cnt.assigned_staff_id AS assigned_dcc_staff_id,
+              COALESCE(p.name, svc.name, 'Daily Car Cleaning') AS package_name,
+              0 AS source_priority
+       FROM public.contracts cnt
+       LEFT JOIN public.packages p ON cnt.package_id = p.id
+       LEFT JOIN public.services svc ON cnt.service_id = svc.id
+       WHERE cnt.contract_type = 'dcc'
+         AND cnt.status = 'active'
+         AND cnt.asset_id IS NOT NULL
+       UNION ALL
+       SELECT b.vehicle_id,
+              b.id AS booking_id,
+              b.id AS subscription_id,
+              NULL::uuid AS contract_id,
+              b.frequency,
+              b.assigned_dcc_staff_id,
+              COALESCE(p.name, svc.name, 'Daily Car Cleaning') AS package_name,
+              1 AS source_priority
+       FROM public.bookings b
+       LEFT JOIN public.services svc ON b.service_id = svc.id
+       LEFT JOIN public.packages p ON b.package_id = p.id
+       WHERE b.status = 'active'
+         AND (
+           svc.category = 'dcc'
+           OR svc.name ILIKE '%Daily Car Cleaning%'
+           OR p.name ILIKE '%DCC%'
+           OR p.name ILIKE '%Daily Car Cleaning%'
+           OR EXISTS (
+             SELECT 1 FROM public.package_items pi
+             JOIN public.services s2 ON pi.service_id = s2.id
+             WHERE pi.package_id = b.package_id AND (s2.category = 'dcc' OR s2.name ILIKE '%Daily Car Cleaning%')
+           )
          )
-       )
-       AND v.deleted_at IS NULL
+     ) src
+     JOIN public.vehicles v ON src.vehicle_id = v.id
+     JOIN public.customers c ON v.customer_id = c.id
+     JOIN public.service_locations loc ON COALESCE(v.location_id, v.default_location_id) = loc.id
+     WHERE v.deleted_at IS NULL
        AND v.is_active = TRUE
        AND c.deleted_at IS NULL
        AND NOT EXISTS (
          SELECT 1 FROM public.route_stops rs
          WHERE rs.vehicle_id = v.id AND rs.is_active = TRUE
        )
-     ORDER BY c.name ASC, v.registration_no ASC`
+     ORDER BY v.id, src.source_priority ASC`
   );
-  return res.rows;
+  return res.rows.sort((a, b) =>
+    String(a.customer_name || '').localeCompare(String(b.customer_name || '')) ||
+    String(a.registration_no || '').localeCompare(String(b.registration_no || ''))
+  );
 }
 
 async function createTempAssignment({

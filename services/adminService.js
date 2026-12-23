@@ -914,16 +914,8 @@ async function saveCustomer(custData, adminUser = 'admin') {
 
   try {
     return await db.withTransaction(async (client) => {
-    // Generate unique customer_code
-    const uniqueSuffix = Date.now().toString().slice(-4);
-    let customerCode = '';
-    if (isLeadRecord) {
-      const phoneSnippet = normPhone ? normPhone.slice(-6) : `NOP_${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
-      customerCode = `LEAD_${phoneSnippet}_${uniqueSuffix}`.slice(0, 32);
-    } else {
-      const codePrefix = (custData.sheetName === 'All Other Work') ? 'CUST_AOW_' : 'CUST_DC_';
-      customerCode = `${codePrefix}${normPhone}_${uniqueSuffix}`.slice(0, 32);
-    }
+    // Generate globally sequential customer_code / lead_code via database sequence
+    const customerCode = await repos.customers.allocateNextCustomerCode(isLeadRecord, client);
 
     // Auto-transliterate to Hindi if not explicitly provided
     let nameHi = (custData.nameHi || custData.name_hi || '').trim() || null;

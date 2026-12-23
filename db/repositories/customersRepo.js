@@ -149,6 +149,29 @@ async function findOneByPhone(phone, client = null) {
   return rows[0] || null;
 }
 
+function formatCustomerCode(n) {
+  return `CUST-${String(n).padStart(3, '0')}`;
+}
+
+function formatLeadCode(n) {
+  return `LEAD-${String(n).padStart(3, '0')}`;
+}
+
+async function allocateNextCustomerCode(isLead = false, client = null) {
+  const runner = client || db;
+  const seqName = isLead ? 'public.lead_code_seq' : 'public.customer_code_seq';
+  try {
+    const res = await runner.query(`SELECT nextval($1)::bigint AS seq_val`, [seqName]);
+    const seqVal = res && res.rows && res.rows[0] ? Number(res.rows[0].seq_val) : NaN;
+    if (Number.isFinite(seqVal) && seqVal > 0) {
+      return isLead ? formatLeadCode(seqVal) : formatCustomerCode(seqVal);
+    }
+  } catch (_) {
+    // Fallback for mocked/unit-test DB clients without PostgreSQL sequences
+  }
+  return `${isLead ? 'LEAD' : 'CUST'}_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+}
+
 async function createCustomer({
   customerCode,
   name,
@@ -171,7 +194,7 @@ async function createCustomer({
   const runner = client || db;
   const cols = await getCustomerColumns(runner);
   const normPhone = normalizePhoneBoundary(phone);
-  const code = (customerCode || (`${isLead ? 'LEAD' : 'CUST'}_${Date.now()}_${Math.floor(Math.random() * 1000)}`)).trim();
+  const code = customerCode ? String(customerCode).trim() : await allocateNextCustomerCode(Boolean(isLead), runner);
   const effectiveLeadStage = leadStage !== undefined ? leadStage : (leadStatus !== undefined ? leadStatus : (isLead ? 'open' : null));
   const normalizedLeadNotes = normalizeLeadNotesInput(leadNotes);
 
@@ -339,18 +362,39 @@ async function updateCustomer(id, {
 
 async function convertLeadToCustomer(id, { phone = null } = {}, client = null) {
   const runner = client || db;
+  const cols = await getCustomerColumns(runner);
+  const existingRes = await runner.query(
+    'SELECT id, customer_code, is_lead FROM public.customers WHERE id = $1 AND deleted_at IS NULL LIMIT 1',
+    [id]
+  );
+  const existing = existingRes.rows[0] || null;
+  if (!existing) return null;
+
   const params = [id];
-  let phoneClause = '';
+  const setClauses = ['is_lead = FALSE', "lead_stage = 'converted'"];
+
+  if (existing.is_lead || /^LEAD[-_]/i.test(String(existing.customer_code || ''))) {
+    const newCustomerCode = await allocateNextCustomerCode(false, runner);
+    if (cols.has('original_lead_code')) {
+      params.push(existing.customer_code || null);
+      setClauses.push(`original_lead_code = COALESCE(original_lead_code, $${params.length})`);
+    }
+    if (cols.has('converted_from_lead_at')) {
+      setClauses.push('converted_from_lead_at = COALESCE(converted_from_lead_at, CURRENT_TIMESTAMP)');
+    }
+    params.push(newCustomerCode);
+    setClauses.push(`customer_code = $${params.length}`);
+  }
+
   if (phone) {
     const normPhone = normalizePhoneBoundary(phone);
     params.push(normPhone);
-    phoneClause = `, phone = $${params.length}`;
+    setClauses.push(`phone = $${params.length}`);
   }
+
   const res = await runner.query(
     `UPDATE public.customers
-     SET is_lead = FALSE,
-         lead_stage = 'converted'
-         ${phoneClause},
+     SET ${setClauses.join(', ')},
          updated_at = CURRENT_TIMESTAMP
      WHERE id = $1 AND deleted_at IS NULL
      RETURNING *`,
@@ -429,6 +473,9 @@ module.exports = {
   findByPhone,
   findOneByPhone,
   createCustomer,
+  allocateNextCustomerCode,
+  formatCustomerCode,
+  formatLeadCode,
   updateCustomer,
   convertLeadToCustomer,
   appendLeadNote,

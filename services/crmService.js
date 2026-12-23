@@ -228,8 +228,14 @@ async function convertLead(leadId, convertData = {}, {
           entityId: lead.id,
           action: 'convert',
           changedBy: actor,
-          beforeState: { isLead: true, leadStage: currentStage },
-          afterState: { isLead: false, leadStage: 'converted', idempotencyKey: idempotencyKey || null }
+          beforeState: { isLead: true, leadStage: currentStage, customerCode: lead.customer_code || null },
+          afterState: {
+            isLead: false,
+            leadStage: 'converted',
+            customerCode: convertedCustomer?.customer_code || null,
+            originalLeadCode: convertedCustomer?.original_lead_code || lead.customer_code || null,
+            idempotencyKey: idempotencyKey || null
+          }
         }, client);
 
         const outboxRepo = deps.outboxRepo || repos.outbox || null;

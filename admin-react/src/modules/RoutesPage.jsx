@@ -65,7 +65,12 @@ export default function RoutesPage() {
     staleTime: 120_000,
   });
 
-  const routes = routesQuery.data?.routes || [];
+  const routes = useMemo(() => {
+    const payload = routesQuery.data;
+    if (Array.isArray(payload)) return payload;
+    if (Array.isArray(payload?.routes)) return payload.routes;
+    return [];
+  }, [routesQuery.data]);
   const routesPersistence =
     routesQuery.data?.persistenceMode || (routesQuery.isSuccess ? 'postgresql' : 'unknown');
 
@@ -322,12 +327,24 @@ export default function RoutesPage() {
         </div>
       </div>
 
+      {/* Error banner if API fails */}
+      {routesQuery.isError ? (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 flex items-center justify-between gap-3">
+          <span>
+            Failed to load DCC routes: {routesQuery.error?.message || 'API error'}
+          </span>
+          <Button variant="secondary" size="sm" onClick={() => routesQuery.refetch()}>
+            Retry
+          </Button>
+        </div>
+      ) : null}
+
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <KpiCard
           label="Active Routes"
-          value={kpis.activeCount}
-          hint={`${kpis.totalRoutes} total configured`}
+          value={routesQuery.isError ? '—' : kpis.activeCount}
+          hint={routesQuery.isError ? 'Error loading routes' : `${kpis.totalRoutes} total configured`}
           icon="alt_route"
           tone="primary"
         />
