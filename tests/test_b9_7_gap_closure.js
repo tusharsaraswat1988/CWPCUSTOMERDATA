@@ -480,11 +480,15 @@ async function testWorkstreamCSolarOfflineReliability() {
   };
 
   const solarSvc = createSolarContractLifecycleService({ db: mockSolarDb });
+  const VALID_MINIMAL_JPEG_DATA_URI = `data:image/jpeg;base64,${Buffer.from([
+    0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
+    0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xd9,
+  ]).toString('base64')}`;
 
   // 1. Complete visit with clientMutationId -> consumes 1 credit
   const c1 = await solarSvc.completeVisit({
     workOccurrenceId: VISIT_ID,
-    completionProof: { photoUrl: 'data:image/jpeg;base64,ZmFrZQ==', notes: 'Cleaned 10 panels', clientMutationId: 'solar-mut-1' },
+    completionProof: { photoUrl: VALID_MINIMAL_JPEG_DATA_URI, notes: 'Cleaned 10 panels', clientMutationId: 'solar-mut-1' },
     inspection: { panelCountChecked: 10 },
     idempotencyKey: 'solar-mut-1',
     actor: STAFF_A,
@@ -496,7 +500,7 @@ async function testWorkstreamCSolarOfflineReliability() {
   // 2. Replay same clientMutationId -> idempotentReplay: true, no double consume or duplicate inspection
   const c2 = await solarSvc.completeVisit({
     workOccurrenceId: VISIT_ID,
-    completionProof: { photoUrl: 'data:image/jpeg;base64,ZmFrZQ==', notes: 'Cleaned 10 panels', clientMutationId: 'solar-mut-1' },
+    completionProof: { photoUrl: VALID_MINIMAL_JPEG_DATA_URI, notes: 'Cleaned 10 panels', clientMutationId: 'solar-mut-1' },
     inspection: { panelCountChecked: 10 },
     idempotencyKey: 'solar-mut-1',
     actor: STAFF_A,
@@ -510,7 +514,7 @@ async function testWorkstreamCSolarOfflineReliability() {
     () =>
       solarSvc.completeVisit({
         workOccurrenceId: VISIT_ID,
-        completionProof: { photoUrl: 'data:image/jpeg;base64,ZmFrZQ==', notes: 'Conflicting', clientMutationId: 'solar-mut-conflict' },
+        completionProof: { photoUrl: VALID_MINIMAL_JPEG_DATA_URI, notes: 'Conflicting', clientMutationId: 'solar-mut-conflict' },
         inspection: { panelCountChecked: 10 },
         idempotencyKey: 'solar-mut-conflict',
         actor: STAFF_A,

@@ -458,16 +458,16 @@ async function seedDevDb() {
     const invPartialId = detUuid('inv:partial');
     const invUnpaidId = detUuid('inv:unpaid');
     await client.query(`
-      INSERT INTO public.invoices (
-        id, invoice_number, financial_year, doc_type, billing_trigger, status,
-        business_unit_id, city_id, customer_id, contract_id,
+      INSERT INTO public.billing_documents (
+        id, document_number, financial_year, doc_type, billing_trigger, document_status,
+        business_unit_id, numbering_scope_id, city_id, customer_id, contract_id,
         subtotal, discount_amount, taxable_value, cgst_amount, sgst_amount, igst_amount,
         total_amount, allocated_amount, outstanding_balance,
         issue_date, due_date, cycle_number, billing_cycle_start, billing_cycle_end, issued_by
       ) VALUES
-        ($1, 'TST-INV-001', '2026-27', 'tax_invoice', 'periodic_contract', 'issued', $4, $5, $6, $9, 1200, 0, 1200, 108, 108, 0, 1416, 1416, 0, '2026-12-01', '2026-12-01', 1, '2026-12-01', '2026-12-31', 'test_seed'),
-        ($2, 'TST-INV-002', '2026-27', 'tax_invoice', 'advance', 'issued', $4, $5, $7, $10, 1200, 0, 1200, 108, 108, 0, 1416, 700, 716, '2026-11-23', '2026-11-28', 2, '2026-11-28', '2026-12-27', 'test_seed'),
-        ($3, 'TST-INV-003', '2026-27', 'tax_invoice', 'advance', 'issued', $4, $5, $8, $11, 1200, 0, 1200, 108, 108, 0, 1416, 0, 1416, '2026-12-21', '2026-12-29', 2, '2026-12-29', '2027-01-28', 'test_seed')
+        ($1, 'TST-INV-001', '2026-27', 'tax_invoice', 'periodic_contract', 'issued', $4, $4, $5, $6, $9, 1200, 0, 1200, 108, 108, 0, 1416, 1416, 0, '2026-12-01', '2026-12-01', 1, '2026-12-01', '2026-12-31', 'test_seed'),
+        ($2, 'TST-INV-002', '2026-27', 'tax_invoice', 'advance', 'issued', $4, $4, $5, $7, $10, 1200, 0, 1200, 108, 108, 0, 1416, 700, 716, '2026-11-23', '2026-11-28', 2, '2026-11-28', '2026-12-27', 'test_seed'),
+        ($3, 'TST-INV-003', '2026-27', 'tax_invoice', 'advance', 'issued', $4, $4, $5, $8, $11, 1200, 0, 1200, 108, 108, 0, 1416, 0, 1416, '2026-12-21', '2026-12-29', 2, '2026-12-29', '2027-01-28', 'test_seed')
       ON CONFLICT (id) DO NOTHING
     `, [invPaidId, invPartialId, invUnpaidId, buNorthId, cityNoidaId, custIds[0], custIds[1], custIds[2], cIds.a1_c1, cIds.a28_c2, a29ChildId]);
 

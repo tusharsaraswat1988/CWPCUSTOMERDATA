@@ -280,7 +280,7 @@ async function allocatePayment({ paymentId, allocations = [], idempotencyKey = n
 
       if (inv) {
         await client.query(
-          `UPDATE public.invoices
+          `UPDATE public.billing_documents
            SET allocated_amount = allocated_amount + $1,
                outstanding_balance = outstanding_balance - $1
            WHERE id = $2`,
@@ -387,7 +387,7 @@ async function reverseAllocation({ allocationId, reason }, actor = 'admin') {
     const reversed = await repos.payments.reverseAllocation(allocationId, actor, cleanReason, client);
     if (alloc.invoice_id) {
       await client.query(
-        `UPDATE public.invoices
+        `UPDATE public.billing_documents
          SET allocated_amount = GREATEST(0, allocated_amount - $2),
              outstanding_balance = outstanding_balance + $2
          WHERE id = $1`,
@@ -505,7 +505,7 @@ async function correctOrReversePayment({ paymentId, eventType, effectiveReceivin
         await repos.payments.reverseAllocation(al.id, actor, revReason, client);
         if (al.invoice_id) {
           await client.query(
-            `UPDATE public.invoices
+            `UPDATE public.billing_documents
              SET allocated_amount = GREATEST(0, allocated_amount - $2),
                  outstanding_balance = outstanding_balance + $2
              WHERE id = $1`,

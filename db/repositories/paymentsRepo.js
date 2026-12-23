@@ -339,7 +339,7 @@ async function listAllocations({ paymentId = null, bookingId = null, invoiceId =
      FROM public.payment_allocations pa
      JOIN public.payments p ON pa.payment_id = p.id
      LEFT JOIN public.bookings b ON pa.booking_id = b.id
-     LEFT JOIN public.invoices inv ON pa.invoice_id = inv.id
+     LEFT JOIN public.billing_documents inv ON pa.invoice_id = inv.id
      ${where}
      ORDER BY pa.allocated_at DESC`,
     params

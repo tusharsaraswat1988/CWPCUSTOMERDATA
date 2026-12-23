@@ -459,7 +459,7 @@ function createDccRenewalService({ db = defaultDb } = {}) {
 
         const invoice = invResult.invoice;
         await client.query(
-          `UPDATE public.invoices
+          `UPDATE public.billing_documents
            SET cycle_number = $2,
                billing_cycle_start = $3::date,
                billing_cycle_end = $4::date
@@ -482,7 +482,7 @@ function createDccRenewalService({ db = defaultDb } = {}) {
           amount: priced.quote.totalAmount,
           effectiveDate: asOfIst,
           actor,
-          auditRef: invoice.invoice_number,
+          auditRef: invoice.document_number || invoice.invoice_number,
           idempotencyKey: `${invIdem}:ledger`,
         }, client);
 
@@ -972,34 +972,36 @@ function createDccRenewalService({ db = defaultDb } = {}) {
       if (childRes.rows[0]) {
         const child = childRes.rows[0];
         const invRes = await client.query(
-          `SELECT * FROM public.invoices
+          `SELECT id, document_number, document_number AS invoice_number, doc_type, document_status,
+                  document_status AS status, total_amount, allocated_amount, outstanding_balance
+           FROM public.billing_documents
            WHERE contract_id = $1 AND document_status <> 'cancelled'
            ORDER BY created_at DESC
            FOR UPDATE`,
           [child.id]
         );
         for (const inv of invRes.rows) {
+          const invNum = inv.document_number || inv.invoice_number;
           if (Number(inv.allocated_amount || 0) > 0) {
             // D-04: Block automatic cancellation if any amount is allocated
             throw createRenewalError(
-              `Advance renewal invoice ${inv.invoice_number} has allocated payments (${inv.allocated_amount}); Finance resolution required before stopping renewal.`,
+              `Advance renewal invoice ${invNum} has allocated payments (${inv.allocated_amount}); Finance resolution required before stopping renewal.`,
               409,
               'ALLOCATED_ADVANCE_INVOICE_EXISTS',
-              { invoiceId: inv.id, invoiceNumber: inv.invoice_number, allocatedAmount: Number(inv.allocated_amount) }
+              { invoiceId: inv.id, invoiceNumber: invNum, allocatedAmount: Number(inv.allocated_amount) }
             );
           }
           if (inv.doc_type === 'tax_invoice') {
             const cn = await financePg.issueCreditNotePg({
-              invoiceId: inv.id,
-              creditNoteNumber: `CN-${inv.invoice_number}`,
+              parentInvoiceId: inv.id,
               amount: Number(inv.outstanding_balance),
               reason: `Auto-renewal stopped before cycle start: ${String(reason).trim()}`,
               actor,
               idempotencyKey: `dcc-stop-cn:${inv.id}`,
             }, client).catch(async () => {
               const updInv = await client.query(
-                `UPDATE public.invoices
-                 SET status = 'cancelled', cancelled_by = $2, cancelled_at = CURRENT_TIMESTAMP, cancellation_reason = $3
+                `UPDATE public.billing_documents
+                 SET document_status = 'cancelled', cancelled_by = $2, cancelled_at = CURRENT_TIMESTAMP, cancellation_reason = $3
                  WHERE id = $1 RETURNING *`,
                 [inv.id, actor, String(reason).trim()]
               );
@@ -1008,8 +1010,8 @@ function createDccRenewalService({ db = defaultDb } = {}) {
             cancelledInvoice = cn;
           } else {
             const updInv = await client.query(
-              `UPDATE public.invoices
-               SET status = 'cancelled', cancelled_by = $2, cancelled_at = CURRENT_TIMESTAMP, cancellation_reason = $3
+              `UPDATE public.billing_documents
+               SET document_status = 'cancelled', cancelled_by = $2, cancelled_at = CURRENT_TIMESTAMP, cancellation_reason = $3
                WHERE id = $1 RETURNING *`,
               [inv.id, actor, String(reason).trim()]
             );
@@ -1243,7 +1245,8 @@ function createDccRenewalService({ db = defaultDb } = {}) {
         [chainIds]
       ),
       db.query(
-        `SELECT * FROM public.invoices
+        `SELECT *, document_number AS invoice_number, document_status AS status, parent_document_id AS parent_invoice_id
+         FROM public.billing_documents
          WHERE contract_id = ANY($1::uuid[])
          ORDER BY cycle_number ASC NULLS LAST, created_at ASC`,
         [chainIds]

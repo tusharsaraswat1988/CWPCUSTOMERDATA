@@ -29,7 +29,7 @@ function createFinanceGstPgRepo({ db = defaultDb } = {}) {
       `SELECT (
          to_regclass('public.financial_ledger_entries') IS NOT NULL AND
          to_regclass('public.gst_tax_policies') IS NOT NULL AND
-         to_regclass('public.invoices') IS NOT NULL AND
+         to_regclass('public.billing_documents') IS NOT NULL AND
          to_regclass('public.invoice_lines') IS NOT NULL AND
          to_regclass('public.refund_requests') IS NOT NULL AND
          to_regclass('public.write_off_records') IS NOT NULL
@@ -114,6 +114,19 @@ function createFinanceGstPgRepo({ db = defaultDb } = {}) {
     return res.rows[0] || null;
   }
 
+  function normalizeBillingDoc(row) {
+    if (!row) return row;
+    return {
+      ...row,
+      document_number: row.document_number ?? row.invoice_number ?? null,
+      invoice_number: row.document_number ?? row.invoice_number ?? null,
+      document_status: row.document_status ?? row.status ?? null,
+      status: row.document_status ?? row.status ?? null,
+      parent_document_id: row.parent_document_id ?? row.parent_invoice_id ?? null,
+      parent_invoice_id: row.parent_document_id ?? row.parent_invoice_id ?? null,
+    };
+  }
+
   /**
    * Issues an invoice header and lines inside one transaction, enforcing
    * default billingTrigger = 'advance' (with explicit 'periodic_contract' supported).
@@ -123,19 +136,21 @@ function createFinanceGstPgRepo({ db = defaultDb } = {}) {
       await assertReady(client);
       if (header.idempotencyKey) {
         const dup = await client.query(
-          `SELECT * FROM public.invoices WHERE idempotency_key = $1 LIMIT 1`,
+          `SELECT * FROM public.billing_documents WHERE idempotency_key = $1 LIMIT 1`,
           [header.idempotencyKey]
         );
-        if (dup.rows[0]) return { invoice: dup.rows[0], idempotentReplay: true };
+        if (dup.rows[0]) return { invoice: normalizeBillingDoc(dup.rows[0]), idempotentReplay: true };
       }
 
       const billingTrigger = header.billingTrigger || 'advance';
       const total = Number(header.totalAmount || 0);
+      const numberingScopeId = header.numberingScopeId || header.businessUnitId;
 
       const invRes = await client.query(
-        `INSERT INTO public.invoices (
-           invoice_number, financial_year, doc_type, billing_trigger, status,
-           business_unit_id, city_id, customer_id, booking_id, contract_id, parent_invoice_id,
+        `INSERT INTO public.billing_documents (
+           document_number, financial_year, doc_type, billing_trigger, document_status,
+           business_unit_id, city_id, customer_id, booking_id, contract_id, parent_document_id,
+           numbering_scope_id,
            seller_gstin, seller_state_code, buyer_gstin, place_of_supply_state_code,
            subtotal, discount_amount, taxable_value, cgst_amount, sgst_amount, igst_amount,
            round_off_amount, total_amount, allocated_amount, credited_amount, written_off_amount,
@@ -143,10 +158,11 @@ function createFinanceGstPgRepo({ db = defaultDb } = {}) {
          ) VALUES (
            $1, $2, $3, $4, 'issued',
            $5, $6, $7, $8, $9, $10,
-           $11, $12, $13, $14,
-           $15, $16, $17, $18, $19, $20,
-           $21, $22, 0, 0, 0,
-           $22, $23::date, $24::date, $25::jsonb, $26, $27, CURRENT_TIMESTAMP
+           $11,
+           $12, $13, $14, $15,
+           $16, $17, $18, $19, $20, $21,
+           $22, $23, 0, 0, 0,
+           $23, $24::date, $25::date, $26::jsonb, $27, $28, CURRENT_TIMESTAMP
          ) RETURNING *`,
         [
           header.invoiceNumber,
@@ -159,6 +175,7 @@ function createFinanceGstPgRepo({ db = defaultDb } = {}) {
           header.bookingId || null,
           header.contractId || null,
           header.parentInvoiceId || null,
+          numberingScopeId,
           header.sellerGstin || null,
           header.sellerStateCode || null,
           header.buyerGstin || null,
@@ -178,7 +195,7 @@ function createFinanceGstPgRepo({ db = defaultDb } = {}) {
           header.actor || null,
         ]
       );
-      const invoice = invRes.rows[0];
+      const invoice = normalizeBillingDoc(invRes.rows[0]);
 
       const insertedLines = [];
       for (const ln of lines) {
@@ -259,7 +276,7 @@ function createFinanceGstPgRepo({ db = defaultDb } = {}) {
    * Issues a GST Credit Note against an issued invoice inside one transaction,
    * updating parent credited_amount + outstanding_balance and appending ledger entry.
    */
-  async function issueCreditNotePg({ parentInvoiceId, amount, reason = 'Credit note issued', actor = 'finance', idempotencyKey = null }) {
+  async function issueCreditNotePg({ parentInvoiceId, amount, reason = 'Credit note issued', actor = 'finance', idempotencyKey = null }, externalClient = null) {
     const amt = Number(amount);
     if (!Number.isFinite(amt) || amt <= 0) {
       const err = new Error('Credit note amount must be positive');
@@ -267,21 +284,21 @@ function createFinanceGstPgRepo({ db = defaultDb } = {}) {
       err.statusCode = 400;
       throw err;
     }
-    return withTransaction(db, async (client) => {
+    const exec = async (client) => {
       await assertReady(client);
       if (idempotencyKey) {
-        const dup = await client.query(`SELECT * FROM public.invoices WHERE idempotency_key = $1 LIMIT 1`, [idempotencyKey]);
-        if (dup.rows[0]) return { creditNote: dup.rows[0], idempotentReplay: true };
+        const dup = await client.query(`SELECT * FROM public.billing_documents WHERE idempotency_key = $1 LIMIT 1`, [idempotencyKey]);
+        if (dup.rows[0]) return { creditNote: normalizeBillingDoc(dup.rows[0]), idempotentReplay: true };
       }
-      const pRes = await client.query(`SELECT * FROM public.invoices WHERE id = $1 FOR UPDATE`, [parentInvoiceId]);
-      const parent = pRes.rows[0];
+      const pRes = await client.query(`SELECT * FROM public.billing_documents WHERE id = $1 FOR UPDATE`, [parentInvoiceId]);
+      const parent = normalizeBillingDoc(pRes.rows[0]);
       if (!parent) {
         const err = new Error('Parent invoice not found');
         err.code = 'NOT_FOUND';
         err.statusCode = 404;
         throw err;
       }
-      if (parent.status !== 'issued') {
+      if ((parent.document_status || parent.status) !== 'issued') {
         const err = new Error('Credit notes can only be issued against issued invoices');
         err.code = 'INVALID_INVOICE_STATUS';
         err.statusCode = 409;
@@ -295,10 +312,12 @@ function createFinanceGstPgRepo({ db = defaultDb } = {}) {
       }
       const cnNumber = `CN-${Date.now()}`;
       const today = new Date().toISOString().slice(0, 10);
+      const numberingScopeId = parent.numbering_scope_id || parent.business_unit_id;
       const cnRes = await client.query(
-        `INSERT INTO public.invoices (
-           invoice_number, financial_year, doc_type, billing_trigger, status,
-           business_unit_id, city_id, customer_id, booking_id, contract_id, parent_invoice_id,
+        `INSERT INTO public.billing_documents (
+           document_number, financial_year, doc_type, billing_trigger, document_status,
+           business_unit_id, city_id, customer_id, booking_id, contract_id, parent_document_id,
+           numbering_scope_id,
            seller_gstin, seller_state_code, buyer_gstin, place_of_supply_state_code,
            subtotal, discount_amount, taxable_value, cgst_amount, sgst_amount, igst_amount,
            round_off_amount, total_amount, allocated_amount, credited_amount, written_off_amount,
@@ -306,10 +325,11 @@ function createFinanceGstPgRepo({ db = defaultDb } = {}) {
          ) VALUES (
            $1, $2, 'credit_note', 'adjustment', 'issued',
            $3, $4, $5, $6, $7, $8,
-           $9, $10, $11, $12,
-           $13, 0, $13, 0, 0, 0,
-           0, $13, $13, 0, 0,
-           0, $14::date, $14::date, $15::jsonb, $16, $17, CURRENT_TIMESTAMP
+           $9,
+           $10, $11, $12, $13,
+           $14, 0, $14, 0, 0, 0,
+           0, $14, $14, 0, 0,
+           0, $15::date, $15::date, $16::jsonb, $17, $18, CURRENT_TIMESTAMP
          ) RETURNING *`,
         [
           cnNumber,
@@ -320,20 +340,22 @@ function createFinanceGstPgRepo({ db = defaultDb } = {}) {
           parent.booking_id || null,
           parent.contract_id || null,
           parent.id,
+          numberingScopeId,
           parent.seller_gstin || null,
           parent.seller_state_code || null,
           parent.buyer_gstin || null,
           parent.place_of_supply_state_code || null,
           amt,
           today,
-          JSON.stringify({ parentInvoiceNumber: parent.invoice_number, reason }),
+          JSON.stringify({ parentInvoiceNumber: parent.document_number || parent.invoice_number, reason }),
           idempotencyKey || null,
           actor
         ]
       );
       const updParent = await client.query(
-        `UPDATE public.invoices
+        `UPDATE public.billing_documents
          SET credited_amount = credited_amount + $2,
+             credit_reapplied_to_parent = credit_reapplied_to_parent + $2,
              outstanding_balance = outstanding_balance - $2
          WHERE id = $1
          RETURNING *`,
@@ -354,8 +376,13 @@ function createFinanceGstPgRepo({ db = defaultDb } = {}) {
         auditRef: reason,
         idempotencyKey: idempotencyKey ? `${idempotencyKey}:ledger` : `cn-ledger-${cnRes.rows[0].id}`
       }, client);
-      return { creditNote: cnRes.rows[0], parentInvoice: updParent.rows[0], idempotentReplay: false };
-    });
+      return {
+        creditNote: normalizeBillingDoc(cnRes.rows[0]),
+        parentInvoice: normalizeBillingDoc(updParent.rows[0]),
+        idempotentReplay: false
+      };
+    };
+    return externalClient ? exec(externalClient) : withTransaction(db, exec);
   }
 
   /**
@@ -374,7 +401,7 @@ function createFinanceGstPgRepo({ db = defaultDb } = {}) {
         const dup = await client.query(`SELECT * FROM public.write_off_records WHERE idempotency_key = $1 LIMIT 1`, [idempotencyKey]);
         if (dup.rows[0]) return { writeOff: dup.rows[0], idempotentReplay: true };
       }
-      const invRes = await client.query(`SELECT * FROM public.invoices WHERE id = $1 FOR UPDATE`, [invoiceId]);
+      const invRes = await client.query(`SELECT * FROM public.billing_documents WHERE id = $1 FOR UPDATE`, [invoiceId]);
       const inv = invRes.rows[0];
       if (!inv) {
         const err = new Error('Invoice not found');
@@ -413,14 +440,14 @@ function createFinanceGstPgRepo({ db = defaultDb } = {}) {
         [inv.business_unit_id, inv.customer_id, invoiceId, amt, String(reason).trim(), ledgerRes.entry.id, actor, idempotencyKey || null]
       );
       const updInv = await client.query(
-        `UPDATE public.invoices
+        `UPDATE public.billing_documents
          SET written_off_amount = written_off_amount + $2,
              outstanding_balance = outstanding_balance - $2
          WHERE id = $1
          RETURNING *`,
         [invoiceId, amt]
       );
-      return { writeOff: woRes.rows[0], invoice: updInv.rows[0], ledgerEntry: ledgerRes.entry, idempotentReplay: false };
+      return { writeOff: woRes.rows[0], invoice: normalizeBillingDoc(updInv.rows[0]), ledgerEntry: ledgerRes.entry, idempotentReplay: false };
     });
   }
 
@@ -503,7 +530,7 @@ function createFinanceGstPgRepo({ db = defaultDb } = {}) {
       );
       if (alloc.invoice_id) {
         await client.query(
-          `UPDATE public.invoices
+          `UPDATE public.billing_documents
            SET allocated_amount = GREATEST(0, allocated_amount - $2),
                outstanding_balance = outstanding_balance + $2
            WHERE id = $1`,
@@ -696,7 +723,7 @@ function createFinanceGstPgRepo({ db = defaultDb } = {}) {
         amount: billAmt,
         effectiveDate: today,
         actor,
-        auditRef: issued.invoice.invoice_number,
+        auditRef: issued.invoice.document_number || issued.invoice.invoice_number,
         idempotencyKey: idempotencyKey ? `${idempotencyKey}:ledger` : `cbil-${issued.invoice.id}`
       }, client);
       return issued;

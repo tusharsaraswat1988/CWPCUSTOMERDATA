@@ -1222,7 +1222,7 @@ async function getOverview({
           capabilities.tables.invoices
             ? dbClient.query(
                 `SELECT COUNT(*)::int AS overdue_cnt
-                 FROM public.invoices
+                 FROM public.billing_documents
                  WHERE business_unit_id = ANY($2::uuid[])
                    AND document_status = 'issued'
                    AND outstanding_balance > 0
@@ -1285,7 +1285,7 @@ async function getOverview({
           ? (buArg
               ? dbClient.query(
                   `SELECT COUNT(*)::int AS overdue_cnt
-                   FROM public.invoices
+                   FROM public.billing_documents
                    WHERE business_unit_id = $2
                      AND document_status = 'issued'
                      AND outstanding_balance > 0
@@ -1294,7 +1294,7 @@ async function getOverview({
                 )
               : dbClient.query(
                   `SELECT COUNT(*)::int AS overdue_cnt
-                   FROM public.invoices
+                   FROM public.billing_documents
                    WHERE document_status = 'issued'
                      AND outstanding_balance > 0
                      AND due_date < $1::date`,

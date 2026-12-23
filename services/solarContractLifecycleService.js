@@ -511,7 +511,7 @@ function createSolarContractLifecycleService({ db = defaultDb } = {}) {
 
         if (invoice && !invRes.idempotentReplay) {
           await finRepo.appendLedgerEntry({
-            transactionRef: `TXN-${invoice.invoice_number}`,
+            transactionRef: `TXN-${invoice.document_number || invoice.invoice_number}`,
             businessUnitId: contract.business_unit_id,
             cityId: contract.city_id || null,
             customerId: contract.customer_id,
@@ -523,7 +523,7 @@ function createSolarContractLifecycleService({ db = defaultDb } = {}) {
             effectiveDate: startYmd,
             actor,
             idempotencyKey: `ledger:${invIdem}`,
-            metadata: { contractId: contract.id, invoiceNumber: invoice.invoice_number }
+            metadata: { contractId: contract.id, invoiceNumber: invoice.document_number || invoice.invoice_number }
           }, client);
         }
       }

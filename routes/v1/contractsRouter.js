@@ -111,16 +111,16 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
              cust.phone AS customer_phone,
              v.registration_no AS vehicle_registration_no,
              pkg.name AS package_name,
-             inv.invoice_number,
+             inv.document_number AS invoice_number,
              inv.total_amount AS invoice_total_amount,
              inv.outstanding_balance AS invoice_outstanding_balance,
-             inv.status AS invoice_status
+             inv.document_status AS invoice_status
       FROM public.contract_renewal_runs r
       JOIN public.contracts c ON c.id = r.parent_contract_id
       LEFT JOIN public.customers cust ON cust.id = c.customer_id
       LEFT JOIN public.vehicles v ON v.id = c.asset_id
       LEFT JOIN public.packages pkg ON pkg.id = COALESCE(r.replacement_package_id, c.package_id)
-      LEFT JOIN public.invoices inv ON inv.id = r.invoice_id
+      LEFT JOIN public.billing_documents inv ON inv.id = r.invoice_id
       ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
       ORDER BY r.created_at DESC
       LIMIT 200

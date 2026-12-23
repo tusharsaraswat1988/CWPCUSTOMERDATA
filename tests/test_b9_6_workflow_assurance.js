@@ -187,8 +187,8 @@ async function testPayrollAndWorkforceScopeIsolation() {
         fuelQuerySql = sql;
         return { rows: [] };
       }
-      if (/SELECT fc\.business_unit_id, s\.city_id/i.test(sql)) {
-        return { rows: [{ business_unit_id: BU_B, city_id: CITY_B }] };
+      if (/FROM public\.fuel_claims fc/i.test(sql) && /WHERE fc\.id = \$1/i.test(sql)) {
+        return { rows: [{ business_unit_id: BU_B, city_id: CITY_B, distance_km: 10, rate_per_km: 5, finalized_payroll_run_id: null }] };
       }
       if (/SELECT business_unit_id, city_id/i.test(sql) && /FROM public\.staff/i.test(sql)) {
         return { rows: [{ business_unit_id: BU_B, city_id: CITY_B, zone_id: null }] };
@@ -300,7 +300,7 @@ async function testDbDevReadOnlyConsistency() {
   // Verify no negative outstanding balances or orphaned confirmed payments without ledger checks
   const invCheck = await db.query(
     `SELECT COUNT(*)::int AS bad_count
-     FROM public.invoices
+     FROM public.billing_documents
      WHERE outstanding_balance < -0.01`
   );
   assert.strictEqual(invCheck.rows[0].bad_count, 0, 'No invoice should have negative outstanding_balance');
