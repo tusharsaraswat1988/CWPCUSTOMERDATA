@@ -20,11 +20,67 @@ const MAX_BUFFER_MINUTES = 240;
 const MAX_TEAM_SIZE = 20;
 
 const SERVICE_CATEGORY_METADATA = Object.freeze({
-  dcc: { serviceCategoryId: 'daily_cleaning', serviceModel: 'recurring', assetType: 'vehicle' },
-  car_wash: { serviceCategoryId: 'car_wash', serviceModel: 'visit_credit', assetType: 'vehicle' },
-  detailing: { serviceCategoryId: 'car_wash', serviceModel: 'one_time', assetType: 'vehicle' },
-  solar: { serviceCategoryId: 'solar', serviceModel: 'site_quantity', assetType: 'solar_installation' },
+  dcc: {
+    serviceCategoryId: 'daily_cleaning',
+    displayName: 'Daily Car Cleaning',
+    description: 'Daily exterior/interior car cleaning',
+    candidates: ['daily_cleaning', 'dcc', 'daily_car_cleaning'],
+    serviceModel: 'recurring',
+    assetType: 'vehicle',
+  },
+  car_wash: {
+    serviceCategoryId: 'car_wash',
+    displayName: 'Car Wash & Detailing',
+    description: 'On-demand & scheduled car wash',
+    candidates: ['car_wash', 'car_washing'],
+    serviceModel: 'visit_credit',
+    assetType: 'vehicle',
+  },
+  detailing: {
+    serviceCategoryId: 'car_wash',
+    displayName: 'Car Wash & Detailing',
+    description: 'Detailing and workshop services',
+    candidates: ['detailing', 'car_wash'],
+    serviceModel: 'one_time',
+    assetType: 'vehicle',
+  },
+  solar: {
+    serviceCategoryId: 'solar',
+    displayName: 'Solar Panel Cleaning',
+    description: 'Solar array cleaning service',
+    candidates: ['solar', 'solar_cleaning'],
+    serviceModel: 'site_quantity',
+    assetType: 'solar_installation',
+  },
 });
+
+async function resolveServiceCategoryId(cleanCat, runner) {
+  const meta = SERVICE_CATEGORY_METADATA[cleanCat];
+  if (!meta) return null;
+  try {
+    const existing = await runner.query(
+      `SELECT id FROM public.service_categories
+       WHERE id = ANY($1::text[])
+       ORDER BY is_active DESC, array_position($1::text[], id) ASC
+       LIMIT 1`,
+      [meta.candidates]
+    );
+    if (existing.rows[0]?.id) return existing.rows[0].id;
+    await runner.query(
+      `INSERT INTO public.service_categories (id, display_name, description, is_active)
+       VALUES ($1, $2, $3, TRUE)
+       ON CONFLICT (id) DO NOTHING`,
+      [meta.serviceCategoryId, meta.displayName, meta.description]
+    );
+    const after = await runner.query(
+      `SELECT id FROM public.service_categories WHERE id = $1 LIMIT 1`,
+      [meta.serviceCategoryId]
+    );
+    return after.rows[0]?.id || null;
+  } catch (_) {
+    return null;
+  }
+}
 
 function createValidationError(message, code = 'VALIDATION_ERROR') {
   const err = new Error(message);
@@ -251,6 +307,7 @@ async function saveService(input = {}, client = null) {
   });
 
   const catMeta = SERVICE_CATEGORY_METADATA[cleanCat];
+  const resolvedCategoryId = await resolveServiceCategoryId(cleanCat, runner);
   const p5 = effPrice5Seater !== undefined && effPrice5Seater !== null && effPrice5Seater !== '' ? Number(effPrice5Seater) : null;
   const p5p = effPrice5PlusSeater !== undefined && effPrice5PlusSeater !== null && effPrice5PlusSeater !== '' ? Number(effPrice5PlusSeater) : null;
   if (p5 !== null && (!Number.isFinite(p5) || p5 < 0)) {
@@ -287,7 +344,7 @@ async function saveService(input = {}, client = null) {
        WHERE id = $1
        RETURNING *`,
       [
-        id, cleanCat, catMeta.serviceCategoryId, catMeta.serviceModel, catMeta.assetType,
+        id, cleanCat, resolvedCategoryId, catMeta.serviceModel, catMeta.assetType,
         cleanName, description || null, p5, p5p, isActiveBool, serviceStatus, sortOrderNum,
         ops.durationMinutes, ops.bufferBeforeMinutes, ops.bufferAfterMinutes, ops.requiredTeamSize, ops.requiredSkills
       ]
@@ -303,7 +360,7 @@ async function saveService(input = {}, client = null) {
      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
      RETURNING *`,
     [
-      cleanCat, catMeta.serviceCategoryId, catMeta.serviceModel, catMeta.assetType,
+      cleanCat, resolvedCategoryId, catMeta.serviceModel, catMeta.assetType,
       cleanName, description || null, p5, p5p, isActiveBool, serviceStatus, sortOrderNum,
       ops.durationMinutes, ops.bufferBeforeMinutes, ops.bufferAfterMinutes, ops.requiredTeamSize, ops.requiredSkills
     ]

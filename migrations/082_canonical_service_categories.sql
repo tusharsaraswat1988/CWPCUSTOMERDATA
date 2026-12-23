@@ -5,6 +5,14 @@
 
 BEGIN;
 
+-- 0. Ensure canonical service_categories reference rows exist before FK updates
+INSERT INTO public.service_categories (id, display_name, description, is_active)
+VALUES
+  ('daily_cleaning', 'Daily Car Cleaning', 'Daily exterior/interior car cleaning', TRUE),
+  ('car_wash', 'Car Wash & Detailing', 'On-demand & scheduled car wash', TRUE),
+  ('solar', 'Solar Panel Cleaning', 'Solar array cleaning service', TRUE)
+ON CONFLICT (id) DO NOTHING;
+
 -- 1. Normalize legacy daily_cleaning / daily_car_cleaning / incomplete dcc -> canonical 'dcc'
 UPDATE public.services
 SET category = 'dcc',
