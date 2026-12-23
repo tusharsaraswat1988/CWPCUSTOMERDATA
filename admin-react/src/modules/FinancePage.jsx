@@ -304,25 +304,41 @@ export default function FinancePage() {
     return Array.from(byId.values());
   }, [sessionRefunds, customerSummaryQuery.data]);
 
-  const selectedCustomerBookingsQuery = useQuery({
-    queryKey: ['admin-finance-customer-bookings', recordForm.customerId],
-    queryFn: () => restRequest(`/api/v1/bookings?customerId=${encodeURIComponent(recordForm.customerId)}`),
+  const selectedCustomerDuesQuery = useQuery({
+    queryKey: ['admin-finance-customer-dues', recordForm.customerId],
+    queryFn: () => restRequest(`/api/v1/finance/customers/${encodeURIComponent(recordForm.customerId)}/dues`),
     enabled: Boolean(canRecordPayment && recordForm.customerId),
     staleTime: 30_000,
   });
 
-  const dueBookings = useMemo(() => {
-    const list = selectedCustomerBookingsQuery.data?.bookings || [];
-    return list.filter(
-      (b) => String(b.customer_id) === String(recordForm.customerId) &&
-        String(b.status || '').toLowerCase() !== 'cancelled' &&
-        Number(b.due_amount || 0) > 0
-    );
-  }, [selectedCustomerBookingsQuery.data, recordForm.customerId]);
+  const dueItems = useMemo(() => {
+    const data = selectedCustomerDuesQuery.data || {};
+    const invoices = Array.isArray(data.canonicalInvoices)
+      ? data.canonicalInvoices.map((inv) => ({
+          id: inv.id,
+          kind: 'invoice',
+          bookingId: inv.booking_id || '',
+          label: `${inv.invoice_number || inv.document_number || 'Invoice'}${inv.contract_number ? ` · ${inv.contract_number}` : ''}`,
+          dueDate: inv.due_date || inv.issue_date,
+          dueAmount: Number(inv.outstanding_balance || 0),
+        }))
+      : [];
+    const bookings = Array.isArray(data.legacyUninvoicedBookings)
+      ? data.legacyUninvoicedBookings.map((b) => ({
+          id: b.id,
+          kind: 'booking',
+          bookingId: b.id,
+          label: b.package_name || b.service_name || 'Legacy Booking',
+          dueDate: b.end_date || b.start_date,
+          dueAmount: Number(b.due_amount || 0),
+        }))
+      : [];
+    return [...invoices, ...bookings].filter((item) => item.dueAmount > 0);
+  }, [selectedCustomerDuesQuery.data]);
 
   const totalCustomerDue = useMemo(
-    () => dueBookings.reduce((sum, b) => sum + Number(b.due_amount || 0), 0),
-    [dueBookings]
+    () => dueItems.reduce((sum, item) => sum + Number(item.dueAmount || 0), 0),
+    [dueItems]
   );
 
   // --- Mutations ---
@@ -369,7 +385,7 @@ export default function FinancePage() {
       });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-payments'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-bootstrap'] });
-      queryClient.invalidateQueries({ queryKey: ['admin-finance-customer-bookings'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-customer-dues'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-subledger'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-receivables'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-reconcile'] });
@@ -399,7 +415,7 @@ export default function FinancePage() {
       queryClient.invalidateQueries({ queryKey: ['admin-finance-reconcile'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-invoices'] });
       queryClient.invalidateQueries({ queryKey: ['billing-v23-docs'] });
-      queryClient.invalidateQueries({ queryKey: ['admin-finance-customer-bookings'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-customer-dues'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-audit-logs'] });
       if (selectedPaymentId) {
         queryClient.invalidateQueries({ queryKey: ['admin-finance-payment-detail', selectedPaymentId] });
@@ -476,7 +492,7 @@ export default function FinancePage() {
       queryClient.invalidateQueries({ queryKey: ['admin-finance-subledger'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-receivables'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-reconcile'] });
-      queryClient.invalidateQueries({ queryKey: ['admin-finance-customer-bookings'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-customer-dues'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-audit-logs'] });
     },
     onError: (err) => toast.error(err.message || 'Allocation failed.'),
@@ -498,7 +514,7 @@ export default function FinancePage() {
       queryClient.invalidateQueries({ queryKey: ['admin-finance-subledger'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-receivables'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-reconcile'] });
-      queryClient.invalidateQueries({ queryKey: ['admin-finance-customer-bookings'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-customer-dues'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-audit-logs'] });
     },
     onError: (err) => toast.error(err.message || 'Allocation reversal failed.'),
@@ -915,22 +931,22 @@ export default function FinancePage() {
               <div className="md:col-span-2">
                 {recordForm.customerId ? (
                   <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs">
-                    {selectedCustomerBookingsQuery.isFetching ? (
+                    {selectedCustomerDuesQuery.isFetching ? (
                       <span className="text-amber-800">Checking customer due amount...</span>
-                    ) : dueBookings.length === 0 ? (
+                    ) : dueItems.length === 0 ? (
                       <span className="text-emerald-700 font-medium">No pending due amount for this customer.</span>
                     ) : (
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between">
                           <span className="font-semibold text-amber-900">
-                            Total Pending Due: {formatCurrency(totalCustomerDue)} ({dueBookings.length} booking{dueBookings.length > 1 ? 's' : ''})
+                            Total Pending Due: {formatCurrency(totalCustomerDue)} ({dueItems.length} item{dueItems.length > 1 ? 's' : ''})
                           </span>
                           <button
                             type="button"
                             onClick={() => setRecordForm((prev) => ({
                               ...prev,
                               amount: String(totalCustomerDue),
-                              bookingId: dueBookings.length === 1 ? dueBookings[0].id : '',
+                              bookingId: dueItems.length === 1 ? dueItems[0].bookingId : '',
                             }))}
                             className="text-blue-700 hover:underline font-medium"
                           >
@@ -938,24 +954,24 @@ export default function FinancePage() {
                           </button>
                         </div>
                         <div className="space-y-1">
-                          {dueBookings.map((b) => {
-                            const dueDate = formatIstDateDisplay(b.end_date || b.start_date, { compact: true });
-                            const isSelectedBooking = String(recordForm.bookingId) === String(b.id);
+                          {dueItems.map((item) => {
+                            const dueDate = formatIstDateDisplay(item.dueDate, { compact: true });
+                            const isSelectedBooking = item.bookingId && String(recordForm.bookingId) === String(item.bookingId);
                             return (
-                              <div key={b.id} className={`flex items-center justify-between gap-2 rounded-lg bg-white/80 border px-2.5 py-1.5 ${isSelectedBooking ? 'border-blue-500 ring-1 ring-blue-500' : 'border-amber-200/80'}`}>
+                              <div key={`${item.kind}-${item.id}`} className={`flex items-center justify-between gap-2 rounded-lg bg-white/80 border px-2.5 py-1.5 ${isSelectedBooking ? 'border-blue-500 ring-1 ring-blue-500' : 'border-amber-200/80'}`}>
                                 <div className="text-slate-700">
-                                  <span className="font-medium text-slate-900">{b.package_name || b.service_name || 'Booking'}</span>
+                                  <span className="font-medium text-slate-900">{item.label}</span>
                                   <span className="ml-2 text-slate-500">Due Date: {dueDate}</span>
                                   {isSelectedBooking ? <span className="ml-2 text-blue-700 font-medium">· Will auto-settle on save</span> : null}
                                 </div>
                                 <div className="flex items-center gap-2">
-                                  <span className="font-semibold text-amber-900 tabular-nums">{formatCurrency(b.due_amount)}</span>
+                                  <span className="font-semibold text-amber-900 tabular-nums">{formatCurrency(item.dueAmount)}</span>
                                   <button
                                     type="button"
-                                    onClick={() => setRecordForm((prev) => ({ ...prev, bookingId: b.id, amount: String(b.due_amount) }))}
+                                    onClick={() => setRecordForm((prev) => ({ ...prev, bookingId: item.bookingId || '', amount: String(item.dueAmount) }))}
                                     className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-900 hover:bg-amber-200"
                                   >
-                                    Fill & Link
+                                    {item.bookingId ? 'Fill & Link' : 'Fill Amount'}
                                   </button>
                                 </div>
                               </div>
