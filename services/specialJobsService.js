@@ -228,6 +228,15 @@ async function createServiceJob(payload = {}, { scope = null, deps = {} } = {}) 
   });
 
   rtSvc.broadcastAdminRealtimeEvent('SPECIAL_JOB_CHANGED', { jobId: job.id, status: job.status });
+  if (assignedStaffId && typeof rtSvc.emitStaffNewBookingNotification === 'function') {
+    rtSvc.emitStaffNewBookingNotification({
+      staffId: assignedStaffId,
+      jobId: job.id,
+      serviceCategory: cat,
+      customerName: cust.name,
+      scheduledDate: job.scheduled_date,
+    });
+  }
   return { success: true, job };
 }
 
@@ -255,6 +264,16 @@ async function assignSpecialJob(payload = {}, { actor = 'admin', scope = null, d
     throw createHttpError((result && result.error) || 'Failed to assign special job.', (result && result.statusCode) || 400, 'ASSIGN_FAILED');
   }
   rtSvc.broadcastAdminRealtimeEvent('SPECIAL_JOB_CHANGED', { action: 'assigned', jobId: result.job?.id });
+  if (result.job && result.job.assigned_staff_id && typeof rtSvc.emitStaffNewBookingNotification === 'function') {
+    rtSvc.emitStaffNewBookingNotification({
+      staffId: result.job.assigned_staff_id,
+      staffCode: result.job.assigned_staff_code || null,
+      jobId: result.job.id,
+      serviceCategory: result.job.service_category || jd.serviceCategory,
+      customerName: result.job.customer_name || null,
+      scheduledDate: result.job.scheduled_date || null,
+    });
+  }
   return result;
 }
 
@@ -278,6 +297,16 @@ async function reassignSpecialJob(payload = {}, { actor = 'admin', scope = null,
     action: isUnassign ? 'unassigned' : 'reassigned',
     jobId: result.job?.id || result.jobId || targetJobId
   });
+  if (!isUnassign && result.job && result.job.assigned_staff_id && typeof rtSvc.emitStaffNewBookingNotification === 'function') {
+    rtSvc.emitStaffNewBookingNotification({
+      staffId: result.job.assigned_staff_id,
+      staffCode: result.job.assigned_staff_code || null,
+      jobId: result.job.id || targetJobId,
+      serviceCategory: result.job.service_category || jd.serviceCategory,
+      customerName: result.job.customer_name || null,
+      scheduledDate: result.job.scheduled_date || null,
+    });
+  }
   return result;
 }
 

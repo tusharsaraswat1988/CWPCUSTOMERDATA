@@ -1,20 +1,26 @@
 import React from 'react';
 import { Link, useLocation } from 'wouter';
 import { useStaffAuth } from '../lib/staffAuthContext';
+import { useI18n } from '../lib/i18n';
 import { useSync } from '../lib/syncEngine';
+import { usePwa } from '../lib/pwa';
+import { useStaffNotifications } from '../lib/staffNotifications';
 import { StatusBadge } from '../components/ui';
 
 const NAV_ITEMS = [
-  { path: '/today', label: 'Today', icon: 'today' },
-  { path: '/jobs', label: 'Jobs', icon: 'directions_car' },
-  { path: '/attendance', label: 'Attendance', icon: 'how_to_reg' },
-  { path: '/profile', label: 'Profile', icon: 'person' },
+  { path: '/today', labelKey: 'nav.today', icon: 'today' },
+  { path: '/jobs', labelKey: 'nav.jobs', icon: 'directions_car' },
+  { path: '/attendance', labelKey: 'nav.attendance', icon: 'how_to_reg' },
+  { path: '/profile', labelKey: 'nav.profile', icon: 'person' },
 ];
 
 export function StaffShell({ children }) {
   const { staff, logout } = useStaffAuth();
+  const { t } = useI18n();
   const { isOnline, pendingCount, failedCount, syncing, flushQueue } = useSync();
-  const [location] = useLocation();
+  const { swUpdateAvailable, applySwUpdate } = usePwa();
+  const { latestBookingAlert, dismissBookingAlert } = useStaffNotifications();
+  const [location, setLocation] = useLocation();
 
   return (
     <div className="min-h-dvh flex flex-col bg-[#F5F7FB] text-slate-900 pb-20">
@@ -25,10 +31,10 @@ export function StaffShell({ children }) {
             <img src="/cwp-logo.png" alt="CWP" className="w-8 h-8 rounded-lg object-contain shrink-0" />
             <div className="min-w-0">
               <div className="text-sm font-bold truncate leading-tight">
-                {staff?.staffName || 'Field Staff'}
+                {staff?.staffName || t('shell.fieldStaff')}
               </div>
               <div className="text-[11px] text-slate-400 truncate">
-                {staff?.staffId || 'CWP'} · {staff?.designationName || 'Field Crew'}
+                {staff?.staffId || 'CWP'} · {staff?.designationName || t('shell.fieldCrew')}
               </div>
             </div>
           </div>
@@ -43,14 +49,14 @@ export function StaffShell({ children }) {
               <StatusBadge
                 label={
                   syncing
-                    ? 'Sending...'
+                    ? t('shell.sending')
                     : !isOnline
-                    ? `Offline${pendingCount ? ` (${pendingCount})` : ''}`
+                    ? `${t('shell.offline')}${pendingCount ? ` (${pendingCount})` : ''}`
                     : failedCount > 0
-                    ? `${failedCount} Need attention`
+                    ? t('shell.needAttentionCount', { count: failedCount })
                     : pendingCount > 0
-                    ? `${pendingCount} Pending`
-                    : 'Connected'
+                    ? t('shell.pendingCount', { count: pendingCount })
+                    : t('shell.connected')
                 }
                 tone={
                   !isOnline
@@ -66,8 +72,8 @@ export function StaffShell({ children }) {
             <button
               type="button"
               onClick={logout}
-              aria-label="Sign out"
-              title="Sign out"
+              aria-label={t('shell.signOut')}
+              title={t('shell.signOut')}
               className="min-w-11 min-h-11 inline-flex items-center justify-center rounded-xl text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
             >
               <span className="material-symbols-outlined text-[20px]">logout</span>
@@ -82,10 +88,10 @@ export function StaffShell({ children }) {
           <div className="max-w-lg mx-auto flex items-center justify-between gap-2">
             <span>
               {!isOnline
-                ? 'You are offline. Completed stops and attendance are saved on this phone and will send when connected.'
+                ? t('shell.offlineBanner')
                 : failedCount > 0
-                ? `${failedCount} update(s) could not be saved. Review and try again.`
-                : `${pendingCount} pending update(s) waiting to send.`}
+                ? t('shell.failedBanner', { count: failedCount })
+                : t('shell.pendingBanner', { count: pendingCount })}
             </span>
             {isOnline && pendingCount > 0 && (
               <button
@@ -94,9 +100,64 @@ export function StaffShell({ children }) {
                 disabled={syncing}
                 className="min-h-11 inline-flex items-center px-2 font-bold text-blue-700 underline shrink-0 cursor-pointer"
               >
-                {syncing ? 'Sending…' : 'Sync Now'}
+                {syncing ? t('shell.sendingEllipsis') : t('shell.syncNow')}
               </button>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* PWA Update Available Banner */}
+      {swUpdateAvailable && (
+        <div className="bg-sky-50 border-b border-sky-200 px-4 py-2 text-xs text-sky-950">
+          <div className="max-w-lg mx-auto flex items-center justify-between gap-2">
+            <span>{t('shell.updateReady')}</span>
+            <button
+              type="button"
+              onClick={applySwUpdate}
+              className="min-h-11 inline-flex items-center px-2 font-bold text-sky-700 underline shrink-0 cursor-pointer"
+            >
+              {t('shell.updateNow')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* New Non-DCC Booking Alert Banner */}
+      {latestBookingAlert && (
+        <div role="status" className="bg-emerald-50 border-b border-emerald-200 px-4 py-2.5 text-xs text-emerald-950">
+          <div className="max-w-lg mx-auto flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="font-bold truncate">
+                {t('shell.newBooking', { service: latestBookingAlert.serviceType || latestBookingAlert.serviceCategory })}
+              </div>
+              <div className="text-[11px] text-emerald-900 truncate">
+                {[latestBookingAlert.customerName, latestBookingAlert.vehicle, latestBookingAlert.scheduledDate]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  const jobId = latestBookingAlert.jobId;
+                  dismissBookingAlert();
+                  setLocation(jobId ? `/jobs?tab=special&jobId=${encodeURIComponent(jobId)}` : '/jobs?tab=special');
+                }}
+                className="min-h-9 px-2.5 rounded-lg bg-emerald-700 text-white font-semibold cursor-pointer"
+              >
+                {t('shell.viewJob')}
+              </button>
+              <button
+                type="button"
+                onClick={dismissBookingAlert}
+                aria-label={t('shell.dismissAlert')}
+                className="min-h-9 px-2 rounded-lg text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[18px]">close</span>
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -132,7 +193,7 @@ export function StaffShell({ children }) {
                     {item.icon}
                   </span>
                 </span>
-                <span>{item.label}</span>
+                <span>{t(item.labelKey)}</span>
               </Link>
             );
           })}

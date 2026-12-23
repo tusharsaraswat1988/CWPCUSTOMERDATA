@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { restStaffRequest, formatIstTime, getOrCreateDeviceId, getTodayIst } from '../lib/apiClient';
 import { createMutationId } from '../lib/offlineStore';
@@ -6,11 +6,13 @@ import { formatIstDateDisplay } from '../lib/dateTime';
 import { DatePicker } from '../components/DateTimeControls';
 import { captureSoftGps } from '../lib/geolocation';
 import { useStaffAuth } from '../lib/staffAuthContext';
+import { useI18n } from '../lib/i18n';
 import { useSync } from '../lib/syncEngine';
-import { Button, Card, Input, PhotoCaptureField, Select, StatusBadge, useToast } from '../components/ui';
+import { Button, Card, Dialog, Input, PhotoCaptureField, Select, StatusBadge, useToast } from '../components/ui';
 
 export default function AttendancePage() {
   const { staff } = useStaffAuth();
+  const { t } = useI18n();
   const { executeOrQueue, queue, retryItem, dismissFailedItem, syncing, isOnline } = useSync();
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -24,8 +26,12 @@ export default function AttendancePage() {
   /** @type {{ current: { mode: string | null, mutationId: string | null } }} */
   const activeAttemptRef = useRef({ mode: null, mutationId: null });
 
+  /** @type {[{ mode: 'checkin' | 'checkout', payload: any, geofence: any } | null, Function]} */
+  const [outsidePrompt, setOutsidePrompt] = useState(null);
+
   // Staff Leave Request state (D-18: no salary/compensation exposure)
-  const [leaveTypeCode, setLeaveTypeCode] = useState('casual');
+  const [leaveFormOpen, setLeaveFormOpen] = useState(false);
+  const [leaveTypeCode, setLeaveTypeCode] = useState('CL');
   const [leaveStartDate, setLeaveStartDate] = useState(() => getTodayIst());
   const [leaveEndDate, setLeaveEndDate] = useState(() => getTodayIst());
   const [leaveReason, setLeaveReason] = useState('');
@@ -33,6 +39,27 @@ export default function AttendancePage() {
   const [leaveError, setLeaveError] = useState('');
   /** @type {[any[], Function]} */
   const [submittedLeaves, setSubmittedLeaves] = useState([]);
+
+  const leaveQuery = useQuery({
+    queryKey: ['staff-leave-requests', staff?.staffId],
+    queryFn: () => restStaffRequest('/api/v1/workforce/leave-requests'),
+    enabled: Boolean(staff?.staffId),
+    staleTime: 30_000,
+    retry: 1,
+  });
+
+  const allLeaves = useMemo(() => {
+    const remote = Array.isArray(leaveQuery.data?.leaveRequests)
+      ? leaveQuery.data.leaveRequests
+      : Array.isArray(leaveQuery.data?.requests)
+      ? leaveQuery.data.requests
+      : [];
+    const byId = new Map();
+    for (const r of [...submittedLeaves, ...remote]) {
+      if (r && r.id) byId.set(String(r.id), r);
+    }
+    return Array.from(byId.values());
+  }, [leaveQuery.data, submittedLeaves]);
 
   const attQuery = useQuery({
     queryKey: ['staff-attendance', staff?.staffId],
@@ -56,49 +83,59 @@ export default function AttendancePage() {
   const isCheckedIn = Boolean(record?.checkin_at || pendingCheckin);
   const isCheckedOut = Boolean(record?.checkout_at || pendingCheckout);
 
-  /** @param {'checkin' | 'checkout'} mode */
-  async function handlePunch(mode) {
+  /**
+   * @param {'checkin' | 'checkout'} mode
+   * @param {{ confirmedOutsidePayload?: any }} [opts]
+   */
+  async function handlePunch(mode, opts = {}) {
     if (submitting) return;
     setFormError('');
     if (mode === 'checkin' && isCheckedIn) {
-      setFormError('Check-in already recorded for today.');
+      setFormError(t('att.alreadyCheckedIn'));
       return;
     }
     if (mode === 'checkout' && isCheckedOut) {
-      setFormError('Check-out already recorded for today.');
+      setFormError(t('att.alreadyCheckedOut'));
       return;
     }
-    if (photoProcessing) {
-      setFormError('Please wait while your selfie photo finishes optimizing.');
-      return;
-    }
-    if (!photo?.base64) {
-      setFormError('Please capture or select a live selfie photo before punching.');
-      return;
+    if (!opts.confirmedOutsidePayload) {
+      if (photoProcessing) {
+        setFormError(t('att.photoOptimizing'));
+        return;
+      }
+      if (!photo?.base64) {
+        setFormError(t('att.photoRequired'));
+        return;
+      }
     }
 
     setSubmitting(true);
+    let currentPayload = opts.confirmedOutsidePayload || null;
     try {
-      const gps = await captureSoftGps({ timeoutMs: 4000, maxAgeMs: 60_000 });
-      if (gps.punchLocationStatus === 'gps_denied') {
-        setGpsStatusMsg('Please enable your device location to mark attendance.');
-      } else if (gps.punchLocationStatus === 'gps_timeout' || gps.punchLocationStatus === 'gps_unavailable' || gps.punchLocationStatus === 'gps_unsupported') {
-        setGpsStatusMsg('We could not retrieve your current location. Check GPS permissions and try again.');
-      } else {
-        setGpsStatusMsg(gps.message);
+      if (!currentPayload) {
+        const gps = await captureSoftGps({ timeoutMs: 4000, maxAgeMs: 60_000 });
+        if (gps.punchLocationStatus === 'gps_denied') {
+          setGpsStatusMsg(t('att.gpsDenied'));
+        } else if (gps.punchLocationStatus === 'gps_timeout' || gps.punchLocationStatus === 'gps_unavailable' || gps.punchLocationStatus === 'gps_unsupported') {
+          setGpsStatusMsg(t('att.gpsUnavailable'));
+        } else {
+          setGpsStatusMsg(gps.message);
+        }
+        currentPayload = {
+          photoBase64: photo.base64,
+          mimeType: photo.mimeType || 'image/jpeg',
+          latitude: gps.latitude,
+          longitude: gps.longitude,
+          accuracyMeters: gps.accuracyMeters,
+          deviceId: getOrCreateDeviceId(),
+          capturedAt: new Date().toISOString(),
+        };
       }
       const endpoint = mode === 'checkin'
         ? '/api/v1/workforce/me/attendance/checkin'
         : '/api/v1/workforce/me/attendance/checkout';
       const kind = mode === 'checkin' ? 'attendance_checkin' : 'attendance_checkout';
-      const payload = {
-        photoBase64: photo.base64,
-        mimeType: photo.mimeType || 'image/jpeg',
-        latitude: gps.latitude,
-        longitude: gps.longitude,
-        accuracyMeters: gps.accuracyMeters,
-        deviceId: getOrCreateDeviceId(),
-      };
+      const payload = currentPayload;
 
       const stableMutationId =
         activeAttemptRef.current.mode === mode && activeAttemptRef.current.mutationId
@@ -122,17 +159,28 @@ export default function AttendancePage() {
         await dismissFailedItem(previousFailed.clientMutationId);
       }
 
+      setOutsidePrompt(null);
       setPhoto(null);
       setFormError('');
       if (outcome.syncState === 'server_confirmed') {
-        toast.success(mode === 'checkin' ? 'Check-in saved!' : 'Check-out saved!');
+        toast.success(mode === 'checkin' ? t('att.checkinSaved') : t('att.checkoutSaved'));
         queryClient.invalidateQueries({ queryKey: ['staff-attendance'] });
         queryClient.invalidateQueries({ queryKey: ['staff-today-v1'] });
       } else {
-        toast.info('Saved on phone. Will send when connected.');
+        toast.info(t('att.savedOffline'));
       }
     } catch (/** @type {any} */ err) {
-      setFormError(err?.message || 'Attendance punch failed. Photo or network error — please retry.');
+      const errCode = err?.code || err?.data?.error?.code;
+      if (errCode === 'OUTSIDE_GEOFENCE' && !currentPayload?.outsideConfirmed && currentPayload) {
+        activeAttemptRef.current = { mode: null, mutationId: null };
+        setOutsidePrompt({
+          mode,
+          payload: currentPayload,
+          geofence: err?.data?.error?.details?.geofence || {},
+        });
+        return;
+      }
+      setFormError(err?.message || t('att.punchFailed'));
     } finally {
       setSubmitting(false);
     }
@@ -144,11 +192,11 @@ export default function AttendancePage() {
     if (leaveSubmitting) return;
     setLeaveError('');
     if (!leaveStartDate || !leaveEndDate || leaveEndDate < leaveStartDate) {
-      setLeaveError('End date must be on or after start date.');
+      setLeaveError(t('att.leaveDateError'));
       return;
     }
     if (!leaveReason.trim()) {
-      setLeaveError('Please enter a brief reason for your leave request.');
+      setLeaveError(t('att.leaveReasonError'));
       return;
     }
     setLeaveSubmitting(true);
@@ -168,9 +216,11 @@ export default function AttendancePage() {
         setSubmittedLeaves((prev) => [lr, ...prev]);
       }
       setLeaveReason('');
-      toast.success('Leave request submitted for supervisor approval.');
+      setLeaveFormOpen(false);
+      queryClient.invalidateQueries({ queryKey: ['staff-leave-requests'] });
+      toast.success(t('att.leaveSubmitted'));
     } catch (/** @type {any} */ err) {
-      setLeaveError(err?.message || 'Could not submit leave request.');
+      setLeaveError(err?.message || t('att.leaveFailed'));
     } finally {
       setLeaveSubmitting(false);
     }
@@ -179,20 +229,20 @@ export default function AttendancePage() {
   return (
     <div className="space-y-4">
       <Card
-        title="Today's Attendance"
-        subtitle={`Date: ${formatIstDateDisplay(todayDate)}`}
+        title={t('att.title')}
+        subtitle={t('att.dateLabel', { date: formatIstDateDisplay(todayDate) })}
         actions={
           <StatusBadge
             label={
               isCheckedOut
                 ? pendingCheckout
-                  ? 'Checked Out (Pending)'
-                  : 'Checked Out'
+                  ? t('att.checkedOutPending')
+                  : t('att.checkedOut')
                 : isCheckedIn
                 ? pendingCheckin
-                  ? 'Checked In (Pending)'
-                  : 'Checked In'
-                : 'Not Checked In'
+                  ? t('att.checkedInPending')
+                  : t('att.checkedIn')
+                : t('att.notCheckedIn')
             }
             tone={isCheckedOut ? 'info' : isCheckedIn ? 'success' : 'warning'}
           />
@@ -200,31 +250,31 @@ export default function AttendancePage() {
       >
         {attQuery.isError && (
           <div role="alert" className="mb-3 p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-2">
-            <span>Could not refresh attendance status ({attQuery.error?.message || 'Offline'}).</span>
+            <span>{t('att.refreshError', { msg: attQuery.error?.message || t('shell.offline') })}</span>
             <Button size="sm" variant="secondary" onClick={() => attQuery.refetch()}>
-              Try Again
+              {t('att.tryAgain')}
             </Button>
           </div>
         )}
 
         <div className="grid grid-cols-2 gap-3 text-xs">
           <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-            <div className="text-slate-500">Check-In Time</div>
+            <div className="text-slate-500">{t('att.checkinTime')}</div>
             <div className="text-sm font-bold text-slate-900 mt-1">
-              {record?.checkin_at ? formatIstTime(record.checkin_at) : pendingCheckin ? 'Pending send' : '—'}
+              {record?.checkin_at ? formatIstTime(record.checkin_at) : pendingCheckin ? t('att.pendingSend') : '—'}
             </div>
           </div>
           <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-            <div className="text-slate-500">Check-Out Time</div>
+            <div className="text-slate-500">{t('att.checkoutTime')}</div>
             <div className="text-sm font-bold text-slate-900 mt-1">
-              {record?.checkout_at ? formatIstTime(record.checkout_at) : pendingCheckout ? 'Pending send' : '—'}
+              {record?.checkout_at ? formatIstTime(record.checkout_at) : pendingCheckout ? t('att.pendingSend') : '—'}
             </div>
           </div>
         </div>
 
         {staff?.weeklyOff && (
           <p className="text-xs text-slate-600 mt-3">
-            Weekly Off: <strong className="text-slate-900">{staff.weeklyOff}</strong>
+            {t('att.weeklyOff')} <strong className="text-slate-900">{staff.weeklyOff}</strong>
           </p>
         )}
         {geofenceStatus && (
@@ -240,10 +290,10 @@ export default function AttendancePage() {
           >
             <div className="font-semibold">
               {geofenceStatus.status === 'configured'
-                ? `Geofence Ready${geofenceStatus.locationLabel ? ` (${geofenceStatus.locationLabel})` : ''}`
+                ? `${t('att.geofenceReady')}${geofenceStatus.locationLabel ? ` (${geofenceStatus.locationLabel})` : ''}`
                 : geofenceStatus.status === 'config_conflict'
-                ? 'Geofence Configuration Conflict'
-                : 'Geofencing Not Configured'}
+                ? t('att.geofenceConflict')
+                : t('att.geofenceNotConfigured')}
             </div>
             <div className="mt-0.5">{geofenceStatus.message}</div>
           </div>
@@ -272,8 +322,8 @@ export default function AttendancePage() {
 
       {(!isCheckedIn || !isCheckedOut) && (
         <Card
-          title={!isCheckedIn ? 'Daily Check-In' : 'Daily Check-Out'}
-          subtitle="Take a quick selfie to record your attendance."
+          title={!isCheckedIn ? t('att.dailyCheckin') : t('att.dailyCheckout')}
+          subtitle={t('att.selfieSubtitle')}
         >
           <div className="space-y-3">
             {formError && (
@@ -284,7 +334,7 @@ export default function AttendancePage() {
             )}
 
             <PhotoCaptureField
-              label={!isCheckedIn ? 'Check-In Selfie Photo' : 'Check-Out Selfie Photo'}
+              label={!isCheckedIn ? t('att.checkinSelfie') : t('att.checkoutSelfie')}
               required
               captureMode="user"
               photo={photo}
@@ -293,7 +343,7 @@ export default function AttendancePage() {
                 if (next) setFormError('');
               }}
               onProcessingChange={setPhotoProcessing}
-              emptyHint="Take a live selfie or select photo"
+              emptyHint={t('att.selfieHint')}
             />
 
             <Button
@@ -306,96 +356,203 @@ export default function AttendancePage() {
             >
               {!isCheckedIn
                 ? isOnline
-                  ? 'Submit Check-In'
-                  : 'Save Check-In on Phone'
+                  ? t('att.submitCheckin')
+                  : t('att.saveCheckinOffline')
                 : isOnline
-                ? 'Submit Check-Out'
-                : 'Save Check-Out on Phone'}
+                ? t('att.submitCheckout')
+                : t('att.saveCheckoutOffline')}
             </Button>
           </div>
         </Card>
       )}
 
       <Card
-        title="Request Leave"
-        subtitle="Submit time-off requests for supervisor review"
+        title={t('att.leaveRequestsTitle')}
+        subtitle={t('att.leaveRequestsSub')}
+        actions={
+          !leaveFormOpen ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              icon="event_busy"
+              onClick={() => {
+                setLeaveError('');
+                setLeaveFormOpen(true);
+              }}
+            >
+              {t('att.requestLeave')}
+            </Button>
+          ) : (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon="close"
+              onClick={() => {
+                setLeaveFormOpen(false);
+                setLeaveError('');
+              }}
+            >
+              {t('att.cancel')}
+            </Button>
+          )
+        }
       >
-        <form onSubmit={handleLeaveSubmit} className="space-y-3">
-          {leaveError && (
-            <div role="alert" className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs font-medium text-rose-800">
-              <span className="material-symbols-outlined text-[18px] text-rose-600 shrink-0" aria-hidden="true">error</span>
-              <span>{leaveError}</span>
+        {leaveFormOpen && (
+          <form onSubmit={handleLeaveSubmit} className="space-y-3 mb-4 pb-4 border-b border-slate-100">
+            {leaveError && (
+              <div role="alert" className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs font-medium text-rose-800">
+                <span className="material-symbols-outlined text-[18px] text-rose-600 shrink-0" aria-hidden="true">error</span>
+                <span>{leaveError}</span>
+              </div>
+            )}
+
+            <Select
+              label={t('att.leaveType')}
+              value={leaveTypeCode}
+              onChange={(/** @type {any} */ e) => setLeaveTypeCode(e.target.value)}
+              options={[
+                { value: 'CL', label: t('att.leaveCL') },
+                { value: 'SL', label: t('att.leaveSL') },
+                { value: 'LWP', label: t('att.leaveLWP') },
+              ]}
+            />
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <DatePicker
+                label={t('att.startDate')}
+                required
+                compact
+                value={leaveStartDate}
+                onChange={(val) => setLeaveStartDate(val)}
+              />
+              <DatePicker
+                label={t('att.endDate')}
+                required
+                compact
+                minDate={leaveStartDate}
+                value={leaveEndDate}
+                onChange={(val) => setLeaveEndDate(val)}
+              />
             </div>
-          )}
 
-          <Select
-            label="Leave Type"
-            value={leaveTypeCode}
-            onChange={(/** @type {any} */ e) => setLeaveTypeCode(e.target.value)}
-            options={[
-              { value: 'casual', label: 'Casual Leave' },
-              { value: 'sick', label: 'Sick Leave' },
-              { value: 'earned', label: 'Earned Leave' },
-              { value: 'unpaid', label: 'Unpaid Leave' },
-            ]}
-          />
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <DatePicker
-              label="Start Date"
+            <Input
+              label={t('att.reason')}
               required
-              compact
-              value={leaveStartDate}
-              onChange={(val) => setLeaveStartDate(val)}
+              placeholder={t('att.reasonPlaceholder')}
+              value={leaveReason}
+              onChange={(/** @type {any} */ e) => setLeaveReason(e.target.value)}
             />
-            <DatePicker
-              label="End Date"
-              required
-              compact
-              minDate={leaveStartDate}
-              value={leaveEndDate}
-              onChange={(val) => setLeaveEndDate(val)}
-            />
-          </div>
 
-          <Input
-            label="Reason"
-            required
-            placeholder="Brief reason for leave..."
-            value={leaveReason}
-            onChange={(/** @type {any} */ e) => setLeaveReason(e.target.value)}
-          />
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="md"
+                className="flex-1"
+                onClick={() => {
+                  setLeaveFormOpen(false);
+                  setLeaveError('');
+                }}
+              >
+                {t('att.cancel')}
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                size="md"
+                icon="send"
+                className="flex-1"
+                loading={leaveSubmitting}
+                disabled={!isOnline}
+              >
+                {isOnline ? t('att.submitRequest') : t('att.onlineRequired')}
+              </Button>
+            </div>
+          </form>
+        )}
 
-          <Button
-            type="submit"
-            variant="secondary"
-            size="md"
-            icon="event_busy"
-            className="w-full"
-            loading={leaveSubmitting}
-            disabled={!isOnline}
-          >
-            {isOnline ? 'Submit Leave Request' : 'Online Connection Required'}
-          </Button>
-        </form>
-
-        {submittedLeaves.length > 0 && (
-          <div className="mt-4 pt-3 border-t border-slate-100 space-y-2">
-            <div className="text-xs font-semibold text-slate-700">Submitted This Session</div>
-            {submittedLeaves.map((lr, idx) => (
+        {allLeaves.length === 0 ? (
+          <p className="text-xs text-slate-500">{t('att.noLeaves')}</p>
+        ) : (
+          <div className="space-y-2">
+            {allLeaves.slice(0, 10).map((lr, idx) => (
               <div key={lr.id || idx} className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs flex items-center justify-between gap-2">
-                <div>
+                <div className="min-w-0">
                   <div className="font-semibold text-slate-900">
-                    {lr.leaveTypeCode || 'leave'} · {formatIstDateDisplay(lr.startDate, { compact: true })} → {formatIstDateDisplay(lr.endDate, { compact: true })}
+                    {lr.leaveTypeCode || lr.leave_type_code || 'CL'} · {formatIstDateDisplay(lr.startDate || lr.start_date, { compact: true })} → {formatIstDateDisplay(lr.endDate || lr.end_date, { compact: true })}
                   </div>
-                  <div className="text-slate-500">{lr.reason}</div>
+                  <div className="text-slate-500 truncate">{lr.reason}</div>
                 </div>
-                <StatusBadge label={lr.status || 'pending'} tone={lr.status === 'approved' ? 'success' : lr.status === 'rejected' ? 'danger' : 'warning'} />
+                <StatusBadge
+                  label={lr.status || 'pending'}
+                  tone={lr.status === 'approved' ? 'success' : lr.status === 'rejected' ? 'danger' : 'warning'}
+                />
               </div>
             ))}
           </div>
         )}
       </Card>
+
+      <Dialog
+        open={Boolean(outsidePrompt)}
+        onClose={() => !submitting && setOutsidePrompt(null)}
+        title={t('att.outsideTitle')}
+        subtitle={
+          outsidePrompt?.mode === 'checkin'
+            ? t('att.outsideSubIn')
+            : t('att.outsideSubOut')
+        }
+        footer={
+          <div className="flex gap-2">
+            <Button
+              variant="secondary"
+              size="md"
+              className="flex-1"
+              disabled={submitting}
+              onClick={() => setOutsidePrompt(null)}
+            >
+              {t('att.cancel')}
+            </Button>
+            <Button
+              variant="primary"
+              size="md"
+              className="flex-1"
+              loading={submitting}
+              onClick={() => {
+                if (!outsidePrompt) return;
+                handlePunch(outsidePrompt.mode, {
+                  confirmedOutsidePayload: {
+                    ...outsidePrompt.payload,
+                    outsideConfirmed: true,
+                  },
+                });
+              }}
+            >
+              {t('att.confirmSubmit')}
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-2.5 text-xs text-slate-700">
+          <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950">
+            <div className="font-bold">{t('att.outsideWarnTitle')}</div>
+            <p className="mt-1">
+              {outsidePrompt?.geofence?.locationName
+                ? `${outsidePrompt.geofence.locationName}. `
+                : ''}
+              {outsidePrompt?.geofence?.distanceMeters != null
+                ? `${Math.round(Number(outsidePrompt.geofence.distanceMeters))} m / ${Math.round(Number(outsidePrompt.geofence.radiusMeters || 0))} m. `
+                : ''}
+              {t('att.outsideWarnBody')}
+            </p>
+          </div>
+          <p className="text-slate-600">
+            {t('att.outsideConfirmQuestion', {
+              mode: outsidePrompt?.mode === 'checkin' ? t('att.dailyCheckin') : t('att.dailyCheckout'),
+            })}
+          </p>
+        </div>
+      </Dialog>
     </div>
   );
 }

@@ -146,7 +146,38 @@ async function handlePayrollRoute({ method, subPath, query, req, res, authContex
          LIMIT 200`,
         params
       );
-      return sendSuccess(res, { claims: r.rows });
+      let policyStatus = null;
+      if (staffId) {
+        try {
+          const stRes = await db.query(
+            'SELECT id, business_unit_id, is_active, employment_status FROM public.staff WHERE id = $1::uuid LIMIT 1',
+            [staffId]
+          );
+          const stRow = stRes.rows[0];
+          if (!stRow || !stRow.is_active || (stRow.employment_status && stRow.employment_status !== 'active')) {
+            policyStatus = { status: 'staff_not_eligible', eligible: false, configured: false };
+          } else if (!stRow.business_unit_id) {
+            policyStatus = { status: 'staff_not_eligible', eligible: false, configured: false, missingBranch: true };
+          } else {
+            const todayIst = operationalCalendarService.formatIstDate();
+            const eff = await wfPg.resolveEffectiveCompensationConfigPg({
+              businessUnitId: stRow.business_unit_id,
+              staffId: stRow.id,
+              asOfDate: todayIst,
+            });
+            const rate = Number(eff?.fuelPolicy?.ratePerKm ?? eff?.attendanceAdjustmentRules?.fuelRatePerKm ?? 0);
+            const mode = eff?.fuelPolicy?.mode || 'none';
+            if (mode === 'none' || !Number.isFinite(rate) || rate <= 0) {
+              policyStatus = { status: 'policy_not_configured', eligible: true, configured: false };
+            } else {
+              policyStatus = { status: 'eligible', eligible: true, configured: true, ratePerKm: rate };
+            }
+          }
+        } catch {
+          policyStatus = { status: 'policy_not_configured', eligible: true, configured: false };
+        }
+      }
+      return sendSuccess(res, { claims: r.rows, ...(policyStatus ? { policyStatus } : {}) });
     }
     const claims = payroll.listFuelClaims({
       businessUnitId,

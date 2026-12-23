@@ -1757,10 +1757,22 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       if (!startDate || !endDate || endDate < startDate) {
         throw createWorkforceError('Valid startDate and endDate are required', 400, 'INVALID_LEAVE_DATES');
       }
-      const ltRes = await client.query(`SELECT code FROM public.leave_types WHERE code = $1 AND is_active = TRUE LIMIT 1`, [leaveTypeCode]);
+      const canonicalCode = ({
+        casual: 'CL',
+        cl: 'CL',
+        casual_leave: 'CL',
+        sick: 'SL',
+        sl: 'SL',
+        sick_leave: 'SL',
+        unpaid: 'LWP',
+        lwp: 'LWP',
+        leave_without_pay: 'LWP',
+      })[String(leaveTypeCode || 'CL').trim().toLowerCase()] || String(leaveTypeCode || 'CL').trim();
+      const ltRes = await client.query(`SELECT code FROM public.leave_types WHERE UPPER(code) = UPPER($1) AND is_active = TRUE LIMIT 1`, [canonicalCode]);
       if (!ltRes.rows[0]) {
         throw createWorkforceError(`Unknown leaveTypeCode: ${leaveTypeCode}`, 400, 'INVALID_LEAVE_TYPE');
       }
+      const resolvedLeaveTypeCode = ltRes.rows[0].code;
 
       let daysCount = 0;
       let cur = startDate;
@@ -1775,7 +1787,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
            start_date, end_date, days_count, reason, status
          ) VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::date, $6::date, $7, $8, 'pending')
          RETURNING *`,
-        [staff.id, staff.businessUnitId, staff.cityId, leaveTypeCode, startDate, endDate, daysCount, String(reason || '').trim()]
+        [staff.id, staff.businessUnitId, staff.cityId, resolvedLeaveTypeCode, startDate, endDate, daysCount, String(reason || '').trim()]
       );
       const r = ins.rows[0];
       return {

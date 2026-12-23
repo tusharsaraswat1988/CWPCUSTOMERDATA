@@ -32,9 +32,12 @@ function createInMemoryAttendanceStore() {
     holidays: new Map(), // `${buId}:${cityId || '*'}:${date}` -> { businessUnitId, cityId, date, name }
     attendance: new Map(), // `${staffId}:${date}` -> record
     leaveTypes: new Map([
-      ['casual', { code: 'casual', name: 'Casual Leave', isPaid: true, annualQuota: 12 }],
-      ['sick', { code: 'sick', name: 'Sick Leave', isPaid: true, annualQuota: 8 }],
-      ['unpaid', { code: 'unpaid', name: 'Leave Without Pay', isPaid: false, annualQuota: null }]
+      ['CL', { code: 'CL', name: 'Casual Leave', isPaid: true, annualQuota: 12 }],
+      ['SL', { code: 'SL', name: 'Sick Leave', isPaid: true, annualQuota: 8 }],
+      ['LWP', { code: 'LWP', name: 'Leave Without Pay', isPaid: false, annualQuota: null }],
+      ['casual', { code: 'CL', name: 'Casual Leave', isPaid: true, annualQuota: 12 }],
+      ['sick', { code: 'SL', name: 'Sick Leave', isPaid: true, annualQuota: 8 }],
+      ['unpaid', { code: 'LWP', name: 'Leave Without Pay', isPaid: false, annualQuota: null }]
     ]),
     leaveRequests: new Map(),
     correctionRequests: new Map(),

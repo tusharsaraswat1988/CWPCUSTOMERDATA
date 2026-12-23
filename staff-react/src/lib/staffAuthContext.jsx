@@ -215,6 +215,10 @@ export function StaffAuthProvider({ children }) {
     setStatus('unauthenticated');
   }, [staff?.staffId]);
 
+  const updateStaffPhoto = useCallback((photoUrl) => {
+    setStaff((prev) => (prev ? { ...prev, photoUrl: photoUrl || '' } : prev));
+  }, []);
+
   const value = useMemo(
     () => ({
       status,
@@ -225,8 +229,9 @@ export function StaffAuthProvider({ children }) {
       login,
       logout,
       checkSession,
+      updateStaffPhoto,
     }),
-    [status, staff, lockReason, inactiveNotice, login, logout, checkSession]
+    [status, staff, lockReason, inactiveNotice, login, logout, checkSession, updateStaffPhoto]
   );
 
   return <StaffAuthContext.Provider value={value}>{children}</StaffAuthContext.Provider>;

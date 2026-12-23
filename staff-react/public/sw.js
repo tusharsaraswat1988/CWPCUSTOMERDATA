@@ -9,11 +9,12 @@
  * - Provides offline app-shell launch for /staff and /staff/*.
  */
 
-const CACHE_NAME = 'cwp-staff-react-v1.1.0';
+const CACHE_NAME = 'cwp-staff-react-v1.2.0';
 
 const SHELL_PRECACHE = [
   '/staff',
   '/staff/manifest.json',
+  '/offline.html',
   '/fonts/material-symbols-outlined.woff2',
   '/cwp-logo.png',
   '/icons/icon-192x192.png',
@@ -78,7 +79,12 @@ self.addEventListener('fetch', (event) => {
         })
         .catch(async () => {
           const cache = await caches.open(CACHE_NAME);
-          return (await cache.match(req)) || (await cache.match('/staff')) || Response.error();
+          return (
+            (await cache.match(req)) ||
+            (await cache.match('/staff')) ||
+            (await cache.match('/offline.html')) ||
+            Response.error()
+          );
         })
     );
     return;
@@ -111,4 +117,52 @@ self.addEventListener('fetch', (event) => {
       })
     );
   }
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
+});
+
+self.addEventListener('push', (event) => {
+  let payload = {};
+  try {
+    payload = event.data ? event.data.json() : {};
+  } catch {
+    payload = { title: 'CWP Staff', body: event.data ? event.data.text() : 'New update' };
+  }
+  const title = payload.title || 'New Service Booking';
+  const options = {
+    body: payload.body || 'You have a new assigned service booking.',
+    icon: '/icons/icon-192x192.png',
+    badge: '/icons/favicon-32x32.png',
+    tag: payload.tag || (payload.jobId ? `staff-booking-${payload.jobId}` : 'cwp-staff-notif'),
+    renotify: true,
+    vibrate: [180, 90, 180, 90, 260],
+    data: {
+      url: payload.url || '/staff/jobs?tab=special',
+      jobId: payload.jobId || null,
+    },
+  };
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetUrl = (event.notification.data && event.notification.data.url) || '/staff/jobs?tab=special';
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+      for (const client of clientList) {
+        if (client.url.includes('/staff') && 'focus' in client) {
+          return client.focus().then(() => {
+            if ('navigate' in client) return client.navigate(targetUrl).catch(() => {});
+          });
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+    })
+  );
 });

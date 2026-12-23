@@ -10,8 +10,118 @@
 const db = require('../db/index');
 const repos = require('../db/repositories/index');
 const adminPushService = require('./adminPushService');
+const staffPushService = require('./staffPushService');
 
 const adminRealtimeClients = new Set();
+// Map<string, Set<import('http').ServerResponse>> keyed by staffCode or staffId
+const staffRealtimeClients = new Map();
+
+function registerStaffClient(res, { staffId = null, staffCode = null } = {}) {
+  const keys = [staffId, staffCode].filter(Boolean).map((k) => String(k));
+  for (const key of keys) {
+    if (!staffRealtimeClients.has(key)) staffRealtimeClients.set(key, new Set());
+    staffRealtimeClients.get(key).add(res);
+  }
+  return () => {
+    for (const key of keys) {
+      const set = staffRealtimeClients.get(key);
+      if (set) {
+        set.delete(res);
+        if (set.size === 0) staffRealtimeClients.delete(key);
+      }
+    }
+  };
+}
+
+function isDccCategory(cat) {
+  const c = String(cat || '').toLowerCase().trim();
+  return c === 'dcc' || c === 'daily_car_cleaning';
+}
+
+async function emitStaffNewBookingNotification(details = {}) {
+  try {
+    const staffId = details.staffId || details.assignedStaffId || null;
+    const staffCode = details.staffCode || details.assignedStaffCode || null;
+    if (!staffId && !staffCode) return null;
+
+    const category = details.serviceCategory || details.service_category || '';
+    if (isDccCategory(category)) {
+      return null; // Explicitly exclude automatic DCC daily assignments
+    }
+
+    const jobId = details.jobId || details.id || null;
+    let enriched = null;
+    if (db.isConfigured() && jobId && repos.serviceJobs && typeof repos.serviceJobs.findById === 'function') {
+      try {
+        enriched = await repos.serviceJobs.findById(jobId);
+      } catch (_) {}
+    }
+
+    if (enriched && isDccCategory(enriched.service_category || enriched.serviceCategory)) {
+      return null;
+    }
+
+    const targetStaffId = staffId || enriched?.assigned_staff_id || null;
+    const targetStaffCode = staffCode || enriched?.assigned_staff_code || null;
+    const eventId = details.eventId || `evt_stf_bkg_${jobId || Date.now()}_${Date.now()}`;
+    const eventData = {
+      eventId,
+      type: 'STAFF_NEW_BOOKING',
+      jobId: jobId ? String(jobId) : null,
+      serviceCategory: category || enriched?.service_category || 'car_wash',
+      serviceType: details.serviceType || enriched?.service_name || enriched?.service_category || 'Service Job',
+      customerName: details.customerName || enriched?.customer_name || 'Customer',
+      vehicle: details.vehicle || enriched?.registration_no || '',
+      address: details.address || enriched?.address_text || '',
+      scheduledDate: details.scheduledDate || enriched?.scheduled_date || null,
+      timestamp: new Date().toISOString(),
+    };
+
+    const payloadStr = JSON.stringify({
+      type: 'STAFF_NEW_BOOKING',
+      data: eventData,
+      timestamp: eventData.timestamp,
+    });
+    const sseMsg = `event: message\ndata: ${payloadStr}\n\n`;
+
+    const targets = new Set();
+    for (const key of [targetStaffId, targetStaffCode].filter(Boolean).map(String)) {
+      const set = staffRealtimeClients.get(key);
+      if (set) {
+        for (const clientRes of set) targets.add(clientRes);
+      }
+    }
+    for (const clientRes of targets) {
+      try {
+        clientRes.write(sseMsg);
+      } catch (_) {
+        // Cleanup handled on close
+      }
+    }
+
+    const pushTitle = `New Booking: ${eventData.serviceType}`;
+    const pushBodyParts = [eventData.customerName, eventData.vehicle, eventData.scheduledDate].filter(Boolean);
+    staffPushService
+      .sendPushToStaff({
+        staffId: targetStaffId,
+        staffCode: targetStaffCode,
+        payload: {
+          title: pushTitle,
+          body: pushBodyParts.join(' · ') || 'A new service booking has been assigned to you.',
+          jobId: eventData.jobId,
+          eventId,
+          tag: eventData.jobId ? `staff-booking-${eventData.jobId}` : eventId,
+          url: eventData.jobId ? `/staff/jobs?tab=special&jobId=${encodeURIComponent(eventData.jobId)}` : '/staff/jobs?tab=special',
+        },
+      })
+      .catch(() => {});
+
+    return eventData;
+  } catch (err) {
+    console.warn('[StaffNotif] Non-blocking emit skipped:', err.message);
+    return null;
+  }
+}
 
 function broadcastAdminRealtimeEvent(eventType, eventData = {}) {
   const enrichedData = {
@@ -171,7 +281,10 @@ async function broadcastAuthoritativeSpecialJobEvent(action, details = {}) {
 
 module.exports = {
   adminRealtimeClients,
+  staffRealtimeClients,
+  registerStaffClient,
   broadcastAdminRealtimeEvent,
+  emitStaffNewBookingNotification,
   emitAdminNotification,
   broadcastAuthoritativeDailyCleanEvent,
   broadcastAuthoritativeSpecialJobEvent

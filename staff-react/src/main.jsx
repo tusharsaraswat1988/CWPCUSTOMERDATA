@@ -16,11 +16,6 @@ if ('serviceWorker' in navigator) {
     } catch {
       // ignore
     }
-    navigator.serviceWorker
-      .register('/staff/sw.js', { scope: '/staff' })
-      .catch((err) => {
-        console.warn('[Staff React PWA] SW registration skipped:', err && err.message);
-      });
   });
 }
 

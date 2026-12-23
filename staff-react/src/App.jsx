@@ -2,7 +2,10 @@ import React, { Suspense } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Route, Router, Switch, useLocation } from 'wouter';
 import { StaffAuthProvider, useStaffAuth } from './lib/staffAuthContext';
+import { I18nProvider, useI18n } from './lib/i18n';
 import { SyncProvider } from './lib/syncEngine';
+import { PwaProvider } from './lib/pwa';
+import { StaffNotificationProvider } from './lib/staffNotifications';
 import { Button, Card, ErrorBoundary, ToastProvider } from './components/ui';
 import { StaffLoginGate } from './shell/StaffLoginGate';
 import { StaffShell } from './shell/StaffShell';
@@ -32,12 +35,13 @@ function ScreenLoading() {
 
 function StaffNotFound() {
   const [, setLocation] = useLocation();
+  const { t } = useI18n();
   return (
-    <Card title="Page Not Found" subtitle="This screen is not available.">
+    <Card title={t('app.pageNotFound')} subtitle={t('app.pageNotFoundSub')}>
       <div className="space-y-3">
-        <p className="text-xs text-slate-600">Return to your daily work overview.</p>
+        <p className="text-xs text-slate-600">{t('app.returnToday')}</p>
         <Button variant="primary" size="md" icon="today" className="w-full" onClick={() => setLocation('/today')}>
-          Go to Today
+          {t('app.goToToday')}
         </Button>
       </div>
     </Card>
@@ -46,13 +50,14 @@ function StaffNotFound() {
 
 function StaffAuthGate() {
   const { status } = useStaffAuth();
+  const { t } = useI18n();
   const [location] = useLocation();
 
   if (status === 'checking') {
     return (
       <div className="min-h-dvh bg-[#0E141B] flex items-center justify-center text-slate-300 text-sm gap-2">
         <span className="material-symbols-outlined animate-spin text-[#05EAF5]">progress_activity</span>
-        <span>Checking staff session...</span>
+        <span>{t('app.checkingSession')}</span>
       </div>
     );
   }
@@ -86,11 +91,17 @@ export default function App() {
     <QueryClientProvider client={queryClient}>
       <ToastProvider>
         <StaffAuthProvider>
-          <SyncProvider>
-            <Router base="/staff">
-              <StaffAuthGate />
-            </Router>
-          </SyncProvider>
+          <I18nProvider>
+            <PwaProvider>
+              <SyncProvider>
+                <StaffNotificationProvider>
+                  <Router base="/staff">
+                    <StaffAuthGate />
+                  </Router>
+                </StaffNotificationProvider>
+              </SyncProvider>
+            </PwaProvider>
+          </I18nProvider>
         </StaffAuthProvider>
       </ToastProvider>
     </QueryClientProvider>

@@ -29,6 +29,7 @@ import {
   DatabaseUnavailableCard,
   PersistenceStatusPill,
 } from '../components/OperationalStatePanel';
+import { PhotoCropDialog } from '../components/PhotoCropDialog';
 import StaffFormDialog from './StaffFormDialog';
 import { StaffKycDocumentsTab } from './StaffKycPanel';
 import WorkforceRosterTrainingTab from './WorkforceRosterTrainingTab';
@@ -171,6 +172,7 @@ export default function StaffPage() {
   const [rawSelectedStaff, setSelectedStaff] = useState(null);
   const [detailTab, setDetailTab] = useState('overview');
   const [uploadingKycDocKey, setUploadingKycDocKey] = useState(null);
+  const [photoModalOpen, setPhotoModalOpen] = useState(false);
   const [overrideNote, setOverrideNote] = useState('');
   const [overrideTarget, setOverrideTarget] = useState(null);
   const [overrideStatus, setOverrideStatus] = useState('present');
@@ -181,7 +183,7 @@ export default function StaffPage() {
   const [leaveModalOpen, setLeaveModalOpen] = useState(false);
   const [leaveForm, setLeaveForm] = useState({
     staffId: '',
-    leaveTypeCode: 'casual',
+    leaveTypeCode: 'CL',
     startDate: todayIst,
     endDate: todayIst,
     reason: '',
@@ -280,7 +282,7 @@ export default function StaffPage() {
     () =>
       attendanceRows.filter((r) => {
         const st = String(r.status || '').toLowerCase();
-        return st === 'exception' || st === 'late' || st === 'pending' || r.geofenceStatus === 'outside' || r.isException;
+        return st === 'exception' || st === 'late' || st === 'pending' || r.isException;
       }),
     [attendanceRows]
   );
@@ -574,15 +576,42 @@ export default function StaffPage() {
     }
   }
 
+  const uploadStaffPhotoMutation = useMutation({
+    mutationFn: ({ staffId, photoBase64, mimeType }) =>
+      restRequest(`/api/v1/workforce/staff/${encodeURIComponent(staffId)}/photo`, {
+        method: 'POST',
+        body: { photoBase64, mimeType },
+      }),
+    onSuccess: () => {
+      toast.success('Staff profile photo updated.');
+      setPhotoModalOpen(false);
+      queryClient.invalidateQueries({ queryKey: ['admin-staff-list'] });
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to update staff photo.'),
+  });
+
   const staffColumns = [
     {
       key: 'staff',
       label: 'Staff Member',
       render: (row) => (
-        <div>
-          <div className="font-semibold text-slate-900">{row.name}</div>
-          <div className="text-xs text-slate-500 font-mono">
-            {row.staffCode || row.id || '—'} · {row.phoneMasked}
+        <div className="flex items-center gap-2.5">
+          {row.photoUrl ? (
+            <img
+              src={row.photoUrl}
+              alt={row.name}
+              className="w-9 h-9 rounded-full object-cover border border-slate-200 shrink-0"
+            />
+          ) : (
+            <div className="w-9 h-9 rounded-full bg-slate-100 border border-slate-200 flex items-center justify-center text-xs font-bold text-slate-600 shrink-0">
+              {String(row.name || 'S').slice(0, 2).toUpperCase()}
+            </div>
+          )}
+          <div>
+            <div className="font-semibold text-slate-900">{row.name}</div>
+            <div className="text-xs text-slate-500 font-mono">
+              {row.staffCode || row.id || '—'} · {row.phoneMasked}
+            </div>
           </div>
         </div>
       ),
@@ -726,8 +755,24 @@ export default function StaffPage() {
       key: 'geofence',
       label: 'Geofence',
       render: (row) => {
-        const gf = String(row.checkin_geofence_status || row.geofence_status || row.geofenceStatus || 'unknown').toLowerCase();
-        return <StatusBadge label={gf} tone={gf === 'inside' ? 'success' : gf === 'outside' ? 'danger' : 'neutral'} />;
+        const inGf = String(row.checkin_geofence_status || row.geofence_status || row.geofenceStatus || '').toLowerCase();
+        const outGf = String(row.checkout_geofence_status || '').toLowerCase();
+        const isOutside = inGf === 'outside' || outGf === 'outside';
+        const gf = isOutside ? 'outside' : (inGf || outGf || 'unknown');
+        const label =
+          gf === 'outside'
+            ? outGf === 'outside' && inGf !== 'outside'
+              ? 'Outside (Check-Out)'
+              : inGf === 'outside' && outGf === 'outside'
+              ? 'Outside (In & Out)'
+              : 'Outside Geofence'
+            : gf;
+        return (
+          <StatusBadge
+            label={label}
+            tone={gf === 'inside' ? 'success' : gf === 'outside' ? 'warning' : 'neutral'}
+          />
+        );
       },
     },
     {
@@ -1079,7 +1124,7 @@ export default function StaffPage() {
                   onClick={() => {
                     setLeaveForm({
                       staffId: staffRows[0]?.dbId || staffRows[0]?.staffCode || staffRows[0]?.id || '',
-                      leaveTypeCode: 'casual',
+                      leaveTypeCode: 'CL',
                       startDate: todayIst,
                       endDate: todayIst,
                       reason: '',
@@ -1310,6 +1355,32 @@ export default function StaffPage() {
 
             {detailTab === 'overview' ? (
               <div className="space-y-4">
+                <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="flex items-center gap-3">
+                    {selectedStaff.photoUrl ? (
+                      <img
+                        src={selectedStaff.photoUrl}
+                        alt={selectedStaff.name}
+                        className="w-14 h-14 rounded-full object-cover border border-slate-300 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-14 h-14 rounded-full bg-slate-200 flex items-center justify-center text-base font-bold text-slate-600 shrink-0">
+                        {String(selectedStaff.name || 'S').slice(0, 2).toUpperCase()}
+                      </div>
+                    )}
+                    <div>
+                      <div className="text-sm font-semibold text-slate-900">{selectedStaff.name}</div>
+                      <div className="text-xs text-slate-500">
+                        {selectedStaff.photoUrl ? 'Profile photo on file' : 'No profile photo uploaded'}
+                      </div>
+                    </div>
+                  </div>
+                  {canManageStaff ? (
+                    <Button size="sm" variant="secondary" icon="photo_camera" onClick={() => setPhotoModalOpen(true)}>
+                      {selectedStaff.photoUrl ? 'Change Photo' : 'Upload Photo'}
+                    </Button>
+                  ) : null}
+                </div>
                 <div className="grid grid-cols-2 gap-3 text-sm">
                   <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                     <div className="text-[11px] text-slate-500 uppercase font-semibold">Status</div>
@@ -1731,10 +1802,9 @@ export default function StaffPage() {
             value={leaveForm.leaveTypeCode}
             onChange={(e) => setLeaveForm((p) => ({ ...p, leaveTypeCode: e.target.value }))}
             options={[
-              { value: 'casual', label: 'Casual Leave' },
-              { value: 'sick', label: 'Sick Leave' },
-              { value: 'earned', label: 'Earned Leave' },
-              { value: 'unpaid', label: 'Unpaid Leave' },
+              { value: 'CL', label: 'Casual Leave (CL)' },
+              { value: 'SL', label: 'Sick Leave (SL)' },
+              { value: 'LWP', label: 'Leave Without Pay (LWP)' },
             ]}
           />
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1801,6 +1871,21 @@ export default function StaffPage() {
           />
         </div>
       </Dialog>
+
+      <PhotoCropDialog
+        open={photoModalOpen && Boolean(selectedStaff)}
+        onClose={() => setPhotoModalOpen(false)}
+        saving={uploadStaffPhotoMutation.isPending}
+        title={`Staff Photo: ${selectedStaff?.name || ''}`}
+        onSave={({ base64, mimeType }) => {
+          if (!selectedStaff) return;
+          uploadStaffPhotoMutation.mutate({
+            staffId: selectedStaff.dbId || selectedStaff.staffCode || selectedStaff.id,
+            photoBase64: base64,
+            mimeType,
+          });
+        }}
+      />
     </div>
   );
 }

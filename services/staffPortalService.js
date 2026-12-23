@@ -451,16 +451,19 @@ async function getStaffServiceHistory(staffCodeOrId, {
   const includeDcc = !catFilter || catFilter === 'dcc';
   const includeNonDcc = !catFilter || catFilter !== 'dcc';
 
+  const fetchLimit = Math.min(1000, Math.max(1, Number(limit || 50)) + Math.max(0, Number(offset || 0)) + 1);
   const history = [];
 
   if (includeNonDcc) {
     const jobs = await repos.serviceJobs.findAll({
       staffId: staff.id,
+      status: ['completed', 'verified'],
       serviceCategory: catFilter || null,
       dateFrom,
       dateTo,
-      limit,
-      offset
+      useCompletedDate: true,
+      limit: fetchLimit,
+      offset: 0
     });
     for (const j of (jobs || [])) {
       if (j.status !== 'completed' && j.status !== 'verified') continue;
@@ -476,7 +479,7 @@ async function getStaffServiceHistory(staffCodeOrId, {
         registrationNo: j.registration_no || '',
         solarId: j.solar_id || null,
         panelCount: j.panel_count || null,
-        serviceDate: toIstYmd(j.scheduled_date || j.completed_at),
+        serviceDate: toIstYmd(j.completed_at || j.scheduled_date),
         completedAt: j.completed_at || null,
         verifiedAt: j.verified_at || null,
         notes: j.notes || ''
@@ -498,10 +501,8 @@ async function getStaffServiceHistory(staffCodeOrId, {
       params.push(dateTo);
       conditions.push(`dj.job_date <= $${params.length}::date`);
     }
-    params.push(limit);
+    params.push(fetchLimit);
     const limitIdx = params.length;
-    params.push(offset);
-    const offsetIdx = params.length;
 
     const dccRes = await db.query(
       `SELECT dj.*,
@@ -515,7 +516,7 @@ async function getStaffServiceHistory(staffCodeOrId, {
        LEFT JOIN public.packages p ON b.package_id = p.id
        WHERE ${conditions.join(' AND ')}
        ORDER BY dj.job_date DESC, dj.completed_at DESC NULLS LAST
-       LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
+       LIMIT $${limitIdx}`,
       params
     );
 
@@ -546,11 +547,19 @@ async function getStaffServiceHistory(staffCodeOrId, {
     return dbTime - da;
   });
 
+  const safeOffset = Math.max(0, Number(offset || 0));
+  const safeLimit = Math.max(1, Number(limit || 50));
+  const paged = history.slice(safeOffset, safeOffset + safeLimit);
+  const hasMore = history.length > safeOffset + safeLimit;
+
   return {
     staffId: staff.staff_code,
     staffUuid: staff.id,
-    history,
-    totalCount: history.length
+    history: paged,
+    totalCount: history.length,
+    limit: safeLimit,
+    offset: safeOffset,
+    hasMore
   };
 }
 

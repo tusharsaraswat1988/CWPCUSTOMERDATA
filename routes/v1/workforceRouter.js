@@ -37,6 +37,100 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
   const ops = deps.operationsService || defaultOperations;
 
   // --- Staff PWA Self-Scope (/api/v1/workforce/me/*) ---
+  if (subPath === '/me/events' && method === 'GET') {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    const staffId = scope.staffId || authContext.actor.staffId || null;
+    const staffCode = authContext.actor.staffCode || scope.staffId || null;
+    if (!staffId && !staffCode) {
+      return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    }
+    const realtimeEventService = deps.realtimeEventService || require('../../services/realtimeEventService');
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    res.write(`: connected\n\n`);
+    const unregister = realtimeEventService.registerStaffClient(res, { staffId, staffCode });
+    const keepAlive = setInterval(() => {
+      try {
+        res.write(`: ping ${Date.now()}\n\n`);
+      } catch {
+        clearInterval(keepAlive);
+        unregister();
+      }
+    }, 25000);
+    if (typeof keepAlive.unref === 'function') keepAlive.unref();
+    req.on('close', () => {
+      clearInterval(keepAlive);
+      unregister();
+    });
+    return true;
+  }
+
+  if (subPath === '/me/push/vapid-key' && method === 'GET') {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    const staffPushService = deps.staffPushService || require('../../services/staffPushService');
+    const publicKey = await staffPushService.getPublicKey();
+    return sendSuccess(res, { publicKey });
+  }
+
+  if (subPath === '/me/push/subscribe' && method === 'POST') {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    const staffId = authContext.actor.staffId || null;
+    const staffCode = authContext.actor.staffCode || scope.staffId;
+    if (!staffCode) return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    const body = await readJsonBody(req);
+    const staffPushService = deps.staffPushService || require('../../services/staffPushService');
+    const result = await staffPushService.subscribe({
+      staffId,
+      staffCode,
+      subscription: body.subscription || body,
+      deviceLabel: body.deviceLabel || '',
+      userAgent: (req.headers && req.headers['user-agent']) || '',
+    });
+    return sendSuccess(res, result, 201);
+  }
+
+  if (subPath === '/me/push/unsubscribe' && method === 'POST') {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    const staffCode = authContext.actor.staffCode || scope.staffId;
+    if (!staffCode) return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    const body = await readJsonBody(req);
+    const staffPushService = deps.staffPushService || require('../../services/staffPushService');
+    const result = await staffPushService.unsubscribe({ staffCode, endpoint: body.endpoint });
+    return sendSuccess(res, result);
+  }
+
+  if (subPath === '/me/photo' && method === 'POST') {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    const staffId = authContext.actor.staffId || scope.staffId || authContext.actor.staffCode;
+    if (!staffId) return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    const body = await readJsonBody(req, 10 * 1024 * 1024);
+    if (!body || !body.photoBase64) {
+      return sendError(res, 'photoBase64 is required', 400, 'VALIDATION_ERROR');
+    }
+    const mediaUploadService = deps.mediaUploadService || require('../../services/mediaUploadService');
+    const photoUrl = await mediaUploadService.uploadToCloudinary({
+      base64: body.photoBase64,
+      mimeType: body.mimeType || 'image/jpeg',
+    });
+    if (!photoUrl) return sendError(res, 'Failed to store profile photo', 502, 'UPLOAD_FAILED');
+    if (usePg) {
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(staffId));
+      const upd = await db.query(
+        isUuid
+          ? `UPDATE public.staff SET photo_url = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $1::uuid RETURNING id, staff_code, photo_url`
+          : `UPDATE public.staff SET photo_url = $2, updated_at = CURRENT_TIMESTAMP WHERE UPPER(staff_code) = UPPER($1) RETURNING id, staff_code, photo_url`,
+        [String(staffId), photoUrl]
+      );
+      if (!upd.rows[0]) return sendError(res, 'Staff member not found', 404, 'NOT_FOUND');
+      return sendSuccess(res, { photoUrl: upd.rows[0].photo_url, staffId: upd.rows[0].staff_code });
+    }
+    return sendSuccess(res, { photoUrl, staffId });
+  }
+
   if (subPath === '/me/attendance' && method === 'GET') {
     orgScopeService.assertPermission(scope, 'ops.attendance.self');
     const staffId = scope.staffId || authContext.actor.staffCode || authContext.actor.staffId;
@@ -62,8 +156,10 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     const staffPortalService = deps.staffPortalService || require('../../services/staffPortalService');
     const serviceCategory = query ? (query.get('serviceCategory') || null) : null;
     const dateFrom = query ? (query.get('dateFrom') || null) : null;
-    const limit = query && query.get('limit') ? Number(query.get('limit')) : 500;
-    const histRes = await staffPortalService.getStaffServiceHistory(staffId, { serviceCategory, dateFrom, limit });
+    const dateTo = query ? (query.get('dateTo') || null) : null;
+    const limit = query && query.get('limit') ? Math.min(500, Math.max(1, Number(query.get('limit')))) : 50;
+    const offset = query && query.get('offset') ? Math.max(0, Number(query.get('offset'))) : 0;
+    const histRes = await staffPortalService.getStaffServiceHistory(staffId, { serviceCategory, dateFrom, dateTo, limit, offset });
     return sendSuccess(res, histRes);
   }
 
@@ -312,6 +408,7 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
         longitude: body.longitude ?? body.lng ?? null,
         accuracyMeters: body.accuracyMeters ?? null,
         deviceId: body.deviceId || authContext.actor?.deviceId || null,
+        outsideConfirmed: Boolean(body.outsideConfirmed),
         clientMutationId,
         idempotencyStore: deps.idempotencyStore || null,
         uploadPhotoFn: mediaUploadService.uploadToCloudinary
@@ -548,6 +645,42 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     const adminService = deps.adminService || require('../../services/adminService');
     const hierarchy = await adminService.getStaffHierarchy();
     return sendSuccess(res, hierarchy);
+  }
+
+  if (method === 'POST' && subPath.startsWith('/staff/') && subPath.endsWith('/photo')) {
+    orgScopeService.assertPermission(scope, 'staff.manage');
+    const staffId = decodeURIComponent(subPath.slice('/staff/'.length, -'/photo'.length));
+    const body = await readJsonBody(req, 10 * 1024 * 1024);
+    if (!body || !body.photoBase64) {
+      return sendError(res, 'photoBase64 is required', 400, 'VALIDATION_ERROR');
+    }
+    if (usePg) {
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(staffId));
+      const stRes = await db.query(
+        isUuid
+          ? 'SELECT id, staff_code, business_unit_id, city_id, photo_url FROM public.staff WHERE id = $1::uuid LIMIT 1'
+          : 'SELECT id, staff_code, business_unit_id, city_id, photo_url FROM public.staff WHERE UPPER(staff_code) = UPPER($1) LIMIT 1',
+        [String(staffId)]
+      );
+      const st = stRes.rows[0];
+      if (!st) return sendError(res, 'Staff member not found', 404, 'NOT_FOUND');
+      if (!scope.isSuperadmin) {
+        orgScopeService.assertBusinessUnitAccess(scope, st.business_unit_id);
+        if (scope.role === 'city_manager') orgScopeService.assertCityAccess(scope, st.city_id, st.business_unit_id);
+      }
+      const mediaUploadService = deps.mediaUploadService || require('../../services/mediaUploadService');
+      const photoUrl = await mediaUploadService.uploadToCloudinary({
+        base64: body.photoBase64,
+        mimeType: body.mimeType || 'image/jpeg',
+      });
+      if (!photoUrl) return sendError(res, 'Failed to store profile photo', 502, 'UPLOAD_FAILED');
+      const upd = await db.query(
+        'UPDATE public.staff SET photo_url = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $1::uuid RETURNING id, staff_code, photo_url',
+        [st.id, photoUrl]
+      );
+      return sendSuccess(res, { photoUrl: upd.rows[0].photo_url, staffId: upd.rows[0].staff_code });
+    }
+    return sendError(res, 'PostgreSQL required for staff photo upload', 503, 'PG_REQUIRED');
   }
 
   if (method === 'POST' && subPath.startsWith('/staff/') && subPath.endsWith('/kyc/upload')) {

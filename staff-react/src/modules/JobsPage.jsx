@@ -3,8 +3,10 @@ import { useSearch } from 'wouter';
 import { useQueryClient } from '@tanstack/react-query';
 import { formatIstDateDisplay } from '../lib/dateTime';
 import { restStaffRequest } from '../lib/apiClient';
+import { vibrateSuccess } from '../lib/haptics';
 import { getFastSoftGps, prewarmSoftGps } from '../lib/geolocation';
 import { useStaffAuth } from '../lib/staffAuthContext';
+import { useI18n } from '../lib/i18n';
 import { useSync } from '../lib/syncEngine';
 import { useStaffRoster } from '../hooks/useStaffRoster';
 import { Button, Card, Dialog, Input, PhotoCaptureField, Select, StatusBadge, useToast } from '../components/ui';
@@ -105,6 +107,7 @@ function renderStaffAddressBlock(job) {
 
 export default function JobsPage() {
   const { staff } = useStaffAuth();
+  const { t } = useI18n();
   const { roster, isLoading, refetch, dataUpdatedAt } = useStaffRoster();
   const { executeOrQueue, queue, retryItem, dismissFailedItem, syncing, isOnline } = useSync();
   const queryClient = useQueryClient();
@@ -444,6 +447,7 @@ export default function JobsPage() {
           return next;
         });
         toast.success(wasCarNotPresent ? 'Exception confirmed by server.' : 'Daily clean confirmed by server!');
+        vibrateSuccess();
         queryClient.invalidateQueries({ queryKey: ['staff-data'] });
         await launchDccWhatsAppShare({
           job: targetSnapshot,
@@ -485,6 +489,7 @@ export default function JobsPage() {
         body: { jobId: jId, staffId: staff.staffId },
       });
       toast.success(successMsg);
+      vibrateSuccess();
       queryClient.invalidateQueries({ queryKey: ['staff-data'] });
     } catch (/** @type {any} */ err) {
       toast.error(err?.message || 'Action failed.');
@@ -536,6 +541,7 @@ export default function JobsPage() {
       setSpecialStartTarget(null);
       setSpecialBeforePhoto(null);
       if (outcome.syncState === 'server_confirmed') {
+        vibrateSuccess();
         toast.success('Job started!');
         queryClient.invalidateQueries({ queryKey: ['staff-data'] });
       } else {
@@ -648,6 +654,7 @@ export default function JobsPage() {
       setSpecialNotes('');
       setSpecialFormError('');
       if (outcome.syncState === 'server_confirmed') {
+        vibrateSuccess();
         toast.success('Job completed and confirmed by server!');
         queryClient.invalidateQueries({ queryKey: ['staff-data'] });
       } else {
@@ -706,6 +713,7 @@ export default function JobsPage() {
       setExcRemarks('');
       setExceptionError('');
       if (outcome.syncState === 'server_confirmed') {
+        vibrateSuccess();
         toast.info('Exception reported to server.');
         queryClient.invalidateQueries({ queryKey: ['staff-data'] });
       } else {
@@ -778,7 +786,7 @@ export default function JobsPage() {
             segment === 'dcc' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-700'
           }`}
         >
-          Daily ({dccJobs.length})
+          {t('jobs.dccTab', { count: dccJobs.length })}
         </button>
         {hasOtherRoles && (
           <button
@@ -790,7 +798,7 @@ export default function JobsPage() {
               segment === 'special' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-700'
             }`}
           >
-            Service ({otherJobs.length})
+            {t('jobs.specialTab', { count: otherJobs.length })}
           </button>
         )}
         <button
@@ -810,7 +818,7 @@ export default function JobsPage() {
       <div className="flex items-center gap-2">
         <Input
           className="flex-1"
-          placeholder="Search customer, vehicle, or address..."
+          placeholder={t('jobs.searchPlaceholder')}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
@@ -833,7 +841,7 @@ export default function JobsPage() {
         </div>
       ) : segment === 'dcc' ? (
         filteredDcc.length === 0 ? (
-          <Card title="No DCC stops assigned" subtitle="Only vehicles assigned to your route appear here." />
+          <Card title={t('jobs.noDcc')} />
         ) : (
           <div className="space-y-3">
             {filteredDcc.map((job, idx) => {
@@ -1003,7 +1011,7 @@ export default function JobsPage() {
           </div>
         )
       ) : filteredOther.length === 0 ? (
-        <Card title="No service jobs assigned" subtitle="Assigned car wash, solar, and detailing jobs appear here." />
+        <Card title={t('jobs.noSpecial')} />
       ) : (
         <div className="space-y-3">
           {filteredOther.map((job) => {
@@ -1112,7 +1120,7 @@ export default function JobsPage() {
                         loading={busyJobId === jId}
                         onClick={() => openSpecialStartModal(job)}
                       >
-                        Start Job
+                        {t('jobs.startJob')}
                       </Button>
                     )}
                     {st === 'in_progress' && (
@@ -1311,7 +1319,7 @@ export default function JobsPage() {
               loading={Boolean(busyJobId)}
               disabled={specialPhotoProcessing || specialPhoto2Processing}
             >
-              {isOnline ? 'Complete Job' : 'Save on Phone'}
+              {isOnline ? t('jobs.completeJob') : t('prof.savedOnPhone')}
             </Button>
           </>
         }

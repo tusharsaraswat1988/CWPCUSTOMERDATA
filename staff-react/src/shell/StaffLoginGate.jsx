@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import { useStaffAuth } from '../lib/staffAuthContext';
+import { useI18n } from '../lib/i18n';
 import { Button, Input } from '../components/ui';
 
 export function StaffLoginGate() {
   const { login, lockReason, inactiveNotice } = useStaffAuth();
+  const { t } = useI18n();
   const [phone, setPhone] = useState('');
   const [pin, setPin] = useState('');
   const [showPin, setShowPin] = useState(false);
@@ -34,8 +36,8 @@ export function StaffLoginGate() {
             alt="CWP Detailers"
             className="w-14 h-14 mx-auto rounded-2xl bg-[#0E141B] p-1.5 object-contain mb-3"
           />
-          <h1 className="text-xl font-bold text-slate-900">CWP Staff Login</h1>
-          <p className="text-xs text-slate-500 mt-1">Sign in with your registered mobile &amp; 4–6 digit PIN</p>
+          <h1 className="text-xl font-bold text-slate-900">{t('login.title')}</h1>
+          <p className="text-xs text-slate-500 mt-1">{t('login.subtitle')}</p>
         </div>
 
         {(inactiveNotice || lockReason || error) && (
@@ -56,10 +58,10 @@ export function StaffLoginGate() {
 
         <form noValidate onSubmit={handleSubmit} className="space-y-4">
           <Input
-            label="Registered Mobile Number"
+            label={t('login.mobileLabel')}
             type="tel"
             inputMode="numeric"
-            placeholder="10-digit mobile number"
+            placeholder={t('login.mobilePlaceholder')}
             value={phone}
             onChange={(e) => setPhone(e.target.value)}
             required
@@ -68,10 +70,10 @@ export function StaffLoginGate() {
 
           <div className="relative">
             <Input
-              label="Staff PIN"
+              label={t('login.pinLabel')}
               type={showPin ? 'text' : 'password'}
               inputMode="numeric"
-              placeholder="4–6 digit PIN"
+              placeholder={t('login.pinPlaceholder')}
               value={pin}
               onChange={(e) => setPin(e.target.value)}
               required
@@ -90,7 +92,7 @@ export function StaffLoginGate() {
           </div>
 
           <Button type="submit" variant="primary" size="lg" loading={submitting} className="w-full">
-            Sign In
+            {submitting ? t('login.signingIn') : t('login.signIn')}
           </Button>
         </form>
 

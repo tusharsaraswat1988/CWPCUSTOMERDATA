@@ -48,6 +48,7 @@ async function findAll({
   customerId = null,
   dateFrom = null,
   dateTo = null,
+  useCompletedDate = false,
   limit = 200,
   offset = 0,
   client = null
@@ -57,8 +58,13 @@ async function findAll({
   const params = [];
 
   if (status && status !== 'all') {
-    params.push(status);
-    conditions.push(`j.status = $${params.length}`);
+    if (Array.isArray(status)) {
+      params.push(status);
+      conditions.push(`j.status = ANY($${params.length}::text[])`);
+    } else {
+      params.push(status);
+      conditions.push(`j.status = $${params.length}`);
+    }
   }
   if (serviceCategory && serviceCategory !== 'all') {
     params.push(normalizeCategory(serviceCategory));
@@ -72,13 +78,16 @@ async function findAll({
     params.push(customerId);
     conditions.push(`j.customer_id = $${params.length}`);
   }
+  const dateExpr = useCompletedDate
+    ? `COALESCE((j.completed_at AT TIME ZONE 'Asia/Kolkata')::date, j.scheduled_date, (j.created_at AT TIME ZONE 'Asia/Kolkata')::date)`
+    : `COALESCE(j.scheduled_date, (j.created_at AT TIME ZONE 'Asia/Kolkata')::date)`;
   if (dateFrom) {
     params.push(dateFrom);
-    conditions.push(`COALESCE(j.scheduled_date, (j.created_at AT TIME ZONE 'Asia/Kolkata')::date) >= $${params.length}::date`);
+    conditions.push(`${dateExpr} >= $${params.length}::date`);
   }
   if (dateTo) {
     params.push(dateTo);
-    conditions.push(`COALESCE(j.scheduled_date, (j.created_at AT TIME ZONE 'Asia/Kolkata')::date) <= $${params.length}::date`);
+    conditions.push(`${dateExpr} <= $${params.length}::date`);
   }
 
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';

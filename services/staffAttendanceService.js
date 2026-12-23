@@ -60,6 +60,7 @@ async function submitStaffCheckIn({
   longitude = null,
   accuracyMeters = null,
   deviceId = null,
+  outsideConfirmed = false,
   clientMutationId = null,
   idempotencyStore = null,
   uploadPhotoFn = null,
@@ -94,7 +95,16 @@ async function submitStaffCheckIn({
       mode: 'checkin'
     });
 
-    if (geofence.shouldReject) {
+    if (geofence.outcome === geofenceService.GEOFENCE_OUTCOMES.OUTSIDE_GEOFENCE) {
+      if (!outsideConfirmed) {
+        throw geofenceService.createGeofenceError(
+          geofence.message,
+          422,
+          geofenceService.GEOFENCE_OUTCOMES.OUTSIDE_GEOFENCE,
+          { geofence, requiresConfirmation: true }
+        );
+      }
+    } else if (geofence.shouldReject) {
       throw geofenceService.createGeofenceError(geofence.message, geofence.httpStatus || 422, geofence.outcome, { geofence });
     }
 
@@ -183,7 +193,16 @@ async function submitStaffCheckOut({
       mode: 'checkout'
     });
 
-    if (geofence.shouldReject) {
+    if (geofence.outcome === geofenceService.GEOFENCE_OUTCOMES.OUTSIDE_GEOFENCE) {
+      if (!outsideConfirmed) {
+        throw geofenceService.createGeofenceError(
+          geofence.message,
+          422,
+          geofenceService.GEOFENCE_OUTCOMES.OUTSIDE_GEOFENCE,
+          { geofence, requiresConfirmation: true }
+        );
+      }
+    } else if (geofence.shouldReject) {
       throw geofenceService.createGeofenceError(geofence.message, geofence.httpStatus || 422, geofence.outcome, { geofence });
     }
 

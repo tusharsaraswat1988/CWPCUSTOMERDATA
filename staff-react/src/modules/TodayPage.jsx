@@ -3,12 +3,14 @@ import { useLocation } from 'wouter';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { restStaffRequest, formatIstTime } from '../lib/apiClient';
 import { useStaffAuth } from '../lib/staffAuthContext';
+import { useI18n } from '../lib/i18n';
 import { useSync } from '../lib/syncEngine';
 import { useStaffRoster } from '../hooks/useStaffRoster';
 import { Button, Card, StatusBadge, useToast } from '../components/ui';
 
 export default function TodayPage() {
   const { staff } = useStaffAuth();
+  const { t } = useI18n();
   const { roster, isLoading, error, refetch, meToday } = useStaffRoster();
   const { queue, pendingCount, failedCount, recentConfirmed, lastSyncedAt, syncing, flushQueue, isOnline } = useSync();
   const queryClient = useQueryClient();
@@ -38,10 +40,10 @@ export default function TodayPage() {
         method: 'POST',
         body: {},
       });
-      toast.success('Assignment accepted.');
+      toast.success(t('today.assignmentAccepted'));
       await queryClient.invalidateQueries({ queryKey: ['staff-assignments'] });
     } catch (/** @type {any} */ err) {
-      toast.error(err?.message || 'Unable to accept assignment.');
+      toast.error(err?.message || t('today.assignmentAcceptError'));
     } finally {
       setAcceptingId(null);
     }
@@ -87,12 +89,30 @@ export default function TodayPage() {
   const totalDcc = activeDccJobs.length;
   const pct = totalDcc > 0 ? Math.round((completedDcc / totalDcc) * 100) : 0;
 
-  const nextDccStop = activeDccJobs.find((j) => !isDccHandled(j));
-  const nextSpecialJob = otherJobs.find((j) => {
+  const isSpecialCancelled = (j) => String(j.status || '').toLowerCase() === 'cancelled';
+  const isSpecialHandled = (j) => {
     const st = String(j.status || '').toLowerCase();
     const qItem = queuedByJob.get(String(j.jobId || j.id));
-    return st !== 'completed' && st !== 'verified' && st !== 'cancelled' && st !== 'failed' && !(qItem && qItem.syncStatus !== 'sync_failed');
-  });
+    return st === 'completed' || st === 'verified' || st === 'cancelled' || st === 'failed' || Boolean(qItem && qItem.syncStatus !== 'sync_failed');
+  };
+  const activeSpecialJobs = otherJobs.filter((j) => !isSpecialCancelled(j));
+  const totalAssignedAll = dccJobs.length + otherJobs.length;
+  const totalCancelledAll = dccJobs.filter(isDccCancelled).length + otherJobs.filter(isSpecialCancelled).length;
+  const totalActiveAll = activeDccJobs.length + activeSpecialJobs.length;
+  const remainingAll = (totalDcc - completedDcc) + activeSpecialJobs.filter((j) => !isSpecialHandled(j)).length;
+  const hasPendingSync = pendingCount > 0;
+
+  let dashboardState = 'active';
+  if (totalAssignedAll === 0) {
+    dashboardState = hasPendingSync ? 'pending_sync' : 'no_assignments';
+  } else if (totalActiveAll === 0 && totalCancelledAll > 0) {
+    dashboardState = 'all_cancelled';
+  } else if (remainingAll === 0) {
+    dashboardState = hasPendingSync ? 'pending_sync' : 'all_completed';
+  }
+
+  const nextDccStop = activeDccJobs.find((j) => !isDccHandled(j));
+  const nextSpecialJob = activeSpecialJobs.find((j) => !isSpecialHandled(j));
 
   const attRec = attQuery.data?.record || meToday?.attendance || null;
   const pendingCheckin = queue.some((q) => q.kind === 'attendance_checkin' && q.syncStatus !== 'sync_failed');
@@ -109,9 +129,9 @@ export default function TodayPage() {
 
   if (error && !roster) {
     return (
-      <Card title="Unable to load today's work">
+      <Card title={t('today.unableToLoad')}>
         <p className="text-xs text-rose-700 mb-3">{error.message}</p>
-        <Button size="sm" onClick={() => refetch()}>Retry</Button>
+        <Button size="sm" onClick={() => refetch()}>{t('today.retry')}</Button>
       </Card>
     );
   }
@@ -120,11 +140,11 @@ export default function TodayPage() {
     <div className="space-y-4">
       {/* Staff Identity & Attendance Status */}
       <Card
-        title={staff?.staffName || 'Field Operations'}
+        title={staff?.staffName || t('today.fieldOperations')}
         subtitle={`ID: ${staff?.staffId || '—'}${meToday?.profile?.zoneName ? ` · Zone: ${meToday.profile.zoneName}` : ''}`}
         actions={
           <StatusBadge
-            label={checkedIn ? (pendingCheckin ? 'Checked In (Pending)' : 'Checked In') : 'Check In'}
+            label={checkedIn ? (pendingCheckin ? t('today.checkedInPending') : t('today.checkedIn')) : t('today.checkIn')}
             tone={checkedIn ? 'success' : 'warning'}
           />
         }
@@ -132,20 +152,20 @@ export default function TodayPage() {
         <div className="flex items-center justify-between gap-3 text-xs text-slate-600">
           <span>
             {attRec?.checkin_at
-              ? `Checked in at ${formatIstTime(attRec.checkin_at)}`
+              ? t('today.checkedInAt', { time: formatIstTime(attRec.checkin_at) })
               : pendingCheckin
-              ? 'Check-in saved on this phone — waiting to send'
-              : 'Tap Check In before starting your work.'}
+              ? t('today.checkinSavedLocal')
+              : t('today.tapCheckIn')}
           </span>
           <Button size="sm" variant={checkedIn ? 'secondary' : 'primary'} className="shrink-0" onClick={() => setLocation('/attendance')}>
-            {checkedIn ? 'Attendance' : 'Check In'}
+            {checkedIn ? t('today.attendance') : t('today.checkIn')}
           </Button>
         </div>
       </Card>
 
       {/* Pending Operational Assignments */}
       {pendingAssignments.length > 0 && (
-        <Card title="New Shift / Route Assignments" subtitle="Tap accept to confirm receipt">
+        <Card title={t('today.newShiftAssignments')} subtitle={t('today.tapAccept')}>
           <div className="space-y-2">
             {pendingAssignments.map((a) => (
               <div key={a.id} className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-2 text-xs">
@@ -154,7 +174,7 @@ export default function TodayPage() {
                     {a.team_name || a.assignment_type || 'Operational Assignment'}
                   </div>
                   <div className="text-slate-500">
-                    Date: {String(a.assignment_date || '').slice(0, 10)}
+                    {String(a.assignment_date || '').slice(0, 10)}
                   </div>
                 </div>
                 <Button
@@ -163,7 +183,7 @@ export default function TodayPage() {
                   loading={acceptingId === a.id}
                   onClick={() => acceptAssignment(a.id)}
                 >
-                  Accept
+                  {t('today.accept')}
                 </Button>
               </div>
             ))}
@@ -173,8 +193,8 @@ export default function TodayPage() {
 
       {/* Today's Progress */}
       <Card
-        title="Today's Progress"
-        subtitle={roster?.source === 'offline_cache' ? `Saved on phone (${roster.cachedAt ? formatIstTime(roster.cachedAt, { compact: true }) : 'local'})` : "Today's assigned work"}
+        title={t('today.progress')}
+        subtitle={roster?.source === 'offline_cache' ? t('today.savedOnPhone', { time: roster.cachedAt ? formatIstTime(roster.cachedAt, { compact: true }) : 'local' }) : t('today.assignedWork')}
         actions={<span className="text-sm font-bold text-slate-900">{completedDcc} / {totalDcc} ({pct}%)</span>}
       >
         <div className="w-full h-3 rounded-full bg-slate-100 overflow-hidden">
@@ -186,26 +206,38 @@ export default function TodayPage() {
         <div className="grid grid-cols-3 gap-2 mt-3 text-center">
           <div className="p-2 rounded-xl bg-slate-50">
             <div className="text-lg font-bold text-slate-900">{totalDcc - completedDcc}</div>
-            <div className="text-[11px] text-slate-500">Remaining</div>
+            <div className="text-[11px] text-slate-500">{t('today.remaining')}</div>
           </div>
           <div className="p-2 rounded-xl bg-emerald-50">
             <div className="text-lg font-bold text-emerald-700">{completedDcc}</div>
-            <div className="text-[11px] text-emerald-700">Completed</div>
+            <div className="text-[11px] text-emerald-700">{t('today.completed')}</div>
           </div>
           <div className="p-2 rounded-xl bg-sky-50">
             <div className="text-lg font-bold text-sky-700">{otherJobs.length}</div>
-            <div className="text-[11px] text-sky-700">Service Jobs</div>
+            <div className="text-[11px] text-sky-700">{t('today.serviceJobs')}</div>
           </div>
         </div>
       </Card>
 
       {/* Next Job */}
       <Card
-        title="Next Job"
-        subtitle={nextDccStop ? 'Daily Car Cleaning' : nextSpecialJob ? 'Assigned Service Job' : 'All assigned jobs handled'}
+        title={t('today.nextJob')}
+        subtitle={
+          nextDccStop
+            ? t('today.dcc')
+            : nextSpecialJob
+            ? t('today.assignedServiceJob')
+            : dashboardState === 'no_assignments'
+            ? t('today.stateNoAssignments')
+            : dashboardState === 'all_cancelled'
+            ? t('today.stateAllCancelled')
+            : dashboardState === 'pending_sync'
+            ? t('today.statePendingSync', { count: pendingCount })
+            : t('today.stateAllCompleted')
+        }
         actions={
           <Button size="sm" variant="ghost" className="shrink-0" onClick={() => setLocation('/jobs')}>
-            All Jobs
+            {t('today.allJobs')}
           </Button>
         }
       >
@@ -231,7 +263,7 @@ export default function TodayPage() {
               )}
             </div>
             <Button variant="primary" size="lg" icon="photo_camera" className="w-full" onClick={() => setLocation('/jobs')}>
-              Open &amp; Complete Stop
+              {t('today.openCompleteStop')}
             </Button>
           </div>
         ) : nextSpecialJob ? (
@@ -254,42 +286,54 @@ export default function TodayPage() {
               )}
             </div>
             <Button variant="primary" size="lg" icon="play_arrow" className="w-full" onClick={() => setLocation('/jobs?tab=special')}>
-              Open Assigned Job
+              {t('today.openAssignedJob')}
             </Button>
           </div>
+        ) : dashboardState === 'no_assignments' ? (
+          <p className="text-sm text-slate-600 font-medium py-2 text-center">
+            {t('today.stateNoAssignments')}
+          </p>
+        ) : dashboardState === 'all_cancelled' ? (
+          <p className="text-sm text-amber-800 font-medium py-2 text-center">
+            {t('today.stateAllCancelled')}
+          </p>
+        ) : dashboardState === 'pending_sync' ? (
+          <p className="text-sm text-sky-800 font-medium py-2 text-center">
+            {t('today.statePendingSync', { count: pendingCount })}
+          </p>
         ) : (
           <p className="text-sm text-emerald-700 font-semibold py-2 text-center">
-            All assigned stops for today are completed or saved to send.
+            {t('today.stateAllCompleted')}
           </p>
         )}
       </Card>
 
       {/* Updates & Connection Status */}
       <Card
-        title="Updates & Connection"
-        subtitle={isOnline ? 'Connected' : 'Offline — updates saved on this phone'}
+        title={t('today.updatesConnection')}
+        subtitle={isOnline ? t('shell.connected') : t('today.offlineSaved')}
         actions={
           failedCount > 0 ? (
             <Button size="sm" variant="danger" className="shrink-0" onClick={() => setLocation('/profile')}>
-              Review ({failedCount})
+              {t('today.review', { count: failedCount })}
             </Button>
           ) : isOnline && pendingCount > 0 ? (
             <Button size="sm" variant="action" loading={syncing} onClick={() => flushQueue()}>
-              Sync Now ({pendingCount})
+              {t('today.syncNowCount', { count: pendingCount })}
             </Button>
           ) : null
         }
       >
         <div className="text-xs text-slate-600 space-y-1">
-          <div>Pending updates: <strong>{pendingCount - failedCount}</strong> · Needs attention: <strong className={failedCount ? 'text-rose-600' : ''}>{failedCount}</strong></div>
+          <div>{t('today.pendingUpdatesLabel')} <strong>{pendingCount - failedCount}</strong> · {t('today.needsAttentionLabel')} <strong className={failedCount ? 'text-rose-600' : ''}>{failedCount}</strong></div>
           {lastSyncedAt && (
             <div className="text-slate-500">
-              Last synced: <strong>{formatIstTime(lastSyncedAt)}</strong>
+              {t('today.lastSynced')} <strong>{formatIstTime(lastSyncedAt)}</strong>
             </div>
           )}
           {recentConfirmed.length > 0 && (
             <div className="text-emerald-700">
-              Last saved: <strong>{recentConfirmed[0].label}</strong>
+              {t('today.lastSaved')} <strong>{recentConfirmed[0].label}</strong>
             </div>
           )}
         </div>
