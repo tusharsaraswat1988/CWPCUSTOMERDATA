@@ -58,6 +58,8 @@ async function test(name, fn) {
 async function run() {
   const createdServiceIds = [];
   const createdPackageIds = [];
+  const createdTierIds = [];
+  const createdAddonIds = [];
   let testCustomerId = null;
   let testSnapshotId = null;
   let testAccountId = null;
@@ -405,9 +407,44 @@ async function run() {
       assert(ui.includes("items: (s.items || []).filter((_, i) => i !== idx)"), 'Must allow removing final service row');
       assert(ui.includes('/archive'), 'Must use canonical /archive endpoint for retire action');
     });
+
+    // 13. Solar Pricing Tier & Addon snake_case payload parity (UI contract)
+    await test('Save Solar Pricing Tier & Add-on with snake_case UI payloads', async () => {
+      const tier = await catalogRepo.saveSolarTier({
+        tier_name: `${RUN_TAG} Domestic`,
+        min_panels: 1,
+        max_panels: 14,
+        per_panel_rate: 60,
+        min_billing_onetime: 800,
+        min_billing_amc: 8400,
+        is_active: true,
+      });
+      createdTierIds.push(tier.id);
+      assert.strictEqual(tier.tier_name, `${RUN_TAG} Domestic`);
+      assert.strictEqual(tier.per_panel_rate, 60);
+      assert.strictEqual(tier.min_billing_onetime, 800);
+      assert.strictEqual(tier.min_billing_amc, 8400);
+
+      const addon = await catalogRepo.saveAddon({
+        name: `${RUN_TAG} Wax`,
+        price: 199,
+        default_quantity: 2,
+        is_active: false,
+      });
+      createdAddonIds.push(addon.id);
+      assert.strictEqual(addon.default_quantity, 2);
+      assert.strictEqual(addon.is_active, false);
+      assert.strictEqual(addon.status, 'retired');
+    });
   } finally {
     // Clean up synthetic test records (keeping append-only ledgers note: entitlement_ledger has immutable trigger!)
     // Use try/catch for ledger-protected records so we report cleanly without failing assertions.
+    for (const tId of createdTierIds) {
+      await db.query('DELETE FROM public.solar_pricing_tiers WHERE id = $1', [tId]).catch(() => {});
+    }
+    for (const aId of createdAddonIds) {
+      await db.query('DELETE FROM public.addons WHERE id = $1', [aId]).catch(() => {});
+    }
     for (const pId of createdPackageIds) {
       await db.query('DELETE FROM public.package_items WHERE package_id = $1', [pId]).catch(() => {});
       await db.query('DELETE FROM public.package_versions WHERE package_id = $1', [pId]).catch(() => {});

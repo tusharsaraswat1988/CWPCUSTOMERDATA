@@ -786,22 +786,54 @@ async function calculateSolarQuote({ panelCount, isAmc = false, visitCount = 1 }
   };
 }
 
-async function saveSolarTier({
-  id = null,
-  tierName,
-  minPanels,
-  maxPanels = null,
-  perPanelRate,
-  minBillingOnetime,
-  minBillingAmc,
-  isActive = true
-}, client = null) {
-  const runner = client || db;
-  const cleanName = String(tierName || '').trim();
-  if (!cleanName) throw new Error('tierName is required.');
+async function saveSolarTier(input = {}, client = null) {
+  const {
+    id = null,
+    tierName,
+    tier_name,
+    minPanels,
+    min_panels,
+    maxPanels,
+    max_panels,
+    perPanelRate,
+    per_panel_rate,
+    minBillingOnetime,
+    min_billing_onetime,
+    minBillingAmc,
+    min_billing_amc,
+    isActive,
+    is_active,
+  } = input;
 
-  const minP = parseInt(minPanels, 10);
-  const maxP = maxPanels !== undefined && maxPanels !== null && maxPanels !== '' ? parseInt(maxPanels, 10) : null;
+  const effTierName = tierName !== undefined ? tierName : tier_name;
+  const effMinPanels = minPanels !== undefined ? minPanels : min_panels;
+  const effMaxPanels = maxPanels !== undefined ? maxPanels : max_panels;
+  const effPerPanelRate = perPanelRate !== undefined ? perPanelRate : per_panel_rate;
+  const effMinOnetime = minBillingOnetime !== undefined ? minBillingOnetime : (min_billing_onetime !== undefined ? min_billing_onetime : 0);
+  const effMinAmc = minBillingAmc !== undefined ? minBillingAmc : (min_billing_amc !== undefined ? min_billing_amc : 0);
+  const effIsActive = isActive !== undefined ? Boolean(isActive) : (is_active !== undefined ? Boolean(is_active) : true);
+
+  const runner = client || db;
+  const cleanName = String(effTierName || '').trim();
+  if (!cleanName) throw createValidationError('Tier name is required.', 'TIER_NAME_REQUIRED');
+
+  const minP = parseStrictInt(effMinPanels, 'Min panels');
+  if (minP < 1) throw createValidationError('Min panels must be >= 1.', 'INVALID_MIN_PANELS');
+  const maxP = effMaxPanels !== undefined && effMaxPanels !== null && effMaxPanels !== ''
+    ? parseStrictInt(effMaxPanels, 'Max panels')
+    : null;
+  if (maxP !== null && maxP < minP) {
+    throw createValidationError('Max panels must be >= Min panels.', 'INVALID_MAX_PANELS');
+  }
+  const rate = Number(effPerPanelRate);
+  if (!Number.isFinite(rate) || rate < 0) {
+    throw createValidationError('Per panel rate must be >= 0.', 'INVALID_PANEL_RATE');
+  }
+  const minOne = Number(effMinOnetime || 0);
+  const minAmc = Number(effMinAmc || 0);
+  if (!Number.isFinite(minOne) || minOne < 0 || !Number.isFinite(minAmc) || minAmc < 0) {
+    throw createValidationError('Minimum billing amounts must be >= 0.', 'INVALID_MIN_BILLING');
+  }
 
   if (id) {
     const res = await runner.query(
@@ -816,7 +848,7 @@ async function saveSolarTier({
            updated_at = CURRENT_TIMESTAMP
        WHERE id = $1
        RETURNING *`,
-      [id, cleanName, minP, maxP, Number(perPanelRate), Number(minBillingOnetime), Number(minBillingAmc), Boolean(isActive)]
+      [id, cleanName, minP, maxP, rate, minOne, minAmc, effIsActive]
     );
     return normalizeSolarTierRow(res.rows[0] || null);
   }
@@ -826,7 +858,7 @@ async function saveSolarTier({
        tier_name, min_panels, max_panels, per_panel_rate, min_billing_onetime, min_billing_amc, is_active
      ) VALUES ($1, $2, $3, $4, $5, $6, $7)
      RETURNING *`,
-    [cleanName, minP, maxP, Number(perPanelRate), Number(minBillingOnetime), Number(minBillingAmc), Boolean(isActive)]
+    [cleanName, minP, maxP, rate, minOne, minAmc, effIsActive]
   );
   return normalizeSolarTierRow(res.rows[0]);
 }
@@ -856,23 +888,31 @@ async function findAddonById(id, client = null) {
   return normalizeAddonRow(res.rows[0] || null);
 }
 
-async function saveAddon({
-  id = null,
-  name,
-  price = 0,
-  defaultQuantity = 1,
-  isActive = true
-}, client = null) {
+async function saveAddon(input = {}, client = null) {
+  const {
+    id = null,
+    name,
+    price = 0,
+    defaultQuantity,
+    default_quantity,
+    isActive,
+    is_active,
+  } = input;
+
+  const effDefaultQty = defaultQuantity !== undefined ? defaultQuantity : (default_quantity !== undefined ? default_quantity : 1);
+  const effIsActive = isActive !== undefined ? Boolean(isActive) : (is_active !== undefined ? Boolean(is_active) : true);
+  const effStatus = effIsActive ? 'active' : 'retired';
+
   const runner = client || db;
   const cleanName = String(name || '').trim();
-  if (!cleanName) throw new Error('Addon name is required.');
+  if (!cleanName) throw createValidationError('Addon name is required.', 'ADDON_NAME_REQUIRED');
   const numPrice = Number(price);
   if (!Number.isFinite(numPrice) || numPrice < 0) {
-    throw new Error('Addon price must be >= 0.');
+    throw createValidationError('Addon price must be >= 0.', 'INVALID_ADDON_PRICE');
   }
-  const qty = parseInt(defaultQuantity, 10);
-  if (!Number.isInteger(qty) || qty < 1) {
-    throw new Error('Addon defaultQuantity must be >= 1.');
+  const qty = parseStrictInt(effDefaultQty, 'Addon default quantity');
+  if (qty < 1) {
+    throw createValidationError('Addon default quantity must be >= 1.', 'INVALID_ADDON_QTY');
   }
 
   if (id) {
@@ -882,19 +922,21 @@ async function saveAddon({
            price = $3,
            default_quantity = $4,
            is_active = $5,
+           status = $6,
+           archived_at = CASE WHEN $5::boolean THEN NULL ELSE COALESCE(archived_at, CURRENT_TIMESTAMP) END,
            updated_at = CURRENT_TIMESTAMP
        WHERE id = $1
        RETURNING *`,
-      [id, cleanName, numPrice, qty, Boolean(isActive)]
+      [id, cleanName, numPrice, qty, effIsActive, effStatus]
     );
     return normalizeAddonRow(res.rows[0] || null);
   }
 
   const res = await runner.query(
-    `INSERT INTO public.addons (name, price, default_quantity, is_active)
-     VALUES ($1, $2, $3, $4)
+    `INSERT INTO public.addons (name, price, default_quantity, is_active, status)
+     VALUES ($1, $2, $3, $4, $5)
      RETURNING *`,
-    [cleanName, numPrice, qty, Boolean(isActive)]
+    [cleanName, numPrice, qty, effIsActive, effStatus]
   );
   return normalizeAddonRow(res.rows[0]);
 }
