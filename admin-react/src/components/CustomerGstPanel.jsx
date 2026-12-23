@@ -31,6 +31,7 @@ export function CustomerGstPanel({ customerId, customerName = '', onChanged }) {
   const canLookup = hasPermission('crm.gstin.lookup');
   const canManage = hasPermission('crm.gstin.manage');
 
+  const [showGstSection, setShowGstSection] = useState(false);
   const [registrations, setRegistrations] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -67,6 +68,12 @@ export function CustomerGstPanel({ customerId, customerName = '', onChanged }) {
     } finally {
       setLoading(false);
     }
+  }, [customerId]);
+
+  useEffect(() => {
+    setShowGstSection(false);
+    setPreview(null);
+    setGstinInput('');
   }, [customerId]);
 
   useEffect(() => {
@@ -202,8 +209,32 @@ export function CustomerGstPanel({ customerId, customerName = '', onChanged }) {
     <Card
       title={`Business / GST Registrations (${registrations.filter((r) => r.is_active).length} active)`}
       subtitle="GSTIN verification confirms registration status only — not service taxability. Customer master name and phone are never overwritten."
-      padding="p-4"
+      padding={showGstSection ? 'p-4' : 'p-0'}
+      actions={
+        <button
+          type="button"
+          role="switch"
+          aria-checked={showGstSection}
+          aria-label="Toggle GSTIN details"
+          onClick={() => setShowGstSection((prev) => !prev)}
+          className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/30 transition-colors cursor-pointer"
+        >
+          <span>{showGstSection ? 'On' : 'Off'}</span>
+          <span
+            className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+              showGstSection ? 'bg-blue-600' : 'bg-slate-300'
+            }`}
+          >
+            <span
+              className={`inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition-transform ${
+                showGstSection ? 'translate-x-3.5' : 'translate-x-0.5'
+              }`}
+            />
+          </span>
+        </button>
+      }
     >
+      {showGstSection ? (
       <div className="space-y-4">
         {canLookup ? (
           <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
@@ -410,6 +441,7 @@ export function CustomerGstPanel({ customerId, customerName = '', onChanged }) {
           </div>
         )}
       </div>
+      ) : null}
 
       <Dialog
         open={Boolean(deactivateTarget)}
