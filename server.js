@@ -25,6 +25,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const cloudinary = require('cloudinary').v2;
 const adminSecurityService = require('./services/adminSecurityService');
 const requestContext = require('./lib/requestContext');
@@ -1437,7 +1438,7 @@ async function handleHttpRequest(req, res) {
         return fs.createReadStream(assetPath, { start, end }).pipe(res);
       }
 
-      const etag = `"${fileStat.size}-${fileStat.mtimeMs.toString(36)}"`;
+      const baseEtag = `"${fileStat.size}-${fileStat.mtimeMs.toString(36)}"`;
 
       const isHashedReactAsset =
         (pathname.startsWith('/admin-react/assets/') || pathname.startsWith('/staff-react/assets/')) &&
@@ -1448,16 +1449,49 @@ async function handleHttpRequest(req, res) {
           ? 'public, max-age=31536000, immutable'
           : 'public, max-age=86400, stale-while-revalidate=3600';
 
-      if (req.headers['if-none-match'] === etag) {
+      const isCompressibleText = (ext === '.js' || ext === '.css' || ext === '.svg' || ext === '.html') && fileStat.size >= 1024;
+      const acceptEnc = String(req.headers['accept-encoding'] || '');
+      const encoding = isCompressibleText
+        ? (/\bbr\b/i.test(acceptEnc) ? 'br' : (/\bgzip\b/i.test(acceptEnc) ? 'gzip' : null))
+        : null;
+      const etag = encoding ? `W/"${fileStat.size}-${fileStat.mtimeMs.toString(36)}-${encoding}"` : baseEtag;
+
+      if (req.headers['if-none-match'] === etag || req.headers['if-none-match'] === baseEtag) {
         res.writeHead(304, {
           'ETag': etag,
+          'Vary': 'Accept-Encoding',
           'Cache-Control': cacheControl
         });
         return res.end();
       }
 
+      if (encoding === 'br') {
+        res.writeHead(200, {
+          'Content-Type': contentType,
+          'Content-Encoding': 'br',
+          'Vary': 'Accept-Encoding',
+          'Cache-Control': cacheControl,
+          'ETag': etag
+        });
+        return fs.createReadStream(assetPath)
+          .pipe(zlib.createBrotliCompress({ params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } }))
+          .pipe(res);
+      }
+
+      if (encoding === 'gzip') {
+        res.writeHead(200, {
+          'Content-Type': contentType,
+          'Content-Encoding': 'gzip',
+          'Vary': 'Accept-Encoding',
+          'Cache-Control': cacheControl,
+          'ETag': etag
+        });
+        return fs.createReadStream(assetPath).pipe(zlib.createGzip({ level: 6 })).pipe(res);
+      }
+
       res.writeHead(200, {
         'Content-Type': contentType,
+        'Vary': 'Accept-Encoding',
         'Cache-Control': cacheControl,
         'Accept-Ranges': (ext === '.mp4' || ext === '.webm') ? 'bytes' : 'none',
         'Content-Length': fileStat.size,

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { restRequest, formatCurrency } from '../lib/apiClient';
+import { useCitiesQuery } from '../lib/referenceQueries';
 import { formatIstDateDisplay } from '../lib/dateTime';
 import { useAuth } from '../lib/authContext';
 import {
@@ -107,11 +108,7 @@ export default function CataloguePage() {
     staleTime: 60_000,
   });
 
-  const citiesQuery = useQuery({
-    queryKey: ['orgCities'],
-    queryFn: () => restRequest('/api/v1/org/cities').catch(() => ({ cities: [] })),
-    staleTime: 120_000,
-  });
+  const citiesQuery = useCitiesQuery();
 
   const serviceVersionsQuery = useQuery({
     queryKey: ['catalogueServiceVersions'],

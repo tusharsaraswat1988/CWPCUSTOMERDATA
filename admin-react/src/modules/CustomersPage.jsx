@@ -13,6 +13,7 @@ import {
   useToast,
 } from '../components/ui';
 import { restRequest as getV1 } from '../lib/apiClient';
+import { useBusinessUnitsQuery, useCitiesQuery } from '../lib/referenceQueries';
 import { formatIstDateDisplay } from '../lib/dateTime';
 import { useAuth } from '../lib/authContext';
 import { CustomerArchiveDialog } from './CustomerArchiveDialog';
@@ -34,10 +35,19 @@ export default function CustomersPage() {
   const canViewContracts = hasPermission('ops.contracts.read');
 
   const [customers, setCustomers] = useState([]);
-  const [businessUnits, setBusinessUnits] = useState([]);
-  const [cities, setCities] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+
+  const buQuery = useBusinessUnitsQuery({ enabled: canRead });
+  const citiesQuery = useCitiesQuery({ enabled: canRead });
+  const businessUnits = useMemo(
+    () => (Array.isArray(buQuery.data?.businessUnits) ? buQuery.data.businessUnits : (Array.isArray(buQuery.data?.items) ? buQuery.data.items : [])),
+    [buQuery.data]
+  );
+  const cities = useMemo(
+    () => (Array.isArray(citiesQuery.data?.cities) ? citiesQuery.data.cities : (Array.isArray(citiesQuery.data?.items) ? citiesQuery.data.items : [])),
+    [citiesQuery.data]
+  );
 
   // Search & Filter states
   const [search, setSearch] = useState('');
@@ -112,21 +122,6 @@ export default function CustomersPage() {
   useEffect(() => {
     loadDirectory();
   }, [loadDirectory]);
-
-  // Load org filters when authorized
-  useEffect(() => {
-    if (!canRead) return;
-    let cancelled = false;
-    Promise.all([
-      getV1('/api/v1/org/business-units').catch(() => ({ businessUnits: [] })),
-      getV1('/api/v1/org/cities').catch(() => ({ cities: [] })),
-    ]).then(([buRes, cityRes]) => {
-      if (cancelled) return;
-      setBusinessUnits(Array.isArray(buRes?.businessUnits) ? buRes.businessUnits : (Array.isArray(buRes?.items) ? buRes.items : []));
-      setCities(Array.isArray(cityRes?.cities) ? cityRes.cities : (Array.isArray(cityRes?.items) ? cityRes.items : []));
-    });
-    return () => { cancelled = true; };
-  }, [canRead]);
 
   const filteredCustomers = customers;
 

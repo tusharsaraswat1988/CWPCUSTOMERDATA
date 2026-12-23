@@ -8,7 +8,7 @@ const CHUNK_RELOAD_KEY = 'cwp_admin_chunk_reload_at';
  * replaces hashed JS chunks while an older index.html is open in the browser.
  */
 function lazyWithRetry(importer) {
-  return React.lazy(async () => {
+  const LazyComp = React.lazy(async () => {
     try {
       return await importer();
     } catch (err) {
@@ -23,6 +23,8 @@ function lazyWithRetry(importer) {
       throw err;
     }
   });
+  LazyComp.preload = importer;
+  return LazyComp;
 }
 
 export const DashboardPage = lazyWithRetry(() => import('../modules/DashboardPage'));
@@ -39,6 +41,29 @@ export const StaffPage = lazyWithRetry(() => import('../modules/StaffPage'));
 export const FinancePage = lazyWithRetry(() => import('../modules/FinancePage'));
 export const PayrollPage = lazyWithRetry(() => import('../modules/PayrollPage'));
 export const SecuritySettingsPage = lazyWithRetry(() => import('../modules/SecuritySettingsPage'));
+
+const PRELOAD_PATH_ALIASES = {
+  '/': '/dashboard',
+  '/command-centre': '/dashboard',
+  '/analytics': '/reports',
+  '/services': '/catalogue',
+  '/enquiries': '/leads',
+  '/workforce': '/staff',
+  '/settings': '/security',
+};
+
+export function preloadRouteModule(pathname) {
+  try {
+    const raw = String(pathname || '/dashboard').replace(/^\/admin(?=\/|$)/i, '') || '/';
+    const resolved = PRELOAD_PATH_ALIASES[raw] || raw;
+    const match = ROUTE_REGISTRY.find((r) => resolved === r.path || resolved.startsWith(`${r.path}/`));
+    if (match?.component?.preload) {
+      match.component.preload().catch(() => {});
+    }
+  } catch {
+    // ignore preload errors
+  }
+}
 
 /**
  * Approved Information Architecture (SOT §11.2 / Stage 10.1):

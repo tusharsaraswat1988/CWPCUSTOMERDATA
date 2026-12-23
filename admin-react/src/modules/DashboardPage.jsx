@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'wouter';
 import { restRequest, formatIstDate, formatCurrency } from '../lib/apiClient';
+import { useBusinessUnitsQuery, useCitiesQuery, useZonesQuery } from '../lib/referenceQueries';
 import { useAuth } from '../lib/authContext';
 import { buildDrillDownHref } from '../lib/drillDown';
 import { AppIcon, Button, Card, DatePicker, StatusBadge } from '../components/ui';
@@ -397,27 +398,10 @@ export default function DashboardPage() {
   const [zoneId, setZoneId] = useState('');
 
   // Optional Organizational Hierarchy lists for scope filtering
-  const busQuery = useQuery({
-    queryKey: ['org', 'business-units'],
-    queryFn: () => restRequest('/api/v1/org/business-units').catch(() => ({ businessUnits: [] })),
-    enabled: hasPermission('org.read'),
-    staleTime: 120_000,
-  });
-
-  const citiesQuery = useQuery({
-    queryKey: ['org', 'cities', businessUnitId],
-    queryFn: () =>
-      restRequest(`/api/v1/org/cities${businessUnitId ? `?businessUnitId=${encodeURIComponent(businessUnitId)}` : ''}`).catch(() => ({ cities: [] })),
-    enabled: hasPermission('org.read'),
-    staleTime: 120_000,
-  });
-
-  const zonesQuery = useQuery({
-    queryKey: ['org', 'zones', cityId],
-    queryFn: () => restRequest(`/api/v1/org/zones${cityId ? `?cityId=${encodeURIComponent(cityId)}` : ''}`).catch(() => ({ zones: [] })),
-    enabled: hasPermission('org.read') && Boolean(cityId),
-    staleTime: 120_000,
-  });
+  const canReadOrg = hasPermission('org.read');
+  const busQuery = useBusinessUnitsQuery({ enabled: canReadOrg });
+  const citiesQuery = useCitiesQuery({ businessUnitId, enabled: canReadOrg });
+  const zonesQuery = useZonesQuery({ cityId, enabled: canReadOrg });
 
   const scopeQueryString = useMemo(() => {
     const sp = new URLSearchParams();

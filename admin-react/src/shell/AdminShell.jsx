@@ -3,7 +3,7 @@ import { Link, useLocation } from 'wouter';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../lib/authContext';
 import { restRequest, formatIstDateTime } from '../lib/apiClient';
-import { NAV_GROUPS, ROUTE_REGISTRY } from './routeRegistry';
+import { NAV_GROUPS, ROUTE_REGISTRY, preloadRouteModule } from './routeRegistry';
 import { Button, Dialog, Drawer, Input, StatusBadge, useToast, AppIcon } from '../components/ui';
 
 export function AdminShell({ activeRoute, children }) {
@@ -252,6 +252,8 @@ export function AdminShell({ activeRoute, children }) {
                       <Link
                         key={item.id}
                         href={item.path}
+                        onMouseEnter={() => preloadRouteModule(item.path)}
+                        onFocus={() => preloadRouteModule(item.path)}
                         aria-current={isActive ? 'page' : undefined}
                         title={item.title}
                         className={`flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-sm font-medium transition-colors ${

@@ -1,17 +1,19 @@
-import React, { Suspense } from 'react';
+import React, { Suspense, useEffect } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Redirect, Route, Router, Switch, useLocation, Link } from 'wouter';
 import { AuthProvider, useAuth } from './lib/authContext';
 import { ToastProvider, ErrorBoundary, Card, AppIcon, LoadingState } from './components/ui';
 import { AdminShell } from './shell/AdminShell';
 import { LoginGate } from './shell/LoginGate';
-import { ROUTE_REGISTRY } from './shell/routeRegistry';
+import { ROUTE_REGISTRY, preloadRouteModule } from './shell/routeRegistry';
 
 const NON_RETRYABLE_STATUSES = new Set([400, 401, 403, 404, 409, 422]);
 
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
+      staleTime: 0,
+      gcTime: 10 * 60_000,
       retry: (failureCount, error) => {
         if (failureCount >= 1) return false;
         const status = Number(error?.status || 0);
@@ -120,6 +122,12 @@ function AuthenticatedWorkspace() {
 
 function AuthGate() {
   const { status } = useAuth();
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      preloadRouteModule(window.location.pathname);
+    }
+  }, []);
 
   if (status === 'checking') {
     return (

@@ -102,6 +102,9 @@ function buildScopeWhereClauses({
 }
 
 function createNotificationsRepo({ db = defaultDb } = {}) {
+  let readyConfirmedAt = 0;
+  const READY_CACHE_TTL_MS = 5 * 60 * 1000;
+
   async function checkReadiness(client = null) {
     const runner = client || db;
     const res = await runner.query(
@@ -111,6 +114,9 @@ function createNotificationsRepo({ db = defaultDb } = {}) {
        ) AS ready`
     );
     const ready = Boolean(res.rows[0] && res.rows[0].ready);
+    if (ready && (!client || client === db)) {
+      readyConfirmedAt = Date.now();
+    }
     return {
       ready,
       persistenceMode: ready ? 'postgresql' : 'unavailable',
@@ -119,6 +125,9 @@ function createNotificationsRepo({ db = defaultDb } = {}) {
   }
 
   async function assertReady(client = null) {
+    if ((!client || client === db) && readyConfirmedAt && (Date.now() - readyConfirmedAt) < READY_CACHE_TTL_MS) {
+      return { ready: true, persistenceMode: 'postgresql', requiredMigration: '059_admin_notifications.sql' };
+    }
     const status = await checkReadiness(client);
     if (!status.ready) {
       throw createHttpError(
@@ -212,31 +221,32 @@ function createNotificationsRepo({ db = defaultDb } = {}) {
     const offset = Math.max(Number(filters.offset || 0), 0);
 
     const listParams = [...params, limit, offset];
-    const listRes = await runner.query(
-      `SELECT n.id, n.dedupe_key, n.severity, n.category, n.title, n.message,
-              n.entity_type, n.entity_id, n.business_unit_id, n.city_id, n.zone_id,
-              n.target_roles,
-              (r.notification_id IS NOT NULL) AS is_read,
-              r.read_at AS read_at,
-              n.metadata, n.created_by, n.expires_at, n.created_at, n.updated_at
-       FROM public.admin_notifications n
-       LEFT JOIN public.admin_notification_reads r
-         ON r.notification_id = n.id AND r.recipient_key = $1
-       ${where}
-       ORDER BY n.created_at DESC
-       LIMIT $${listParams.length - 1} OFFSET $${listParams.length}`,
-      listParams
-    );
-
-    const countRes = await runner.query(
-      `SELECT COUNT(*)::int AS total,
-              COUNT(*) FILTER (WHERE r.notification_id IS NULL)::int AS unread_count
-       FROM public.admin_notifications n
-       LEFT JOIN public.admin_notification_reads r
-         ON r.notification_id = n.id AND r.recipient_key = $1
-       ${where}`,
-      params
-    );
+    const [listRes, countRes] = await Promise.all([
+      runner.query(
+        `SELECT n.id, n.dedupe_key, n.severity, n.category, n.title, n.message,
+                n.entity_type, n.entity_id, n.business_unit_id, n.city_id, n.zone_id,
+                n.target_roles,
+                (r.notification_id IS NOT NULL) AS is_read,
+                r.read_at AS read_at,
+                n.metadata, n.created_by, n.expires_at, n.created_at, n.updated_at
+         FROM public.admin_notifications n
+         LEFT JOIN public.admin_notification_reads r
+           ON r.notification_id = n.id AND r.recipient_key = $1
+         ${where}
+         ORDER BY n.created_at DESC
+         LIMIT $${listParams.length - 1} OFFSET $${listParams.length}`,
+        listParams
+      ),
+      runner.query(
+        `SELECT COUNT(*)::int AS total,
+                COUNT(*) FILTER (WHERE r.notification_id IS NULL)::int AS unread_count
+         FROM public.admin_notifications n
+         LEFT JOIN public.admin_notification_reads r
+           ON r.notification_id = n.id AND r.recipient_key = $1
+         ${where}`,
+        params
+      ),
+    ]);
 
     const stats = countRes.rows[0] || { total: listRes.rows.length, unread_count: 0 };
     return {

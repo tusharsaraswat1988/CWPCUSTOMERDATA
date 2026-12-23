@@ -1,6 +1,7 @@
 /**
  * Canonical /api/v1/* Response & Error Helpers (Package A)
  */
+const zlib = require('zlib');
 const requestContext = require('../../lib/requestContext');
 
 function sendJson(res, statusCode, { success, data = null, error = null, code = null, details = null, meta = {} } = {}) {
@@ -23,8 +24,20 @@ function sendJson(res, statusCode, { success, data = null, error = null, code = 
       ...meta
     }
   };
+  const bodyStr = JSON.stringify(payload);
+  const acceptEnc = String(res.req?.headers?.['accept-encoding'] || '');
+  if (bodyStr.length >= 1024 && /\bgzip\b/i.test(acceptEnc)) {
+    const gz = zlib.gzipSync(bodyStr, { level: 6 });
+    res.writeHead(statusCode, {
+      'Content-Type': 'application/json',
+      'Content-Encoding': 'gzip',
+      'Vary': 'Accept-Encoding',
+      'Content-Length': gz.length
+    });
+    return res.end(gz);
+  }
   res.writeHead(statusCode, { 'Content-Type': 'application/json' });
-  res.end(JSON.stringify(payload));
+  res.end(bodyStr);
 }
 
 function sendSuccess(res, data, statusCode = 200, meta = {}) {

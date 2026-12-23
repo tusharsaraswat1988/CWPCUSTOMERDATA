@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'wouter';
 import { restRequest, formatCurrency } from '../lib/apiClient';
+import { useCitiesQuery } from '../lib/referenceQueries';
 import { formatIstDateDisplay } from '../lib/dateTime';
 import { useAuth } from '../lib/authContext';
 import {
@@ -144,13 +145,12 @@ export default function PricingPackagesPage() {
   const solarTiersQuery = useQuery({
     queryKey: ['solarPricingTiers'],
     queryFn: () => restRequest('/api/v1/catalogue/solar-pricing-tiers'),
+    enabled: activeTab === 'solar',
     staleTime: 60_000,
   });
 
-  const citiesQuery = useQuery({
-    queryKey: ['orgCities'],
-    queryFn: () => restRequest('/api/v1/org/cities'),
-    staleTime: 120_000,
+  const citiesQuery = useCitiesQuery({
+    enabled: activeTab === 'versions' || Boolean(quotePkgId) || verOpen,
   });
 
   const packages = packagesQuery.data?.packages || packagesQuery.data?.data || [];
@@ -569,7 +569,7 @@ export default function PricingPackagesPage() {
         tabs={[
           { id: 'packages', label: 'Packages', icon: 'inventory_2', badge: packages.length },
           { id: 'solar_price_book', label: 'Solar Price Book', icon: 'table_chart' },
-          { id: 'solar', label: 'Solar Slabs', icon: 'solar_power', badge: solarTiers.length },
+          { id: 'solar', label: 'Solar Slabs', icon: 'solar_power', badge: solarTiersQuery.isSuccess ? solarTiers.length : undefined },
           { id: 'versions', label: 'Versions & Scope', icon: 'layers', badge: flattenedVersions.length },
         ]}
       />

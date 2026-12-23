@@ -104,7 +104,7 @@ let cachedDefaultCapabilities = null;
 let cachedDefaultCapabilitiesAt = 0;
 
 async function probeSchemaCapabilities(dbClient) {
-  if (dbClient === defaultDb && cachedDefaultCapabilities && (Date.now() - cachedDefaultCapabilitiesAt) < 60000) {
+  if (dbClient === defaultDb && cachedDefaultCapabilities && (Date.now() - cachedDefaultCapabilitiesAt) < 300000) {
     return cachedDefaultCapabilities;
   }
   if (!dbClient || typeof dbClient.isConfigured !== 'function' || !dbClient.isConfigured()) {
