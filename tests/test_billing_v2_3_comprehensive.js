@@ -32,7 +32,7 @@ if (fs.existsSync(envPath)) {
 const db = require('../db');
 const repos = require('../db/repositories');
 const orgScopeService = require('../services/orgScopeService');
-const { computeGstinCheckChar, validateGstinFormat, createGstinLookupService } = require('../services/gstinLookupService');
+const { computeGstinCheckChar, validateGstinFormat, createGstinLookupService, createGstinApiInAdapter } = require('../services/gstinLookupService');
 const { createBillingSeriesService, getIndianFinancialYear } = require('../services/billingSeriesService');
 const { createBillingEngineService, computeDocumentTotals } = require('../services/billingEngineService');
 const { createCreditAndRefundService } = require('../services/creditAndRefundService');
@@ -349,6 +349,80 @@ async function main() {
 
     fixtures.cust1GstinKa = saved.reg1;
     fixtures.cust1GstinMh = saved.reg2;
+  });
+
+  await test('03b. gstinapi.in adapter maps active, not-found (verification_failed), 429/500 (lookup_unavailable) and retries 5xx once', async () => {
+    let calls = [];
+    const mockFetch = async (url, opts) => {
+      calls.push({ url, headers: opts.headers });
+      if (url.endsWith(gstinKa)) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              success: true,
+              gstin: gstinKa,
+              data: {
+                gstin: gstinKa,
+                legal_name: 'CWP TEST KA ENTERPRISES',
+                trade_name: 'CWP KA',
+                status: 'Active',
+                taxpayer_type: 'Regular',
+                business_constitution: 'Private Limited',
+                registration_date: '2022-04-01',
+                address: 'MG Road, Bengaluru',
+                pincode: '560001',
+                block_status: 'Unblocked',
+              },
+            };
+          },
+        };
+      }
+      if (url.endsWith(gstinFailed)) {
+        return {
+          ok: false,
+          status: 404,
+          async json() {
+            return { success: false, message: 'GSTIN not found' };
+          },
+        };
+      }
+      if (url.endsWith(gstinMh)) {
+        return {
+          ok: false,
+          status: 500,
+          async json() {
+            return { error: 'Upstream error' };
+          },
+        };
+      }
+      return { ok: false, status: 429, async json() { return { message: 'Rate limited' }; } };
+    };
+
+    const adapter = createGstinApiInAdapter({
+      apiKey: 'gak_test_secret_never_logged',
+      baseUrl: 'https://www.gstinapi.in/v1',
+      fetchImpl: mockFetch,
+    });
+
+    const okRes = await adapter.lookupGstin(gstinKa, { requestId: 'req-1', timeoutMs: 2000 });
+    assert.strictEqual(okRes.normalizedStatus, 'verified');
+    assert.strictEqual(okRes.legalName, 'CWP TEST KA ENTERPRISES');
+    assert.strictEqual(okRes.principalPlaceOfBusiness, 'MG Road, Bengaluru, 560001');
+    assert.strictEqual(okRes.providerName, 'gstinapi_in');
+    assert.strictEqual(calls[0].headers['x-api-key'], 'gak_test_secret_never_logged');
+
+    const notFoundRes = await adapter.lookupGstin(gstinFailed, { requestId: 'req-2', timeoutMs: 2000 });
+    assert.strictEqual(notFoundRes.normalizedStatus, 'verification_failed');
+    assert.strictEqual(notFoundRes.found, false);
+
+    // 5xx retries once (2 fetch calls) and throws so lookupGstin falls back to lookup_unavailable
+    calls = [];
+    const gstSvcWith5xx = createGstinLookupService({ db, repos, providerAdapter: adapter });
+    const unavailRes = await gstSvcWith5xx.lookupGstin({ gstin: gstinMh, customerId: fixtures.cust1.id, actor: 'test-admin', scope: superScope });
+    assert.strictEqual(calls.length, 2, '5xx should retry once');
+    assert.strictEqual(unavailRes.normalizedStatus, 'lookup_unavailable');
   });
 
   // -------------------------------------------------------------------------

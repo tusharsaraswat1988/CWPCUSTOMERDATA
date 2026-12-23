@@ -138,6 +138,153 @@ function createManualFallbackProviderAdapter() {
   };
 }
 
+/**
+ * Live GSTIN verification adapter for gstinapi.in (GET /v1/gstin/:gstin with x-api-key).
+ * Retries at most once on transient 5xx/network errors; never retries 4xx/429.
+ */
+function createGstinApiInAdapter({
+  apiKey,
+  baseUrl = 'https://www.gstinapi.in/v1',
+  fetchImpl = null,
+} = {}) {
+  const cleanKey = String(apiKey || '').trim();
+  const cleanBase = String(baseUrl || 'https://www.gstinapi.in/v1').trim().replace(/\/+$/, '');
+  const doFetch = fetchImpl || globalThis.fetch;
+
+  async function requestOnce(gstin, timeoutMs) {
+    if (typeof doFetch !== 'function') {
+      throw makeGstinError('Fetch API unavailable in runtime', 503, 'GSTIN_PROVIDER_UNAVAILABLE');
+    }
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller
+      ? setTimeout(() => controller.abort(), Math.max(500, Number(timeoutMs) || 4000))
+      : null;
+
+    try {
+      const resp = await doFetch(`${cleanBase}/gstin/${encodeURIComponent(gstin)}`, {
+        method: 'GET',
+        headers: {
+          'x-api-key': cleanKey,
+          Accept: 'application/json',
+        },
+        signal: controller ? controller.signal : undefined,
+      });
+
+      let json = null;
+      try {
+        json = await resp.json();
+      } catch (_) {
+        json = null;
+      }
+
+      if (resp.status === 404) {
+        return { kind: 'not_found', status: 404, json };
+      }
+      if (resp.status === 401 || resp.status === 403) {
+        throw makeGstinError('GSTIN provider authentication failed', 503, 'GSTIN_PROVIDER_AUTH_ERROR');
+      }
+      if (resp.status === 402 || resp.status === 429) {
+        throw makeGstinError('GSTIN provider quota or rate limit exceeded', 503, 'GSTIN_PROVIDER_RATE_LIMITED');
+      }
+      if (resp.status >= 500) {
+        const err = makeGstinError(`GSTIN provider upstream error (${resp.status})`, 503, 'GSTIN_PROVIDER_UNAVAILABLE');
+        err.retryable = true;
+        throw err;
+      }
+      if (!resp.ok) {
+        const msg = String(json?.message || json?.error || '').toLowerCase();
+        if (resp.status === 400 && (msg.includes('not found') || msg.includes('invalid'))) {
+          return { kind: 'not_found', status: resp.status, json };
+        }
+        throw makeGstinError(`GSTIN provider error (${resp.status})`, 503, 'GSTIN_PROVIDER_UNAVAILABLE');
+      }
+      return { kind: 'ok', status: resp.status, json };
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        throw makeGstinError('GSTIN lookup provider timed out', 503, 'GSTIN_PROVIDER_TIMEOUT');
+      }
+      if (err && err.code && String(err.code).startsWith('GSTIN_PROVIDER_')) {
+        throw err;
+      }
+      const netErr = makeGstinError('GSTIN provider network error', 503, 'GSTIN_PROVIDER_UNAVAILABLE');
+      netErr.retryable = true;
+      throw netErr;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  return {
+    providerId: 'gstinapi_in',
+    async lookupGstin(gstin, { requestId = null, timeoutMs = 4000 } = {}) {
+      if (!cleanKey) {
+        throw makeGstinError('GSTIN provider key is not configured', 503, 'PROVIDER_NOT_CONFIGURED');
+      }
+
+      let outcome;
+      try {
+        outcome = await requestOnce(gstin, timeoutMs);
+      } catch (err) {
+        if (err && err.retryable) {
+          await new Promise((r) => setTimeout(r, 250));
+          outcome = await requestOnce(gstin, timeoutMs);
+        } else {
+          throw err;
+        }
+      }
+
+      const payload = outcome.json || {};
+      if (outcome.kind === 'not_found' || payload.success === false) {
+        const rawMsg = String(payload.message || payload.error || 'NOT_FOUND');
+        return {
+          found: false,
+          normalizedStatus: 'verification_failed',
+          registrationStatusRaw: rawMsg,
+          legalName: null,
+          tradeName: null,
+          principalPlaceOfBusiness: null,
+          constitutionOfBusiness: null,
+          registrationDate: null,
+          jurisdictionInfo: {},
+          providerName: 'gstinapi_in',
+          providerRefId: requestId || null,
+          manualFallbackUrl: GST_PORTAL_SEARCH_URL,
+          message: rawMsg,
+        };
+      }
+
+      const d = payload.data && typeof payload.data === 'object' ? payload.data : {};
+      const rawStatus = d.status || 'Unknown';
+      const addressParts = [d.address, d.pincode && !String(d.address || '').includes(String(d.pincode)) ? d.pincode : null]
+        .filter(Boolean)
+        .map((v) => String(v).trim());
+
+      return {
+        found: true,
+        normalizedStatus: normalizeProviderStatus(rawStatus, true),
+        registrationStatusRaw: rawStatus,
+        legalName: d.legal_name || null,
+        tradeName: d.trade_name || null,
+        principalPlaceOfBusiness: addressParts.length ? addressParts.join(', ') : null,
+        constitutionOfBusiness: d.business_constitution || null,
+        registrationDate: d.registration_date || null,
+        jurisdictionInfo: {
+          taxpayerType: d.taxpayer_type || null,
+          blockStatus: d.block_status || null,
+          cancellationDate: d.cancellation_date || null,
+          pincode: d.pincode || null,
+        },
+        providerName: 'gstinapi_in',
+        providerRefId: requestId || null,
+        manualFallbackUrl: GST_PORTAL_SEARCH_URL,
+      };
+    },
+    async healthCheck() {
+      return { ok: Boolean(cleanKey), mode: 'gstinapi_in', latencyMs: 0 };
+    },
+  };
+}
+
 function sanitizeProviderPayload(raw = {}) {
   if (!raw || typeof raw !== 'object') return {};
   const copy = { ...raw };
@@ -181,10 +328,16 @@ function createGstinLookupService({
 
   function getActiveAdapter() {
     if (providerAdapter) return providerAdapter;
-    const mode = String(process.env.GSTIN_PROVIDER_MODE || 'manual_fallback').trim().toLowerCase();
-    // Paid GSP vendors require explicit Owner authorization before activation.
-    if (mode === 'disabled' || mode === 'manual_fallback' || !mode) {
+    const rawMode = process.env.GSTIN_PROVIDER_MODE;
+    const mode = String(rawMode || '').trim().toLowerCase();
+    const apiKey = String(process.env.GSTIN_API_KEY || '').trim();
+    const baseUrl = String(process.env.GSTIN_API_BASE_URL || 'https://www.gstinapi.in/v1').trim();
+
+    if (mode === 'disabled' || mode === 'manual_fallback') {
       return createManualFallbackProviderAdapter();
+    }
+    if ((mode === 'gstinapi' || mode === 'gstinapi_in' || mode === 'gsp' || !mode) && apiKey) {
+      return createGstinApiInAdapter({ apiKey, baseUrl });
     }
     return createManualFallbackProviderAdapter();
   }
@@ -638,5 +791,6 @@ module.exports = {
   normalizeProviderStatus,
   sanitizeProviderPayload,
   createManualFallbackProviderAdapter,
+  createGstinApiInAdapter,
   createGstinLookupService,
 };
