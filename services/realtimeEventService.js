@@ -279,10 +279,35 @@ async function broadcastAuthoritativeSpecialJobEvent(action, details = {}) {
   }
 }
 
+function emitStaffEvent({ staffId = null, staffCode = null, type, data = {} } = {}) {
+  if (!type || (!staffId && !staffCode)) return 0;
+  const timestamp = data.timestamp || new Date().toISOString();
+  const payloadStr = JSON.stringify({ type, data, timestamp });
+  const sseMsg = `event: message\ndata: ${payloadStr}\n\n`;
+  const targets = new Set();
+  for (const key of [staffId, staffCode].filter(Boolean).map(String)) {
+    const set = staffRealtimeClients.get(key);
+    if (set) {
+      for (const clientRes of set) targets.add(clientRes);
+    }
+  }
+  let written = 0;
+  for (const clientRes of targets) {
+    try {
+      clientRes.write(sseMsg);
+      written += 1;
+    } catch (_) {
+      // Cleanup handled on close
+    }
+  }
+  return written;
+}
+
 module.exports = {
   adminRealtimeClients,
   staffRealtimeClients,
   registerStaffClient,
+  emitStaffEvent,
   broadcastAdminRealtimeEvent,
   emitStaffNewBookingNotification,
   emitAdminNotification,

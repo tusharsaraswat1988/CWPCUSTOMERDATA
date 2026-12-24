@@ -2796,6 +2796,18 @@ if (require.main === module) {
       } catch (commErr) {
         console.warn('[CommWorker] Initialization skipped:', commErr.message);
       }
+
+      // ── Smart Attendance Reminder Scheduler (opt-in only; durable DB schema pending owner authorization) ──
+      if (process.env.ATTENDANCE_REMINDER_SCHEDULER_ENABLED === 'true' && isNeonConfigured()) {
+        try {
+          const { getDefaultAttendanceReminderSubsystem } = require('./services/attendanceReminder');
+          const attReminder = getDefaultAttendanceReminderSubsystem();
+          attReminder.scheduler.start();
+          console.log('[AttendanceReminder] Opt-in scheduler started (in-memory state; DB persistence pending authorization)');
+        } catch (remErr) {
+          console.warn('[AttendanceReminder] Scheduler start skipped:', remErr.message);
+        }
+      }
       // ───────────────────────────────────────────────────────────────────
     });
   };

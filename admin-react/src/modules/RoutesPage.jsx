@@ -16,16 +16,10 @@ import {
   useToast,
 } from '../components/ui';
 import { PersistenceStatusPill } from '../components/OperationalStatePanel';
+import { staffMatchesCategory } from '../lib/staffFilters';
 
 function isDccStaff(staff) {
-  if (!staff) return false;
-  const active =
-    staff.is_active === true ||
-    staff.active === true ||
-    staff.isActive === true ||
-    staff.active === 'Yes';
-  if (!active || String(staff.status || '').toLowerCase() === 'inactive') return false;
-  return staff.can_dcc !== false && Boolean(staff.can_dcc ?? true);
+  return staffMatchesCategory(staff, 'dcc');
 }
 
 export default function RoutesPage() {

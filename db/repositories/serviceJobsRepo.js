@@ -217,6 +217,9 @@ async function createJob({
   customerId,
   serviceCategory,
   serviceId = null,
+  serviceNameSnapshot = null,
+  entitlementAccountId = null,
+  purchaseSnapshotId = null,
   assetType = null,
   vehicleId = null,
   solarId = null,
@@ -250,15 +253,19 @@ async function createJob({
 
   const res = await runner.query(
     `INSERT INTO public.service_jobs (
-       booking_id, customer_id, service_category, service_id, asset_type,
+       booking_id, customer_id, service_category, service_id, service_name_snapshot,
+       entitlement_account_id, purchase_snapshot_id, asset_type,
        vehicle_id, solar_id, location_id, assigned_staff_id, status, scheduled_date, scheduled_time, notes, address_snapshot
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
      RETURNING *`,
     [
       bookingId || null,
       customerId,
       normCat,
       resolvedServiceId,
+      serviceNameSnapshot ? String(serviceNameSnapshot).trim().slice(0, 150) : null,
+      entitlementAccountId || null,
+      purchaseSnapshotId || null,
       resolvedAssetType,
       resolvedAssetType === 'vehicle' ? vehicleId : null,
       resolvedAssetType === 'solar' ? solarId : null,

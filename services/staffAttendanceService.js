@@ -11,6 +11,7 @@ const { createGeofencePgRepo } = require('../db/repositories/geofencePgRepo');
 const geofenceService = require('./geofenceService');
 const defaultDb = require('../db');
 const { createPgIdempotencyStore, executeIdempotent } = require('./idempotencyService');
+const { createWorkforcePgRepo } = require('../db/repositories/workforcePgRepo');
 
 function resolveAttendanceIdempotencyStore(idempotencyStore = null, db = defaultDb) {
   if (idempotencyStore) return idempotencyStore;
@@ -116,16 +117,37 @@ async function submitStaffCheckIn({
       throw new Error('Failed to store Check-In photo.');
     }
 
-    const record = await repos.staffAttendance.recordCheckIn({
-      staffId,
-      attendanceDate: todayDate,
-      photoUrl,
-      latitude,
-      longitude,
-      accuracyMeters,
-      deviceId,
-      geofence
-    });
+    const activeDb = deps.db || defaultDb;
+    const useWorkforcePg = deps.useWorkforcePgRepo !== false && activeDb && typeof activeDb.isConfigured === 'function' && activeDb.isConfigured();
+    let record;
+    if (useWorkforcePg) {
+      const wfPg = deps.workforcePgRepo || createWorkforcePgRepo({ db: activeDb });
+      const res = await wfPg.checkIn({
+        staffId,
+        attendanceDate: todayDate,
+        lat: latitude,
+        lng: longitude,
+        accuracyMeters,
+        deviceId,
+        photoUrl,
+        outsideConfirmed: Boolean(outsideConfirmed),
+        preEvaluatedGeofence: geofence,
+        actor: String(staffId),
+        scope: deps.scope || null,
+      });
+      record = res.rawRow || res;
+    } else {
+      record = await repos.staffAttendance.recordCheckIn({
+        staffId,
+        attendanceDate: todayDate,
+        photoUrl,
+        latitude,
+        longitude,
+        accuracyMeters,
+        deviceId,
+        geofence
+      });
+    }
 
     return {
       success: true,
@@ -220,17 +242,38 @@ async function submitStaffCheckOut({
       throw new Error('Failed to store Check-Out photo.');
     }
 
-    const record = await repos.staffAttendance.recordCheckOut({
-      staffId,
-      attendanceDate: todayDate,
-      photoUrl,
-      latitude,
-      longitude,
-      accuracyMeters,
-      deviceId,
-      geofence,
-      outsideConfirmed: Boolean(outsideConfirmed)
-    });
+    const activeDb = deps.db || defaultDb;
+    const useWorkforcePg = deps.useWorkforcePgRepo !== false && activeDb && typeof activeDb.isConfigured === 'function' && activeDb.isConfigured();
+    let record;
+    if (useWorkforcePg) {
+      const wfPg = deps.workforcePgRepo || createWorkforcePgRepo({ db: activeDb });
+      const res = await wfPg.checkOut({
+        staffId,
+        attendanceDate: todayDate,
+        lat: latitude,
+        lng: longitude,
+        accuracyMeters,
+        deviceId,
+        photoUrl,
+        outsideConfirmed: Boolean(outsideConfirmed),
+        preEvaluatedGeofence: geofence,
+        actor: String(staffId),
+        scope: deps.scope || null,
+      });
+      record = res.rawRow || res;
+    } else {
+      record = await repos.staffAttendance.recordCheckOut({
+        staffId,
+        attendanceDate: todayDate,
+        photoUrl,
+        latitude,
+        longitude,
+        accuracyMeters,
+        deviceId,
+        geofence,
+        outsideConfirmed: Boolean(outsideConfirmed)
+      });
+    }
 
     return {
       success: true,

@@ -99,7 +99,20 @@ export function StaffNotificationProvider({ children }) {
       } catch {
         return;
       }
-      if (!parsed || parsed.type !== 'STAFF_NEW_BOOKING' || !parsed.data) return;
+      if (!parsed || !parsed.type) return;
+      if (parsed.type === 'ATTENDANCE_REMINDER' && parsed.data) {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('cwp:attendance-reminder', { detail: parsed.data }));
+        }
+        return;
+      }
+      if (parsed.type === 'ATTENDANCE_REMINDER_CANCELLED') {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('cwp:attendance-reminder-cancelled', { detail: parsed.data || {} }));
+        }
+        return;
+      }
+      if (parsed.type !== 'STAFF_NEW_BOOKING' || !parsed.data) return;
       const d = parsed.data;
       if (isDccCategory(d.serviceCategory)) return;
 

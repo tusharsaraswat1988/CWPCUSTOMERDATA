@@ -27,7 +27,10 @@ function FieldShell({ id, label, required, error, hint, children, className = ''
 const CONTROL_BASE =
   'w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 disabled:bg-slate-100 disabled:text-slate-500 transition-shadow';
 
-export function Input({ label, error, hint, required, leadingIcon, className = '', id: propId, ...rest }) {
+export const Input = React.forwardRef(function Input(
+  { label, error, hint, required, leadingIcon, className = '', id: propId, ...rest },
+  ref
+) {
   const autoId = useId();
   const id = propId || autoId;
   const describedBy = error ? `${id}-error` : hint ? `${id}-hint` : undefined;
@@ -38,6 +41,7 @@ export function Input({ label, error, hint, required, leadingIcon, className = '
           <AppIcon name={leadingIcon} size={18} className="text-slate-400 absolute left-3 pointer-events-none" />
         )}
         <input
+          ref={ref}
           id={id}
           required={required}
           aria-invalid={error ? 'true' : undefined}
@@ -48,7 +52,7 @@ export function Input({ label, error, hint, required, leadingIcon, className = '
       </div>
     </FieldShell>
   );
-}
+});
 
 export function Select({ label, error, hint, required, options = [], children, className = '', id: propId, ...rest }) {
   const autoId = useId();

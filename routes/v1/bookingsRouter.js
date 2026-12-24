@@ -81,10 +81,66 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
       );
       const totalCount = Number(countRes.rows[0]?.total_count || 0);
       const r = await db.query(
-        `SELECT b.*, c.name AS customer_name, c.phone AS customer_phone,
-                c.business_unit_id, c.city_id, c.zone_id
+        `SELECT b.*,
+                c.name AS customer_name, c.name_hi AS customer_name_hi, c.phone AS customer_phone, c.customer_code,
+                c.business_unit_id, c.city_id, c.zone_id,
+                p.name AS package_name, p.validity_days AS package_validity_days,
+                svc.name AS service_name, svc.category AS service_category,
+                v.registration_no, v.seater_type, v.car_model, v.car_color,
+                si.panel_count, si.kw_load,
+                loc.label AS location_label, loc.address_text,
+                r_info.route_id,
+                r_info.route_name,
+                r_info.route_sequence_order,
+                COALESCE(r_info.route_staff_id, b.assigned_dcc_staff_id, cnt_info.contract_staff_id) AS assigned_dcc_staff_id,
+                COALESCE(r_info.route_staff_name, st.name, cnt_info.contract_staff_name) AS assigned_dcc_staff_name,
+                COALESCE(r_info.route_staff_code, st.staff_code, cnt_info.contract_staff_code) AS assigned_dcc_staff_code
          FROM public.bookings b
          LEFT JOIN public.customers c ON c.id = b.customer_id
+         LEFT JOIN public.packages p ON b.package_id = p.id
+         LEFT JOIN public.services svc ON b.service_id = svc.id
+         LEFT JOIN public.vehicles v ON b.vehicle_id = v.id
+         LEFT JOIN public.solar_installations si ON b.solar_id = si.id
+         LEFT JOIN public.service_locations loc ON b.location_id = loc.id
+         LEFT JOIN public.staff st ON b.assigned_dcc_staff_id = st.id
+         LEFT JOIN LATERAL (
+           SELECT r.id AS route_id,
+                  r.name AS route_name,
+                  rs.sequence_order AS route_sequence_order,
+                  r.staff_id AS route_staff_id,
+                  r_st.name AS route_staff_name,
+                  r_st.staff_code AS route_staff_code
+           FROM public.route_stops rs
+           JOIN public.routes r ON rs.route_id = r.id AND r.is_active = TRUE
+           LEFT JOIN public.staff r_st ON r.staff_id = r_st.id
+           WHERE b.status = 'active'
+             AND b.asset_type = 'vehicle'
+             AND rs.is_active = TRUE
+             AND (
+               rs.booking_id = b.id
+               OR (b.vehicle_id IS NOT NULL AND rs.vehicle_id = b.vehicle_id)
+             )
+           ORDER BY (rs.booking_id = b.id) DESC, rs.updated_at DESC NULLS LAST, rs.created_at DESC
+           LIMIT 1
+         ) r_info ON TRUE
+         LEFT JOIN LATERAL (
+           SELECT cnt.assigned_staff_id AS contract_staff_id,
+                  c_st.name AS contract_staff_name,
+                  c_st.staff_code AS contract_staff_code
+           FROM public.contracts cnt
+           LEFT JOIN public.staff c_st ON cnt.assigned_staff_id = c_st.id
+           WHERE b.status = 'active'
+             AND b.asset_type = 'vehicle'
+             AND cnt.contract_type = 'dcc'
+             AND cnt.status = 'active'
+             AND cnt.assigned_staff_id IS NOT NULL
+             AND (
+               (b.vehicle_id IS NOT NULL AND cnt.asset_id = b.vehicle_id)
+               OR (b.vehicle_id IS NULL AND cnt.customer_id = b.customer_id)
+             )
+           ORDER BY (cnt.asset_id = b.vehicle_id) DESC NULLS LAST, cnt.created_at DESC
+           LIMIT 1
+         ) cnt_info ON TRUE
          ${whereSql}
          ORDER BY b.created_at DESC
          LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
@@ -1056,8 +1112,8 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
 
   if (method === 'POST' && subPath === '/service-jobs') {
     orgScopeService.assertPermission(scope, 'ops.bookings.manage');
-    const body = await readJsonBody(req);
-    const result = await specialJobsService.createServiceJob(body, { scope });
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const result = await specialJobsService.createServiceJob(body, { actor: actorName, scope });
     return sendSuccess(res, result);
   }
 

@@ -9,6 +9,7 @@ import {
   formatIstDateTime,
 } from '../lib/apiClient';
 import { formatIstDateDisplay, formatIstTime, getCurrentIstMonthKey } from '../lib/dateTime';
+import { staffMatchesCategory as staffMatchesJobCategory } from '../lib/staffFilters';
 import { useAuth } from '../lib/authContext';
 import { useOpsRoutesQueries } from '../lib/useOpsRoutesQueries';
 import {
@@ -95,18 +96,6 @@ export function classifyServiceJobStatus(job, todayIst = formatIstDate()) {
   }
 
   return { code: raw, label, tone, isOverdue };
-}
-
-function staffMatchesJobCategory(staff, category) {
-  if (!staff) return false;
-  const active = staff.is_active === true || staff.active === true || staff.isActive === true || staff.active === 'Yes';
-  if (!active || String(staff.status || '').toLowerCase() === 'inactive') return false;
-  const cat = String(category || '').toLowerCase();
-  if (cat === 'dcc') return Boolean(staff.can_dcc ?? true);
-  if (cat === 'car_wash') return Boolean(staff.can_wash ?? staff.can_car_wash ?? true);
-  if (cat === 'solar') return Boolean(staff.can_solar ?? true);
-  if (cat === 'detailing') return Boolean(staff.can_detailing ?? true);
-  return true;
 }
 
 export default function OperationsPage() {

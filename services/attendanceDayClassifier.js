@@ -82,8 +82,26 @@ function classifyAttendanceDay({
 } = {}) {
   const cfg = resolveDefaultPolicy(policy);
 
-  // 1. Admin Override takes precedence
+  const shiftStartMin = parseTimeToMinutes(shiftStart);
+  const shiftEndMin = parseTimeToMinutes(shiftEnd);
+  const hasValidShift = shiftStartMin !== null && shiftEndMin !== null && shiftEndMin > shiftStartMin;
+
+  // 1. Admin Override (legacy staff_attendance_day_overrides) takes precedence ONLY when shift is configured (OD-ATT-02)
   if (adminOverride && ['full', 'half', 'absent'].includes(adminOverride.day_status || adminOverride.dayStatus)) {
+    if (!hasValidShift) {
+      return {
+        dateStr,
+        dayStatus: 'shift not configured',
+        payableFraction: 0.0,
+        rawWorkedMinutes: null,
+        workedMinutes: null,
+        scheduledMinutes: null,
+        shortfallMinutes: null,
+        flaggedForAdmin: true,
+        overridden: false,
+        overrideReason: adminOverride.reason || null,
+      };
+    }
     const st = adminOverride.day_status || adminOverride.dayStatus;
     const frac = st === 'full' ? 1.0 : st === 'half' ? 0.5 : 0.0;
     return {
@@ -163,15 +181,12 @@ function classifyAttendanceDay({
     };
   }
 
-  const shiftStartMin = parseTimeToMinutes(shiftStart);
-  const shiftEndMin = parseTimeToMinutes(shiftEnd);
-
-  // Fail closed when shift_start/end is NULL or invalid: do not deduct, flag for admin
-  if (shiftStartMin === null || shiftEndMin === null || shiftEndMin <= shiftStartMin) {
+  // Fail closed when shift_start/end is NULL or invalid: do not silently make 100% payable; flag for admin review (OD-ATT-02)
+  if (!hasValidShift) {
     return {
       dateStr,
       dayStatus: 'shift not configured',
-      payableFraction: 1.0,
+      payableFraction: 0.0,
       rawWorkedMinutes: null,
       workedMinutes: null,
       scheduledMinutes: null,
@@ -186,12 +201,19 @@ function classifyAttendanceDay({
   const outs = [];
   let hasExplicitStatus = false;
   let hasVerifiedOrOverridden = false;
+  let hasRejected = false;
+  let hasAdminOverrideRow = false;
   for (const p of punches || []) {
     if (!p) continue;
     const vs = p.verification_status ?? p.verificationStatus;
     if (vs !== undefined && vs !== null && vs !== '') {
       hasExplicitStatus = true;
-      if (vs === 'verified' || vs === 'overridden') {
+      if (vs === 'rejected') {
+        hasRejected = true;
+      } else if (vs === 'overridden') {
+        hasVerifiedOrOverridden = true;
+        hasAdminOverrideRow = true;
+      } else if (vs === 'verified') {
         hasVerifiedOrOverridden = true;
       }
     }
@@ -199,6 +221,58 @@ function classifyAttendanceDay({
     const co = toIstMinutesOnDate(p.check_out_at || p.checkOutAt || p.out, dateStr);
     if (ci !== null) ins.push(ci);
     if (co !== null) outs.push(co);
+  }
+
+  // Explicit Admin Override on staff_attendance_logs is deterministic whether raw punches exist or not (OD-PHC-01)
+  // OD-PHC-04: `on_leave` override without a matching approved leave record must NOT auto-pay; return 0.0 and flag for admin.
+  if (hasAdminOverrideRow) {
+    const ovrRow = (punches || []).find((p) => p && (p.verification_status ?? p.verificationStatus) === 'overridden');
+    const st = String(ovrRow?.status || 'present').toLowerCase();
+    let frac;
+    let flaggedForAdmin = false;
+    if (st === 'present') {
+      frac = 1.0;
+    } else if (st === 'on_leave') {
+      if (approvedLeave) {
+        frac = Boolean(approvedLeave.is_paid ?? approvedLeave.isPaid) ? 1.0 : 0.0;
+      } else {
+        frac = 0.0;
+        flaggedForAdmin = true;
+      }
+    } else if (st === 'half_day') {
+      frac = 0.5;
+    } else if (st === 'weekly_off') {
+      frac = cfg.weeklyOffPaid ? 1.0 : 0.0;
+    } else {
+      frac = 0.0;
+    }
+    return {
+      dateStr,
+      dayStatus: st,
+      payableFraction: frac,
+      rawWorkedMinutes: null,
+      workedMinutes: null,
+      scheduledMinutes: null,
+      shortfallMinutes: null,
+      flaggedForAdmin,
+      overridden: true,
+      overrideReason: ovrRow?.admin_note || ovrRow?.adminNote || ovrRow?.reason || null,
+    };
+  }
+
+  // Supervisor-rejected attendance is NEVER payable unless superseded by an explicit Admin Override (OD-ATT-01)
+  if (hasRejected && !hasAdminOverrideRow) {
+    return {
+      dateStr,
+      dayStatus: 'rejected',
+      payableFraction: 0.0,
+      rawWorkedMinutes: null,
+      workedMinutes: null,
+      scheduledMinutes: null,
+      shortfallMinutes: null,
+      flaggedForAdmin: true,
+      overridden: false,
+    };
   }
 
   if (ins.length === 0 && outs.length === 0) {

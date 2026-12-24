@@ -1,5 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useSearch } from 'wouter';
+import { parseDrillDownSearch } from '../lib/drillDown';
 import {
   restRequest,
   formatCurrency,
@@ -102,10 +104,18 @@ export default function FinancePage() {
   const canApproveRefund = hasPermission('finance.refund.approve');
   const canManageGst = hasPermission('finance.gst.policy.manage');
 
-  const [activeTab, setActiveTab] = useState('ledger');
+  const wouterSearch = useSearch();
+  const urlParams = useMemo(() => parseDrillDownSearch(wouterSearch), [wouterSearch]);
+
+  const [activeTab, setActiveTab] = useState(urlParams.tab || 'ledger');
   const [businessUnitId, setBusinessUnitId] = useState('all');
   const [verificationFilter, setVerificationFilter] = useState('all');
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(urlParams.search || '');
+
+  useEffect(() => {
+    if (urlParams.tab) setActiveTab(urlParams.tab);
+    if (urlParams.search !== undefined) setSearch(urlParams.search);
+  }, [urlParams.tab, urlParams.search]);
   const [selectedPaymentId, setSelectedPaymentId] = useState(null);
 
   // Manual payment form state (no payment gateway)

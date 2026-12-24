@@ -6,6 +6,7 @@ import { I18nProvider, useI18n } from './lib/i18n';
 import { SyncProvider } from './lib/syncEngine';
 import { PwaProvider } from './lib/pwa';
 import { StaffNotificationProvider } from './lib/staffNotifications';
+import { AttendanceReminderProvider } from './lib/attendanceReminders';
 import { Button, Card, ErrorBoundary, ToastProvider } from './components/ui';
 import { StaffLoginGate } from './shell/StaffLoginGate';
 import { StaffShell } from './shell/StaffShell';
@@ -104,9 +105,11 @@ export default function App() {
             <PwaProvider>
               <SyncProvider>
                 <StaffNotificationProvider>
-                  <Router base="/staff">
-                    <StaffAuthGate />
-                  </Router>
+                  <AttendanceReminderProvider>
+                    <Router base="/staff">
+                      <StaffAuthGate />
+                    </Router>
+                  </AttendanceReminderProvider>
                 </StaffNotificationProvider>
               </SyncProvider>
             </PwaProvider>

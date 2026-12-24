@@ -359,7 +359,7 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
     } else if (!isLeadSave) {
       return sendError(res, 'Please enter a valid 10-digit Indian mobile number.', 400, 'VALIDATION_ERROR');
     }
-    const resObj = await adminService.saveCustomer(cust, actorName);
+    const resObj = await adminService.saveCustomer(cust, actorName, { scope });
     if (!resObj || resObj.success === false) {
       return sendError(res, resObj?.error || 'Failed to save customer.', resObj?.statusCode || 400, 'SAVE_FAILED');
     }
@@ -474,7 +474,9 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
       persistenceMode: 'postgresql',
       profile: {
         viewOnly: true,
-        customer,
+        customer: typeof adminService.omitLeadAttributionFields === 'function'
+          ? adminService.omitLeadAttributionFields(customer)
+          : customer,
         addresses: (addresses || []).map(addressFoundationService.formatLocationRecord),
         vehicles,
         solarInstallations,
@@ -887,7 +889,7 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
       lead.customerNumber = norm;
       if (lead.phone !== undefined) lead.phone = norm;
     }
-    const resObj = await adminService.saveCustomer(lead, actorName);
+    const resObj = await adminService.saveCustomer(lead, actorName, { scope });
     if (!resObj || resObj.success === false) {
       return sendError(res, resObj?.error || 'Failed to save lead.', resObj?.statusCode || 400, 'SAVE_FAILED');
     }
@@ -912,7 +914,7 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
       leadData.customerNumber = norm;
       if (leadData.phone !== undefined) leadData.phone = norm;
     }
-    const resObj = await adminService.updateLead(leadData, actorName);
+    const resObj = await adminService.updateLead(leadData, actorName, { scope });
     if (!resObj || resObj.success === false) {
       return sendError(res, resObj?.error || 'Failed to update lead.', resObj?.statusCode || 400, 'UPDATE_FAILED');
     }

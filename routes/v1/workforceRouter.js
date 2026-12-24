@@ -140,6 +140,65 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     return sendSuccess(res, statusRes);
   }
 
+  // --- Smart Attendance Reminder Assistant (STAFF-ATTENDANCE-VOICE-01, D-18 zero payroll) ---
+  if (subPath === '/me/attendance-reminders/status' && method === 'GET') {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    const staffId = authContext.actor.staffId || scope.staffId || authContext.actor.staffCode;
+    if (!staffId) return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    const reminderSubsystem = deps.attendanceReminderSubsystem || require('../../services/attendanceReminder').getDefaultAttendanceReminderSubsystem();
+    const statusRes = await reminderSubsystem.getStaffAssistantStatus({ staffIdOrCode: staffId });
+    return sendSuccess(res, statusRes);
+  }
+
+  if (subPath === '/me/attendance-reminders/morning-check' && method === 'POST') {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    const staffId = authContext.actor.staffId || scope.staffId || authContext.actor.staffCode;
+    if (!staffId) return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    const reminderSubsystem = deps.attendanceReminderSubsystem || require('../../services/attendanceReminder').getDefaultAttendanceReminderSubsystem();
+    const result = await reminderSubsystem.scheduler.evaluateAndDispatchMorningForStaff({ staffIdOrCode: staffId });
+    return sendSuccess(res, result);
+  }
+
+  if (subPath === '/me/attendance-reminders/acknowledge' && method === 'POST') {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    const staffId = authContext.actor.staffId || scope.staffId || null;
+    const staffCode = authContext.actor.staffCode || scope.staffId || null;
+    if (!staffId && !staffCode) return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    const body = await readJsonBody(req);
+    if (!body || !body.reminderId) {
+      return sendError(res, 'reminderId is required', 400, 'VALIDATION_ERROR');
+    }
+    const reminderSubsystem = deps.attendanceReminderSubsystem || require('../../services/attendanceReminder').getDefaultAttendanceReminderSubsystem();
+    const ack = reminderSubsystem.scheduler.acknowledgeReminder({
+      staffId,
+      staffCode,
+      reminderId: String(body.reminderId),
+      displayed: Boolean(body.displayed),
+      voicePlayed: Boolean(body.voicePlayed),
+      voiceError: body.voiceError || null,
+    });
+    if (!ack.ok) {
+      return sendError(res, ack.error, ack.statusCode || 400, ack.code || 'REMINDER_ACK_FAILED');
+    }
+    return sendSuccess(res, ack);
+  }
+
+  if (subPath === '/attendance-reminders/metrics' && method === 'GET') {
+    orgScopeService.assertPermission(scope, 'workforce.staff.read');
+    const operationalDate = (query && query.get('date')) || operationalCalendarService.formatIstDate();
+    const reminderSubsystem = deps.attendanceReminderSubsystem || require('../../services/attendanceReminder').getDefaultAttendanceReminderSubsystem();
+    const pushSchemaReady = await (deps.staffPushService || require('../../services/staffPushService')).ensureSchema().catch(() => false);
+    const metrics = reminderSubsystem.stateStore.getMetrics({
+      operationalDate,
+      businessUnitIds: scope.isSuperadmin ? null : Array.from(scope.businessUnitIds || []),
+      cityIds: scope.isSuperadmin ? null : Array.from(scope.cityIds || []),
+    });
+    return sendSuccess(res, {
+      ...metrics,
+      pushSchemaReady: Boolean(pushSchemaReady),
+    });
+  }
+
   if (subPath === '/me/roster' && method === 'GET') {
     orgScopeService.assertPermission(scope, 'ops.attendance.self');
     const staffId = scope.staffId || authContext.actor.staffCode || authContext.actor.staffId;
@@ -484,6 +543,14 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
         idempotencyStore: deps.idempotencyStore || null,
         uploadPhotoFn: mediaUploadService.uploadToCloudinary
       });
+      try {
+        const reminderSubsystem = deps.attendanceReminderSubsystem || require('../../services/attendanceReminder').getDefaultAttendanceReminderSubsystem();
+        reminderSubsystem.scheduler.cancelRemindersOnCheckout({
+          staffId: authContext.actor.staffId || staffId,
+          staffCode: authContext.actor.staffCode || scope.staffId || null,
+          operationalDate: result?.todayDate || operationalCalendarService.formatIstDate(),
+        });
+      } catch (_) {}
       return sendSuccess(res, result);
     }
     if (usePg) {
@@ -511,9 +578,25 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
           store,
           handler: execPg
         });
+        try {
+          const reminderSubsystem = deps.attendanceReminderSubsystem || require('../../services/attendanceReminder').getDefaultAttendanceReminderSubsystem();
+          reminderSubsystem.scheduler.cancelRemindersOnCheckout({
+            staffId: authContext.actor.staffId || staffId,
+            staffCode: authContext.actor.staffCode || scope.staffId || null,
+            operationalDate: attendanceDate,
+          });
+        } catch (_) {}
         return sendSuccess(res, { attendance: out.data, idempotentReplay: out.replayed, persistenceMode: 'postgresql' });
       }
       const record = await execPg();
+      try {
+        const reminderSubsystem = deps.attendanceReminderSubsystem || require('../../services/attendanceReminder').getDefaultAttendanceReminderSubsystem();
+        reminderSubsystem.scheduler.cancelRemindersOnCheckout({
+          staffId: authContext.actor.staffId || staffId,
+          staffCode: authContext.actor.staffCode || scope.staffId || null,
+          operationalDate: attendanceDate,
+        });
+      } catch (_) {}
       return sendSuccess(res, { attendance: record, persistenceMode: 'postgresql' });
     }
     const record = att.checkOut({
@@ -523,6 +606,14 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
       actor: actorName,
       scope
     });
+    try {
+      const reminderSubsystem = deps.attendanceReminderSubsystem || require('../../services/attendanceReminder').getDefaultAttendanceReminderSubsystem();
+      reminderSubsystem.scheduler.cancelRemindersOnCheckout({
+        staffId: authContext.actor.staffId || staffId,
+        staffCode: authContext.actor.staffCode || scope.staffId || null,
+        operationalDate: body.attendanceDate || operationalCalendarService.formatIstDate(),
+      });
+    } catch (_) {}
     return sendSuccess(res, { attendance: record });
   }
 
@@ -804,6 +895,22 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     }
     const record = att.overrideAttendance({ ...body, actor: actorName, scope });
     return sendSuccess(res, { attendance: record });
+  }
+
+  if (method === 'POST' && subPath === '/attendance/revert-override') {
+    const body = await readJsonBody(req);
+    if (usePg) {
+      const record = await wfPg.revertAttendanceOverride({
+        staffId: body.staffId,
+        attendanceDate: body.attendanceDate,
+        attendanceId: body.attendanceId,
+        reason: body.reason,
+        actor: actorName,
+        scope,
+      });
+      return sendSuccess(res, { attendance: record, persistenceMode: 'postgresql' });
+    }
+    return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
   }
 
   if (method === 'POST' && subPath === '/attendance/verify') {

@@ -19,6 +19,13 @@ import { formatIstDateDisplay } from '../lib/dateTime';
 import { useAuth } from '../lib/authContext';
 import { CustomerGstPanel } from '../components/CustomerGstPanel';
 import {
+  EntitlementAssignDialog,
+  getEntitlementKindMeta,
+  getTodayIstYmd,
+  groupEntitlementsByPackage,
+  toIstYmd,
+} from '../components/EntitlementAssignDialog';
+import {
   CustomerAddressForm,
   createEmptyAddressDraft,
   draftToLocationPayload,
@@ -49,9 +56,17 @@ function fmtMoney(val) {
   return `₹${num.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 }
 
+function groupedPackagesCountOrNull(entitlementData, contracts) {
+  const count = entitlementData.loaded
+    ? groupEntitlementsByPackage(entitlementData.entitlements).length
+    : (contracts?.length || 0);
+  return count > 0 ? count : null;
+}
+
 export function CustomerProfileDrawer({
   open,
   customerSummary,
+  initialTab = 'overview',
   canWrite = false,
   canDeleteAsset = false,
   canViewFinance = false,
@@ -80,6 +95,8 @@ export function CustomerProfileDrawer({
 
   // Ledger inspection dialog
   const [ledgerModal, setLedgerModal] = useState({ open: false, account: null, loading: false, entries: [], error: '' });
+  // One-time consumable assignment dialog
+  const [assignEntModal, setAssignEntModal] = useState({ open: false, account: null });
 
   // Asset / Location inline modal state
   const [locModal, setLocModal] = useState({
@@ -113,18 +130,18 @@ export function CustomerProfileDrawer({
 
   useEffect(() => {
     if (!open || !customerId) return;
-    setActiveTab('overview');
+    setActiveTab(initialTab || 'overview');
     setEntitlementData({ loaded: false, loading: false, entitlements: [], consumables: [], error: '' });
     setContractData({ loaded: false, loading: false, contracts: [], error: '' });
     setFinanceData({ loaded: false, loading: false, summary: null, error: '' });
     setAuditData({ loaded: false, loading: false, logs: [], error: '' });
     loadProfile();
-  }, [open, customerId, loadProfile]);
+  }, [open, customerId, initialTab, loadProfile]);
 
   // Lazy load tab data on demand
   useEffect(() => {
     if (!open || !customerId) return;
-    if (activeTab === 'packages' && !entitlementData.loaded && !entitlementData.loading) {
+    if (activeTab === 'plans' && !entitlementData.loaded && !entitlementData.loading) {
       setEntitlementData((prev) => ({ ...prev, loading: true, error: '' }));
       restRequest(`/api/v1/catalogue/entitlements/customer/${encodeURIComponent(customerId)}`)
         .then((res) => {
@@ -140,7 +157,7 @@ export function CustomerProfileDrawer({
           setEntitlementData({ loaded: true, loading: false, entitlements: [], consumables: [], error: err.message || 'Unable to load entitlements.' });
         });
     }
-    if (activeTab === 'contracts' && canViewContracts && !contractData.loaded && !contractData.loading) {
+    if (activeTab === 'plans' && canViewContracts && !contractData.loaded && !contractData.loading) {
       setContractData((prev) => ({ ...prev, loading: true, error: '' }));
       restRequest(`/api/v1/contracts?customerId=${encodeURIComponent(customerId)}`)
         .then((res) => {
@@ -200,14 +217,17 @@ export function CustomerProfileDrawer({
 
   const tabs = [
     { id: 'overview', label: 'Overview', icon: 'person' },
-    { id: 'gst', label: 'GST Registrations', icon: 'receipt_long' },
     { id: 'assets', label: 'Assets', icon: 'directions_car', badge: totalAssets },
     { id: 'locations', label: 'Locations', icon: 'location_on', badge: addresses.length },
-    { id: 'packages', label: 'Packages & Entitlements', icon: 'loyalty' },
-    ...(canViewContracts ? [{ id: 'contracts', label: 'Contracts & AMC', icon: 'assignment', badge: contracts.length }] : []),
-    { id: 'history', label: 'Service History', icon: 'history', badge: bookings.length + serviceJobs.length },
-    ...(canViewFinance ? [{ id: 'financial', label: 'Financial Overview', icon: 'account_balance_wallet' }] : []),
-    { id: 'audit', label: 'Activity & Audit', icon: 'fact_check' },
+    {
+      id: 'plans',
+      label: 'Plans & Credits',
+      icon: 'loyalty',
+      badge: groupedPackagesCountOrNull(entitlementData, contracts),
+    },
+    { id: 'history', label: 'History', icon: 'history', badge: bookings.length + serviceJobs.length },
+    ...(canViewFinance ? [{ id: 'financial', label: 'Financials', icon: 'account_balance_wallet' }] : []),
+    { id: 'audit', label: 'Audit', icon: 'fact_check' },
   ];
 
   // Location Save
@@ -420,6 +440,26 @@ export function CustomerProfileDrawer({
     }
   };
 
+  const refreshEntitlements = useCallback(async () => {
+    if (!customerId) return;
+    setEntitlementData((prev) => ({ ...prev, loading: true, error: '' }));
+    try {
+      const res = await restRequest(`/api/v1/catalogue/entitlements/customer/${encodeURIComponent(customerId)}`);
+      setEntitlementData({
+        loaded: true,
+        loading: false,
+        entitlements: res?.entitlements || [],
+        consumables: res?.consumables || [],
+        error: '',
+      });
+    } catch (err) {
+      setEntitlementData({ loaded: true, loading: false, entitlements: [], consumables: [], error: err.message || 'Unable to load entitlements.' });
+    }
+  }, [customerId]);
+
+  const groupedPackages = groupEntitlementsByPackage(entitlementData.entitlements);
+  const todayIst = getTodayIstYmd();
+
   return (
     <>
       <Drawer
@@ -585,10 +625,7 @@ export function CustomerProfileDrawer({
               </div>
             )}
 
-            {/* 1B. GST REGISTRATIONS TAB */}
-            {activeTab === 'gst' && (
-              <CustomerGstPanel customerId={customer.id} customerName={customer.name} onChanged={onProfileMutated} />
-            )}
+            {/* 1B. GST panel is integrated in Overview above to avoid duplicate top-level tab clutter */}
 
             {/* 2. ASSETS TAB (Vehicles + Solar Installations) */}
             {activeTab === 'assets' && (
@@ -800,113 +837,209 @@ export function CustomerProfileDrawer({
               </Card>
             )}
 
-            {/* 4. PACKAGES & ENTITLEMENTS TAB */}
-            {activeTab === 'packages' && (
-              <div className="space-y-4">
-                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700">
-                  <span>
-                    Service credit balances and visit tracking for this customer&apos;s active packages.
-                  </span>
-                  <Button size="sm" variant="secondary" onClick={() => navigate('/pricing')}>
-                    Open Catalogue &amp; Pricing
-                  </Button>
-                </div>
-
-                <Card title="Package Entitlements" padding="p-4">
-                  {entitlementData.loading ? (
-                    <p className="text-sm text-slate-500">Loading entitlements...</p>
-                  ) : entitlementData.error ? (
-                    <p className="text-sm text-rose-700">{entitlementData.error}</p>
-                  ) : entitlementData.entitlements.length === 0 ? (
-                    <p className="text-sm text-slate-500">No package entitlements issued for this customer.</p>
-                  ) : (
-                    <div className="space-y-2.5">
-                      {entitlementData.entitlements.map((ea) => (
-                        <div key={ea.id} className="rounded-xl border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-3">
-                          <div className="space-y-0.5">
-                            <div className="flex items-center gap-2">
-                              <span className="text-sm font-semibold text-slate-900">
-                                {ea.package_name || ea.service_name || 'Package Entitlement'}
-                              </span>
-                              <StatusBadge label={ea.status || 'active'} tone={statusToneFor(ea.status)} />
-                            </div>
-                            <p className="text-xs text-slate-600">
-                              Purchased: <strong>{ea.purchased_qty}</strong> · Consumed: <strong>{ea.consumed_qty}</strong> · Remaining: <strong>{ea.remaining_qty}</strong>
-                              {(ea.valid_to || ea.valid_until) ? ` · Valid until ${fmtDate(ea.valid_to || ea.valid_until)}` : ''}
-                              {ea.sale_reference ? ` · Ref: ${ea.sale_reference}` : ''}
-                            </p>
-                          </div>
-                          <Button size="sm" variant="secondary" icon="receipt_long" onClick={() => openEntitlementLedger(ea)}>
-                            View Ledger
-                          </Button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </Card>
-
-                {entitlementData.consumables.length > 0 && (
-                  <Card title="Booking Package Consumables" padding="p-4">
-                    <div className="space-y-2">
-                      {entitlementData.consumables.map((c) => (
-                        <div key={c.id} className="rounded-xl border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                          <div>
-                            <p className="font-semibold text-slate-900">{c.service_name || c.service_category || 'Service Pack'}</p>
-                            <p className="text-slate-600">
-                              Units: {c.consumed_units ?? 0} / {c.total_units ?? 0} consumed · Remaining: {c.remaining_units ?? 0}
-                            </p>
-                          </div>
-                          <StatusBadge label={c.status || 'active'} tone={statusToneFor(c.status)} />
-                        </div>
-                      ))}
-                    </div>
-                  </Card>
-                )}
-              </div>
-            )}
-
-            {/* 5. CONTRACTS & AMC TAB */}
-            {activeTab === 'contracts' && (
-              <Card
-                title={`Contracts & AMC (${contracts.length})`}
-                subtitle="DCC recurring contracts and Solar AMC agreements managed in Contracts & Recurring."
-                actions={
-                  <Button size="sm" variant="secondary" onClick={() => navigate('/contracts')}>
-                    Open Contracts Module
-                  </Button>
+            {/* 4. PLANS & CREDITS TAB (Single unified card per package, with linked contract inline) */}
+            {activeTab === 'plans' && (() => {
+              const linkedContractIdSet = new Set();
+              for (const pkg of groupedPackages) {
+                for (const item of pkg.items) {
+                  if (item.contract_id) linkedContractIdSet.add(String(item.contract_id));
                 }
-                padding="p-4"
-              >
-                {contractData.loading ? (
-                  <p className="text-sm text-slate-500">Loading contracts...</p>
-                ) : contracts.length === 0 ? (
-                  <p className="text-sm text-slate-500">No contracts found for this customer.</p>
-                ) : (
-                  <div className="space-y-2.5">
-                    {contracts.map((c) => (
-                      <div key={c.id} className="rounded-xl border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-3">
-                        <div className="space-y-0.5">
-                          <div className="flex items-center gap-2">
+              }
+              const unlinkedContracts = contracts.filter((c) => !linkedContractIdSet.has(String(c.id)));
+
+              return (
+                <div className="space-y-4">
+                  <Card
+                    title="Active Plans & Service Credits"
+                    subtitle="Each purchased package is shown once with its recurring schedule and one-time service credits."
+                    actions={
+                      <div className="flex items-center gap-2">
+                        <Button size="sm" variant="secondary" onClick={() => navigate('/pricing')}>
+                          Catalogue &amp; Pricing
+                        </Button>
+                        {canViewContracts && (
+                          <Button size="sm" variant="secondary" onClick={() => navigate('/contracts')}>
+                            Contracts Module
+                          </Button>
+                        )}
+                      </div>
+                    }
+                    padding="p-4"
+                  >
+                    {entitlementData.loading ? (
+                      <p className="text-sm text-slate-500">Loading plans...</p>
+                    ) : entitlementData.error ? (
+                      <p className="text-sm text-rose-700">{entitlementData.error}</p>
+                    ) : groupedPackages.length === 0 ? (
+                      <p className="text-sm text-slate-500">No packages or service credits issued for this customer.</p>
+                    ) : (
+                      <div className="space-y-3">
+                        {groupedPackages.map((pkg) => {
+                          const linkedContractIds = Array.from(new Set(pkg.items.map((i) => i.contract_id).filter(Boolean)));
+                          const linkedContracts = linkedContractIds
+                            .map((cid) => contracts.find((c) => String(c.id) === String(cid)))
+                            .filter(Boolean);
+                          const primaryContract = linkedContracts[0] || null;
+                          const pkgStatusLower = String(pkg.overallStatus || 'active').toLowerCase();
+
+                          return (
+                            <div key={pkg.key} className="rounded-xl border border-slate-200 overflow-hidden bg-white">
+                              <div className="bg-slate-50/90 border-b border-slate-200 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                                <div className="space-y-0.5 min-w-0">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-sm font-bold text-slate-900">{pkg.packageName}</span>
+                                    <StatusBadge label={pkg.overallStatus} tone={statusToneFor(pkg.overallStatus)} />
+                                    {primaryContract?.cycle_number ? (
+                                      <span className="text-[11px] font-medium text-slate-500">
+                                        Cycle #{primaryContract.cycle_number}
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  <p className="text-xs text-slate-600 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                    {primaryContract?.start_date && primaryContract?.end_date ? (
+                                      <span>
+                                        Period: <strong>{fmtDate(primaryContract.start_date)} → {fmtDate(primaryContract.end_date)}</strong>
+                                      </span>
+                                    ) : pkg.validTo ? (
+                                      <span>Valid until <strong>{fmtDate(pkg.validTo)}</strong></span>
+                                    ) : null}
+                                    {pkg.vehicleRegistrationNo ? <span>· Vehicle: <strong>{pkg.vehicleRegistrationNo}</strong></span> : null}
+                                    {primaryContract ? (
+                                      <span className="font-mono text-[11px] text-slate-500">
+                                        · Contract: {primaryContract.contract_number || primaryContract.contractNumber}
+                                      </span>
+                                    ) : null}
+                                    {pkg.saleReference ? (
+                                      <span className="font-mono text-[11px] text-slate-500">· Ref: {pkg.saleReference}</span>
+                                    ) : null}
+                                  </p>
+                                </div>
+                              </div>
+
+                              <div className="divide-y divide-slate-100">
+                                {pkg.items.map((ea) => {
+                                  const meta = getEntitlementKindMeta(ea);
+                                  const purchased = Number(ea.purchased_qty || 0);
+                                  const reserved = Number(ea.reserved_qty || 0);
+                                  const consumed = Number(ea.consumed_qty || 0);
+                                  const remaining = Number(ea.remaining_qty || 0);
+                                  const statusLower = String(ea.status || 'active').toLowerCase();
+                                  const validToYmd = toIstYmd(ea.valid_to || ea.valid_until);
+                                  const isExpired = Boolean(validToYmd && todayIst > validToYmd);
+                                  const canAssign = meta.isOneTimeConsumable && canBook && statusLower === 'active' && remaining > 0 && !isExpired;
+                                  const isAllReserved = meta.isOneTimeConsumable && statusLower === 'active' && remaining <= 0 && reserved > 0 && !isExpired;
+                                  const showRowStatus = statusLower !== pkgStatusLower;
+
+                                  return (
+                                    <div key={ea.id} className="px-3.5 py-3 flex flex-wrap items-center justify-between gap-3">
+                                      <div className="space-y-1 min-w-0">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                          <span className="text-sm font-semibold text-slate-900">
+                                            {meta.headLabel}
+                                          </span>
+                                          <StatusBadge label={meta.typeLabel} tone={meta.typeTone} />
+                                          {showRowStatus && (
+                                            <StatusBadge label={ea.status} tone={statusToneFor(ea.status)} />
+                                          )}
+                                        </div>
+                                        <p className="text-xs text-slate-600 tabular-nums">
+                                          Purchased: <strong>{purchased}</strong>
+                                          {' · '}Consumed: <strong>{consumed}</strong>
+                                          {reserved > 0 ? <> · Reserved: <strong className="text-amber-700">{reserved}</strong></> : null}
+                                          {' · '}Remaining: <strong className={remaining > 0 ? 'text-emerald-700' : 'text-slate-500'}>{remaining}</strong>
+                                        </p>
+                                      </div>
+
+                                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                        {canAssign && (
+                                          <Button
+                                            size="sm"
+                                            variant="primary"
+                                            icon="assignment_ind"
+                                            onClick={() => setAssignEntModal({ open: true, account: ea })}
+                                          >
+                                            Assign Service
+                                          </Button>
+                                        )}
+                                        {!canAssign && isAllReserved && (
+                                          <StatusBadge label="All Reserved" tone="warning" />
+                                        )}
+                                        {!canAssign && meta.isOneTimeConsumable && isExpired && (
+                                          <StatusBadge label="Expired" tone="danger" />
+                                        )}
+                                        {!canAssign && meta.isOneTimeConsumable && !isExpired && !isAllReserved && remaining <= 0 && statusLower !== 'cancelled' && (
+                                          <StatusBadge label="Exhausted" tone="neutral" />
+                                        )}
+                                        <Button size="sm" variant="secondary" icon="receipt_long" onClick={() => openEntitlementLedger(ea)}>
+                                          View Ledger
+                                        </Button>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </Card>
+
+                  {canViewContracts && unlinkedContracts.length > 0 && (
+                    <Card
+                      title={`Other Recurring Contracts (${unlinkedContracts.length})`}
+                      subtitle="Legacy or standalone recurring contracts without linked package credit rows."
+                      padding="p-4"
+                    >
+                      <div className="space-y-2.5">
+                        {unlinkedContracts.map((c) => (
+                          <div key={c.id} className="rounded-xl border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-3">
+                            <div className="space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-sm font-semibold text-slate-900">
+                                  {c.contract_number || c.contractNumber || String(c.contract_type || 'Contract').toUpperCase()}
+                                </span>
+                                <StatusBadge
+                                  label={(c.contract_type || c.contractType) === 'dcc' ? 'DCC Recurring' : (c.contract_type || c.contractType || 'contract')}
+                                  tone="info"
+                                />
+                                <StatusBadge label={c.status || 'active'} tone={statusToneFor(c.status)} />
+                              </div>
+                              <p className="text-xs text-slate-600">
+                                {fmtDate(c.start_date || c.startDate)} → {fmtDate(c.end_date || c.endDate)}
+                                {c.cycle_number ? ` · Cycle #${c.cycle_number}` : ''}
+                                {c.renewal_mode || c.renewalMode ? ` · Renewal: ${c.renewal_mode || c.renewalMode}` : ''}
+                              </p>
+                            </div>
                             <span className="text-sm font-semibold text-slate-900">
-                              {c.contract_number || c.contractNumber || String(c.contract_type || 'Contract').toUpperCase()}
+                              {c.agreed_total || c.contract_amount ? fmtMoney(c.agreed_total || c.contract_amount) : ''}
                             </span>
-                            <StatusBadge label={c.contract_type || c.contractType || 'contract'} tone="info" />
+                          </div>
+                        ))}
+                      </div>
+                    </Card>
+                  )}
+
+                  {entitlementData.consumables.length > 0 && (
+                    <Card title="Booking Package Consumables" padding="p-4">
+                      <div className="space-y-2">
+                        {entitlementData.consumables.map((c) => (
+                          <div key={c.id} className="rounded-xl border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <div>
+                              <p className="font-semibold text-slate-900">{c.service_name || c.service_category || 'Service Pack'}</p>
+                              <p className="text-slate-600">
+                                Units: {c.consumed_units ?? 0} / {c.total_units ?? 0} consumed · Remaining: {c.remaining_units ?? 0}
+                              </p>
+                            </div>
                             <StatusBadge label={c.status || 'active'} tone={statusToneFor(c.status)} />
                           </div>
-                          <p className="text-xs text-slate-600">
-                            {fmtDate(c.start_date || c.startDate)} → {fmtDate(c.end_date || c.endDate)}
-                            {c.renewal_mode || c.renewalMode ? ` · Renewal: ${c.renewal_mode || c.renewalMode}` : ''}
-                          </p>
-                        </div>
-                        <span className="text-sm font-semibold text-slate-900">
-                          {c.agreed_total || c.contract_amount ? fmtMoney(c.agreed_total || c.contract_amount) : ''}
-                        </span>
+                        ))}
                       </div>
-                    ))}
-                  </div>
-                )}
-              </Card>
-            )}
+                    </Card>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* 6. SERVICE HISTORY TAB (READ ONLY) */}
             {activeTab === 'history' && (
@@ -957,10 +1090,10 @@ export function CustomerProfileDrawer({
                       {serviceJobs.map((j) => (
                         <div key={j.id} className="rounded-xl border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
                           <div>
-                            <p className="font-semibold text-slate-900">{j.service_type || j.job_type || 'Service Visit'}</p>
+                            <p className="font-semibold text-slate-900">{j.service_name_snapshot || j.service_name || j.service_type || j.job_type || j.service_category || 'Service Visit'}</p>
                             <p className="text-slate-600">
                               Scheduled: {fmtDate(j.scheduled_date || j.created_at)}
-                              {j.staff_name ? ` · Assigned: ${j.staff_name}` : ''}
+                              {j.assigned_staff_name || j.staff_name ? ` · Assigned: ${j.assigned_staff_name || j.staff_name}` : ''}
                             </p>
                           </div>
                           <StatusBadge label={j.status || 'scheduled'} tone={statusToneFor(j.status)} />
@@ -1246,11 +1379,32 @@ export function CustomerProfileDrawer({
         </div>
       </Dialog>
 
+      {/* Assign One-Time Consumable Service Dialog */}
+      <EntitlementAssignDialog
+        open={assignEntModal.open}
+        customerId={customerId}
+        customerName={customer.name || customerSummary?.customerName || ''}
+        account={assignEntModal.account}
+        addresses={addresses}
+        vehicles={vehicles}
+        solars={solars}
+        onClose={() => setAssignEntModal({ open: false, account: null })}
+        onAssigned={async () => {
+          setAuditData((p) => ({ ...p, loaded: false }));
+          await Promise.all([refreshEntitlements(), loadProfile()]);
+          onProfileMutated?.();
+        }}
+      />
+
       {/* Entitlement Ledger Modal */}
       <Dialog
         open={ledgerModal.open}
         onClose={() => setLedgerModal({ open: false, account: null, loading: false, entries: [], error: '' })}
-        title={`Entitlement Ledger — ${ledgerModal.account?.package_name || ledgerModal.account?.service_name || 'Account'}`}
+        title={`Entitlement Ledger — ${
+          ledgerModal.account
+            ? `${ledgerModal.account.package_name || ledgerModal.account.snapshot_package_name || 'Package'} · ${getEntitlementKindMeta(ledgerModal.account).headLabel}`
+            : 'Account'
+        }`}
         size="lg"
         footer={<Button variant="secondary" onClick={() => setLedgerModal({ open: false, account: null, loading: false, entries: [], error: '' })}>Close</Button>}
       >

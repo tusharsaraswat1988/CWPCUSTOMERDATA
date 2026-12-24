@@ -31,11 +31,16 @@ export default function FuelClaimsPanel() {
   });
 
   const fuelClaims = fuelClaimsQuery.data?.claims || [];
+  const d10PolicyConfigured = Boolean(fuelClaimsQuery.data?.d10PolicyConfigured);
 
   return (
     <Card
-      title="Fuel Claims (Pending D-10 Policy)"
-      subtitle="Fuel per-km policy is pending owner setup (new claim submissions fail closed). Any seeded/test rows below are not approved payable entitlements."
+      title={d10PolicyConfigured ? 'Fuel Claims' : 'Fuel Claims (Pending D-10 Policy)'}
+      subtitle={
+        d10PolicyConfigured
+          ? 'Review and approve verified staff fuel claims under active D-10 per-km policy.'
+          : 'Fuel per-km policy is pending owner setup (new claim submissions and approvals fail closed). Any seeded/test rows below are not approved payable entitlements.'
+      }
     >
       {fuelClaims.length === 0 ? (
         <p className="text-sm text-slate-500">No fuel claims submitted.</p>
@@ -73,10 +78,12 @@ export default function FuelClaimsPanel() {
                     <td className="py-2 pr-3"><StatusBadge label={fc.status} tone={statusToneFor(fc.status)} /></td>
                     <td className="py-2">
                       {fc.status === 'pending' && canApproveFuel ? (
-                        <div className="flex gap-1.5">
+                        <div className="flex items-center gap-1.5">
                           <Button
                             size="xs"
                             variant="primary"
+                            disabled={!d10PolicyConfigured}
+                            title={!d10PolicyConfigured ? 'Disabled: D-10 fuel policy pending owner approval' : 'Approve fuel claim'}
                             loading={fuelDecisionMutation.isPending}
                             onClick={() => fuelDecisionMutation.mutate({ claimId: fc.id, action: 'approve' })}
                           >
@@ -85,6 +92,8 @@ export default function FuelClaimsPanel() {
                           <Button
                             size="xs"
                             variant="outline"
+                            disabled={!d10PolicyConfigured}
+                            title={!d10PolicyConfigured ? 'Disabled: D-10 fuel policy pending owner approval' : 'Reject fuel claim'}
                             loading={fuelDecisionMutation.isPending}
                             onClick={() => fuelDecisionMutation.mutate({ claimId: fc.id, action: 'reject', reason: 'Rejected by admin' })}
                           >

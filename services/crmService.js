@@ -49,7 +49,12 @@ function createDomainError(message, statusCode = 400, code = 'CRM_DOMAIN_ERROR',
 }
 
 function normalizeStage(stage) {
-  return String(stage || 'new').trim().toLowerCase();
+  const s = String(stage || 'new').trim().toLowerCase();
+  if (s === 'open') return 'new';
+  if (s === 'quoted') return 'quote_sent';
+  if (s === 'followup' || s === 'follow_up') return 'negotiating';
+  if (s === 'won') return 'converted';
+  return s;
 }
 
 function validateLeadStageTransition(currentStage, nextStage) {
