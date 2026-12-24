@@ -22,6 +22,21 @@ function createHttpError(message, statusCode = 400, code = 'VALIDATION_ERROR', e
   return err;
 }
 
+function diffDaysYmd(startYmd, endYmd) {
+  if (!startYmd || !endYmd) return null;
+  const s = Date.parse(`${String(startYmd).slice(0, 10)}T00:00:00Z`);
+  const e = Date.parse(`${String(endYmd).slice(0, 10)}T00:00:00Z`);
+  if (!Number.isFinite(s) || !Number.isFinite(e)) return null;
+  return Math.round((e - s) / 86400000);
+}
+
+function addDaysYmd(ymd, days) {
+  if (!ymd || !Number.isFinite(days)) return null;
+  const ms = Date.parse(`${String(ymd).slice(0, 10)}T00:00:00Z`);
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms + Math.round(days) * 86400000).toISOString().slice(0, 10);
+}
+
 function normalizeBookingPaymentStatus(val) {
   if (!val) return 'unpaid';
   const s = String(val).trim().toLowerCase();
@@ -491,6 +506,8 @@ async function updateBooking(bookingId, payload = {}, { actor = 'admin', scope =
   }
 
   const rawStartDate = pickField('startDate', 'start_date');
+  const existingStartYmd = bookingService.toYmdDate(existingBooking.start_date);
+  const existingEndYmd = bookingService.toYmdDate(existingBooking.end_date);
   if (rawStartDate !== undefined) {
     const cleanStart = rawStartDate ? String(rawStartDate).trim().slice(0, 10) : '';
     if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanStart)) {
@@ -500,19 +517,47 @@ async function updateBooking(bookingId, payload = {}, { actor = 'admin', scope =
   }
 
   const rawEndDate = pickField('endDate', 'end_date');
-  if (rawEndDate !== undefined) {
-    const cleanEnd = rawEndDate !== null && rawEndDate !== '' ? String(rawEndDate).trim().slice(0, 10) : null;
-    if (cleanEnd !== null && !/^\d{4}-\d{2}-\d{2}$/.test(cleanEnd)) {
+  const explicitEndProvided = rawEndDate !== undefined && rawEndDate !== null && String(rawEndDate).trim() !== '';
+  if (explicitEndProvided) {
+    const cleanEnd = String(rawEndDate).trim().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanEnd)) {
       throw createHttpError('endDate must be YYYY-MM-DD.', 400, 'VALIDATION_ERROR');
     }
     updates.endDate = cleanEnd;
+  } else {
+    const startChanged = updates.startDate !== undefined && updates.startDate !== existingStartYmd;
+    const effPkgId = updates.packageId !== undefined ? updates.packageId : existingBooking.package_id;
+    const nextStartForCalc = updates.startDate || existingStartYmd;
+
+    let derivedEnd = null;
+    if (startChanged && existingStartYmd && existingEndYmd) {
+      const durDays = diffDaysYmd(existingStartYmd, existingEndYmd);
+      if (durDays !== null && durDays >= 0 && nextStartForCalc) {
+        derivedEnd = addDaysYmd(nextStartForCalc, durDays);
+      }
+    }
+    if (!derivedEnd && effPkgId && nextStartForCalc && (startChanged || !existingEndYmd)) {
+      const pkg = await r.catalog.findPackageById(effPkgId).catch(() => null);
+      const validityDays = pkg && Number(pkg.validity_days) > 0 ? Number(pkg.validity_days) : null;
+      if (validityDays) {
+        derivedEnd = addDaysYmd(nextStartForCalc, validityDays);
+      }
+    }
+
+    if (derivedEnd) {
+      updates.endDate = derivedEnd;
+    } else if (rawEndDate !== undefined && !effPkgId) {
+      // Only allow clearing endDate to NULL when explicitly sent on non-package bookings.
+      updates.endDate = null;
+    }
   }
 
-  const effStart = updates.startDate || bookingService.toYmdDate(existingBooking.start_date);
-  const effEnd = updates.endDate !== undefined ? updates.endDate : bookingService.toYmdDate(existingBooking.end_date);
+  const effStart = updates.startDate || existingStartYmd;
+  const effEnd = updates.endDate !== undefined ? updates.endDate : existingEndYmd;
   if (effStart && effEnd && effEnd < effStart) {
     throw createHttpError('endDate cannot be earlier than startDate.', 400, 'VALIDATION_ERROR');
   }
+  const dateWindowChanged = (effStart !== existingStartYmd) || (effEnd !== existingEndYmd);
 
   if (payload.notes !== undefined) {
     updates.notes = payload.notes !== null ? String(payload.notes).trim() : null;
@@ -542,6 +587,43 @@ async function updateBooking(bookingId, payload = {}, { actor = 'admin', scope =
         effectiveEndDate: updates.endDate !== undefined ? updates.endDate : bookingService.toYmdDate(existingBooking.end_date),
         targetStatus: nextStatus
       }, client);
+    } else if (dateWindowChanged && nextStatus === 'active' && existingBooking.vehicle_id) {
+      // Remove un-executed pending DCC jobs that now fall outside the booking's effective date window.
+      // Completed, punched, or photo-verified jobs are never deleted (audit integrity).
+      await client.query(
+        `DELETE FROM public.dcc_daily_jobs dj
+         WHERE dj.status = 'auto_generated'
+           AND dj.actual_staff_id IS NULL
+           AND dj.photo_url IS NULL
+           AND dj.vehicle_id = $1
+           AND (
+             dj.booking_id = $2
+             OR (
+               dj.booking_id IS NULL
+               AND NOT EXISTS (
+                 SELECT 1 FROM public.bookings b2
+                 WHERE b2.vehicle_id = dj.vehicle_id
+                   AND b2.id <> $2
+                   AND b2.status = 'active'
+                   AND b2.start_date <= dj.job_date
+                   AND (b2.end_date IS NULL OR b2.end_date >= dj.job_date)
+               )
+             )
+           )
+           AND (
+             ($3::date IS NOT NULL AND dj.job_date < $3::date)
+             OR ($4::date IS NOT NULL AND dj.job_date > $4::date)
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM public.contracts cnt
+             WHERE cnt.asset_id = dj.vehicle_id
+               AND cnt.contract_type = 'dcc'
+               AND cnt.status = 'active'
+               AND cnt.start_date <= dj.job_date
+               AND cnt.end_date >= dj.job_date
+           )`,
+        [existingBooking.vehicle_id, cleanId, effStart || null, effEnd || null]
+      );
     }
     if (r.auditLogs && typeof r.auditLogs.logChange === 'function' && existingBooking.customer_id) {
       await r.auditLogs.logChange({
@@ -584,6 +666,16 @@ async function updateBooking(bookingId, payload = {}, { actor = 'admin', scope =
 
   if (!updated) {
     throw createHttpError('Booking not found or could not be updated.', 404, 'NOT_FOUND');
+  }
+
+  // If date window shifted to now include today, generate today's DCC job best-effort.
+  if (dateWindowChanged && nextStatus === 'active' && existingBooking.vehicle_id && r.dccDailyJobs && typeof r.dccDailyJobs.generateForDate === 'function') {
+    const todayIst = r.routes.getTodayIstDate();
+    if ((!effStart || effStart <= todayIst) && (!effEnd || effEnd >= todayIst)) {
+      await r.dccDailyJobs.generateForDate(todayIst, { vehicleId: existingBooking.vehicle_id }).catch((genErr) => {
+        console.warn('updateBooking DCC job sync warning:', genErr.message);
+      });
+    }
   }
 
   rtSvc.broadcastAdminRealtimeEvent('CUSTOMER_ASSIGNMENT_CHANGED', {

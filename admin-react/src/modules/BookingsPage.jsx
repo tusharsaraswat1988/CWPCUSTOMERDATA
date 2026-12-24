@@ -622,6 +622,9 @@ export default function BookingsPage() {
       setEditError(null);
       toast.success('Updated successfully.');
       queryClient.invalidateQueries({ queryKey: ['bookings'] });
+      queryClient.invalidateQueries({ queryKey: ['dcc-reports'] });
+      queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
+      queryClient.invalidateQueries({ queryKey: ['unified-calendar-events'] });
       if (selectedBooking && res?.booking && selectedBooking.id === res.booking.id) {
         setSelectedBooking((prev) => ({ ...prev, ...res.booking }));
       }
@@ -1711,7 +1714,9 @@ export default function BookingsPage() {
                   status: editForm.status,
                   frequency: editForm.frequency || null,
                   startDate: editForm.startDate || undefined,
-                  endDate: editForm.endDate || null,
+                  ...(editForm.endDate
+                    ? { endDate: editForm.endDate }
+                    : (!editModalBooking?.package_id && editModalBooking?.end_date ? { endDate: null } : {})),
                   ...(priceChanged ? { totalAmount: nextTotal } : {}),
                   notes: editForm.notes,
                   reason: editForm.reason || undefined,
@@ -1726,9 +1731,43 @@ export default function BookingsPage() {
         <div className="space-y-3">
           <Select label="Status" value={editForm.status} options={BOOKING_STATUS_OPTIONS.filter((o) => o.value !== 'all')} onChange={(e) => setEditForm((f) => ({ ...f, status: e.target.value }))} />
           <div className="grid grid-cols-2 gap-3">
-            <DatePicker label="Start Date (IST)" value={editForm.startDate} clearable={false} onChange={(val) => setEditForm((f) => ({ ...f, startDate: val }))} />
-            <DatePicker label="End Date (IST)" value={editForm.endDate} minDate={editForm.startDate} onChange={(val) => setEditForm((f) => ({ ...f, endDate: val }))} />
+            <DatePicker
+              label="Start Date (IST)"
+              value={editForm.startDate}
+              clearable={false}
+              onChange={(val) => {
+                setEditForm((f) => {
+                  const prevStart = f.startDate;
+                  const prevEnd = f.endDate;
+                  let nextEnd = prevEnd;
+                  if (val && prevStart && prevEnd) {
+                    const prevStartMs = Date.parse(`${prevStart}T00:00:00Z`);
+                    const prevEndMs = Date.parse(`${prevEnd}T00:00:00Z`);
+                    const nextStartMs = Date.parse(`${val}T00:00:00Z`);
+                    if (Number.isFinite(prevStartMs) && Number.isFinite(prevEndMs) && Number.isFinite(nextStartMs)) {
+                      const durationDays = Math.max(0, Math.round((prevEndMs - prevStartMs) / 86400000));
+                      nextEnd = shiftIstDate(val, durationDays);
+                    }
+                  } else if (val && !prevEnd && Number(editModalBooking?.package_validity_days) > 0) {
+                    nextEnd = shiftIstDate(val, Number(editModalBooking.package_validity_days));
+                  }
+                  return { ...f, startDate: val, endDate: nextEnd };
+                });
+              }}
+            />
+            <DatePicker
+              label="End Date (IST)"
+              value={editForm.endDate}
+              minDate={editForm.startDate}
+              clearable={!editModalBooking?.package_id}
+              onChange={(val) => setEditForm((f) => ({ ...f, endDate: val }))}
+            />
           </div>
+          {editModalBooking?.package_id ? (
+            <p className="text-[11px] text-slate-500 -mt-1.5">
+              Changing Start Date automatically shifts End Date to preserve plan duration{Number(editModalBooking?.package_validity_days) > 0 ? ` (${editModalBooking.package_validity_days} days)` : ''}.
+            </p>
+          ) : null}
           <Input label="Total Amount (₹ — role & reason required to change)" type="number" min="0" value={editForm.totalAmount} onChange={(e) => setEditForm((f) => ({ ...f, totalAmount: e.target.value }))} />
           <Textarea label="Notes" rows={2} value={editForm.notes} onChange={(e) => setEditForm((f) => ({ ...f, notes: e.target.value }))} />
           <Input label="Audit Reason (if changing price/status)" value={editForm.reason} onChange={(e) => setEditForm((f) => ({ ...f, reason: e.target.value }))} />

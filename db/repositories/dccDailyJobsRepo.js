@@ -246,7 +246,12 @@ async function findByStaffAndDate(staffId, istDate = null, client = null) {
        AND (
          dj.status <> 'auto_generated'
          OR (
-           (b.id IS NOT NULL AND LOWER(COALESCE(b.status, '')) = 'active')
+           (
+             b.id IS NOT NULL
+             AND LOWER(COALESCE(b.status, '')) = 'active'
+             AND b.start_date <= $1::date
+             AND (b.end_date IS NULL OR b.end_date >= $1::date)
+           )
            OR (
              b.id IS NULL
              AND (
@@ -256,6 +261,8 @@ async function findByStaffAndDate(staffId, istDate = null, client = null) {
                  LEFT JOIN public.packages pkg2 ON b2.package_id = pkg2.id
                  WHERE b2.vehicle_id = dj.vehicle_id
                    AND b2.status = 'active'
+                   AND b2.start_date <= $1::date
+                   AND (b2.end_date IS NULL OR b2.end_date >= $1::date)
                    AND (
                      b2.frequency IN ('daily', 'alternate')
                      OR svc2.category = 'dcc'
@@ -275,6 +282,8 @@ async function findByStaffAndDate(staffId, istDate = null, client = null) {
                  WHERE cnt.id = dj.contract_id
                    AND cnt.status = 'active'
                    AND cnt.contract_type = 'dcc'
+                   AND cnt.start_date <= $1::date
+                   AND cnt.end_date >= $1::date
                    AND ea.status = 'active'
                    AND ea.entitlement_kind = 'dcc_daily'
                    AND ea.valid_from <= $1::date
@@ -365,14 +374,31 @@ async function queryDailyJobs({
   conditions.push(`(
     dj.status <> 'auto_generated'
     OR (
-      dj.contract_id IS NOT NULL
+      (
+        dj.contract_id IS NOT NULL
+        AND EXISTS (
+          SELECT 1 FROM public.contracts cnt
+          WHERE cnt.id = dj.contract_id
+            AND cnt.contract_type = 'dcc'
+            AND cnt.status = 'active'
+            AND cnt.start_date <= dj.job_date
+            AND cnt.end_date >= dj.job_date
+        )
+      )
       OR EXISTS (
         SELECT 1 FROM public.contracts cnt
         WHERE cnt.asset_id = dj.vehicle_id
           AND cnt.contract_type = 'dcc'
           AND cnt.status = 'active'
+          AND cnt.start_date <= dj.job_date
+          AND cnt.end_date >= dj.job_date
       )
-      OR (b.id IS NOT NULL AND LOWER(COALESCE(b.status, '')) = 'active')
+      OR (
+        b.id IS NOT NULL
+        AND LOWER(COALESCE(b.status, '')) = 'active'
+        AND b.start_date <= dj.job_date
+        AND (b.end_date IS NULL OR b.end_date >= dj.job_date)
+      )
       OR (
         b.id IS NULL
         AND (
@@ -382,6 +408,8 @@ async function queryDailyJobs({
             LEFT JOIN public.packages pkg2 ON b2.package_id = pkg2.id
             WHERE b2.vehicle_id = dj.vehicle_id
               AND b2.status = 'active'
+              AND b2.start_date <= dj.job_date
+              AND (b2.end_date IS NULL OR b2.end_date >= dj.job_date)
               AND (
                 b2.frequency IN ('daily', 'alternate')
                 OR svc2.category = 'dcc'

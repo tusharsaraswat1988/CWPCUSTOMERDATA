@@ -1626,15 +1626,20 @@ async function reconcileInactiveDccOperationalState(client = null) {
            OR (
              EXISTS (
                SELECT 1 FROM public.bookings b
-               WHERE b.id = dj.booking_id AND b.status <> 'active'
+               WHERE b.id = dj.booking_id
+                 AND (
+                   b.status <> 'active'
+                   OR b.start_date > dj.job_date
+                   OR (b.end_date IS NOT NULL AND b.end_date < dj.job_date)
+                 )
              )
              AND NOT EXISTS (
                SELECT 1 FROM public.contracts cnt
                WHERE cnt.asset_id = dj.vehicle_id
                  AND cnt.contract_type = 'dcc'
                  AND cnt.status = 'active'
-                 AND cnt.start_date <= $1::date
-                 AND cnt.end_date >= $1::date
+                 AND cnt.start_date <= dj.job_date
+                 AND cnt.end_date >= dj.job_date
              )
            )
            OR (
@@ -1644,13 +1649,15 @@ async function reconcileInactiveDccOperationalState(client = null) {
                WHERE cnt.asset_id = dj.vehicle_id
                  AND cnt.contract_type = 'dcc'
                  AND cnt.status = 'active'
-                 AND cnt.start_date <= $1::date
-                 AND cnt.end_date >= $1::date
+                 AND cnt.start_date <= dj.job_date
+                 AND cnt.end_date >= dj.job_date
              )
              AND NOT EXISTS (
                SELECT 1 FROM public.bookings b2
                WHERE b2.vehicle_id = dj.vehicle_id
                  AND b2.status = 'active'
+                 AND b2.start_date <= dj.job_date
+                 AND (b2.end_date IS NULL OR b2.end_date >= dj.job_date)
                  AND ${ACTIVE_DCC_BOOKING_PREDICATE}
              )
            )
