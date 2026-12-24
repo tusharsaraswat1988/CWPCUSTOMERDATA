@@ -131,50 +131,89 @@ function isClosedDate(dateStr, operatingHours, closures = []) {
   return false;
 }
 
+const WATCHLIST_DAY_PRIORITY = {
+  completed: 5,
+  customer_skipped: 4,
+  missed: 3,
+  car_not_available: 2,
+  auto_generated: 1,
+};
+
 /**
  * Computes consecutive applicable missed cleaning days per vehicle.
  * Strictly keeps Company Missed ('missed') separate from Customer Unavailable ('car_not_available'),
- * and excludes cancelled records, holidays, closures, and weekly off days.
+ * excludes cancelled records and non-completed rows on holidays/closures/weekly off days,
+ * keeps completed cleanings even on closed days so they break streaks,
+ * deduplicates same-day records deterministically, and opens the latest missed/unavailable record.
  */
-function computeRepeatedMissedWatchlist(records = [], operatingHours = null, closures = []) {
+function computeRepeatedMissedWatchlist(
+  records = [],
+  operatingHours = null,
+  closures = [],
+  todayIst = formatIstDate()
+) {
   const byVehicle = new Map();
   for (const r of records) {
-    const key = r.vehicle_id || r.registration_no;
+    const normReg = r.registration_no
+      ? String(r.registration_no).toUpperCase().replace(/[^A-Z0-9]/g, '')
+      : '';
+    const key = normReg || (r.vehicle_id ? String(r.vehicle_id) : '');
     if (!key) continue;
     const jobDate = extractIstDate(r.job_date);
     if (!jobDate) continue;
     const cls = classifyDccStatus(r);
     if (cls.code === 'cancelled') continue;
-    if (isClosedDate(jobDate, operatingHours, closures)) continue;
-    if (!byVehicle.has(key)) byVehicle.set(key, []);
-    byVehicle.get(key).push({ ...r, _date: jobDate, _cls: cls });
+    // Keep 'completed' even on closed days (makeup clean) so it properly breaks any prior streak.
+    if (cls.code !== 'completed' && isClosedDate(jobDate, operatingHours, closures)) continue;
+
+    if (!byVehicle.has(key)) byVehicle.set(key, new Map());
+    const byDate = byVehicle.get(key);
+    const candidate = { ...r, _date: jobDate, _cls: cls };
+    const existing = byDate.get(jobDate);
+    if (!existing) {
+      byDate.set(jobDate, candidate);
+    } else {
+      const existingPri = WATCHLIST_DAY_PRIORITY[existing._cls.code] || 0;
+      const candidatePri = WATCHLIST_DAY_PRIORITY[cls.code] || 0;
+      if (candidatePri > existingPri) {
+        byDate.set(jobDate, candidate);
+      }
+    }
   }
 
   const flagged = [];
-  for (const [vehicleKey, rows] of byVehicle.entries()) {
-    rows.sort((a, b) => (a._date < b._date ? 1 : a._date > b._date ? -1 : 0)); // newest first
+  for (const [vehicleKey, byDate] of byVehicle.entries()) {
+    const rows = Array.from(byDate.values()).sort((a, b) =>
+      a._date < b._date ? 1 : a._date > b._date ? -1 : 0
+    ); // newest first, one record per date
     const lastCompleted = rows.find((r) => r._cls.code === 'completed') || null;
     let consecutiveMissed = 0;
     let consecutiveUnavailable = 0;
     let streakKind = null;
+    let latestStreakRecord = null;
     for (const r of rows) {
       if (r._cls.code === 'completed') break;
-      if (r._cls.code === 'auto_generated') continue; // today's pending isn't missed yet
+      if (r._cls.code === 'auto_generated') {
+        if (r._date === todayIst) continue; // only today's pending isn't missed yet
+        break; // don't bridge older missed rows across unresolved past dates
+      }
       if (r._cls.code === 'missed') {
         if (streakKind && streakKind !== 'missed') break;
         streakKind = 'missed';
         consecutiveMissed += 1;
+        if (!latestStreakRecord) latestStreakRecord = r;
       } else if (r._cls.code === 'car_not_available') {
         if (streakKind && streakKind !== 'car_not_available') break;
         streakKind = 'car_not_available';
         consecutiveUnavailable += 1;
+        if (!latestStreakRecord) latestStreakRecord = r;
       } else {
         break;
       }
     }
     const streakCount = streakKind === 'missed' ? consecutiveMissed : consecutiveUnavailable;
     if (streakCount >= 2) {
-      const latest = rows[0];
+      const latest = latestStreakRecord || rows[0];
       flagged.push({
         id: `${vehicleKey}:${streakKind}`,
         vehicle_id: latest.vehicle_id,
@@ -286,7 +325,7 @@ export default function OperationsPage() {
     queryKey: ['dcc-reports', lookbackStart, selectedDate],
     queryFn: () =>
       restRequest(
-        `/api/v1/ops/dcc/reports?startDate=${encodeURIComponent(lookbackStart)}&endDate=${encodeURIComponent(selectedDate)}&limit=2000`
+        `/api/v1/ops/dcc/reports?startDate=${encodeURIComponent(lookbackStart)}&endDate=${encodeURIComponent(selectedDate)}&limit=5000`
       ),
     staleTime: 20_000,
   });
@@ -298,8 +337,11 @@ export default function OperationsPage() {
   });
 
   const calendarMetaQuery = useQuery({
-    queryKey: ['booking-slots', selectedDate],
-    queryFn: () => restRequest(`/api/v1/bookings/slots?date=${encodeURIComponent(selectedDate)}`),
+    queryKey: ['booking-slots', selectedDate, lookbackStart],
+    queryFn: () =>
+      restRequest(
+        `/api/v1/bookings/slots?date=${encodeURIComponent(selectedDate)}&closureStartDate=${encodeURIComponent(lookbackStart)}&closureEndDate=${encodeURIComponent(selectedDate)}`
+      ),
     staleTime: 60_000,
   });
 
@@ -430,9 +472,10 @@ export default function OperationsPage() {
       computeRepeatedMissedWatchlist(
         scopedDccLookback,
         calendarMetaQuery.data?.operatingHours || null,
-        calendarMetaQuery.data?.closures || []
+        calendarMetaQuery.data?.closures || [],
+        todayIst
       ),
-    [scopedDccLookback, calendarMetaQuery.data]
+    [scopedDccLookback, calendarMetaQuery.data, todayIst]
   );
 
   // Strict Service-Wise KPI Separation (Zero Cross-Contamination, Zero Double Counting)
