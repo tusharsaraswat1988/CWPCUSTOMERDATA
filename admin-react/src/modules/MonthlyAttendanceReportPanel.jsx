@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { restRequest } from '../lib/apiClient';
 import { formatIstDateDisplay, getCurrentIstMonthKey } from '../lib/dateTime';
-import { Button, Card, Select, StatusBadge } from '../components/ui';
+import { Button, Card, Dialog, Select, StatusBadge, Textarea } from '../components/ui';
 
 const WEEKDAY_HEADERS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
@@ -66,12 +66,29 @@ function formatMinutes(mins) {
  * pattern from DCCJobDetailDrawer.jsx. All statuses and counts come strictly
  * from GET /api/v1/workforce/staff/:staffId/attendance-monthly (zero React math).
  */
-export function MonthlyAttendanceReportPanel({ staffRows = [], initialStaffId = '' }) {
+export function MonthlyAttendanceReportPanel({
+  staffRows = [],
+  initialStaffId = '',
+  canVerifyOnly = false,
+  canOverrideAttendance = false,
+  verifyMutation = null,
+  overrideMutation = null,
+  revertMutation = null,
+  toast = null,
+}) {
   const [selectedStaffId, setSelectedStaffId] = useState(
     () => initialStaffId || staffRows[0]?.dbId || staffRows[0]?.staffCode || staffRows[0]?.id || ''
   );
   const [month, setMonth] = useState(() => getCurrentIstMonthKey());
   const [selectedDate, setSelectedDate] = useState('');
+
+  const [overrideOpen, setOverrideOpen] = useState(false);
+  const [overrideStatus, setOverrideStatus] = useState('present');
+  const [overrideReason, setOverrideReason] = useState('');
+  const [rejectOpen, setRejectOpen] = useState(false);
+  const [rejectReason, setRejectReason] = useState('');
+  const [revertOpen, setRevertOpen] = useState(false);
+  const [revertReason, setRevertReason] = useState('');
 
   const effectiveStaffId =
     selectedStaffId || staffRows[0]?.dbId || staffRows[0]?.staffCode || staffRows[0]?.id || '';
@@ -322,6 +339,11 @@ export function MonthlyAttendanceReportPanel({ staffRows = [], initialStaffId = 
                 <div>Payroll-Eligible: <strong>{selectedDay.payrollEligibleMinutes != null ? formatMinutes(selectedDay.payrollEligibleMinutes) : '—'}</strong></div>
                 <div>Extra Time (Non-payable): <strong>{formatMinutes(selectedDay.informationalExtraMinutes)}</strong></div>
               </div>
+              {selectedDay.holidayWorkedConflict ? (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900">
+                  <strong>Holiday + Worked Punch:</strong> Staff recorded check-in/out on an operational closure/holiday date. Please review and verify/override as needed.
+                </div>
+              ) : null}
               {selectedDay.substitution ? (
                 <div className="text-[11px] text-slate-600">
                   <strong>Weekly-Off Substitution:</strong> {selectedDay.substitution.reason} (by {selectedDay.substitution.authorizedBy || 'admin'})
@@ -332,8 +354,221 @@ export function MonthlyAttendanceReportPanel({ staffRows = [], initialStaffId = 
                   <strong>Admin / Audit Note:</strong> {selectedDay.adminNote}
                 </div>
               ) : null}
+
+              {(canVerifyOnly || canOverrideAttendance) ? (
+                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200">
+                  {selectedDay.hasAttendanceLog && canVerifyOnly && verifyMutation ? (
+                    <>
+                      <Button
+                        size="xs"
+                        variant="primary"
+                        loading={verifyMutation.isPending}
+                        onClick={() =>
+                          verifyMutation.mutate({
+                            staffId: data?.staff?.id || effectiveStaffId,
+                            attendanceDate: selectedDay.date,
+                            decision: 'verified',
+                          })
+                        }
+                      >
+                        Verify
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="danger"
+                        disabled={verifyMutation.isPending}
+                        onClick={() => {
+                          setRejectReason('');
+                          setRejectOpen(true);
+                        }}
+                      >
+                        Reject
+                      </Button>
+                    </>
+                  ) : null}
+                  {canOverrideAttendance && overrideMutation ? (
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      onClick={() => {
+                        setOverrideStatus(
+                          selectedDay.category === 'paid_leave' || selectedDay.category === 'unpaid_leave'
+                            ? 'on_leave'
+                            : selectedDay.category === 'weekly_off'
+                            ? 'weekly_off'
+                            : selectedDay.category === 'absent'
+                            ? 'present'
+                            : 'present'
+                        );
+                        setOverrideReason('');
+                        setOverrideOpen(true);
+                      }}
+                    >
+                      {selectedDay.hasAttendanceLog ? 'Edit / Override' : 'Mark / Override Attendance'}
+                    </Button>
+                  ) : null}
+                  {canOverrideAttendance && revertMutation && selectedDay.verificationStatus === 'overridden' ? (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => {
+                        setRevertReason('');
+                        setRevertOpen(true);
+                      }}
+                    >
+                      Revert Override
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           ) : null}
+
+          <Dialog
+            open={overrideOpen && Boolean(selectedDay)}
+            onClose={() => setOverrideOpen(false)}
+            size="sm"
+            title={`Edit / Override Attendance — ${selectedDay ? formatIstDateDisplay(selectedDay.date, { compact: true }) : ''}`}
+            subtitle="Original check-in/out punches, photos, and GPS are preserved. Writes an immutable audit record."
+            footer={
+              <div className="flex justify-end gap-2">
+                <Button variant="ghost" onClick={() => setOverrideOpen(false)} disabled={overrideMutation?.isPending}>
+                  Cancel
+                </Button>
+                <Button
+                  variant="primary"
+                  loading={overrideMutation?.isPending}
+                  onClick={() => {
+                    if (!overrideReason.trim()) {
+                      toast?.error('A correction reason is required for audit.');
+                      return;
+                    }
+                    overrideMutation?.mutate(
+                      {
+                        staffId: data?.staff?.id || effectiveStaffId,
+                        attendanceDate: selectedDay.date,
+                        status: overrideStatus,
+                        adminNote: overrideReason.trim(),
+                      },
+                      { onSuccess: () => setOverrideOpen(false) }
+                    );
+                  }}
+                >
+                  Save Override
+                </Button>
+              </div>
+            }
+          >
+            <div className="space-y-3">
+              <Select
+                label="Corrected Attendance Status"
+                value={overrideStatus}
+                onChange={(e) => setOverrideStatus(e.target.value)}
+                options={[
+                  { value: 'present', label: 'Present' },
+                  { value: 'half_day', label: 'Half Day' },
+                  { value: 'absent', label: 'Absent' },
+                  { value: 'on_leave', label: 'On Leave' },
+                  { value: 'weekly_off', label: 'Weekly Off' },
+                ]}
+              />
+              <Textarea
+                label="Correction Reason (required) *"
+                rows={3}
+                placeholder="Explain why this attendance is being corrected..."
+                value={overrideReason}
+                onChange={(e) => setOverrideReason(e.target.value)}
+              />
+            </div>
+          </Dialog>
+
+          <Dialog
+            open={rejectOpen && Boolean(selectedDay)}
+            onClose={() => setRejectOpen(false)}
+            size="sm"
+            title={`Reject Attendance — ${selectedDay ? formatIstDateDisplay(selectedDay.date, { compact: true }) : ''}`}
+            subtitle="Rejected attendance is excluded from payable days unless overridden by an admin."
+            footer={
+              <div className="flex justify-end gap-2">
+                <Button variant="ghost" onClick={() => setRejectOpen(false)} disabled={verifyMutation?.isPending}>
+                  Cancel
+                </Button>
+                <Button
+                  variant="danger"
+                  loading={verifyMutation?.isPending}
+                  onClick={() => {
+                    if (!rejectReason.trim()) {
+                      toast?.error('Rejection reason is required.');
+                      return;
+                    }
+                    verifyMutation?.mutate(
+                      {
+                        staffId: data?.staff?.id || effectiveStaffId,
+                        attendanceDate: selectedDay.date,
+                        decision: 'rejected',
+                        reason: rejectReason.trim(),
+                      },
+                      { onSuccess: () => setRejectOpen(false) }
+                    );
+                  }}
+                >
+                  Confirm Rejection
+                </Button>
+              </div>
+            }
+          >
+            <Textarea
+              label="Rejection Reason (required) *"
+              rows={3}
+              placeholder="Explain why this punch is being rejected..."
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+            />
+          </Dialog>
+
+          <Dialog
+            open={revertOpen && Boolean(selectedDay)}
+            onClose={() => setRevertOpen(false)}
+            size="sm"
+            title={`Revert Override — ${selectedDay ? formatIstDateDisplay(selectedDay.date, { compact: true }) : ''}`}
+            subtitle="Moves verification status back to pending and logs an immutable audit event."
+            footer={
+              <div className="flex justify-end gap-2">
+                <Button variant="ghost" onClick={() => setRevertOpen(false)} disabled={revertMutation?.isPending}>
+                  Cancel
+                </Button>
+                <Button
+                  variant="secondary"
+                  loading={revertMutation?.isPending}
+                  onClick={() => {
+                    if (!revertReason.trim()) {
+                      toast?.error('A reason is required to revert an override.');
+                      return;
+                    }
+                    revertMutation?.mutate(
+                      {
+                        attendanceId: selectedDay.attendanceId,
+                        staffId: data?.staff?.id || effectiveStaffId,
+                        attendanceDate: selectedDay.date,
+                        reason: revertReason.trim(),
+                      },
+                      { onSuccess: () => setRevertOpen(false) }
+                    );
+                  }}
+                >
+                  Revert to Pending
+                </Button>
+              </div>
+            }
+          >
+            <Textarea
+              label="Revert Reason (required) *"
+              rows={3}
+              placeholder="Explain why this override is being reverted..."
+              value={revertReason}
+              onChange={(e) => setRevertReason(e.target.value)}
+            />
+          </Dialog>
 
           <p className="text-[11px] text-slate-500">
             Note: Extra time is informational only and non-payable (OD-ATT-OT). Holidays are classified distinctly from weekly offs, leaves, and absences (OD-ATT-HOLIDAY).

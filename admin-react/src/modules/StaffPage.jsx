@@ -489,6 +489,7 @@ export default function StaffPage() {
     onSuccess: (_data, vars) => {
       toast.success(`Attendance ${vars.decision === 'rejected' ? 'rejected' : 'verified'}.`);
       queryClient.invalidateQueries({ queryKey: ['admin-staff-attendance'] });
+      queryClient.invalidateQueries({ queryKey: ['staff-monthly-attendance'] });
     },
     onError: (err) => toast.error(err.message || 'Failed to verify attendance.'),
   });
@@ -507,6 +508,7 @@ export default function StaffPage() {
     onSuccess: () => {
       toast.success('Attendance override saved.');
       queryClient.invalidateQueries({ queryKey: ['admin-staff-attendance'] });
+      queryClient.invalidateQueries({ queryKey: ['staff-monthly-attendance'] });
       queryClient.invalidateQueries({ queryKey: ['v1-payroll-attendance-overrides'] });
     },
     onError: (err) => toast.error(err.message || 'Failed to override attendance.'),
@@ -521,6 +523,7 @@ export default function StaffPage() {
     onSuccess: () => {
       toast.success('Attendance override reverted to pending.');
       queryClient.invalidateQueries({ queryKey: ['admin-staff-attendance'] });
+      queryClient.invalidateQueries({ queryKey: ['staff-monthly-attendance'] });
       queryClient.invalidateQueries({ queryKey: ['v1-payroll-attendance-overrides'] });
     },
     onError: (err) => toast.error(err.message || 'Failed to revert attendance override.'),
@@ -916,7 +919,15 @@ export default function StaffPage() {
             </button>
           </div>
           {attendanceSubView === 'monthly' ? (
-            <MonthlyAttendanceReportPanel staffRows={staffRows} />
+            <MonthlyAttendanceReportPanel
+              staffRows={staffRows}
+              canVerifyOnly={canVerifyOnly}
+              canOverrideAttendance={canOverrideAttendance}
+              verifyMutation={verifyAttendanceMutation}
+              overrideMutation={updateAttendanceMutation}
+              revertMutation={revertOverrideMutation}
+              toast={toast}
+            />
           ) : (
             <AttendanceVerificationPanel
               rows={attendanceRows}

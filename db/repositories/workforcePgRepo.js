@@ -2384,7 +2384,16 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
     }
 
     const todayIst = operationalCalendarService.formatIstDate();
-    const targetMonth = /^\d{4}-\d{2}$/.test(String(month || '')) ? String(month) : todayIst.slice(0, 7);
+    let targetMonth;
+    if (month === null || month === undefined || String(month).trim() === '') {
+      targetMonth = todayIst.slice(0, 7);
+    } else {
+      const mStr = String(month).trim();
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(mStr)) {
+        throw createWorkforceError('Invalid month parameter. Expected YYYY-MM (01–12).', 400, 'VALIDATION_ERROR');
+      }
+      targetMonth = mStr;
+    }
     const [yr, mo] = targetMonth.split('-').map(Number);
     const daysInMonth = new Date(Date.UTC(yr, mo, 0)).getUTCDate();
     const startStr = `${targetMonth}-01`;
@@ -2560,10 +2569,17 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       let rawWorkedHours = rawLog ? Number(rawLog.worked_hours || 0) : 0;
       let informationalExtraMinutes = rawLog ? Number(rawLog.overtime_minutes || 0) : 0;
 
+      let holidayWorkedConflict = false;
       if (closure) {
         category = 'holiday';
-        colorTone = 'slate';
-        label = closure.closure_name || closure.reason || 'Holiday / Closure';
+        if (rawLog) {
+          holidayWorkedConflict = true;
+          colorTone = 'orange';
+          label = 'Holiday (Worked)';
+        } else {
+          colorTone = 'slate';
+          label = closure.closure_name || closure.reason || 'Holiday / Closure';
+        }
         summary.holiday += 1;
       } else if (isWeeklyOff) {
         category = 'weekly_off';
@@ -2684,6 +2700,9 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
         isSubstitutedToWorkingDay: Boolean(subOut),
         isSubstitutedToWeeklyOff: Boolean(subIn),
         substitution: subOut || subIn || null,
+        holidayWorkedConflict,
+        hasAttendanceLog: Boolean(rawLog),
+        attendanceId: rawLog?.id || null,
         closurePolicy: closure?.closure_policy || null,
         checkinAt: rawLog?.checkin_at || null,
         checkoutAt: rawLog?.checkout_at || null,
