@@ -131,9 +131,17 @@ export function groupEntitlementsByPackage(entitlements = []) {
 
 function staffMatchesCategory(staff, category) {
   if (!staff) return false;
-  const active = staff.is_active === true || staff.active === true || staff.isActive === true || staff.active === 'Yes';
-  if (!active || String(staff.status || '').toLowerCase() === 'inactive') return false;
-  if (category === 'car_wash') return Boolean(staff.can_wash ?? staff.can_car_wash ?? false);
+  const statusStr = String(staff.status || staff.employment_status || '').trim().toLowerCase();
+  const explicitlyInactive =
+    staff.is_active === false
+    || staff.active === false
+    || staff.isActive === false
+    || staff.active === 'No'
+    || statusStr === 'inactive'
+    || statusStr === 'terminated'
+    || statusStr === 'exited';
+  if (explicitlyInactive) return false;
+  if (category === 'car_wash') return Boolean(staff.can_car_wash ?? staff.can_wash ?? false);
   if (category === 'solar') return Boolean(staff.can_solar ?? false);
   if (category === 'detailing') return Boolean(staff.can_detailing ?? false);
   return true;
