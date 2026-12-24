@@ -36,6 +36,7 @@ export default function RecordPaymentPage() {
   const queryClient = useQueryClient();
   const toast = useToast();
   const canRecordPayment = hasPermission('finance.payment.record');
+  const canVerifyPayment = hasPermission('finance.payment.verify');
 
   const rawSearch = useSearch();
   const queryParams = useMemo(() => new URLSearchParams(rawSearch || ''), [rawSearch]);
@@ -240,6 +241,7 @@ export default function RecordPaymentPage() {
         method: 'POST',
         body: {
           customerId: form.customerId.trim(),
+          bookingId: form.bookingId || undefined,
           businessUnitId: form.businessUnitId || '',
           amount: amt,
           paymentDate: form.paymentDate || extractIstDate(new Date()),
@@ -247,6 +249,7 @@ export default function RecordPaymentPage() {
           receivingAccountId: isStaff ? null : (form.receivingAccountId || null),
           collectedByStaffId: isStaff ? form.collectedByStaffId : null,
           staffCollectionChannel: isStaff ? form.staffCollectionChannel : null,
+          confirmImmediately: !isStaff && canVerifyPayment,
           referenceNo: refVal,
           referenceNumber: refVal,
           notes: form.notes.trim() || null,
@@ -258,16 +261,20 @@ export default function RecordPaymentPage() {
     onSuccess: (res) => {
       const pay = res?.payment || {};
       const isStaff = receivedBy === 'staff' && Boolean(form.collectedByStaffId);
+      const isConfirmed = String(pay.verification_status || '').toLowerCase() === 'confirmed';
       toast.success(
         isStaff
           ? `Recorded ${pay.receipt_number || ''} under Staff Pending Handover.`
-          : `Payment ${pay.receipt_number || ''} recorded.`
+          : isConfirmed
+          ? `Payment ${pay.receipt_number || ''} recorded and confirmed.`
+          : `Payment ${pay.receipt_number || ''} recorded (pending verification).`
       );
       setLastRecorded({
         receiptNumber: pay.receipt_number || '',
         amount: pay.amount || form.amount,
         customerName: selectedCustomer?.name || 'Customer',
         isStaff,
+        isConfirmed,
       });
       setRecordIdempKey(makeIdempotencyKey());
       setSelectedCustomer(null);
@@ -295,6 +302,9 @@ export default function RecordPaymentPage() {
       queryClient.invalidateQueries({ queryKey: ['admin-finance-receivables'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-reconcile'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-audit-logs'] });
+      queryClient.invalidateQueries({ queryKey: ['customer-finance-summary'] });
+      queryClient.invalidateQueries({ queryKey: ['customer-profile'] });
+      queryClient.invalidateQueries({ queryKey: ['bookings'] });
     },
     onError: (err) => toast.error(err?.message || 'Failed to record payment.'),
   });
@@ -317,15 +327,25 @@ export default function RecordPaymentPage() {
           <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-emerald-950">
             <div>
               <span className="font-semibold">
-                {lastRecorded.isStaff ? 'Saved under Staff Pending Handover:' : 'Payment recorded:'}
+                {lastRecorded.isStaff
+                  ? 'Saved under Staff Pending Handover:'
+                  : lastRecorded.isConfirmed
+                  ? 'Payment recorded & confirmed:'
+                  : 'Payment recorded:'}
               </span>{' '}
               <span className="font-mono font-semibold">{lastRecorded.receiptNumber}</span> ·{' '}
               {formatCurrency(lastRecorded.amount)} from <strong>{lastRecorded.customerName}</strong>
             </div>
             <div className="flex items-center gap-2">
-              <Link href="/finance?tab=verification" className="text-emerald-900 font-semibold underline">
-                Open Verify Queue
-              </Link>
+              {lastRecorded.isConfirmed ? (
+                <Link href="/finance?tab=ledger" className="text-emerald-900 font-semibold underline">
+                  View Payment Ledger
+                </Link>
+              ) : (
+                <Link href="/finance?tab=verification" className="text-emerald-900 font-semibold underline">
+                  Open Verify Queue
+                </Link>
+              )}
               <button
                 type="button"
                 onClick={() => setLastRecorded(null)}
@@ -622,7 +642,11 @@ export default function RecordPaymentPage() {
                   : 'Record Payment'}
               </Button>
               <span className="text-[11px] text-slate-500">
-                Saved to Verify Queue until confirmed by Finance.
+                {receivedBy === 'staff'
+                  ? 'Saved under Staff Pending Handover until confirmed in Verify Queue.'
+                  : canVerifyPayment
+                  ? 'Auto-confirmed immediately with receipt, ledger entry, and linked due update.'
+                  : 'Saved to Verify Queue until confirmed by Finance.'}
               </span>
             </div>
           </div>

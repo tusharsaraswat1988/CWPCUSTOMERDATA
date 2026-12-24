@@ -96,6 +96,143 @@ function assertRecordBuAccess(scope, record, entityLabel = 'Record') {
   }
 }
 
+async function autoAllocateConfirmedPayment(client, {
+  payment,
+  crSvc,
+  actorName,
+  scope,
+  explicitAllocations = null,
+}) {
+  if (!payment || payment.verification_status !== 'confirmed') return [];
+  const round2 = (n) => Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
+  const payAmount = round2(payment.amount || 0);
+  if (!(payAmount > 0)) return [];
+
+  const allocAgg = await client.query(
+    `SELECT COALESCE(SUM(allocated_amount), 0)::numeric AS allocated
+     FROM public.payment_allocations
+     WHERE payment_id = $1 AND status = 'active'`,
+    [payment.id]
+  );
+  const alreadyAllocated = Number(allocAgg.rows[0]?.allocated || 0);
+  let remaining = round2(payAmount - alreadyAllocated);
+  if (!(remaining > 0.001)) return [];
+
+  const invoiceTotals = new Map();
+  const invoiceCaps = new Map();
+  const bookingTotals = new Map();
+  const bookingCaps = new Map();
+
+  const addInvoiceAlloc = (invId, maxOutstanding, desiredAmt) => {
+    const key = String(invId);
+    const alreadyQueued = invoiceTotals.get(key) || 0;
+    const invRoom = round2(Number(maxOutstanding || 0) - alreadyQueued);
+    const amt = round2(Math.min(remaining, desiredAmt, invRoom));
+    if (amt > 0) {
+      invoiceTotals.set(key, round2(alreadyQueued + amt));
+      invoiceCaps.set(key, Number(maxOutstanding || 0));
+      remaining = round2(remaining - amt);
+    }
+  };
+
+  const addBookingAlloc = (bookingId, maxDue, desiredAmt) => {
+    const key = String(bookingId);
+    const alreadyQueued = bookingTotals.get(key) || 0;
+    const bRoom = round2(Number(maxDue || 0) - alreadyQueued);
+    const amt = round2(Math.min(remaining, desiredAmt, bRoom));
+    if (amt > 0) {
+      bookingTotals.set(key, round2(alreadyQueued + amt));
+      bookingCaps.set(key, Number(maxDue || 0));
+      remaining = round2(remaining - amt);
+    }
+  };
+
+  const resolveBookingTarget = async (bookingId, desiredAmt) => {
+    const bRes = await client.query(
+      `SELECT id, customer_id, business_unit_id, contract_id, status,
+              GREATEST(0, COALESCE(due_amount, COALESCE(total_amount, 0) - COALESCE(paid_amount, 0))) AS due_amount
+       FROM public.bookings
+       WHERE id = $1 LIMIT 1`,
+      [bookingId]
+    );
+    const b = bRes.rows[0];
+    if (
+      !b
+      || String(b.status || '').toLowerCase() === 'cancelled'
+      || String(b.customer_id) !== String(payment.customer_id)
+      || String(b.business_unit_id) !== String(payment.business_unit_id)
+    ) {
+      return;
+    }
+    const invRes = await client.query(
+      `SELECT id, outstanding_balance
+       FROM public.billing_documents
+       WHERE (booking_id = $1 OR ($2::uuid IS NOT NULL AND contract_id = $2::uuid))
+         AND doc_type IN ('standard_service_bill', 'tax_invoice', 'bill_of_supply', 'debit_note')
+         AND document_status = 'issued'
+         AND outstanding_balance > 0
+       ORDER BY due_date ASC NULLS LAST, created_at ASC
+       LIMIT 1`,
+      [b.id, b.contract_id || null]
+    );
+    const issuedInv = invRes.rows[0];
+    if (issuedInv) {
+      addInvoiceAlloc(issuedInv.id, issuedInv.outstanding_balance, desiredAmt);
+    } else if (Number(b.due_amount || 0) > 0) {
+      addBookingAlloc(b.id, b.due_amount, desiredAmt);
+    }
+  };
+
+  if (Array.isArray(explicitAllocations) && explicitAllocations.length > 0) {
+    for (const raw of explicitAllocations) {
+      if (!(remaining > 0.001)) break;
+      const invoiceId = raw?.invoiceId || raw?.invoice_id || raw?.documentId || raw?.document_id || null;
+      const bookingId = raw?.bookingId || raw?.booking_id || null;
+      const requested = Number(raw?.amount ?? raw?.allocatedAmount ?? 0);
+      if (!Number.isFinite(requested) || requested <= 0) continue;
+
+      if (invoiceId) {
+        const invRes = await client.query(
+          `SELECT id, customer_id, business_unit_id, document_status, outstanding_balance, doc_type
+           FROM public.billing_documents
+           WHERE id = $1 LIMIT 1`,
+          [invoiceId]
+        );
+        const inv = invRes.rows[0];
+        if (
+          inv
+          && inv.document_status === 'issued'
+          && ['standard_service_bill', 'tax_invoice', 'bill_of_supply', 'debit_note'].includes(String(inv.doc_type || '').toLowerCase())
+          && String(inv.customer_id) === String(payment.customer_id)
+          && String(inv.business_unit_id) === String(payment.business_unit_id)
+          && Number(inv.outstanding_balance || 0) > 0
+        ) {
+          addInvoiceAlloc(inv.id, inv.outstanding_balance, requested);
+        }
+      } else if (bookingId) {
+        await resolveBookingTarget(bookingId, requested);
+      }
+    }
+  } else if (payment.booking_id) {
+    await resolveBookingTarget(payment.booking_id, remaining);
+  }
+
+  const targets = [
+    ...Array.from(invoiceTotals.entries()).map(([invoiceId, amount]) => ({ invoiceId, amount })),
+    ...Array.from(bookingTotals.entries()).map(([bookingId, amount]) => ({ bookingId, amount })),
+  ];
+  if (targets.length === 0) return [];
+
+  const allocResult = await crSvc.allocatePaymentToDocuments(client, {
+    paymentId: payment.id,
+    allocations: targets,
+    idempotencyKey: `auto-alloc:${payment.id}`,
+    actor: actorName,
+    scope,
+  });
+  return allocResult?.allocations || [];
+}
+
 async function handleFinanceRoute({ method, subPath, query, req, res, authContext, deps = {} }) {
   if (!authContext || !authContext.actor) {
     return sendError(res, 'Authentication required', 401, 'UNAUTHORIZED');
@@ -1083,9 +1220,16 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
             : `RCPT-${Date.now()}`
         );
         const custodyStatus = collectedByStaffId ? 'held_by_staff' : 'direct';
-        const initialStatus = collectedByStaffId
-          ? 'pending_verification'
-          : (body.confirmImmediately === true ? 'confirmed' : 'pending_verification');
+        const wantsConfirmImmediately = !collectedByStaffId && body.confirmImmediately === true;
+        if (wantsConfirmImmediately) {
+          orgScopeService.assertPermission(scope, 'finance.payment.verify');
+        }
+        const initialStatus = wantsConfirmImmediately ? 'confirmed' : 'pending_verification';
+
+        const requestedBookingId = body.bookingId
+          || (Array.isArray(body.allocations) && body.allocations.length === 1 && (body.allocations[0]?.bookingId || body.allocations[0]?.booking_id)
+            ? String(body.allocations[0].bookingId || body.allocations[0].booking_id).trim()
+            : null);
 
         const payRes = await client.query(
           `INSERT INTO public.payments (
@@ -1099,7 +1243,7 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
             buId,
             receiptNumber,
             body.customerId,
-            body.bookingId || null,
+            requestedBookingId || null,
             amount,
             requestedMode || ra.account_type || 'upi',
             effectiveReceivingAccountId,
@@ -1116,6 +1260,7 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
         );
         const insertedPay = payRes.rows[0];
         let receiptDocument = null;
+        let autoAllocations = [];
 
         if (!deps.db) {
           await paymentsRepo.insertVerificationEvent({
@@ -1142,9 +1287,16 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
               idempotencyKey: `pay-direct-${insertedPay.id}`,
             }, client);
             receiptDocument = await crSvc.projectPaymentReceipt(client, insertedPay, actorName);
+            autoAllocations = await autoAllocateConfirmedPayment(client, {
+              payment: insertedPay,
+              crSvc,
+              actorName,
+              scope,
+              explicitAllocations: Array.isArray(body.allocations) && body.allocations.length > 0 ? body.allocations : null,
+            });
           }
         }
-        return { payment: insertedPay, receiptDocument, idempotentReplay: false };
+        return { payment: insertedPay, receiptDocument, allocations: autoAllocations, idempotentReplay: false };
       });
       return sendSuccess(res, result, 201);
     }
@@ -1373,6 +1525,7 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
               );
           const updatedPay = upd.rows[0];
           let receiptDocument = null;
+          let autoAllocations = [];
 
           if (!deps.db) {
             await paymentsRepo.insertVerificationEvent({
@@ -1402,9 +1555,15 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
 
             if (!deps.db) {
               receiptDocument = await crSvc.projectPaymentReceipt(client, updatedPay, actorName);
+              autoAllocations = await autoAllocateConfirmedPayment(client, {
+                payment: updatedPay,
+                crSvc,
+                actorName,
+                scope,
+              });
             }
           }
-          return { payment: updatedPay, receiptDocument, idempotentReplay: false };
+          return { payment: updatedPay, receiptDocument, allocations: autoAllocations, idempotentReplay: false };
         };
 
         if (!deps.db && idempotencyKey) {

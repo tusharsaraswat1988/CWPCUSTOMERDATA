@@ -33,6 +33,7 @@ export function RecordCashPaymentDialog({
   const queryClient = useQueryClient();
   const toast = useToast();
   const canRecord = hasPermission('finance.payment.record');
+  const canVerify = hasPermission('finance.payment.verify');
   const canViewAccounts = hasPermission('finance.ar.view') || canRecord;
 
   const [receivedBy, setReceivedBy] = useState('office'); // 'office' | 'staff'
@@ -152,12 +153,17 @@ export function RecordCashPaymentDialog({
       }),
     onSuccess: (res) => {
       const isStaff = receivedBy === 'staff' && Boolean(form.collectedByStaffId);
+      const isConfirmed = String(res?.payment?.verification_status || '').toLowerCase() === 'confirmed';
       toast.success(
         isStaff
           ? `Recorded ${res?.payment?.receipt_number || ''} under Staff Pending Handover.`
+          : isConfirmed
+          ? `Payment recorded and confirmed (${res?.payment?.receipt_number || 'receipt generated'}).`
           : `Payment recorded (${res?.payment?.receipt_number || 'receipt generated'}). Pending finance verification.`
       );
       queryClient.invalidateQueries({ queryKey: ['customer-finance-summary', customerId] });
+      queryClient.invalidateQueries({ queryKey: ['customer-profile', customerId] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-customer-dues', customerId] });
       queryClient.invalidateQueries({ queryKey: ['bookings'] });
       queryClient.invalidateQueries({ queryKey: ['finance'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-payments'] });
@@ -207,6 +213,7 @@ export function RecordCashPaymentDialog({
       receivingAccountId: isStaff ? null : (form.receivingAccountId || null),
       collectedByStaffId: isStaff ? form.collectedByStaffId : null,
       staffCollectionChannel: isStaff ? form.staffCollectionChannel : null,
+      confirmImmediately: !isStaff && canVerify,
       paymentDate: form.paymentDate || formatIstDate(),
       referenceNo: form.referenceNo.trim() || undefined,
       notes: form.notes.trim() || undefined,
@@ -430,7 +437,13 @@ export function RecordCashPaymentDialog({
           />
 
           <p className="text-[11px] text-slate-500 border-t border-slate-200 pt-2">
-            Saved to Finance <strong>Verify Queue</strong> as <strong>Pending Verification</strong> with an automatic receipt number.
+            {receivedBy === 'staff' ? (
+              <>Saved under <strong>Pending Verification</strong> until staff handover is confirmed in Finance <strong>Verify Queue</strong>.</>
+            ) : canVerify ? (
+              <>Auto-confirmed immediately with an automatic receipt number and ledger entry.</>
+            ) : (
+              <>Saved to Finance <strong>Verify Queue</strong> as <strong>Pending Verification</strong> with an automatic receipt number.</>
+            )}
           </p>
         </form>
       )}

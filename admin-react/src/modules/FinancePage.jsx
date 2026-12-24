@@ -100,6 +100,7 @@ export default function FinancePage() {
   const toast = useToast();
 
   const canRecordPayment = hasPermission('finance.payment.record');
+  const canVerifyPayment = hasPermission('finance.payment.verify');
   const canReverseAllocation = hasPermission('finance.allocation.reverse');
   const canReversePayment = hasPermission('finance.payment.reverse');
   const canApproveRefund = hasPermission('finance.refund.approve');
@@ -442,6 +443,7 @@ export default function FinancePage() {
         method: 'POST',
         body: {
           customerId: recordForm.customerId.trim(),
+          bookingId: recordForm.bookingId || undefined,
           businessUnitId: recordForm.businessUnitId || (businessUnitId !== 'all' ? businessUnitId : ''),
           amount: amt,
           paymentDate: recordForm.paymentDate || extractIstDate(new Date()),
@@ -449,6 +451,7 @@ export default function FinancePage() {
           receivingAccountId: isStaff ? null : (recordForm.receivingAccountId || null),
           collectedByStaffId: isStaff ? recordForm.collectedByStaffId : null,
           staffCollectionChannel: isStaff ? recordForm.staffCollectionChannel : null,
+          confirmImmediately: !isStaff && canVerifyPayment,
           referenceNo: refVal,
           referenceNumber: refVal,
           notes: recordForm.notes.trim() || null,
@@ -457,11 +460,15 @@ export default function FinancePage() {
         },
       });
     },
-    onSuccess: () => {
+    onSuccess: (res) => {
+      const isStaff = receivedBy === 'staff' && Boolean(recordForm.collectedByStaffId);
+      const isConfirmed = String(res?.payment?.verification_status || '').toLowerCase() === 'confirmed';
       toast.success(
-        receivedBy === 'staff' && recordForm.collectedByStaffId
+        isStaff
           ? 'Payment recorded under Staff Pending Handover.'
-          : 'Manual payment recorded.'
+          : isConfirmed
+          ? 'Payment recorded and confirmed.'
+          : 'Manual payment recorded (pending verification).'
       );
       setRecordIdempKey(`fin-pay-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
       setSelectedRecordCustomer(null);
@@ -487,6 +494,9 @@ export default function FinancePage() {
       queryClient.invalidateQueries({ queryKey: ['admin-finance-receivables'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-reconcile'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-audit-logs'] });
+      queryClient.invalidateQueries({ queryKey: ['customer-finance-summary'] });
+      queryClient.invalidateQueries({ queryKey: ['customer-profile'] });
+      queryClient.invalidateQueries({ queryKey: ['bookings'] });
     },
     onError: (err) => toast.error(err.message || 'Failed to record payment.'),
   });
@@ -522,6 +532,9 @@ export default function FinancePage() {
       queryClient.invalidateQueries({ queryKey: ['billing-v23-docs'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-customer-dues'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-audit-logs'] });
+      queryClient.invalidateQueries({ queryKey: ['customer-finance-summary'] });
+      queryClient.invalidateQueries({ queryKey: ['customer-profile'] });
+      queryClient.invalidateQueries({ queryKey: ['bookings'] });
       if (selectedPaymentId) {
         queryClient.invalidateQueries({ queryKey: ['admin-finance-payment-detail', selectedPaymentId] });
       }
@@ -616,6 +629,9 @@ export default function FinancePage() {
       queryClient.invalidateQueries({ queryKey: ['admin-finance-reconcile'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-customer-dues'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-audit-logs'] });
+      queryClient.invalidateQueries({ queryKey: ['customer-finance-summary'] });
+      queryClient.invalidateQueries({ queryKey: ['customer-profile'] });
+      queryClient.invalidateQueries({ queryKey: ['bookings'] });
     },
     onError: (err) => toast.error(err.message || 'Allocation failed.'),
   });
@@ -638,6 +654,9 @@ export default function FinancePage() {
       queryClient.invalidateQueries({ queryKey: ['admin-finance-reconcile'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-customer-dues'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-audit-logs'] });
+      queryClient.invalidateQueries({ queryKey: ['customer-finance-summary'] });
+      queryClient.invalidateQueries({ queryKey: ['customer-profile'] });
+      queryClient.invalidateQueries({ queryKey: ['bookings'] });
     },
     onError: (err) => toast.error(err.message || 'Allocation reversal failed.'),
   });
