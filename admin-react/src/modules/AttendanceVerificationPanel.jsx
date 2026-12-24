@@ -142,27 +142,36 @@ function mapsUrlFor(lat, lng) {
   return `https://www.google.com/maps?q=${encodeURIComponent(`${lat},${lng}`)}`;
 }
 
+function shortNoteLabel(note) {
+  const raw = String(note || '').trim();
+  if (!raw) return null;
+  if (/shift not configured/i.test(raw)) return { label: 'No shift configured', isException: true, full: raw };
+  if (/conflict:/i.test(raw)) return { label: 'Calendar conflict', isException: true, full: raw };
+  return { label: raw, isException: false, full: raw };
+}
+
 function PunchCell({ punch, type, record, onOpenPhoto, onInspect }) {
   const isCheckOut = type === 'checkout';
   if (!punch.at) {
     if (isCheckOut && record.checkin.at) {
       return (
-        <div className="space-y-1">
-          <StatusBadge label="Pending check-out" tone="warning" dot />
-          <div className="text-[11px] text-slate-500">Checked in, awaiting out</div>
-        </div>
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-amber-700 bg-amber-50/80 border border-amber-200/70 rounded-md px-2 py-1 whitespace-nowrap">
+          <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
+          Awaiting check-out
+        </span>
       );
     }
-    return <span className="text-xs text-slate-400 italic">{isCheckOut ? 'Not checked out' : 'Not checked in'}</span>;
+    return <span className="text-[11px] text-slate-400">—</span>;
   }
 
   const gf = getGeofenceMeta(punch.geofenceStatus);
   const distText = formatDistance(punch.distanceMeters);
   const mapUrl = mapsUrlFor(punch.lat, punch.lng);
   const clock = formatIstClock(punch.at);
+  const gfPillLabel = distText ? `${gf.label} · ${distText}` : gf.label;
 
   return (
-    <div className="flex items-start gap-2.5 min-w-[200px]">
+    <div className="flex items-center gap-2.5">
       {punch.photoUrl ? (
         <button
           type="button"
@@ -170,7 +179,7 @@ function PunchCell({ punch, type, record, onOpenPhoto, onInspect }) {
             e.stopPropagation();
             onOpenPhoto({ record, punch, type });
           }}
-          className="group relative w-10 h-10 rounded-lg overflow-hidden border border-slate-200 bg-slate-100 shrink-0 focus:outline-none focus:ring-2 focus:ring-sky-500"
+          className="group relative w-9 h-9 rounded-lg overflow-hidden border border-slate-200/90 bg-slate-100 shrink-0 focus:outline-none focus:ring-2 focus:ring-sky-500"
           title={`View ${isCheckOut ? 'Check-Out' : 'Check-In'} photo`}
         >
           <img
@@ -178,8 +187,8 @@ function PunchCell({ punch, type, record, onOpenPhoto, onInspect }) {
             alt={`${record.staffName || 'Staff'} ${isCheckOut ? 'check-out' : 'check-in'}`}
             className="w-full h-full object-cover group-hover:scale-105 transition-transform"
           />
-          <span className="absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/35 flex items-center justify-center transition-colors">
-            <AppIcon name="visibility" size={16} className="text-white opacity-0 group-hover:opacity-100 transition-opacity" />
+          <span className="absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/40 flex items-center justify-center transition-colors">
+            <AppIcon name="visibility" size={14} className="text-white opacity-0 group-hover:opacity-100 transition-opacity" />
           </span>
         </button>
       ) : (
@@ -189,76 +198,55 @@ function PunchCell({ punch, type, record, onOpenPhoto, onInspect }) {
             e.stopPropagation();
             onInspect(record);
           }}
-          className="w-10 h-10 rounded-lg border border-dashed border-slate-200 bg-slate-50 flex items-center justify-center text-slate-300 shrink-0 hover:border-slate-300"
+          className="w-9 h-9 rounded-lg border border-dashed border-slate-200 bg-slate-50 flex items-center justify-center text-slate-300 shrink-0 hover:border-slate-300"
           title="No photo captured"
         >
-          <AppIcon name="visibility_off" size={16} />
+          <AppIcon name="visibility_off" size={14} />
         </button>
       )}
 
       <div className="min-w-0 space-y-1">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-xs font-semibold text-slate-900 font-mono tabular-nums">
+        <div className="flex items-center gap-1.5 whitespace-nowrap">
+          <span className="text-xs font-semibold text-slate-900 tabular-nums">
             {clock || formatIstDateTime(punch.at)}
           </span>
           {!isCheckOut && record.isLate ? (
-            <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 text-[10px] font-medium whitespace-nowrap">
+            <span className="text-[10px] font-semibold text-amber-700">
               +{record.lateMinutes}m late
             </span>
           ) : null}
           {isCheckOut && record.isEarlyDeparture ? (
-            <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 text-[10px] font-medium whitespace-nowrap">
+            <span className="text-[10px] font-semibold text-amber-700">
               -{record.earlyDepartureMinutes}m early
             </span>
           ) : null}
           {isCheckOut && record.workedHours > 0 ? (
-            <span className="text-[10px] font-medium text-slate-500 font-mono">
-              {formatDuration(record.workedHours)}
+            <span className="text-[10px] text-slate-400 tabular-nums">
+              · {formatDuration(record.workedHours)}
             </span>
           ) : null}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          <StatusBadge label={gf.label} tone={gf.tone} />
-          {distText ? (
-            <span className="text-[11px] text-slate-600 font-mono" title="Distance from geofence center">
-              {distText}
-            </span>
-          ) : null}
+        <div className="flex items-center gap-1.5 whitespace-nowrap">
+          <StatusBadge label={gfPillLabel} tone={gf.tone} className="text-[10px] px-1.5 py-0.5" />
           {mapUrl ? (
             <a
               href={mapUrl}
               target="_blank"
               rel="noopener noreferrer"
               onClick={(e) => e.stopPropagation()}
-              className="inline-flex items-center gap-0.5 text-[11px] font-medium text-sky-700 hover:text-sky-900 hover:underline whitespace-nowrap"
-              title={`Open ${isCheckOut ? 'check-out' : 'check-in'} GPS pin in Google Maps`}
+              className="inline-flex items-center justify-center w-5 h-5 rounded text-slate-400 hover:text-sky-700 hover:bg-sky-50 transition-colors"
+              title={`${punch.locationName ? `${punch.locationName} — ` : ''}Open GPS pin in Google Maps`}
             >
               <AppIcon name="location_on" size={13} />
-              Map
             </a>
           ) : null}
+          {punch.deviceMismatch ? (
+            <span className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 text-[10px] font-medium" title="Punched from a different device">
+              Device!
+            </span>
+          ) : null}
         </div>
-
-        {punch.locationName || punch.deviceMismatch || (isCheckOut && punch.outsideConfirmed) ? (
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
-            {punch.locationName ? (
-              <span className="truncate max-w-[160px]" title={punch.locationName}>
-                {punch.locationName}
-              </span>
-            ) : null}
-            {isCheckOut && punch.outsideConfirmed ? (
-              <span className="px-1 py-0.5 rounded bg-amber-50 text-amber-800 text-[10px] font-medium">
-                Confirmed outside
-              </span>
-            ) : null}
-            {punch.deviceMismatch ? (
-              <span className="px-1 py-0.5 rounded bg-rose-50 text-rose-700 text-[10px] font-medium">
-                New device
-              </span>
-            ) : null}
-          </div>
-        ) : null}
       </div>
     </div>
   );
@@ -432,36 +420,35 @@ export function AttendanceVerificationPanel({
     setActionNote('');
   }
 
+  const isMultiDay = Boolean(attStartDate && attEndDate && attStartDate !== attEndDate);
+
   const columns = [
-    {
-      key: 'date',
-      label: 'Date (IST)',
-      sortValue: (r) => r.attendanceDate,
-      render: (r) => (
-        <div className="whitespace-nowrap">
-          <div className="text-xs font-medium text-slate-900">
-            {formatIstDateDisplay(r.attendanceDate, { compact: true })}
-          </div>
-          {r.shiftName || r.shiftStartTime ? (
-            <div className="text-[11px] text-slate-500 font-mono">
-              {r.shiftName || `${r.shiftStartTime}–${r.shiftEndTime}`}
-            </div>
-          ) : null}
-        </div>
-      ),
-    },
+    ...(isMultiDay
+      ? [
+          {
+            key: 'date',
+            label: 'Date',
+            sortValue: (r) => r.attendanceDate,
+            render: (r) => (
+              <span className="text-xs font-medium text-slate-700 whitespace-nowrap tabular-nums">
+                {formatIstDateDisplay(r.attendanceDate, { compact: true })}
+              </span>
+            ),
+          },
+        ]
+      : []),
     {
       key: 'staff',
       label: 'Staff',
       sortValue: (r) => r.staffName || r.staffCode || r.staffId,
       render: (r) => {
         const displayName = r.staffName || (r.staffCode ? r.staffCode : 'Unnamed Staff');
-        const subMeta = [r.staffCode || (r.staffId ? `${String(r.staffId).slice(0, 8)}…` : ''), r.staffDesignation]
+        const subMeta = [r.staffCode, r.zoneName || r.cityName || r.staffDesignation]
           .filter(Boolean)
           .join(' · ');
         const initials = String(displayName || 'S').trim().slice(0, 2).toUpperCase();
         return (
-          <div className="flex items-center gap-2.5 min-w-[160px]">
+          <div className="flex items-center gap-2.5">
             {r.staffPhotoUrl ? (
               <img
                 src={r.staffPhotoUrl}
@@ -469,18 +456,13 @@ export function AttendanceVerificationPanel({
                 className="w-8 h-8 rounded-full object-cover border border-slate-200 shrink-0"
               />
             ) : (
-              <div className="w-8 h-8 rounded-full bg-slate-100 border border-slate-200 flex items-center justify-center text-[11px] font-bold text-slate-600 shrink-0">
+              <div className="w-8 h-8 rounded-full bg-slate-100 border border-slate-200 flex items-center justify-center text-[11px] font-semibold text-slate-600 shrink-0">
                 {initials}
               </div>
             )}
             <div className="min-w-0">
-              <div className="text-xs font-semibold text-slate-900 truncate">{displayName}</div>
-              <div className="text-[11px] text-slate-500 font-mono truncate">{subMeta || '—'}</div>
-              {r.zoneName || r.cityName ? (
-                <div className="text-[10px] text-slate-400 truncate">
-                  {[r.zoneName, r.cityName].filter(Boolean).join(', ')}
-                </div>
-              ) : null}
+              <div className="text-xs font-semibold text-slate-900 truncate leading-tight">{displayName}</div>
+              <div className="text-[11px] text-slate-500 truncate mt-0.5 leading-tight">{subMeta || '—'}</div>
             </div>
           </div>
         );
@@ -520,26 +502,26 @@ export function AttendanceVerificationPanel({
       sortValue: (r) => `${r.status}-${r.verificationStatus}`,
       render: (r) => {
         const ver = String(r.verificationStatus || '').toLowerCase();
-        const isConfigException = String(r.adminNote || '').toLowerCase().includes('configuration exception');
+        const noteInfo = shortNoteLabel(r.adminNote);
         return (
-          <div className="space-y-1 min-w-[140px]">
-            <div className="flex flex-wrap items-center gap-1">
+          <div className="space-y-1">
+            <div className="flex items-center gap-1.5 whitespace-nowrap">
               <StatusBadge label={formatStatusLabel(r.status)} tone={attendanceTone(r.status)} dot />
               <StatusBadge label={formatStatusLabel(ver || 'pending')} tone={attendanceTone(ver)} />
             </div>
             {ver === 'rejected' && (r.adminNote || r.verifiedBy) ? (
-              <div className="text-[11px] text-rose-700 leading-snug">
-                {r.verifiedBy ? <span className="font-semibold">By {r.verifiedBy}: </span> : null}
-                <span>{r.adminNote || 'Rejected'}</span>
+              <div className="text-[10px] text-rose-700 truncate max-w-[200px]" title={r.adminNote || 'Rejected'}>
+                {r.verifiedBy ? `${r.verifiedBy}: ` : ''}{r.adminNote || 'Rejected'}
               </div>
-            ) : r.adminNote ? (
+            ) : noteInfo ? (
               <div
-                className={`text-[11px] leading-snug flex items-start gap-1 ${
-                  isConfigException ? 'text-amber-700' : 'text-slate-500'
+                className={`text-[10px] inline-flex items-center gap-1 whitespace-nowrap ${
+                  noteInfo.isException ? 'text-amber-700' : 'text-slate-500'
                 }`}
+                title={noteInfo.full}
               >
-                {isConfigException ? <AppIcon name="info" size={13} className="shrink-0 mt-0.5" /> : null}
-                <span>{r.adminNote}</span>
+                {noteInfo.isException ? <AppIcon name="info" size={11} className="shrink-0" /> : null}
+                <span className="truncate max-w-[180px]">{noteInfo.label}</span>
               </div>
             ) : null}
           </div>
@@ -549,12 +531,15 @@ export function AttendanceVerificationPanel({
     {
       key: 'actions',
       label: 'Actions',
+      headerClassName: 'text-right',
+      cellClassName: 'text-right',
       render: (r) => (
-        <div className="flex flex-wrap items-center gap-1.5 whitespace-nowrap">
+        <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
           <Button
             size="sm"
             variant="ghost"
             icon="visibility"
+            title="Inspect attendance evidence"
             onClick={(e) => {
               e.stopPropagation();
               openInspectDrawer(r);
@@ -605,80 +590,76 @@ export function AttendanceVerificationPanel({
   return (
     <div className="space-y-4">
       <Card
-        title="Attendance Records & Verification"
-        subtitle="Separate Check-In and Check-Out punches in IST with photo evidence, geofence matching, and verification controls."
+        title="Attendance"
+        subtitle={
+          isMultiDay
+            ? `${formatIstDateDisplay(attStartDate, { compact: true })} → ${formatIstDateDisplay(attEndDate, { compact: true })} · IST`
+            : `${formatIstDateDisplay(attStartDate)} · IST`
+        }
+        actions={
+          <div className="hidden lg:flex items-center gap-3 text-[11px] text-slate-600">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+              <strong className="text-slate-900 tabular-nums">{stats.checkedIn}</strong> In
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-1.5 h-1.5 rounded-full bg-sky-500" />
+              <strong className="text-slate-900 tabular-nums">{stats.checkedOut}</strong> Out
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+              <strong className="text-slate-900 tabular-nums">{stats.missingOut}</strong> Pending out
+            </span>
+            {stats.geofenceAlerts > 0 ? (
+              <span className="inline-flex items-center gap-1.5 text-rose-700 font-medium">
+                <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+                <strong className="tabular-nums">{stats.geofenceAlerts}</strong> Outside / Alert
+              </span>
+            ) : null}
+          </div>
+        }
       >
-        {/* Summary strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 mb-4">
-          <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2">
-            <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Total Logs</div>
-            <div className="text-base font-bold text-slate-900 font-mono">{stats.total}</div>
+        {/* Clean aligned filter bar */}
+        <div className="flex flex-col sm:flex-row sm:items-end gap-3 mb-4 pb-3 border-b border-slate-100">
+          <div className="sm:w-64 shrink-0">
+            <DateRangePicker
+              label="Date Range (IST)"
+              startDate={attStartDate}
+              endDate={attEndDate}
+              clearable={false}
+              onChange={({ startDate, endDate }) => onDateRangeChange({ startDate, endDate })}
+            />
           </div>
-          <div className="rounded-lg border border-emerald-200/70 bg-emerald-50/50 px-3 py-2">
-            <div className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700">Checked In</div>
-            <div className="text-base font-bold text-emerald-900 font-mono">{stats.checkedIn}</div>
+          <div className="sm:flex-1 min-w-0">
+            <Select
+              label="Staff"
+              value={attStaffId}
+              onChange={(e) => onStaffIdChange(e.target.value)}
+              options={[
+                { value: 'all', label: 'All staff' },
+                ...staffRows.map((s) => ({
+                  value: s.staffCode || s.id,
+                  label: `${s.name} (${s.staffCode || s.id})`,
+                })),
+              ]}
+            />
           </div>
-          <div className="rounded-lg border border-sky-200/70 bg-sky-50/50 px-3 py-2">
-            <div className="text-[10px] font-semibold uppercase tracking-wide text-sky-700">Checked Out</div>
-            <div className="text-base font-bold text-sky-900 font-mono">{stats.checkedOut}</div>
+          <div className="sm:flex-1 min-w-0">
+            <Select
+              label="Filter"
+              value={attGeofence}
+              onChange={(e) => onGeofenceChange(e.target.value)}
+              options={[
+                { value: 'all', label: 'All records' },
+                { value: 'inside', label: 'Inside geofence' },
+                { value: 'outside', label: 'Outside geofence' },
+                { value: 'issue', label: 'Location alerts' },
+                { value: 'not_configured', label: 'Geofence not configured' },
+                { value: 'missing_checkout', label: 'Awaiting check-out' },
+                { value: 'device_mismatch', label: 'Device mismatch' },
+              ]}
+            />
           </div>
-          <div className="rounded-lg border border-amber-200/70 bg-amber-50/50 px-3 py-2">
-            <div className="text-[10px] font-semibold uppercase tracking-wide text-amber-700">Pending Out</div>
-            <div className="text-base font-bold text-amber-900 font-mono">{stats.missingOut}</div>
-          </div>
-          <div className={`rounded-lg border px-3 py-2 ${stats.geofenceAlerts > 0 ? 'border-rose-200 bg-rose-50/60' : 'border-slate-200 bg-slate-50/70'}`}>
-            <div className={`text-[10px] font-semibold uppercase tracking-wide ${stats.geofenceAlerts > 0 ? 'text-rose-700' : 'text-slate-500'}`}>
-              Location Alerts
-            </div>
-            <div className={`text-base font-bold font-mono ${stats.geofenceAlerts > 0 ? 'text-rose-900' : 'text-slate-900'}`}>
-              {stats.geofenceAlerts}
-            </div>
-          </div>
-          <div className={`rounded-lg border px-3 py-2 ${stats.pendingReview > 0 ? 'border-amber-200 bg-amber-50/50' : 'border-slate-200 bg-slate-50/70'}`}>
-            <div className={`text-[10px] font-semibold uppercase tracking-wide ${stats.pendingReview > 0 ? 'text-amber-700' : 'text-slate-500'}`}>
-              Pending Review
-            </div>
-            <div className={`text-base font-bold font-mono ${stats.pendingReview > 0 ? 'text-amber-900' : 'text-slate-900'}`}>
-              {stats.pendingReview}
-            </div>
-          </div>
-        </div>
-
-        {/* Filters */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 mb-4">
-          <DateRangePicker
-            label="Date Range (IST)"
-            startDate={attStartDate}
-            endDate={attEndDate}
-            clearable={false}
-            onChange={({ startDate, endDate }) => onDateRangeChange({ startDate, endDate })}
-          />
-          <Select
-            label="Staff"
-            value={attStaffId}
-            onChange={(e) => onStaffIdChange(e.target.value)}
-            options={[
-              { value: 'all', label: 'All staff' },
-              ...staffRows.map((s) => ({
-                value: s.staffCode || s.id,
-                label: `${s.name} (${s.staffCode || s.id})`,
-              })),
-            ]}
-          />
-          <Select
-            label="Location / Exception"
-            value={attGeofence}
-            onChange={(e) => onGeofenceChange(e.target.value)}
-            options={[
-              { value: 'all', label: 'All records' },
-              { value: 'inside', label: 'Inside geofence' },
-              { value: 'outside', label: 'Outside geofence' },
-              { value: 'issue', label: 'All location alerts' },
-              { value: 'not_configured', label: 'Geofence not configured' },
-              { value: 'missing_checkout', label: 'Pending check-out' },
-              { value: 'device_mismatch', label: 'Device mismatch' },
-            ]}
-          />
         </div>
 
         <DataTable
