@@ -40,6 +40,8 @@ import {
   PersistenceStatusPill,
 } from '../components/OperationalStatePanel';
 import { EntitlementHistoryModal } from '../components/EntitlementHistoryModal';
+import { EntitlementAssignDialog } from '../components/EntitlementAssignDialog';
+import { MatchedCustomerBookingCard } from '../components/MatchedCustomerBookingCard';
 import { CompactKpiStrip } from '../components/CompactKpiStrip';
 import { StaffCalendarView } from '../components/StaffCalendarView';
 import { NewBookingModal } from '../components/NewBookingModal';
@@ -171,6 +173,7 @@ export default function BookingsPage() {
 
   const canManageBookings = hasPermission('ops.bookings.manage');
   const canReadCustomers = hasPermission('crm.customers.read');
+  const canViewContracts = hasPermission('ops.contracts.read') || canManageBookings;
   const canViewFinance = hasPermission('finance.ar.view');
   const canAssignWork = hasPermission('workforce.operations.assign') || canManageBookings;
   const canManageCalendar = hasPermission('org.zone.manage') || canManageBookings;
@@ -227,6 +230,15 @@ export default function BookingsPage() {
   const [assignStaffId, setAssignStaffId] = useState('');
   const [rescheduleTarget, setRescheduleTarget] = useState(null);
   const [rescheduleForm, setRescheduleForm] = useState({ scheduledDate: formatIstDate(), scheduledTime: '', staffId: '', reason: '' });
+  const [assignEntModal, setAssignEntModal] = useState({
+    open: false,
+    customerId: '',
+    customerName: '',
+    account: null,
+    addresses: [],
+    vehicles: [],
+    solars: [],
+  });
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -1279,80 +1291,42 @@ export default function BookingsPage() {
       matchingCustomers.length > 0 &&
       (activeTab === 'bookings' ? filteredOneTimeBookings.length === 0 : filteredPlans.length === 0) ? (
         <div className="rounded-md border border-emerald-200 bg-emerald-50/60 px-3 py-2.5 space-y-2 text-xs">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-semibold text-emerald-950 inline-flex items-center gap-1.5">
               <AppIcon name="person_search" size={16} className="text-emerald-700" />
               Matching Customer{matchingCustomers.length === 1 ? '' : 's'} Found ({matchingCustomers.length})
             </span>
-            <span className="text-[11px] text-emerald-800">Assign a package/booking or open an existing plan</span>
+            <span className="text-[11px] text-emerald-800">
+              Use existing wash credits below to assign a service, or sell a new package / one-time booking
+            </span>
           </div>
           <div className="divide-y divide-emerald-100 rounded-md border border-emerald-200/80 bg-white">
-            {matchingCustomers.map((c) => {
-              const name = c.customerName || c.name || c.full_name || 'Customer';
-              const phone = c.phone || c.customerNumber || '—';
-              const code = c.customerCode || c.customer_code || '';
-              const veh = getCustomerVehiclesText(c);
-              const custBookings = bookingsByCustomerId.get(String(c.id)) || [];
-              const custPlans = custBookings.filter((b) => getBookingType(b) === 'package');
-              const activePlan = custPlans.find((b) => String(b.status || '').toLowerCase() === 'active') || custPlans[0] || null;
-              return (
-                <div key={c.id} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="font-semibold text-slate-900 truncate">
-                      {name} {code ? <span className="text-[11px] font-normal text-slate-500">({code})</span> : null}
-                    </p>
-                    <p className="text-[11px] text-slate-600">
-                      {phone}{veh ? ` · ${veh}` : ''} ·{' '}
-                      {custPlans.length > 0 ? `${custPlans.length} plan${custPlans.length === 1 ? '' : 's'}` : 'No package yet'}
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {activePlan ? (
-                      <Button
-                        size="xs"
-                        variant="primary"
-                        icon="event"
-                        onClick={() => {
-                          setActiveTab('plans');
-                          setSelectedBooking(activePlan);
-                        }}
-                      >
-                        Open Plan
-                      </Button>
-                    ) : null}
-                    {canManageBookings ? (
-                      <>
-                        <Button
-                          size="xs"
-                          variant={activePlan ? 'secondary' : 'primary'}
-                          icon="inventory_2"
-                          onClick={() =>
-                            setNewBookingState({ open: true, flow: 'package', customerId: c.id, date: '', time: '', staffId: '' })
-                          }
-                        >
-                          Assign Package
-                        </Button>
-                        <Button
-                          size="xs"
-                          variant="secondary"
-                          icon="add"
-                          onClick={() =>
-                            setNewBookingState({ open: true, flow: 'one_time', customerId: c.id, date: '', time: '', staffId: '' })
-                          }
-                        >
-                          New Booking
-                        </Button>
-                      </>
-                    ) : null}
-                    <Link href={`/customers?customerId=${encodeURIComponent(c.id)}&tab=plans`}>
-                      <Button size="xs" variant="ghost" icon="open_in_new">
-                        Profile
-                      </Button>
-                    </Link>
-                  </div>
-                </div>
-              );
-            })}
+            {matchingCustomers.map((c) => (
+              <MatchedCustomerBookingCard
+                key={c.id}
+                customer={c}
+                bookings={bookingsByCustomerId.get(String(c.id)) || []}
+                allScopedBookings={scopedBookings}
+                canManageBookings={canManageBookings}
+                canReadCustomers={canReadCustomers}
+                canViewContracts={canViewContracts}
+                onAssignEntitlement={(payload) => setAssignEntModal({ open: true, ...payload })}
+                onOpenBookingPlan={(booking) => {
+                  setActiveTab(getBookingType(booking) === 'package' ? 'plans' : 'bookings');
+                  setSelectedBooking(booking);
+                }}
+                onScheduleBooking={(booking) => {
+                  setActiveTab(getBookingType(booking) === 'package' ? 'plans' : 'bookings');
+                  openScheduleModal(booking);
+                }}
+                onSellNewPackage={(customerId) =>
+                  setNewBookingState({ open: true, flow: 'package', customerId, date: '', time: '', staffId: '' })
+                }
+                onNewOneTimeBooking={(customerId) =>
+                  setNewBookingState({ open: true, flow: 'one_time', customerId, date: '', time: '', staffId: '' })
+                }
+              />
+            ))}
           </div>
         </div>
       ) : null}
@@ -2011,6 +1985,34 @@ export default function BookingsPage() {
         bookingId={historyModalTarget?.bookingId}
         consumable={historyModalTarget?.consumable}
         onClose={() => setHistoryModalTarget(null)}
+      />
+
+      <EntitlementAssignDialog
+        open={assignEntModal.open}
+        customerId={assignEntModal.customerId}
+        customerName={assignEntModal.customerName}
+        account={assignEntModal.account}
+        addresses={assignEntModal.addresses}
+        vehicles={assignEntModal.vehicles}
+        solars={assignEntModal.solars}
+        onClose={() =>
+          setAssignEntModal({
+            open: false,
+            customerId: '',
+            customerName: '',
+            account: null,
+            addresses: [],
+            vehicles: [],
+            solars: [],
+          })
+        }
+        onAssigned={() => {
+          queryClient.invalidateQueries({ queryKey: ['bookings'] });
+          queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
+          queryClient.invalidateQueries({ queryKey: ['unified-calendar-events'] });
+          queryClient.invalidateQueries({ queryKey: ['customer-entitlements-lookup', assignEntModal.customerId] });
+          queryClient.invalidateQueries({ queryKey: ['customer-profile', assignEntModal.customerId] });
+        }}
       />
     </div>
   );
