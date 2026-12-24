@@ -225,11 +225,6 @@ function buildActionPolicyMap() {
     readOnly: false,
     requiredPermissions: ['ops.bookings.manage', 'ops.contracts.manage']
   });
-  register(['generateDccDailyJobs'], {
-    actor: 'admin',
-    readOnly: false,
-    requiredPermissions: ['ops.routes.manage', 'ops.bookings.manage']
-  });
   register(['verifySpecialJob', 'reopenSpecialJob'], {
     actor: 'admin',
     readOnly: false,

@@ -2,12 +2,14 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'wouter';
 import { useAuth } from '../lib/authContext';
-import { restRequest } from '../lib/apiClient';
+import { restRequest, formatIstDate } from '../lib/apiClient';
+import { formatIstDateDisplay } from '../lib/dateTime';
 import { useOpsRoutesQueries } from '../lib/useOpsRoutesQueries';
 import {
   Button,
   Card,
   DataTable,
+  DatePicker,
   Dialog,
   Input,
   KpiCard,
@@ -28,6 +30,7 @@ export default function RoutesPage() {
   const toast = useToast();
 
   const canManageRoutes = hasPermission('ops.routes.manage');
+  const canSubstitute = hasPermission('workforce.operations.substitute') || canManageRoutes;
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all'); // all | active | inactive
@@ -41,6 +44,15 @@ export default function RoutesPage() {
     area: '',
     staffId: '',
     isActive: true,
+  });
+
+  const [coverModalOpen, setCoverModalOpen] = useState(false);
+  const [coverForm, setCoverForm] = useState({
+    routeId: '',
+    coverStaffId: '',
+    startDate: formatIstDate(),
+    endDate: formatIstDate(),
+    reason: '',
   });
 
   const {
@@ -61,6 +73,13 @@ export default function RoutesPage() {
     queryFn: () => restRequest('/api/v1/workforce/staff?status=active'),
     staleTime: 120_000,
   });
+
+  const tempCoversQuery = useQuery({
+    queryKey: ['route-temp-assignments'],
+    queryFn: () => restRequest('/api/v1/ops/routes/temp-assignments?activeOnly=true'),
+    staleTime: 30_000,
+  });
+  const tempCovers = Array.isArray(tempCoversQuery.data?.assignments) ? tempCoversQuery.data.assignments : [];
 
   const staffList = staffQuery.data?.staff || staffQuery.data?.staffList || [];
   const dccStaffOptions = useMemo(
@@ -195,6 +214,31 @@ export default function RoutesPage() {
     onError: (err) => toast.error(err?.message || 'Failed to add stop to route'),
   });
 
+  const createTempCoverMutation = useMutation({
+    mutationFn: (body) => restRequest('/api/v1/ops/routes/temp-assignments', { method: 'POST', body }),
+    onSuccess: () => {
+      toast.success('Temporary route cover created.');
+      queryClient.invalidateQueries({ queryKey: ['route-temp-assignments'] });
+      invalidateRouteData();
+      setCoverModalOpen(false);
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to assign route cover'),
+  });
+
+  const endTempCoverMutation = useMutation({
+    mutationFn: (body) =>
+      restRequest(`/api/v1/ops/routes/temp-assignments/${encodeURIComponent(body.assignmentId || body.id)}/end`, {
+        method: 'POST',
+        body,
+      }),
+    onSuccess: () => {
+      toast.success('Temporary route cover ended.');
+      queryClient.invalidateQueries({ queryKey: ['route-temp-assignments'] });
+      invalidateRouteData();
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to end route cover'),
+  });
+
   const openCreateModal = () => {
     setEditingRoute(null);
     setRouteForm({ name: '', area: '', staffId: '', isActive: true });
@@ -294,11 +338,30 @@ export default function RoutesPage() {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          <Link href="/operations?tab=routes">
-            <Button variant="secondary" size="sm" icon="swap_horiz">
-              Manage Temporary Cover →
+          <Link href="/operations">
+            <Button variant="secondary" size="sm" icon="engineering">
+              Daily Operations →
             </Button>
           </Link>
+          {canSubstitute ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="swap_horiz"
+              onClick={() => {
+                setCoverForm({
+                  routeId: selectedRoute?.id || activeRoutes[0]?.id || '',
+                  coverStaffId: '',
+                  startDate: formatIstDate(),
+                  endDate: formatIstDate(),
+                  reason: '',
+                });
+                setCoverModalOpen(true);
+              }}
+            >
+              Assign Temp Cover
+            </Button>
+          ) : null}
           <Button
             variant="secondary"
             size="sm"
@@ -702,6 +765,145 @@ export default function RoutesPage() {
           emptyDescription="Every active DCC vehicle is currently assigned to a route stop."
         />
       </Card>
+
+      {/* Active Temporary Route Cover (Authoritative Owner) */}
+      <Card
+        title={`Active Temporary Route Cover (${tempCovers.length})`}
+        subtitle="Temporarily assigns substitute DCC staff without altering permanent route ownership."
+        actions={
+          canSubstitute ? (
+            <Button
+              size="sm"
+              variant="primary"
+              icon="swap_horiz"
+              onClick={() => {
+                setCoverForm({
+                  routeId: selectedRoute?.id || activeRoutes[0]?.id || '',
+                  coverStaffId: '',
+                  startDate: formatIstDate(),
+                  endDate: formatIstDate(),
+                  reason: '',
+                });
+                setCoverModalOpen(true);
+              }}
+            >
+              Assign Temp Cover
+            </Button>
+          ) : null
+        }
+      >
+        <DataTable
+          columns={[
+            {
+              key: 'route',
+              label: 'Route',
+              render: (a) => <span className="font-semibold text-slate-900">{a.route_name || routes.find((r) => r.id === a.route_id)?.name || 'Route'}</span>,
+            },
+            {
+              key: 'cover',
+              label: 'Cover Staff',
+              render: (a) => (
+                <div>
+                  <p className="font-semibold text-slate-900">{a.cover_staff_name}</p>
+                  <p className="text-xs text-slate-500">Replacing {a.original_staff_name || 'Unassigned'}</p>
+                </div>
+              ),
+            },
+            {
+              key: 'dates',
+              label: 'Dates (IST)',
+              render: (a) => (
+                <span className="text-xs">
+                  {formatIstDateDisplay(a.start_date, { compact: true })} → {formatIstDateDisplay(a.end_date, { compact: true })}
+                </span>
+              ),
+            },
+            {
+              key: 'reason',
+              label: 'Reason',
+              render: (a) => <span className="text-xs text-slate-600">{a.reason || '—'}</span>,
+            },
+            {
+              key: 'end',
+              label: 'Action',
+              render: (a) =>
+                canSubstitute ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    loading={endTempCoverMutation.isPending}
+                    onClick={() => endTempCoverMutation.mutate({ assignmentId: a.id })}
+                  >
+                    End Cover
+                  </Button>
+                ) : null,
+            },
+          ]}
+          rows={tempCovers}
+          loading={tempCoversQuery.isLoading}
+          emptyTitle="No active temporary route cover"
+          emptyDescription="Assign temporary cover here whenever a primary cleaner is on leave."
+        />
+      </Card>
+
+      {/* Assign Temporary Route Cover Dialog */}
+      <Dialog
+        open={coverModalOpen}
+        onClose={() => setCoverModalOpen(false)}
+        title="Assign Temporary Route Cover"
+        subtitle="Automatically covers pending DCC daily jobs on matching dates."
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setCoverModalOpen(false)}>Cancel</Button>
+            <Button
+              variant="primary"
+              loading={createTempCoverMutation.isPending}
+              onClick={() => {
+                if (!coverForm.routeId || !coverForm.coverStaffId) return toast.error('Route and cover staff are required.');
+                createTempCoverMutation.mutate(coverForm);
+              }}
+            >
+              Save Route Cover
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          <Select
+            label="DCC Route"
+            value={coverForm.routeId}
+            options={[{ value: '', label: 'Select route…' }, ...activeRoutes.map((r) => ({ value: r.id, label: r.name }))]}
+            onChange={(e) => setCoverForm((f) => ({ ...f, routeId: e.target.value }))}
+          />
+          <Select
+            label="Cover Staff (DCC-Capable)"
+            value={coverForm.coverStaffId}
+            options={dccStaffOptions.filter((o) => o.value !== '')}
+            onChange={(e) => setCoverForm((f) => ({ ...f, coverStaffId: e.target.value }))}
+          />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <DatePicker
+              label="Start Date (IST)"
+              value={coverForm.startDate}
+              clearable={false}
+              onChange={(val) => setCoverForm((f) => ({ ...f, startDate: val }))}
+            />
+            <DatePicker
+              label="End Date (IST)"
+              value={coverForm.endDate}
+              minDate={coverForm.startDate}
+              clearable={false}
+              onChange={(val) => setCoverForm((f) => ({ ...f, endDate: val }))}
+            />
+          </div>
+          <Input
+            label="Reason"
+            placeholder="e.g., Primary cleaner on leave"
+            value={coverForm.reason}
+            onChange={(e) => setCoverForm((f) => ({ ...f, reason: e.target.value }))}
+          />
+        </div>
+      </Dialog>
 
       {/* Create / Edit Route Dialog */}
       <Dialog

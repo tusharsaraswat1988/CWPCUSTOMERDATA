@@ -415,9 +415,9 @@ async function run() {
 
     const opsRouterSrc = fs.readFileSync(path.join(ROOT, 'routes/v1/opsRouter.js'), 'utf8');
     assert.ok(
-      opsRouterSrc.includes("subPath === '/dcc/daily-jobs/generate'") &&
+      !opsRouterSrc.includes("subPath === '/dcc/daily-jobs/generate'") &&
       opsRouterSrc.includes("assertPermission(scope, 'ops.routes.manage')"),
-      'Canonical /api/v1/ops/dcc/daily-jobs/generate must enforce ops.routes.manage permission'
+      'Retired /api/v1/ops/dcc/daily-jobs/generate must remain removed while opsRouter enforces ops.routes.manage'
     );
 
     const adminSvcSrc = fs.readFileSync(path.join(ROOT, 'services/adminService.js'), 'utf8');

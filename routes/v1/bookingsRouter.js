@@ -67,15 +67,51 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
         where.push(`b.customer_id = $${params.length}`);
       }
       const categoryFilter = query && query.get('category');
-      if (categoryFilter) {
-        params.push(categoryFilter);
-        where.push(`b.service_category = $${params.length}`);
+      const resolvedCategoryExpr = `
+        CASE
+          WHEN b.asset_type = 'solar' THEN 'solar'
+          WHEN EXISTS (
+            SELECT 1 FROM public.package_items pi2
+            JOIN public.services s2 ON pi2.service_id = s2.id
+            WHERE pi2.package_id = b.package_id
+              AND LOWER(COALESCE(s2.category, '')) IN ('dcc', 'daily_car_cleaning')
+          ) THEN 'dcc'
+          WHEN EXISTS (
+            SELECT 1 FROM public.booking_consumables bc
+            LEFT JOIN public.services s3 ON bc.service_id = s3.id
+            WHERE bc.booking_id = b.id
+              AND (LOWER(COALESCE(bc.service_category, s3.category, '')) IN ('dcc', 'daily_car_cleaning') OR bc.cadence_mode = 'dcc_recurring')
+          ) THEN 'dcc'
+          WHEN LOWER(COALESCE(svc.category, '')) IN ('dcc', 'daily_car_cleaning') THEN 'dcc'
+          WHEN COALESCE(p.name, '') ILIKE '%Daily Car Cleaning%' OR COALESCE(p.name, '') ~* '\\mdcc\\M' OR COALESCE(svc.name, '') ILIKE '%Daily Car Cleaning%' THEN 'dcc'
+          WHEN b.frequency IN ('daily', 'alternate') THEN 'dcc'
+          WHEN LOWER(COALESCE(svc.category, '')) IN ('car_wash', 'car_washing') THEN 'car_wash'
+          WHEN LOWER(COALESCE(svc.category, '')) IN ('solar', 'solar_cleaning') THEN 'solar'
+          WHEN LOWER(COALESCE(svc.category, '')) IN ('detailing', 'interior_detailing', 'exterior_detailing') THEN 'detailing'
+          ELSE COALESCE(
+            (SELECT CASE LOWER(COALESCE(s2.category, ''))
+               WHEN 'daily_car_cleaning' THEN 'dcc' WHEN 'dcc' THEN 'dcc'
+               WHEN 'car_washing' THEN 'car_wash' WHEN 'car_wash' THEN 'car_wash'
+               WHEN 'solar_cleaning' THEN 'solar' WHEN 'solar' THEN 'solar'
+               WHEN 'interior_detailing' THEN 'detailing' WHEN 'exterior_detailing' THEN 'detailing' WHEN 'detailing' THEN 'detailing'
+               ELSE NULL END
+             FROM public.package_items pi2 JOIN public.services s2 ON pi2.service_id = s2.id
+             WHERE pi2.package_id = b.package_id ORDER BY s2.sort_order ASC, s2.name ASC LIMIT 1),
+            NULL
+          )
+        END`;
+      if (categoryFilter && categoryFilter !== 'all') {
+        const normCat = String(categoryFilter).trim().toLowerCase();
+        params.push(normCat === 'daily_car_cleaning' ? 'dcc' : normCat);
+        where.push(`(${resolvedCategoryExpr}) = $${params.length}`);
       }
       const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
       const countRes = await db.query(
         `SELECT COUNT(*)::int AS total_count
          FROM public.bookings b
          LEFT JOIN public.customers c ON c.id = b.customer_id
+         LEFT JOIN public.packages p ON b.package_id = p.id
+         LEFT JOIN public.services svc ON b.service_id = svc.id
          ${whereSql}`,
         params
       );
@@ -86,6 +122,7 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
                 c.business_unit_id, c.city_id, c.zone_id,
                 p.name AS package_name, p.validity_days AS package_validity_days,
                 svc.name AS service_name, svc.category AS service_category,
+                (${resolvedCategoryExpr}) AS resolved_category,
                 v.registration_no, v.seater_type, v.car_model, v.car_color,
                 si.panel_count, si.kw_load,
                 loc.label AS location_label, loc.address_text,
@@ -187,7 +224,9 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
       const [oh, closures, reservations] = await Promise.all([
         bookingPg.getOperatingHours({ businessUnitId, cityId, zoneId }),
         bookingPg.listClosures({ businessUnitId, cityId, startDate: dateStr, endDate: dateStr }),
-        bookingPg.listSlotReservations({ businessUnitId, cityId, zoneId, slotDate: dateStr })
+        typeof bookingPg.listActiveSlotReservationRows === 'function'
+          ? bookingPg.listActiveSlotReservationRows({ businessUnitId, cityId, zoneId, slotDate: dateStr })
+          : bookingPg.listSlotReservations({ businessUnitId, cityId, zoneId, slotDate: dateStr })
       ]);
       const effectiveOh = operationalCalendarService.resolveEffectiveOperatingConfig(oh);
       const computed = slotCapacityService.computeAvailableSlotsFromDb({

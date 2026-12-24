@@ -170,15 +170,7 @@ async function handleOpsRoute({ method, subPath, query, req, res, authContext, d
     return sendSuccess(res, { assignment });
   }
 
-  // --- DCC Daily Jobs & Reports ---
-  if (method === 'POST' && subPath === '/dcc/daily-jobs/generate') {
-    orgScopeService.assertPermission(scope, 'ops.routes.manage');
-    const body = await readJsonBody(req);
-    const targetDate = body.date || new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
-    const result = await repos.dccDailyJobs.generateDailyJobs(targetDate, actorName);
-    return sendSuccess(res, { ...result, date: targetDate });
-  }
-
+  // --- DCC Daily Reports ---
   if (method === 'GET' && subPath === '/dcc/reports') {
     orgScopeService.assertPermission(scope, 'ops.work.verify');
     const startDate = (query && query.get('startDate')) || null;

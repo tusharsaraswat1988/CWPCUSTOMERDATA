@@ -160,6 +160,63 @@ function toIstYmd(val) {
   return new Date(d.getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
 }
 
+function toMinutesFromTime(val) {
+  if (!val) return null;
+  const m = String(val).trim().match(/^(\d{1,2}):(\d{2})/);
+  if (!m) return null;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (!Number.isFinite(hh) || !Number.isFinite(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+  return hh * 60 + mm;
+}
+
+async function assertNoStaffTimeOverlap(database, {
+  staffId,
+  scheduledDate,
+  scheduledTime,
+  durationMinutes = 60,
+  excludeJobId = null,
+}) {
+  if (!staffId || !scheduledDate || !scheduledTime) return;
+  if (!database || typeof database.isConfigured !== 'function' || !database.isConfigured() || typeof database.query !== 'function') return;
+  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(staffId));
+  if (!isUuid) return;
+  const startMin = toMinutesFromTime(scheduledTime);
+  if (startMin === null) return;
+  const dateYmd = toIstYmd(scheduledDate);
+  if (!dateYmd) return;
+  const dur = Math.max(15, Number(durationMinutes) || 60);
+  const endMin = startMin + dur;
+
+  const existing = await database.query(
+    `SELECT j.id, j.scheduled_time, COALESCE(j.duration_minutes, s.duration_minutes, 60) AS dur_min,
+            c.name AS customer_name, COALESCE(s.name, j.service_category) AS service_label
+     FROM public.service_jobs j
+     LEFT JOIN public.services s ON s.id = j.service_id
+     LEFT JOIN public.customers c ON c.id = j.customer_id
+     WHERE j.assigned_staff_id = $1::uuid
+       AND j.scheduled_date = $2::date
+       AND j.scheduled_time IS NOT NULL
+       AND j.status IN ('scheduled', 'assigned', 'enrolled', 'in_progress')
+       AND ($3::uuid IS NULL OR j.id IS DISTINCT FROM $3::uuid)`,
+    [staffId, dateYmd, excludeJobId || null]
+  );
+
+  for (const row of existing.rows || []) {
+    const rStart = toMinutesFromTime(row.scheduled_time);
+    if (rStart === null) continue;
+    const rEnd = rStart + Math.max(15, Number(row.dur_min) || 60);
+    if (startMin < rEnd && endMin > rStart) {
+      const fmt = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+      throw createHttpError(
+        `Staff member already has an overlapping booking (${row.service_label || 'Service'} for ${row.customer_name || 'customer'} from ${fmt(rStart)}–${fmt(rEnd)} IST).`,
+        409,
+        'STAFF_TIME_CONFLICT'
+      );
+    }
+  }
+}
+
 async function createServiceJob(payload = {}, { actor = 'admin', scope = null, deps = {} } = {}) {
   const database = deps.db || db;
   const r = deps.repos || repos;
@@ -257,6 +314,20 @@ async function createServiceJob(payload = {}, { actor = 'admin', scope = null, d
     }
     initialStatus = 'assigned';
     assignedStaffId = stf.id;
+    if (payload.scheduledTime) {
+      let svcDur = Number(payload.durationMinutes) || 60;
+      const effSvcId = (entAccount && entAccount.service_id) || payload.serviceId || null;
+      if (!payload.durationMinutes && effSvcId && database.isConfigured?.()) {
+        const dRes = await database.query('SELECT duration_minutes FROM public.services WHERE id = $1 LIMIT 1', [effSvcId]).catch(() => ({ rows: [] }));
+        if (dRes.rows[0]?.duration_minutes) svcDur = Number(dRes.rows[0].duration_minutes);
+      }
+      await assertNoStaffTimeOverlap(database, {
+        staffId: assignedStaffId,
+        scheduledDate,
+        scheduledTime: payload.scheduledTime,
+        durationMinutes: svcDur,
+      });
+    }
   }
 
   const locObj = await r.serviceLocations.findById(locId);
@@ -411,6 +482,7 @@ async function listSpecialJobs(filters = {}, { scope = null, deps = {} } = {}) {
 }
 
 async function assignSpecialJob(payload = {}, { actor = 'admin', scope = null, deps = {} } = {}) {
+  const database = deps.db || db;
   const r = deps.repos || repos;
   const admSvc = deps.adminService || adminService;
   const rtSvc = deps.realtimeEventService || realtimeEventService;
@@ -419,6 +491,27 @@ async function assignSpecialJob(payload = {}, { actor = 'admin', scope = null, d
   if (scope && !scope.isSuperadmin && (jd.customerId || jd.customer_id)) {
     const scCust = await r.customers.findById(jd.customerId || jd.customer_id);
     assertRecordScope(scope, scCust);
+  }
+  const targetJobId = jd.jobId || jd.id;
+  const targetStaffId = jd.staffId || jd.toStaffId || jd.newStaffId || null;
+  if (targetJobId && targetStaffId && r.serviceJobs?.findById) {
+    const exJob = await r.serviceJobs.findById(targetJobId).catch(() => null);
+    const effTime = jd.scheduledTime || exJob?.scheduled_time || null;
+    const effDate = jd.scheduledDate || exJob?.scheduled_date || null;
+    if (effTime && effDate) {
+      let resolvedStaffUuid = /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(String(targetStaffId)) ? targetStaffId : null;
+      if (!resolvedStaffUuid && r.staff?.findByStaffCode) {
+        const stf = await r.staff.findByStaffCode(targetStaffId).catch(() => null);
+        resolvedStaffUuid = stf?.id || null;
+      }
+      await assertNoStaffTimeOverlap(database, {
+        staffId: resolvedStaffUuid,
+        scheduledDate: effDate,
+        scheduledTime: effTime,
+        durationMinutes: exJob?.duration_minutes || jd.durationMinutes || 60,
+        excludeJobId: targetJobId,
+      });
+    }
   }
   const result = await admSvc.assignSpecialJob(jd, actor);
   if (!result || result.success === false) {
@@ -439,17 +532,36 @@ async function assignSpecialJob(payload = {}, { actor = 'admin', scope = null, d
 }
 
 async function reassignSpecialJob(payload = {}, { actor = 'admin', scope = null, deps = {} } = {}) {
+  const database = deps.db || db;
   const r = deps.repos || repos;
   const admSvc = deps.adminService || adminService;
   const rtSvc = deps.realtimeEventService || realtimeEventService;
 
   const jd = payload.jobData || payload;
   const targetJobId = jd.jobId || jd.id;
-  if (scope && !scope.isSuperadmin && targetJobId) {
-    const existingJob = await r.serviceJobs.findById(targetJobId);
-    assertRecordScope(scope, existingJob);
+  let existingJobForOverlap = null;
+  if (targetJobId && r.serviceJobs?.findById) {
+    existingJobForOverlap = await r.serviceJobs.findById(targetJobId).catch(() => null);
+    if (scope && !scope.isSuperadmin) {
+      assertRecordScope(scope, existingJobForOverlap);
+    }
   }
   const isUnassign = Boolean(jd.unassign === true || jd.toStaffId === 'unassigned' || jd.newStaffId === 'unassigned' || jd.targetStaffId === 'unassigned');
+  const nextStaffRaw = jd.newStaffId || jd.toStaffId || jd.targetStaffId || jd.staffId || null;
+  if (!isUnassign && nextStaffRaw && existingJobForOverlap?.scheduled_time && existingJobForOverlap?.scheduled_date) {
+    let resolvedStaffUuid = /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(String(nextStaffRaw)) ? nextStaffRaw : null;
+    if (!resolvedStaffUuid && r.staff?.findByStaffCode) {
+      const stf = await r.staff.findByStaffCode(nextStaffRaw).catch(() => null);
+      resolvedStaffUuid = stf?.id || null;
+    }
+    await assertNoStaffTimeOverlap(database, {
+      staffId: resolvedStaffUuid,
+      scheduledDate: existingJobForOverlap.scheduled_date,
+      scheduledTime: existingJobForOverlap.scheduled_time,
+      durationMinutes: existingJobForOverlap.duration_minutes || 60,
+      excludeJobId: targetJobId,
+    });
+  }
   const result = await admSvc.reassignSpecialJob(jd, actor);
   if (!result || result.success === false) {
     throw createHttpError((result && result.error) || 'Failed to reassign job.', (result && result.statusCode) || 400, 'REASSIGN_FAILED');
@@ -472,14 +584,30 @@ async function reassignSpecialJob(payload = {}, { actor = 'admin', scope = null,
 }
 
 async function rescheduleServiceJob(payload = {}, { actor = 'admin', scope = null, deps = {} } = {}) {
+  const database = deps.db || db;
   const r = deps.repos || repos;
   const bkgSvc = deps.bookingService || bookingService;
   const rtSvc = deps.realtimeEventService || realtimeEventService;
 
   const jobId = payload.jobId || payload.id;
-  if (scope && !scope.isSuperadmin && jobId) {
-    const existingJob = await r.serviceJobs.findById(jobId);
-    assertRecordScope(scope, existingJob);
+  let existingJob = null;
+  if (jobId && r.serviceJobs?.findById) {
+    existingJob = await r.serviceJobs.findById(jobId).catch(() => null);
+    if (scope && !scope.isSuperadmin) {
+      assertRecordScope(scope, existingJob);
+    }
+  }
+  const effStaffId = payload.staffId !== undefined ? (payload.staffId || null) : (existingJob?.assigned_staff_id || null);
+  const effDate = payload.scheduledDate || payload.date || existingJob?.scheduled_date || null;
+  const effTime = payload.scheduledTime !== undefined ? (payload.scheduledTime || null) : (existingJob?.scheduled_time || null);
+  if (effStaffId && effDate && effTime) {
+    await assertNoStaffTimeOverlap(database, {
+      staffId: effStaffId,
+      scheduledDate: effDate,
+      scheduledTime: effTime,
+      durationMinutes: existingJob?.duration_minutes || payload.durationMinutes || 60,
+      excludeJobId: jobId,
+    });
   }
   const result = await bkgSvc.rescheduleJob({
     jobId,

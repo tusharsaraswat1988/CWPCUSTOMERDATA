@@ -185,13 +185,35 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
     return res.rows;
   }
 
+  async function listActiveSlotReservationRows({ businessUnitId = null, cityId = null, zoneId = null, slotDate } = {}, client = null) {
+    const runner = client || db;
+    await assertReady(runner);
+    const res = await runner.query(
+      `SELECT id, booking_id, service_id, slot_date, slot_time, duration_minutes,
+              COALESCE(buffer_before_minutes, 0) AS buffer_before_minutes,
+              COALESCE(buffer_after_minutes, 0) AS buffer_after_minutes,
+              status, expires_at
+       FROM public.slot_reservations
+       WHERE slot_date = $1::date
+         AND status IN ('reserved', 'confirmed')
+         AND (status = 'confirmed' OR expires_at > CURRENT_TIMESTAMP)
+         AND ($2::uuid IS NULL OR business_unit_id IS NULL OR business_unit_id = $2)
+         AND ($3::uuid IS NULL OR city_id IS NULL OR city_id = $3)
+         AND ($4::uuid IS NULL OR zone_id IS NULL OR zone_id = $4)
+       ORDER BY slot_time ASC`,
+      [slotDate, businessUnitId, cityId, zoneId]
+    );
+    return res.rows;
+  }
+
   async function listClosures({ businessUnitId = null, cityId = null, startDate, endDate } = {}, client = null) {
     const runner = client || db;
     await assertReady(runner);
     const res = await runner.query(
       `SELECT * FROM public.operational_closures
-       WHERE ($1::uuid IS NULL OR business_unit_id = $1)
-         AND ($2::uuid IS NULL OR city_id = $2)
+       WHERE COALESCE(status, 'active') = 'active'
+         AND ($1::uuid IS NULL OR business_unit_id IS NULL OR business_unit_id = $1)
+         AND ($2::uuid IS NULL OR city_id IS NULL OR city_id = $2)
          AND end_date >= $3::date
          AND start_date <= $4::date
        ORDER BY start_date ASC`,
@@ -936,6 +958,7 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
     assertReady,
     getOperatingHours,
     listSlotReservations,
+    listActiveSlotReservationRows,
     listClosures,
     validateSlotConstraints,
     reserveSlot,

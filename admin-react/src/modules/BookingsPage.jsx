@@ -10,23 +10,23 @@ import {
   formatIstDateTime,
 } from '../lib/apiClient';
 import { formatIstDateDisplay, formatIstTime } from '../lib/dateTime';
-import { staffMatchesCategory } from '../lib/staffFilters';
+import { isStaffActive, staffMatchesCategory } from '../lib/staffFilters';
 import { useAuth } from '../lib/authContext';
 import {
-  buildDrillDownHref,
   matchesOrgScopeParams,
   parseDrillDownSearch,
   updateCurrentQueryParams,
 } from '../lib/drillDown';
 import {
+  AppIcon,
   Button,
   Card,
   DataTable,
   DatePicker,
+  DateRangePicker,
   Dialog,
   Drawer,
   Input,
-  KpiCard,
   Select,
   StatusBadge,
   Tabs,
@@ -41,9 +41,13 @@ import {
   PersistenceStatusPill,
 } from '../components/OperationalStatePanel';
 import { EntitlementHistoryModal } from '../components/EntitlementHistoryModal';
+import { CompactKpiStrip } from '../components/CompactKpiStrip';
+import { CustomerContextPanel } from '../components/CustomerContextPanel';
+import { StaffCalendarView } from '../components/StaffCalendarView';
+import { NewBookingModal } from '../components/NewBookingModal';
 
 const BOOKING_STATUS_OPTIONS = [
-  { value: 'all', label: 'All Booking Statuses' },
+  { value: 'all', label: 'All Statuses' },
   { value: 'active', label: 'Active' },
   { value: 'paused', label: 'Paused' },
   { value: 'completed', label: 'Completed' },
@@ -52,30 +56,36 @@ const BOOKING_STATUS_OPTIONS = [
 ];
 
 const PAYMENT_STATUS_OPTIONS = [
-  { value: 'all', label: 'All Payment Statuses' },
-  { value: 'unpaid', label: 'Unpaid' },
-  { value: 'partial', label: 'Partial' },
+  { value: 'all', label: 'All Payments' },
+  { value: 'unpaid', label: 'Payment Due' },
+  { value: 'partial', label: 'Partially Paid' },
   { value: 'paid', label: 'Paid' },
   { value: 'overpaid', label: 'Overpaid' },
-  { value: 'legacy_unverified', label: 'Legacy Unverified' },
+  { value: 'legacy_unverified', label: 'Needs Review' },
+];
+
+const BOOKING_TYPE_OPTIONS = [
+  { value: 'all', label: 'All Types' },
+  { value: 'package', label: 'Package / Plan' },
+  { value: 'one_time', label: 'One-Time Service' },
 ];
 
 const CATEGORY_OPTIONS = [
   { value: 'all', label: 'All Categories' },
-  { value: 'dcc', label: 'Daily Car Cleaning' },
+  { value: 'dcc', label: 'Daily Cleaning (DCC)' },
   { value: 'car_wash', label: 'Car Wash' },
-  { value: 'solar', label: 'Solar Cleaning' },
   { value: 'detailing', label: 'Detailing' },
+  { value: 'solar', label: 'Solar Cleaning' },
 ];
 
 const ASSIGNED_OPTIONS = [
-  { value: 'all', label: 'All Assignment States' },
-  { value: 'assigned', label: 'Assigned' },
-  { value: 'unassigned', label: 'Unassigned Only' },
+  { value: 'all', label: 'All Assignments' },
+  { value: 'assigned', label: 'Staff Assigned' },
+  { value: 'unassigned', label: 'Needs Assignment' },
 ];
 
 const CATEGORY_LABELS = {
-  dcc: 'Daily Car Cleaning',
+  dcc: 'Daily Cleaning',
   car_wash: 'Car Wash',
   solar: 'Solar Cleaning',
   detailing: 'Detailing',
@@ -100,63 +110,33 @@ function getBookingCategory(b) {
   return normalizeCategory(b.service_name || b.package_name);
 }
 
-function isBookingAssigned(b) {
-  if (!b) return false;
-  return Boolean(b.route_id || b.assigned_dcc_staff_id);
+function getBookingType(b) {
+  if (b?.package_id) return 'package';
+  if (b?.frequency === 'daily' || b?.frequency === 'alternate') return 'package';
+  return 'one_time';
 }
 
-function formatPaymentStatusLabel(raw) {
+function isBookingAssigned(b, jobsByBookingId) {
+  if (!b) return false;
+  if (b.route_id || b.assigned_dcc_staff_id) return true;
+  const linked = jobsByBookingId?.get(String(b.id)) || [];
+  return linked.some((j) => Boolean(j.assigned_staff_id));
+}
+
+function formatPaymentLabel(raw) {
   const val = String(raw || 'unpaid').toLowerCase();
-  if (val === 'legacy_unverified') return 'Legacy Unverified';
+  if (val === 'unpaid') return 'Payment Due';
+  if (val === 'partial') return 'Partial';
+  if (val === 'paid') return 'Paid';
+  if (val === 'overpaid') return 'Overpaid';
+  if (val === 'legacy_unverified') return 'Needs Review';
   return val.replace(/_/g, ' ').replace(/\b\w/g, (m) => m.toUpperCase());
 }
 
-function sanitizeCustomerField(raw) {
-  if (raw === null || raw === undefined) return '';
-  const s = String(raw).trim();
-  if (!s || /^(undefined|null|\[object\s+object\])$/i.test(s)) return '';
-  return s;
-}
-
-function getCustomerVehicleRegs(c) {
-  if (!c) return [];
-  const regs = [];
-  if (Array.isArray(c.vehicles)) {
-    for (const v of c.vehicles) {
-      const reg = sanitizeCustomerField(v?.registration_no || v?.registrationNo);
-      if (reg && !regs.includes(reg)) regs.push(reg);
-    }
-  }
-  if (regs.length === 0) {
-    const single = sanitizeCustomerField(c.vehicle);
-    if (single) regs.push(single);
-  }
-  return regs;
-}
-
-function formatCustomerOptionLabel(c) {
-  if (!c) return 'Unnamed Customer';
-  const name = sanitizeCustomerField(c.customerName || c.name || c.full_name) || 'Unnamed Customer';
-  const phone = sanitizeCustomerField(c.phone || c.customerNumber || c.customer_phone);
-  const code = sanitizeCustomerField(c.customerCode || c.customer_code);
-  const regs = getCustomerVehicleRegs(c);
-  const details = [phone || code, regs.join(', ')].filter(Boolean);
-  return details.length > 0 ? `${name} (${details.join(' · ')})` : name;
-}
-
-function customerMatchesSearch(c, query) {
-  const q = String(query || '').trim().toLowerCase();
-  if (!q) return true;
-  const hay = [
-    sanitizeCustomerField(c.customerName || c.name || c.full_name),
-    sanitizeCustomerField(c.phone || c.customerNumber || c.customer_phone),
-    sanitizeCustomerField(c.customerCode || c.customer_code),
-    ...getCustomerVehicleRegs(c),
-  ]
-    .filter(Boolean)
-    .join(' ')
-    .toLowerCase();
-  return hay.includes(q);
+function mapLegacyTab(tab) {
+  if (tab === 'unassigned') return 'list';
+  if (tab === 'calendar' || tab === 'slots' || tab === 'list') return tab;
+  return 'list';
 }
 
 export default function BookingsPage() {
@@ -169,24 +149,38 @@ export default function BookingsPage() {
   const canReadCustomers = hasPermission('crm.customers.read');
   const canAssignWork = hasPermission('workforce.operations.assign') || canManageBookings;
   const canManageCalendar = hasPermission('org.zone.manage') || canManageBookings;
+  const canReadWorkforce = hasPermission('workforce.staff.read') || canManageBookings;
 
   const urlParams = useMemo(() => parseDrillDownSearch(wouterSearch), [wouterSearch]);
 
-  const [activeTab, setActiveTab] = useState(urlParams.tab || 'list');
+  const [activeTab, setActiveTab] = useState(mapLegacyTab(urlParams.tab));
   const [search, setSearch] = useState(urlParams.search || '');
+  const [bookingTypeFilter, setBookingTypeFilter] = useState('all');
+  const [categoryFilter, setCategoryFilter] = useState(urlParams.category || 'all');
   const [statusFilter, setStatusFilter] = useState(urlParams.status || 'all');
   const [paymentFilter, setPaymentFilter] = useState(urlParams.paymentStatus || 'all');
-  const [categoryFilter, setCategoryFilter] = useState(urlParams.category || 'all');
-  const [assignedFilter, setAssignedFilter] = useState(urlParams.assigned || 'all');
+  const [assignedFilter, setAssignedFilter] = useState(
+    urlParams.tab === 'unassigned' ? 'unassigned' : (urlParams.assigned || 'all')
+  );
+  const [dateRange, setDateRange] = useState({ startDate: '', endDate: urlParams.date || '' });
   const [calendarDate, setCalendarDate] = useState(urlParams.date || formatIstDate());
+
+  // Time Slots tab state
   const [slotDate, setSlotDate] = useState(urlParams.date || formatIstDate());
-  const [slotDuration, setSlotDuration] = useState(30);
+  const [slotServiceId, setSlotServiceId] = useState('');
+  const [closurePreview, setClosurePreview] = useState(null);
+  const [reserveTargetSlot, setReserveTargetSlot] = useState(null);
+  const [reserveIdempotencyKey, setReserveIdempotencyKey] = useState('');
+  const [replaceOverrideConfirm, setReplaceOverrideConfirm] = useState(null);
+  const [lastReservation, setLastReservation] = useState(null);
+
   const [calendarConfigForm, setCalendarConfigForm] = useState({
     openTime: '06:00',
     closeTime: '20:00',
     slotStepMinutes: '15',
     hourlyCapacity: '8',
     workingDays: [0, 1, 2, 3, 4, 5, 6],
+    weeklyOffDays: [],
   });
   const [dateOverrideForm, setDateOverrideForm] = useState({
     date: formatIstDate(),
@@ -205,47 +199,29 @@ export default function BookingsPage() {
     isSpecialWorkingDay: false,
     reason: '',
   });
+
   const [orgScope, setOrgScope] = useState({
     businessUnitId: urlParams.businessUnitId || '',
     cityId: urlParams.cityId || '',
     zoneId: urlParams.zoneId || '',
   });
 
-  useEffect(() => {
-    if (urlParams.tab) setActiveTab(urlParams.tab);
-    if (urlParams.search !== undefined) setSearch(urlParams.search);
-    if (urlParams.status) setStatusFilter(urlParams.status);
-    if (urlParams.paymentStatus) setPaymentFilter(urlParams.paymentStatus);
-    if (urlParams.category) setCategoryFilter(urlParams.category);
-    if (urlParams.assigned) setAssignedFilter(urlParams.assigned);
-    if (urlParams.date) setCalendarDate(urlParams.date);
-    const sp = new URLSearchParams(wouterSearch || '');
-    if (sp.get('newBooking') === '1' && canManageBookings) {
-      const targetCustId = sp.get('customerId') || urlParams.customerId || '';
-      setCreateOpen(true);
-      if (targetCustId) {
-        setCreateForm((f) => ({ ...f, customerId: targetCustId }));
-      }
-      updateCurrentQueryParams({ newBooking: '', customerId: '' });
-    }
-    setOrgScope({
-      businessUnitId: urlParams.businessUnitId || '',
-      cityId: urlParams.cityId || '',
-      zoneId: urlParams.zoneId || '',
-    });
-  }, [urlParams, wouterSearch, canManageBookings]);
-
-  // Selection & Modals
+  // Modals & Drawers
+  const [newBookingState, setNewBookingState] = useState({
+    open: false,
+    flow: '',
+    customerId: '',
+    date: '',
+    time: '',
+    staffId: '',
+  });
   const [selectedBooking, setSelectedBooking] = useState(null);
   const [historyModalTarget, setHistoryModalTarget] = useState(null);
   const [editModalBooking, setEditModalBooking] = useState(null);
   const [editForm, setEditForm] = useState({ status: 'active', frequency: '', startDate: '', endDate: '', totalAmount: '', notes: '', reason: '' });
   const [editError, setEditError] = useState(null);
-  const [createError, setCreateError] = useState(null);
-
   const [cancelBookingTarget, setCancelBookingTarget] = useState(null);
   const [cancelForm, setCancelForm] = useState({ reason: '', remarks: '', settlementMode: 'keep', settledAmount: '' });
-
   const [scheduleJobTarget, setScheduleJobTarget] = useState(null);
   const [scheduleJobForm, setScheduleJobForm] = useState({
     scheduledDate: formatIstDate(),
@@ -254,54 +230,45 @@ export default function BookingsPage() {
     assignedStaffId: '',
     notes: '',
   });
-
   const [assignJobTarget, setAssignJobTarget] = useState(null);
   const [assignStaffId, setAssignStaffId] = useState('');
-
   const [rescheduleTarget, setRescheduleTarget] = useState(null);
   const [rescheduleForm, setRescheduleForm] = useState({ scheduledDate: formatIstDate(), scheduledTime: '', staffId: '', reason: '' });
 
-  const [createOpen, setCreateOpen] = useState(false);
-  const [customerSearch, setCustomerSearch] = useState('');
-  const [addingSolarSite, setAddingSolarSite] = useState(false);
-  const [newSolarSiteForm, setNewSolarSiteForm] = useState({ siteLabel: '', panelCount: '', kwLoad: '' });
-  const [solarQuotePreview, setSolarQuotePreview] = useState(null);
-  const [solarQuoteError, setSolarQuoteError] = useState(null);
-  const [createForm, setCreateForm] = useState({
-    customerId: '',
-    assetType: 'vehicle',
-    vehicleId: '',
-    solarId: '',
-    locationId: '',
-    mode: 'package',
-    packageId: '',
-    serviceId: '',
-    frequency: 'monthly',
-    assignedDccStaffId: '',
-    startDate: formatIstDate(),
-    endDate: '',
-    notes: '',
-    solarBookingMode: 'new_purchase',
-    solarContractId: '',
-    solarPlanTarget: '',
-    solarVisitsCount: '1',
-    solarFrequency: 'quarterly',
-    solarCustomDates: '',
-  });
+  useEffect(() => {
+    if (urlParams.tab) {
+      setActiveTab(mapLegacyTab(urlParams.tab));
+      if (urlParams.tab === 'unassigned') setAssignedFilter('unassigned');
+    }
+    if (urlParams.search !== undefined) setSearch(urlParams.search);
+    if (urlParams.status) setStatusFilter(urlParams.status);
+    if (urlParams.paymentStatus) setPaymentFilter(urlParams.paymentStatus);
+    if (urlParams.category) setCategoryFilter(urlParams.category);
+    if (urlParams.assigned) setAssignedFilter(urlParams.assigned);
+    if (urlParams.date) setCalendarDate(urlParams.date);
+    const sp = new URLSearchParams(wouterSearch || '');
+    if (sp.get('newBooking') === '1' && canManageBookings) {
+      setNewBookingState({
+        open: true,
+        flow: sp.get('flow') || '',
+        customerId: sp.get('customerId') || urlParams.customerId || '',
+        date: sp.get('date') || '',
+        time: '',
+        staffId: '',
+      });
+      updateCurrentQueryParams({ newBooking: '', customerId: '', flow: '' });
+    }
+    setOrgScope({
+      businessUnitId: urlParams.businessUnitId || '',
+      cityId: urlParams.cityId || '',
+      zoneId: urlParams.zoneId || '',
+    });
+  }, [urlParams, wouterSearch, canManageBookings]);
 
-  // Primary Data Queries
+  // Core Queries (single authoritative bookings fetch — no duplicate registry query!)
   const bookingsQuery = useQuery({
     queryKey: ['bookings'],
-    queryFn: () => restRequest('/api/v1/bookings'),
-    staleTime: 25_000,
-  });
-
-  const bookingsRegistryQuery = useQuery({
-    queryKey: ['bookings', 'registry', categoryFilter],
-    queryFn: () =>
-      restRequest(
-        `/api/v1/bookings${categoryFilter !== 'all' ? `?category=${encodeURIComponent(categoryFilter)}` : ''}`
-      ),
+    queryFn: () => restRequest('/api/v1/bookings?limit=500'),
     staleTime: 25_000,
   });
 
@@ -317,10 +284,24 @@ export default function BookingsPage() {
     staleTime: 30_000,
   });
 
+  const routesQuery = useQuery({
+    queryKey: ['routes', 'bookings-calendar'],
+    queryFn: () => restRequest('/api/v1/ops/routes?activeOnly=true'),
+    enabled: activeTab === 'calendar',
+    staleTime: 60_000,
+  });
+
   const staffQuery = useQuery({
     queryKey: ['staff-list', 'active'],
     queryFn: () => restRequest('/api/v1/workforce/staff?status=active'),
     staleTime: 120_000,
+  });
+
+  const leaveRequestsQuery = useQuery({
+    queryKey: ['leave-requests', 'approved'],
+    queryFn: () => restRequest('/api/v1/workforce/leave-requests?status=approved&limit=200'),
+    enabled: Boolean(canReadWorkforce && (activeTab === 'calendar' || newBookingState.open)),
+    staleTime: 60_000,
   });
 
   const packagesQuery = useQuery({
@@ -335,51 +316,18 @@ export default function BookingsPage() {
     staleTime: 120_000,
   });
 
-  const customersQuery = useQuery({
-    queryKey: ['customers', 'booking-picker'],
-    queryFn: () => restRequest('/api/v1/crm/customers'),
-    enabled: canReadCustomers && createOpen,
-    staleTime: 60_000,
-  });
-
-  const createCustomerProfileQuery = useQuery({
-    queryKey: ['customer-profile', createForm.customerId],
-    queryFn: () => restRequest(`/api/v1/crm/customers/${encodeURIComponent(createForm.customerId)}/profile`),
-    enabled: canReadCustomers && createOpen && Boolean(createForm.customerId),
-  });
-
-  const customerSolarContractsQuery = useQuery({
-    queryKey: ['customer-solar-contracts', createForm.customerId],
-    queryFn: () => restRequest(`/api/v1/contracts?contractType=solar_amc&customerId=${encodeURIComponent(createForm.customerId)}`),
-    enabled: createOpen && createForm.assetType === 'solar' && Boolean(createForm.customerId),
-  });
-
-  const selectedCustomerProfileQuery = useQuery({
-    queryKey: ['customer-profile', selectedBooking?.customer_id],
-    queryFn: () => restRequest(`/api/v1/crm/customers/${encodeURIComponent(selectedBooking.customer_id)}/profile`),
-    enabled: canReadCustomers && Boolean(selectedBooking?.customer_id),
-  });
-
-  const cancelPreviewQuery = useQuery({
-    queryKey: ['booking-cancel-preview', cancelBookingTarget?.id],
-    queryFn: () =>
-      restRequest(`/api/v1/bookings/${encodeURIComponent(cancelBookingTarget.id)}/cancellation-preview`),
-    enabled: Boolean(cancelBookingTarget?.id) && canManageBookings,
-  });
-
   const slotsQuery = useQuery({
-    queryKey: ['booking-slots', slotDate, slotDuration, orgScope.businessUnitId, orgScope.cityId, orgScope.zoneId],
+    queryKey: ['booking-slots', activeTab === 'calendar' ? calendarDate : slotDate, slotServiceId, orgScope.businessUnitId, orgScope.cityId, orgScope.zoneId],
     queryFn: () => {
-      const params = new URLSearchParams({
-        date: slotDate,
-        durationMinutes: String(slotDuration),
-      });
+      const targetDate = activeTab === 'calendar' ? calendarDate : slotDate;
+      const params = new URLSearchParams({ date: targetDate });
+      if (activeTab === 'slots' && slotServiceId) params.set('serviceId', slotServiceId);
       if (orgScope.businessUnitId) params.set('businessUnitId', orgScope.businessUnitId);
       if (orgScope.cityId) params.set('cityId', orgScope.cityId);
       if (orgScope.zoneId) params.set('zoneId', orgScope.zoneId);
       return restRequest(`/api/v1/bookings/slots?${params.toString()}`);
     },
-    enabled: activeTab === 'slots',
+    enabled: activeTab === 'slots' || activeTab === 'calendar',
     staleTime: 20_000,
   });
 
@@ -409,260 +357,16 @@ export default function BookingsPage() {
     staleTime: 30_000,
   });
 
-  const [closurePreview, setClosurePreview] = useState(null);
-  const [reserveTargetSlot, setReserveTargetSlot] = useState(null);
-  const [reserveIdempotencyKey, setReserveIdempotencyKey] = useState('');
-  const [replaceOverrideConfirm, setReplaceOverrideConfirm] = useState(null);
-  const [lastReservation, setLastReservation] = useState(null);
-
-  const reserveSlotMutation = useMutation({
-    mutationFn: (payload) =>
-      restRequest('/api/v1/bookings/slots/reserve', {
-        method: 'POST',
-        body: payload,
-      }),
-    onSuccess: async (res) => {
-      setLastReservation(res?.reservation || res);
-      await queryClient.invalidateQueries({ queryKey: ['booking-slots'] });
-      toast.success('15-minute slot hold reserved.');
-    },
-    onError: (err) => toast.error(err?.message || 'Unable to reserve slot.'),
+  const selectedCustomerProfileQuery = useQuery({
+    queryKey: ['customer-profile', selectedBooking?.customer_id],
+    queryFn: () => restRequest(`/api/v1/crm/customers/${encodeURIComponent(selectedBooking.customer_id)}/profile`),
+    enabled: Boolean(canReadCustomers && selectedBooking?.customer_id),
   });
 
-  const previewClosureMutation = useMutation({
-    mutationFn: (payload) =>
-      restRequest('/api/v1/bookings/calendar/closures/preview', {
-        method: 'POST',
-        body: payload,
-      }),
-    onSuccess: (res) => {
-      setClosurePreview(res);
-      toast.info('Closure impact preview calculated.');
-    },
-    onError: (err) => toast.error(err?.message || 'Unable to preview closure impact.'),
-  });
-
-  useEffect(() => {
-    const oh = slotsQuery.data?.operatingHours;
-    if (!oh) return;
-    setCalendarConfigForm({
-      openTime: String(oh.open_time || oh.openTime || '06:00').slice(0, 5),
-      closeTime: String(oh.close_time || oh.closeTime || '20:00').slice(0, 5),
-      slotStepMinutes: String(oh.slot_step_minutes ?? oh.slotStepMinutes ?? 15),
-      hourlyCapacity: String(oh.hourly_capacity ?? oh.hourlyCapacity ?? 8),
-      workingDays: Array.isArray(oh.working_days || oh.workingDays)
-        ? (oh.working_days || oh.workingDays).map(Number)
-        : [0, 1, 2, 3, 4, 5, 6],
-    });
-  }, [slotsQuery.data?.operatingHours]);
-
-  const bookings = bookingsQuery.data?.bookings || [];
-  const registryBookings = bookingsRegistryQuery.data?.bookings || bookings;
-  const bookingsPersistence = bookingsQuery.data?.persistenceMode || (bookingsQuery.isSuccess ? 'postgresql' : 'unknown');
-  const jobs = jobsQuery.data?.jobs || [];
-  const unassignedDccVehicles = unassignedDccQuery.data?.unassigned || unassignedDccQuery.data?.vehicles || [];
-  const staffList = staffQuery.data?.staff || staffQuery.data?.staffList || [];
-  const packages = packagesQuery.data?.packages || packagesQuery.data?.catalog || [];
-  const services = servicesQuery.data?.services || [];
-  const customers = Array.isArray(customersQuery.data)
-    ? customersQuery.data
-    : (customersQuery.data?.customers || []);
-
-  const filteredCustomerOptions = useMemo(() => {
-    const matched = customers.filter((c) => customerMatchesSearch(c, customerSearch));
-    if (createForm.customerId && !matched.some((c) => String(c.id) === String(createForm.customerId))) {
-      const selected = customers.find((c) => String(c.id) === String(createForm.customerId));
-      if (selected) matched.unshift(selected);
-    }
-    return matched;
-  }, [customers, customerSearch, createForm.customerId]);
-
-  const jobsByBookingId = useMemo(() => {
-    const map = new Map();
-    for (const j of jobs) {
-      if (!j?.booking_id || String(j.status || '').toLowerCase() === 'cancelled') continue;
-      const key = String(j.booking_id);
-      if (!map.has(key)) map.set(key, []);
-      map.get(key).push(j);
-    }
-    return map;
-  }, [jobs]);
-
-  // Derived Filtered Bookings
-  const filteredBookings = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return registryBookings.filter((b) => {
-      if (!matchesOrgScopeParams(b, orgScope)) return false;
-      if (statusFilter !== 'all' && String(b.status || '').toLowerCase() !== statusFilter) return false;
-      if (paymentFilter !== 'all' && String(b.payment_status || 'unpaid').toLowerCase() !== paymentFilter) return false;
-      const cat = getBookingCategory(b);
-      if (categoryFilter !== 'all' && cat !== categoryFilter) return false;
-      const assigned = isBookingAssigned(b);
-      if (assignedFilter === 'unassigned' && assigned) return false;
-      if (assignedFilter === 'assigned' && !assigned) return false;
-      if (urlParams.date && activeTab === 'list') {
-        const s = extractIstDate(b.start_date);
-        const e = extractIstDate(b.end_date);
-        if (s && s > urlParams.date) return false;
-        if (e && e < urlParams.date) return false;
-      }
-      if (q) {
-        const hay = [
-          b.customer_name,
-          b.customer_phone,
-          b.customer_code,
-          b.booking_code,
-          b.registration_no,
-          b.package_name,
-          b.service_name,
-          b.route_name,
-          b.location_label,
-        ]
-          .filter(Boolean)
-          .join(' ')
-          .toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-  }, [bookings, orgScope, statusFilter, paymentFilter, categoryFilter, assignedFilter, search, urlParams.date, activeTab]);
-
-  // 7-day Calendar Strip around calendarDate
-  const calendarDays = useMemo(() => {
-    const days = [];
-    for (let offset = -2; offset <= 4; offset += 1) {
-      const ymd = shiftIstDate(calendarDate, offset);
-      const dayJobs = jobs.filter((j) => matchesOrgScopeParams(j, orgScope) && extractIstDate(j.scheduled_date) === ymd);
-      const dayActiveBookings = bookings.filter((b) => {
-        if (!matchesOrgScopeParams(b, orgScope)) return false;
-        if (String(b.status || '').toLowerCase() !== 'active') return false;
-        const s = extractIstDate(b.start_date);
-        const e = extractIstDate(b.end_date);
-        if (s && ymd < s) return false;
-        if (e && ymd > e) return false;
-        return true;
-      });
-      days.push({
-        ymd,
-        jobsCount: dayJobs.length,
-        unassignedCount: dayJobs.filter((j) => !j.assigned_staff_id && !['cancelled', 'verified', 'completed'].includes(j.status)).length,
-        activeBookingsCount: dayActiveBookings.length,
-      });
-    }
-    return days;
-  }, [calendarDate, jobs, bookings, orgScope]);
-
-  const jobsForCalendarDate = useMemo(() => {
-    return jobs.filter((j) => {
-      if (!matchesOrgScopeParams(j, orgScope)) return false;
-      if (extractIstDate(j.scheduled_date) !== calendarDate) return false;
-      if (categoryFilter !== 'all' && normalizeCategory(j.service_category) !== categoryFilter) return false;
-      return true;
-    });
-  }, [jobs, calendarDate, orgScope, categoryFilter]);
-
-  const unassignedJobs = useMemo(() => {
-    return jobs.filter(
-      (j) =>
-        matchesOrgScopeParams(j, orgScope) &&
-        !j.assigned_staff_id &&
-        !['cancelled', 'verified', 'completed'].includes(String(j.status || '').toLowerCase())
-    );
-  }, [jobs, orgScope]);
-
-  // KPI Counters (strictly from real PG rows)
-  const kpis = useMemo(() => {
-    const scoped = bookings.filter((b) => matchesOrgScopeParams(b, orgScope));
-    const active = scoped.filter((b) => String(b.status || '').toLowerCase() === 'active').length;
-    const unpaidOrPartial = scoped.filter((b) =>
-      ['unpaid', 'partial', 'legacy_unverified'].includes(String(b.payment_status || 'unpaid').toLowerCase())
-    ).length;
-    const totalDue = scoped
-      .filter((b) => String(b.status || '').toLowerCase() !== 'cancelled')
-      .reduce((acc, b) => acc + Math.max(0, Number(b.total_amount || 0) - Number(b.paid_amount || 0)), 0);
-    return {
-      total: scoped.length,
-      active,
-      unpaidOrPartial,
-      totalDue,
-      unassignedQueue: unassignedJobs.length + unassignedDccVehicles.length,
-    };
-  }, [bookings, orgScope, unassignedJobs.length, unassignedDccVehicles.length]);
-
-  // Sync URL on interactive tab/filter updates
-  function syncFilterState(patch) {
-    updateCurrentQueryParams({
-      tab: patch.tab ?? activeTab,
-      status: patch.status ?? statusFilter,
-      paymentStatus: patch.paymentStatus ?? paymentFilter,
-      category: patch.category ?? categoryFilter,
-      assigned: patch.assigned ?? assignedFilter,
-      date: patch.date ?? calendarDate,
-      search: patch.search ?? search,
-    });
-  }
-
-  function clearAllFilters() {
-    setSearch('');
-    setStatusFilter('all');
-    setPaymentFilter('all');
-    setCategoryFilter('all');
-    setAssignedFilter('all');
-    setOrgScope({ businessUnitId: '', cityId: '', zoneId: '' });
-    setCalendarDate(formatIstDate());
-    updateCurrentQueryParams({
-      tab: activeTab,
-      status: '',
-      paymentStatus: '',
-      category: '',
-      assigned: '',
-      date: '',
-      search: '',
-      businessUnitId: '',
-      cityId: '',
-      zoneId: '',
-    });
-  }
-
-  // Mutations
-  const updateBookingMutation = useMutation({
-    mutationFn: (body) =>
-      restRequest(`/api/v1/bookings/${encodeURIComponent(body.bookingId || body.id)}`, {
-        method: 'PATCH',
-        body,
-      }),
-    onSuccess: (res) => {
-      setEditError(null);
-      toast.success('Booking updated.');
-      queryClient.invalidateQueries({ queryKey: ['bookings'] });
-      if (selectedBooking && res?.booking && selectedBooking.id === res.booking.id) {
-        setSelectedBooking((prev) => ({ ...prev, ...res.booking }));
-      }
-      setEditModalBooking(null);
-    },
-    onError: (err) => {
-      const msg = err?.code === 'PRICE_OVERRIDE_FORBIDDEN' || err?.status === 403
-        ? `Role denied: ${err?.message || 'Your role is not permitted to override booking price.'}`
-        : (err?.message || 'Failed to update booking');
-      setEditError(msg);
-      toast.error(msg);
-    },
-  });
-
-  const cancelBookingMutation = useMutation({
-    mutationFn: (body) =>
-      restRequest(`/api/v1/bookings/${encodeURIComponent(body.bookingId || body.id)}/cancel-and-settle`, {
-        method: 'POST',
-        body,
-      }),
-    onSuccess: () => {
-      toast.success('Booking cancelled & settled cleanly.');
-      queryClient.invalidateQueries({ queryKey: ['bookings'] });
-      queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
-      setCancelBookingTarget(null);
-      setSelectedBooking(null);
-    },
-    onError: (err) => toast.error(err?.message || 'Failed to cancel booking'),
+  const cancelPreviewQuery = useQuery({
+    queryKey: ['booking-cancel-preview', cancelBookingTarget?.id],
+    queryFn: () => restRequest(`/api/v1/bookings/${encodeURIComponent(cancelBookingTarget.id)}/cancellation-preview`),
+    enabled: Boolean(cancelBookingTarget?.id && canManageBookings),
   });
 
   const scheduleEntitlementsQuery = useQuery({
@@ -687,6 +391,198 @@ export default function BookingsPage() {
     enabled: Boolean(scheduleJobTarget?.id && selectedScheduleEntitlement?.service_id && selectedScheduleEntitlement?.eligible),
   });
 
+  const bookings = bookingsQuery.data?.bookings || [];
+  const bookingsPersistence = bookingsQuery.data?.persistenceMode || (bookingsQuery.isSuccess ? 'postgresql' : 'unknown');
+  const jobs = jobsQuery.data?.jobs || [];
+  const unassignedDccVehicles = unassignedDccQuery.data?.unassigned || unassignedDccQuery.data?.vehicles || [];
+  const routes = routesQuery.data?.routes || [];
+  const staffList = staffQuery.data?.staff || staffQuery.data?.staffList || [];
+  const leaveRequests = leaveRequestsQuery.data?.leaveRequests || leaveRequestsQuery.data?.requests || [];
+  const packages = packagesQuery.data?.packages || packagesQuery.data?.catalog || [];
+  const services = servicesQuery.data?.services || [];
+
+  const nonDccServices = useMemo(
+    () => services.filter((s) => s.is_active !== false && s.category !== 'dcc'),
+    [services]
+  );
+
+  // Sync default service picker on Time Slots tab so real duration-aware slots load automatically
+  useEffect(() => {
+    if (activeTab === 'slots' && !slotServiceId && nonDccServices.length > 0) {
+      const withDuration = nonDccServices.find((s) => Number(s.duration_minutes) > 0) || nonDccServices[0];
+      if (withDuration?.id) setSlotServiceId(withDuration.id);
+    }
+  }, [activeTab, slotServiceId, nonDccServices]);
+
+  // Sync operating hours config (respecting BOTH working_days and weekly_off_days!)
+  useEffect(() => {
+    const oh = slotsQuery.data?.operatingHours;
+    if (!oh) return;
+    const rawWorking = Array.isArray(oh.working_days || oh.workingDays)
+      ? (oh.working_days || oh.workingDays).map(Number)
+      : [0, 1, 2, 3, 4, 5, 6];
+    const rawOff = Array.isArray(oh.weekly_off_days || oh.weeklyOffDays)
+      ? (oh.weekly_off_days || oh.weeklyOffDays).map(Number)
+      : [];
+    const effectiveOpenDays = rawWorking.filter((d) => !rawOff.includes(d));
+    setCalendarConfigForm({
+      openTime: String(oh.open_time || oh.openTime || '06:00').slice(0, 5),
+      closeTime: String(oh.close_time || oh.closeTime || '20:00').slice(0, 5),
+      slotStepMinutes: String(oh.slot_step_minutes ?? oh.slotStepMinutes ?? 15),
+      hourlyCapacity: String(oh.hourly_capacity ?? oh.hourlyCapacity ?? 8),
+      workingDays: effectiveOpenDays,
+      weeklyOffDays: [0, 1, 2, 3, 4, 5, 6].filter((d) => !effectiveOpenDays.includes(d)),
+    });
+  }, [slotsQuery.data?.operatingHours]);
+
+  const jobsByBookingId = useMemo(() => {
+    const map = new Map();
+    for (const j of jobs) {
+      if (!j?.booking_id || String(j.status || '').toLowerCase() === 'cancelled') continue;
+      const key = String(j.booking_id);
+      if (!map.has(key)) map.set(key, []);
+      map.get(key).push(j);
+    }
+    return map;
+  }, [jobs]);
+
+  const filteredBookings = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return bookings.filter((b) => {
+      if (!matchesOrgScopeParams(b, orgScope)) return false;
+      if (bookingTypeFilter !== 'all' && getBookingType(b) !== bookingTypeFilter) return false;
+      if (statusFilter !== 'all' && String(b.status || '').toLowerCase() !== statusFilter) return false;
+      if (paymentFilter !== 'all' && String(b.payment_status || 'unpaid').toLowerCase() !== paymentFilter) return false;
+      if (categoryFilter !== 'all' && getBookingCategory(b) !== categoryFilter) return false;
+      const assigned = isBookingAssigned(b, jobsByBookingId);
+      if (assignedFilter === 'unassigned' && assigned) return false;
+      if (assignedFilter === 'assigned' && !assigned) return false;
+      if (dateRange.startDate || dateRange.endDate) {
+        const s = extractIstDate(b.start_date);
+        const e = extractIstDate(b.end_date) || s;
+        if (dateRange.startDate && e && e < dateRange.startDate) return false;
+        if (dateRange.endDate && s && s > dateRange.endDate) return false;
+      }
+      if (q) {
+        const hay = [
+          b.customer_name,
+          b.customer_phone,
+          b.customer_code,
+          b.booking_code,
+          b.registration_no,
+          b.package_name,
+          b.service_name,
+          b.route_name,
+          b.location_label,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [bookings, orgScope, bookingTypeFilter, statusFilter, paymentFilter, categoryFilter, assignedFilter, dateRange, search, jobsByBookingId]);
+
+  const unassignedJobs = useMemo(
+    () =>
+      jobs.filter(
+        (j) =>
+          matchesOrgScopeParams(j, orgScope) &&
+          !j.assigned_staff_id &&
+          !['cancelled', 'verified', 'completed'].includes(String(j.status || '').toLowerCase())
+      ),
+    [jobs, orgScope]
+  );
+
+  const kpis = useMemo(() => {
+    const scoped = bookings.filter((b) => matchesOrgScopeParams(b, orgScope));
+    const active = scoped.filter((b) => String(b.status || '').toLowerCase() === 'active').length;
+    const unpaidOrPartial = scoped.filter(
+      (b) =>
+        String(b.status || '').toLowerCase() !== 'cancelled' &&
+        ['unpaid', 'partial', 'legacy_unverified'].includes(String(b.payment_status || 'unpaid').toLowerCase())
+    ).length;
+    const totalDue = scoped
+      .filter((b) => String(b.status || '').toLowerCase() !== 'cancelled')
+      .reduce((acc, b) => acc + Math.max(0, Number(b.total_amount || 0) - Number(b.paid_amount || 0)), 0);
+    return {
+      total: scoped.length,
+      active,
+      unpaidOrPartial,
+      totalDue,
+      needsAssignment: unassignedJobs.length + unassignedDccVehicles.length,
+    };
+  }, [bookings, orgScope, unassignedJobs.length, unassignedDccVehicles.length]);
+
+  const syncUrl = (patch) => {
+    updateCurrentQueryParams({
+      tab: patch.tab ?? activeTab,
+      status: patch.status ?? statusFilter,
+      paymentStatus: patch.paymentStatus ?? paymentFilter,
+      category: patch.category ?? categoryFilter,
+      assigned: patch.assigned ?? assignedFilter,
+      date: patch.date ?? calendarDate,
+      search: patch.search ?? search,
+    });
+  };
+
+  const clearAllFilters = () => {
+    setSearch('');
+    setBookingTypeFilter('all');
+    setCategoryFilter('all');
+    setStatusFilter('all');
+    setPaymentFilter('all');
+    setAssignedFilter('all');
+    setDateRange({ startDate: '', endDate: '' });
+    setOrgScope({ businessUnitId: '', cityId: '', zoneId: '' });
+    updateCurrentQueryParams({
+      tab: activeTab,
+      status: '',
+      paymentStatus: '',
+      category: '',
+      assigned: '',
+      date: '',
+      search: '',
+      businessUnitId: '',
+      cityId: '',
+      zoneId: '',
+    });
+  };
+
+  // Mutations
+  const updateBookingMutation = useMutation({
+    mutationFn: (body) =>
+      restRequest(`/api/v1/bookings/${encodeURIComponent(body.bookingId || body.id)}`, { method: 'PATCH', body }),
+    onSuccess: (res) => {
+      setEditError(null);
+      toast.success('Booking updated.');
+      queryClient.invalidateQueries({ queryKey: ['bookings'] });
+      if (selectedBooking && res?.booking && selectedBooking.id === res.booking.id) {
+        setSelectedBooking((prev) => ({ ...prev, ...res.booking }));
+      }
+      setEditModalBooking(null);
+    },
+    onError: (err) => {
+      const msg = err?.message || 'Failed to update booking';
+      setEditError(msg);
+      toast.error(msg);
+    },
+  });
+
+  const cancelBookingMutation = useMutation({
+    mutationFn: (body) =>
+      restRequest(`/api/v1/bookings/${encodeURIComponent(body.bookingId || body.id)}/cancel-and-settle`, { method: 'POST', body }),
+    onSuccess: () => {
+      toast.success('Booking cancelled and settled.');
+      queryClient.invalidateQueries({ queryKey: ['bookings'] });
+      queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
+      setCancelBookingTarget(null);
+      setSelectedBooking(null);
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to cancel booking'),
+  });
+
   const scheduleVisitV1Mutation = useMutation({
     mutationFn: ({ bookingId, ...body }) =>
       restRequest(`/api/v1/bookings/${encodeURIComponent(bookingId)}/visits/schedule`, { method: 'POST', body }),
@@ -700,164 +596,61 @@ export default function BookingsPage() {
     onError: (err) => toast.error(err?.message || 'Failed to schedule service visit'),
   });
 
-  const createServiceJobMutation = useMutation({
-    mutationFn: (body) => restRequest('/api/v1/bookings/service-jobs', { method: 'POST', body }),
-    onSuccess: () => {
-      toast.success('Service visit scheduled.');
-      queryClient.invalidateQueries({ queryKey: ['bookings'] });
-      queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
-      setScheduleJobTarget(null);
-    },
-    onError: (err) => toast.error(err?.message || 'Failed to schedule visit'),
-  });
-
   const assignJobMutation = useMutation({
     mutationFn: (body) =>
-      restRequest(`/api/v1/bookings/special-jobs/${encodeURIComponent(body.jobId || body.id)}/assign`, {
-        method: 'POST',
-        body,
-      }),
+      restRequest(`/api/v1/bookings/special-jobs/${encodeURIComponent(body.jobId || body.id)}/assign`, { method: 'POST', body }),
     onSuccess: () => {
-      toast.success('Staff assigned to service job.');
+      toast.success('Staff assigned to service visit.');
       queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
       setAssignJobTarget(null);
       setAssignStaffId('');
     },
-    onError: (err) => toast.error(err?.message || 'Failed to assign job'),
+    onError: (err) => toast.error(err?.message || 'Failed to assign staff'),
   });
 
   const rescheduleJobMutation = useMutation({
     mutationFn: (body) =>
-      restRequest(`/api/v1/bookings/special-jobs/${encodeURIComponent(body.jobId || body.id)}/reschedule`, {
-        method: 'POST',
-        body,
-      }),
+      restRequest(`/api/v1/bookings/special-jobs/${encodeURIComponent(body.jobId || body.id)}/reschedule`, { method: 'POST', body }),
     onSuccess: () => {
-      toast.success('Service job rescheduled.');
+      toast.success('Service visit rescheduled.');
       queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
       setRescheduleTarget(null);
     },
-    onError: (err) => toast.error(err?.message || 'Failed to reschedule job'),
+    onError: (err) => toast.error(err?.message || 'Failed to reschedule visit'),
   });
 
-  const addSolarSiteMutation = useMutation({
-    mutationFn: (body) => restRequest('/api/v1/crm/solar-installations', { method: 'POST', body }),
+  const reserveSlotMutation = useMutation({
+    mutationFn: (payload) =>
+      restRequest('/api/v1/bookings/slots/reserve', { method: 'POST', body: payload }),
+    onSuccess: async (res) => {
+      setLastReservation(res?.reservation || res);
+      await queryClient.invalidateQueries({ queryKey: ['booking-slots'] });
+      toast.success('15-minute slot hold reserved.');
+    },
+    onError: (err) => toast.error(err?.message || 'Unable to reserve slot.'),
+  });
+
+  const previewClosureMutation = useMutation({
+    mutationFn: (payload) =>
+      restRequest('/api/v1/bookings/calendar/closures/preview', { method: 'POST', body: payload }),
     onSuccess: (res) => {
-      toast.success('Solar installation added.');
-      setAddingSolarSite(false);
-      setNewSolarSiteForm({ siteLabel: '', panelCount: '', kwLoad: '' });
-      queryClient.invalidateQueries({ queryKey: ['customer-profile', createForm.customerId] });
-      const newId = res?.solarInstallation?.id;
-      if (newId) setCreateForm((f) => ({ ...f, solarId: newId }));
+      setClosurePreview(res);
+      toast.info('Closure impact preview calculated.');
     },
-    onError: (err) => toast.error(err?.message || 'Failed to add solar installation'),
-  });
-
-  const solarBookingMutation = useMutation({
-    mutationFn: async (params) => {
-      if (params.solarBookingMode === 'existing_amc') {
-        return restRequest(`/api/v1/contracts/${encodeURIComponent(params.solarContractId)}/solar-book-visit`, {
-          method: 'POST',
-          body: {
-            scheduledDate: params.startDate,
-            notes: params.notes || undefined,
-          },
-        });
-      }
-      const quoteRes = await restRequest('/api/v1/catalogue/pricing/quote', {
-        method: 'POST',
-        body: {
-          ...(params.targetKind === 'package'
-            ? { packageVersionId: params.versionId }
-            : { serviceVersionId: params.versionId }),
-          customerId: params.customerId,
-          solarInstallationId: params.solarId,
-          visitCount: Number(params.visitsCount || 1),
-          saveQuote: true,
-        },
-      });
-      const savedQuoteId = quoteRes?.savedQuote?.id;
-      if (!savedQuoteId) throw new Error('Failed to save Solar quote.');
-      const contractRes = await restRequest('/api/v1/contracts/solar/from-quote', {
-        method: 'POST',
-        body: {
-          quoteId: savedQuoteId,
-          startDate: params.startDate,
-          serviceFrequency: params.frequency,
-          billingModel: 'advance',
-        },
-      });
-      const contractId = contractRes?.contract?.id;
-      if (!contractId) throw new Error('Failed to create Solar contract.');
-      const customDatesList = params.frequency === 'custom' && params.customDates
-        ? String(params.customDates).split(',').map((d) => d.trim()).filter(Boolean)
-        : null;
-      return restRequest(`/api/v1/contracts/${encodeURIComponent(contractId)}/solar-activate`, {
-        method: 'POST',
-        body: {
-          issueAdvanceInvoice: true,
-          ...(customDatesList && customDatesList.length > 0 ? { customVisitDates: customDatesList } : {}),
-        },
-      });
-    },
-    onSuccess: () => {
-      setCreateError(null);
-      toast.success(
-        createForm.solarBookingMode === 'existing_amc'
-          ? 'Visit scheduled against active Solar AMC contract.'
-          : 'Solar contract created, entitlements issued & visits scheduled.'
-      );
-      queryClient.invalidateQueries({ queryKey: ['bookings'] });
-      queryClient.invalidateQueries({ queryKey: ['solarContracts'] });
-      queryClient.invalidateQueries({ queryKey: ['solarVisits'] });
-      queryClient.invalidateQueries({ queryKey: ['solarQuotes'] });
-      queryClient.invalidateQueries({ queryKey: ['customer-solar-contracts', createForm.customerId] });
-      setCreateOpen(false);
-    },
-    onError: (err) => {
-      const msg = err?.message || 'Failed to complete Solar booking';
-      setCreateError(msg);
-      toast.error(msg);
-    },
-  });
-
-  const createBookingMutation = useMutation({
-    mutationFn: (body) => restRequest('/api/v1/bookings/legacy-create', { method: 'POST', body }),
-    onSuccess: () => {
-      setCreateError(null);
-      toast.success('Booking created.');
-      queryClient.invalidateQueries({ queryKey: ['bookings'] });
-      queryClient.invalidateQueries({ queryKey: ['unassigned-dcc-vehicles'] });
-      setCreateOpen(false);
-    },
-    onError: (err) => {
-      const msg = err?.code === 'ADDON_CAP_EXCEEDED'
-        ? `Add-on limit exceeded: ${err.message}`
-        : (err?.message || 'Failed to create booking');
-      setCreateError(msg);
-      toast.error(msg);
-    },
+    onError: (err) => toast.error(err?.message || 'Unable to preview closure impact.'),
   });
 
   const saveCalendarConfigMutation = useMutation({
-    mutationFn: (body) =>
-      restRequest('/api/v1/bookings/calendar/config', {
-        method: 'POST',
-        body,
-      }),
+    mutationFn: (body) => restRequest('/api/v1/bookings/calendar/config', { method: 'POST', body }),
     onSuccess: () => {
-      toast.success('Operational hours & slot capacity saved.');
+      toast.success('Weekly operating hours saved.');
       queryClient.invalidateQueries({ queryKey: ['booking-slots'] });
     },
-    onError: (err) => toast.error(err?.message || 'Failed to save calendar config'),
+    onError: (err) => toast.error(err?.message || 'Failed to save operating hours'),
   });
 
   const saveDateOverrideMutation = useMutation({
-    mutationFn: (body) =>
-      restRequest('/api/v1/bookings/calendar/date-override', {
-        method: 'POST',
-        body,
-      }),
+    mutationFn: (body) => restRequest('/api/v1/bookings/calendar/date-override', { method: 'POST', body }),
     onSuccess: (res) => {
       toast.success(`Date override saved for ${res?.date || dateOverrideForm.date}.`);
       queryClient.invalidateQueries({ queryKey: ['booking-date-override'] });
@@ -878,12 +671,10 @@ export default function BookingsPage() {
       if (orgScope.businessUnitId) params.set('businessUnitId', orgScope.businessUnitId);
       if (orgScope.cityId) params.set('cityId', orgScope.cityId);
       if (orgScope.zoneId) params.set('zoneId', orgScope.zoneId);
-      return restRequest(`/api/v1/bookings/calendar/date-override?${params.toString()}`, {
-        method: 'DELETE',
-      });
+      return restRequest(`/api/v1/bookings/calendar/date-override?${params.toString()}`, { method: 'DELETE' });
     },
     onSuccess: () => {
-      toast.success('Restored weekly default operating hours for this date.');
+      toast.success('Restored weekly default hours for this date.');
       queryClient.invalidateQueries({ queryKey: ['booking-date-override'] });
       queryClient.invalidateQueries({ queryKey: ['booking-slots'] });
     },
@@ -891,18 +682,212 @@ export default function BookingsPage() {
   });
 
   const addClosureMutation = useMutation({
-    mutationFn: (body) =>
-      restRequest('/api/v1/bookings/calendar/closures', {
-        method: 'POST',
-        body,
-      }),
+    mutationFn: (body) => restRequest('/api/v1/bookings/calendar/closures', { method: 'POST', body }),
     onSuccess: () => {
-      toast.success('Operational closure / holiday saved.');
+      toast.success('Holiday / closure saved.');
       queryClient.invalidateQueries({ queryKey: ['booking-slots'] });
+      setClosurePreview(null);
       setClosureForm((f) => ({ ...f, reason: '' }));
     },
     onError: (err) => toast.error(err?.message || 'Failed to add closure'),
   });
+
+  // Booking Detail helpers
+  const selectedProfile = selectedCustomerProfileQuery.data?.profile;
+  const selectedBookingConsumables = useMemo(() => {
+    if (!selectedBooking || !selectedProfile?.consumables) return [];
+    return selectedProfile.consumables.filter((c) => String(c.booking_id) === String(selectedBooking.id));
+  }, [selectedBooking, selectedProfile]);
+
+  const canScheduleSelectedBooking = useMemo(() => {
+    if (!selectedBooking) return false;
+    if (['cancelled', 'expired', 'completed'].includes(selectedBooking.status)) return false;
+    const hasSchedulable = selectedBookingConsumables.some(
+      (c) =>
+        c.cadence_mode !== 'dcc_recurring' &&
+        Math.max(0, Number(c.total_qty || 0) - Number(c.reserved_qty || 0) - Number(c.consumed_qty || 0)) > 0
+    );
+    if (hasSchedulable) return true;
+    return getBookingCategory(selectedBooking) !== 'dcc' && Number(selectedBooking.remaining_count ?? 0) > 0;
+  }, [selectedBooking, selectedBookingConsumables]);
+
+  const selectedBookingJobs = useMemo(
+    () => (selectedBooking ? jobs.filter((j) => String(j.booking_id) === String(selectedBooking.id)) : []),
+    [selectedBooking, jobs]
+  );
+
+  // Real backend slots only — NEVER fabricate fake capacity-8 slots!
+  const realSlots = Array.isArray(slotsQuery.data?.slots) ? slotsQuery.data.slots : [];
+
+  const bookingColumns = [
+    {
+      key: 'customer',
+      label: 'Customer',
+      sortable: true,
+      sortValue: (b) => b.customer_name || '',
+      render: (b) => (
+        <div className="min-w-0">
+          <p className="font-semibold text-slate-900 truncate">{b.customer_name || '—'}</p>
+          <p className="text-[11px] text-slate-500">{b.customer_phone || b.customer_code || '—'}</p>
+        </div>
+      ),
+    },
+    {
+      key: 'asset',
+      label: 'Vehicle / Asset',
+      render: (b) => (
+        <span className="text-xs font-medium text-slate-800 whitespace-nowrap">
+          {b.asset_type === 'solar'
+            ? `Solar (${b.panel_count || '?'} panels)`
+            : b.registration_no || 'Vehicle'}
+        </span>
+      ),
+    },
+    {
+      key: 'service',
+      label: 'Service / Package',
+      sortable: true,
+      sortValue: (b) => b.package_name || b.service_name || '',
+      render: (b) => {
+        const cat = getBookingCategory(b);
+        return (
+          <div className="min-w-0">
+            <p className="font-medium text-slate-900 truncate">{b.package_name || b.service_name || 'Service'}</p>
+            <p className="text-[11px] text-slate-500">
+              {CATEGORY_LABELS[cat] || cat}
+              {cat !== 'dcc' && b.total_count > 0 ? ` · ${b.remaining_count ?? 0}/${b.total_count} left` : ''}
+            </p>
+          </div>
+        );
+      },
+    },
+    {
+      key: 'type',
+      label: 'Type',
+      render: (b) => {
+        const isPkg = getBookingType(b) === 'package';
+        return <StatusBadge label={isPkg ? 'Package' : 'One-Time'} tone={isPkg ? 'info' : 'neutral'} className="whitespace-nowrap" />;
+      },
+    },
+    {
+      key: 'dates',
+      label: 'Schedule',
+      sortable: true,
+      sortValue: (b) => b.start_date || '',
+      render: (b) => (
+        <div className="text-[11px] text-slate-700 whitespace-nowrap tabular-nums">
+          <p className="font-medium">{formatIstDateDisplay(b.start_date, { compact: true })}</p>
+          <p className="text-slate-500">{b.end_date ? `to ${formatIstDateDisplay(b.end_date, { compact: true })}` : 'Single / Open'}</p>
+        </div>
+      ),
+    },
+    {
+      key: 'status',
+      label: 'Status',
+      sortable: true,
+      sortValue: (b) => b.status || '',
+      render: (b) => (
+        <StatusBadge
+          label={String(b.status || 'active').replace(/_/g, ' ').replace(/\b\w/g, (m) => m.toUpperCase())}
+          tone={statusToneFor(b.status)}
+          dot
+        />
+      ),
+    },
+    {
+      key: 'payment',
+      label: 'Payment',
+      sortable: true,
+      sortValue: (b) => b.payment_status || 'unpaid',
+      render: (b) => {
+        const payStatus = String(b.payment_status || 'unpaid').toLowerCase();
+        const due = Math.max(0, Number(b.total_amount || 0) - Number(b.paid_amount || 0));
+        const tone = payStatus === 'paid' ? 'success' : payStatus === 'partial' ? 'warning' : payStatus === 'legacy_unverified' ? 'info' : 'danger';
+        return (
+          <div className="whitespace-nowrap">
+            <StatusBadge label={formatPaymentLabel(payStatus)} tone={tone} />
+            <p className="text-[11px] text-slate-600 tabular-nums mt-0.5">
+              {due > 0 ? `Due ${formatCurrency(due)}` : formatCurrency(b.total_amount || 0)}
+            </p>
+          </div>
+        );
+      },
+    },
+    {
+      key: 'assignment',
+      label: 'Staff',
+      render: (b) => {
+        const linked = jobsByBookingId.get(String(b.id)) || [];
+        if (b.route_name) {
+          return (
+            <div className="text-[11px] whitespace-nowrap">
+              <p className="font-semibold text-sky-800 truncate">{b.route_name}</p>
+              <p className="text-slate-500 truncate">{b.assigned_dcc_staff_name || 'No cleaner'}</p>
+            </div>
+          );
+        }
+        if (b.assigned_dcc_staff_name) {
+          return <span className="text-xs font-medium text-slate-800 whitespace-nowrap">{b.assigned_dcc_staff_name}</span>;
+        }
+        if (linked.length > 0) {
+          const unassigned = linked.filter((j) => !j.assigned_staff_id).length;
+          return (
+            <StatusBadge
+              label={unassigned > 0 ? `${unassigned} Unassigned` : linked.find((j) => j.assigned_staff_name)?.assigned_staff_name || 'Assigned'}
+              tone={unassigned > 0 ? 'warning' : 'success'}
+              className="whitespace-nowrap"
+            />
+          );
+        }
+        return <StatusBadge label="Needs Staff" tone="warning" className="whitespace-nowrap" />;
+      },
+    },
+    {
+      key: 'next',
+      label: 'Next Action',
+      render: (b) => {
+        const isDcc = getBookingCategory(b) === 'dcc';
+        const linked = jobsByBookingId.get(String(b.id)) || [];
+        const unassignedVisit = linked.find((j) => !j.assigned_staff_id && !['cancelled', 'completed', 'verified'].includes(j.status));
+        if (unassignedVisit && canAssignWork) {
+          return (
+            <Button
+              size="xs"
+              variant="primary"
+              onClick={(e) => {
+                e.stopPropagation();
+                setAssignJobTarget(unassignedVisit);
+                setAssignStaffId('');
+              }}
+            >
+              Assign Staff
+            </Button>
+          );
+        }
+        if (isDcc && !b.route_id && b.status === 'active') {
+          return (
+            <Link href="/routes" onClick={(e) => e.stopPropagation()}>
+              <Button size="xs" variant="secondary" icon="alt_route" className="whitespace-nowrap">
+                Route
+              </Button>
+            </Link>
+          );
+        }
+        return (
+          <Button
+            size="xs"
+            variant="ghost"
+            onClick={(e) => {
+              e.stopPropagation();
+              setSelectedBooking(b);
+            }}
+          >
+            View
+          </Button>
+        );
+      },
+    },
+  ];
 
   const openEditModal = (booking) => {
     setEditError(null);
@@ -929,321 +914,47 @@ export default function BookingsPage() {
     });
   };
 
-  const handleSubmitCreateBooking = (e) => {
-    e.preventDefault();
-    if (!createForm.customerId) return toast.error('Select a customer');
-    if (createForm.assetType === 'solar') {
-      if (!createForm.solarId) return toast.error('Select a solar installation');
-      if (!createForm.locationId) return toast.error('Select a service location');
-      if (createForm.solarBookingMode === 'existing_amc') {
-        if (!createForm.solarContractId) return toast.error('Select an active Solar AMC contract');
-        solarBookingMutation.mutate({
-          solarBookingMode: 'existing_amc',
-          solarContractId: createForm.solarContractId,
-          startDate: createForm.startDate || formatIstDate(),
-          notes: createForm.notes || '',
-        });
-        return;
-      }
-      if (!createForm.solarPlanTarget) return toast.error('Select a published Solar plan or service');
-      const [targetKind, versionId] = String(createForm.solarPlanTarget).split(':');
-      solarBookingMutation.mutate({
-        solarBookingMode: 'new_purchase',
-        targetKind,
-        versionId,
-        customerId: createForm.customerId,
-        solarId: createForm.solarId,
-        visitsCount: createForm.solarVisitsCount || '1',
-        frequency: createForm.solarFrequency || 'quarterly',
-        customDates: createForm.solarCustomDates || '',
-        startDate: createForm.startDate || formatIstDate(),
-      });
-      return;
-    }
-    if (createForm.mode === 'package' && !createForm.packageId) return toast.error('Select a package');
-    if (createForm.mode === 'service' && !createForm.serviceId) return toast.error('Select a service');
-    if (createForm.assetType === 'vehicle' && !createForm.vehicleId) return toast.error('Select a vehicle asset');
-    if (!createForm.locationId) return toast.error('Select a service location');
-
-    const selectedCreatePkg = createForm.mode === 'package'
-      ? packages.find((p) => String(p.id) === String(createForm.packageId)) || null
-      : null;
-    const pkgValidityDays = selectedCreatePkg ? Number(selectedCreatePkg.validity_days || 30) : null;
-    let customValidityDays = undefined;
-    if (createForm.mode === 'service') {
-      if (createForm.endDate && createForm.startDate) {
-        const diff = Math.round((Date.parse(`${createForm.endDate}T00:00:00Z`) - Date.parse(`${createForm.startDate}T00:00:00Z`)) / 86400000);
-        if (diff > 0) customValidityDays = diff;
-      }
-      if (!customValidityDays) {
-        customValidityDays = ['quarterly', 'semi_annual', 'annual'].includes(createForm.frequency) ? 365 : 30;
-      }
-    }
-
-    const payload = {
-      customerId: createForm.customerId,
-      assetType: createForm.assetType,
-      vehicleId: createForm.assetType === 'vehicle' ? createForm.vehicleId : undefined,
-      solarId: createForm.assetType === 'solar' ? createForm.solarId : undefined,
-      locationId: createForm.locationId,
-      packageId: createForm.mode === 'package' ? createForm.packageId : undefined,
-      serviceId: createForm.mode === 'service' ? createForm.serviceId : undefined,
-      frequency: createForm.mode === 'package'
-        ? (selectedCreatePkg?.items?.[0]?.frequency || createForm.frequency || undefined)
-        : (createForm.frequency || undefined),
-      validityDays: createForm.mode === 'package' ? pkgValidityDays : customValidityDays,
-      assignedDccStaffId: createForm.assignedDccStaffId || undefined,
-      startDate: createForm.startDate || formatIstDate(),
-      endDate: createForm.endDate || undefined,
-      notes: createForm.notes || undefined,
-    };
-    createBookingMutation.mutate(payload);
-  };
-
-  const bookingColumns = [
-    {
-      key: 'customer',
-      label: 'Customer & Asset',
-      sortable: true,
-      sortValue: (b) => b.customer_name || '',
-      render: (b) => (
-        <div>
-          <p className="font-semibold text-slate-900">{b.customer_name || '—'}</p>
-          <p className="text-xs text-slate-500">
-            {b.customer_phone || b.customer_code || '—'} ·{' '}
-            {b.asset_type === 'solar'
-              ? `Solar (${b.panel_count || '?'} panels)`
-              : b.registration_no || 'Vehicle'}
-          </p>
-        </div>
-      ),
-    },
-    {
-      key: 'service',
-      label: 'Package / Service',
-      sortable: true,
-      sortValue: (b) => b.package_name || b.service_name || '',
-      render: (b) => {
-        const cat = getBookingCategory(b);
-        return (
-          <div>
-            <p className="font-medium text-slate-900">{b.package_name || b.service_name || 'Service Booking'}</p>
-            <p className="text-xs text-slate-500">
-              {CATEGORY_LABELS[cat] || cat} · {b.frequency || 'one_time'} · Rem{' '}
-              <span className="font-semibold text-slate-700">{b.remaining_count ?? 0}/{b.total_count ?? 0}</span>
-            </p>
-          </div>
-        );
-      },
-    },
-    {
-      key: 'bookingStatus',
-      label: 'Booking Status',
-      sortable: true,
-      sortValue: (b) => b.status || '',
-      render: (b) => (
-        <div className="space-y-1">
-          <StatusBadge label={b.status || 'active'} tone={statusToneFor(b.status)} dot />
-          <p className="text-[11px] text-slate-500">
-            {formatIstDateDisplay(b.start_date, { compact: true })} → {b.end_date ? formatIstDateDisplay(b.end_date, { compact: true }) : 'Open'}
-          </p>
-        </div>
-      ),
-    },
-    {
-      key: 'paymentStatus',
-      label: 'Payment Status',
-      sortable: true,
-      sortValue: (b) => b.payment_status || 'unpaid',
-      render: (b) => {
-        const paid = Number(b.paid_amount || 0);
-        const total = Number(b.total_amount || 0);
-        const due = Math.max(0, total - paid);
-        const payStatus = String(b.payment_status || 'unpaid').toLowerCase();
-        const tone = payStatus === 'paid' ? 'success' : payStatus === 'partial' ? 'warning' : payStatus === 'legacy_unverified' ? 'info' : 'danger';
-        return (
-          <div className="space-y-1">
-            <StatusBadge label={formatPaymentStatusLabel(payStatus)} tone={tone} />
-            <p className="text-[11px] text-slate-600 tabular-nums">
-              {formatCurrency(total)} {due > 0 ? `(Due ${formatCurrency(due)})` : ''}
-            </p>
-          </div>
-        );
-      },
-    },
-    {
-      key: 'assignment',
-      label: 'Schedule & Assignment',
-      render: (b) => {
-        const linkedJobs = jobsByBookingId.get(String(b.id)) || [];
-        if (b.route_name) {
-          return (
-            <div>
-              <StatusBadge label={b.route_name} tone="info" />
-              <p className="text-[11px] text-slate-500 mt-0.5">{b.assigned_dcc_staff_name || 'Unstaffed route'}</p>
-              {linkedJobs.length > 0 ? (
-                <p className="text-[11px] text-slate-500">{linkedJobs.length} scheduled visit{linkedJobs.length > 1 ? 's' : ''}</p>
-              ) : null}
-            </div>
-          );
-        }
-        if (b.assigned_dcc_staff_name) {
-          return <span className="text-xs font-medium text-slate-700">{b.assigned_dcc_staff_name}</span>;
-        }
-        if (linkedJobs.length > 0) {
-          const assignedVisit = linkedJobs.find((j) => j.assigned_staff_name);
-          const unassignedCount = linkedJobs.filter((j) => !j.assigned_staff_id).length;
-          return (
-            <div className="space-y-0.5">
-              <StatusBadge
-                label={unassignedCount > 0 ? `${unassignedCount} visit unassigned` : `${linkedJobs.length} visit assigned`}
-                tone={unassignedCount > 0 ? 'warning' : 'success'}
-              />
-              <p className="text-[11px] text-slate-500">
-                {assignedVisit ? assignedVisit.assigned_staff_name : 'Assign in detail or queue'}
-              </p>
-            </div>
-          );
-        }
-        return (
-          <div className="space-y-0.5">
-            <StatusBadge label="Unassigned" tone="warning" />
-            <p className="text-[11px] text-slate-500">
-              {getBookingCategory(b) === 'dcc' ? 'Needs route / staff' : 'No visit scheduled'}
-            </p>
-          </div>
-        );
-      },
-    },
-  ];
-
-  const customerAssets = createCustomerProfileQuery.data?.profile;
-  const selectedProfile = selectedCustomerProfileQuery.data?.profile;
-  const selectedBookingConsumables = useMemo(() => {
-    if (!selectedBooking || !selectedProfile?.consumables) return [];
-    return selectedProfile.consumables.filter((c) => String(c.booking_id) === String(selectedBooking.id));
-  }, [selectedBooking, selectedProfile]);
-
-  const hasSchedulableConsumable = useMemo(() => {
-    return selectedBookingConsumables.some(
-      (c) =>
-        c.cadence_mode !== 'dcc_recurring' &&
-        Math.max(0, Number(c.total_qty || 0) - Number(c.reserved_qty || 0) - Number(c.consumed_qty || 0)) > 0
-    );
-  }, [selectedBookingConsumables]);
-
-  const canScheduleSelectedBooking = useMemo(() => {
-    if (!selectedBooking) return false;
-    if (['cancelled', 'expired', 'completed'].includes(selectedBooking.status)) return false;
-    if (hasSchedulableConsumable) return true;
-    return getBookingCategory(selectedBooking) !== 'dcc' && Number(selectedBooking.remaining_count ?? 0) > 0;
-  }, [selectedBooking, hasSchedulableConsumable]);
-
-  const scheduleTargetCategory = useMemo(() => {
-    if (!scheduleJobTarget) return 'car_wash';
-    const baseCat = getBookingCategory(scheduleJobTarget);
-    if (baseCat !== 'dcc') return baseCat;
-    const nonDccConsumable = selectedBookingConsumables.find(
-      (c) =>
-        c.cadence_mode !== 'dcc_recurring' &&
-        Math.max(0, Number(c.total_qty || 0) - Number(c.reserved_qty || 0) - Number(c.consumed_qty || 0)) > 0
-    );
-    if (nonDccConsumable?.service_category) {
-      return normalizeCategory(nonDccConsumable.service_category);
-    }
-    return 'car_wash';
-  }, [scheduleJobTarget, selectedBookingConsumables]);
-
-  const selectedBookingJobs = useMemo(() => {
-    if (!selectedBooking) return [];
-    return jobs.filter((j) => String(j.booking_id) === String(selectedBooking.id));
-  }, [selectedBooking, jobs]);
-
-  const dccStaffOptions = useMemo(
-    () => [
-      { value: '', label: 'Unassigned (Assign later in Route Planning)' },
-      ...staffList
-        .filter((s) => staffMatchesCategory(s, 'dcc'))
-        .map((s) => ({ value: s.id, label: `${s.name} (${s.staff_code || s.id.slice(0, 6)})` })),
-    ],
-    [staffList]
-  );
-
-  const computedSlots = useMemo(() => {
-    const data = slotsQuery.data;
-    if (!data) return [];
-    if (Array.isArray(data.slots)) return data.slots;
-
-    const oh = data.operatingHours || {};
-    const openStr = String(oh.open_time || oh.openTime || '06:00').slice(0, 5);
-    const closeStr = String(oh.close_time || oh.closeTime || '20:00').slice(0, 5);
-    const step = Math.max(5, Number(oh.slot_step_minutes ?? oh.slotStepMinutes ?? 15));
-    const capacity = Math.max(1, Number(oh.hourly_capacity ?? oh.hourlyCapacity ?? 8));
-
-    const toMin = (hhmm) => {
-      const [h, m] = String(hhmm).split(':').map(Number);
-      return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
-    };
-    const startMin = toMin(openStr);
-    const endMin = toMin(closeStr);
-
-    const bookedByTime = new Map();
-    for (const r of data.reservations || []) {
-      const key = String(r.slot_time || r.slotTime || '').slice(0, 5);
-      if (key) bookedByTime.set(key, Number(r.booked || 0));
-    }
-
-    const closures = data.closures || [];
-    const isClosedDay = closures.some((c) => !c.is_special_working_day);
-
-    const out = [];
-    for (let m = startMin; m + slotDuration <= endMin; m += step) {
-      const hh = String(Math.floor(m / 60)).padStart(2, '0');
-      const mm = String(m % 60).padStart(2, '0');
-      const time = `${hh}:${mm}`;
-      const booked = bookedByTime.get(time) || 0;
-      const available = isClosedDay ? 0 : Math.max(0, capacity - booked);
-      out.push({ time, booked, capacity, available, closed: isClosedDay });
-    }
-    return out;
-  }, [slotsQuery.data, slotDuration]);
-
-  const selectedPackageObj = useMemo(
-    () => packages.find((p) => String(p.id) === String(createForm.packageId)),
-    [packages, createForm.packageId]
-  );
-  const selectedServiceObj = useMemo(
-    () => services.find((s) => String(s.id) === String(createForm.serviceId)),
-    [services, createForm.serviceId]
-  );
-  const createRequiresDccStaff = useMemo(() => {
-    if (createForm.mode === 'package' && selectedPackageObj) {
-      return Boolean(
-        selectedPackageObj.items?.some((it) => it.service_category === 'dcc' || it.category === 'dcc') ||
-          String(selectedPackageObj.name || '').toLowerCase().includes('dcc')
-      );
-    }
-    return selectedServiceObj?.category === 'dcc';
-  }, [createForm.mode, selectedPackageObj, selectedServiceObj]);
-
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <PersistenceStatusPill persistenceMode={bookingsPersistence} />
-        <div className="flex items-center gap-2 ml-auto">
+    <div className="space-y-3">
+      {/* Compact Header Action Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2">
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <PersistenceStatusPill persistenceMode={bookingsPersistence} />
+          <span className="text-xs text-slate-600">
+            <strong className="text-slate-900">{kpis.active}</strong> active plan{kpis.active === 1 ? '' : 's'}
+            {kpis.needsAssignment > 0 ? (
+              <>
+                {' · '}
+                <strong className="text-amber-700">{kpis.needsAssignment}</strong> needing staff/route
+              </>
+            ) : null}
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button
+            size="sm"
+            variant="ghost"
+            icon="refresh"
+            loading={bookingsQuery.isFetching || jobsQuery.isFetching}
+            onClick={() => {
+              bookingsQuery.refetch();
+              jobsQuery.refetch();
+              unassignedDccQuery.refetch();
+            }}
+          >
+            Refresh
+          </Button>
           <Link href="/operations">
-            <Button variant="secondary" icon="engineering">
-              Operations &amp; DCC
+            <Button size="sm" variant="secondary" icon="engineering">
+              Daily Operations →
             </Button>
           </Link>
           {canManageBookings ? (
             <Button
+              size="sm"
               variant="primary"
               icon="add_circle"
-              onClick={() => {
-                setCustomerSearch('');
-                setCreateOpen(true);
-              }}
+              onClick={() => setNewBookingState({ open: true, flow: '', customerId: '', date: '', time: '', staffId: '' })}
             >
               New Booking
             </Button>
@@ -1251,9 +962,67 @@ export default function BookingsPage() {
         </div>
       </div>
 
+      {/* Slim Clickable KPI Strip */}
+      <CompactKpiStrip
+        items={[
+          {
+            id: 'total',
+            label: 'Total Bookings',
+            value: kpis.total,
+            icon: 'event_note',
+            tone: 'info',
+            active: activeTab === 'list' && statusFilter === 'all' && paymentFilter === 'all' && assignedFilter === 'all',
+            onClick: () => {
+              setActiveTab('list');
+              setStatusFilter('all');
+              setPaymentFilter('all');
+              setAssignedFilter('all');
+            },
+          },
+          {
+            id: 'active',
+            label: 'Active Plans',
+            value: kpis.active,
+            hint: 'Live now',
+            icon: 'check_circle',
+            tone: 'success',
+            active: activeTab === 'list' && statusFilter === 'active',
+            onClick: () => {
+              setActiveTab('list');
+              setStatusFilter(statusFilter === 'active' ? 'all' : 'active');
+            },
+          },
+          {
+            id: 'due',
+            label: 'Payment Due',
+            value: formatCurrency(kpis.totalDue),
+            hint: `${kpis.unpaidOrPartial} booking${kpis.unpaidOrPartial === 1 ? '' : 's'}`,
+            icon: 'payments',
+            tone: kpis.unpaidOrPartial > 0 ? 'warning' : 'neutral',
+            active: activeTab === 'list' && paymentFilter === 'unpaid',
+            onClick: () => {
+              setActiveTab('list');
+              setPaymentFilter(paymentFilter === 'unpaid' ? 'all' : 'unpaid');
+            },
+          },
+          {
+            id: 'unassigned',
+            label: 'Needs Assignment',
+            value: kpis.needsAssignment,
+            hint: `${unassignedJobs.length} visit · ${unassignedDccVehicles.length} DCC`,
+            icon: 'assignment_late',
+            tone: kpis.needsAssignment > 0 ? 'danger' : 'success',
+            active: activeTab === 'list' && assignedFilter === 'unassigned',
+            onClick: () => {
+              setActiveTab('list');
+              setAssignedFilter(assignedFilter === 'unassigned' ? 'all' : 'unassigned');
+            },
+          },
+        ]}
+      />
+
       <DrillDownScopeBanner
         params={{
-          date: urlParams.date,
           status: statusFilter,
           paymentStatus: paymentFilter,
           category: categoryFilter,
@@ -1263,78 +1032,53 @@ export default function BookingsPage() {
         onClear={clearAllFilters}
       />
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <KpiCard label="Total Bookings" value={kpis.total} hint="All recorded bookings" icon="event_note" />
-        <KpiCard label="Active Bookings" value={kpis.active} hint="Currently live service schedules" icon="check_circle" tone="success" />
-        <KpiCard
-          label="Unpaid / Partial"
-          value={kpis.unpaidOrPartial}
-          hint={`Outstanding ${formatCurrency(kpis.totalDue)}`}
-          icon="payments"
-          tone={kpis.unpaidOrPartial > 0 ? 'warning' : 'neutral'}
-        />
-        <KpiCard
-          label="Unassigned Queue"
-          value={kpis.unassignedQueue}
-          hint={`${unassignedJobs.length} jobs · ${unassignedDccVehicles.length} DCC vehicles`}
-          icon="assignment_late"
-          tone={kpis.unassignedQueue > 0 ? 'danger' : 'success'}
-        />
-      </div>
-
       {bookingsPersistence === 'unavailable' ? (
         <DatabaseUnavailableCard title="Central Bookings Unavailable" onRetry={() => bookingsQuery.refetch()} />
       ) : null}
 
+      {/* Primary 3-Tab Navigation */}
       <Tabs
         activeId={activeTab}
         onChange={(next) => {
           setActiveTab(next);
-          syncFilterState({ tab: next });
+          syncUrl({ tab: next });
         }}
-        ariaLabel="Bookings & Calendar views"
+        ariaLabel="Bookings and calendar views"
         tabs={[
-          { id: 'list', label: 'Bookings List', icon: 'list_alt', badge: filteredBookings.length },
-          { id: 'calendar', label: 'IST Calendar & Schedule', icon: 'calendar_month', badge: jobsForCalendarDate.length },
-          { id: 'unassigned', label: 'Unassigned Queue', icon: 'pending_actions', badge: kpis.unassignedQueue },
-          { id: 'slots', label: 'Operational Calendar & Slots', icon: 'schedule' },
+          { id: 'list', label: 'Bookings', icon: 'list_alt', badge: filteredBookings.length },
+          { id: 'calendar', label: 'Calendar', icon: 'calendar_month', badge: jobs.filter((j) => extractIstDate(j.scheduled_date) === calendarDate && j.status !== 'cancelled').length },
+          { id: 'slots', label: 'Time Slots', icon: 'schedule' },
         ]}
       />
 
+      {/* TAB 1: BOOKINGS REGISTRY */}
       {activeTab === 'list' ? (
-        <Card
-          title="Bookings Registry"
-          subtitle="Click any booking row to inspect asset details, booking vs payment status, and permitted actions."
-        >
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3 mb-4">
+        <div className="space-y-3">
+          <div className="rounded-xl border border-slate-200 bg-white p-2.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 items-end">
             <Input
               label="Search"
-              placeholder="Customer, phone, reg no..."
-              value={search}
+              placeholder="Customer, phone, reg…"
               leadingIcon="search"
+              value={search}
               onChange={(e) => {
                 setSearch(e.target.value);
-                syncFilterState({ search: e.target.value });
+                syncUrl({ search: e.target.value });
               }}
+              className="lg:col-span-2"
+            />
+            <DateRangePicker
+              label="Date Range (IST)"
+              startDate={dateRange.startDate}
+              endDate={dateRange.endDate}
+              compact
+              className="lg:col-span-2"
+              onChange={({ startDate, endDate }) => setDateRange({ startDate: startDate || '', endDate: endDate || '' })}
             />
             <Select
-              label="Booking Status"
-              value={statusFilter}
-              options={BOOKING_STATUS_OPTIONS}
-              onChange={(e) => {
-                setStatusFilter(e.target.value);
-                syncFilterState({ status: e.target.value });
-              }}
-            />
-            <Select
-              label="Payment Status"
-              value={paymentFilter}
-              options={PAYMENT_STATUS_OPTIONS}
-              onChange={(e) => {
-                setPaymentFilter(e.target.value);
-                syncFilterState({ paymentStatus: e.target.value });
-              }}
+              label="Type"
+              value={bookingTypeFilter}
+              options={BOOKING_TYPE_OPTIONS}
+              onChange={(e) => setBookingTypeFilter(e.target.value)}
             />
             <Select
               label="Category"
@@ -1342,449 +1086,213 @@ export default function BookingsPage() {
               options={CATEGORY_OPTIONS}
               onChange={(e) => {
                 setCategoryFilter(e.target.value);
-                syncFilterState({ category: e.target.value });
+                syncUrl({ category: e.target.value });
               }}
             />
             <Select
-              label="Assignment Queue"
-              value={assignedFilter}
-              options={ASSIGNED_OPTIONS}
+              label="Status"
+              value={statusFilter}
+              options={BOOKING_STATUS_OPTIONS}
               onChange={(e) => {
-                setAssignedFilter(e.target.value);
-                syncFilterState({ assigned: e.target.value });
+                setStatusFilter(e.target.value);
+                syncUrl({ status: e.target.value });
               }}
             />
+            <div className="grid grid-cols-2 gap-2">
+              <Select
+                label="Payment"
+                value={paymentFilter}
+                options={PAYMENT_STATUS_OPTIONS}
+                onChange={(e) => {
+                  setPaymentFilter(e.target.value);
+                  syncUrl({ paymentStatus: e.target.value });
+                }}
+              />
+              <Select
+                label="Staff"
+                value={assignedFilter}
+                options={ASSIGNED_OPTIONS}
+                onChange={(e) => {
+                  setAssignedFilter(e.target.value);
+                  syncUrl({ assigned: e.target.value });
+                }}
+              />
+            </div>
+            {(search || bookingTypeFilter !== 'all' || categoryFilter !== 'all' || statusFilter !== 'all' || paymentFilter !== 'all' || assignedFilter !== 'all' || dateRange.startDate || dateRange.endDate) ? (
+              <div className="sm:col-span-2 lg:col-span-4 flex justify-end">
+                <Button size="xs" variant="ghost" icon="filter_alt_off" onClick={clearAllFilters}>
+                  Clear Filters
+                </Button>
+              </div>
+            ) : null}
           </div>
 
-          <DataTable
-            columns={bookingColumns}
-            rows={filteredBookings}
-            loading={bookingsQuery.isLoading}
-            error={bookingsQuery.error?.message}
-            onRetry={() => bookingsQuery.refetch()}
-            onRowClick={(row) => setSelectedBooking(row)}
-            emptyTitle="No matching bookings"
-            emptyDescription="Try clearing or adjusting status, payment status, or search filters."
-            ariaLabel="Bookings table"
-          />
-        </Card>
-      ) : null}
-
-      {activeTab === 'calendar' ? (
-        <div className="space-y-4">
-          <Card
-            title={`Operational Calendar — ${calendarDate}`}
-            subtitle="Dates shown in IST. Inspect scheduled service jobs & active recurring contracts."
-            actions={
-              <div className="flex items-center gap-2 flex-wrap">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  icon="chevron_left"
-                  onClick={() => {
-                    const prev = shiftIstDate(calendarDate, -1);
-                    setCalendarDate(prev);
-                    syncFilterState({ date: prev });
-                  }}
-                >
-                  Prev
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => {
-                    const today = formatIstDate();
-                    setCalendarDate(today);
-                    syncFilterState({ date: today });
-                  }}
-                >
-                  Today (IST)
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  icon="chevron_right"
-                  onClick={() => {
-                    const next = shiftIstDate(calendarDate, 1);
-                    setCalendarDate(next);
-                    syncFilterState({ date: next });
-                  }}
-                >
-                  Next
-                </Button>
-                <DatePicker
-                  aria-label="Select IST date"
-                  value={calendarDate}
-                  clearable={false}
-                  compact
-                  className="min-w-[190px]"
-                  onChange={(val) => {
-                    if (!val) return;
-                    setCalendarDate(val);
-                    syncFilterState({ date: val });
-                  }}
-                />
-              </div>
-            }
-          >
-            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 mb-5">
-              {calendarDays.map((d) => {
-                const isSelected = d.ymd === calendarDate;
-                return (
-                  <button
-                    key={d.ymd}
-                    type="button"
-                    onClick={() => {
-                      setCalendarDate(d.ymd);
-                      syncFilterState({ date: d.ymd });
-                    }}
-                    className={`p-3 rounded-xl border text-left transition ${
-                      isSelected
-                        ? 'border-blue-600 bg-blue-50/90 ring-1 ring-blue-600'
-                        : 'border-slate-200 bg-white hover:border-slate-300'
-                    }`}
-                  >
-                    <p className="text-xs font-bold text-slate-900">{formatIstDateDisplay(d.ymd, { compact: true })}</p>
-                    <p className="text-[11px] text-slate-600 mt-1">{d.jobsCount} scheduled job(s)</p>
-                    <p className="text-[11px] text-slate-500">{d.activeBookingsCount} active contracts</p>
-                    {d.unassignedCount > 0 ? (
-                      <p className="text-[11px] font-semibold text-rose-600 mt-1">{d.unassignedCount} unassigned</p>
-                    ) : null}
-                  </button>
-                );
-              })}
-            </div>
-
+          <Card padding="p-0">
             <DataTable
-              columns={[
-                {
-                  key: 'customer',
-                  label: 'Customer & Asset',
-                  render: (j) => (
-                    <div>
-                      <p className="font-semibold text-slate-900">{j.customer_name || '—'}</p>
-                      <p className="text-xs text-slate-500">
-                        {j.registration_no || (j.panel_count ? `${j.panel_count} panels` : j.service_category)}
-                      </p>
-                    </div>
-                  ),
-                },
-                {
-                  key: 'service',
-                  label: 'Service & Time',
-                  render: (j) => (
-                    <div>
-                      <p className="font-medium text-slate-900">{j.service_name || j.service_category}</p>
-                      <p className="text-xs text-slate-500">
-                        {j.scheduled_time ? formatIstTime(j.scheduled_time, { includeSeconds: false }) : 'Flexible slot'} · {formatIstDateDisplay(j.scheduled_date, { compact: true })}
-                      </p>
-                    </div>
-                  ),
-                },
-                {
-                  key: 'status',
-                  label: 'Job Status',
-                  render: (j) => <StatusBadge label={j.status || 'scheduled'} tone={statusToneFor(j.status)} dot />,
-                },
-                {
-                  key: 'staff',
-                  label: 'Assigned Staff',
-                  render: (j) =>
-                    j.assigned_staff_name ? (
-                      <span className="text-xs font-medium text-slate-800">
-                        {j.assigned_staff_name} ({j.assigned_staff_code || ''})
-                      </span>
-                    ) : (
-                      <StatusBadge label="Unassigned" tone="warning" />
-                    ),
-                },
-                {
-                  key: 'actions',
-                  label: 'Actions',
-                  render: (j) =>
-                    canManageBookings && !['cancelled', 'verified'].includes(j.status) ? (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={(ev) => {
-                          ev.stopPropagation();
-                          setRescheduleTarget(j);
-                          setRescheduleForm({
-                            scheduledDate: extractIstDate(j.scheduled_date) || calendarDate,
-                            scheduledTime: j.scheduled_time || '',
-                            staffId: j.assigned_staff_id || '',
-                            reason: '',
-                          });
-                        }}
-                      >
-                        Reschedule
-                      </Button>
-                    ) : (
-                      <span className="text-xs text-slate-400">Read-only</span>
-                    ),
-                },
-              ]}
-              rows={jobsForCalendarDate}
-              loading={jobsQuery.isLoading}
-              error={jobsQuery.error?.message}
-              onRetry={() => jobsQuery.refetch()}
-              emptyTitle={`No non-DCC jobs scheduled for ${calendarDate}`}
-              emptyDescription="Select another date above or switch to Daily Cleaning in Operations & DCC."
-              ariaLabel="Calendar schedule table"
-            />
-          </Card>
-        </div>
-      ) : null}
-
-      {activeTab === 'unassigned' ? (
-        <div className="space-y-6">
-          <Card
-            title="Unassigned Non-DCC Service Jobs"
-            subtitle="Scheduled car wash, solar, or detailing visits awaiting staff allocation."
-          >
-            <DataTable
-              columns={[
-                {
-                  key: 'customer',
-                  label: 'Customer',
-                  render: (j) => (
-                    <div>
-                      <p className="font-semibold text-slate-900">{j.customer_name || '—'}</p>
-                      <p className="text-xs text-slate-500">{j.customer_phone || '—'} · {j.location_label || 'Location'}</p>
-                    </div>
-                  ),
-                },
-                {
-                  key: 'category',
-                  label: 'Category & Date',
-                  render: (j) => (
-                    <div>
-                      <p className="font-medium text-slate-900">{j.service_name || j.service_category}</p>
-                      <p className="text-xs text-slate-500">Scheduled {extractIstDate(j.scheduled_date) || 'Unset'}</p>
-                    </div>
-                  ),
-                },
-                {
-                  key: 'status',
-                  label: 'Status',
-                  render: (j) => <StatusBadge label={j.status || 'scheduled'} tone={statusToneFor(j.status)} dot />,
-                },
-                {
-                  key: 'assign',
-                  label: 'Assign',
-                  render: (j) =>
-                    canAssignWork ? (
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        onClick={() => {
-                          setAssignJobTarget(j);
-                          setAssignStaffId('');
-                        }}
-                      >
-                        Assign Staff
-                      </Button>
-                    ) : (
-                      <StatusBadge label="Permission Required" tone="neutral" />
-                    ),
-                },
-              ]}
-              rows={unassignedJobs}
-              loading={jobsQuery.isLoading}
-              emptyTitle="Zero unassigned service jobs"
-              emptyDescription="All non-DCC service jobs currently have staff assigned."
+              columns={bookingColumns}
+              rows={filteredBookings}
+              loading={bookingsQuery.isLoading}
+              error={bookingsQuery.error?.message}
+              onRetry={() => bookingsQuery.refetch()}
+              onRowClick={(row) => setSelectedBooking(row)}
+              emptyTitle="No matching bookings"
+              emptyDescription="Try clearing filters or click New Booking to create a package or one-time service."
+              ariaLabel="Bookings registry"
             />
           </Card>
 
-          <Card
-            title="Unassigned Active DCC Vehicles"
-            subtitle="Active DCC vehicle bookings without a mapped DCC route stop or assigned cleaner."
-            actions={
-              <Link href={buildDrillDownHref('/operations', { tab: 'routes' })}>
-                <Button size="sm" variant="secondary" icon="alt_route">
-                  Manage Routes in Operations
+          {/* Compact Unassigned DCC Alert Strip if vehicles need Route Planning */}
+          {unassignedDccVehicles.length > 0 ? (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
+              <span className="inline-flex items-center gap-1.5">
+                <AppIcon name="alt_route" size={16} />
+                <strong>{unassignedDccVehicles.length} active DCC vehicle{unassignedDccVehicles.length === 1 ? '' : 's'}</strong> not yet mapped to a permanent route.
+              </span>
+              <Link href="/routes">
+                <Button size="xs" variant="secondary" icon="open_in_new">
+                  Assign in Route Planning
                 </Button>
               </Link>
-            }
-          >
-            <DataTable
-              columns={[
-                {
-                  key: 'vehicle',
-                  label: 'Vehicle & Customer',
-                  render: (v) => (
-                    <div>
-                      <p className="font-semibold text-slate-900">{v.registration_no || '—'}</p>
-                      <p className="text-xs text-slate-500">{v.customer_name || '—'} · {v.customer_phone || '—'}</p>
-                    </div>
-                  ),
-                },
-                {
-                  key: 'location',
-                  label: 'Address / Area',
-                  render: (v) => <span className="text-xs text-slate-700">{v.address_text || v.location_label || '—'}</span>,
-                },
-                {
-                  key: 'package',
-                  label: 'Active Plan',
-                  render: (v) => <span className="text-xs font-medium text-slate-800">{v.package_name || v.service_name || 'DCC Active'}</span>,
-                },
-              ]}
-              rows={unassignedDccVehicles}
-              loading={unassignedDccQuery.isLoading}
-              emptyTitle="All active DCC vehicles mapped"
-              emptyDescription="No orphaned active DCC vehicles detected."
-            />
-          </Card>
+            </div>
+          ) : null}
         </div>
       ) : null}
 
+      {/* TAB 2: STAFF-LEVEL OPERATIONAL CALENDAR */}
+      {activeTab === 'calendar' ? (
+        <StaffCalendarView
+          calendarDate={calendarDate}
+          onChangeDate={(next) => {
+            setCalendarDate(next);
+            syncUrl({ date: next });
+          }}
+          jobs={jobs}
+          staffList={staffList}
+          routes={routes}
+          leaveRequests={leaveRequests}
+          operatingHours={slotsQuery.data?.operatingHours || null}
+          closures={slotsQuery.data?.closures || []}
+          canManageBookings={canManageBookings}
+          onSelectJob={(job) => {
+            setRescheduleTarget(job);
+            setRescheduleForm({
+              scheduledDate: extractIstDate(job.scheduled_date) || calendarDate,
+              scheduledTime: job.scheduled_time ? String(job.scheduled_time).slice(0, 5) : '',
+              staffId: job.assigned_staff_id || '',
+              reason: '',
+            });
+          }}
+          onQuickBookSlot={({ date, time, staffId }) =>
+            setNewBookingState({ open: true, flow: 'one_time', customerId: '', date, time, staffId })
+          }
+        />
+      ) : null}
+
+      {/* TAB 3: TIME SLOTS + COLLAPSIBLE OPERATING SETTINGS */}
       {activeTab === 'slots' ? (
-        <div className="space-y-5">
-          {/* Date & Duration Controls */}
+        <div className="space-y-3">
           <Card
-            title="Operational Calendar & 15-Minute Slot Availability"
-            subtitle={`IST slot capacity and holiday closures for ${formatIstDateDisplay(slotDate)}`}
-            actions={
-              <PersistenceStatusPill
-                persistenceMode={slotsQuery.data?.persistenceMode || (slotsQuery.isSuccess ? 'postgresql' : 'unknown')}
-                sourceLabel="calendar"
-              />
-            }
+            title={`Time Slot Availability — ${formatIstDateDisplay(slotDate)}`}
+            subtitle="Real area-level slot capacity based on operating hours, closures, service duration, and active reservations."
+            padding="p-4"
           >
-            <div className="flex flex-wrap items-end gap-3 mb-4">
+            <div className="flex flex-wrap items-end gap-2.5 mb-3">
               <div className="flex items-end gap-1.5">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  icon="chevron_left"
-                  onClick={() => setSlotDate((d) => shiftIstDate(d, -1))}
-                >
-                  Prev
-                </Button>
+                <Button size="sm" variant="secondary" icon="chevron_left" onClick={() => setSlotDate((d) => shiftIstDate(d, -1))} />
                 <DatePicker
-                  label="Operational Date (IST)"
+                  label="Date (IST)"
                   value={slotDate}
                   clearable={false}
-                  onChange={(val) => setSlotDate(val)}
-                  className="min-w-[230px]"
+                  onChange={(val) => val && setSlotDate(val)}
+                  className="min-w-[185px]"
                 />
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => setSlotDate(formatIstDate())}
-                >
-                  Today
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  icon="chevron_right"
-                  onClick={() => setSlotDate((d) => shiftIstDate(d, 1))}
-                >
-                  Next
-                </Button>
+                <Button size="sm" variant="secondary" onClick={() => setSlotDate(formatIstDate())}>Today</Button>
+                <Button size="sm" variant="secondary" icon="chevron_right" onClick={() => setSlotDate((d) => shiftIstDate(d, 1))} />
               </div>
-
               <Select
-                label="Service Duration"
-                value={String(slotDuration)}
+                label="Service (sets duration)"
+                value={slotServiceId}
                 options={[
-                  { value: '15', label: '15 minutes' },
-                  { value: '30', label: '30 minutes' },
-                  { value: '45', label: '45 minutes' },
-                  { value: '60', label: '60 minutes' },
+                  { value: '', label: nonDccServices.length ? 'Select service…' : 'No non-DCC services' },
+                  ...nonDccServices.map((s) => ({
+                    value: s.id,
+                    label: `${s.name}${s.duration_minutes ? ` (${s.duration_minutes} min)` : ' (No duration)'}`,
+                  })),
                 ]}
-                onChange={(e) => setSlotDuration(Number(e.target.value))}
-                className="w-40"
+                onChange={(e) => setSlotServiceId(e.target.value)}
+                className="w-60"
               />
-
-              <Button
-                size="sm"
-                variant="secondary"
-                icon="refresh"
-                loading={slotsQuery.isFetching}
-                onClick={() => slotsQuery.refetch()}
-              >
-                Refresh Slots
+              <Button size="sm" variant="secondary" icon="refresh" loading={slotsQuery.isFetching} onClick={() => slotsQuery.refetch()}>
+                Refresh
               </Button>
             </div>
 
-            {/* Active Closures Banner */}
             {(slotsQuery.data?.closures || []).length > 0 ? (
-              <div className="mb-4 space-y-2">
+              <div className="mb-3 space-y-1.5">
                 {slotsQuery.data.closures.map((c, idx) => (
                   <div
                     key={c.id || idx}
-                    className={`rounded-xl border px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
+                    className={`rounded-lg border px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2 ${
                       c.is_special_working_day
                         ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
                         : 'bg-rose-50 border-rose-200 text-rose-900'
                     }`}
                   >
-                    <div>
-                      <strong>
-                        {c.is_special_working_day ? 'Special Working Day' : 'Operational Closure'}
-                      </strong>{' '}
-                      ({formatIstDateDisplay(c.start_date, { compact: true })} – {formatIstDateDisplay(c.end_date, { compact: true })})
+                    <span>
+                      <strong>{c.is_special_working_day ? 'Special Working Day' : 'Closure / Holiday'}</strong>
                       {c.reason ? ` · ${c.reason}` : ''}
-                    </div>
-                    <StatusBadge
-                      label={c.closure_policy || 'exclude'}
-                      tone={c.is_special_working_day ? 'success' : 'danger'}
-                    />
+                    </span>
+                    <StatusBadge label={c.closure_policy || 'exclude'} tone={c.is_special_working_day ? 'success' : 'danger'} />
                   </div>
                 ))}
               </div>
             ) : null}
 
-            {/* Slot Grid */}
             {slotsQuery.isLoading ? (
-              <div className="py-10 text-center text-sm text-slate-500">Loading 15-minute slots…</div>
+              <div className="py-8 text-center text-sm text-slate-500">Checking real slot availability…</div>
             ) : slotsQuery.isError ? (
-              <div className="py-8 text-center text-sm text-rose-600">
-                {slotsQuery.error?.message || 'Unable to load slot availability.'}
+              <div className="py-8 text-center text-sm text-rose-600">{slotsQuery.error?.message || 'Unable to load slots.'}</div>
+            ) : !slotsQuery.data?.isOpen ? (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-700">
+                <strong>Closed on {formatIstDateDisplay(slotDate)}:</strong> {slotsQuery.data?.reason || 'No operating hours configured.'}
               </div>
-            ) : computedSlots.length === 0 ? (
-              <div className="py-8 text-center text-sm text-slate-500">
-                No slots generated for the configured operating hours on this date.
+            ) : realSlots.length === 0 ? (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950">
+                {slotsQuery.data?.reason === 'SERVICE_DURATION_NOT_CONFIGURED'
+                  ? 'Select a service with a configured duration (in Services & Add-ons) to view real overlapping slot availability.'
+                  : 'No open slots fit within operating hours for this date.'}
               </div>
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2">
-                {computedSlots.map((slot) => {
-                  const timeLabel = slot.time || slot.slotTime || '—';
-                  const booked = Number(slot.booked ?? 0);
-                  const cap = Number(slot.capacity ?? 8);
-                  const avail = Number(slot.available ?? Math.max(0, cap - booked));
-                  const isClosed = Boolean(slot.closed);
-                  const isFull = !isClosed && avail <= 0;
-
-                  const toneClasses = isClosed
-                    ? 'border-slate-200 bg-slate-100 text-slate-500'
-                    : isFull
+                {realSlots.map((slot) => {
+                  const timeLabel = slot.time;
+                  const cap = Number(slot.capacity ?? 0);
+                  const rem = Number(slot.remainingCapacity ?? 0);
+                  const booked = Math.max(0, cap - rem);
+                  const isFull = !slot.available || rem <= 0;
+                  const toneClasses = isFull
                     ? 'border-rose-200 bg-rose-50 text-rose-800'
                     : booked > 0
-                    ? 'border-amber-200 bg-amber-50 text-amber-900'
-                    : 'border-emerald-200 bg-emerald-50/70 text-emerald-900';
+                      ? 'border-amber-200 bg-amber-50 text-amber-900'
+                      : 'border-emerald-200 bg-emerald-50/70 text-emerald-900';
 
                   return (
                     <button
                       type="button"
                       key={timeLabel}
-                      disabled={!canManageBookings || isClosed || isFull}
+                      disabled={!canManageBookings || isFull}
                       onClick={() => {
                         setReserveIdempotencyKey(`res-${slotDate}-${timeLabel}-${Date.now()}`);
                         setLastReservation(null);
-                        setReserveTargetSlot({ timeLabel, booked, cap, avail });
+                        setReserveTargetSlot({ timeLabel, booked, cap, avail: rem, duration: slotsQuery.data?.durationMinutes || 30 });
                       }}
-                      className={`rounded-xl border px-2.5 py-2 text-center transition-shadow ${toneClasses} ${
-                        canManageBookings && !isClosed && !isFull ? 'hover:ring-2 hover:ring-blue-500/40 cursor-pointer' : 'cursor-default'
+                      className={`rounded-lg border px-2 py-2 text-center transition ${toneClasses} ${
+                        canManageBookings && !isFull ? 'hover:ring-2 hover:ring-blue-500/30 cursor-pointer' : 'cursor-default'
                       }`}
-                      title={canManageBookings && !isClosed && !isFull ? 'Click to place 15-min slot hold' : undefined}
                     >
-                      <p className="text-xs font-bold tabular-nums">{timeLabel}</p>
-                      <p className="text-[11px] mt-0.5 tabular-nums">
-                        {isClosed ? 'Closed' : `${booked}/${cap} booked`}
+                      <p className="text-xs font-bold tabular-nums">{formatIstTime(timeLabel, { includeSeconds: false })}</p>
+                      <p className="text-[10px] mt-0.5 tabular-nums">
+                        {isFull ? 'Full' : `${rem}/${cap} free`}
                       </p>
                     </button>
                   );
@@ -1793,514 +1301,297 @@ export default function BookingsPage() {
             )}
           </Card>
 
-          {/* Config & Closure Forms */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <Card
-              title="Weekly Operating Hours & Slot Capacity"
-              subtitle="Global default: 06:00–20:00 IST, Monday through Sunday."
-            >
-              <form
-                className="space-y-3"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (calendarConfigForm.openTime >= calendarConfigForm.closeTime) {
-                    return toast.error('Closing time must be later than opening time.');
-                  }
-                  const workingDays = Array.isArray(calendarConfigForm.workingDays)
-                    ? calendarConfigForm.workingDays
-                    : [0, 1, 2, 3, 4, 5, 6];
-                  saveCalendarConfigMutation.mutate({
-                    openTime: calendarConfigForm.openTime,
-                    closeTime: calendarConfigForm.closeTime,
-                    slotStepMinutes: Number(calendarConfigForm.slotStepMinutes || 15),
-                    hourlyCapacity: Number(calendarConfigForm.hourlyCapacity || 8),
-                    workingDays,
-                    weeklyOffDays: [0, 1, 2, 3, 4, 5, 6].filter((d) => !workingDays.includes(d)),
-                    businessUnitId: orgScope.businessUnitId || undefined,
-                    cityId: orgScope.cityId || undefined,
-                    zoneId: orgScope.zoneId || undefined,
-                  });
-                }}
-              >
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <TimePicker
-                    label="Open Time (IST)"
-                    required
-                    clearable={false}
-                    value={calendarConfigForm.openTime}
-                    onChange={(val) =>
-                      setCalendarConfigForm((f) => ({ ...f, openTime: val }))
-                    }
-                  />
-                  <TimePicker
-                    label="Close Time (IST)"
-                    required
-                    clearable={false}
-                    value={calendarConfigForm.closeTime}
-                    onChange={(val) =>
-                      setCalendarConfigForm((f) => ({ ...f, closeTime: val }))
-                    }
-                  />
-                </div>
-                <div>
-                  <p className="text-xs font-medium text-slate-700 mb-1.5">
-                    Weekly Schedule (Mon–Sun)
-                  </p>
-                  <div className="grid grid-cols-7 gap-1.5">
-                    {[
-                      { dow: 1, label: 'Mon' },
-                      { dow: 2, label: 'Tue' },
-                      { dow: 3, label: 'Wed' },
-                      { dow: 4, label: 'Thu' },
-                      { dow: 5, label: 'Fri' },
-                      { dow: 6, label: 'Sat' },
-                      { dow: 0, label: 'Sun' },
-                    ].map(({ dow, label }) => {
-                      const isOpenDay = (calendarConfigForm.workingDays || []).includes(dow);
-                      return (
-                        <button
-                          key={dow}
+          {/* Secondary / Advanced Operating Settings (collapsed by default) */}
+          <details className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+            <summary className="px-4 py-3 cursor-pointer flex items-center justify-between text-sm font-semibold text-slate-800 hover:bg-slate-50 select-none">
+              <span className="inline-flex items-center gap-2">
+                <AppIcon name="tune" size={18} className="text-slate-500" />
+                Operating Hours, Holidays &amp; Override Settings
+              </span>
+              <span className="text-xs font-normal text-slate-500">
+                Weekly schedule, date overrides, closures &amp; history
+              </span>
+            </summary>
+
+            <div className="p-4 border-t border-slate-100 space-y-4">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {/* Weekly Hours */}
+                <Card title="Weekly Operating Hours" subtitle="Effective open/closed days respect both working days and weekly off days." padding="p-4">
+                  <form
+                    className="space-y-3"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (calendarConfigForm.openTime >= calendarConfigForm.closeTime) {
+                        return toast.error('Closing time must be later than opening time.');
+                      }
+                      const workingDays = calendarConfigForm.workingDays || [];
+                      const weeklyOffDays = [0, 1, 2, 3, 4, 5, 6].filter((d) => !workingDays.includes(d));
+                      saveCalendarConfigMutation.mutate({
+                        openTime: calendarConfigForm.openTime,
+                        closeTime: calendarConfigForm.closeTime,
+                        slotStepMinutes: Number(calendarConfigForm.slotStepMinutes || 15),
+                        hourlyCapacity: Number(calendarConfigForm.hourlyCapacity || 8),
+                        workingDays,
+                        weeklyOffDays,
+                        businessUnitId: orgScope.businessUnitId || undefined,
+                        cityId: orgScope.cityId || undefined,
+                        zoneId: orgScope.zoneId || undefined,
+                      });
+                    }}
+                  >
+                    <div className="grid grid-cols-2 gap-3">
+                      <TimePicker label="Open (IST)" required clearable={false} value={calendarConfigForm.openTime} onChange={(val) => setCalendarConfigForm((f) => ({ ...f, openTime: val }))} />
+                      <TimePicker label="Close (IST)" required clearable={false} value={calendarConfigForm.closeTime} onChange={(val) => setCalendarConfigForm((f) => ({ ...f, closeTime: val }))} />
+                    </div>
+                    <div className="grid grid-cols-7 gap-1">
+                      {[
+                        { dow: 1, label: 'Mon' },
+                        { dow: 2, label: 'Tue' },
+                        { dow: 3, label: 'Wed' },
+                        { dow: 4, label: 'Thu' },
+                        { dow: 5, label: 'Fri' },
+                        { dow: 6, label: 'Sat' },
+                        { dow: 0, label: 'Sun' },
+                      ].map(({ dow, label }) => {
+                        const isOpen = (calendarConfigForm.workingDays || []).includes(dow);
+                        return (
+                          <button
+                            key={dow}
+                            type="button"
+                            onClick={() =>
+                              setCalendarConfigForm((f) => {
+                                const prev = f.workingDays || [];
+                                const next = prev.includes(dow) ? prev.filter((d) => d !== dow) : [...prev, dow];
+                                return { ...f, workingDays: next, weeklyOffDays: [0, 1, 2, 3, 4, 5, 6].filter((d) => !next.includes(d)) };
+                              })
+                            }
+                            className={`rounded-lg border px-1 py-1.5 text-center text-[11px] font-semibold cursor-pointer ${
+                              isOpen ? 'border-emerald-300 bg-emerald-50 text-emerald-800' : 'border-slate-200 bg-slate-100 text-slate-500'
+                            }`}
+                          >
+                            <div>{label}</div>
+                            <div className="text-[9px] font-normal">{isOpen ? 'Open' : 'Off'}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <Select
+                        label="Slot Interval"
+                        value={calendarConfigForm.slotStepMinutes}
+                        options={[{ value: '15', label: '15 min' }, { value: '30', label: '30 min' }]}
+                        onChange={(e) => setCalendarConfigForm((f) => ({ ...f, slotStepMinutes: e.target.value }))}
+                      />
+                      <Input
+                        label="Concurrent Capacity"
+                        type="number"
+                        min="1"
+                        max="100"
+                        value={calendarConfigForm.hourlyCapacity}
+                        onChange={(e) => setCalendarConfigForm((f) => ({ ...f, hourlyCapacity: e.target.value }))}
+                      />
+                    </div>
+                    {canManageCalendar ? (
+                      <div className="flex justify-end">
+                        <Button type="submit" size="sm" variant="primary" icon="save" loading={saveCalendarConfigMutation.isPending}>
+                          Save Weekly Hours
+                        </Button>
+                      </div>
+                    ) : null}
+                  </form>
+                </Card>
+
+                {/* Date Override */}
+                <Card title="Date-Specific Override" subtitle="Custom hours, full-day closure, or partial closure." padding="p-4">
+                  <form
+                    className="space-y-3"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      saveDateOverrideMutation.mutate({
+                        date: dateOverrideForm.date,
+                        mode: dateOverrideForm.mode,
+                        openTime: dateOverrideForm.openTime,
+                        closeTime: dateOverrideForm.closeTime,
+                        partialWindows:
+                          dateOverrideForm.mode === 'partial_closure'
+                            ? [{ start: dateOverrideForm.partialStart, end: dateOverrideForm.partialEnd }]
+                            : undefined,
+                        closurePolicy: dateOverrideForm.closurePolicy,
+                        reason: dateOverrideForm.reason.trim() || undefined,
+                        businessUnitId: orgScope.businessUnitId || undefined,
+                        cityId: orgScope.cityId || undefined,
+                        zoneId: orgScope.zoneId || undefined,
+                      });
+                    }}
+                  >
+                    <div className="grid grid-cols-2 gap-3">
+                      <DatePicker label="Date (IST)" required clearable={false} value={dateOverrideForm.date} onChange={(val) => setDateOverrideForm((f) => ({ ...f, date: val }))} />
+                      <Select
+                        label="Mode"
+                        value={dateOverrideForm.mode}
+                        options={[
+                          { value: 'custom_hours', label: 'Custom Hours' },
+                          { value: 'full_day_closure', label: 'Full-Day Closure' },
+                          { value: 'partial_closure', label: 'Partial Closure' },
+                        ]}
+                        onChange={(e) => setDateOverrideForm((f) => ({ ...f, mode: e.target.value }))}
+                      />
+                    </div>
+                    {dateOverrideQuery.data ? (
+                      <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-1.5 text-xs flex justify-between items-center">
+                        <span>
+                          Effective:{' '}
+                          {dateOverrideQuery.data.isOpen
+                            ? (dateOverrideQuery.data.effectiveWindows || []).map((w) => `${w.open}–${w.close}`).join(', ')
+                            : `Closed (${dateOverrideQuery.data.reason || 'closure'})`}
+                        </span>
+                        <StatusBadge
+                          label={dateOverrideQuery.data.source === 'weekly_default' ? 'Weekly Default' : 'Override'}
+                          tone={dateOverrideQuery.data.source === 'weekly_default' ? 'neutral' : 'warning'}
+                        />
+                      </div>
+                    ) : null}
+                    {dateOverrideForm.mode === 'custom_hours' ? (
+                      <div className="grid grid-cols-2 gap-3">
+                        <TimePicker label="Open (IST)" clearable={false} value={dateOverrideForm.openTime} onChange={(val) => setDateOverrideForm((f) => ({ ...f, openTime: val }))} />
+                        <TimePicker label="Close (IST)" clearable={false} value={dateOverrideForm.closeTime} onChange={(val) => setDateOverrideForm((f) => ({ ...f, closeTime: val }))} />
+                      </div>
+                    ) : dateOverrideForm.mode === 'partial_closure' ? (
+                      <div className="grid grid-cols-2 gap-3">
+                        <TimePicker label="Closed From" clearable={false} value={dateOverrideForm.partialStart} onChange={(val) => setDateOverrideForm((f) => ({ ...f, partialStart: val }))} />
+                        <TimePicker label="Closed Until" clearable={false} value={dateOverrideForm.partialEnd} onChange={(val) => setDateOverrideForm((f) => ({ ...f, partialEnd: val }))} />
+                      </div>
+                    ) : null}
+                    <Input label="Reason" placeholder="Festival hours / maintenance" value={dateOverrideForm.reason} onChange={(e) => setDateOverrideForm((f) => ({ ...f, reason: e.target.value }))} />
+                    {canManageCalendar ? (
+                      <div className="flex justify-between gap-2">
+                        <Button type="button" size="sm" variant="secondary" loading={restoreDateDefaultMutation.isPending} onClick={() => restoreDateDefaultMutation.mutate(dateOverrideForm.date)}>
+                          Restore Default
+                        </Button>
+                        <Button type="submit" size="sm" variant="primary" loading={saveDateOverrideMutation.isPending}>
+                          Apply Override
+                        </Button>
+                      </div>
+                    ) : null}
+                  </form>
+                </Card>
+              </div>
+
+              {/* Holiday / Range Closure */}
+              <Card title="Add Holiday / Range Closure" padding="p-4">
+                <form
+                  className="space-y-3"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    addClosureMutation.mutate({
+                      startDate: closureForm.startDate,
+                      endDate: closureForm.endDate || closureForm.startDate,
+                      closurePolicy: closureForm.closurePolicy,
+                      isSpecialWorkingDay: closureForm.isSpecialWorkingDay,
+                      reason: closureForm.reason.trim() || null,
+                      businessUnitId: orgScope.businessUnitId || undefined,
+                      cityId: orgScope.cityId || undefined,
+                      zoneId: orgScope.zoneId || undefined,
+                    });
+                  }}
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+                    <DatePicker label="Start Date (IST)" clearable={false} value={closureForm.startDate} onChange={(val) => setClosureForm((f) => ({ ...f, startDate: val }))} />
+                    <DatePicker label="End Date (IST)" value={closureForm.endDate} minDate={closureForm.startDate} onChange={(val) => setClosureForm((f) => ({ ...f, endDate: val }))} />
+                    <Select
+                      label="Policy"
+                      value={closureForm.closurePolicy}
+                      options={[
+                        { value: 'exclude', label: 'Exclude (Skip)' },
+                        { value: 'reschedule', label: 'Reschedule' },
+                        { value: 'carry_forward', label: 'Carry Forward' },
+                      ]}
+                      onChange={(e) => setClosureForm((f) => ({ ...f, closurePolicy: e.target.value }))}
+                    />
+                    <Input label="Reason" placeholder="Diwali Holiday" value={closureForm.reason} onChange={(e) => setClosureForm((f) => ({ ...f, reason: e.target.value }))} />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                      <input type="checkbox" checked={closureForm.isSpecialWorkingDay} onChange={(e) => setClosureForm((f) => ({ ...f, isSpecialWorkingDay: e.target.checked }))} />
+                      Mark as Special Working Day
+                    </label>
+                    {canManageCalendar ? (
+                      <div className="flex gap-2">
+                        <Button
                           type="button"
+                          size="sm"
+                          variant="secondary"
+                          loading={previewClosureMutation.isPending}
                           onClick={() =>
-                            setCalendarConfigForm((f) => {
-                              const prev = f.workingDays || [0, 1, 2, 3, 4, 5, 6];
-                              const next = prev.includes(dow)
-                                ? prev.filter((d) => d !== dow)
-                                : [...prev, dow];
-                              return { ...f, workingDays: next };
+                            previewClosureMutation.mutate({
+                              startDate: closureForm.startDate,
+                              endDate: closureForm.endDate || closureForm.startDate,
+                              closurePolicy: closureForm.closurePolicy,
+                              businessUnitId: orgScope.businessUnitId || undefined,
+                              cityId: orgScope.cityId || undefined,
+                              zoneId: orgScope.zoneId || undefined,
                             })
                           }
-                          className={`rounded-lg border px-1.5 py-1.5 text-center text-[11px] font-semibold transition ${
-                            isOpenDay
-                              ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                              : 'border-slate-200 bg-slate-100 text-slate-500'
-                          }`}
                         >
-                          <div>{label}</div>
-                          <div className="text-[10px] font-normal">
-                            {isOpenDay ? `${calendarConfigForm.openTime}–${calendarConfigForm.closeTime}` : 'Closed'}
-                          </div>
-                        </button>
-                      );
-                    })}
+                          Preview Impact
+                        </Button>
+                        <Button type="submit" size="sm" variant="primary" loading={addClosureMutation.isPending}>
+                          Add Closure
+                        </Button>
+                      </div>
+                    ) : null}
                   </div>
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <Select
-                    label="Slot Interval"
-                    value={calendarConfigForm.slotStepMinutes}
-                    options={[
-                      { value: '15', label: '15 minutes' },
-                      { value: '30', label: '30 minutes' },
-                    ]}
-                    onChange={(e) =>
-                      setCalendarConfigForm((f) => ({ ...f, slotStepMinutes: e.target.value }))
-                    }
-                  />
-                  <Input
-                    label="Hourly Capacity"
-                    type="number"
-                    min="1"
-                    max="100"
-                    required
-                    value={calendarConfigForm.hourlyCapacity}
-                    onChange={(e) =>
-                      setCalendarConfigForm((f) => ({ ...f, hourlyCapacity: e.target.value }))
-                    }
-                  />
-                </div>
-                {canManageCalendar ? (
-                  <div className="flex justify-end pt-1">
-                    <Button
-                      type="submit"
-                      variant="primary"
-                      icon="save"
-                      loading={saveCalendarConfigMutation.isPending}
-                    >
-                      Save Weekly Hours
-                    </Button>
-                  </div>
-                ) : (
-                  <p className="text-xs text-slate-500">
-                    Requires zone management permission to update operating hours.
-                  </p>
-                )}
-              </form>
-            </Card>
-
-            <Card
-              title="Date-Wise Operating Hours Override"
-              subtitle="Set custom hours, full-day closure, partial closure, or restore weekly defaults."
-            >
-              <form
-                className="space-y-3"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (!dateOverrideForm.date) return toast.error('Date is required');
-                  if (dateOverrideForm.mode === 'custom_hours' && dateOverrideForm.openTime >= dateOverrideForm.closeTime) {
-                    return toast.error('Closing time must be later than opening time.');
-                  }
-                  if (dateOverrideForm.mode === 'partial_closure' && dateOverrideForm.partialStart >= dateOverrideForm.partialEnd) {
-                    return toast.error('Partial closure end time must be later than start time.');
-                  }
-                  saveDateOverrideMutation.mutate({
-                    date: dateOverrideForm.date,
-                    mode: dateOverrideForm.mode,
-                    openTime: dateOverrideForm.openTime,
-                    closeTime: dateOverrideForm.closeTime,
-                    partialWindows:
-                      dateOverrideForm.mode === 'partial_closure'
-                        ? [{ start: dateOverrideForm.partialStart, end: dateOverrideForm.partialEnd }]
-                        : undefined,
-                    closurePolicy: dateOverrideForm.closurePolicy,
-                    reason: dateOverrideForm.reason.trim() || undefined,
-                    businessUnitId: orgScope.businessUnitId || undefined,
-                    cityId: orgScope.cityId || undefined,
-                    zoneId: orgScope.zoneId || undefined,
-                  });
-                }}
-              >
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <DatePicker
-                    label="Select Date (IST)"
-                    required
-                    clearable={false}
-                    value={dateOverrideForm.date}
-                    onChange={(val) =>
-                      setDateOverrideForm((f) => ({ ...f, date: val }))
-                    }
-                  />
-                  <Select
-                    label="Override Mode"
-                    value={dateOverrideForm.mode}
-                    options={[
-                      { value: 'custom_hours', label: 'Custom Hours' },
-                      { value: 'full_day_closure', label: 'Full-Day Closure' },
-                      { value: 'partial_closure', label: 'Partial-Day Closure' },
-                    ]}
-                    onChange={(e) =>
-                      setDateOverrideForm((f) => ({ ...f, mode: e.target.value }))
-                    }
-                  />
-                </div>
-
-                {dateOverrideQuery.data ? (
-                  <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs flex items-center justify-between gap-2">
-                    <div>
-                      <span className="font-semibold text-slate-800">Effective: </span>
-                      {dateOverrideQuery.data.isOpen
-                        ? (dateOverrideQuery.data.effectiveWindows || []).map((w) => `${w.open}–${w.close}`).join(', ')
-                        : `Closed (${dateOverrideQuery.data.reason || 'closure'})`}
+                  {closurePreview ? (
+                    <div className="rounded-lg bg-sky-50 border border-sky-200 px-3 py-2 text-xs text-sky-900">
+                      Affected active reservations: <strong>{closurePreview.affectedCount ?? 0}</strong>
                     </div>
-                    <span
-                      className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                        dateOverrideQuery.data.source === 'weekly_default'
-                          ? 'bg-slate-200 text-slate-700'
-                          : 'bg-amber-100 text-amber-800'
-                      }`}
-                    >
-                      {dateOverrideQuery.data.source === 'weekly_default' ? 'Weekly Default' : 'Date Override'}
-                    </span>
-                  </div>
-                ) : null}
+                  ) : null}
+                </form>
+              </Card>
 
-                {dateOverrideForm.mode === 'custom_hours' ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <TimePicker
-                      label="Custom Open (IST)"
-                      required
-                      clearable={false}
-                      value={dateOverrideForm.openTime}
-                      onChange={(val) =>
-                        setDateOverrideForm((f) => ({ ...f, openTime: val }))
-                      }
-                    />
-                    <TimePicker
-                      label="Custom Close (IST)"
-                      required
-                      clearable={false}
-                      value={dateOverrideForm.closeTime}
-                      onChange={(val) =>
-                        setDateOverrideForm((f) => ({ ...f, closeTime: val }))
-                      }
-                    />
-                  </div>
-                ) : dateOverrideForm.mode === 'partial_closure' ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <TimePicker
-                      label="Closed From (IST)"
-                      required
-                      clearable={false}
-                      value={dateOverrideForm.partialStart}
-                      onChange={(val) =>
-                        setDateOverrideForm((f) => ({ ...f, partialStart: val }))
-                      }
-                    />
-                    <TimePicker
-                      label="Closed Until (IST)"
-                      required
-                      clearable={false}
-                      value={dateOverrideForm.partialEnd}
-                      onChange={(val) =>
-                        setDateOverrideForm((f) => ({ ...f, partialEnd: val }))
-                      }
-                    />
-                  </div>
-                ) : null}
-
-                <Input
-                  label="Reason / Note"
-                  placeholder="e.g., Festival hours or Maintenance"
-                  value={dateOverrideForm.reason}
-                  onChange={(e) =>
-                    setDateOverrideForm((f) => ({ ...f, reason: e.target.value }))
-                  }
+              {/* Change History */}
+              <Card title="Calendar Change History" padding="p-0">
+                <DataTable
+                  columns={[
+                    { key: 'when', label: 'Time (IST)', render: (r) => <span className="text-xs font-mono">{formatIstDateTime(r.created_at || r.changed_at)}</span> },
+                    { key: 'action', label: 'Change', render: (r) => <StatusBadge label={String(r.action || 'update').replace(/_/g, ' ')} tone="info" /> },
+                    { key: 'actor', label: 'By', render: (r) => <span className="text-xs font-medium">{r.changed_by || '—'}</span> },
+                    { key: 'date', label: 'Effective Date', render: (r) => <span className="text-xs">{r.effective_date ? formatIstDateDisplay(r.effective_date, { compact: true }) : '—'}</span> },
+                  ]}
+                  rows={calendarHistoryQuery.data?.history || []}
+                  loading={calendarHistoryQuery.isLoading}
+                  emptyTitle="No calendar changes recorded yet"
+                  keyField="id"
                 />
-
-                {canManageCalendar ? (
-                  <div className="flex flex-wrap justify-between gap-2 pt-1">
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      icon="restart_alt"
-                      loading={restoreDateDefaultMutation.isPending}
-                      onClick={() => restoreDateDefaultMutation.mutate(dateOverrideForm.date)}
-                    >
-                      Restore Default
-                    </Button>
-                    <Button
-                      type="submit"
-                      variant="primary"
-                      icon="edit_calendar"
-                      loading={saveDateOverrideMutation.isPending}
-                    >
-                      Apply Date Override
-                    </Button>
-                  </div>
-                ) : (
-                  <p className="text-xs text-slate-500">
-                    Requires zone management permission to manage date overrides.
-                  </p>
-                )}
-              </form>
-            </Card>
-          </div>
-
-          <div className="grid grid-cols-1 gap-5">
-            <Card
-              title="Add Holiday / Range Closure"
-              subtitle="Block multi-day date ranges for holidays or mark special working days."
-            >
-              <form
-                className="space-y-3"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (!closureForm.startDate) return toast.error('Start date is required');
-                  addClosureMutation.mutate({
-                    startDate: closureForm.startDate,
-                    endDate: closureForm.endDate || closureForm.startDate,
-                    closurePolicy: closureForm.closurePolicy,
-                    isSpecialWorkingDay: closureForm.isSpecialWorkingDay,
-                    reason: closureForm.reason.trim() || null,
-                    businessUnitId: orgScope.businessUnitId || undefined,
-                    cityId: orgScope.cityId || undefined,
-                    zoneId: orgScope.zoneId || undefined,
-                  });
-                }}
-              >
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <DatePicker
-                    label="Start Date (IST)"
-                    required
-                    clearable={false}
-                    value={closureForm.startDate}
-                    onChange={(val) =>
-                      setClosureForm((f) => ({ ...f, startDate: val }))
-                    }
-                  />
-                  <DatePicker
-                    label="End Date (IST)"
-                    value={closureForm.endDate}
-                    minDate={closureForm.startDate}
-                    onChange={(val) =>
-                      setClosureForm((f) => ({ ...f, endDate: val }))
-                    }
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <Select
-                    label="Closure Policy"
-                    value={closureForm.closurePolicy}
-                    options={[
-                      { value: 'exclude', label: 'Exclude (Skip Day)' },
-                      { value: 'reschedule', label: 'Reschedule' },
-                      { value: 'carry_forward', label: 'Carry Forward' },
-                    ]}
-                    onChange={(e) =>
-                      setClosureForm((f) => ({ ...f, closurePolicy: e.target.value }))
-                    }
-                  />
-                  <Input
-                    label="Reason / Holiday Name"
-                    placeholder="e.g., Diwali Holiday"
-                    value={closureForm.reason}
-                    onChange={(e) =>
-                      setClosureForm((f) => ({ ...f, reason: e.target.value }))
-                    }
-                  />
-                </div>
-                <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={closureForm.isSpecialWorkingDay}
-                    onChange={(e) =>
-                      setClosureForm((f) => ({
-                        ...f,
-                        isSpecialWorkingDay: e.target.checked,
-                      }))
-                    }
-                    className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                  />
-                  Mark as Special Working Day (override closure)
-                </label>
-                {canManageCalendar ? (
-                  <div className="flex justify-end gap-2 pt-1">
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      icon="preview"
-                      loading={previewClosureMutation.isPending}
-                      onClick={() =>
-                        previewClosureMutation.mutate({
-                          closureDate: closureForm.closureDate,
-                          startDate: closureForm.closureDate,
-                          endDate: closureForm.closureDate,
-                          closurePolicy: closureForm.closurePolicy,
-                          businessUnitId: orgScope.businessUnitId || undefined,
-                          cityId: orgScope.cityId || undefined,
-                          zoneId: orgScope.zoneId || undefined,
-                        })
-                      }
-                    >
-                      Preview Impact
-                    </Button>
-                    <Button
-                      type="submit"
-                      variant="primary"
-                      icon="event_busy"
-                      loading={addClosureMutation.isPending}
-                    >
-                      Add Closure
-                    </Button>
-                  </div>
-                ) : (
-                  <p className="text-xs text-slate-500">
-                    Requires zone management permission to add closures.
-                  </p>
-                )}
-                {closurePreview ? (
-                  <div className="p-3 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-900 space-y-1">
-                    <div className="font-semibold">Closure Impact Preview</div>
-                    <div>
-                      Affected bookings: <strong>{closurePreview.affectedBookingsCount ?? closurePreview.affectedCount ?? 0}</strong>
-                      {closurePreview.affectedOccurrencesCount !== undefined
-                        ? ` · Occurrences: ${closurePreview.affectedOccurrencesCount}`
-                        : ''}
-                    </div>
-                  </div>
-                ) : null}
-              </form>
-            </Card>
-          </div>
-
-          <Card
-            title="Calendar Change History"
-            subtitle="Recent operating hours, date override, and closure audit events"
-          >
-            <DataTable
-              columns={[
-                { key: 'when', label: 'Time (IST)', render: (r) => <span className="text-xs font-mono">{formatIstDateTime(r.created_at || r.changed_at || r.updated_at)}</span> },
-                { key: 'type', label: 'Change', render: (r) => <StatusBadge label={String(r.change_type || r.action || r.entity_type || 'update').replace(/_/g, ' ')} tone="info" /> },
-                { key: 'actor', label: 'Actor', render: (r) => <span className="text-xs font-medium">{r.changed_by || r.created_by || r.actor || '—'}</span> },
-                { key: 'summary', label: 'Details', render: (r) => <span className="text-xs text-slate-600">{r.reason || r.notes || r.summary || r.effective_date || '—'}</span> },
-              ]}
-              rows={Array.isArray(calendarHistoryQuery.data?.history) ? calendarHistoryQuery.data.history : (Array.isArray(calendarHistoryQuery.data?.events) ? calendarHistoryQuery.data.events : [])}
-              loading={calendarHistoryQuery.isLoading}
-              error={calendarHistoryQuery.isError ? calendarHistoryQuery.error : null}
-              onRetry={() => calendarHistoryQuery.refetch()}
-              emptyTitle="No calendar change history recorded yet."
-              keyField="id"
-            />
-          </Card>
+              </Card>
+            </div>
+          </details>
         </div>
       ) : null}
 
-      {/* Slot Hold Reservation Dialog (/api/v1/bookings/slots/reserve) */}
-      <Dialog
-        open={Boolean(reserveTargetSlot)}
-        onClose={() => setReserveTargetSlot(null)}
-        size="sm"
-        title="Reserve 15-Minute Slot Hold"
-        subtitle={reserveTargetSlot ? `${formatIstDateDisplay(slotDate)} · ${reserveTargetSlot.timeLabel} IST (${slotDuration} min)` : ''}
-        footer={
-          <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setReserveTargetSlot(null)} disabled={reserveSlotMutation.isPending}>
-              Close
-            </Button>
-            <Button
-              variant="primary"
-              loading={reserveSlotMutation.isPending}
-              disabled={Boolean(lastReservation)}
-              onClick={() => {
-                reserveSlotMutation.mutate({
-                  slotDate,
-                  slotTime: reserveTargetSlot.timeLabel,
-                  durationMinutes: slotDuration,
-                  businessUnitId: orgScope.businessUnitId || undefined,
-                  cityId: orgScope.cityId || undefined,
-                  zoneId: orgScope.zoneId || undefined,
-                  idempotencyKey: reserveIdempotencyKey,
-                });
-              }}
-            >
-              Confirm Slot Hold
-            </Button>
-          </div>
-        }
-      >
-        <div className="space-y-3 text-xs text-slate-700">
-          <p>
-            Available capacity: <strong>{reserveTargetSlot?.avail ?? 0}</strong> of <strong>{reserveTargetSlot?.cap ?? 0}</strong> slots.
-            Holds expire automatically after 15 minutes if not converted to a booking.
-          </p>
-          {lastReservation ? (
-            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 space-y-1">
-              <div className="font-semibold">Slot Reserved</div>
-              <div>
-                Hold ID: <span className="font-mono">{lastReservation.id || 'Active'}</span>
-              </div>
-              {lastReservation.expires_at ? (
-                <div>Expires: {formatIstDateTime(lastReservation.expires_at)}</div>
-              ) : null}
-            </div>
-          ) : null}
-        </div>
-      </Dialog>
-
-      {/* Booking Detail Drawer */}
+      {/* Booking + Full Customer Context Drawer */}
       <Drawer
         open={Boolean(selectedBooking)}
         onClose={() => setSelectedBooking(null)}
-        title={selectedBooking ? `Booking · ${selectedBooking.customer_name || ''}` : 'Booking Details'}
-        subtitle={selectedBooking ? `${selectedBooking.package_name || selectedBooking.service_name || 'Service'} (${selectedBooking.id})` : ''}
+        title={selectedBooking ? `${selectedBooking.package_name || selectedBooking.service_name || 'Booking'}` : 'Booking Details'}
+        subtitle={
+          selectedBooking
+            ? `${selectedBooking.customer_name || 'Customer'} · ${
+                selectedBooking.asset_type === 'solar'
+                  ? `Solar (${selectedBooking.panel_count || '?'} panels)`
+                  : selectedBooking.registration_no || 'Vehicle'
+              }`
+            : ''
+        }
+        widthClass="max-w-2xl"
         footer={
           selectedBooking && canManageBookings ? (
-            <div className="flex flex-wrap justify-between gap-2">
-              <div className="flex gap-2">
+            <div className="flex flex-wrap justify-between gap-2 w-full">
+              <div className="flex flex-wrap gap-2">
                 {!['cancelled', 'expired', 'completed'].includes(selectedBooking.status) ? (
                   <>
                     <Button size="sm" variant="secondary" icon="edit" onClick={() => openEditModal(selectedBooking)}>
-                      Edit / Status
+                      Edit Booking
                     </Button>
                     {canScheduleSelectedBooking ? (
                       <Button size="sm" variant="primary" icon="event" onClick={() => openScheduleModal(selectedBooking)}>
@@ -2320,7 +1611,7 @@ export default function BookingsPage() {
                     setCancelForm({ reason: '', remarks: '', settlementMode: 'keep', settledAmount: '' });
                   }}
                 >
-                  Cancel & Settle
+                  Cancel &amp; Settle
                 </Button>
               ) : null}
             </div>
@@ -2328,190 +1619,116 @@ export default function BookingsPage() {
         }
       >
         {selectedBooking ? (
-          <div className="space-y-5 text-sm">
-            {/* Separated Booking Status vs Payment Status */}
-            <div className="grid grid-cols-2 gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-              <div>
-                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Operational Booking Status</p>
-                <div className="mt-1.5">
-                  <StatusBadge label={selectedBooking.status} tone={statusToneFor(selectedBooking.status)} dot />
-                </div>
-                <p className="text-xs text-slate-600 mt-1.5">
-                  Remaining: <strong>{selectedBooking.remaining_count ?? 0}</strong> / {selectedBooking.total_count ?? 0}
-                </p>
-              </div>
-              <div>
-                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Financial Payment Status</p>
-                <div className="mt-1.5">
+          <div className="space-y-4 text-xs">
+            {/* Booking Status & Value Strip */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-2.5">
+                <p className="text-[10px] font-semibold uppercase text-slate-500">Booking Status</p>
+                <div className="mt-1">
                   <StatusBadge
-                    label={formatPaymentStatusLabel(selectedBooking.payment_status)}
+                    label={String(selectedBooking.status || 'active').replace(/_/g, ' ').replace(/\b\w/g, (m) => m.toUpperCase())}
+                    tone={statusToneFor(selectedBooking.status)}
+                    dot
+                  />
+                </div>
+              </div>
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-2.5">
+                <p className="text-[10px] font-semibold uppercase text-slate-500">Payment</p>
+                <div className="mt-1">
+                  <StatusBadge
+                    label={formatPaymentLabel(selectedBooking.payment_status)}
                     tone={selectedBooking.payment_status === 'paid' ? 'success' : selectedBooking.payment_status === 'partial' ? 'warning' : 'danger'}
                   />
                 </div>
-                <p className="text-xs text-slate-600 mt-1.5 tabular-nums">
-                  Total {formatCurrency(selectedBooking.total_amount)} · Paid {formatCurrency(selectedBooking.paid_amount || 0)}
+              </div>
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-2.5 tabular-nums">
+                <p className="text-[10px] font-semibold uppercase text-slate-500">Validity</p>
+                <p className="font-semibold text-slate-900 mt-1">{formatIstDateDisplay(selectedBooking.start_date, { compact: true })}</p>
+                <p className="text-[10px] text-slate-500">to {selectedBooking.end_date ? formatIstDateDisplay(selectedBooking.end_date, { compact: true }) : 'Open'}</p>
+              </div>
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-2.5 tabular-nums">
+                <p className="text-[10px] font-semibold uppercase text-slate-500">Value</p>
+                <p className="font-bold text-slate-900 mt-1">{formatCurrency(selectedBooking.total_amount || 0)}</p>
+                <p className="text-[10px] text-slate-500">Paid {formatCurrency(selectedBooking.paid_amount || 0)}</p>
+              </div>
+            </div>
+
+            {/* Complete Customer Context Panel */}
+            <CustomerContextPanel
+              customerId={selectedBooking.customer_id}
+              customerNameFallback={selectedBooking.customer_name}
+              customerPhoneFallback={selectedBooking.customer_phone}
+              activeBooking={selectedBooking}
+              onNewPackage={(cid) => {
+                setSelectedBooking(null);
+                setNewBookingState({ open: true, flow: 'package', customerId: cid, date: '', time: '', staffId: '' });
+              }}
+              onBookOneTime={(cid) => {
+                setSelectedBooking(null);
+                setNewBookingState({ open: true, flow: 'one_time', customerId: cid, date: '', time: '', staffId: '' });
+              }}
+            />
+
+            {/* Package Entitlements Breakdown */}
+            {selectedBookingConsumables.length > 0 ? (
+              <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  Included Services &amp; Balances
                 </p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="p-3 rounded-xl border border-slate-200">
-                <p className="text-xs font-semibold text-slate-500">Customer & Contact</p>
-                <p className="font-semibold text-slate-900 mt-1">{selectedBooking.customer_name}</p>
-                <p className="text-xs text-slate-600">{selectedBooking.customer_phone || '—'} · {selectedBooking.customer_code || ''}</p>
-              </div>
-              <div className="p-3 rounded-xl border border-slate-200">
-                <p className="text-xs font-semibold text-slate-500">Asset & Location</p>
-                <p className="font-semibold text-slate-900 mt-1">
-                  {selectedBooking.asset_type === 'solar'
-                    ? `Solar (${selectedBooking.panel_count || '?'} panels / ${selectedBooking.kw_load || '?'} kW)`
-                    : `${selectedBooking.registration_no || 'Vehicle'} (${selectedBooking.seater_type || ''})`}
-                </p>
-                <p className="text-xs text-slate-600">{selectedBooking.location_label || selectedBooking.address_text || '—'}</p>
-              </div>
-            </div>
-
-            <div className="p-3.5 rounded-xl border border-slate-200 space-y-1.5">
-              <p className="text-xs font-semibold text-slate-500">Validity, Frequency & Dispatch</p>
-              <p className="text-xs text-slate-700">
-                Category: <strong>{CATEGORY_LABELS[getBookingCategory(selectedBooking)] || getBookingCategory(selectedBooking)}</strong> · Frequency:{' '}
-                <strong>{selectedBooking.frequency || 'one_time'}</strong>
-              </p>
-              <p className="text-xs text-slate-700">
-                Validity: <strong>{formatIstDateDisplay(selectedBooking.start_date)}</strong> to{' '}
-                <strong>{selectedBooking.end_date ? formatIstDateDisplay(selectedBooking.end_date) : 'Open-ended'}</strong>
-              </p>
-              <p className="text-xs text-slate-700">
-                Route / Staff: <strong>{selectedBooking.route_name || 'No route'}</strong>{' '}
-                {selectedBooking.assigned_dcc_staff_name ? `(${selectedBooking.assigned_dcc_staff_name})` : ''}
-              </p>
-              {selectedBooking.notes ? <p className="text-xs text-slate-600 pt-1 italic">Notes: {selectedBooking.notes}</p> : null}
-            </div>
-
-            {/* Add-ons */}
-            {Array.isArray(selectedBooking.addons) && selectedBooking.addons.length > 0 ? (
-              <div className="space-y-2">
-                <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Booking Add-ons</p>
-                <div className="space-y-1.5">
-                  {selectedBooking.addons.map((a) => (
-                    <div key={a.id} className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
-                      <span className="font-medium text-slate-800">{a.addon_name}</span>
-                      <span className="tabular-nums text-slate-600">
-                        Qty {a.quantity ?? 1} · {formatCurrency(a.unit_price)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-
-            {/* Consumables Entitlement Breakdown */}
-            <div className="space-y-2">
-              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Package Consumables Ledger</p>
-              {!canReadCustomers ? (
-                <p className="text-xs text-slate-500">Customer profile detail requires CRM read permission.</p>
-              ) : selectedCustomerProfileQuery.isLoading ? (
-                <p className="text-xs text-slate-500">Loading consumables…</p>
-              ) : selectedBookingConsumables.length === 0 ? (
-                <p className="text-xs text-slate-500">No separate package consumable rows linked to this booking.</p>
-              ) : (
                 <div className="space-y-1.5">
                   {selectedBookingConsumables.map((c) => {
-                    const isDccItem = c.service_category === 'dcc' || c.cadence_mode === 'dcc_recurring';
+                    const isDcc = c.service_category === 'dcc' || c.cadence_mode === 'dcc_recurring';
                     const avail = Math.max(0, Number(c.total_qty || 0) - Number(c.reserved_qty || 0) - Number(c.consumed_qty || 0));
                     return (
-                      <div key={c.id} className="p-2.5 rounded-xl border border-slate-200 text-xs flex flex-wrap items-center justify-between gap-2">
-                        <div className="min-w-0">
+                      <div key={c.id} className="rounded-lg border border-slate-100 bg-slate-50 px-2.5 py-2 flex items-center justify-between gap-2">
+                        <div>
                           <p className="font-semibold text-slate-900">{c.service_name}</p>
-                          <p className="text-slate-500">
-                            {c.cadence_mode} ({c.frequency}) · Valid till {extractIstDate(c.valid_until) || '—'}
+                          <p className="text-[11px] text-slate-500">
+                            {isDcc ? 'Recurring daily schedule' : `${c.consumed_qty || 0} completed · ${c.reserved_qty || 0} booked · ${avail} left`}
                           </p>
                         </div>
-                        <div className="flex items-center gap-3">
-                          <div className="text-right tabular-nums">
-                            {isDccItem ? (
-                              <>
-                                <p className="font-semibold text-slate-900 capitalize">
-                                  Recurring · {c.status || 'active'}
-                                </p>
-                                <p className="text-slate-500">Daily / Alternate schedule</p>
-                              </>
-                            ) : (
-                              <>
-                                <p className="font-semibold text-slate-900">
-                                  {avail} avail / {c.total_qty}
-                                </p>
-                                <p className="text-slate-500">
-                                  Used {c.consumed_qty} · Res {c.reserved_qty}
-                                </p>
-                              </>
-                            )}
-                          </div>
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            icon="history"
-                            onClick={() => setHistoryModalTarget({ bookingId: selectedBooking.id, consumable: c })}
-                          >
-                            View History
-                          </Button>
-                        </div>
+                        <Button size="xs" variant="secondary" icon="history" onClick={() => setHistoryModalTarget({ bookingId: selectedBooking.id, consumable: c })}>
+                          History
+                        </Button>
                       </div>
                     );
                   })}
                 </div>
-              )}
-            </div>
+              </div>
+            ) : null}
 
-            <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200 text-xs text-slate-700 space-y-1">
-              <p className="font-semibold text-blue-900">Booking → Visit → Staff Assignment Workflow</p>
-              <p>
-                <strong>1. Booking:</strong> Holds the customer&apos;s plan &amp; consumables.{' '}
-                <strong>2. Schedule Visit:</strong> Creates a service visit under this existing booking.{' '}
-                <strong>3. Staff Assignment:</strong> Assigns a scheduled visit to capable staff below or in the{' '}
-                <button
-                  type="button"
-                  className="font-semibold text-blue-700 underline hover:text-blue-900"
-                  onClick={() => {
-                    setSelectedBooking(null);
-                    setActiveTab('unassigned');
-                  }}
-                >
-                  Unassigned Queue
-                </button>
-                .
+            {/* Linked Scheduled Visits */}
+            <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                Scheduled Visits ({selectedBookingJobs.length})
               </p>
-            </div>
-
-            {/* Linked Service Jobs */}
-            <div className="space-y-2">
-              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Linked Service Visits ({selectedBookingJobs.length})</p>
               {selectedBookingJobs.length === 0 ? (
-                <p className="text-xs text-slate-500">
+                <p className="text-slate-500">
                   {canScheduleSelectedBooking
-                    ? 'No service visits scheduled yet. Click "Schedule Visit" below to create a visit under this booking.'
-                    : 'No service jobs logged under this booking yet.'}
+                    ? 'No visits scheduled yet. Click "Schedule Visit" below to pick a date & time.'
+                    : 'No individual service visits logged for this booking.'}
                 </p>
               ) : (
                 <div className="space-y-1.5">
-                  {selectedBookingJobs.slice(0, 8).map((j) => {
-                    const isVisitOpen = !['cancelled', 'verified', 'completed'].includes(String(j.status || '').toLowerCase());
+                  {selectedBookingJobs.map((j) => {
+                    const openVisit = !['cancelled', 'verified', 'completed'].includes(String(j.status || '').toLowerCase());
                     return (
-                      <div key={j.id} className="p-2.5 rounded-xl border border-slate-200 text-xs flex items-center justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="font-medium text-slate-800">{j.service_name || j.service_category}</p>
-                          <p className="text-slate-500">
-                            {extractIstDate(j.scheduled_date) || formatIstDateTime(j.created_at)} ·{' '}
+                      <div key={j.id} className="rounded-lg border border-slate-200 px-2.5 py-2 flex items-center justify-between gap-2">
+                        <div>
+                          <p className="font-semibold text-slate-900">{j.service_name || j.service_category}</p>
+                          <p className="text-[11px] text-slate-500">
+                            {formatIstDateDisplay(j.scheduled_date, { compact: true })}
+                            {j.scheduled_time ? ` · ${formatIstTime(j.scheduled_time, { includeSeconds: false })}` : ''} ·{' '}
                             <span className={j.assigned_staff_name ? 'text-slate-700 font-medium' : 'text-amber-700 font-medium'}>
                               {j.assigned_staff_name || 'Unassigned'}
                             </span>
                           </p>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <StatusBadge label={j.status} tone={statusToneFor(j.status)} />
-                          {canAssignWork && isVisitOpen ? (
+                        <div className="flex items-center gap-1.5">
+                          <StatusBadge label={String(j.status || '').replace(/_/g, ' ')} tone={statusToneFor(j.status)} />
+                          {canAssignWork && openVisit ? (
                             <Button
-                              size="sm"
+                              size="xs"
                               variant={j.assigned_staff_id ? 'secondary' : 'primary'}
                               onClick={() => {
                                 setAssignJobTarget(j);
@@ -2528,11 +1745,78 @@ export default function BookingsPage() {
                 </div>
               )}
             </div>
+
+            <details className="text-[11px] text-slate-500 px-1">
+              <summary className="cursor-pointer hover:text-slate-700">Technical Details</summary>
+              <p className="font-mono mt-1">Booking ID: {selectedBooking.id}</p>
+            </details>
           </div>
         ) : null}
       </Drawer>
 
-      {/* Edit / Pause Booking Modal */}
+      {/* Redesigned Separated New Booking Modal */}
+      <NewBookingModal
+        open={newBookingState.open}
+        onClose={() => setNewBookingState((s) => ({ ...s, open: false }))}
+        initialFlow={newBookingState.flow}
+        initialCustomerId={newBookingState.customerId}
+        initialDate={newBookingState.date}
+        initialTime={newBookingState.time}
+        initialStaffId={newBookingState.staffId}
+        packages={packages}
+        services={services}
+        staffList={staffList}
+        existingJobs={jobs}
+        existingBookings={bookings}
+        leaveRequests={leaveRequests}
+        onOpenExistingBooking={(booking) => setSelectedBooking(booking)}
+      />
+
+      {/* Slot Hold Reservation Dialog */}
+      <Dialog
+        open={Boolean(reserveTargetSlot)}
+        onClose={() => setReserveTargetSlot(null)}
+        size="sm"
+        title="Hold Time Slot (15 min)"
+        subtitle={reserveTargetSlot ? `${formatIstDateDisplay(slotDate)} · ${formatIstTime(reserveTargetSlot.timeLabel, { includeSeconds: false })} IST` : ''}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setReserveTargetSlot(null)}>Close</Button>
+            <Button
+              variant="primary"
+              loading={reserveSlotMutation.isPending}
+              disabled={Boolean(lastReservation)}
+              onClick={() =>
+                reserveSlotMutation.mutate({
+                  slotDate,
+                  slotTime: reserveTargetSlot.timeLabel,
+                  durationMinutes: reserveTargetSlot.duration || 30,
+                  businessUnitId: orgScope.businessUnitId || undefined,
+                  cityId: orgScope.cityId || undefined,
+                  zoneId: orgScope.zoneId || undefined,
+                  idempotencyKey: reserveIdempotencyKey,
+                })
+              }
+            >
+              Confirm Hold
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-2 text-xs text-slate-700">
+          <p>
+            <strong>{reserveTargetSlot?.avail ?? 0}</strong> of <strong>{reserveTargetSlot?.cap ?? 0}</strong> slots free.
+            Temporary holds expire automatically after 15 minutes.
+          </p>
+          {lastReservation ? (
+            <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-2.5 text-emerald-900">
+              Slot held until {formatIstDateTime(lastReservation.expires_at)}.
+            </div>
+          ) : null}
+        </div>
+      </Dialog>
+
+      {/* Edit Booking Modal */}
       <Dialog
         open={Boolean(editModalBooking)}
         onClose={() => setEditModalBooking(null)}
@@ -2540,7 +1824,7 @@ export default function BookingsPage() {
         subtitle={editModalBooking ? `${editModalBooking.customer_name} · ${editModalBooking.package_name || editModalBooking.service_name}` : ''}
         footer={
           <>
-            <Button variant="secondary" onClick={() => setEditModalBooking(null)}>Close</Button>
+            <Button variant="secondary" onClick={() => setEditModalBooking(null)}>Cancel</Button>
             <Button
               variant="primary"
               loading={updateBookingMutation.isPending}
@@ -2549,11 +1833,9 @@ export default function BookingsPage() {
                 const nextTotal = editForm.totalAmount === '' ? origTotal : Number(editForm.totalAmount);
                 const priceChanged = Number.isFinite(nextTotal) && Math.abs(nextTotal - origTotal) > 0.001;
                 if (priceChanged && !String(editForm.reason || '').trim()) {
-                  const msg = 'Changing booking price requires an audit reason.';
-                  setEditError(msg);
-                  return toast.error(msg);
+                  setEditError('An audit reason is required to override booking price.');
+                  return;
                 }
-                setEditError(null);
                 updateBookingMutation.mutate({
                   bookingId: editModalBooking.id,
                   status: editForm.status,
@@ -2572,68 +1854,15 @@ export default function BookingsPage() {
         }
       >
         <div className="space-y-3">
-          <Select
-            label="Booking Status"
-            value={editForm.status}
-            options={BOOKING_STATUS_OPTIONS.filter((o) => o.value !== 'all')}
-            onChange={(e) => setEditForm((f) => ({ ...f, status: e.target.value }))}
-          />
-          <Select
-            label="Frequency"
-            value={editForm.frequency}
-            options={[
-              { value: 'daily', label: 'Daily' },
-              { value: 'alternate', label: 'Alternate' },
-              { value: 'weekly', label: 'Weekly' },
-              { value: 'biweekly', label: 'Biweekly' },
-              { value: 'monthly', label: 'Monthly' },
-              { value: 'quarterly', label: 'Quarterly (Every 3 Months)' },
-              { value: 'semi_annual', label: 'Semi-Annual (Every 6 Months)' },
-              { value: 'annual', label: 'Annual (Yearly)' },
-              { value: 'one_time', label: 'One-Time' },
-            ]}
-            onChange={(e) => setEditForm((f) => ({ ...f, frequency: e.target.value }))}
-          />
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <DatePicker
-              label="Start Date (IST)"
-              value={editForm.startDate}
-              clearable={false}
-              onChange={(val) => setEditForm((f) => ({ ...f, startDate: val }))}
-            />
-            <DatePicker
-              label="End Date (IST)"
-              value={editForm.endDate}
-              minDate={editForm.startDate}
-              onChange={(val) => setEditForm((f) => ({ ...f, endDate: val }))}
-            />
+          <Select label="Status" value={editForm.status} options={BOOKING_STATUS_OPTIONS.filter((o) => o.value !== 'all')} onChange={(e) => setEditForm((f) => ({ ...f, status: e.target.value }))} />
+          <div className="grid grid-cols-2 gap-3">
+            <DatePicker label="Start Date (IST)" value={editForm.startDate} clearable={false} onChange={(val) => setEditForm((f) => ({ ...f, startDate: val }))} />
+            <DatePicker label="End Date (IST)" value={editForm.endDate} minDate={editForm.startDate} onChange={(val) => setEditForm((f) => ({ ...f, endDate: val }))} />
           </div>
-          <Input
-            label="Total Amount (₹ — changing requires Reason & permitted role)"
-            type="number"
-            min="0"
-            value={editForm.totalAmount}
-            onChange={(e) => setEditForm((f) => ({ ...f, totalAmount: e.target.value }))}
-          />
-          <Textarea
-            label="Notes"
-            value={editForm.notes}
-            onChange={(e) => setEditForm((f) => ({ ...f, notes: e.target.value }))}
-          />
-          <Input
-            label={
-              editModalBooking && Math.abs(Number(editForm.totalAmount || 0) - Number(editModalBooking.total_amount || 0)) > 0.001
-                ? 'Audit Reason (Required for price change)'
-                : 'Audit Reason (if pausing/closing/price change)'
-            }
-            value={editForm.reason}
-            onChange={(e) => setEditForm((f) => ({ ...f, reason: e.target.value }))}
-          />
-          {editError && (
-            <div role="alert" className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs font-medium">
-              {editError}
-            </div>
-          )}
+          <Input label="Total Amount (₹ — role & reason required to change)" type="number" min="0" value={editForm.totalAmount} onChange={(e) => setEditForm((f) => ({ ...f, totalAmount: e.target.value }))} />
+          <Textarea label="Notes" rows={2} value={editForm.notes} onChange={(e) => setEditForm((f) => ({ ...f, notes: e.target.value }))} />
+          <Input label="Audit Reason (if changing price/status)" value={editForm.reason} onChange={(e) => setEditForm((f) => ({ ...f, reason: e.target.value }))} />
+          {editError ? <p role="alert" className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-2">{editError}</p> : null}
         </div>
       </Dialog>
 
@@ -2642,7 +1871,7 @@ export default function BookingsPage() {
         open={Boolean(cancelBookingTarget)}
         onClose={() => setCancelBookingTarget(null)}
         title="Cancel & Settle Booking"
-        subtitle={cancelBookingTarget ? `${cancelBookingTarget.customer_name} (${cancelBookingTarget.booking_code || ''})` : ''}
+        subtitle={cancelBookingTarget ? `${cancelBookingTarget.customer_name}` : ''}
         footer={
           <>
             <Button variant="secondary" onClick={() => setCancelBookingTarget(null)}>Keep Active</Button>
@@ -2650,7 +1879,7 @@ export default function BookingsPage() {
               variant="danger"
               loading={cancelBookingMutation.isPending}
               onClick={() => {
-                if (!cancelForm.reason.trim()) return toast.error('Cancellation reason is required');
+                if (!cancelForm.reason.trim()) return toast.error('Cancellation reason is required.');
                 cancelBookingMutation.mutate({
                   bookingId: cancelBookingTarget.id,
                   reason: cancelForm.reason.trim(),
@@ -2665,65 +1894,39 @@ export default function BookingsPage() {
           </>
         }
       >
-        <div className="space-y-3 text-sm">
-          {cancelPreviewQuery.isLoading ? (
-            <p className="text-xs text-slate-500">Calculating cancellation preview…</p>
-          ) : cancelPreviewQuery.data ? (
-            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs space-y-1">
-              <p>
-                Total: <strong>{formatCurrency(cancelPreviewQuery.data.totalAmount)}</strong> · Paid:{' '}
-                <strong>{formatCurrency(cancelPreviewQuery.data.paidAmount)}</strong> · Due:{' '}
-                <strong>{formatCurrency(cancelPreviewQuery.data.dueAmount)}</strong>
-              </p>
-              {cancelPreviewQuery.data.prorataEstimate !== undefined ? (
-                <p>Prorata value estimate: <strong>{formatCurrency(cancelPreviewQuery.data.prorataEstimate)}</strong></p>
-              ) : null}
+        <div className="space-y-3 text-xs">
+          {cancelPreviewQuery.data ? (
+            <div className="p-3 rounded-lg bg-amber-50 border border-amber-200">
+              Total: <strong>{formatCurrency(cancelPreviewQuery.data.totalAmount)}</strong> · Paid:{' '}
+              <strong>{formatCurrency(cancelPreviewQuery.data.paidAmount)}</strong> · Due:{' '}
+              <strong>{formatCurrency(cancelPreviewQuery.data.dueAmount)}</strong>
             </div>
           ) : null}
-          <Input
-            label="Reason"
-            required
-            placeholder="e.g. Customer relocated / vehicle sold"
-            value={cancelForm.reason}
-            onChange={(e) => setCancelForm((f) => ({ ...f, reason: e.target.value }))}
-          />
+          <Input label="Reason" required value={cancelForm.reason} onChange={(e) => setCancelForm((f) => ({ ...f, reason: e.target.value }))} />
           <Select
-            label="Settlement Mode"
+            label="Settlement Option"
             value={cancelForm.settlementMode}
             options={[
-              { value: 'keep', label: 'Keep Existing Ledger Balance' },
+              { value: 'keep', label: 'Keep Existing Balance' },
               { value: 'waive', label: 'Waive Remaining Due' },
               { value: 'prorata_paid', label: 'Settle Prorata' },
             ]}
             onChange={(e) => setCancelForm((f) => ({ ...f, settlementMode: e.target.value }))}
           />
           {cancelForm.settlementMode === 'prorata_paid' ? (
-            <Input
-              label="Settled Amount (₹)"
-              type="number"
-              value={cancelForm.settledAmount}
-              onChange={(e) => setCancelForm((f) => ({ ...f, settledAmount: e.target.value }))}
-            />
+            <Input label="Settled Amount (₹)" type="number" value={cancelForm.settledAmount} onChange={(e) => setCancelForm((f) => ({ ...f, settledAmount: e.target.value }))} />
           ) : null}
-          <Textarea
-            label="Remarks"
-            value={cancelForm.remarks}
-            onChange={(e) => setCancelForm((f) => ({ ...f, remarks: e.target.value }))}
-          />
+          <Textarea label="Remarks" rows={2} value={cancelForm.remarks} onChange={(e) => setCancelForm((f) => ({ ...f, remarks: e.target.value }))} />
         </div>
       </Dialog>
 
-      {/* Schedule Visit Modal (Entitlement-Aware) */}
+      {/* Schedule Visit Against Existing Entitlement */}
       <Dialog
         open={Boolean(scheduleJobTarget)}
         onClose={() => setScheduleJobTarget(null)}
         title="Schedule Service Visit"
         size="lg"
-        subtitle={
-          scheduleJobTarget
-            ? `${scheduleJobTarget.customer_name} · ${scheduleJobTarget.package_name || scheduleJobTarget.service_name} — Select an eligible entitlement and available slot.`
-            : ''
-        }
+        subtitle={scheduleJobTarget ? `${scheduleJobTarget.customer_name} · Uses an existing entitlement credit` : ''}
         footer={
           <>
             <Button variant="secondary" onClick={() => setScheduleJobTarget(null)}>Cancel</Button>
@@ -2742,149 +1945,106 @@ export default function BookingsPage() {
                 })
               }
             >
-              Schedule Visit & Reserve Entitlement
+              Confirm Visit
             </Button>
           </>
         }
       >
-        <div className="space-y-4">
-          {/* Section B: Select Entitled Service */}
-          <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-2">
-              Purchased Entitlements
-            </label>
-            {scheduleEntitlementsQuery.isLoading ? (
-              <div className="text-xs text-slate-500">Loading purchased entitlements...</div>
-            ) : scheduleEntitlements.length === 0 ? (
-              <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                No entitlements found for this booking.
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {scheduleEntitlements.map((ent) => {
-                  const isSelected = String(scheduleJobForm.consumableId) === String(ent.id);
-                  return (
-                    <button
-                      key={ent.id}
-                      type="button"
-                      disabled={!ent.eligible}
-                      onClick={() =>
-                        setScheduleJobForm((f) => ({
-                          ...f,
-                          consumableId: ent.id,
-                          scheduledTime: '',
-                          assignedStaffId: '',
-                        }))
-                      }
-                      className={`text-left rounded-xl border p-3 transition-colors ${
-                        !ent.eligible
-                          ? 'border-slate-200 bg-slate-50 opacity-60 cursor-not-allowed'
-                          : isSelected
-                          ? 'border-blue-600 bg-blue-50/70 ring-1 ring-blue-600'
-                          : 'border-slate-200 bg-white hover:border-slate-300'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-xs text-slate-900">{ent.service_name}</span>
-                        <StatusBadge
-                          label={ent.eligible ? 'Eligible' : ent.eligibility_status}
-                          tone={ent.eligible ? 'green' : 'amber'}
-                        />
-                      </div>
-                      <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-600 tabular-nums">
-                        <span>Total: {ent.total_qty}</span>
-                        <span>Consumed: {ent.consumed_qty}</span>
-                        <span>Reserved: {ent.reserved_qty}</span>
-                        <span className="font-semibold text-slate-900">Available: {ent.available_qty}</span>
-                      </div>
-                      <div className="mt-1 text-[11px] text-slate-500">
-                        Duration: {ent.duration_minutes ? `${ent.duration_minutes} min` : 'Not Configured'} · Cadence: {ent.frequency || ent.cadence_mode}
-                      </div>
-                      {!ent.eligible && (
-                        <div className="mt-1 text-[11px] text-amber-700">{ent.eligibility_reason}</div>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+        <div className="space-y-3 text-xs">
+          {scheduleEntitlementsQuery.isLoading ? (
+            <p className="text-slate-500">Loading available entitlements…</p>
+          ) : scheduleEntitlements.length === 0 ? (
+            <p className="rounded-lg bg-amber-50 border border-amber-200 p-2.5 text-amber-900">
+              No schedulable entitlements found for this booking.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {scheduleEntitlements.map((ent) => {
+                const active = String(scheduleJobForm.consumableId) === String(ent.id);
+                return (
+                  <button
+                    key={ent.id}
+                    type="button"
+                    disabled={!ent.eligible}
+                    onClick={() => setScheduleJobForm((f) => ({ ...f, consumableId: ent.id, scheduledTime: '', assignedStaffId: '' }))}
+                    className={`text-left rounded-xl border p-2.5 ${
+                      !ent.eligible
+                        ? 'border-slate-200 bg-slate-50 opacity-60 cursor-not-allowed'
+                        : active
+                          ? 'border-blue-600 bg-blue-50/70 ring-1 ring-blue-600 cursor-pointer'
+                          : 'border-slate-200 bg-white hover:border-slate-300 cursor-pointer'
+                    }`}
+                  >
+                    <div className="flex justify-between gap-2 font-semibold text-slate-900">
+                      <span>{ent.service_name}</span>
+                      <StatusBadge label={ent.eligible ? `${ent.available_qty} left` : ent.eligibility_status.replace(/_/g, ' ')} tone={ent.eligible ? 'success' : 'warning'} />
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      {ent.consumed_qty} done · {ent.reserved_qty} booked · {ent.duration_minutes ? `${ent.duration_minutes} min` : 'No duration'}
+                    </p>
+                    {!ent.eligible ? <p className="text-[11px] text-amber-700 mt-0.5">{ent.eligibility_reason}</p> : null}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
-          {/* Section C: Date and Slot Selection */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <DatePicker
-              label="Scheduled Date (IST)"
-              value={scheduleJobForm.scheduledDate}
-              clearable={false}
-              onChange={(val) => setScheduleJobForm((f) => ({ ...f, scheduledDate: val, scheduledTime: '' }))}
-            />
+            <DatePicker label="Date (IST)" value={scheduleJobForm.scheduledDate} clearable={false} onChange={(val) => setScheduleJobForm((f) => ({ ...f, scheduledDate: val, scheduledTime: '' }))} />
             <Select
-              label="Assign Capable Staff (Optional)"
+              label="Assign Staff (Optional)"
               value={scheduleJobForm.assignedStaffId}
               options={[
-                { value: '', label: 'Leave in Unassigned Queue' },
+                { value: '', label: 'Leave unassigned' },
                 ...staffList
-                  .filter((s) => staffMatchesCategory(s, selectedScheduleEntitlement?.service_category || scheduleTargetCategory))
-                  .map((s) => ({ value: s.id, label: `${s.name} (${s.staff_code || ''})` })),
+                  .filter((s) => isStaffActive(s) && staffMatchesCategory(s, selectedScheduleEntitlement?.service_category || 'car_wash'))
+                  .map((s) => ({ value: s.id, label: s.name || s.staff_name })),
               ]}
               onChange={(e) => setScheduleJobForm((f) => ({ ...f, assignedStaffId: e.target.value }))}
             />
           </div>
 
-          {selectedScheduleEntitlement?.eligible && (
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Available Slots (Duration: {selectedScheduleEntitlement.duration_minutes} min)
-              </label>
-              {scheduleSlotsQuery.isLoading ? (
-                <div className="text-xs text-slate-500">Checking operating calendar & capacity...</div>
-              ) : !scheduleSlotsQuery.data?.isOpen ? (
-                <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                  No slots available: {scheduleSlotsQuery.data?.reason || 'Closed / No operating hours configured'}
-                </div>
-              ) : (
-                <div className="grid grid-cols-4 sm:grid-cols-6 gap-1.5 max-h-40 overflow-y-auto p-1">
-                  {(scheduleSlotsQuery.data?.slots || []).map((slot) => {
-                    const active = scheduleJobForm.scheduledTime === slot.time;
-                    return (
-                      <button
-                        key={slot.time}
-                        type="button"
-                        disabled={!slot.available}
-                        onClick={() => setScheduleJobForm((f) => ({ ...f, scheduledTime: slot.time }))}
-                        className={`rounded-lg border px-2 py-1.5 text-xs tabular-nums transition-colors ${
-                          !slot.available
-                            ? 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
-                            : active
-                            ? 'border-blue-600 bg-blue-600 text-white font-semibold'
-                            : 'border-slate-200 bg-white text-slate-800 hover:border-blue-400'
-                        }`}
-                      >
-                        <div>{slot.time}</div>
-                        <div className="text-[10px] opacity-80">{slot.remainingCapacity}/{slot.capacity}</div>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
+          {selectedScheduleEntitlement?.eligible ? (
+            scheduleSlotsQuery.isLoading ? (
+              <p className="text-slate-500">Checking available slots…</p>
+            ) : !scheduleSlotsQuery.data?.isOpen ? (
+              <p className="rounded-lg bg-amber-50 border border-amber-200 p-2.5 text-amber-900">
+                Closed on this date: {scheduleSlotsQuery.data?.reason || 'No operating hours'}
+              </p>
+            ) : (
+              <div className="grid grid-cols-4 sm:grid-cols-6 gap-1.5 max-h-36 overflow-y-auto p-1 border border-slate-200 rounded-xl bg-slate-50/50">
+                {(scheduleSlotsQuery.data?.slots || []).map((slot) => (
+                  <button
+                    key={slot.time}
+                    type="button"
+                    disabled={!slot.available}
+                    onClick={() => setScheduleJobForm((f) => ({ ...f, scheduledTime: slot.time }))}
+                    className={`rounded-lg border px-2 py-1.5 tabular-nums ${
+                      !slot.available
+                        ? 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
+                        : scheduleJobForm.scheduledTime === slot.time
+                          ? 'border-blue-600 bg-blue-600 text-white font-semibold'
+                          : 'border-slate-200 bg-white text-slate-800 hover:border-blue-400 cursor-pointer'
+                    }`}
+                  >
+                    {formatIstTime(slot.time, { includeSeconds: false })}
+                  </button>
+                ))}
+              </div>
+            )
+          ) : null}
 
-          {/* Section E: Instructions */}
-          <Textarea
-            label="Instructions"
-            value={scheduleJobForm.notes}
-            onChange={(e) => setScheduleJobForm((f) => ({ ...f, notes: e.target.value }))}
-          />
+          <Textarea label="Instructions" rows={2} value={scheduleJobForm.notes} onChange={(e) => setScheduleJobForm((f) => ({ ...f, notes: e.target.value }))} />
         </div>
       </Dialog>
 
-      {/* Assign Staff to Unassigned Job Modal */}
+      {/* Assign Staff Modal */}
       <Dialog
         open={Boolean(assignJobTarget)}
         onClose={() => setAssignJobTarget(null)}
-        title="Assign Staff to Service Job"
+        title="Assign Staff"
         subtitle={assignJobTarget ? `${assignJobTarget.customer_name} · ${assignJobTarget.service_name || assignJobTarget.service_category}` : ''}
+        size="sm"
         footer={
           <>
             <Button variant="secondary" onClick={() => setAssignJobTarget(null)}>Cancel</Button>
@@ -2892,34 +2052,35 @@ export default function BookingsPage() {
               variant="primary"
               loading={assignJobMutation.isPending}
               onClick={() => {
-                if (!assignStaffId) return toast.error('Select a capable staff member');
+                if (!assignStaffId) return toast.error('Select a capable staff member.');
                 assignJobMutation.mutate({ jobId: assignJobTarget.id, staffId: assignStaffId });
               }}
             >
-              Confirm Assignment
+              Confirm Staff
             </Button>
           </>
         }
       >
         <Select
-          label="Capable Active Staff"
+          label="Eligible Active Staff"
           value={assignStaffId}
           options={[
             { value: '', label: 'Select staff…' },
             ...staffList
               .filter((s) => staffMatchesCategory(s, normalizeCategory(assignJobTarget?.service_category)))
-              .map((s) => ({ value: s.id, label: `${s.name} (${s.staff_code || ''})` })),
+              .map((s) => ({ value: s.id, label: `${s.name || s.staff_name}${s.staff_code ? ` (${s.staff_code})` : ''}` })),
           ]}
           onChange={(e) => setAssignStaffId(e.target.value)}
         />
       </Dialog>
 
-      {/* Reschedule Job Modal */}
+      {/* Reschedule Job Modal (opened from Calendar click) */}
       <Dialog
         open={Boolean(rescheduleTarget)}
         onClose={() => setRescheduleTarget(null)}
-        title="Reschedule Service Job"
+        title="Reschedule Service Visit"
         subtitle={rescheduleTarget ? `${rescheduleTarget.customer_name} · ${rescheduleTarget.service_name || rescheduleTarget.service_category}` : ''}
+        size="sm"
         footer={
           <>
             <Button variant="secondary" onClick={() => setRescheduleTarget(null)}>Cancel</Button>
@@ -2942,632 +2103,23 @@ export default function BookingsPage() {
         }
       >
         <div className="space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <DatePicker
-              label="New IST Date"
-              value={rescheduleForm.scheduledDate}
-              clearable={false}
-              onChange={(val) => setRescheduleForm((f) => ({ ...f, scheduledDate: val }))}
-            />
-            <TimePicker
-              label="Preferred Time (IST)"
-              value={rescheduleForm.scheduledTime}
-              onChange={(val) => setRescheduleForm((f) => ({ ...f, scheduledTime: val }))}
-            />
+          <div className="grid grid-cols-2 gap-3">
+            <DatePicker label="New Date (IST)" value={rescheduleForm.scheduledDate} clearable={false} onChange={(val) => setRescheduleForm((f) => ({ ...f, scheduledDate: val }))} />
+            <TimePicker label="Time (IST)" value={rescheduleForm.scheduledTime} onChange={(val) => setRescheduleForm((f) => ({ ...f, scheduledTime: val }))} />
           </div>
           <Select
             label="Staff"
             value={rescheduleForm.staffId}
             options={[
-              { value: '', label: 'Keep current / Unassigned' },
+              { value: '', label: 'Leave unassigned' },
               ...staffList
                 .filter((s) => staffMatchesCategory(s, normalizeCategory(rescheduleTarget?.service_category)))
-                .map((s) => ({ value: s.id, label: `${s.name} (${s.staff_code || ''})` })),
+                .map((s) => ({ value: s.id, label: s.name || s.staff_name })),
             ]}
             onChange={(e) => setRescheduleForm((f) => ({ ...f, staffId: e.target.value }))}
           />
-          <Input
-            label="Reason"
-            value={rescheduleForm.reason}
-            onChange={(e) => setRescheduleForm((f) => ({ ...f, reason: e.target.value }))}
-          />
+          <Input label="Reason" value={rescheduleForm.reason} onChange={(e) => setRescheduleForm((f) => ({ ...f, reason: e.target.value }))} />
         </div>
-      </Dialog>
-
-      {/* Create Booking Modal */}
-      <Dialog
-        open={createOpen}
-        onClose={() => setCreateOpen(false)}
-        title="New Booking"
-        subtitle="Creates a booking and issues package entitlements. Catalogue pricing and initial unpaid status are applied automatically."
-        size="lg"
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setCreateOpen(false)}>Cancel</Button>
-            <Button
-              variant="primary"
-              loading={createForm.assetType === 'solar' ? solarBookingMutation.isPending : createBookingMutation.isPending}
-              onClick={handleSubmitCreateBooking}
-            >
-              {createForm.assetType === 'solar'
-                ? (createForm.solarBookingMode === 'existing_amc' ? 'Schedule AMC Visit' : 'Confirm Solar Purchase')
-                : 'Create Booking'}
-            </Button>
-          </>
-        }
-      >
-        <form onSubmit={handleSubmitCreateBooking} className="space-y-3">
-          {createError && (
-            <div role="alert" className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs font-medium">
-              {createError}
-            </div>
-          )}
-          <Input
-            label="Search Customer"
-            placeholder="Search by customer name, phone number, or vehicle reg…"
-            value={customerSearch}
-            onChange={(e) => setCustomerSearch(e.target.value)}
-          />
-          <Select
-            label="Customer"
-            required
-            value={createForm.customerId}
-            options={[
-              {
-                value: '',
-                label: customersQuery.isLoading
-                  ? 'Loading customers…'
-                  : `Select customer… (${filteredCustomerOptions.length} shown)`,
-              },
-              ...filteredCustomerOptions.map((c) => ({ value: c.id, label: formatCustomerOptionLabel(c) })),
-            ]}
-            onChange={(e) =>
-              setCreateForm((f) => ({
-                ...f,
-                customerId: e.target.value,
-                vehicleId: '',
-                solarId: '',
-                locationId: '',
-              }))
-            }
-          />
-
-          <div className="grid grid-cols-2 gap-3">
-            <Select
-              label="Asset Type"
-              value={createForm.assetType}
-              options={[
-                { value: 'vehicle', label: 'Vehicle' },
-                { value: 'solar', label: 'Solar Installation' },
-              ]}
-              onChange={(e) => {
-                const nextAsset = e.target.value;
-                setSolarQuotePreview(null);
-                setSolarQuoteError(null);
-                setCreateForm((f) => ({
-                  ...f,
-                  assetType: nextAsset,
-                  vehicleId: '',
-                  solarId: '',
-                  packageId: '',
-                  serviceId: '',
-                  solarPlanTarget: '',
-                  solarContractId: '',
-                  frequency: nextAsset === 'solar' ? 'quarterly' : 'monthly',
-                  endDate: '',
-                }));
-              }}
-            />
-            {createForm.assetType === 'solar' ? (
-              <Select
-                label="Solar Booking Mode"
-                value={createForm.solarBookingMode}
-                options={[
-                  { value: 'new_purchase', label: 'New Solar Purchase / AMC' },
-                  { value: 'existing_amc', label: 'Visit Against Existing AMC' },
-                ]}
-                onChange={(e) => {
-                  setSolarQuotePreview(null);
-                  setSolarQuoteError(null);
-                  setCreateForm((f) => ({ ...f, solarBookingMode: e.target.value, solarContractId: '' }));
-                }}
-              />
-            ) : (
-              <Select
-                label="Catalog Mode"
-                value={createForm.mode}
-                options={[
-                  { value: 'package', label: 'Package (From Catalog)' },
-                  { value: 'service', label: 'Single Service' },
-                ]}
-                onChange={(e) => setCreateForm((f) => ({ ...f, mode: e.target.value, packageId: '', serviceId: '' }))}
-              />
-            )}
-          </div>
-
-          {createForm.customerId && customerAssets ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {createForm.assetType === 'vehicle' ? (
-                <Select
-                  label="Customer Vehicle"
-                  required
-                  value={createForm.vehicleId}
-                  options={[
-                    { value: '', label: 'Select vehicle…' },
-                    ...(customerAssets.vehicles || []).map((v) => ({
-                      value: v.id,
-                      label: `${v.registration_no} (${v.seater_type})`,
-                    })),
-                  ]}
-                  onChange={(e) => {
-                    const veh = (customerAssets.vehicles || []).find((v) => String(v.id) === String(e.target.value));
-                    setCreateForm((f) => ({
-                      ...f,
-                      vehicleId: e.target.value,
-                      locationId: f.locationId || veh?.location_id || '',
-                    }));
-                  }}
-                />
-              ) : (
-                <div className="space-y-2">
-                  <Select
-                    label="Customer Solar System"
-                    required
-                    value={createForm.solarId}
-                    options={[
-                      {
-                        value: '',
-                        label: (customerAssets.solarInstallations || []).length
-                          ? 'Select solar installation…'
-                          : 'No solar installations — add one below',
-                      },
-                      ...(customerAssets.solarInstallations || []).map((s) => ({
-                        value: s.id,
-                        label: `${s.site_label || 'Solar Site'} · ${s.panel_count} panels${s.kw_load ? ` (${s.kw_load} kW)` : ''}`,
-                      })),
-                    ]}
-                    onChange={(e) => {
-                      const sol = (customerAssets.solarInstallations || []).find((s) => String(s.id) === String(e.target.value));
-                      setSolarQuotePreview(null);
-                      setCreateForm((f) => ({
-                        ...f,
-                        solarId: e.target.value,
-                        locationId: f.locationId || sol?.location_id || '',
-                      }));
-                    }}
-                  />
-                  {!addingSolarSite ? (
-                    <button
-                      type="button"
-                      className="text-xs font-medium text-sky-700 hover:text-sky-800"
-                      onClick={() => setAddingSolarSite(true)}
-                    >
-                      + Add Solar Installation for Customer
-                    </button>
-                  ) : (
-                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
-                      <div className="grid grid-cols-3 gap-2">
-                        <Input
-                          label="Site Label"
-                          placeholder="Rooftop"
-                          value={newSolarSiteForm.siteLabel}
-                          onChange={(e) => setNewSolarSiteForm((s) => ({ ...s, siteLabel: e.target.value }))}
-                        />
-                        <Input
-                          label="Panel Count *"
-                          type="number"
-                          min="1"
-                          value={newSolarSiteForm.panelCount}
-                          onChange={(e) => setNewSolarSiteForm((s) => ({ ...s, panelCount: e.target.value }))}
-                        />
-                        <Input
-                          label="kW Load"
-                          type="number"
-                          step="0.1"
-                          value={newSolarSiteForm.kwLoad}
-                          onChange={(e) => setNewSolarSiteForm((s) => ({ ...s, kwLoad: e.target.value }))}
-                        />
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="primary"
-                          loading={addSolarSiteMutation.isPending}
-                          onClick={() => {
-                            const pc = Number(newSolarSiteForm.panelCount);
-                            if (!Number.isInteger(pc) || pc <= 0) return toast.error('Panel count must be a positive integer.');
-                            addSolarSiteMutation.mutate({
-                              customerId: createForm.customerId,
-                              locationId: createForm.locationId || customerAssets.addresses?.[0]?.id || undefined,
-                              siteLabel: newSolarSiteForm.siteLabel.trim() || 'Solar Rooftop',
-                              panelCount: pc,
-                              kwLoad: newSolarSiteForm.kwLoad ? Number(newSolarSiteForm.kwLoad) : undefined,
-                            });
-                          }}
-                        >
-                          Save Solar Site
-                        </Button>
-                        <Button type="button" size="xs" variant="ghost" onClick={() => setAddingSolarSite(false)}>
-                          Cancel
-                        </Button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <Select
-                label="Service Location"
-                required
-                value={createForm.locationId}
-                options={[
-                  { value: '', label: 'Select address…' },
-                  ...(customerAssets.addresses || []).map((a) => ({
-                    value: a.id,
-                    label: `${a.label || 'Primary'}${a.addressTypeLabel ? ` (${a.addressTypeLabel})` : ''} — ${a.house_unit_details ? `${a.house_unit_details}${a.locality ? `, ${a.locality}` : ''}` : String(a.address_text || '').slice(0, 44)}`,
-                  })),
-                ]}
-                onChange={(e) => setCreateForm((f) => ({ ...f, locationId: e.target.value }))}
-              />
-            </div>
-          ) : null}
-
-          {(() => {
-            const isSolarAsset = createForm.assetType === 'solar';
-            if (isSolarAsset) {
-              const selectedSolar = (customerAssets?.solarInstallations || []).find(
-                (s) => String(s.id) === String(createForm.solarId)
-              );
-              const activeSolarContracts = (customerSolarContractsQuery.data?.contracts || []).filter(
-                (c) => ['active', 'visits_due'].includes(c.status) && Number(c.remaining_visits ?? c.planned_visits ?? 1) > 0
-              );
-              if (createForm.solarBookingMode === 'existing_amc') {
-                return (
-                  <div className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5">
-                    <Select
-                      label="Active Solar AMC Contract"
-                      required
-                      value={createForm.solarContractId}
-                      options={[
-                        {
-                          value: '',
-                          label: activeSolarContracts.length
-                            ? 'Select active Solar AMC…'
-                            : 'No active Solar AMC contracts with remaining visits',
-                        },
-                        ...activeSolarContracts.map((c) => ({
-                          value: c.id,
-                          label: `${c.contract_number} · ${c.panel_count_snapshot || '?'} panels · ${c.planned_visits || 1} visits (ends ${extractIstDate(c.end_date)})`,
-                        })),
-                      ]}
-                      onChange={(e) => setCreateForm((f) => ({ ...f, solarContractId: e.target.value }))}
-                    />
-                    <p className="text-xs text-emerald-800">
-                      Scheduling a visit against an existing AMC creates a visit without creating a duplicate contract or charging the customer again.
-                    </p>
-                  </div>
-                );
-              }
-
-              const publishedSolarOptions = [];
-              for (const p of packages) {
-                if (p.is_active === false || p.status === 'retired') continue;
-                const isSolarPkg = Boolean(
-                  p.includes_solar ||
-                    p.asset_type === 'solar' ||
-                    p.category === 'solar' ||
-                    /\bsolar\b/i.test(p.name || '') ||
-                    (Array.isArray(p.versions) && p.versions.some((v) => v?.pricing_json?.assetType === 'solar'))
-                );
-                if (!isSolarPkg) continue;
-                const pubVer = (p.versions || []).find((v) => v.status === 'published');
-                if (pubVer) {
-                  const cfg = pubVer.pricing_json?.planConfig || {};
-                  publishedSolarOptions.push({
-                    value: `package:${pubVer.id}`,
-                    label: `${p.name} (v${pubVer.version_number || 1} · ${cfg.validity_days || pubVer.validity_days || 365}d)`,
-                    cfg,
-                    validityDays: Number(cfg.validity_days || pubVer.validity_days || 365),
-                  });
-                }
-              }
-              for (const s of services) {
-                if (s.is_active === false || s.category !== 'solar') continue;
-                const pubVer = (s.versions || []).find((v) => v.status === 'published');
-                if (pubVer) {
-                  const cfg = pubVer.config_json || {};
-                  publishedSolarOptions.push({
-                    value: `service:${pubVer.id}`,
-                    label: `${s.name} — One-Time (v${pubVer.version_number || 1})`,
-                    cfg,
-                    validityDays: Number(cfg.validity_days || 30),
-                  });
-                }
-              }
-              const chosenOpt = publishedSolarOptions.find((o) => o.value === createForm.solarPlanTarget) || null;
-              const calcEnd = chosenOpt && createForm.startDate
-                ? new Date(Date.parse(`${createForm.startDate}T00:00:00Z`) + chosenOpt.validityDays * 86400000)
-                    .toISOString()
-                    .slice(0, 10)
-                : null;
-
-              return (
-                <div className="space-y-3 rounded-xl border border-sky-200 bg-sky-50/50 p-3.5">
-                  <Select
-                    label="Published Solar Plan / Service"
-                    required
-                    value={createForm.solarPlanTarget}
-                    options={[
-                      {
-                        value: '',
-                        label: publishedSolarOptions.length
-                          ? 'Select published Solar plan…'
-                          : 'No published Solar plans found — publish one in Solar Cleaning → Solar Rate Card',
-                      },
-                      ...publishedSolarOptions.map((o) => ({ value: o.value, label: o.label })),
-                    ]}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      const opt = publishedSolarOptions.find((o) => o.value === val);
-                      setSolarQuotePreview(null);
-                      setSolarQuoteError(null);
-                      setCreateForm((f) => ({
-                        ...f,
-                        solarPlanTarget: val,
-                        solarVisitsCount: opt?.cfg?.visits_count ? String(opt.cfg.visits_count) : f.solarVisitsCount,
-                        solarFrequency: opt?.cfg?.schedule_config?.interval || f.solarFrequency,
-                      }));
-                    }}
-                  />
-                  <div className="grid grid-cols-2 gap-3">
-                    <Input
-                      label="Included Visits"
-                      type="number"
-                      min="1"
-                      value={createForm.solarVisitsCount}
-                      onChange={(e) => {
-                        setSolarQuotePreview(null);
-                        setCreateForm((f) => ({ ...f, solarVisitsCount: e.target.value }));
-                      }}
-                    />
-                    <Select
-                      label="Visit Frequency"
-                      value={createForm.solarFrequency}
-                      options={[
-                        { value: 'one_time', label: 'One-Time' },
-                        { value: 'monthly', label: 'Monthly' },
-                        { value: 'quarterly', label: 'Quarterly' },
-                        { value: 'semi_annual', label: 'Half-Yearly' },
-                        { value: 'custom', label: 'Custom Dates' },
-                      ]}
-                      onChange={(e) => setCreateForm((f) => ({ ...f, solarFrequency: e.target.value }))}
-                    />
-                  </div>
-                  {createForm.solarFrequency === 'custom' && (
-                    <Input
-                      label="Custom Visit Dates (comma-separated YYYY-MM-DD)"
-                      placeholder="2027-01-15, 2027-04-15, 2027-07-15"
-                      value={createForm.solarCustomDates}
-                      onChange={(e) => setCreateForm((f) => ({ ...f, solarCustomDates: e.target.value }))}
-                    />
-                  )}
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="text-xs text-slate-600">
-                      {selectedSolar ? `Installed Panels: ${selectedSolar.panel_count}` : 'Select a solar installation'}
-                      {calcEnd ? ` · Contract Ends: ${formatIstDateDisplay(calcEnd)}` : ''}
-                    </div>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="tonal"
-                      disabled={!createForm.solarId || !createForm.solarPlanTarget}
-                      onClick={async () => {
-                        try {
-                          setSolarQuoteError(null);
-                          const [targetKind, versionId] = String(createForm.solarPlanTarget).split(':');
-                          const res = await restRequest('/api/v1/catalogue/pricing/quote', {
-                            method: 'POST',
-                            body: {
-                              ...(targetKind === 'package' ? { packageVersionId: versionId } : { serviceVersionId: versionId }),
-                              customerId: createForm.customerId,
-                              solarInstallationId: createForm.solarId,
-                              visitCount: Number(createForm.solarVisitsCount || 1),
-                            },
-                          });
-                          setSolarQuotePreview(res.quote || res);
-                        } catch (err) {
-                          setSolarQuotePreview(null);
-                          setSolarQuoteError(err?.message || 'Unable to calculate Solar quote');
-                        }
-                      }}
-                    >
-                      Calculate Quote
-                    </Button>
-                  </div>
-                  {solarQuoteError && (
-                    <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-800">
-                      {solarQuoteError}
-                    </div>
-                  )}
-                  {solarQuotePreview && (
-                    <div className="rounded-lg bg-white border border-sky-200 px-3 py-2.5 text-xs space-y-1">
-                      <div className="font-semibold text-slate-900 flex justify-between">
-                        <span>Quote Total ({solarQuotePreview.visitCount || 1} visits)</span>
-                        <span>{formatCurrency(solarQuotePreview.totalAmount)}</span>
-                      </div>
-                      <div className="text-slate-600">
-                        Panels: {solarQuotePreview.panelCount} · Slab: {solarQuotePreview.solarMeta?.tierName || 'Slab'}
-                        {solarQuotePreview.solarMeta?.pricingModel === 'discount_from_onetime'
-                          ? ` · One-Time ${formatCurrency(solarQuotePreview.solarMeta.oneTimeAmount)} × ${solarQuotePreview.visitCount} = ${formatCurrency(solarQuotePreview.solarMeta.amcBaseAmount)}${solarQuotePreview.solarMeta.amcDiscountPct > 0 ? ` − ${solarQuotePreview.solarMeta.amcDiscountPct}% (${formatCurrency(solarQuotePreview.solarMeta.amcDiscountAmount)})` : ''}`
-                          : ''}
-                        {solarQuotePreview.minFloorApplied ? ` · Min ${formatCurrency(solarQuotePreview.minBillingAmount)} applied (${solarQuotePreview.solarMeta?.minBillingScope || 'per_visit'})` : ''}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            }
-            const filteredPackages = packages.filter((p) => {
-              if (p.is_active === false || p.status === 'retired') return false;
-              const items = Array.isArray(p.items) ? p.items : [];
-              const versions = Array.isArray(p.versions) ? p.versions : [];
-              const hasSolar = Boolean(
-                p.includes_solar ||
-                  p.asset_type === 'solar' ||
-                  p.category === 'solar' ||
-                  items.some((it) => it.service_category === 'solar' || it.category === 'solar') ||
-                  versions.some((v) => v?.pricing_json?.assetType === 'solar') ||
-                  /\bsolar\b/i.test(p.name || '')
-              );
-              return isSolarAsset ? hasSolar : !hasSolar;
-            });
-            const filteredServices = services.filter((s) => {
-              if (s.is_active === false) return false;
-              return isSolarAsset ? s.category === 'solar' : s.category !== 'solar';
-            });
-            const selectedPkg = createForm.mode === 'package'
-              ? filteredPackages.find((p) => String(p.id) === String(createForm.packageId)) || null
-              : null;
-            const selectedSvc = createForm.mode === 'service'
-              ? filteredServices.find((s) => String(s.id) === String(createForm.serviceId)) || null
-              : null;
-            const isDccSvc = selectedSvc?.category === 'dcc';
-            const serviceFreqOptions = isDccSvc
-              ? [
-                  { value: 'daily', label: 'Daily (DCC)' },
-                  { value: 'alternate', label: 'Alternate (DCC)' },
-                ]
-              : [
-                  { value: 'one_time', label: 'One-Time' },
-                  { value: 'weekly', label: 'Weekly' },
-                  { value: 'biweekly', label: 'Biweekly' },
-                  { value: 'monthly', label: 'Monthly' },
-                  { value: 'quarterly', label: 'Quarterly (Every 3 Months)' },
-                  { value: 'semi_annual', label: 'Semi-Annual (Every 6 Months)' },
-                  { value: 'annual', label: 'Annual (Yearly)' },
-                ];
-            const pkgEndDate = selectedPkg && createForm.startDate
-              ? new Date(Date.parse(`${createForm.startDate}T00:00:00Z`) + Number(selectedPkg.validity_days || 30) * 86400000)
-                  .toISOString()
-                  .slice(0, 10)
-              : null;
-
-            return (
-              <>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {createForm.mode === 'package' ? (
-                    <div className="sm:col-span-2">
-                      <Select
-                        label="Package (Filtered by Asset Type)"
-                        required
-                        value={createForm.packageId}
-                        options={[
-                          { value: '', label: filteredPackages.length ? 'Select package…' : `No active ${isSolarAsset ? 'Solar' : 'Vehicle'} packages found` },
-                          ...filteredPackages.map((p) => ({
-                            value: p.id,
-                            label: `${p.name} (${p.validity_days || 30}d)`,
-                          })),
-                        ]}
-                        onChange={(e) => {
-                          const nextPkgId = e.target.value;
-                          const chosenPkg = filteredPackages.find((p) => String(p.id) === String(nextPkgId));
-                          const pkgFreq = chosenPkg?.items?.[0]?.frequency || null;
-                          setCreateForm((f) => ({
-                            ...f,
-                            packageId: nextPkgId,
-                            frequency: pkgFreq || f.frequency,
-                          }));
-                        }}
-                      />
-                    </div>
-                  ) : (
-                    <>
-                      <Select
-                        label="Service (Filtered by Asset Type)"
-                        required
-                        value={createForm.serviceId}
-                        options={[
-                          { value: '', label: filteredServices.length ? 'Select service…' : `No active ${isSolarAsset ? 'Solar' : 'Vehicle'} services found` },
-                          ...filteredServices.map((s) => ({ value: s.id, label: `${s.name} (${s.category})` })),
-                        ]}
-                        onChange={(e) => {
-                          const nextSvcId = e.target.value;
-                          const chosenSvc = filteredServices.find((s) => String(s.id) === String(nextSvcId));
-                          const nextFreq = chosenSvc?.category === 'dcc' ? 'daily' : (isSolarAsset ? 'quarterly' : 'one_time');
-                          setCreateForm((f) => ({ ...f, serviceId: nextSvcId, frequency: nextFreq }));
-                        }}
-                      />
-                      <Select
-                        label="Frequency"
-                        value={createForm.frequency}
-                        options={serviceFreqOptions}
-                        onChange={(e) => setCreateForm((f) => ({ ...f, frequency: e.target.value }))}
-                      />
-                    </>
-                  )}
-                </div>
-
-                {selectedPkg && (
-                  <div className="rounded-xl border border-sky-200 bg-sky-50/70 px-3.5 py-2.5 text-xs text-sky-900 space-y-1">
-                    <div className="font-semibold flex items-center justify-between">
-                      <span>Catalog Plan Details: {selectedPkg.name}</span>
-                      <span className="text-[11px] font-medium text-sky-700">Validity: {selectedPkg.validity_days || 30} days</span>
-                    </div>
-                    <div className="text-sky-800">
-                      {(selectedPkg.items || []).map((it) => `${it.service_name || 'Service'} (${it.frequency || 'one_time'} × ${it.quantity || 1})`).join(', ') || 'Included services from catalog'}
-                    </div>
-                    {pkgEndDate && (
-                      <div className="text-[11px] text-sky-700">
-                        Auto-calculated End Date: <strong>{formatIstDateDisplay(pkgEndDate)}</strong> · Pricing &amp; frequency enforced from Catalog.
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {createRequiresDccStaff ? (
-                  <Select
-                    label="Assigned DCC Staff (Optional)"
-                    value={createForm.assignedDccStaffId}
-                    options={dccStaffOptions}
-                    hint="Optional. Unassigned DCC vehicles will appear in Route Planning (/admin/routes) for later assignment."
-                    onChange={(e) => setCreateForm((f) => ({ ...f, assignedDccStaffId: e.target.value }))}
-                  />
-                ) : null}
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <DatePicker
-                    label="Start Date (IST)"
-                    value={createForm.startDate}
-                    clearable={false}
-                    onChange={(val) => setCreateForm((f) => ({ ...f, startDate: val }))}
-                  />
-                  {createForm.mode === 'service' ? (
-                    <DatePicker
-                      label="End Date (Optional, IST)"
-                      value={createForm.endDate}
-                      minDate={createForm.startDate}
-                      onChange={(val) => setCreateForm((f) => ({ ...f, endDate: val }))}
-                    />
-                  ) : (
-                    <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 flex flex-col justify-center">
-                      <span className="text-[11px] font-medium text-slate-500">End Date (From Package Validity)</span>
-                      <span className="text-xs font-semibold text-slate-800">
-                        {pkgEndDate ? formatIstDateDisplay(pkgEndDate) : 'Select a package'}
-                      </span>
-                    </div>
-                  )}
-                </div>
-              </>
-            );
-          })()}
-
-          <Textarea
-            label="Notes"
-            value={createForm.notes}
-            onChange={(e) => setCreateForm((f) => ({ ...f, notes: e.target.value }))}
-          />
-        </form>
       </Dialog>
 
       <EntitlementHistoryModal
@@ -3580,8 +2132,7 @@ export default function BookingsPage() {
       <Dialog
         open={Boolean(replaceOverrideConfirm)}
         onClose={() => setReplaceOverrideConfirm(null)}
-        title="Replace Existing Date Override?"
-        subtitle={`An active operating-hours override already exists for ${replaceOverrideConfirm?.date || ''}.`}
+        title="Replace Existing Override?"
         size="sm"
         footer={
           <>
@@ -3595,13 +2146,13 @@ export default function BookingsPage() {
                 if (vars) saveDateOverrideMutation.mutate({ ...vars, confirmReplace: true });
               }}
             >
-              Replace Override
+              Replace
             </Button>
           </>
         }
       >
-        <p className="text-sm text-slate-700">
-          Replacing this override will overwrite the custom hours or closure previously saved for this date.
+        <p className="text-xs text-slate-700">
+          An override already exists for {replaceOverrideConfirm?.date}. Replace it with the new hours/closure?
         </p>
       </Dialog>
     </div>
