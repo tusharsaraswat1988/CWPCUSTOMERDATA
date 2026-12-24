@@ -982,6 +982,7 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
       businessUnitId: query && query.get('businessUnitId'),
       startDate: query && query.get('startDate'),
       endDate: query && query.get('endDate'),
+      geofenceFilter: query && (query.get('geofence') || query.get('geofenceFilter')),
       scope
     };
     if (usePg) {

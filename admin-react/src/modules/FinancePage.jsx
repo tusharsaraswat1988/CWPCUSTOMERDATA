@@ -108,14 +108,25 @@ export default function FinancePage() {
   const wouterSearch = useSearch();
   const urlParams = useMemo(() => parseDrillDownSearch(wouterSearch), [wouterSearch]);
 
-  const [activeTab, setActiveTab] = useState(urlParams.tab || 'ledger');
+  const normalizeTab = (t) => {
+    if (!t) return 'ledger';
+    if (t === 'invoices') return 'billing';
+    return t;
+  };
+
+  const [activeTab, setActiveTab] = useState(normalizeTab(urlParams.tab));
   const [businessUnitId, setBusinessUnitId] = useState('all');
   const [verificationFilter, setVerificationFilter] = useState('all');
   const [search, setSearch] = useState(urlParams.search || '');
+  const [invoiceSearch, setInvoiceSearch] = useState('');
+  const [recordSearchPrefill, setRecordSearchPrefill] = useState(urlParams.search || '');
 
   useEffect(() => {
-    if (urlParams.tab) setActiveTab(urlParams.tab);
-    if (urlParams.search !== undefined) setSearch(urlParams.search);
+    if (urlParams.tab) setActiveTab(normalizeTab(urlParams.tab));
+    if (urlParams.search !== undefined) {
+      setSearch(urlParams.search);
+      setRecordSearchPrefill(urlParams.search);
+    }
   }, [urlParams.tab, urlParams.search]);
   const [selectedPaymentId, setSelectedPaymentId] = useState(null);
 
@@ -204,6 +215,47 @@ export default function FinancePage() {
       return true;
     });
   }, [receivingAccounts, recordForm.businessUnitId]);
+
+  const recordFormCashAccounts = useMemo(
+    () => recordFormReceivingAccounts.filter((a) => String(a.account_type || a.accountType || '').toLowerCase() === 'cash'),
+    [recordFormReceivingAccounts]
+  );
+
+  const recordFormMatchingAccounts = useMemo(() => {
+    const mode = String(recordForm.paymentMode || '').toLowerCase();
+    if (mode === 'cash') return recordFormCashAccounts;
+    if (mode === 'upi') {
+      const upi = recordFormReceivingAccounts.filter((a) => String(a.account_type || a.accountType || '').toLowerCase() === 'upi');
+      return upi.length > 0 ? upi : recordFormReceivingAccounts;
+    }
+    if (mode === 'bank_transfer' || mode === 'netbanking') {
+      const bank = recordFormReceivingAccounts.filter((a) => String(a.account_type || a.accountType || '').toLowerCase() === 'bank');
+      return bank.length > 0 ? bank : recordFormReceivingAccounts;
+    }
+    return recordFormReceivingAccounts;
+  }, [recordForm.paymentMode, recordFormReceivingAccounts, recordFormCashAccounts]);
+
+  // Auto-select the best receiving account when mode or BU changes so admins never hit avoidable validation errors
+  useEffect(() => {
+    const mode = String(recordForm.paymentMode || '').toLowerCase();
+    const candidates = recordFormMatchingAccounts;
+    const stillValid = recordForm.receivingAccountId
+      && candidates.some((a) => String(a.id) === String(recordForm.receivingAccountId));
+    if (stillValid) return;
+    if (mode === 'cash') {
+      const defCash = candidates.find((a) => a.is_default || a.isDefault) || candidates[0] || null;
+      const nextId = defCash ? defCash.id : '';
+      if (String(recordForm.receivingAccountId) !== String(nextId)) {
+        setRecordForm((prev) => ({ ...prev, receivingAccountId: nextId }));
+      }
+      return;
+    }
+    const defAcct = candidates.find((a) => a.is_default || a.isDefault) || candidates[0] || null;
+    if (defAcct && String(recordForm.receivingAccountId) !== String(defAcct.id)) {
+      setRecordForm((prev) => ({ ...prev, receivingAccountId: defAcct.id }));
+    }
+  }, [recordForm.paymentMode, recordForm.businessUnitId, recordFormMatchingAccounts, recordForm.receivingAccountId]);
+
   const kpis = bootstrapQuery.data?.kpis || {};
 
   // --- Payments Ledger ---
@@ -724,6 +776,54 @@ export default function FinancePage() {
     return <DatabaseUnavailableCard title="Finance & Billing Unavailable" onRetry={() => bootstrapQuery.refetch()} />;
   }
 
+  const filteredInvoices = useMemo(() => {
+    const NON_BILL_DOC_TYPES = new Set([
+      'payment_receipt',
+      'credit_note',
+      'commercial_adjustment_note',
+      'gst_receipt_voucher',
+      'gst_refund_voucher',
+    ]);
+    const rows = (invoicesQuery.data?.invoices || []).filter((inv) => {
+      const dt = String(inv.doc_type || '').toLowerCase();
+      return !NON_BILL_DOC_TYPES.has(dt);
+    });
+    const q = invoiceSearch.trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter((inv) => {
+      const haystack = [
+        inv.invoice_number,
+        inv.customer_name,
+        inv.customer_phone,
+        inv.contract_number,
+        inv.doc_type,
+        inv.status,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [invoicesQuery.data, invoiceSearch]);
+
+  const openCollectPaymentForInvoice = (inv) => {
+    setSelectedRecordCustomer({
+      id: inv.customer_id,
+      name: inv.customer_name || 'Customer',
+      phone: inv.customer_phone || '',
+      business_unit_id: inv.business_unit_id || '',
+    });
+    setRecordForm((prev) => ({
+      ...prev,
+      customerId: inv.customer_id ? String(inv.customer_id) : '',
+      bookingId: inv.booking_id ? String(inv.booking_id) : '',
+      businessUnitId: inv.business_unit_id || prev.businessUnitId,
+      amount: Number(inv.outstanding_balance || 0) > 0 ? String(inv.outstanding_balance) : String(inv.total_amount || ''),
+      notes: inv.invoice_number ? `Payment against ${inv.invoice_number}` : prev.notes,
+    }));
+    setActiveTab('record');
+  };
+
   const activePayment = detailQuery.data?.payment || null;
   const activeAllocations = detailQuery.data?.allocations || [];
   const activeEvents = detailQuery.data?.events || [];
@@ -788,14 +888,14 @@ export default function FinancePage() {
         activeId={activeTab}
         onChange={setActiveTab}
         tabs={[
-          { id: 'ledger', label: 'Payment Ledger', badge: payments.length },
-          { id: 'verification', label: 'Verification Queue', badge: pendingQueue.length || null },
+          { id: 'ledger', label: 'Payments', badge: payments.length },
+          { id: 'verification', label: 'Verify Queue', badge: pendingQueue.length || null },
           { id: 'record', label: 'Record Payment' },
-          { id: 'documents', label: 'Billing Documents' },
+          { id: 'billing', label: 'Bills & Contracts' },
+          { id: 'documents', label: 'Documents' },
           { id: 'credits', label: 'Credits & Refunds' },
-          { id: 'accounts_report', label: 'Receiving Accounts' },
-          { id: 'settings', label: 'Billing Settings' },
-          { id: 'billing', label: 'Contracts & Legacy Invoices' },
+          { id: 'accounts_report', label: 'Accounts' },
+          { id: 'settings', label: 'Settings' },
           { id: 'audit', label: 'Reconciliation' },
         ]}
       />
@@ -827,13 +927,50 @@ export default function FinancePage() {
               Failed to load payment ledger: {paymentsQuery.error?.message || 'Unknown error'}
             </div>
           ) : (
-            <DataTable
-              columns={paymentColumns}
-              rows={payments}
-              loading={paymentsQuery.isLoading}
-              emptyTitle="No payments recorded for the current filter."
-              keyField="id"
-            />
+            <div className="space-y-3">
+              {!paymentsQuery.isLoading && payments.length === 0 && search.trim() ? (
+                <div className="rounded-xl border border-blue-200 bg-blue-50/80 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-blue-950">
+                  <div>
+                    <p className="font-semibold">No payments recorded yet for &ldquo;{search.trim()}&rdquo;.</p>
+                    <p className="text-blue-800 mt-0.5">
+                      If this customer has a pending due and just paid, record it now — their dues will load automatically.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        setInvoiceSearch(search.trim());
+                        setActiveTab('billing');
+                      }}
+                    >
+                      View Pending Bills
+                    </Button>
+                    {canRecordPayment ? (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() => {
+                          setSelectedRecordCustomer(null);
+                          setRecordSearchPrefill(search.trim());
+                          setActiveTab('record');
+                        }}
+                      >
+                        Record Payment
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+              <DataTable
+                columns={paymentColumns}
+                rows={payments}
+                loading={paymentsQuery.isLoading}
+                emptyTitle="No payments recorded for the current filter."
+                keyField="id"
+              />
+            </div>
           )}
         </Card>
       ) : null}
@@ -892,15 +1029,17 @@ export default function FinancePage() {
       {activeTab === 'record' ? (
         <Card
           title="Record Manual Payment"
-          subtitle="Manual modes only (Cash, UPI, Bank Transfer, Cheque). Client-side pricing overrides are disallowed; server validates amounts."
+          subtitle="Record Cash, UPI, or Bank Transfer payments received from customers."
         >
           {!canRecordPayment ? (
             <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-sm text-amber-900">
-              Restricted: Your role does not have <code>finance.payment.record</code> permission.
+              Restricted: Your role does not have permission to record payments.
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <CustomerSearchSelector
+                label="Customer"
+                initialQuery={recordSearchPrefill}
                 selectedCustomerId={recordForm.customerId}
                 selectedCustomer={selectedRecordCustomer}
                 businessUnitId={businessUnitId}
@@ -1009,43 +1148,66 @@ export default function FinancePage() {
                 onChange={(e) => setRecordForm({ ...recordForm, amount: e.target.value })}
               />
               <Select
-                label="Manual Payment Mode"
+                label="Payment Mode"
                 value={recordForm.paymentMode}
                 onChange={(e) => setRecordForm({ ...recordForm, paymentMode: e.target.value })}
                 options={[
-                  { value: 'upi', label: 'UPI (Manual)' },
                   { value: 'cash', label: 'Cash' },
+                  { value: 'upi', label: 'UPI' },
                   { value: 'bank_transfer', label: 'Bank Transfer / NEFT / IMPS' },
                   { value: 'netbanking', label: 'Netbanking' },
-                  { value: 'cheque', label: 'Cheque' },
                 ]}
               />
-              <Select
-                label="Receiving Account"
-                value={recordForm.receivingAccountId}
-                onChange={(e) => setRecordForm({ ...recordForm, receivingAccountId: e.target.value })}
-                options={[
-                  {
-                    value: '',
-                    label: recordFormReceivingAccounts.length === 0
-                      ? 'No active receiving accounts for selected BU'
-                      : 'Default / Unspecified',
-                  },
-                  ...recordFormReceivingAccounts.map((a) => {
-                    const typeTag = String(a.account_type || a.accountType || 'acct').toUpperCase();
-                    const defaultTag = a.is_default || a.isDefault ? ' · Default' : '';
-                    const buTag = !recordForm.businessUnitId && (a.business_unit_name || a.businessUnitName)
-                      ? ` · ${a.business_unit_name || a.businessUnitName}`
-                      : '';
-                    return {
-                      value: a.id,
-                      label: `${a.name} (${typeTag}${defaultTag}${buTag})`,
-                    };
-                  }),
-                ]}
-              />
+              {recordForm.paymentMode === 'cash' ? (
+                recordFormCashAccounts.length > 0 ? (
+                  <Select
+                    label="Cash Drawer / Handover"
+                    value={recordForm.receivingAccountId}
+                    onChange={(e) => setRecordForm({ ...recordForm, receivingAccountId: e.target.value })}
+                    options={recordFormCashAccounts.map((a) => {
+                      const defaultTag = a.is_default || a.isDefault ? ' · Default' : '';
+                      return {
+                        value: a.id,
+                        label: `${a.name} (Cash${defaultTag})`,
+                      };
+                    })}
+                  />
+                ) : (
+                  <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2.5 text-xs text-emerald-900 self-end">
+                    <div>
+                      <div className="font-semibold">Cash in Hand (auto-assigned)</div>
+                      <div className="text-[11px] text-emerald-800 mt-0.5">
+                        No bank or UPI account needed for cash payments. A Cash in Hand ledger will be linked automatically.
+                      </div>
+                    </div>
+                  </div>
+                )
+              ) : (
+                <Select
+                  label="Receiving Account *"
+                  value={recordForm.receivingAccountId}
+                  onChange={(e) => setRecordForm({ ...recordForm, receivingAccountId: e.target.value })}
+                  options={[
+                    ...(recordFormMatchingAccounts.length === 0
+                      ? [{ value: '', label: 'No active receiving accounts for selected BU' }]
+                      : []),
+                    ...recordFormMatchingAccounts.map((a) => {
+                      const typeTag = String(a.account_type || a.accountType || 'acct').toUpperCase();
+                      const defaultTag = a.is_default || a.isDefault ? ' · Default' : '';
+                      const buTag = !recordForm.businessUnitId && (a.business_unit_name || a.businessUnitName)
+                        ? ` · ${a.business_unit_name || a.businessUnitName}`
+                        : '';
+                      return {
+                        value: a.id,
+                        label: `${a.name} (${typeTag}${defaultTag}${buTag})`,
+                      };
+                    }),
+                  ]}
+                />
+              )}
               <Input
-                label="Reference / UTR / Cheque No."
+                label={recordForm.paymentMode === 'cash' ? 'Receipt / Handover Note (Optional)' : 'Reference / UTR No.'}
+                placeholder={recordForm.paymentMode === 'cash' ? 'e.g. Received by Ajay at studio' : 'e.g. 432198765432'}
                 value={recordForm.referenceNumber}
                 onChange={(e) => setRecordForm({ ...recordForm, referenceNumber: e.target.value })}
               />
@@ -1056,13 +1218,21 @@ export default function FinancePage() {
                   onChange={(e) => setRecordForm({ ...recordForm, notes: e.target.value })}
                 />
               </div>
-              <div className="md:col-span-2">
+              <div className="md:col-span-2 flex flex-wrap items-center gap-3">
                 <Button
-                  disabled={recordPaymentMutation.isPending || !recordForm.customerId.trim() || !recordForm.amount}
+                  disabled={
+                    recordPaymentMutation.isPending
+                    || !recordForm.customerId.trim()
+                    || !recordForm.amount
+                    || (recordForm.paymentMode !== 'cash' && !recordForm.receivingAccountId)
+                  }
                   onClick={() => recordPaymentMutation.mutate()}
                 >
-                  {recordPaymentMutation.isPending ? 'Recording...' : 'Record Manual Payment'}
+                  {recordPaymentMutation.isPending ? 'Recording...' : 'Record Payment'}
                 </Button>
+                <span className="text-[11px] text-slate-500">
+                  Saved to Verification Queue until confirmed by Finance.
+                </span>
               </div>
             </div>
           )}
@@ -1092,105 +1262,132 @@ export default function FinancePage() {
       {activeTab === 'billing' ? (
         <div className="space-y-4">
           <Card
-            title="GST Invoices, Contract Billing & Refunds"
-            subtitle="Invoices, credit notes, write-offs, and contract billing"
+            title="Contract Bills & Dues"
+            subtitle="Monthly and periodic bills generated for customer contracts. Use Collect Payment when a customer pays."
             actions={
               canRecordPayment ? (
                 <div className="flex flex-wrap gap-2">
                   <Button variant="tonal" size="sm" icon="receipt_long" onClick={() => setBillContractOpen(true)}>
                     Bill Contract
                   </Button>
-                  <Button variant="secondary" size="sm" icon="currency_exchange" onClick={() => setRefundOpen(true)}>
-                    Request Refund
-                  </Button>
                 </div>
               ) : null
             }
           >
-            <p className="text-xs text-slate-700 leading-relaxed mb-4">
-              Contract billing defaults to advance invoicing, with periodic billing supported. Tax invoicing and delegated refund approvals remain paused until GST and refund policies are configured.
-            </p>
+            <div className="flex flex-wrap items-center gap-3 mb-3">
+              <div className="w-full sm:w-80">
+                <Input
+                  placeholder="Search customer, bill #, contract #..."
+                  value={invoiceSearch}
+                  onChange={(e) => setInvoiceSearch(e.target.value)}
+                />
+              </div>
+              <div className="text-xs text-slate-600">
+                Showing <strong>{filteredInvoices.length}</strong> bill{filteredInvoices.length === 1 ? '' : 's'}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 mb-4 text-[11px] text-slate-700">
+              <div className="rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2">
+                <span className="font-semibold text-blue-900">Collect Payment:</span>{' '}
+                Customer paid Cash / UPI / Bank. Opens Record Payment pre-filled with this bill&rsquo;s amount.
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                <span className="font-semibold text-slate-900">Credit Note:</span>{' '}
+                Reduces the bill value (discount, overcharge, or cancelled service). No cash received.
+              </div>
+              <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2">
+                <span className="font-semibold text-amber-900">Write-off:</span>{' '}
+                Closes unpaid bad debt / approved waiver as a loss. Use only when money won&rsquo;t be collected.
+              </div>
+            </div>
+
             {invoicesQuery.isError ? (
               <div className="p-4 rounded-xl border border-rose-200 bg-rose-50 text-sm text-rose-800">
-                Failed to load invoices: {invoicesQuery.error?.message}
+                Failed to load bills: {invoicesQuery.error?.message}
               </div>
             ) : (
-              <div className="space-y-3">
-                <div className="p-3 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-900">
-                  Service continues while a renewal invoice is unpaid. Contract invoices are tracked separately from individual booking dues.
-                </div>
-                <DataTable
-                  columns={[
-                    {
-                      key: 'invoice_number',
-                      label: 'Invoice & Contract',
-                      render: (inv) => (
-                        <div>
-                          <div className="font-mono text-xs font-semibold text-slate-900">{inv.invoice_number || inv.id}</div>
-                          <div className="text-[11px] text-slate-500">
-                            {inv.customer_name || '—'}{inv.contract_number ? ` · ${inv.contract_number}` : ''}
-                          </div>
+              <DataTable
+                columns={[
+                  {
+                    key: 'invoice_number',
+                    label: 'Customer & Bill #',
+                    render: (inv) => (
+                      <div>
+                        <div className="font-semibold text-slate-900">{inv.customer_name || '—'}</div>
+                        <div className="text-[11px] font-mono text-slate-500">
+                          {inv.invoice_number || <span className="font-sans italic text-amber-700">Draft</span>}
+                          {inv.contract_number ? ` · ${inv.contract_number}` : ''}
                         </div>
-                      ),
-                    },
-                    {
-                      key: 'cycle_number',
-                      label: 'Cycle & Period',
-                      render: (inv) => (
+                      </div>
+                    ),
+                  },
+                  {
+                    key: 'cycle_number',
+                    label: 'Billing Period',
+                    render: (inv) => (
+                      <div className="text-xs text-slate-700">
+                        {inv.billing_cycle_start ? (
+                          <div className="font-medium">
+                            {formatIstDateDisplay(inv.billing_cycle_start, { compact: true })} → {formatIstDateDisplay(inv.billing_cycle_end, { compact: true })}
+                          </div>
+                        ) : (
+                          <div className="font-medium capitalize">{String(inv.doc_type || 'bill').replace(/_/g, ' ')}</div>
+                        )}
+                        {inv.cycle_number ? (
+                          <div className="text-[11px] text-slate-500">Cycle {inv.cycle_number}</div>
+                        ) : null}
+                      </div>
+                    ),
+                  },
+                  {
+                    key: 'dates',
+                    label: 'Due Date',
+                    render: (inv) => (
+                      <div className="text-xs text-slate-700">
+                        {formatIstDateDisplay(inv.due_date || inv.issue_date, { compact: true })}
+                      </div>
+                    ),
+                  },
+                  {
+                    key: 'total_amount',
+                    label: 'Bill Amount',
+                    render: (inv) => {
+                      const tax = Number(inv.cgst_amount || 0) + Number(inv.sgst_amount || 0) + Number(inv.igst_amount || 0);
+                      return (
                         <div className="text-xs">
-                          <div className="font-semibold text-slate-800">
-                            {inv.cycle_number ? `Cycle #${inv.cycle_number}` : String(inv.doc_type || 'invoice').replace(/_/g, ' ')}
-                          </div>
-                          {inv.billing_cycle_start ? (
-                            <div className="text-[11px] text-slate-500">
-                              {formatIstDateDisplay(inv.billing_cycle_start, { compact: true })} → {formatIstDateDisplay(inv.billing_cycle_end, { compact: true })}
-                            </div>
-                          ) : null}
+                          <div className="font-semibold text-slate-900 tabular-nums">{formatCurrency(inv.total_amount)}</div>
+                          {tax > 0 ? <div className="text-[11px] text-slate-500">Incl. tax {formatCurrency(tax)}</div> : null}
                         </div>
-                      ),
+                      );
                     },
-                    {
-                      key: 'dates',
-                      label: 'Issue / Due',
-                      render: (inv) => (
-                        <div className="text-[11px] text-slate-600">
-                          <div>Iss: {formatIstDateDisplay(inv.issue_date, { compact: true })}</div>
-                          <div>Due: {formatIstDateDisplay(inv.due_date, { compact: true })}</div>
-                        </div>
-                      ),
+                  },
+                  {
+                    key: 'outstanding_balance',
+                    label: 'Balance Due',
+                    render: (inv) => {
+                      const bal = Number(inv.outstanding_balance || 0);
+                      return (
+                        <span className={`font-semibold tabular-nums ${bal > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                          {bal > 0 ? formatCurrency(bal) : 'Paid'}
+                        </span>
+                      );
                     },
-                    {
-                      key: 'total_amount',
-                      label: 'Total & Tax',
-                      render: (inv) => {
-                        const tax = Number(inv.cgst_amount || 0) + Number(inv.sgst_amount || 0) + Number(inv.igst_amount || 0);
-                        return (
-                          <div className="text-xs">
-                            <div className="font-semibold">{formatCurrency(inv.total_amount)}</div>
-                            <div className="text-[11px] text-slate-500">Tax: {formatCurrency(tax)}</div>
-                          </div>
-                        );
-                      },
-                    },
-                    {
-                      key: 'outstanding_balance',
-                      label: 'Outstanding',
-                      render: (inv) => <span className="font-semibold text-rose-700">{formatCurrency(inv.outstanding_balance)}</span>,
-                    },
-                    {
-                      key: 'status',
-                      label: 'Status',
-                      render: (inv) => (
-                        <StatusBadge
-                          label={String(inv.derived_status || inv.status || 'draft').replace(/_/g, ' ')}
-                          tone={inv.derived_status === 'paid' ? 'success' : String(inv.derived_status || '').includes('overdue') ? 'danger' : paymentVerificationTone(inv.status)}
-                          dot
-                        />
-                      ),
-                    },
-                    {
+                  },
+                  {
+                    key: 'status',
+                    label: 'Status',
+                    render: (inv) => (
+                      <StatusBadge
+                        label={String(inv.derived_status || inv.status || 'draft').replace(/_/g, ' ')}
+                        tone={inv.derived_status === 'paid' ? 'success' : String(inv.derived_status || '').includes('overdue') ? 'danger' : paymentVerificationTone(inv.status)}
+                        dot
+                      />
+                    ),
+                  },
+                  {
                     key: 'actions',
-                    label: '',
+                    label: 'Actions',
                     render: (inv) => {
                       if (!canRecordPayment) return null;
                       const st = String(inv.status || '').toLowerCase();
@@ -1199,10 +1396,21 @@ export default function FinancePage() {
                       const isTerminal = st === 'cancelled' || st === 'written_off' || docType === 'credit_note';
                       if (isTerminal) return null;
                       return (
-                        <div className="flex items-center justify-end gap-1.5">
+                        <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
+                          {outstanding > 0 ? (
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              title="Record Cash, UPI, or Bank Transfer payment for this bill"
+                              onClick={() => openCollectPaymentForInvoice(inv)}
+                            >
+                              Collect Payment
+                            </Button>
+                          ) : null}
                           <Button
                             size="sm"
-                            variant="ghost"
+                            variant="secondary"
+                            title="Reduce this bill due to discount, overcharge, or cancelled service"
                             onClick={() => {
                               setCreditNoteTarget(inv);
                               setCreditNoteForm({
@@ -1216,7 +1424,8 @@ export default function FinancePage() {
                           {outstanding > 0 ? (
                             <Button
                               size="sm"
-                              variant="danger"
+                              variant="ghost"
+                              title="Close unpaid balance as uncollectible bad debt / approved waiver (no cash received)"
                               onClick={() => {
                                 setWriteOffTarget(inv);
                                 setWriteOffForm({ amount: String(outstanding), reason: '' });
@@ -1230,231 +1439,27 @@ export default function FinancePage() {
                     },
                   },
                 ]}
-                rows={invoicesQuery.data?.invoices || []}
+                rows={filteredInvoices}
                 loading={invoicesQuery.isLoading}
-                emptyTitle="No GST invoices or credit notes issued yet"
+                emptyTitle={invoiceSearch.trim() ? 'No bills match your search.' : 'No contract bills generated yet.'}
                 keyField="id"
               />
-              </div>
             )}
           </Card>
 
-          <Card
-            title="Refund Requests & Approvals"
-            subtitle="Search a customer to view or approve refund requests"
-            actions={
-              canRecordPayment ? (
-                <Button variant="tonal" size="sm" icon="add" onClick={() => setRefundOpen(true)}>
-                  New Refund Request
-                </Button>
-              ) : null
-            }
-          >
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end mb-4">
-              <div className="md:col-span-2">
-                <CustomerSearchSelector
-                  selectedCustomerId={refundLookupCustomerId}
-                  selectedCustomer={selectedRefundCustomer}
-                  businessUnitId={businessUnitId}
-                  onSelect={(cust) => {
-                    setSelectedRefundCustomer(cust);
-                    const cid = cust ? String(cust.id) : '';
-                    setRefundLookupCustomerId(cid);
-                    if (cid) setRefundSearchId(cid);
-                  }}
-                />
-              </div>
-              <Button
-                variant="secondary"
-                disabled={!refundLookupCustomerId.trim() || customerSummaryQuery.isFetching}
-                onClick={() => setRefundSearchId(refundLookupCustomerId.trim())}
-              >
-                {customerSummaryQuery.isFetching ? 'Loading...' : 'Refresh Refunds'}
+          <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+            <span>Looking for refunds, GST settings, or receiving accounts? Use their dedicated tabs:</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="xs" variant="secondary" onClick={() => setActiveTab('credits')}>
+                Credits &amp; Refunds
+              </Button>
+              <Button size="xs" variant="secondary" onClick={() => setActiveTab('accounts_report')}>
+                Receiving Accounts
+              </Button>
+              <Button size="xs" variant="secondary" onClick={() => setActiveTab('settings')}>
+                Billing Settings
               </Button>
             </div>
-            {customerSummaryQuery.isError ? (
-              <div className="p-3 mb-3 rounded-xl border border-rose-200 bg-rose-50 text-xs text-rose-800">
-                {customerSummaryQuery.error?.message || 'Failed to load customer refunds.'}
-              </div>
-            ) : null}
-            <DataTable
-              columns={[
-                { key: 'refund_number', label: 'Refund #', render: (r) => <span className="font-mono text-xs font-semibold">{r.refund_number || r.id}</span> },
-                { key: 'customer_id', label: 'Customer', render: (r) => <span className="font-mono text-xs">{r.customer_id || '—'}</span> },
-                { key: 'amount', label: 'Amount', render: (r) => <span className="font-semibold">{formatCurrency(r.amount)}</span> },
-                { key: 'refund_mode', label: 'Mode', render: (r) => <span className="uppercase text-xs">{r.refund_mode || '—'}</span> },
-                { key: 'status', label: 'Status', render: (r) => <StatusBadge label={r.status || 'requested'} tone={paymentVerificationTone(r.status)} dot /> },
-                {
-                  key: 'actions',
-                  label: '',
-                  render: (r) => {
-                    const st = String(r.status || 'requested').toLowerCase();
-                    return (
-                      <div className="flex items-center justify-end gap-1.5">
-                        {(st === 'requested' || st === 'pending') && canApproveRefund ? (
-                          <>
-                            <Button
-                              size="sm"
-                              variant="primary"
-                              disabled={approveRefundMutation.isPending}
-                              onClick={() => approveRefundMutation.mutate({ refundId: r.id, approved: true })}
-                            >
-                              Approve
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="danger"
-                              disabled={approveRefundMutation.isPending}
-                              onClick={() => approveRefundMutation.mutate({ refundId: r.id, approved: false, reason: 'Rejected by finance' })}
-                            >
-                              Reject
-                            </Button>
-                          </>
-                        ) : null}
-                        {st === 'approved' && canRecordPayment ? (
-                          <Button
-                            size="sm"
-                            variant="tonal"
-                            onClick={() => {
-                              setProcessRefundTarget(r);
-                              setProcessPayoutRef('');
-                            }}
-                          >
-                            Process Payout
-                          </Button>
-                        ) : null}
-                      </div>
-                    );
-                  },
-                },
-              ]}
-              rows={combinedRefunds}
-              loading={customerSummaryQuery.isFetching}
-              emptyTitle="No refunds loaded yet. Request a refund or lookup a customer UUID."
-              keyField="id"
-            />
-          </Card>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {canManageGst ? (
-              <Card title="GST Tax Policy Configuration" subtitle="Taxable invoices require configured tax rate, SAC/HSN, and business unit GSTIN">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <Select
-                    label="Business Unit"
-                    value={gstForm.businessUnitId || (businessUnitId !== 'all' ? businessUnitId : businessUnits[0]?.id || '')}
-                    onChange={(e) => setGstForm((f) => ({ ...f, businessUnitId: e.target.value }))}
-                    options={businessUnits.map((b) => ({ value: b.id, label: b.name || b.code || b.id }))}
-                  />
-                  <Input
-                    label="Service Code (optional)"
-                    placeholder="e.g. car_wash, solar"
-                    value={gstForm.serviceCode}
-                    onChange={(e) => setGstForm((f) => ({ ...f, serviceCode: e.target.value }))}
-                  />
-                  <Select
-                    label="Tax Enabled"
-                    value={gstForm.taxEnabled}
-                    onChange={(e) => setGstForm((f) => ({ ...f, taxEnabled: e.target.value }))}
-                    options={[
-                      { value: 'false', label: 'Disabled (Non-Taxable)' },
-                      { value: 'true', label: 'Enabled (GST Active)' },
-                    ]}
-                  />
-                  <Input
-                    label="GST Rate (%)"
-                    type="number"
-                    step="0.01"
-                    placeholder="e.g. 18"
-                    value={gstForm.ratePct}
-                    onChange={(e) => setGstForm((f) => ({ ...f, ratePct: e.target.value }))}
-                  />
-                  <Input
-                    label="SAC Code"
-                    placeholder="e.g. 998533"
-                    value={gstForm.sacCode}
-                    onChange={(e) => setGstForm((f) => ({ ...f, sacCode: e.target.value }))}
-                  />
-                  <Input
-                    label="HSN Code"
-                    placeholder="Optional"
-                    value={gstForm.hsnCode}
-                    onChange={(e) => setGstForm((f) => ({ ...f, hsnCode: e.target.value }))}
-                  />
-                  <Select
-                    label="Tax Mode"
-                    value={gstForm.taxMode}
-                    onChange={(e) => setGstForm((f) => ({ ...f, taxMode: e.target.value }))}
-                    options={[
-                      { value: 'exclusive', label: 'Exclusive' },
-                      { value: 'inclusive', label: 'Inclusive' },
-                    ]}
-                  />
-                  <Select
-                    label="Rounding Mode"
-                    value={gstForm.roundingMode}
-                    onChange={(e) => setGstForm((f) => ({ ...f, roundingMode: e.target.value }))}
-                    options={[
-                      { value: 'paise', label: 'Paise' },
-                      { value: 'rupee', label: 'Rupee' },
-                    ]}
-                  />
-                </div>
-                <div className="mt-3">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    loading={gstPolicyMutation.isPending}
-                    onClick={() => gstPolicyMutation.mutate(gstForm)}
-                  >
-                    Save GST Policy
-                  </Button>
-                </div>
-              </Card>
-            ) : (
-              <Card title="Contract Billing Modes" subtitle="Supported billing timings">
-                <ul className="text-xs text-slate-700 space-y-2 list-disc list-inside">
-                  <li><strong>Default mode:</strong> Advance billing when contract is activated.</li>
-                  <li><strong>Periodic mode:</strong> Scheduled or post-completion cycle billing.</li>
-                  <li><strong>Payment channels:</strong> Manual payment recording only.</li>
-                </ul>
-              </Card>
-            )}
-            <Card title="Receiving Accounts" subtitle="Active cash, bank, UPI & wallet accounts per Business Unit">
-              <div className="space-y-3 text-xs text-slate-700">
-                <p>
-                  {receivingAccounts.filter((a) => a.is_active !== false && a.isActive !== false).length} active account(s) configured across{' '}
-                  {new Set(
-                    receivingAccounts
-                      .filter((a) => a.is_active !== false && a.isActive !== false)
-                      .map((a) => String(a.business_unit_id || a.businessUnitId))
-                  ).size}{' '}
-                  Business Unit(s).
-                </p>
-                <p className="text-[11px] text-slate-500">
-                  Add multiple accounts, edit details, set defaults, or deactivate accounts in the{' '}
-                  <strong>Receiving Accounts</strong> tab.
-                </p>
-                <Button variant="secondary" size="sm" icon="account_balance" onClick={() => setActiveTab('accounts_report')}>
-                  Manage Receiving Accounts
-                </Button>
-              </div>
-            </Card>
-            <Card title="Finance Permissions" subtitle="Your current access levels">
-              <div className="space-y-2 text-xs text-slate-700">
-                <div className="flex justify-between">
-                  <span>Refund approval</span>
-                  <StatusBadge label={canApproveRefund ? 'Authorized' : 'Restricted'} tone={canApproveRefund ? 'warning' : 'danger'} />
-                </div>
-                <div className="flex justify-between">
-                  <span>GST policy setup</span>
-                  <StatusBadge label={canManageGst ? 'Authorized' : 'Restricted'} tone={canManageGst ? 'success' : 'danger'} />
-                </div>
-                <div className="flex justify-between">
-                  <span>Payment allocation reversal</span>
-                  <StatusBadge label={canReverseAllocation ? 'Authorized' : 'Restricted'} tone={canReverseAllocation ? 'success' : 'danger'} />
-                </div>
-              </div>
-            </Card>
           </div>
         </div>
       ) : null}
@@ -1481,7 +1486,7 @@ export default function FinancePage() {
                     <div className={`text-base font-bold mt-0.5 ${Number(reconcileQuery.data?.bookingBalanceVariance || 0) === 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
                       {formatCurrency(reconcileQuery.data?.bookingBalanceVariance || 0)}
                     </div>
-                    <div className="text-[11px] text-slate-500">total - paid - due</div>
+                    <div className="text-[11px] text-slate-500">Bookings total minus paid &amp; due</div>
                   </div>
                   <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                     <div className="text-slate-500">Confirmed Payments ({reconcileQuery.data?.confirmedPayments?.count ?? 0})</div>
@@ -1541,7 +1546,7 @@ export default function FinancePage() {
               <DataTable
                 columns={[
                   { key: 'time', label: 'Time (IST)', render: (l) => <span className="text-xs font-mono">{formatIstDateTime(l.created_at || l.createdAt)}</span> },
-                  { key: 'action', label: 'Event', render: (l) => <StatusBadge label={l.action || l.event_type || 'event'} tone="info" /> },
+                  { key: 'action', label: 'Event', render: (l) => <StatusBadge label={String(l.action || l.event_type || 'event').replace(/_/g, ' ')} tone="info" /> },
                   { key: 'actor', label: 'Actor', render: (l) => <span className="text-xs font-medium">{l.changed_by || l.actor || l.performed_by || '—'}</span> },
                   { key: 'entity', label: 'Entity ID', render: (l) => <span className="text-xs font-mono">{l.entity_id || l.entityId || '—'}</span> },
                 ]}
@@ -1777,6 +1782,19 @@ export default function FinancePage() {
         }
       >
         <div className="space-y-3">
+          <div className="rounded-xl border border-blue-200 bg-blue-50 px-3 py-2.5 text-xs text-blue-950 space-y-1">
+            <div className="font-semibold">What is a Credit Note?</div>
+            <p className="text-blue-900">
+              Use this when the customer&rsquo;s bill should be reduced because of a <strong>discount, billing mistake, overcharge, or cancelled service</strong>.
+              If the customer already paid you cash/UPI, use <strong>Collect Payment</strong> instead.
+            </p>
+          </div>
+          {creditNoteTarget ? (
+            <div className="flex items-center justify-between text-xs rounded-lg bg-slate-50 border border-slate-200 px-3 py-2">
+              <span className="text-slate-600">{creditNoteTarget.customer_name || 'Customer'} · Current Balance Due</span>
+              <span className="font-semibold text-slate-900 tabular-nums">{formatCurrency(creditNoteTarget.outstanding_balance || creditNoteTarget.total_amount || 0)}</span>
+            </div>
+          ) : null}
           <Input
             label="Credit Amount (INR)"
             type="number"
@@ -1786,12 +1804,20 @@ export default function FinancePage() {
             value={creditNoteForm.amount}
             onChange={(e) => setCreditNoteForm((f) => ({ ...f, amount: e.target.value }))}
           />
+          {creditNoteTarget && Number(creditNoteForm.amount) > 0 ? (
+            <div className="text-[11px] text-slate-600">
+              Estimated balance after credit:{' '}
+              <strong className="text-slate-900 tabular-nums">
+                {formatCurrency(Math.max(0, Number(creditNoteTarget.outstanding_balance || 0) - Number(creditNoteForm.amount || 0)))}
+              </strong>
+            </div>
+          ) : null}
           <Textarea
             label="Reason"
             required
             value={creditNoteForm.reason}
             onChange={(e) => setCreditNoteForm((f) => ({ ...f, reason: e.target.value }))}
-            placeholder="Reason for credit note..."
+            placeholder="e.g. Discount agreed, duplicate charge, missed wash days..."
           />
         </div>
       </Dialog>
@@ -1823,6 +1849,19 @@ export default function FinancePage() {
         }
       >
         <div className="space-y-3">
+          <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-950 space-y-1">
+            <div className="font-semibold">What is a Write-off?</div>
+            <p className="text-amber-900">
+              Use this <strong>only when unpaid money cannot be collected</strong> (bad debt or owner-approved waiver).
+              It closes the remaining balance as an accounting loss and <strong>does NOT record any cash received</strong>.
+            </p>
+          </div>
+          {writeOffTarget ? (
+            <div className="flex items-center justify-between text-xs rounded-lg bg-slate-50 border border-slate-200 px-3 py-2">
+              <span className="text-slate-600">{writeOffTarget.customer_name || 'Customer'} · Current Balance Due</span>
+              <span className="font-semibold text-rose-700 tabular-nums">{formatCurrency(writeOffTarget.outstanding_balance || 0)}</span>
+            </div>
+          ) : null}
           <Input
             label="Write-off Amount (INR, optional)"
             type="number"
@@ -1832,11 +1871,11 @@ export default function FinancePage() {
             onChange={(e) => setWriteOffForm((f) => ({ ...f, amount: e.target.value }))}
           />
           <Textarea
-            label="Reason"
+            label="Reason (required for audit)"
             required
             value={writeOffForm.reason}
             onChange={(e) => setWriteOffForm((f) => ({ ...f, reason: e.target.value }))}
-            placeholder="Bad debt / settlement waiver reason..."
+            placeholder="e.g. Owner approved waiver / uncollectible bad debt..."
           />
         </div>
       </Dialog>

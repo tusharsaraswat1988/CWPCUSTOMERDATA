@@ -34,6 +34,7 @@ import StaffFormDialog from './StaffFormDialog';
 import { StaffKycDocumentsTab } from './StaffKycPanel';
 import WorkforceRosterTrainingTab from './WorkforceRosterTrainingTab';
 import { WorkforceOpsPanel } from './WorkforceOpsPanel';
+import { AttendanceVerificationPanel } from './AttendanceVerificationPanel';
 
 function normalizeCapabilities(staff) {
   const raw = staff?.capabilities || staff?.serviceCapabilities || staff?.skills || [];
@@ -62,15 +63,6 @@ export function maskPhoneNumber(phone) {
   const digits = String(phone || '').replace(/\D/g, '');
   if (digits.length < 4) return '—';
   return `•••••${digits.slice(-4)}`;
-}
-
-function attendanceTone(status) {
-  const s = String(status || '').toLowerCase();
-  if (s === 'present' || s === 'verified') return 'success';
-  if (s === 'late' || s === 'half_day' || s === 'pending' || s === 'exception') return 'warning';
-  if (s === 'absent' || s === 'rejected') return 'danger';
-  if (s === 'leave' || s === 'on_leave') return 'info';
-  return 'neutral';
 }
 
 /**
@@ -177,10 +169,6 @@ export default function StaffPage() {
   const [detailTab, setDetailTab] = useState('overview');
   const [uploadingKycDocKey, setUploadingKycDocKey] = useState(null);
   const [photoModalOpen, setPhotoModalOpen] = useState(false);
-  const [overrideNote, setOverrideNote] = useState('');
-  const [overrideTarget, setOverrideTarget] = useState(null);
-  const [overrideStatus, setOverrideStatus] = useState('present');
-  const [overrideMode, setOverrideMode] = useState('verify');
 
   // Leave Requests state
   const [submittedLeaves, setSubmittedLeaves] = useState([]);
@@ -267,6 +255,7 @@ export default function StaffPage() {
       if (attStartDate) qs.set('startDate', attStartDate);
       if (attEndDate) qs.set('endDate', attEndDate);
       if (attStaffId && attStaffId !== 'all') qs.set('staffId', attStaffId);
+      if (attGeofence && attGeofence !== 'all') qs.set('geofence', attGeofence);
       const qStr = qs.toString();
       return restRequest(`/api/v1/workforce/attendance${qStr ? `?${qStr}` : ''}`);
     },
@@ -286,7 +275,21 @@ export default function StaffPage() {
     () =>
       attendanceRows.filter((r) => {
         const st = String(r.status || '').toLowerCase();
-        return st === 'exception' || st === 'late' || st === 'pending' || r.isException;
+        const ver = String(r.verificationStatus || r.verification_status || '').toLowerCase();
+        const inGf = String(r.checkinGeofenceStatus || r.checkin_geofence_status || '').toLowerCase();
+        const outGf = String(r.checkoutGeofenceStatus || r.checkout_geofence_status || '').toLowerCase();
+        const gfIssue = ['outside', 'location_unavailable', 'location_inaccurate', 'invalid_location', 'config_conflict'];
+        return (
+          st === 'exception' ||
+          st === 'late' ||
+          st === 'pending' ||
+          ver === 'pending' ||
+          ver === 'rejected' ||
+          gfIssue.includes(inGf) ||
+          gfIssue.includes(outGf) ||
+          Boolean(r.checkinDeviceMismatch || r.checkin_device_mismatch || r.checkoutDeviceMismatch || r.checkout_device_mismatch) ||
+          Boolean(r.isException)
+        );
       }),
     [attendanceRows]
   );
@@ -482,8 +485,6 @@ export default function StaffPage() {
       }),
     onSuccess: (_data, vars) => {
       toast.success(`Attendance ${vars.decision === 'rejected' ? 'rejected' : 'verified'}.`);
-      setOverrideTarget(null);
-      setOverrideNote('');
       queryClient.invalidateQueries({ queryKey: ['admin-staff-attendance'] });
     },
     onError: (err) => toast.error(err.message || 'Failed to verify attendance.'),
@@ -502,8 +503,6 @@ export default function StaffPage() {
       }),
     onSuccess: () => {
       toast.success('Attendance override saved.');
-      setOverrideTarget(null);
-      setOverrideNote('');
       queryClient.invalidateQueries({ queryKey: ['admin-staff-attendance'] });
       queryClient.invalidateQueries({ queryKey: ['v1-payroll-attendance-overrides'] });
     },
@@ -518,8 +517,6 @@ export default function StaffPage() {
       }),
     onSuccess: () => {
       toast.success('Attendance override reverted to pending.');
-      setOverrideTarget(null);
-      setOverrideNote('');
       queryClient.invalidateQueries({ queryKey: ['admin-staff-attendance'] });
       queryClient.invalidateQueries({ queryKey: ['v1-payroll-attendance-overrides'] });
     },
@@ -746,138 +743,6 @@ export default function StaffPage() {
     },
   ];
 
-  const attendanceColumns = [
-    {
-      key: 'date',
-      label: 'Date (IST)',
-      render: (row) => <span className="text-xs font-medium text-slate-800">{formatIstDateDisplay(row.attendance_date || row.attendanceDate || row.date, { compact: true })}</span>,
-    },
-    {
-      key: 'staff',
-      label: 'Staff',
-      render: (row) => (
-        <div>
-          <div className="font-medium text-slate-900">{row.staff_name || row.staffName || row.name || '—'}</div>
-          <div className="text-[11px] text-slate-500 font-mono">{row.staff_code || row.staffCode || row.staff_id || row.staffId || ''}</div>
-        </div>
-      ),
-    },
-    {
-      key: 'times',
-      label: 'Check-In / Out',
-      render: (row) => (
-        <div className="text-xs text-slate-700">
-          <div>In: {row.checkin_at || row.check_in_at || row.checkInAt ? formatIstDateTime(row.checkin_at || row.check_in_at || row.checkInAt) : '—'}</div>
-          <div>Out: {row.checkout_at || row.check_out_at || row.checkOutAt ? formatIstDateTime(row.checkout_at || row.check_out_at || row.checkOutAt) : '—'}</div>
-        </div>
-      ),
-    },
-    {
-      key: 'geofence',
-      label: 'Geofence',
-      render: (row) => {
-        const inGf = String(row.checkin_geofence_status || row.geofence_status || row.geofenceStatus || '').toLowerCase();
-        const outGf = String(row.checkout_geofence_status || '').toLowerCase();
-        const isOutside = inGf === 'outside' || outGf === 'outside';
-        const gf = isOutside ? 'outside' : (inGf || outGf || 'unknown');
-        const label =
-          gf === 'outside'
-            ? outGf === 'outside' && inGf !== 'outside'
-              ? 'Outside (Check-Out)'
-              : inGf === 'outside' && outGf === 'outside'
-              ? 'Outside (In & Out)'
-              : 'Outside Geofence'
-            : gf;
-        return (
-          <StatusBadge
-            label={label}
-            tone={gf === 'inside' ? 'success' : gf === 'outside' ? 'warning' : 'neutral'}
-          />
-        );
-      },
-    },
-    {
-      key: 'status',
-      label: 'Status',
-      render: (row) => {
-        const ver = row.verification_status || row.verificationStatus;
-        const verBy = row.verified_by || row.verifiedBy;
-        const note = row.admin_note || row.adminNote;
-        return (
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-1">
-              <StatusBadge label={row.status || 'unknown'} tone={attendanceTone(row.status)} dot />
-              {ver ? <StatusBadge label={ver} tone={attendanceTone(ver)} /> : null}
-            </div>
-            {ver === 'rejected' && (note || verBy) ? (
-              <div className="text-[11px] text-rose-700">
-                {verBy ? <span className="font-semibold">By {verBy}: </span> : null}
-                <span>{note || 'Rejected'}</span>
-              </div>
-            ) : note ? (
-              <div className="text-[11px] text-slate-500">{note}</div>
-            ) : null}
-          </div>
-        );
-      },
-    },
-    {
-      key: 'actions',
-      label: 'Verify / Override',
-      render: (row) =>
-        canVerifyAttendance ? (
-          <div className="flex flex-wrap items-center gap-1.5">
-            {canVerifyOnly && String(row.verification_status || row.verificationStatus || '').toLowerCase() !== 'verified' ? (
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={verifyAttendanceMutation.isPending}
-                onClick={() =>
-                  verifyAttendanceMutation.mutate({
-                    staffId: row.staff_id || row.staffId || row.staff_code || row.staffCode,
-                    attendanceDate: extractIstDate(row.attendance_date || row.attendanceDate || attStartDate),
-                    decision: 'verified',
-                    reason: 'Verified via Attendance & Exceptions',
-                  })
-                }
-              >
-                Verify
-              </Button>
-            ) : null}
-            {canOverrideAttendance ? (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => {
-                  setOverrideTarget(row);
-                  setOverrideMode('override');
-                  setOverrideStatus(row.status || 'present');
-                  setOverrideNote('');
-                }}
-              >
-                Override
-              </Button>
-            ) : canVerifyOnly ? (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => {
-                  setOverrideTarget(row);
-                  setOverrideMode('verify');
-                  setOverrideStatus(row.status || 'present');
-                  setOverrideNote('');
-                }}
-              >
-                Review
-              </Button>
-            ) : null}
-          </div>
-        ) : (
-          <span className="text-xs text-slate-400">Read-only</span>
-        ),
-    },
-  ];
-
   const routeRows = useMemo(() => {
     const d = routesQuery.data;
     if (Array.isArray(d?.routes)) return d.routes;
@@ -976,193 +841,29 @@ export default function StaffPage() {
       ) : null}
 
       {activeTab === 'attendance' ? (
-        <div className="space-y-4">
-          <Card
-            title="Attendance Records & Verification"
-            subtitle="Date window in IST with geofence and exception review."
-          >
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 mb-4">
-              <DateRangePicker
-                label="Date Range (IST)"
-                startDate={attStartDate}
-                endDate={attEndDate}
-                clearable={false}
-                onChange={({ startDate, endDate }) => {
-                  if (startDate) setAttStartDate(startDate);
-                  if (endDate) setAttEndDate(endDate);
-                }}
-              />
-              <Select
-                label="Staff"
-                value={attStaffId}
-                onChange={(e) => setAttStaffId(e.target.value)}
-                options={[
-                  { value: 'all', label: 'All staff' },
-                  ...staffRows.map((s) => ({ value: s.staffCode || s.id, label: `${s.name} (${s.staffCode || s.id})` })),
-                ]}
-              />
-              <Select
-                label="Geofence"
-                value={attGeofence}
-                onChange={(e) => setAttGeofence(e.target.value)}
-                options={[
-                  { value: 'all', label: 'All records' },
-                  { value: 'inside', label: 'Inside geofence' },
-                  { value: 'outside', label: 'Outside geofence' },
-                ]}
-              />
-            </div>
-
-            <DataTable
-              columns={attendanceColumns}
-              rows={attendanceRows}
-              loading={attendanceQuery.isLoading}
-              error={attendanceQuery.isError ? attendanceQuery.error : null}
-              onRetry={() => attendanceQuery.refetch()}
-              emptyTitle="No attendance records found for this date window"
-              keyField="id"
-            />
-          </Card>
-
-          {overrideTarget ? (
-            <Card
-              title={`Attendance Action: ${overrideTarget.staff_name || overrideTarget.staffName || overrideTarget.staffId || 'Staff'}`}
-              subtitle={`Date: ${formatIstDateDisplay(overrideTarget.attendance_date || overrideTarget.attendanceDate)}`}
-              actions={
-                <Button size="sm" variant="ghost" onClick={() => setOverrideTarget(null)}>
-                  Cancel
-                </Button>
-              }
-            >
-              <div className="flex flex-wrap gap-2 mb-3">
-                {canVerifyOnly && (
-                  <Button
-                    size="sm"
-                    variant={overrideMode === 'verify' ? 'primary' : 'secondary'}
-                    onClick={() => setOverrideMode('verify')}
-                  >
-                    Verify / Reject
-                  </Button>
-                )}
-                {canOverrideAttendance && (
-                  <Button
-                    size="sm"
-                    variant={overrideMode === 'override' ? 'primary' : 'secondary'}
-                    onClick={() => setOverrideMode('override')}
-                  >
-                    Admin Override
-                  </Button>
-                )}
-              </div>
-
-              {overrideMode === 'verify' && canVerifyOnly ? (
-                <div className="space-y-3">
-                  <Input
-                    label="Verification Note (optional)"
-                    placeholder="Reason for verification or rejection..."
-                    value={overrideNote}
-                    onChange={(e) => setOverrideNote(e.target.value)}
-                  />
-                  <div className="flex flex-wrap gap-2">
-                    <Button
-                      disabled={verifyAttendanceMutation.isPending}
-                      loading={verifyAttendanceMutation.isPending}
-                      onClick={() =>
-                        verifyAttendanceMutation.mutate({
-                          staffId: overrideTarget.staff_id || overrideTarget.staffId || overrideTarget.staff_code,
-                          attendanceDate: extractIstDate(overrideTarget.attendance_date || overrideTarget.attendanceDate || attStartDate),
-                          decision: 'verified',
-                          reason: overrideNote,
-                        })
-                      }
-                    >
-                      Approve &amp; Verify
-                    </Button>
-                    <Button
-                      variant="danger"
-                      disabled={verifyAttendanceMutation.isPending}
-                      onClick={() =>
-                        verifyAttendanceMutation.mutate({
-                          staffId: overrideTarget.staff_id || overrideTarget.staffId || overrideTarget.staff_code,
-                          attendanceDate: extractIstDate(overrideTarget.attendance_date || overrideTarget.attendanceDate || attStartDate),
-                          decision: 'rejected',
-                          reason: overrideNote || 'Rejected by supervisor',
-                        })
-                      }
-                    >
-                      Reject
-                    </Button>
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    <Select
-                      label="Override Status"
-                      value={overrideStatus}
-                      onChange={(e) => setOverrideStatus(e.target.value)}
-                      options={[
-                        { value: 'present', label: 'Present' },
-                        { value: 'half_day', label: 'Half Day' },
-                        { value: 'late', label: 'Late' },
-                        { value: 'absent', label: 'Absent' },
-                        { value: 'on_leave', label: 'On Leave' },
-                      ]}
-                    />
-                    <Input
-                      label="Override Reason (Required)"
-                      required
-                      placeholder="Reason for attendance override..."
-                      value={overrideNote}
-                      onChange={(e) => setOverrideNote(e.target.value)}
-                    />
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <Button
-                      disabled={updateAttendanceMutation.isPending || revertOverrideMutation.isPending}
-                      loading={updateAttendanceMutation.isPending}
-                      onClick={() => {
-                        if (!overrideNote.trim()) {
-                          toast.error('Reason is required for attendance override.');
-                          return;
-                        }
-                        updateAttendanceMutation.mutate({
-                          staffId: overrideTarget.staff_id || overrideTarget.staffId || overrideTarget.staff_code,
-                          attendanceDate: extractIstDate(overrideTarget.attendance_date || overrideTarget.attendanceDate || attStartDate),
-                          status: overrideStatus,
-                          adminNote: overrideNote.trim(),
-                        });
-                      }}
-                    >
-                      Save Attendance Override
-                    </Button>
-                    {String(overrideTarget.verification_status || overrideTarget.verificationStatus || '').toLowerCase() === 'overridden' ? (
-                      <Button
-                        variant="danger"
-                        disabled={revertOverrideMutation.isPending || updateAttendanceMutation.isPending}
-                        loading={revertOverrideMutation.isPending}
-                        onClick={() => {
-                          if (!overrideNote.trim()) {
-                            toast.error('Reason is required to revert an attendance override.');
-                            return;
-                          }
-                          revertOverrideMutation.mutate({
-                            attendanceId: overrideTarget.id,
-                            staffId: overrideTarget.staff_id || overrideTarget.staffId || overrideTarget.staff_code,
-                            attendanceDate: extractIstDate(overrideTarget.attendance_date || overrideTarget.attendanceDate || attStartDate),
-                            reason: overrideNote.trim(),
-                          });
-                        }}
-                      >
-                        Revert Override to Pending
-                      </Button>
-                    ) : null}
-                  </div>
-                </div>
-              )}
-            </Card>
-          ) : null}
-        </div>
+        <AttendanceVerificationPanel
+          rows={attendanceRows}
+          staffRows={staffRows}
+          loading={attendanceQuery.isLoading}
+          error={attendanceQuery.isError ? attendanceQuery.error : null}
+          onRetry={() => attendanceQuery.refetch()}
+          attStartDate={attStartDate}
+          attEndDate={attEndDate}
+          onDateRangeChange={({ startDate, endDate }) => {
+            if (startDate) setAttStartDate(startDate);
+            if (endDate) setAttEndDate(endDate);
+          }}
+          attStaffId={attStaffId}
+          onStaffIdChange={setAttStaffId}
+          attGeofence={attGeofence}
+          onGeofenceChange={setAttGeofence}
+          canVerifyOnly={canVerifyOnly}
+          canOverrideAttendance={canOverrideAttendance}
+          verifyMutation={verifyAttendanceMutation}
+          overrideMutation={updateAttendanceMutation}
+          revertMutation={revertOverrideMutation}
+          toast={toast}
+        />
       ) : null}
 
       {activeTab === 'dispatch' ? (

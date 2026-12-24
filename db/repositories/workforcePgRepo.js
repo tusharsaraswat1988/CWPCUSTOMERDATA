@@ -204,30 +204,73 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
     };
   }
 
+  function formatNullableNumber(value) {
+    if (value === null || value === undefined || value === '') return null;
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+  }
+
   function normalizeAttendanceRow(r) {
     if (!r) return null;
+    const rawDesignation = String(r.staff_designation_id || '').trim();
+    const formattedDesignation = rawDesignation
+      ? rawDesignation
+          .split(/[_\s-]+/)
+          .filter(Boolean)
+          .map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
+          .join(' ')
+      : null;
     return {
       id: r.id,
       staffId: r.staff_id,
+      staffCode: r.staff_code || null,
+      staffName: r.staff_name || null,
+      staffDesignation: r.staff_designation || formattedDesignation || null,
+      staffPhotoUrl: r.staff_photo_url || null,
+      cityName: r.city_name || null,
+      zoneName: r.zone_name || null,
       businessUnitId: r.business_unit_id || null,
       cityId: r.city_id || null,
       attendanceDate: formatPgDateOnly(r.attendance_date),
       shiftId: r.shift_id || null,
+      shiftName: r.shift_name || null,
+      shiftStartTime: r.shift_start_time ? String(r.shift_start_time).slice(0, 5) : null,
+      shiftEndTime: r.shift_end_time ? String(r.shift_end_time).slice(0, 5) : null,
       status: r.status,
       checkinAt: r.checkin_at || null,
+      checkinPhotoUrl: r.checkin_photo_url || null,
+      checkinLat: formatNullableNumber(r.checkin_lat),
+      checkinLng: formatNullableNumber(r.checkin_lng),
+      checkinAccuracyMeters: formatNullableNumber(r.checkin_accuracy_m),
+      checkinLocationId: r.checkin_location_id || null,
+      checkinLocationName: r.checkin_location_name || null,
+      checkinDistanceMeters: formatNullableNumber(r.checkin_distance_m),
+      checkinGeofenceStatus: r.checkin_geofence_status || 'not_configured',
+      checkinGeofenceOutcome: r.checkin_geofence_outcome || null,
+      checkinDeviceMismatch: Boolean(r.checkin_device_mismatch),
       checkoutAt: r.checkout_at || null,
+      checkoutPhotoUrl: r.checkout_photo_url || null,
+      checkoutLat: formatNullableNumber(r.checkout_lat),
+      checkoutLng: formatNullableNumber(r.checkout_lng),
+      checkoutAccuracyMeters: formatNullableNumber(r.checkout_accuracy_m),
+      checkoutLocationId: r.checkout_location_id || null,
+      checkoutLocationName: r.checkout_location_name || null,
+      checkoutDistanceMeters: formatNullableNumber(r.checkout_distance_m),
+      checkoutGeofenceStatus: r.checkout_geofence_status || 'not_configured',
+      checkoutGeofenceOutcome: r.checkout_geofence_outcome || null,
+      checkoutOutsideConfirmed: Boolean(r.checkout_outside_confirmed),
+      checkoutDeviceMismatch: Boolean(r.checkout_device_mismatch),
       workedHours: Number(r.worked_hours || 0),
       overtimeMinutes: Number(r.overtime_minutes || 0),
       lateMinutes: Number(r.late_minutes || 0),
       earlyDepartureMinutes: Number(r.early_departure_minutes || 0),
       isLate: Boolean(r.is_late),
       isEarlyDeparture: Boolean(r.is_early_departure),
-      checkinGeofenceStatus: r.checkin_geofence_status || 'not_configured',
-      checkoutGeofenceStatus: r.checkout_geofence_status || 'not_configured',
       verificationStatus: r.verification_status || 'pending',
       verifiedBy: r.verified_by || null,
       verifiedAt: r.verified_at || null,
-      adminNote: r.admin_note || null
+      adminNote: r.admin_note || null,
+      updatedBy: r.updated_by || null
     };
   }
 
@@ -1351,7 +1394,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
     });
   }
 
-  async function listAttendance({ staffId = null, businessUnitId = null, startDate = null, endDate = null, scope = null } = {}, client = null) {
+  async function listAttendance({ staffId = null, businessUnitId = null, startDate = null, endDate = null, geofenceFilter = null, scope = null } = {}, client = null) {
     const runner = client || db;
     await assertReady(runner);
     if (scope) {
@@ -1363,9 +1406,9 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
     }
     const params = [];
     const where = ['1=1'];
-    if (staffId) {
-      params.push(staffId);
-      where.push(`l.staff_id = $${params.length}::uuid`);
+    if (staffId && String(staffId).trim().toLowerCase() !== 'all') {
+      params.push(String(staffId).trim());
+      where.push(`(s.id::text = $${params.length} OR UPPER(s.staff_code) = UPPER($${params.length}))`);
     }
     if (businessUnitId) {
       params.push(businessUnitId);
@@ -1379,6 +1422,20 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       params.push(endDate);
       where.push(`l.attendance_date <= $${params.length}::date`);
     }
+    const normalizedFilter = String(geofenceFilter || '').trim().toLowerCase();
+    if (normalizedFilter === 'inside') {
+      where.push(`(l.checkin_geofence_status = 'inside' OR l.checkout_geofence_status = 'inside') AND l.checkin_geofence_status <> 'outside' AND l.checkout_geofence_status <> 'outside'`);
+    } else if (normalizedFilter === 'outside') {
+      where.push(`(l.checkin_geofence_status = 'outside' OR l.checkout_geofence_status = 'outside')`);
+    } else if (normalizedFilter === 'not_configured') {
+      where.push(`(l.checkin_geofence_status = 'not_configured' OR l.checkout_geofence_status = 'not_configured')`);
+    } else if (normalizedFilter === 'issue') {
+      where.push(`(l.checkin_geofence_status IN ('outside', 'location_unavailable', 'location_inaccurate', 'invalid_location', 'config_conflict') OR l.checkout_geofence_status IN ('outside', 'location_unavailable', 'location_inaccurate', 'invalid_location', 'config_conflict'))`);
+    } else if (normalizedFilter === 'device_mismatch') {
+      where.push(`(l.checkin_device_mismatch = TRUE OR l.checkout_device_mismatch = TRUE)`);
+    } else if (normalizedFilter === 'missing_punch' || normalizedFilter === 'missing_checkout') {
+      where.push(`(l.checkin_at IS NOT NULL AND l.checkout_at IS NULL)`);
+    }
     if (scope && scope.role !== 'cleaner') {
       if (!appendOrgScopeFilter(scope, where, params, {
         buExpr: 'COALESCE(l.business_unit_id, s.business_unit_id)',
@@ -1388,11 +1445,23 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
     }
 
     const res = await runner.query(
-      `SELECT l.*
+      `SELECT l.*,
+              s.staff_code AS staff_code,
+              s.name AS staff_name,
+              s.designation_id AS staff_designation_id,
+              s.photo_url AS staff_photo_url,
+              c.name AS city_name,
+              z.name AS zone_name,
+              sd.name AS shift_name,
+              sd.start_time AS shift_start_time,
+              sd.end_time AS shift_end_time
        FROM public.staff_attendance_logs l
        JOIN public.staff s ON s.id = l.staff_id
+       LEFT JOIN public.cities c ON c.id = COALESCE(l.city_id, s.city_id)
+       LEFT JOIN public.zones z ON z.id = s.zone_id
+       LEFT JOIN public.shift_definitions sd ON sd.id = l.shift_id
        WHERE ${where.join(' AND ')}
-       ORDER BY l.attendance_date DESC, l.created_at DESC`,
+       ORDER BY l.attendance_date DESC, s.name ASC, l.created_at DESC`,
       params
     );
     return res.rows.map(normalizeAttendanceRow);

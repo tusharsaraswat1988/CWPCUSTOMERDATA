@@ -363,7 +363,7 @@ export function ReceivingAccountsTab({
 
       <Card
         title="Receiving Accounts & Collection Report"
-        subtitle="Manage multiple Cash, Bank, UPI, and Wallet accounts per Business Unit. Totals aggregate via v_payments_effective so corrections preserve audit history."
+        subtitle="Manage Cash, Bank, UPI, and Wallet accounts for each Business Unit. Collections stay accurate across payment edits and reversals."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -540,7 +540,7 @@ export function ReceivingAccountsTab({
 
         {!canManage ? (
           <p className="mt-3 text-[11px] text-slate-500">
-            Adding or editing receiving accounts requires <code>finance.gst.policy.manage</code> permission.
+            Contact your administrator to add or edit receiving accounts.
           </p>
         ) : null}
       </Card>

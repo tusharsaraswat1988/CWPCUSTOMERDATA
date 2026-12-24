@@ -529,8 +529,8 @@ export function CustomerCreditsAndRefundsTab({ businessUnitId = 'all', businessU
       </Card>
 
       <Card
-        title="Refund Requests & Execution Queue"
-        subtitle="Reserve-before-payout lifecycle with strictly isolated refund sources (D-13 threshold & role policies fail closed until authorized)"
+        title="Refund Requests & Payout Queue"
+        subtitle="Track refund requests, approvals, and payouts from customer credits or unallocated payments."
         actions={
           <Button
             size="sm"
@@ -549,10 +549,10 @@ export function CustomerCreditsAndRefundsTab({ businessUnitId = 'all', businessU
         }
       >
         <div className="mb-3 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-900">
-          Current permission status — Request: <strong>{canRequestRefund ? 'Granted' : 'Blocked (D-13 pending)'}</strong> ·
-          Approve: <strong>{canApproveRefund ? 'Role Granted (D-13 threshold checked server-side)' : 'Blocked'}</strong> ·
-          Execute: <strong>{canExecuteRefund ? 'Granted' : 'Blocked (D-13 pending)'}</strong> ·
-          Cross-Bill Apply: <strong>{canApplyCredit ? 'Granted' : 'Blocked (Owner policy pending)'}</strong>
+          Your refund access — Request: <strong>{canRequestRefund ? 'Allowed' : 'Restricted'}</strong> ·
+          Approve: <strong>{canApproveRefund ? 'Allowed' : 'Restricted'}</strong> ·
+          Payout: <strong>{canExecuteRefund ? 'Allowed' : 'Restricted'}</strong> ·
+          Apply Credit: <strong>{canApplyCredit ? 'Allowed' : 'Restricted'}</strong>
         </div>
 
         <DataTable

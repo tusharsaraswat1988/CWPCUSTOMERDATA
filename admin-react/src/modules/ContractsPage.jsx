@@ -1615,7 +1615,7 @@ export default function ContractsPage() {
                   Advance invoice {stopRenewalBlockedInv.invoiceNumber || ''} already has allocated payments.
                   Resolve allocations/credit notes in Finance before stopping renewal.
                 </p>
-                <Link href="/finance?tab=invoices" className="inline-block font-semibold text-indigo-700 underline">
+                <Link href="/finance?tab=billing" className="inline-block font-semibold text-indigo-700 underline">
                   Open Finance Resolution →
                 </Link>
               </div>

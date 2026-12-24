@@ -268,7 +268,7 @@ export const REPORT_DEFINITIONS = [
       { key: 'status', label: 'Status', accessor: (r) => r.status || '—' },
       { key: 'checkin_at', label: 'Check-In (IST)', accessor: (r) => fmtDateTime(r.checkin_at || r.checkinAt) },
       { key: 'checkout_at', label: 'Check-Out (IST)', accessor: (r) => fmtDateTime(r.checkout_at || r.checkoutAt) },
-      { key: 'checkin_geofence_status', label: 'Geofence', accessor: (r) => r.checkin_geofence_status || '—' },
+      { key: 'checkin_geofence_status', label: 'Geofence', accessor: (r) => r.checkinGeofenceStatus || r.checkin_geofence_status || '—' },
     ],
   },
   {

@@ -966,11 +966,13 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
       const amount = Number(body.amount);
       if (!Number.isFinite(amount) || amount <= 0) return sendError(res, 'amount must be > 0', 400, 'VALIDATION_ERROR');
       if (!body.customerId) return sendError(res, 'customerId is required', 400, 'VALIDATION_ERROR');
-      if (!body.receivingAccountId) return sendError(res, 'receivingAccountId is required', 400, 'VALIDATION_ERROR');
       const allowedModes = ['cash', 'upi', 'netbanking', 'bank_transfer', 'online'];
       const requestedMode = String(body.paymentMode || '').toLowerCase().trim();
       if (requestedMode && !allowedModes.includes(requestedMode)) {
         return sendError(res, `Invalid paymentMode '${requestedMode}' (expected cash, upi, netbanking, or bank_transfer)`, 400, 'VALIDATION_ERROR');
+      }
+      if (!body.receivingAccountId && requestedMode !== 'cash') {
+        return sendError(res, 'Please select a receiving account for non-cash payments.', 400, 'VALIDATION_ERROR');
       }
       const pgIdempKey = toUuidIdempotencyKey(idempotencyKey);
       const paymentsRepo = deps.paymentsRepo || require('../../db/repositories').payments;
@@ -986,28 +988,64 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
             return { payment: dup.rows[0], receiptDocument: rcptDup, idempotentReplay: true };
           }
         }
-        const raRes = await client.query('SELECT * FROM public.receiving_accounts WHERE id = $1 LIMIT 1', [body.receivingAccountId]);
-        const ra = raRes.rows[0];
-        if (!ra) {
-          const err = new Error('Receiving account not found');
-          err.statusCode = 404;
-          err.code = 'RECEIVING_ACCOUNT_NOT_FOUND';
+        let ra = null;
+        if (body.receivingAccountId) {
+          const raRes = await client.query('SELECT * FROM public.receiving_accounts WHERE id = $1 LIMIT 1', [body.receivingAccountId]);
+          ra = raRes.rows[0];
+          if (!ra) {
+            const err = new Error('Receiving account not found');
+            err.statusCode = 404;
+            err.code = 'RECEIVING_ACCOUNT_NOT_FOUND';
+            throw err;
+          }
+          if (!ra.is_active) {
+            const err = new Error('Selected receiving account is inactive and cannot accept new payments');
+            err.statusCode = 409;
+            err.code = 'INACTIVE_RECEIVING_ACCOUNT';
+            throw err;
+          }
+        }
+        let buId = body.businessUnitId || (ra && ra.business_unit_id) || null;
+        if (!buId && body.customerId) {
+          const custBuRes = await client.query('SELECT business_unit_id FROM public.customers WHERE id = $1 LIMIT 1', [body.customerId]);
+          buId = custBuRes.rows[0]?.business_unit_id || null;
+        }
+        if (!buId) {
+          const err = new Error('Please select a Business Unit for this cash payment.');
+          err.statusCode = 400;
+          err.code = 'VALIDATION_ERROR';
           throw err;
         }
-        if (!ra.is_active) {
-          const err = new Error('Selected receiving account is inactive and cannot accept new payments');
-          err.statusCode = 409;
-          err.code = 'INACTIVE_RECEIVING_ACCOUNT';
-          throw err;
-        }
-        const buId = body.businessUnitId || ra.business_unit_id;
         orgScopeService.assertBusinessUnitAccess(scope, buId);
+
+        if (!ra && requestedMode === 'cash') {
+          const cashRes = await client.query(
+            `SELECT * FROM public.receiving_accounts
+             WHERE business_unit_id = $1 AND account_type = 'cash' AND is_active = TRUE
+             ORDER BY is_default DESC, created_at ASC
+             LIMIT 1`,
+            [buId]
+          );
+          if (cashRes.rows[0]) {
+            ra = cashRes.rows[0];
+          } else {
+            const createdCash = await client.query(
+              `INSERT INTO public.receiving_accounts (
+                 business_unit_id, name, account_type, account_identifier, is_default, is_active
+               ) VALUES ($1, 'Cash in Hand', 'cash', 'CASH-DEFAULT', TRUE, TRUE)
+               RETURNING *`,
+              [buId]
+            );
+            ra = createdCash.rows[0];
+          }
+        }
         if (String(ra.business_unit_id) !== String(buId)) {
           const err = new Error('Receiving account belongs to a different Business Unit');
           err.statusCode = 409;
           err.code = 'SCOPE_FORBIDDEN';
           throw err;
         }
+        const effectiveReceivingAccountId = ra.id;
 
         const pDate = body.paymentDate || new Date().toISOString().slice(0, 10);
         const receiptNumber = body.receiptNumber || (
@@ -1031,7 +1069,7 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
             body.bookingId || null,
             amount,
             requestedMode || ra.account_type || 'upi',
-            body.receivingAccountId,
+            effectiveReceivingAccountId,
             pDate,
             body.referenceNo || body.referenceNumber || null,
             initialStatus,

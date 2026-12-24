@@ -46,10 +46,18 @@ export function CustomerSearchSelector({
   disabled = false,
   label = 'Customer',
   placeholder = 'Search by name, phone, code, vehicle reg, or Hindi name...',
+  initialQuery = '',
 }) {
-  const [searchInput, setSearchInput] = useState('');
-  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [searchInput, setSearchInput] = useState(initialQuery || '');
+  const [debouncedSearch, setDebouncedSearch] = useState(String(initialQuery || '').trim());
   const [results, setResults] = useState([]);
+
+  useEffect(() => {
+    if (initialQuery && !selectedCustomerId) {
+      setSearchInput(initialQuery);
+      setDebouncedSearch(String(initialQuery).trim());
+    }
+  }, [initialQuery, selectedCustomerId]);
   const [pagination, setPagination] = useState({ page: 1, limit: FINANCE_CUSTOMER_PAGE_SIZE, total: 0, hasNext: false });
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);

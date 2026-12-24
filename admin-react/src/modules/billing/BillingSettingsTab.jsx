@@ -448,8 +448,8 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
 
       {/* Canonical Branding Settings */}
       <Card
-        title="Canonical Document Branding & Seller Payment Instructions"
-        subtitle="Used identically across server-side Preview, A4/A5 PDF, and Print output"
+        title="Document Branding & Payment Details"
+        subtitle="Displayed on customer bill previews, PDF downloads, and printed copies."
         actions={
           <Button
             size="sm"
@@ -530,8 +530,8 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
 
       {/* Supplier GST Registrations & Owner D-12 Fail-Closed Summary */}
       <Card
-        title="Supplier GST Registrations & Statutory Compliance Boundary"
-        subtitle="Statutory Tax Invoice / Bill of Supply / GST Credit & Debit Notes stay fail-closed until Owner & CA configure D-12 taxability & supplier legal entity mappings"
+        title="GST Registrations"
+        subtitle="Add your business GSTIN details to enable statutory GST Tax Invoices and Bills of Supply."
         actions={
           <Button
             size="sm"
@@ -547,8 +547,8 @@ export function BillingSettingsTab({ businessUnitId = 'all', businessUnits = [] 
           columns={supplierColumns}
           rows={suppliers}
           loading={suppliersQuery.isLoading}
-          emptyTitle="No supplier GSTIN configured (fail-closed)"
-          emptyDescription="Unresolved Owner/CA decision: Supplier legal entity and GST registration mappings are intentionally empty."
+          emptyTitle="No GST registration added yet"
+          emptyDescription="Add a Business Unit GSTIN once tax invoicing is ready to be enabled."
         />
       </Card>
 
