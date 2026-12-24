@@ -126,12 +126,31 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
       if (searchFilter) {
         params.push(`%${searchFilter}%`);
         const sIdx = params.length;
+        const rawDigits = searchFilter.replace(/\D/g, '');
+        const normDigits = rawDigits.length === 12 && rawDigits.startsWith('91')
+          ? rawDigits.slice(2)
+          : rawDigits.length === 11 && rawDigits.startsWith('0')
+            ? rawDigits.slice(1)
+            : rawDigits;
+        const isPhoneLike = normDigits.length >= 4 && !/[a-z]/.test(searchFilter);
+        let phoneDigitSql = '';
+        if (isPhoneLike) {
+          params.push(`%${normDigits}%`);
+          const dIdx = params.length;
+          phoneDigitSql = ` OR
+          regexp_replace(COALESCE(c.phone, ''), '[^0-9]', '', 'g') LIKE $${dIdx} OR
+          regexp_replace(COALESCE(c.alt_phone, ''), '[^0-9]', '', 'g') LIKE $${dIdx}`;
+        }
         where.push(`(
           LOWER(COALESCE(c.name, '')) LIKE $${sIdx} OR
+          LOWER(COALESCE(c.name_hi, '')) LIKE $${sIdx} OR
           COALESCE(c.phone, '') LIKE $${sIdx} OR
+          COALESCE(c.alt_phone, '') LIKE $${sIdx} OR
           LOWER(COALESCE(c.customer_code, '')) LIKE $${sIdx} OR
           LOWER(COALESCE(v.registration_no, '')) LIKE $${sIdx} OR
-          LOWER(COALESCE(p.name, svc.name, '')) LIKE $${sIdx}
+          LOWER(COALESCE(p.name, svc.name, '')) LIKE $${sIdx} OR
+          LOWER(COALESCE(loc.label, '')) LIKE $${sIdx} OR
+          LOWER(COALESCE(loc.address_text, '')) LIKE $${sIdx}${phoneDigitSql}
         )`);
       }
       const fromFilter = query && query.get('from');
@@ -157,6 +176,7 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
          LEFT JOIN public.packages p ON b.package_id = p.id
          LEFT JOIN public.services svc ON b.service_id = svc.id
          LEFT JOIN public.vehicles v ON b.vehicle_id = v.id
+         LEFT JOIN public.service_locations loc ON b.location_id = loc.id
          ${whereSql}`,
         params
       );
@@ -171,7 +191,7 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
       };
       const r = await db.query(
         `SELECT b.*,
-                c.name AS customer_name, c.name_hi AS customer_name_hi, c.phone AS customer_phone, c.customer_code,
+                c.name AS customer_name, c.name_hi AS customer_name_hi, c.phone AS customer_phone, c.alt_phone AS customer_alt_phone, c.customer_code,
                 c.business_unit_id, c.city_id, c.zone_id,
                 p.name AS package_name, p.validity_days AS package_validity_days,
                 svc.name AS service_name, svc.category AS service_category,

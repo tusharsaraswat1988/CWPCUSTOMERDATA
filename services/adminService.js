@@ -1030,12 +1030,27 @@ async function listCustomersPaginated({
 
   const cleanSearch = String(search || '').trim();
   if (cleanSearch) {
-    params.push(`%${cleanSearch.toLowerCase()}%`);
+    const lowerSearch = cleanSearch.toLowerCase();
+    params.push(`%${lowerSearch}%`);
     const pIdx = params.length;
+    const rawDigits = lowerSearch.replace(/\D/g, '');
+    const normDigits = rawDigits.length === 12 && rawDigits.startsWith('91')
+      ? rawDigits.slice(2)
+      : rawDigits.length === 11 && rawDigits.startsWith('0')
+        ? rawDigits.slice(1)
+        : rawDigits;
+    let phoneDigitSql = '';
+    if (normDigits.length >= 4 && !/[a-z]/.test(lowerSearch)) {
+      params.push(`%${normDigits}%`);
+      const dIdx = params.length;
+      phoneDigitSql = ` OR
+      regexp_replace(COALESCE(c.phone, ''), '[^0-9]', '', 'g') LIKE $${dIdx} OR
+      regexp_replace(COALESCE(c.alt_phone, ''), '[^0-9]', '', 'g') LIKE $${dIdx}`;
+    }
     conditions.push(`(
       LOWER(COALESCE(c.name, '')) LIKE $${pIdx} OR
       COALESCE(c.phone, '') LIKE $${pIdx} OR
-      COALESCE(c.alt_phone, '') LIKE $${pIdx} OR
+      COALESCE(c.alt_phone, '') LIKE $${pIdx}${phoneDigitSql} OR
       LOWER(COALESCE(c.customer_code, '')) LIKE $${pIdx} OR
       LOWER(COALESCE(c.name_hi, '')) LIKE $${pIdx} OR
       LOWER(COALESCE(c.email, '')) LIKE $${pIdx} OR
