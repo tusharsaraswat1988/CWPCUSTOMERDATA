@@ -1302,18 +1302,529 @@ async function getPendingPings(staffIdentifier, client = null) {
   return res.rows;
 }
 
+function normalizePermissionStatus(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (['granted', 'denied', 'prompt', 'unavailable', 'unsupported'].includes(s)) return s;
+  if (s === 'gps_denied') return 'denied';
+  if (s === 'gps_unsupported') return 'unsupported';
+  if (s === 'gps_unavailable' || s === 'gps_timeout') return 'unavailable';
+  return null;
+}
+
+function normalizeSourcePlatform(raw) {
+  const s = String(raw || 'pwa').trim().toLowerCase();
+  if (['pwa', 'android', 'ios', 'web', 'api'].includes(s)) return s;
+  return 'pwa';
+}
+
+function resolveDisplayStatus({ hasCoords, freshnessTier, accuracyTier, permissionStatus, connectivityStatus, currentStatus }) {
+  if (permissionStatus === 'denied') return 'permission_denied';
+  if (connectivityStatus === 'offline') return 'offline';
+  if (!hasCoords || freshnessTier === 'unavailable') return 'unavailable';
+  if (freshnessTier === 'very_stale' || freshnessTier === 'stale') return 'stale';
+  if (accuracyTier === 'poor') return 'poor_accuracy';
+  if (freshnessTier === 'recent') return 'recent';
+  return currentStatus === 'stopped' ? 'stopped' : 'live';
+}
+
+/**
+ * Loads tracking configuration from app_settings (global + optional BU/city override).
+ * Falls back cleanly to defaults if app_settings row does not exist yet.
+ */
+const DEFAULT_TRACKING_CONFIG = Object.freeze({
+  workHourStartIst: WORK_HOUR_START_IST,
+  workHourEndIst: WORK_HOUR_END_IST,
+  heartbeatIntervalSec: 60,
+  minAcceptableAccuracyMeters: 80,
+  accuracyGoodMeters: ACCURACY_GOOD_METERS,
+  accuracyModerateMeters: ACCURACY_MODERATE_METERS,
+  stoppageThresholdMinutes: MIN_STOPPAGE_DWELL_MINUTES,
+  stoppageRadiusMeters: STOPPAGE_CLUSTER_METERS,
+  stoppageExitMeters: STOPPAGE_EXIT_METERS,
+  routeDeviationMeters: ROUTE_DEVIATION_METERS,
+  routeRearmMeters: ROUTE_REARM_METERS,
+  jobArrivalRadiusMeters: GEOFENCE_ARRIVAL_METERS,
+  jobDepartureRadiusMeters: GEOFENCE_DEPARTURE_METERS,
+  gpsGapMinutes: LOCATION_GAP_MINUTES,
+  longStoppageAlertMinutes: 45,
+  liveFreshnessMinutes: 2,
+  recentFreshnessMinutes: 10,
+  staleFreshnessMinutes: 30,
+  pingExpirySeconds: 300,
+  alertSeverities: {
+    no_location: 'warning',
+    location_gap: 'warning',
+    permission_denied: 'warning',
+    poor_accuracy: 'info',
+    long_stoppage: 'info',
+    route_deviation: 'warning',
+    job_not_reached: 'warning',
+    arrived_not_completed: 'info',
+    device_changed: 'warning',
+    tracking_interrupted: 'warning',
+  },
+  notificationRecipients: [],
+  dataRetentionDays: 90,
+  overrides: {
+    businessUnits: {},
+    cities: {},
+  },
+});
+
+async function getTrackingConfig({ businessUnitId = null, cityId = null } = {}, client = null) {
+  const runner = client || db;
+  let stored = {};
+  try {
+    const res = await runner.query(
+      `SELECT value FROM public.app_settings WHERE key = 'staff_tracking_config' LIMIT 1`
+    );
+    if (res.rows[0]?.value) {
+      stored = typeof res.rows[0].value === 'string' ? JSON.parse(res.rows[0].value) : res.rows[0].value;
+    }
+  } catch (_) {
+    stored = {};
+  }
+  const merged = {
+    ...DEFAULT_TRACKING_CONFIG,
+    ...stored,
+    alertSeverities: {
+      ...DEFAULT_TRACKING_CONFIG.alertSeverities,
+      ...(stored.alertSeverities || {}),
+    },
+    overrides: {
+      businessUnits: (stored.overrides && stored.overrides.businessUnits) || {},
+      cities: (stored.overrides && stored.overrides.cities) || {},
+    },
+  };
+  if (businessUnitId && merged.overrides.businessUnits[String(businessUnitId)]) {
+    Object.assign(merged, merged.overrides.businessUnits[String(businessUnitId)]);
+  }
+  if (cityId && merged.overrides.cities[String(cityId)]) {
+    Object.assign(merged, merged.overrides.cities[String(cityId)]);
+  }
+  return merged;
+}
+
+async function saveTrackingConfig(patch = {}, updatedBy = 'admin', client = null) {
+  const runner = client || db;
+  const current = await getTrackingConfig({}, runner);
+  const next = {
+    ...current,
+    ...patch,
+    alertSeverities: {
+      ...current.alertSeverities,
+      ...(patch.alertSeverities || {}),
+    },
+    overrides: {
+      businessUnits: (patch.overrides && patch.overrides.businessUnits) || current.overrides.businessUnits || {},
+      cities: (patch.overrides && patch.overrides.cities) || current.overrides.cities || {},
+    },
+  };
+  await runner.query(
+    `INSERT INTO public.app_settings (key, value, updated_by, updated_at)
+     VALUES ('staff_tracking_config', $1::jsonb, $2, CURRENT_TIMESTAMP)
+     ON CONFLICT (key) DO UPDATE SET
+       value = EXCLUDED.value,
+       updated_by = EXCLUDED.updated_by,
+       updated_at = CURRENT_TIMESTAMP`,
+    [JSON.stringify(next), String(updatedBy || 'admin')]
+  );
+  return next;
+}
+
+/**
+ * Records a non-fatal location fix from an operational action (attendance, DCC, special job, solar visit).
+ * Never throws so legitimate field work is never blocked by optional telemetry issues.
+ */
+async function recordActionLocationSafe(staffIdentifier, payload = {}, opts = {}) {
+  try {
+    if (!staffIdentifier) return null;
+    const rawLat = payload.latitude ?? payload.punchLatitude ?? payload.lat;
+    const rawLng = payload.longitude ?? payload.punchLongitude ?? payload.lng;
+    if (!isValidCoordinate(rawLat, rawLng)) {
+      return null;
+    }
+    const acc = payload.accuracy ?? payload.accuracyMeters ?? payload.punchAccuracyMeters ?? null;
+    const perm = normalizePermissionStatus(payload.permissionStatus || payload.punchLocationStatus);
+    const platform = normalizeSourcePlatform(payload.sourcePlatform);
+    const triggerType = String(opts.triggerType || payload.triggerType || 'action').slice(0, 30);
+    const clientEventId = opts.clientEventId || payload.clientEventId || payload.clientMutationId || null;
+
+    const result = await recordLocation(staffIdentifier, {
+      latitude: Number(rawLat),
+      longitude: Number(rawLng),
+      accuracy: acc !== null && acc !== '' && Number.isFinite(Number(acc)) ? Number(acc) : null,
+      speed: payload.speed ?? null,
+      heading: payload.heading ?? null,
+      batteryLevel: payload.batteryLevel ?? null,
+      isCharging: payload.isCharging ?? null,
+      triggerType: `${triggerType}`.slice(0, 30),
+      capturedAt: payload.capturedAt || payload.completedAtDevice || payload.startedAtDevice || new Date().toISOString(),
+      clientEventId: clientEventId ? `${triggerType}:${clientEventId}`.slice(0, 100) : null,
+      deviceId: payload.deviceId || null,
+      appVersion: payload.appVersion || null,
+      networkType: payload.networkType || null,
+      connectivityStatus: payload.connectivityStatus || 'online',
+      permissionStatus: perm || 'granted',
+    });
+
+    if (opts.logEvent && result && result.staffId) {
+      await db.query(
+        `INSERT INTO public.staff_tracking_events (
+           staff_id, job_id, event_type, severity, title, details,
+           latitude, longitude, accuracy_meters, is_active, event_date, occurred_at, metadata
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, FALSE, $10, $11, $12::jsonb)`,
+        [
+          result.staffId,
+          opts.jobId || null,
+          String(opts.eventType || triggerType).slice(0, 40),
+          opts.severity || 'info',
+          String(opts.title || triggerType).slice(0, 160),
+          opts.details || null,
+          Number(rawLat),
+          Number(rawLng),
+          acc !== null && Number.isFinite(Number(acc)) ? Number(acc) : null,
+          getTodayIstDate(),
+          payload.capturedAt || payload.completedAtDevice || payload.startedAtDevice || new Date().toISOString(),
+          JSON.stringify({ ...(opts.metadata || {}), sourcePlatform: platform, triggerType }),
+        ]
+      ).catch(() => null);
+    }
+
+    return result;
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * Marks expired pending pings as 'expired' for clean lifecycle visibility.
+ */
+async function expireStalePings(client = null) {
+  const runner = client || db;
+  await runner.query(
+    `UPDATE public.staff_location_pings
+     SET status = 'expired'
+     WHERE status = 'pending' AND expires_at <= CURRENT_TIMESTAMP`
+  ).catch(() => null);
+}
+
+/**
+ * Returns recent ping history for a staff member (or all scoped staff).
+ */
+async function listLocationPings({ staffId = null, limit = 20 } = {}, client = null) {
+  const runner = client || db;
+  await expireStalePings(runner);
+  const params = [];
+  let where = '';
+  if (staffId) {
+    const resolved = await resolveStaffId(staffId, runner);
+    if (!resolved) return [];
+    params.push(resolved);
+    where = `WHERE p.staff_id = $1`;
+  }
+  params.push(Math.min(100, Math.max(1, Number(limit) || 20)));
+  const res = await runner.query(
+    `SELECT p.*, s.staff_code, s.name AS staff_name
+     FROM public.staff_location_pings p
+     JOIN public.staff s ON s.id = p.staff_id
+     ${where}
+     ORDER BY p.requested_at DESC
+     LIMIT $${params.length}`,
+    params
+  );
+  return res.rows.map((r) => ({
+    id: r.id,
+    pingId: r.id,
+    staffId: r.staff_id,
+    staffCode: r.staff_code,
+    staffName: r.staff_name,
+    requestedBy: r.requested_by,
+    status: r.status === 'completed' ? 'fulfilled' : r.status,
+    rawStatus: r.status,
+    latitude: r.latitude !== null ? parseFloat(r.latitude) : null,
+    longitude: r.longitude !== null ? parseFloat(r.longitude) : null,
+    accuracy: r.accuracy !== null ? parseFloat(r.accuracy) : null,
+    requestedAt: r.requested_at,
+    respondedAt: r.responded_at,
+    expiresAt: r.expires_at,
+  }));
+}
+
+/**
+ * Builds a unified chronological Activity Timeline combining:
+ * - staff_tracking_events (geofence, deviations, gaps, device changes, solar/action events)
+ * - staff_attendance_logs (check-in / check-out)
+ * - dcc_daily_jobs (DCC completions & exceptions)
+ * - service_jobs (car wash / detailing / workshop starts, completions, cancellations)
+ * - work_occurrences (solar AMC visits)
+ * - staff_stoppages (stoppage start/end)
+ *
+ * Always keeps actual device GPS separate from customer address coordinates.
+ */
+async function getActivityTimeline(staffIdentifier, date = null, client = null) {
+  const runner = client || db;
+  const staffId = await resolveStaffId(staffIdentifier, runner);
+  if (!staffId) throw new Error(`Staff not found for identifier: ${staffIdentifier}`);
+  const targetDate = date || getTodayIstDate();
+
+  const [evRes, attRes, dccRes, sjRes, stopRes, solarRes] = await Promise.all([
+    runner.query(
+      `SELECT e.*, s.staff_code, s.name AS staff_name
+       FROM public.staff_tracking_events e
+       JOIN public.staff s ON s.id = e.staff_id
+       WHERE e.staff_id = $1 AND e.event_date = $2::date
+       ORDER BY e.occurred_at DESC
+       LIMIT 200`,
+      [staffId, targetDate]
+    ).catch(() => ({ rows: [] })),
+    runner.query(
+      `SELECT * FROM public.staff_attendance_logs
+       WHERE staff_id = $1 AND attendance_date = $2::date
+       LIMIT 1`,
+      [staffId, targetDate]
+    ).catch(() => ({ rows: [] })),
+    runner.query(
+      `SELECT dj.id, dj.status, dj.completed_at, dj.notes, dj.gps_lat, dj.gps_lng, dj.gps_accuracy, dj.gps_distance_meters, dj.gps_verified,
+              c.name AS customer_name, v.registration_no, loc.latitude AS customer_lat, loc.longitude AS customer_lng
+       FROM public.dcc_daily_jobs dj
+       LEFT JOIN public.customers c ON c.id = dj.customer_id
+       LEFT JOIN public.vehicles v ON v.id = dj.vehicle_id
+       LEFT JOIN public.service_locations loc ON loc.id = dj.location_id
+       WHERE (dj.assigned_staff_id = $1 OR dj.actual_staff_id = $1)
+         AND dj.job_date = $2::date
+         AND dj.completed_at IS NOT NULL
+       ORDER BY dj.completed_at DESC`,
+      [staffId, targetDate]
+    ).catch(() => ({ rows: [] })),
+    runner.query(
+      `SELECT j.id, j.service_category, j.status, j.started_at, j.completed_at, j.notes,
+              j.start_gps_lat, j.start_gps_lng, j.start_gps_accuracy,
+              j.complete_gps_lat, j.complete_gps_lng, j.complete_gps_accuracy,
+              j.punch_location_status,
+              c.name AS customer_name, v.registration_no, loc.latitude AS customer_lat, loc.longitude AS customer_lng
+       FROM public.service_jobs j
+       LEFT JOIN public.customers c ON c.id = j.customer_id
+       LEFT JOIN public.vehicles v ON v.id = j.vehicle_id
+       LEFT JOIN public.service_locations loc ON loc.id = j.location_id
+       WHERE j.assigned_staff_id = $1
+         AND (j.scheduled_date = $2::date OR (j.completed_at AT TIME ZONE 'Asia/Kolkata')::date = $2::date)
+       ORDER BY COALESCE(j.completed_at, j.started_at, j.updated_at) DESC`,
+      [staffId, targetDate]
+    ).catch(() => ({ rows: [] })),
+    runner.query(
+      `SELECT * FROM public.staff_stoppages
+       WHERE staff_id = $1 AND stoppage_date = $2::date
+         AND (dwell_minutes >= $3 OR is_active = TRUE)
+       ORDER BY arrived_at DESC`,
+      [staffId, targetDate, MIN_STOPPAGE_DWELL_MINUTES]
+    ).catch(() => ({ rows: [] })),
+    runner.query(
+      `SELECT wo.id, wo.work_status, wo.contract_visit_number, wo.completed_at, wo.outcome_notes,
+              c.name AS customer_name, loc.latitude AS customer_lat, loc.longitude AS customer_lng
+       FROM public.work_occurrences wo
+       LEFT JOIN public.customers c ON c.id = wo.customer_id
+       LEFT JOIN public.solar_installations si ON si.id = wo.solar_installation_id
+       LEFT JOIN public.service_locations loc ON loc.id = si.location_id
+       WHERE wo.assigned_staff_id = $1
+         AND (wo.scheduled_date = $2::date OR (wo.completed_at AT TIME ZONE 'Asia/Kolkata')::date = $2::date)
+       ORDER BY COALESCE(wo.completed_at, wo.scheduled_date::timestamptz) DESC`,
+      [staffId, targetDate]
+    ).catch(() => ({ rows: [] })),
+  ]);
+
+  const items = [];
+
+  for (const e of evRes.rows) {
+    items.push({
+      id: `ev:${e.id}`,
+      time: e.occurred_at,
+      eventType: e.event_type,
+      severity: e.severity,
+      title: e.title,
+      details: e.details,
+      jobId: e.job_id || null,
+      actualLocation: isValidCoordinate(e.latitude, e.longitude) ? { lat: parseFloat(e.latitude), lng: parseFloat(e.longitude) } : null,
+      customerLocation: null,
+      accuracyMeters: e.accuracy_meters !== null ? parseFloat(e.accuracy_meters) : null,
+      source: (e.metadata && e.metadata.sourcePlatform) || 'system',
+      status: e.is_active ? 'active' : 'resolved',
+      metadata: e.metadata || null,
+    });
+  }
+
+  for (const a of attRes.rows) {
+    if (a.checkin_at) {
+      items.push({
+        id: `att_in:${a.id}`,
+        time: a.checkin_at,
+        eventType: 'check_in',
+        severity: a.checkin_geofence_status === 'outside' ? 'warning' : 'info',
+        title: 'Attendance Check-In',
+        details: a.checkin_location_name ? `Geofence: ${a.checkin_location_name} (${a.checkin_geofence_status})` : `Status: ${a.checkin_geofence_status}`,
+        actualLocation: isValidCoordinate(a.checkin_lat, a.checkin_lng) ? { lat: parseFloat(a.checkin_lat), lng: parseFloat(a.checkin_lng) } : null,
+        customerLocation: null,
+        accuracyMeters: a.checkin_accuracy_m !== null ? parseFloat(a.checkin_accuracy_m) : null,
+        source: 'pwa',
+        status: a.checkin_geofence_status || 'recorded',
+      });
+    }
+    if (a.checkout_at) {
+      items.push({
+        id: `att_out:${a.id}`,
+        time: a.checkout_at,
+        eventType: 'check_out',
+        severity: a.checkout_geofence_status === 'outside' ? 'warning' : 'info',
+        title: 'Attendance Check-Out',
+        details: a.checkout_location_name ? `Geofence: ${a.checkout_location_name} (${a.checkout_geofence_status})` : `Status: ${a.checkout_geofence_status}`,
+        actualLocation: isValidCoordinate(a.checkout_lat, a.checkout_lng) ? { lat: parseFloat(a.checkout_lat), lng: parseFloat(a.checkout_lng) } : null,
+        customerLocation: null,
+        accuracyMeters: a.checkout_accuracy_m !== null ? parseFloat(a.checkout_accuracy_m) : null,
+        source: 'pwa',
+        status: a.checkout_geofence_status || 'recorded',
+      });
+    }
+  }
+
+  for (const d of dccRes.rows) {
+    items.push({
+      id: `dcc:${d.id}`,
+      time: d.completed_at,
+      eventType: 'dcc_completion',
+      severity: 'info',
+      title: `DCC ${d.status === 'car_not_available' ? 'Car Not Available' : 'Completed'}`,
+      details: `${d.customer_name || 'Customer'}${d.registration_no ? ` · ${d.registration_no}` : ''}`,
+      jobId: d.id,
+      customerName: d.customer_name || null,
+      actualLocation: isValidCoordinate(d.gps_lat, d.gps_lng) ? { lat: parseFloat(d.gps_lat), lng: parseFloat(d.gps_lng) } : null,
+      customerLocation: isValidCoordinate(d.customer_lat, d.customer_lng) ? { lat: parseFloat(d.customer_lat), lng: parseFloat(d.customer_lng) } : null,
+      accuracyMeters: d.gps_accuracy !== null ? parseFloat(d.gps_accuracy) : null,
+      distanceMeters: d.gps_distance_meters !== null ? parseFloat(d.gps_distance_meters) : null,
+      source: 'pwa',
+      status: d.status,
+    });
+  }
+
+  for (const j of sjRes.rows) {
+    const label = String(j.service_category || 'service').replace(/_/g, ' ');
+    if (j.started_at) {
+      items.push({
+        id: `sj_start:${j.id}`,
+        time: j.started_at,
+        eventType: 'job_start',
+        severity: 'info',
+        title: `Job Started (${label})`,
+        details: `${j.customer_name || 'Customer'}${j.registration_no ? ` · ${j.registration_no}` : ''}`,
+        jobId: j.id,
+        customerName: j.customer_name || null,
+        actualLocation: isValidCoordinate(j.start_gps_lat, j.start_gps_lng) ? { lat: parseFloat(j.start_gps_lat), lng: parseFloat(j.start_gps_lng) } : null,
+        customerLocation: isValidCoordinate(j.customer_lat, j.customer_lng) ? { lat: parseFloat(j.customer_lat), lng: parseFloat(j.customer_lng) } : null,
+        accuracyMeters: j.start_gps_accuracy !== null ? parseFloat(j.start_gps_accuracy) : null,
+        source: 'pwa',
+        status: 'in_progress',
+      });
+    }
+    if (j.completed_at) {
+      items.push({
+        id: `sj_done:${j.id}`,
+        time: j.completed_at,
+        eventType: j.status === 'cancelled' ? 'job_failed' : 'job_completion',
+        severity: j.status === 'cancelled' ? 'warning' : 'info',
+        title: `${j.status === 'cancelled' ? 'Job Failed/Cancelled' : 'Job Completed'} (${label})`,
+        details: `${j.customer_name || 'Customer'}${j.registration_no ? ` · ${j.registration_no}` : ''}`,
+        jobId: j.id,
+        customerName: j.customer_name || null,
+        actualLocation: isValidCoordinate(j.complete_gps_lat, j.complete_gps_lng) ? { lat: parseFloat(j.complete_gps_lat), lng: parseFloat(j.complete_gps_lng) } : null,
+        customerLocation: isValidCoordinate(j.customer_lat, j.customer_lng) ? { lat: parseFloat(j.customer_lat), lng: parseFloat(j.customer_lng) } : null,
+        accuracyMeters: j.complete_gps_accuracy !== null ? parseFloat(j.complete_gps_accuracy) : null,
+        source: 'pwa',
+        status: j.status,
+      });
+    }
+  }
+
+  for (const st of stopRes.rows) {
+    items.push({
+      id: `stop_start:${st.id}`,
+      time: st.arrived_at,
+      eventType: 'stoppage_start',
+      severity: parseFloat(st.dwell_minutes || 0) >= 45 ? 'warning' : 'info',
+      title: 'Stoppage Started',
+      details: `${st.address_text || 'Field stop'} (${Math.round(parseFloat(st.dwell_minutes || 0))} min)`,
+      actualLocation: isValidCoordinate(st.latitude, st.longitude) ? { lat: parseFloat(st.latitude), lng: parseFloat(st.longitude) } : null,
+      customerLocation: null,
+      accuracyMeters: null,
+      source: 'system',
+      status: st.is_active ? 'active' : 'ended',
+    });
+    if (st.departed_at) {
+      items.push({
+        id: `stop_end:${st.id}`,
+        time: st.departed_at,
+        eventType: 'stoppage_end',
+        severity: 'info',
+        title: 'Stoppage Ended',
+        details: `${st.address_text || 'Field stop'} (dwelled ${Math.round(parseFloat(st.dwell_minutes || 0))} min)`,
+        actualLocation: isValidCoordinate(st.latitude, st.longitude) ? { lat: parseFloat(st.latitude), lng: parseFloat(st.longitude) } : null,
+        customerLocation: null,
+        accuracyMeters: null,
+        source: 'system',
+        status: 'ended',
+      });
+    }
+  }
+
+  for (const sv of solarRes.rows) {
+    if (sv.completed_at) {
+      items.push({
+        id: `solar:${sv.id}`,
+        time: sv.completed_at,
+        eventType: 'solar_visit',
+        severity: 'info',
+        title: `Solar Visit #${sv.contract_visit_number || 1} (${sv.work_status})`,
+        details: sv.customer_name || 'Solar Site',
+        jobId: sv.id,
+        customerName: sv.customer_name || null,
+        actualLocation: null,
+        customerLocation: isValidCoordinate(sv.customer_lat, sv.customer_lng) ? { lat: parseFloat(sv.customer_lat), lng: parseFloat(sv.customer_lng) } : null,
+        accuracyMeters: null,
+        source: 'pwa',
+        status: sv.work_status,
+      });
+    }
+  }
+
+  items.sort((a, b) => new Date(b.time || 0).getTime() - new Date(a.time || 0).getTime());
+  return {
+    success: true,
+    staffId,
+    date: targetDate,
+    events: items,
+  };
+}
+
 module.exports = {
   calculateHaversineDistanceMeters,
   filterJitterAndGlitch,
   isValidCoordinate,
   classifyAccuracy,
   classifyFreshness,
+  normalizePermissionStatus,
+  normalizeSourcePlatform,
+  resolveDisplayStatus,
+  DEFAULT_TRACKING_CONFIG,
+  getTrackingConfig,
+  saveTrackingConfig,
   recordLocation,
+  recordActionLocationSafe,
   getCurrentTrackingSummary,
   getMovementHistory,
+  getActivityTimeline,
   createLocationPing,
   fulfillLocationPing,
   getPendingPings,
+  expireStalePings,
+  listLocationPings,
   acknowledgeTrackingAlert,
   getStaffTrackingEvents,
   resolveStaffId,

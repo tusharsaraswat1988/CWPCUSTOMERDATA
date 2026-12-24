@@ -155,6 +155,13 @@ async function processCompletionBatch({ staffCodeOrId, completions = [], clientI
           ? await db.withTransaction((client) => executeJobCompletion(client))
           : await executeJobCompletion(null);
 
+        if (!outcome.idempotent && repos.staffTracking && typeof repos.staffTracking.recordActionLocationSafe === 'function') {
+          await repos.staffTracking.recordActionLocationSafe(staff.id, item, {
+            triggerType: 'offline_job_complete',
+            clientEventId: mutationId,
+          });
+        }
+
         results.push({
           status: 'synced',
           mutationId,
@@ -228,6 +235,13 @@ async function processCompletionBatch({ staffCodeOrId, completions = [], clientI
         notes: item.notes || null,
         completedAt: completedAtDevice
       });
+
+      if (!outcome.idempotent && repos.staffTracking && typeof repos.staffTracking.recordActionLocationSafe === 'function') {
+        await repos.staffTracking.recordActionLocationSafe(staff.id, item, {
+          triggerType: isCarNotPresent ? 'offline_dcc_unavail' : 'offline_dcc_complete',
+          clientEventId: mutationId,
+        });
+      }
 
       results.push({
         status: 'synced',

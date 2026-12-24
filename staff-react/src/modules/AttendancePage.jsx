@@ -8,6 +8,7 @@ import { captureSoftGps } from '../lib/geolocation';
 import { useStaffAuth } from '../lib/staffAuthContext';
 import { useI18n } from '../lib/i18n';
 import { useSync } from '../lib/syncEngine';
+import { useTracking } from '../lib/trackingEngine';
 import { Button, Card, Dialog, Input, PhotoCaptureField, Select, StatusBadge, useToast } from '../components/ui';
 import { AttendanceAssistantPanel } from '../components/AttendanceAssistantPanel';
 
@@ -15,6 +16,7 @@ export default function AttendancePage() {
   const { staff } = useStaffAuth();
   const { lang, t } = useI18n();
   const { executeOrQueue, queue, retryItem, confirmOutsidePunch, dismissFailedItem, syncing, isOnline } = useSync();
+  const tracking = useTracking();
   const queryClient = useQueryClient();
   const toast = useToast();
 
@@ -397,6 +399,46 @@ export default function AttendancePage() {
             : t('att.notCheckedIn')
         }
       />
+
+      <Card
+        title="Location Tracking Health"
+        subtitle={tracking.backgroundNote}
+        actions={
+          <StatusBadge
+            label={
+              tracking.status === 'tracking' ? 'Foreground Active'
+              : tracking.status === 'permission_denied' ? 'Permission Denied'
+              : tracking.status === 'offline' ? 'Offline (Queued)'
+              : tracking.status === 'outside_hours' ? 'Outside Work Hours'
+              : tracking.status === 'unavailable' ? 'GPS Unavailable'
+              : 'Idle'
+            }
+            tone={
+              tracking.status === 'tracking' ? 'success'
+              : tracking.status === 'permission_denied' ? 'danger'
+              : tracking.status === 'offline' || tracking.status === 'unavailable' ? 'warning'
+              : 'neutral'
+            }
+          />
+        }
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+          <div className="space-y-0.5">
+            <div>
+              Last sent: <strong>{tracking.lastSentAt ? formatStaffTimeDisplay(tracking.lastSentAt, lang) : 'Not sent yet'}</strong>
+              {tracking.lastAccuracy != null ? ` · ±${Math.round(tracking.lastAccuracy)}m` : ''}
+            </div>
+            {tracking.queuedCount > 0 && (
+              <div className="text-amber-700 font-medium">
+                {tracking.queuedCount} location point(s) queued offline for sync
+              </div>
+            )}
+          </div>
+          <Button size="sm" variant="secondary" icon="my_location" onClick={() => tracking.sendHeartbeatNow()}>
+            Share Location Now
+          </Button>
+        </div>
+      </Card>
 
       <Card
         title={t('att.leaveRequestsTitle')}

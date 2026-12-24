@@ -220,6 +220,13 @@ async function recordDailyCleanWithPhoto({
     rtSvc.broadcastAdminRealtimeEvent('DAILY_CLEAN_CHANGED', { action: 'recorded', log: outcome.log, serviceDate: istDate, idempotent: true });
   }
 
+  if (!outcome.idempotent && !isAdmin && r.staffTracking && typeof r.staffTracking.recordActionLocationSafe === 'function') {
+    await r.staffTracking.recordActionLocationSafe(staff.id, payload, {
+      triggerType: isCarNotPresent ? 'dcc_unavailable' : 'dcc_complete',
+      clientEventId: mutationId,
+    });
+  }
+
   return {
     success: true,
     log: outcome.log,

@@ -149,6 +149,18 @@ async function submitStaffCheckIn({
       });
     }
 
+    if (typeof staffTrackingRepo.recordActionLocationSafe === 'function') {
+      await staffTrackingRepo.recordActionLocationSafe(staffId, {
+        latitude,
+        longitude,
+        accuracyMeters,
+        deviceId,
+      }, {
+        triggerType: 'check_in',
+        clientEventId: clientMutationId || `${todayDate}:checkin`,
+      });
+    }
+
     return {
       success: true,
       todayDate,
@@ -272,6 +284,18 @@ async function submitStaffCheckOut({
         deviceId,
         geofence,
         outsideConfirmed: Boolean(outsideConfirmed)
+      });
+    }
+
+    if (typeof staffTrackingRepo.recordActionLocationSafe === 'function') {
+      await staffTrackingRepo.recordActionLocationSafe(staffId, {
+        latitude,
+        longitude,
+        accuracyMeters,
+        deviceId,
+      }, {
+        triggerType: 'check_out',
+        clientEventId: clientMutationId || `${todayDate}:checkout`,
       });
     }
 

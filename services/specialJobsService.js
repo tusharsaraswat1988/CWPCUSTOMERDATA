@@ -884,6 +884,14 @@ async function startSpecialJob(jobId, payload = {}, { actor = 'staff', isStaff =
     isStaffAction: Boolean(isStaff)
   });
 
+  if (isStaff && r.staffTracking && typeof r.staffTracking.recordActionLocationSafe === 'function') {
+    await r.staffTracking.recordActionLocationSafe(staffId || existingJob.assigned_staff_id, payload, {
+      triggerType: 'job_start',
+      clientEventId: payload.clientMutationId || jobId,
+      logEvent: false,
+    });
+  }
+
   return {
     success: true,
     job: startedJob,
@@ -1105,6 +1113,14 @@ async function completeSpecialJob(jobId, payload = {}, { actor = 'staff', isStaf
     actor,
     isStaffAction: Boolean(isStaff)
   });
+
+  if (isStaff && r.staffTracking && typeof r.staffTracking.recordActionLocationSafe === 'function') {
+    await r.staffTracking.recordActionLocationSafe(staffId || existingJob.assigned_staff_id, payload, {
+      triggerType: 'job_complete',
+      clientEventId: payload.clientMutationId || jobId,
+      logEvent: false,
+    });
+  }
 
   return {
     success: true,
@@ -1444,6 +1460,19 @@ async function failServiceJob(jobId, payload = {}, { actor = 'staff', isStaff = 
     actor,
     isStaffAction: Boolean(isStaff)
   });
+
+  if (isStaff && r.staffTracking && typeof r.staffTracking.recordActionLocationSafe === 'function') {
+    await r.staffTracking.recordActionLocationSafe(staffId || updatedJob.assigned_staff_id, payload, {
+      triggerType: 'job_fail',
+      clientEventId: payload.clientMutationId || jobId,
+      logEvent: true,
+      eventType: 'job_failed',
+      severity: 'warning',
+      title: 'Job marked unable to complete',
+      details: failNote,
+      jobId,
+    });
+  }
 
   return { success: true, job: updatedJob, message: 'Service marked unable to complete' };
 }

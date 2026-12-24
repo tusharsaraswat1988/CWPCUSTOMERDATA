@@ -40,6 +40,7 @@ export const RoutesPage = lazyWithRetry(() => import('../modules/RoutesPage'));
 export const OperationsPage = lazyWithRetry(() => import('../modules/OperationsPage'));
 export const ContractsPage = lazyWithRetry(() => import('../modules/ContractsPage'));
 export const StaffPage = lazyWithRetry(() => import('../modules/StaffPage'));
+export const StaffTrackingPage = lazyWithRetry(() => import('../modules/StaffTrackingPage'));
 export const FinancePage = lazyWithRetry(() => import('../modules/FinancePage'));
 export const PayrollPage = lazyWithRetry(() => import('../modules/PayrollPage'));
 export const SecuritySettingsPage = lazyWithRetry(() => import('../modules/SecuritySettingsPage'));
@@ -166,6 +167,21 @@ export const ROUTE_REGISTRY = [
       'workforce.leave.approve',
     ],
     component: StaffPage,
+  },
+  {
+    id: 'tracking',
+    path: '/tracking',
+    group: 'Workforce',
+    title: 'Staff Tracking & Intelligence',
+    subtitle: 'Live GPS freshness, movement history, activity timelines, alerts & config',
+    icon: 'my_location',
+    permission: [
+      'workforce.staff.read',
+      'ops.work.verify',
+      'ops.routes.manage',
+      'ops.staff.progress.view',
+    ],
+    component: StaffTrackingPage,
   },
   {
     id: 'contracts',

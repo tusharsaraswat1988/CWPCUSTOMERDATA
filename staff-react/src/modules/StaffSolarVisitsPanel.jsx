@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { restStaffRequest, isNetworkOfflineError } from '../lib/apiClient';
 import { formatStaffDateDisplay } from '../lib/dateTime';
+import { getFastSoftGps, getClientTelemetryMeta } from '../lib/geolocation';
 import { createMutationId, loadAuthorizedSolarVisits, saveAuthorizedSolarVisits } from '../lib/offlineStore';
 import { useStaffAuth } from '../lib/staffAuthContext';
 import { useI18n } from '../lib/i18n';
@@ -112,8 +113,15 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '' }) {
           : createMutationId();
       attemptRef.current = { visitId, kind: 'solar_visit_complete', mutationId: stableMutId };
 
+      const gps = await getFastSoftGps(350);
+      const meta = getClientTelemetryMeta();
       const payload = {
         visitId,
+        latitude: gps.latitude,
+        longitude: gps.longitude,
+        accuracyMeters: gps.accuracyMeters,
+        permissionStatus: gps.punchLocationStatus,
+        ...meta,
         completionProof: {
           photoBase64: proofPhoto.base64,
           mimeType: proofPhoto.mimeType || 'image/jpeg',
@@ -139,6 +147,14 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '' }) {
           restStaffRequest(`/api/v1/workforce/me/solar-visits/${encodeURIComponent(visitId)}/complete`, {
             method: 'POST',
             body: {
+              latitude: payload.latitude,
+              longitude: payload.longitude,
+              accuracyMeters: payload.accuracyMeters,
+              permissionStatus: payload.permissionStatus,
+              sourcePlatform: payload.sourcePlatform,
+              appVersion: payload.appVersion,
+              networkType: payload.networkType,
+              connectivityStatus: payload.connectivityStatus,
               completionProof: { ...payload.completionProof, clientMutationId: mutId },
               inspection: payload.inspection,
               idempotencyKey: mutId,
@@ -178,9 +194,17 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '' }) {
     if (!visit || startingVisitId) return;
     setStartingVisitId(String(visit.id));
     try {
+      const gps = await getFastSoftGps(350);
+      const meta = getClientTelemetryMeta();
       await restStaffRequest(`/api/v1/workforce/me/solar-visits/${encodeURIComponent(visit.id)}/start`, {
         method: 'POST',
-        body: {},
+        body: {
+          latitude: gps.latitude,
+          longitude: gps.longitude,
+          accuracyMeters: gps.accuracyMeters,
+          permissionStatus: gps.punchLocationStatus,
+          ...meta,
+        },
       });
       toast.success(t('solar.startedToast'));
       queryClient.invalidateQueries({ queryKey: ['staffSolarVisits'] });
@@ -202,10 +226,17 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '' }) {
           : createMutationId();
       attemptRef.current = { visitId, kind: 'solar_visit_outcome', mutationId: stableMutId };
 
+      const gps = await getFastSoftGps(350);
+      const meta = getClientTelemetryMeta();
       const payload = {
         visitId,
         outcome: outcomeType,
         notes: outcomeNotes,
+        latitude: gps.latitude,
+        longitude: gps.longitude,
+        accuracyMeters: gps.accuracyMeters,
+        permissionStatus: gps.punchLocationStatus,
+        ...meta,
       };
       const outcome = await executeOrQueue({
         kind: 'solar_visit_outcome',

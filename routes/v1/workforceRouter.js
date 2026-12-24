@@ -417,11 +417,22 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
       }
     };
 
+    const staffTrackingRepo = deps.staffTrackingRepo || require('../../db/repositories/staffTrackingRepo');
     if (action === 'start') {
       const data = await solarLifecycle.startVisit({
         workOccurrenceId: visitId,
         actor: actorName,
         assertScope: assertStaffOwnsVisit
+      });
+      await staffTrackingRepo.recordActionLocationSafe(staffId, body, {
+        triggerType: 'solar_visit_start',
+        clientEventId: body.clientMutationId || visitId,
+        logEvent: true,
+        eventType: 'solar_visit_start',
+        severity: 'info',
+        title: 'Solar visit started',
+        details: `Visit ${visitId}`,
+        metadata: { workOccurrenceId: visitId },
       });
       return sendSuccess(res, data);
     }
@@ -435,6 +446,16 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
         actor: actorName,
         assertScope: assertStaffOwnsVisit
       });
+      await staffTrackingRepo.recordActionLocationSafe(staffId, body, {
+        triggerType: 'solar_visit_complete',
+        clientEventId: body.clientMutationId || visitId,
+        logEvent: true,
+        eventType: 'solar_visit_complete',
+        severity: 'info',
+        title: 'Solar visit completed',
+        details: `Visit ${visitId}`,
+        metadata: { workOccurrenceId: visitId },
+      });
       return sendSuccess(res, data);
     }
     const data = await solarLifecycle.markVisitOutcome({
@@ -443,6 +464,16 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
       notes: body.notes || null,
       actor: actorName,
       assertScope: assertStaffOwnsVisit
+    });
+    await staffTrackingRepo.recordActionLocationSafe(staffId, body, {
+      triggerType: 'solar_visit_outcome',
+      clientEventId: body.clientMutationId || visitId,
+      logEvent: true,
+      eventType: 'solar_visit_outcome',
+      severity: 'warning',
+      title: `Solar visit outcome: ${body.outcome || 'reported'}`,
+      details: body.notes || null,
+      metadata: { workOccurrenceId: visitId, outcome: body.outcome || null },
     });
     return sendSuccess(res, data);
   }
