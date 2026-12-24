@@ -36,6 +36,145 @@ function resolveCanonicalCategory(cat) {
   return 'car_washing';
 }
 
+const ALLOWED_LEAD_SOURCES = new Set(['facebook', 'instagram', 'google', 'justdial', 'reference', 'other']);
+
+function omitLeadAttributionFields(customerRow) {
+  if (!customerRow || customerRow.is_lead) return customerRow;
+  const copy = { ...customerRow };
+  delete copy.lead_source;
+  delete copy.referrer_customer_id;
+  delete copy.referrer_name_snapshot;
+  delete copy.other_source_name;
+  delete copy.quotation_discussed;
+  delete copy.quoted_amount;
+  return copy;
+}
+
+async function normalizeLeadAttributionAndQuotation(input = {}, { existingLead = null, scope = null, leadBuId = null, client = null } = {}) {
+  const hasLeadSourceKey = input.leadSource !== undefined || input.lead_source !== undefined;
+  let leadSource = existingLead ? (existingLead.lead_source || null) : null;
+  let referrerCustomerId = existingLead ? (existingLead.referrer_customer_id || null) : null;
+  let referrerNameSnapshot = existingLead ? (existingLead.referrer_name_snapshot || null) : null;
+  let otherSourceName = existingLead ? (existingLead.other_source_name || null) : null;
+
+  if (hasLeadSourceKey) {
+    const rawSource = input.leadSource !== undefined ? input.leadSource : input.lead_source;
+    const cleanSource = rawSource === null || rawSource === undefined ? '' : String(rawSource).trim().toLowerCase();
+    if (!cleanSource) {
+      leadSource = null;
+      referrerCustomerId = null;
+      referrerNameSnapshot = null;
+      otherSourceName = null;
+    } else {
+      if (!ALLOWED_LEAD_SOURCES.has(cleanSource)) {
+        return {
+          valid: false,
+          statusCode: 400,
+          error: `Invalid lead source '${cleanSource}'. Allowed values: facebook, instagram, google, justdial, reference, other.`
+        };
+      }
+      leadSource = cleanSource;
+      if (cleanSource === 'reference') {
+        otherSourceName = null;
+        const rawRefId = input.referrerCustomerId !== undefined ? input.referrerCustomerId : input.referrer_customer_id;
+        const rawRefName = input.referrerNameSnapshot !== undefined
+          ? input.referrerNameSnapshot
+          : (input.referrer_name_snapshot !== undefined ? input.referrer_name_snapshot : input.referrerName);
+        const cleanRefId = rawRefId ? String(rawRefId).trim() : '';
+        const cleanRefName = rawRefName ? String(rawRefName).trim() : '';
+
+        if (cleanRefId) {
+          const refCust = await repos.customers.findById(cleanRefId, client);
+          if (!refCust) {
+            return { valid: false, statusCode: 400, error: 'Selected referrer customer was not found.' };
+          }
+          if (scope && !scope.isSuperadmin) {
+            const missingBu = scope.businessUnitIds && scope.businessUnitIds.size > 0 && !refCust.business_unit_id;
+            const missingCity = scope.role === 'city_manager' && !refCust.city_id;
+            if (missingBu || missingCity) {
+              return { valid: false, statusCode: 403, error: 'Forbidden: Referrer customer is outside your assigned organizational scope.' };
+            }
+            try {
+              orgScopeService.assertPermission(scope, 'crm.customers.read', {
+                businessUnitId: refCust.business_unit_id || null,
+                cityId: refCust.city_id || null
+              });
+            } catch (scopeErr) {
+              return { valid: false, statusCode: scopeErr.statusCode || 403, error: scopeErr.message };
+            }
+          }
+          const effectiveLeadBu = leadBuId || existingLead?.business_unit_id || null;
+          if (effectiveLeadBu && refCust.business_unit_id && String(effectiveLeadBu) !== String(refCust.business_unit_id)) {
+            return { valid: false, statusCode: 403, error: 'Cross-business-unit customer referral is not permitted.' };
+          }
+          referrerCustomerId = refCust.id;
+          referrerNameSnapshot = cleanRefName || String(refCust.name || '').trim() || null;
+        } else {
+          referrerCustomerId = null;
+          referrerNameSnapshot = cleanRefName || null;
+          if (!referrerNameSnapshot) {
+            return { valid: false, statusCode: 400, error: 'Please select an existing customer or enter a referrer name.' };
+          }
+        }
+      } else if (cleanSource === 'other') {
+        referrerCustomerId = null;
+        referrerNameSnapshot = null;
+        const rawOther = input.otherSourceName !== undefined ? input.otherSourceName : input.other_source_name;
+        otherSourceName = rawOther ? String(rawOther).trim() : null;
+        if (!otherSourceName) {
+          return { valid: false, statusCode: 400, error: 'Please specify the source name when Other is selected.' };
+        }
+      } else {
+        referrerCustomerId = null;
+        referrerNameSnapshot = null;
+        otherSourceName = null;
+      }
+    }
+  }
+
+  const hasQuotationKey = input.quotationDiscussed !== undefined || input.quotation_discussed !== undefined;
+  let quotationDiscussed = existingLead ? Boolean(existingLead.quotation_discussed) : false;
+  let quotedAmount = existingLead && existingLead.quoted_amount !== null && existingLead.quoted_amount !== undefined
+    ? Number(existingLead.quoted_amount)
+    : null;
+
+  if (hasQuotationKey) {
+    const rawQD = input.quotationDiscussed !== undefined ? input.quotationDiscussed : input.quotation_discussed;
+    quotationDiscussed = rawQD === true || rawQD === 'true' || rawQD === 'yes' || rawQD === 1 || rawQD === '1';
+  }
+
+  if (!quotationDiscussed) {
+    quotedAmount = null;
+  } else {
+    const hasAmountKey = input.quotedAmount !== undefined || input.quoted_amount !== undefined;
+    if (hasAmountKey) {
+      const rawAmt = input.quotedAmount !== undefined ? input.quotedAmount : input.quoted_amount;
+      if (rawAmt === null || rawAmt === undefined || String(rawAmt).trim() === '') {
+        quotedAmount = null;
+      } else {
+        if (typeof rawAmt === 'boolean') {
+          return { valid: false, statusCode: 400, error: 'Quoted amount must be a valid non-negative number.' };
+        }
+        const num = Number(rawAmt);
+        if (!Number.isFinite(num) || num < 0) {
+          return { valid: false, statusCode: 400, error: 'Quoted amount must be a valid non-negative number.' };
+        }
+        quotedAmount = Math.round(num * 100) / 100;
+      }
+    }
+  }
+
+  return {
+    valid: true,
+    leadSource,
+    referrerCustomerId,
+    referrerNameSnapshot,
+    otherSourceName,
+    quotationDiscussed,
+    quotedAmount
+  };
+}
+
 const serviceCatalog = {
   SERVICE_CATEGORIES: CANONICAL_CATEGORIES,
   resolveCanonicalCategory,
@@ -561,6 +700,20 @@ async function hydrateCustomerRows(customers, { category = null, staffId = null 
       leadStatus: c.lead_stage || c.lead_status || 'open',
       leadStage: c.lead_stage || c.lead_status || 'open',
       stage: c.lead_stage || c.lead_status || 'open',
+      ...(c.is_lead ? {
+        leadSource: c.lead_source || null,
+        lead_source: c.lead_source || null,
+        referrerCustomerId: c.referrer_customer_id || null,
+        referrer_customer_id: c.referrer_customer_id || null,
+        referrerNameSnapshot: c.referrer_name_snapshot || null,
+        referrer_name_snapshot: c.referrer_name_snapshot || null,
+        otherSourceName: c.other_source_name || null,
+        other_source_name: c.other_source_name || null,
+        quotationDiscussed: Boolean(c.quotation_discussed),
+        quotation_discussed: Boolean(c.quotation_discussed),
+        quotedAmount: c.quoted_amount !== null && c.quoted_amount !== undefined ? Number(c.quoted_amount) : null,
+        quoted_amount: c.quoted_amount !== null && c.quoted_amount !== undefined ? Number(c.quoted_amount) : null,
+      } : {}),
       interestedService: c.interested_service || (serviceCategory || 'Daily Car Cleaning'),
       address: primaryLoc?.address_text || '',
       addressHi: primaryLoc?.address_text_hi || c.address_hi || '',
@@ -861,7 +1014,7 @@ async function getCustomerById(id) {
   const jobs = await repos.serviceJobs.findAll({ customerId: customer.id });
 
   return {
-    customer,
+    customer: omitLeadAttributionFields(customer),
     locations,
     vehicles,
     subscriptions: [],
@@ -875,7 +1028,7 @@ async function getCustomerById(id) {
 /**
  * Save Customer Workflow (Transactions + Foreign Key Safeguards + Audit Logging)
  */
-async function saveCustomer(custData, adminUser = 'admin') {
+async function saveCustomer(custData, adminUser = 'admin', { scope = null } = {}) {
   const isLeadRecord = Boolean(custData.isLead || custData.is_lead || custData.tag === 'lead');
   if (!isLeadRecord && custData.agreedPrice !== undefined && custData.agreedPrice !== null && String(custData.agreedPrice).trim() !== '') {
     return {
@@ -912,6 +1065,24 @@ async function saveCustomer(custData, adminUser = 'admin') {
     const existingByPhone = await repos.customers.findByPhone(normPhone, null, { includeDeleted: true });
     const conflict = buildPhoneConflictResponse(existingByPhone, { isLeadRecord });
     if (conflict) return conflict;
+  }
+
+  let leadAttr = {
+    leadSource: null,
+    referrerCustomerId: null,
+    referrerNameSnapshot: null,
+    otherSourceName: null,
+    quotationDiscussed: false,
+    quotedAmount: null
+  };
+  if (isLeadRecord) {
+    leadAttr = await normalizeLeadAttributionAndQuotation(custData, {
+      scope,
+      leadBuId: custData.businessUnitId || custData.business_unit_id || null
+    });
+    if (!leadAttr.valid) {
+      return { success: false, statusCode: leadAttr.statusCode || 400, error: leadAttr.error };
+    }
   }
 
   try {
@@ -985,6 +1156,12 @@ async function saveCustomer(custData, adminUser = 'admin') {
       secondaryAddressHi: secAddressHi,
       isLead: isLeadRecord,
       leadStatus: custData.leadStatus || 'open',
+      leadSource: isLeadRecord ? leadAttr.leadSource : null,
+      referrerCustomerId: isLeadRecord ? leadAttr.referrerCustomerId : null,
+      referrerNameSnapshot: isLeadRecord ? leadAttr.referrerNameSnapshot : null,
+      otherSourceName: isLeadRecord ? leadAttr.otherSourceName : null,
+      quotationDiscussed: isLeadRecord ? leadAttr.quotationDiscussed : false,
+      quotedAmount: isLeadRecord ? leadAttr.quotedAmount : null,
       leadNotes: leadNotes,
       interestedService: interestedService,
       businessUnitId: custData.businessUnitId || custData.business_unit_id || null,
@@ -1253,7 +1430,15 @@ async function saveCustomer(custData, adminUser = 'admin') {
         entityId: customer.id,
         action: 'create_lead',
         changedBy: adminUser,
-        afterState: { customerCode, name: custName, phone: normPhone, isLead: true }
+        afterState: {
+          customerCode,
+          name: custName,
+          phone: normPhone,
+          isLead: true,
+          leadSource: leadAttr.leadSource,
+          quotationDiscussed: leadAttr.quotationDiscussed,
+          quotedAmount: leadAttr.quotedAmount
+        }
       }, client);
 
       return {
@@ -3367,7 +3552,7 @@ async function getLeads({ search = '', limit = 500, offset = 0 } = {}) {
 /**
  * Update Lead Details Workflow
  */
-async function updateLead(leadData, adminUser = 'admin') {
+async function updateLead(leadData, adminUser = 'admin', { scope = null } = {}) {
   const leadId = leadData.id || leadData.customerId || leadData.leadId;
   if (!leadId) {
     return { success: false, error: 'Lead ID is required for update.' };
@@ -3400,6 +3585,15 @@ async function updateLead(leadData, adminUser = 'admin') {
     if (conflict) return conflict;
   } else if (leadData.customerNumber === '' || leadData.phone === '') {
     normPhone = null;
+  }
+
+  const leadAttr = await normalizeLeadAttributionAndQuotation(leadData, {
+    existingLead: customer,
+    scope,
+    leadBuId: customer.business_unit_id || null
+  });
+  if (!leadAttr.valid) {
+    return { success: false, statusCode: leadAttr.statusCode || 400, error: leadAttr.error };
   }
 
   try {
@@ -3441,14 +3635,102 @@ async function updateLead(leadData, adminUser = 'admin') {
       leadNotes: finalNotes,
       interestedService,
       leadStatus: leadStage,
+      leadSource: leadAttr.leadSource,
+      referrerCustomerId: leadAttr.referrerCustomerId,
+      referrerNameSnapshot: leadAttr.referrerNameSnapshot,
+      otherSourceName: leadAttr.otherSourceName,
+      quotationDiscussed: leadAttr.quotationDiscussed,
+      quotedAmount: leadAttr.quotedAmount,
       carMake: carMakeVal,
       carColor: carColorVal
     }, client);
 
-    // 2. Update / Upsert Primary Location
+    // 2. Update / Upsert Primary Location (supports both structured V1 locations[] and legacy address string; optional for leads)
+    const incomingLocs = Array.isArray(leadData.locations)
+      ? leadData.locations.filter((l) => l && (
+          l.addressText || l.address || l.houseUnitDetails || l.house_unit_details || l.locality || l.googleMapsUrl || l.google_maps_url
+        ))
+      : [];
     const rawMapsUrl = (leadData.googleMapsUrl || leadData.mapsUrl || '').toString().trim();
     let primaryLoc = await repos.serviceLocations.findPrimaryByCustomerId(customer.id, client);
-    if (addr || rawMapsUrl) {
+
+    if (incomingLocs.length > 0) {
+      const item = incomingLocs.find((l) => l.isPrimary || l.is_primary) || incomingLocs[0];
+      const hasStructuredSignal = Boolean(
+        item.addressVersion === 'v1' ||
+        item.houseUnitDetails !== undefined || item.house_unit_details !== undefined ||
+        item.locality !== undefined ||
+        item.addressType !== undefined || item.address_type !== undefined
+      );
+      const hasLegacyText = Boolean((item.addressText || item.address || '').trim());
+      const allowLegacyFallback = !hasStructuredSignal && hasLegacyText && item.addressVersion !== 'v1';
+
+      const validation = addressFoundationService.validateStructuredAddress(
+        {
+          ...item,
+          label: item.label || item.locationName || item.name || 'Home',
+          isPrimary: true,
+        },
+        { allowLegacyFallback }
+      );
+      if (!validation.valid) {
+        const err = new Error(validation.message || 'Invalid service address');
+        err.statusCode = 400;
+        throw err;
+      }
+      const vData = validation.data;
+      const aText = vData.addressText;
+      let aHi = (item.addressTextHi || item.addressHi || '').trim() || null;
+      if (!aHi && aText) {
+        try { aHi = await indicService.transliterateAddress(aText); } catch (e) { aHi = aText; }
+      }
+      const mUrl = vData.googleMapsUrl;
+      let lat = vData.latitude;
+      let lng = vData.longitude;
+      if ((lat == null || lng == null || isNaN(lat) || isNaN(lng)) && mUrl) {
+        const coords = extractCoordinates(mUrl);
+        if (coords.latitude != null) {
+          lat = coords.latitude;
+          lng = coords.longitude;
+        }
+      }
+      const locPayload = {
+        label: vData.label,
+        locationName: vData.locationName,
+        addressType: vData.addressType,
+        addressText: aText,
+        addressTextHi: aHi,
+        houseUnitDetails: vData.houseUnitDetails,
+        locality: vData.locality,
+        buildingSociety: vData.buildingSociety,
+        streetRoad: vData.streetRoad,
+        landmark: vData.landmark,
+        gateEntryInstructions: vData.gateEntryInstructions,
+        addressNotes: vData.addressNotes,
+        onsiteContactName: vData.onsiteContactName,
+        onsiteContactMobile: vData.onsiteContactMobile,
+        legacyAddressText: vData.legacyAddressText,
+        needsAddressReview: vData.needsAddressReview,
+        googleMapsUrl: mUrl,
+        latitude: lat,
+        longitude: lng,
+        locationSource: vData.locationSource || (lat != null && lng != null ? 'maps_url' : null),
+        locationVerifiedAt: vData.locationVerifiedAt || (lat != null && lng != null ? new Date().toISOString() : null),
+        parkingDetails: vData.parkingDetails,
+        isPrimary: true,
+      };
+      if (primaryLoc) {
+        primaryLoc = await repos.serviceLocations.updateLocation(primaryLoc.id, locPayload, client);
+      } else {
+        primaryLoc = await repos.serviceLocations.createLocation({
+          customerId: customer.id,
+          cityId: item.cityId || item.city_id || customer.city_id || null,
+          zoneId: item.zoneId || item.zone_id || customer.zone_id || null,
+          isActive: true,
+          ...locPayload,
+        }, client);
+      }
+    } else if (addr || rawMapsUrl) {
       if (primaryLoc) {
         await repos.serviceLocations.updateLocation(primaryLoc.id, {
           addressText: addr || primaryLoc.address_text,
@@ -3528,8 +3810,22 @@ async function updateLead(leadData, adminUser = 'admin') {
         entityId: customer.id,
         action: 'update_lead',
         changedBy: adminUser,
-        beforeState: { name: customer.name, phone: customer.phone, lead_status: customer.lead_status },
-        afterState: { name: rawName, phone: normPhone, lead_status: leadStage }
+        beforeState: {
+          name: customer.name,
+          phone: customer.phone,
+          lead_status: customer.lead_status,
+          lead_source: customer.lead_source || null,
+          quotation_discussed: Boolean(customer.quotation_discussed),
+          quoted_amount: customer.quoted_amount ?? null
+        },
+        afterState: {
+          name: rawName,
+          phone: normPhone,
+          lead_status: leadStage,
+          lead_source: leadAttr.leadSource,
+          quotation_discussed: leadAttr.quotationDiscussed,
+          quoted_amount: leadAttr.quotedAmount
+        }
       }, client);
     } catch (auditErr) {
       console.warn('[Audit] lead update log skipped:', auditErr.message);
@@ -4403,6 +4699,8 @@ module.exports = {
   getLeads,
   lookupPhoneMatch,
   updateLead,
+  normalizeLeadAttributionAndQuotation,
+  omitLeadAttributionFields,
   convertLeadToCustomer,
   addLeadNote,
   assignSpecialJob,

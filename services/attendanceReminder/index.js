@@ -1,9 +1,9 @@
 /**
  * CWP Smart Attendance Reminder Subsystem Entrypoint (STAFF-ATTENDANCE-VOICE-01)
  *
- * Automatically uses durable PostgreSQL store (Migration 091) when configured
- * and ready; falls back to in-memory store ONLY when DB is unconfigured or
- * schema is unavailable, reporting `persistenceMode` honestly.
+ * Wires AttendanceReminderEngine, AttendanceReminderState,
+ * AttendanceReminderDispatcher, and ShiftReminderScheduler to existing
+ * CWP repositories and notification services WITHOUT executing any DDL/DML.
  */
 'use strict';
 
@@ -14,7 +14,6 @@ const defaultJobRunnerService = require('../jobRunnerService');
 const operationalCalendarService = require('../operationalCalendarService');
 const staffAttendanceRepo = require('../../db/repositories/staffAttendanceRepo');
 const { createInMemoryReminderStore } = require('./attendanceReminderState');
-const { createPgReminderStore } = require('./attendanceReminderPgStore');
 const engine = require('./attendanceReminderEngine');
 const { createAttendanceReminderDispatcher } = require('./attendanceReminderDispatcher');
 const { createShiftReminderScheduler } = require('./shiftReminderScheduler');
@@ -134,22 +133,15 @@ function createPgReminderDataProvider({ db = defaultDb } = {}) {
 
 function createAttendanceReminderSubsystem({
   db = defaultDb,
-  stateStore = null,
+  stateStore = createInMemoryReminderStore(),
   staffPushService = defaultStaffPushService,
   realtimeEventService = defaultRealtimeEventService,
   jobRunnerService = defaultJobRunnerService,
   dataProvider = createPgReminderDataProvider({ db }),
   intervalMs = 60 * 1000,
-  pilotStaffIds = process.env.ATTENDANCE_REMINDER_PILOT_STAFF_IDS || null,
 } = {}) {
-  const effectiveStore =
-    stateStore ||
-    (db && typeof db.isConfigured === 'function' && db.isConfigured()
-      ? createPgReminderStore({ db })
-      : createInMemoryReminderStore());
-
   const dispatcher = createAttendanceReminderDispatcher({
-    stateStore: effectiveStore,
+    stateStore,
     staffPushService,
     realtimeEventService,
     recheckEligibility: async ({ staffIdOrCode, operationalDate, now }) => {
@@ -161,30 +153,29 @@ function createAttendanceReminderSubsystem({
 
   const scheduler = createShiftReminderScheduler({
     engine,
-    stateStore: effectiveStore,
+    stateStore,
     dispatcher,
     dataProvider,
-    db,
     realtimeEventService,
     jobRunnerService,
     intervalMs,
-    pilotStaffIds,
   });
 
   async function getStaffAssistantStatus({ staffIdOrCode, now = new Date() }) {
     const operationalDate = operationalCalendarService.formatIstDate(now instanceof Date ? now : new Date(now));
     const pushSchemaReady = await staffPushService.ensureSchema().catch(() => false);
-    const storeReady = typeof effectiveStore.isReady === 'function' ? await effectiveStore.isReady().catch(() => false) : true;
     const ctx = await dataProvider.loadStaffReminderContext({ staffIdOrCode, operationalDate, now }).catch(() => null);
 
     const shift = ctx ? engine.resolveShiftWindow(ctx.schedule, ctx.staff) : { configured: false, reason: 'shift_unconfigured' };
     const morningEval = ctx ? engine.evaluateMorningReminder({ ...ctx, operationalDate, now }) : null;
     const checkoutEval = ctx ? engine.evaluateCheckoutReminder({ ...ctx, operationalDate, now }) : null;
-    const lastReminder = storeReady
-      ? await (ctx
-          ? effectiveStore.getLastReminderForStaff({ staffId: ctx.staff.id, staffCode: ctx.staff.staff_code, operationalDate })
-          : effectiveStore.getLastReminderForStaff({ staffId: staffIdOrCode, operationalDate }))
-      : null;
+    const lastReminder = ctx
+      ? stateStore.getLastReminderForStaff({
+          staffId: ctx.staff.id,
+          staffCode: ctx.staff.staff_code,
+          operationalDate,
+        })
+      : stateStore.getLastReminderForStaff({ staffId: staffIdOrCode, operationalDate });
 
     return {
       operationalDate,
@@ -204,25 +195,23 @@ function createAttendanceReminderSubsystem({
       pushInfrastructure: {
         schemaReady: Boolean(pushSchemaReady),
         schemaPending: !pushSchemaReady,
-        ttlSeconds: 900,
-        reason: pushSchemaReady ? null : 'staff_push_subscriptions migration pending',
+        reason: pushSchemaReady ? null : 'staff_push_subscriptions migration pending owner authorization',
       },
       persistence: {
-        mode: effectiveStore.persistenceMode,
-        ready: Boolean(storeReady),
-        durablePersistencePending: Boolean(effectiveStore.durablePersistencePending || !storeReady),
+        mode: stateStore.persistenceMode,
+        durablePersistencePending: Boolean(stateStore.durablePersistencePending),
       },
       ttsProvider: {
         serverNeuralTtsConfigured: false,
         fallbackMode: 'browser_speech_synthesis',
-        note: 'Zero-cost browser SpeechSynthesis hi-IN female voice detection (D-VOICE-01/D-VOICE-02).',
+        note: 'No approved neural TTS vendor configured; using browser SpeechSynthesis hi-IN female voice detection.',
       },
     };
   }
 
   return {
     engine,
-    stateStore: effectiveStore,
+    stateStore,
     dispatcher,
     scheduler,
     dataProvider,

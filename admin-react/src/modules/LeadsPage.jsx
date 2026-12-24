@@ -2,6 +2,14 @@ import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { restRequest } from '../lib/apiClient';
 import { useAuth } from '../lib/authContext';
+import { CustomerSearchSelector } from '../components/CustomerSearchSelector';
+import {
+  CustomerAddressForm,
+  createEmptyAddressDraft,
+  draftToLocationPayload,
+  locationRecordToDraft,
+  validateAddressDraft,
+} from '../components/CustomerAddressForm';
 import {
   Button,
   Card,
@@ -53,6 +61,25 @@ const STAGE_LABELS = {
   converted: 'Converted',
 };
 
+const LEAD_SOURCE_OPTIONS = [
+  { value: '', label: '— Select Source —' },
+  { value: 'facebook', label: 'Facebook' },
+  { value: 'instagram', label: 'Instagram' },
+  { value: 'google', label: 'Google' },
+  { value: 'justdial', label: 'Justdial' },
+  { value: 'reference', label: 'Reference' },
+  { value: 'other', label: 'Other' },
+];
+
+const LEAD_SOURCE_LABELS = {
+  facebook: 'Facebook',
+  instagram: 'Instagram',
+  google: 'Google',
+  justdial: 'Justdial',
+  reference: 'Reference',
+  other: 'Other',
+};
+
 const EMPTY_LEAD = {
   id: '',
   name: '',
@@ -62,7 +89,35 @@ const EMPTY_LEAD = {
   serviceCategory: 'dcc',
   stage: 'new',
   notes: '',
+  businessUnitId: '',
+  leadSource: '',
+  referenceMode: 'existing',
+  referrerCustomerId: '',
+  referrerNameSnapshot: '',
+  otherSourceName: '',
+  quotationDiscussed: false,
+  quotedAmount: '',
+  includeAddress: false,
+  addressDraft: createEmptyAddressDraft(),
 };
+
+function hasAddressDraftContent(draft) {
+  if (!draft) return false;
+  return Boolean(
+    String(draft.houseUnitDetails || '').trim() ||
+    String(draft.locality || '').trim() ||
+    String(draft.buildingSociety || '').trim() ||
+    String(draft.streetRoad || '').trim() ||
+    String(draft.landmark || '').trim() ||
+    String(draft.gateEntryInstructions || '').trim() ||
+    String(draft.parkingDetails || '').trim() ||
+    String(draft.addressNotes || '').trim() ||
+    String(draft.onsiteContactName || '').trim() ||
+    String(draft.onsiteContactMobile || '').trim() ||
+    String(draft.googleMapsUrl || '').trim() ||
+    (draft.latitude != null && draft.longitude != null)
+  );
+}
 
 export default function LeadsPage() {
   const queryClient = useQueryClient();
@@ -106,13 +161,16 @@ export default function LeadsPage() {
       const cleanPhone = String(data.phone || '').replace(/\D/g, '').slice(-10);
       const isSolar = data.serviceCategory === 'solar_cleaning';
       const parsedPanelCount = isSolar ? parseSolarPanelCount(data.vehicle) : null;
+      const includeStructuredAddr = Boolean(data.includeAddress && hasAddressDraftContent(data.addressDraft));
+      const locationPayload = includeStructuredAddr ? draftToLocationPayload(data.addressDraft) : null;
       const leadData = {
         id: data.id || undefined,
         customerName: data.name.trim(),
         name: data.name.trim(),
         customerNumber: cleanPhone,
         phone: cleanPhone,
-        address: data.address.trim(),
+        address: locationPayload ? locationPayload.addressText : (data.address || '').trim(),
+        ...(locationPayload ? { locations: [locationPayload] } : {}),
         vehicle: data.vehicle.trim(),
         ...(parsedPanelCount ? { panelCount: parsedPanelCount } : {}),
         serviceCategory: data.serviceCategory,
@@ -121,6 +179,24 @@ export default function LeadsPage() {
         leadStatus: data.stage,
         stage: data.stage,
         notes: data.notes.trim(),
+        leadSource: data.leadSource || null,
+        referrerCustomerId:
+          data.leadSource === 'reference' && data.referenceMode === 'existing'
+            ? (data.referrerCustomerId || null)
+            : null,
+        referrerNameSnapshot:
+          data.leadSource === 'reference'
+            ? (data.referrerNameSnapshot.trim() || null)
+            : null,
+        otherSourceName:
+          data.leadSource === 'other'
+            ? (data.otherSourceName.trim() || null)
+            : null,
+        quotationDiscussed: Boolean(data.quotationDiscussed),
+        quotedAmount:
+          data.quotationDiscussed && String(data.quotedAmount ?? '').trim() !== ''
+            ? Number(data.quotedAmount)
+            : null,
       };
       return data.id
         ? restRequest(`/api/v1/crm/leads/${encodeURIComponent(data.id)}`, { method: 'PATCH', body: { leadData } })
@@ -178,13 +254,31 @@ export default function LeadsPage() {
 
   function openCreate() {
     setFormErrors({});
-    setFormState(EMPTY_LEAD);
+    setFormState({ ...EMPTY_LEAD, addressDraft: createEmptyAddressDraft() });
     setFormOpen(true);
   }
 
   function openEdit(l) {
     setFormErrors({});
     const rawStage = String(l.stage || l.leadStatus || 'new').toLowerCase();
+    const src = String(l.leadSource || l.lead_source || '').toLowerCase();
+    const refId = l.referrerCustomerId || l.referrer_customer_id || '';
+    const refName = l.referrerNameSnapshot || l.referrer_name_snapshot || '';
+    const qDiscussed = Boolean(l.quotationDiscussed ?? l.quotation_discussed);
+    const qAmt = l.quotedAmount ?? l.quoted_amount;
+    const primaryLoc = Array.isArray(l.locations) && l.locations.length > 0
+      ? (l.locations.find((loc) => loc.isPrimary || loc.is_primary) || l.locations[0])
+      : null;
+    const hasExistingAddress = Boolean(primaryLoc || String(l.address || '').trim());
+    const addressDraft = primaryLoc
+      ? locationRecordToDraft(primaryLoc)
+      : createEmptyAddressDraft({
+          legacyAddressText: l.address || '',
+          needsAddressReview: Boolean(String(l.address || '').trim()),
+          googleMapsUrl: l.googleMapsUrl || '',
+          latitude: l.latitude ?? null,
+          longitude: l.longitude ?? null,
+        });
     setFormState({
       id: l.id,
       name: l.name || l.customerName || '',
@@ -194,6 +288,16 @@ export default function LeadsPage() {
       serviceCategory: normalizeLeadCategory(l.serviceCategory || l.interestedService),
       stage: rawStage === 'open' ? 'new' : (STAGES.includes(rawStage) ? rawStage : 'new'),
       notes: l.notes || l.leadNotes || '',
+      businessUnitId: l.businessUnitId || l.business_unit_id || '',
+      leadSource: src,
+      referenceMode: src === 'reference' && !refId && refName ? 'manual' : 'existing',
+      referrerCustomerId: refId,
+      referrerNameSnapshot: refName,
+      otherSourceName: l.otherSourceName || l.other_source_name || '',
+      quotationDiscussed: qDiscussed,
+      quotedAmount: qDiscussed && qAmt !== null && qAmt !== undefined ? String(qAmt) : '',
+      includeAddress: hasExistingAddress,
+      addressDraft,
     });
     setFormOpen(true);
   }
@@ -203,6 +307,28 @@ export default function LeadsPage() {
     const errs = {};
     if (!formState.name.trim()) errs.name = 'Name is required.';
     if (String(formState.phone || '').replace(/\D/g, '').length < 10) errs.phone = 'Valid 10-digit phone required.';
+    if (formState.leadSource === 'reference') {
+      if (formState.referenceMode === 'existing' && !formState.referrerCustomerId) {
+        errs.referrerCustomerId = 'Select an existing customer or switch to manual referrer name.';
+      } else if (formState.referenceMode === 'manual' && !formState.referrerNameSnapshot.trim()) {
+        errs.referrerNameSnapshot = 'Referrer name is required.';
+      }
+    }
+    if (formState.leadSource === 'other' && !formState.otherSourceName.trim()) {
+      errs.otherSourceName = 'Please specify the source name.';
+    }
+    if (formState.quotationDiscussed && String(formState.quotedAmount ?? '').trim() !== '') {
+      const amt = Number(formState.quotedAmount);
+      if (!Number.isFinite(amt) || amt < 0) {
+        errs.quotedAmount = 'Quoted amount must be a valid non-negative number.';
+      }
+    }
+    if (formState.includeAddress && hasAddressDraftContent(formState.addressDraft)) {
+      const addrErrs = validateAddressDraft(formState.addressDraft);
+      if (Object.keys(addrErrs).length > 0) {
+        errs.address = addrErrs;
+      }
+    }
     setFormErrors(errs);
     if (Object.keys(errs).length > 0) return;
     saveLeadMutation.mutate(formState);
@@ -213,12 +339,26 @@ export default function LeadsPage() {
       key: 'name',
       label: 'Lead',
       sortable: true,
-      render: (r) => (
-        <div>
-          <div className="font-semibold text-slate-900">{r.name || r.customerName || 'Unnamed'}</div>
-          <div className="text-xs text-slate-500">{r.phone || r.customerNumber || '—'}</div>
-        </div>
-      ),
+      render: (r) => {
+        const src = String(r.leadSource || r.lead_source || '').toLowerCase();
+        const otherName = r.otherSourceName || r.other_source_name || '';
+        const srcLabel = src === 'other' && otherName ? otherName : (LEAD_SOURCE_LABELS[src] || '');
+        return (
+          <div>
+            <div className="font-semibold text-slate-900">{r.name || r.customerName || 'Unnamed'}</div>
+            <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+              <span className="text-xs text-slate-500">{r.phone || r.customerNumber || '—'}</span>
+              {srcLabel && (
+                <StatusBadge
+                  label={srcLabel}
+                  tone={src === 'reference' ? 'info' : 'neutral'}
+                  className="text-[11px] px-2 py-0"
+                />
+              )}
+            </div>
+          </div>
+        );
+      },
     },
     {
       key: 'serviceCategory',
@@ -271,7 +411,9 @@ export default function LeadsPage() {
           {canWriteLeads && (
             <>
               <Button variant="ghost" size="sm" icon="note_add" aria-label={`Add note for ${r.name || 'lead'}`} onClick={() => setNoteTarget(r)} title="Add note" />
-              <Button variant="ghost" size="sm" icon="edit" aria-label={`Edit ${r.name || 'lead'}`} onClick={() => openEdit(r)} title="Edit lead" />
+              <Button variant="secondary" size="sm" icon="edit" aria-label={`Edit ${r.name || 'lead'}`} onClick={() => openEdit(r)} title="Edit lead">
+                Edit
+              </Button>
             </>
           )}
           {canConvertLeads && String(r.stage || r.leadStatus || '').toLowerCase() !== 'converted' && (
@@ -339,7 +481,7 @@ export default function LeadsPage() {
         open={formOpen}
         onClose={() => setFormOpen(false)}
         title={formState.id ? 'Edit Lead' : 'New Lead'}
-        size="md"
+        size={formState.includeAddress ? 'lg' : 'md'}
         footer={
           <>
             <Button variant="secondary" onClick={() => setFormOpen(false)}>Cancel</Button>
@@ -365,12 +507,37 @@ export default function LeadsPage() {
             error={formErrors.phone}
             onChange={(e) => setFormState((s) => ({ ...s, phone: e.target.value }))}
           />
-          <Input
-            label="Address"
-            className="sm:col-span-2"
-            value={formState.address}
-            onChange={(e) => setFormState((s) => ({ ...s, address: e.target.value }))}
-          />
+          <div className="sm:col-span-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3 space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <span className="text-xs font-semibold text-slate-700">Service Address (Optional)</span>
+                <p className="text-[11px] text-slate-500">
+                  Structured to match customer addresses for seamless conversion; not required to save a lead.
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                icon={formState.includeAddress ? 'close' : 'add_location_alt'}
+                onClick={() => setFormState((s) => ({
+                  ...s,
+                  includeAddress: !s.includeAddress,
+                  ...(s.includeAddress ? { address: '', addressDraft: createEmptyAddressDraft() } : {}),
+                }))}
+              >
+                {formState.includeAddress ? 'Skip Address' : 'Add Address'}
+              </Button>
+            </div>
+            {formState.includeAddress && (
+              <CustomerAddressForm
+                value={formState.addressDraft}
+                onChange={(nextDraft) => setFormState((s) => ({ ...s, addressDraft: nextDraft }))}
+                errors={formErrors.address || {}}
+                showErrors={Boolean(formErrors.address)}
+              />
+            )}
+          </div>
           <Select
             label="Service Category"
             value={formState.serviceCategory}
@@ -395,6 +562,123 @@ export default function LeadsPage() {
             value={formState.vehicle}
             onChange={(e) => setFormState((s) => ({ ...s, vehicle: e.target.value }))}
           />
+          <Select
+            label="Lead Source"
+            value={formState.leadSource}
+            onChange={(e) => {
+              const nextSrc = e.target.value;
+              setFormState((s) => ({
+                ...s,
+                leadSource: nextSrc,
+                ...(nextSrc !== 'reference' ? { referrerCustomerId: '', referrerNameSnapshot: '' } : {}),
+                ...(nextSrc !== 'other' ? { otherSourceName: '' } : {}),
+              }));
+            }}
+            options={LEAD_SOURCE_OPTIONS}
+          />
+          <Select
+            label="Quotation Discussed"
+            value={formState.quotationDiscussed ? 'yes' : 'no'}
+            onChange={(e) => {
+              const discussed = e.target.value === 'yes';
+              setFormState((s) => ({
+                ...s,
+                quotationDiscussed: discussed,
+                quotedAmount: discussed ? s.quotedAmount : '',
+              }));
+            }}
+            options={[
+              { value: 'no', label: 'No' },
+              { value: 'yes', label: 'Yes' },
+            ]}
+          />
+          {formState.quotationDiscussed && (
+            <Input
+              label="Quoted Amount (INR)"
+              type="number"
+              min="0"
+              step="0.01"
+              placeholder="e.g. 2500"
+              className="sm:col-span-2"
+              value={formState.quotedAmount}
+              error={formErrors.quotedAmount}
+              onChange={(e) => setFormState((s) => ({ ...s, quotedAmount: e.target.value }))}
+            />
+          )}
+          {formState.leadSource === 'other' && (
+            <Input
+              label="Specify Source"
+              required
+              placeholder="Enter source name..."
+              className="sm:col-span-2"
+              value={formState.otherSourceName}
+              error={formErrors.otherSourceName}
+              onChange={(e) => setFormState((s) => ({ ...s, otherSourceName: e.target.value }))}
+            />
+          )}
+          {formState.leadSource === 'reference' && (
+            <div className="sm:col-span-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-xs font-semibold text-slate-700">Referral Attribution</span>
+                <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setFormState((s) => ({ ...s, referenceMode: 'existing' }))}
+                    className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                      formState.referenceMode === 'existing' ? 'bg-blue-600 text-white' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Existing Customer
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFormState((s) => ({
+                      ...s,
+                      referenceMode: 'manual',
+                      referrerCustomerId: '',
+                    }))}
+                    className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                      formState.referenceMode === 'manual' ? 'bg-blue-600 text-white' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    New Referrer Name
+                  </button>
+                </div>
+              </div>
+              {formState.referenceMode === 'existing' ? (
+                <div className="space-y-1">
+                  <CustomerSearchSelector
+                    label="Referrer Customer"
+                    placeholder="Search customer by name or phone number..."
+                    selectedCustomerId={formState.referrerCustomerId}
+                    selectedCustomer={
+                      formState.referrerCustomerId
+                        ? { id: formState.referrerCustomerId, name: formState.referrerNameSnapshot || formState.referrerCustomerId }
+                        : null
+                    }
+                    businessUnitId={formState.businessUnitId || 'all'}
+                    onSelect={(cust) => setFormState((s) => ({
+                      ...s,
+                      referrerCustomerId: cust ? cust.id : '',
+                      referrerNameSnapshot: cust ? (cust.customerName || cust.name || '') : '',
+                    }))}
+                  />
+                  {formErrors.referrerCustomerId && (
+                    <p role="alert" className="text-xs text-rose-600 font-medium">{formErrors.referrerCustomerId}</p>
+                  )}
+                </div>
+              ) : (
+                <Input
+                  label="Referrer Name"
+                  required
+                  placeholder="Enter referrer's name (no customer record will be created)"
+                  value={formState.referrerNameSnapshot}
+                  error={formErrors.referrerNameSnapshot}
+                  onChange={(e) => setFormState((s) => ({ ...s, referrerNameSnapshot: e.target.value, referrerCustomerId: '' }))}
+                />
+              )}
+            </div>
+          )}
           <Textarea
             label="Notes"
             className="sm:col-span-2"

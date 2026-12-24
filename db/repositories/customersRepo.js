@@ -185,6 +185,11 @@ async function createCustomer({
   leadStage = null,
   leadStatus = null,
   leadSource = null,
+  referrerCustomerId = null,
+  referrerNameSnapshot = null,
+  otherSourceName = null,
+  quotationDiscussed = false,
+  quotedAmount = null,
   leadNotes = null,
   interestedService = null,
   businessUnitId = null,
@@ -241,6 +246,31 @@ async function createCustomer({
     values.push(String(altPhone).trim());
     placeholders.push(`$${values.length}`);
   }
+  if (cols.has('referrer_customer_id') && referrerCustomerId !== undefined && referrerCustomerId !== null && referrerCustomerId !== '') {
+    insertCols.push('referrer_customer_id');
+    values.push(referrerCustomerId);
+    placeholders.push(`$${values.length}`);
+  }
+  if (cols.has('referrer_name_snapshot') && referrerNameSnapshot !== undefined && referrerNameSnapshot !== null && String(referrerNameSnapshot).trim() !== '') {
+    insertCols.push('referrer_name_snapshot');
+    values.push(String(referrerNameSnapshot).trim());
+    placeholders.push(`$${values.length}`);
+  }
+  if (cols.has('other_source_name') && otherSourceName !== undefined && otherSourceName !== null && String(otherSourceName).trim() !== '') {
+    insertCols.push('other_source_name');
+    values.push(String(otherSourceName).trim());
+    placeholders.push(`$${values.length}`);
+  }
+  if (cols.has('quotation_discussed') && quotationDiscussed !== undefined) {
+    insertCols.push('quotation_discussed');
+    values.push(Boolean(quotationDiscussed));
+    placeholders.push(`$${values.length}`);
+  }
+  if (cols.has('quoted_amount') && quotedAmount !== undefined && quotedAmount !== null && quotedAmount !== '') {
+    insertCols.push('quoted_amount');
+    values.push(Number(quotedAmount));
+    placeholders.push(`$${values.length}`);
+  }
 
   const res = await runner.query(
     `INSERT INTO public.customers (${insertCols.join(', ')})
@@ -263,6 +293,11 @@ async function updateCustomer(id, {
   leadStage,
   leadStatus,
   leadSource,
+  referrerCustomerId,
+  referrerNameSnapshot,
+  otherSourceName,
+  quotationDiscussed,
+  quotedAmount,
   leadNotes,
   interestedService,
   businessUnitId,
@@ -317,6 +352,26 @@ async function updateCustomer(id, {
   if (leadSource !== undefined) {
     params.push(leadSource ? String(leadSource).trim() : null);
     updates.push(`lead_source = $${params.length}`);
+  }
+  if (referrerCustomerId !== undefined && cols.has('referrer_customer_id')) {
+    params.push(referrerCustomerId || null);
+    updates.push(`referrer_customer_id = $${params.length}`);
+  }
+  if (referrerNameSnapshot !== undefined && cols.has('referrer_name_snapshot')) {
+    params.push(referrerNameSnapshot ? String(referrerNameSnapshot).trim() : null);
+    updates.push(`referrer_name_snapshot = $${params.length}`);
+  }
+  if (otherSourceName !== undefined && cols.has('other_source_name')) {
+    params.push(otherSourceName ? String(otherSourceName).trim() : null);
+    updates.push(`other_source_name = $${params.length}`);
+  }
+  if (quotationDiscussed !== undefined && cols.has('quotation_discussed')) {
+    params.push(Boolean(quotationDiscussed));
+    updates.push(`quotation_discussed = $${params.length}`);
+  }
+  if (quotedAmount !== undefined && cols.has('quoted_amount')) {
+    params.push(quotedAmount !== null && quotedAmount !== '' ? Number(quotedAmount) : null);
+    updates.push(`quoted_amount = $${params.length}`);
   }
   if (leadNotes !== undefined) {
     const norm = normalizeLeadNotesInput(leadNotes);

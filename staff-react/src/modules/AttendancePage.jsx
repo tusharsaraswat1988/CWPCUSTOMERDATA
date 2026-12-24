@@ -9,6 +9,7 @@ import { useStaffAuth } from '../lib/staffAuthContext';
 import { useI18n } from '../lib/i18n';
 import { useSync } from '../lib/syncEngine';
 import { Button, Card, Dialog, Input, PhotoCaptureField, Select, StatusBadge, useToast } from '../components/ui';
+import { AttendanceAssistantPanel } from '../components/AttendanceAssistantPanel';
 
 export default function AttendancePage() {
   const { staff } = useStaffAuth();
@@ -382,6 +383,20 @@ export default function AttendancePage() {
           </div>
         </Card>
       )}
+
+      <AttendanceAssistantPanel
+        attendanceLabel={
+          isCheckedOut
+            ? pendingCheckout
+              ? t('att.checkedOutPending')
+              : t('att.checkedOut')
+            : isCheckedIn
+            ? pendingCheckin
+              ? t('att.checkedInPending')
+              : t('att.checkedIn')
+            : t('att.notCheckedIn')
+        }
+      />
 
       <Card
         title={t('att.leaveRequestsTitle')}

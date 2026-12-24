@@ -1,22 +1,19 @@
 /**
- * AttendanceReminderDispatcher (Phase 3 Hardened)
+ * AttendanceReminderDispatcher
  *
  * Dispatches eligible attendance reminders via existing infrastructure ONLY:
- * - services/staffPushService.js (Web Push with TTL: 900s per D-VOICE-04)
+ * - services/staffPushService.js (background Web Push system notifications)
  * - services/realtimeEventService.js (foreground Staff PWA SSE channel)
  *
- * Lifecycle (short DB transactions; ZERO locks held across HTTP push calls):
- *   1. Slot expiry guard (slotExpiryAt = slotStart + 10 min).
- *   2. Atomic claim (scheduled -> claimed, or expired-lease recovery).
- *   3. Authoritative pre-dispatch attendance re-verification.
- *   4. External push/SSE dispatch (outside DB tx).
- *   5. Fenced finalize (claimed -> dispatched | delivered | suppressed | failed).
+ * Strict guarantees:
+ * - Re-verifies authoritative attendance state immediately before dispatch.
+ * - Claims unique reminderId atomically in state store before sending.
+ * - Never marks a push as `delivered` unless the push provider explicitly confirms delivery.
+ * - Never claims spoken female Hindi voice played in background push.
  */
 'use strict';
 
 const { buildReminderId } = require('./attendanceReminderState');
-
-const PUSH_TTL_SECONDS = 900; // D-VOICE-04: 15-minute TTL prevents stale backlog bursts
 
 function createAttendanceReminderDispatcher({
   stateStore,
@@ -57,15 +54,6 @@ function createAttendanceReminderDispatcher({
       };
     }
 
-    // Slot expiry check before claiming
-    if (evaluation.slotExpiresAt && Date.parse(evaluation.slotExpiresAt) < Date.now() && !recheckContext?.now) {
-      return {
-        dispatched: false,
-        suppressed: true,
-        reason: 'slot_expired',
-      };
-    }
-
     const reminderId = buildReminderId({
       staffId: evaluation.staffId,
       shiftId: evaluation.shift?.shiftId || 'profile',
@@ -74,8 +62,45 @@ function createAttendanceReminderDispatcher({
       slotKey: evaluation.slotKey,
     });
 
-    // Step 1: Atomic claim (separates scheduled creation from claim; handles lease recovery & shift-change dupes)
-    const claim = await stateStore.claimReminderSlot({
+    // Duplicate prevention check before re-check
+    if (stateStore.hasReminderForKey(reminderId)) {
+      return {
+        dispatched: false,
+        duplicate: true,
+        reminderId,
+        existing: stateStore.getReminder(reminderId),
+      };
+    }
+
+    // Re-verify authoritative state right before dispatch (closes race window when staff checks in/out during scheduling)
+    if (typeof recheckEligibility === 'function' && recheckContext) {
+      const fresh = await recheckEligibility(recheckContext);
+      if (!fresh || !fresh.eligible) {
+        const suppressed = stateStore.recordSuppressed({
+          reminderId,
+          staffId: evaluation.staffId,
+          staffCode: evaluation.staffCode,
+          staffName: evaluation.staffName,
+          businessUnitId: evaluation.businessUnitId,
+          cityId: evaluation.cityId,
+          shiftId: evaluation.shift?.shiftId || 'profile',
+          operationalDate: evaluation.operationalDate,
+          reminderType: evaluation.reminderType,
+          slotKey: evaluation.slotKey,
+          reason: fresh?.reason || 'state_changed_before_dispatch',
+        });
+        return {
+          dispatched: false,
+          suppressed: true,
+          reminderId,
+          reason: suppressed.suppressedReason,
+        };
+      }
+      evaluation = fresh;
+    }
+
+    // Claim idempotency slot before dispatching
+    const claim = stateStore.claimReminder({
       reminderId,
       staffId: evaluation.staffId,
       staffCode: evaluation.staffCode,
@@ -83,13 +108,10 @@ function createAttendanceReminderDispatcher({
       businessUnitId: evaluation.businessUnitId,
       cityId: evaluation.cityId,
       shiftId: evaluation.shift?.shiftId || 'profile',
-      shiftSource: evaluation.shift?.source || 'staff_profile',
       operationalDate: evaluation.operationalDate,
       reminderType: evaluation.reminderType,
       slotKey: evaluation.slotKey,
-      scheduledFor: evaluation.slotStartAt || new Date().toISOString(),
-      // For deterministic clock tests passing custom now, avoid comparing historical slotExpiresAt to wall-clock NOW()
-      slotExpiresAt: recheckContext?.useDeterministicClock ? null : (evaluation.slotExpiresAt || null),
+      message: evaluation.message,
       channel: channels.push && channels.sse ? 'push_and_sse' : channels.push ? 'push' : 'sse',
     });
 
@@ -102,32 +124,6 @@ function createAttendanceReminderDispatcher({
       };
     }
 
-    const claimedRow = claim.record;
-    const claimOwner = claim.claimOwner;
-
-    // Step 2: Re-verify authoritative attendance state right before external HTTP I/O
-    if (typeof recheckEligibility === 'function' && recheckContext) {
-      const fresh = await recheckEligibility(recheckContext);
-      if (!fresh || !fresh.eligible) {
-        const suppressedReason = fresh?.reason || 'state_changed_before_dispatch';
-        const finalized = await stateStore.finalizeReminder({
-          reminderUuid: claimedRow.id,
-          reminderId,
-          claimOwner,
-          status: 'suppressed',
-          suppressedReason,
-        });
-        return {
-          dispatched: false,
-          suppressed: true,
-          reminderId,
-          reason: finalized?.suppressedReason || suppressedReason,
-        };
-      }
-      evaluation = fresh;
-    }
-
-    // Step 3: External I/O (NO DB lock held)
     const payload = buildPushPayload(evaluation, reminderId);
     let sseNotified = 0;
     let pushAttempts = 0;
@@ -136,6 +132,7 @@ function createAttendanceReminderDispatcher({
     let pushError = null;
     let providerConfirmedDelivered = false;
 
+    // 1. Live foreground SSE event (if connected)
     if (channels.sse && realtimeEventService && typeof realtimeEventService.emitStaffEvent === 'function') {
       try {
         sseNotified = realtimeEventService.emitStaffEvent({
@@ -145,10 +142,12 @@ function createAttendanceReminderDispatcher({
           data: payload,
         }) || 0;
       } catch (err) {
+        // Non-fatal; push still proceeds
         pushError = err.message;
       }
     }
 
+    // 2. Background Web Push (via existing staffPushService)
     if (channels.push && staffPushService && typeof staffPushService.sendPushToStaff === 'function') {
       pushAttempts = 1;
       try {
@@ -156,18 +155,16 @@ function createAttendanceReminderDispatcher({
           staffId: evaluation.staffId,
           staffCode: evaluation.staffCode,
           payload,
-          ttlSeconds: PUSH_TTL_SECONDS,
         });
         pushSent = Number(pushRes?.sent || 0);
         pushSchemaPending = Boolean(pushRes?.schemaPending);
-        // Standard Web Push HTTP 201 only confirms push service acceptance, NOT device delivery
+        // Standard Web Push HTTP 201 only indicates push service acceptance, NOT device delivery
         providerConfirmedDelivered = Boolean(pushRes?.deliveryConfirmed === true);
       } catch (err) {
         pushError = err?.message || 'push_dispatch_error';
       }
     }
 
-    // Step 4: Fenced finalize
     const anyChannelReached = sseNotified > 0 || pushSent > 0;
     const finalStatus = providerConfirmedDelivered
       ? 'delivered'
@@ -176,23 +173,23 @@ function createAttendanceReminderDispatcher({
       : pushError && !pushSchemaPending
       ? 'failed'
       : pushSchemaPending
-      ? 'scheduled'
+      ? 'scheduled' // waiting for client poll/SSE or push schema migration
       : 'dispatched';
 
-    const updated = await stateStore.finalizeReminder({
-      reminderUuid: claimedRow.id,
+    const updated = stateStore.updateStatus(
       reminderId,
-      claimOwner,
-      status: finalStatus,
-      pushDispatchAttempts: pushAttempts,
-      pushServiceAcceptedCount: pushSent,
-      pushConfirmedDelivered: providerConfirmedDelivered,
-      pushSchemaPending,
-      sseClientsNotified: sseNotified,
-      dispatchedAt: anyChannelReached ? new Date().toISOString() : null,
-      deliveredAt: providerConfirmedDelivered ? new Date().toISOString() : null,
-      error: pushError,
-    });
+      {
+        status: finalStatus,
+        pushDispatchAttempts: pushAttempts,
+        pushConfirmedDelivered: providerConfirmedDelivered,
+        pushSchemaPending,
+        sseClientsNotified: sseNotified,
+        dispatchedAt: anyChannelReached ? new Date().toISOString() : null,
+        deliveredAt: providerConfirmedDelivered ? new Date().toISOString() : null,
+        error: pushError,
+      },
+      finalStatus
+    );
 
     return {
       dispatched: anyChannelReached,
@@ -201,7 +198,6 @@ function createAttendanceReminderDispatcher({
       pushSent,
       pushAttempts,
       pushSchemaPending,
-      ttlSeconds: PUSH_TTL_SECONDS,
       deliveryConfirmed: providerConfirmedDelivered,
       sseNotified,
       error: pushError,
@@ -211,13 +207,11 @@ function createAttendanceReminderDispatcher({
   }
 
   return {
-    PUSH_TTL_SECONDS,
     buildPushPayload,
     dispatchReminder,
   };
 }
 
 module.exports = {
-  PUSH_TTL_SECONDS,
   createAttendanceReminderDispatcher,
 };

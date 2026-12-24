@@ -1,5 +1,7 @@
 /**
- * Automated Unit & Integration Tests — STAFF-ATTENDANCE-VOICE-01 (Phase 3 Hardened)
+ * Automated Unit & Integration Tests — STAFF-ATTENDANCE-VOICE-01
+ * CWP Smart Attendance Voice Assistant & Reminder Subsystem
+ *
  * Strictly DB-free (in-memory stores & mock providers; zero DDL/DML).
  */
 'use strict';
@@ -10,7 +12,7 @@ const fs = require('fs');
 const path = require('path');
 
 const engine = require('../services/attendanceReminder/attendanceReminderEngine');
-const { createInMemoryReminderStore } = require('../services/attendanceReminder/attendanceReminderState');
+const { createInMemoryReminderStore, buildReminderId } = require('../services/attendanceReminder/attendanceReminderState');
 const { createAttendanceReminderDispatcher } = require('../services/attendanceReminder/attendanceReminderDispatcher');
 const { createShiftReminderScheduler } = require('../services/attendanceReminder/shiftReminderScheduler');
 const { createAttendanceReminderSubsystem } = require('../services/attendanceReminder');
@@ -54,7 +56,7 @@ function makeStaff(overrides = {}) {
 }
 
 function makeRes() {
-  return {
+  const res = {
     statusCode: 200,
     headers: {},
     body: '',
@@ -66,6 +68,7 @@ function makeRes() {
       this.body = chunk ? String(chunk) : '';
     },
   };
+  return res;
 }
 
 function makeReq(method, url, body = null, headers = {}) {
@@ -134,25 +137,36 @@ function makeHarness({ contextsByStaff = {}, pushResult = { sent: 1 }, recheckHo
 }
 
 (async () => {
-  console.log('\n=== STAFF-ATTENDANCE-VOICE-01: Phase 3 Backend & Integration Tests ===\n');
+  console.log('\n=== STAFF-ATTENDANCE-VOICE-01: Backend & Integration Tests ===\n');
 
+  // --- A. MORNING REMINDERS ---
   await test('M-01 First app open with pending check-in announces exact Hindi message with staff name', async () => {
     const staff = makeStaff();
     const h = makeHarness({ contextsByStaff: { [staff.id]: { staff, attendance: null } } });
+    // 2026-12-24 is Thursday (not Wednesday weekly off)
     const res = await h.scheduler.evaluateAndDispatchMorningForStaff({
       staffIdOrCode: staff.id,
       now: istDate('2026-12-24', '09:05'),
     });
     assert.strictEqual(res.shouldAnnounce, true);
-    assert.strictEqual(res.message, 'सुप्रभात रमेश कुमार जी! आज आपके काम का समय शुरू हो गया है। कृपया अपना चेक-इन कर लें।');
+    assert.strictEqual(
+      res.message,
+      'सुप्रभात रमेश कुमार जी! आज आपके काम का समय शुरू हो गया है। कृपया अपना चेक-इन कर लें।'
+    );
     assert.strictEqual(res.isLateOpen, true);
   });
 
   await test('M-02 Second app open on same day is suppressed (cross-device duplicate prevented)', async () => {
     const staff = makeStaff();
     const h = makeHarness({ contextsByStaff: { [staff.id]: { staff, attendance: null } } });
-    const first = await h.scheduler.evaluateAndDispatchMorningForStaff({ staffIdOrCode: staff.id, now: istDate('2026-12-24', '09:00') });
-    const second = await h.scheduler.evaluateAndDispatchMorningForStaff({ staffIdOrCode: staff.id, now: istDate('2026-12-24', '09:30') });
+    const first = await h.scheduler.evaluateAndDispatchMorningForStaff({
+      staffIdOrCode: staff.id,
+      now: istDate('2026-12-24', '09:00'),
+    });
+    const second = await h.scheduler.evaluateAndDispatchMorningForStaff({
+      staffIdOrCode: staff.id,
+      now: istDate('2026-12-24', '09:30'),
+    });
     assert.strictEqual(first.shouldAnnounce, true);
     assert.strictEqual(second.shouldAnnounce, false);
     assert.strictEqual(second.alreadyAnnounced, true);
@@ -162,24 +176,39 @@ function makeHarness({ contextsByStaff = {}, pushResult = { sent: 1 }, recheckHo
   await test('M-03 Already checked in suppresses morning announcement', async () => {
     const staff = makeStaff();
     const h = makeHarness({
-      contextsByStaff: { [staff.id]: { staff, attendance: { checkin_at: istDate('2026-12-24', '08:55').toISOString(), status: 'present' } } },
+      contextsByStaff: {
+        [staff.id]: { staff, attendance: { checkin_at: istDate('2026-12-24', '08:55').toISOString(), status: 'present' } },
+      },
     });
-    const res = await h.scheduler.evaluateAndDispatchMorningForStaff({ staffIdOrCode: staff.id, now: istDate('2026-12-24', '09:10') });
+    const res = await h.scheduler.evaluateAndDispatchMorningForStaff({
+      staffIdOrCode: staff.id,
+      now: istDate('2026-12-24', '09:10'),
+    });
     assert.strictEqual(res.shouldAnnounce, false);
     assert.strictEqual(res.reason, 'already_checked_in');
   });
 
   await test('M-04 Late app open checks attendance before announcing', async () => {
     const staff = makeStaff();
-    const h = makeHarness({ contextsByStaff: { [staff.id]: { staff, attendance: null } } });
-    const res = await h.scheduler.evaluateAndDispatchMorningForStaff({ staffIdOrCode: staff.id, now: istDate('2026-12-24', '13:30') });
+    const h = makeHarness({
+      contextsByStaff: { [staff.id]: { staff, attendance: null } },
+    });
+    const res = await h.scheduler.evaluateAndDispatchMorningForStaff({
+      staffIdOrCode: staff.id,
+      now: istDate('2026-12-24', '13:30'),
+    });
     assert.strictEqual(res.shouldAnnounce, true);
     assert.strictEqual(res.isLateOpen, true);
   });
 
   await test('M-05 Wednesday weekly off suppresses morning announcement (unless substituted)', async () => {
     const staff = makeStaff({ weekly_off: 'Wednesday' });
-    const offRes = engine.evaluateMorningReminder({ staff, attendance: null, now: istDate('2026-12-23', '09:00') });
+    // 2026-12-23 is Wednesday
+    const offRes = engine.evaluateMorningReminder({
+      staff,
+      attendance: null,
+      now: istDate('2026-12-23', '09:00'),
+    });
     assert.strictEqual(offRes.eligible, false);
     assert.strictEqual(offRes.reason, 'weekly_off');
 
@@ -194,41 +223,81 @@ function makeHarness({ contextsByStaff = {}, pushResult = { sent: 1 }, recheckHo
 
   await test('M-06 Holiday closure suppresses morning announcement unless special working day', async () => {
     const staff = makeStaff();
-    const closures = [{ start_date: '2026-12-25', end_date: '2026-12-25', closure_type: 'full_day', reason: 'Christmas', status: 'active', is_special_working_day: false }];
-    assert.strictEqual(engine.evaluateMorningReminder({ staff, closures, now: istDate('2026-12-25', '09:00') }).reason, 'holiday');
-    assert.strictEqual(
-      engine.evaluateMorningReminder({
-        staff,
-        closures: [...closures, { start_date: '2026-12-25', end_date: '2026-12-25', status: 'active', is_special_working_day: true }],
-        now: istDate('2026-12-25', '09:00'),
-      }).eligible,
-      true
-    );
+    const closures = [
+      { start_date: '2026-12-25', end_date: '2026-12-25', closure_type: 'full_day', reason: 'Christmas', status: 'active', is_special_working_day: false },
+    ];
+    const hol = engine.evaluateMorningReminder({
+      staff,
+      closures,
+      now: istDate('2026-12-25', '09:00'),
+    });
+    assert.strictEqual(hol.eligible, false);
+    assert.strictEqual(hol.reason, 'holiday');
+
+    const special = engine.evaluateMorningReminder({
+      staff,
+      closures: [
+        ...closures,
+        { start_date: '2026-12-25', end_date: '2026-12-25', status: 'active', is_special_working_day: true },
+      ],
+      now: istDate('2026-12-25', '09:00'),
+    });
+    assert.strictEqual(special.eligible, true);
   });
 
   await test('M-07 Approved leave suppresses morning announcement', async () => {
     const staff = makeStaff();
-    const res = engine.evaluateMorningReminder({ staff, approvedLeave: { id: 'lv-1', leave_type_code: 'CL', status: 'approved' }, now: istDate('2026-12-24', '09:00') });
+    const res = engine.evaluateMorningReminder({
+      staff,
+      approvedLeave: { id: 'lv-1', leave_type_code: 'CL', status: 'approved' },
+      now: istDate('2026-12-24', '09:00'),
+    });
     assert.strictEqual(res.eligible, false);
     assert.strictEqual(res.reason, 'approved_leave');
   });
 
   await test('M-08 Missing shift configuration never invents 08:00-18:00', async () => {
     const staff = makeStaff({ shift_start_time: null, shift_end_time: null });
-    const res = engine.evaluateMorningReminder({ staff, schedule: null, now: istDate('2026-12-24', '09:00') });
+    const res = engine.evaluateMorningReminder({
+      staff,
+      schedule: null,
+      now: istDate('2026-12-24', '09:00'),
+    });
     assert.strictEqual(res.eligible, false);
     assert.strictEqual(res.reason, 'shift_unconfigured');
   });
 
-  await test('E-01 Checkout schedule: 17:45 pre-15, 18:00 due, 18:15/18:30 overdue, 240-min cap enforced', async () => {
+  // --- B. EVENING CHECKOUT REMINDERS ---
+  await test('E-01 Checkout schedule: 17:45 pre-15, 18:00 due, 18:15/18:30/18:45 overdue', async () => {
     const staff = makeStaff({ shift_start_time: '09:00:00', shift_end_time: '18:00:00' });
     const att = { checkin_at: istDate('2026-12-24', '09:00').toISOString(), checkout_at: null, status: 'present' };
-    assert.strictEqual(engine.evaluateCheckoutReminder({ staff, attendance: att, now: istDate('2026-12-24', '17:44') }).reason, 'before_reminder_window');
-    assert.strictEqual(engine.evaluateCheckoutReminder({ staff, attendance: att, now: istDate('2026-12-24', '17:45') }).reminderType, 'checkout_pre_15');
-    assert.strictEqual(engine.evaluateCheckoutReminder({ staff, attendance: att, now: istDate('2026-12-24', '18:00') }).reminderType, 'checkout_due');
-    assert.strictEqual(engine.evaluateCheckoutReminder({ staff, attendance: att, now: istDate('2026-12-24', '18:15') }).reminderType, 'checkout_overdue');
-    assert.strictEqual(engine.evaluateCheckoutReminder({ staff, attendance: att, now: istDate('2026-12-24', '18:30') }).slotKey, '18:30');
-    assert.strictEqual(engine.evaluateCheckoutReminder({ staff, attendance: att, now: istDate('2026-12-24', '22:30') }).reason, 'max_reminder_window_exceeded');
+
+    const r1744 = engine.evaluateCheckoutReminder({ staff, attendance: att, now: istDate('2026-12-24', '17:44') });
+    assert.strictEqual(r1744.eligible, false);
+    assert.strictEqual(r1744.reason, 'before_reminder_window');
+
+    const r1745 = engine.evaluateCheckoutReminder({ staff, attendance: att, now: istDate('2026-12-24', '17:45') });
+    assert.strictEqual(r1745.eligible, true);
+    assert.strictEqual(r1745.reminderType, 'checkout_pre_15');
+    assert.strictEqual(r1745.slotKey, '17:45');
+
+    const r1800 = engine.evaluateCheckoutReminder({ staff, attendance: att, now: istDate('2026-12-24', '18:00') });
+    assert.strictEqual(r1800.eligible, true);
+    assert.strictEqual(r1800.reminderType, 'checkout_due');
+    assert.strictEqual(r1800.message, 'रमेश कुमार जी, आपका चेक-आउट समय हो गया है। कृपया अपना चेक-आउट पूरा कर लें।');
+
+    const r1815 = engine.evaluateCheckoutReminder({ staff, attendance: att, now: istDate('2026-12-24', '18:15') });
+    assert.strictEqual(r1815.eligible, true);
+    assert.strictEqual(r1815.reminderType, 'checkout_overdue');
+    assert.strictEqual(r1815.slotKey, '18:15');
+
+    const r1830 = engine.evaluateCheckoutReminder({ staff, attendance: att, now: istDate('2026-12-24', '18:30') });
+    assert.strictEqual(r1830.eligible, true);
+    assert.strictEqual(r1830.slotKey, '18:30');
+
+    const r2230 = engine.evaluateCheckoutReminder({ staff, attendance: att, now: istDate('2026-12-24', '22:30') });
+    assert.strictEqual(r2230.eligible, false);
+    assert.strictEqual(r2230.reason, 'max_reminder_window_exceeded');
   });
 
   await test('E-02 Checkout completed between reminders suppresses future reminders & records metric', async () => {
@@ -237,31 +306,59 @@ function makeHarness({ contextsByStaff = {}, pushResult = { sent: 1 }, recheckHo
     const h = makeHarness({
       contextsByStaff: () => ({
         staff,
-        attendance: { checkin_at: istDate('2026-12-24', '09:00').toISOString(), checkout_at: checkedOut ? istDate('2026-12-24', '18:05').toISOString() : null, status: 'present' },
+        attendance: {
+          checkin_at: istDate('2026-12-24', '09:00').toISOString(),
+          checkout_at: checkedOut ? istDate('2026-12-24', '18:05').toISOString() : null,
+          status: 'present',
+        },
       }),
     });
-    const due = await h.scheduler.evaluateAndDispatchCheckoutForStaff({ staffIdOrCode: staff.id, operationalDate: '2026-12-24', now: istDate('2026-12-24', '18:00'), useDeterministicClock: true });
+
+    const due = await h.scheduler.evaluateAndDispatchCheckoutForStaff({
+      staffIdOrCode: staff.id,
+      operationalDate: '2026-12-24',
+      now: istDate('2026-12-24', '18:00'),
+    });
     assert.strictEqual(due.dispatched, true);
-    assert.strictEqual(due.ttlSeconds, 900);
 
     checkedOut = true;
-    const cancelRes = await h.scheduler.cancelRemindersOnCheckout({ staffId: staff.id, staffCode: staff.staff_code, operationalDate: '2026-12-24' });
+    const cancelRes = h.scheduler.cancelRemindersOnCheckout({
+      staffId: staff.id,
+      staffCode: staff.staff_code,
+      operationalDate: '2026-12-24',
+    });
     assert.strictEqual(cancelRes.hadCheckoutReminder, true);
     assert.ok(h.sseEvents.some((e) => e.type === 'ATTENDANCE_REMINDER_CANCELLED'));
 
-    const next = await h.scheduler.evaluateAndDispatchCheckoutForStaff({ staffIdOrCode: staff.id, operationalDate: '2026-12-24', now: istDate('2026-12-24', '18:15'), useDeterministicClock: true });
+    const next = await h.scheduler.evaluateAndDispatchCheckoutForStaff({
+      staffIdOrCode: staff.id,
+      operationalDate: '2026-12-24',
+      now: istDate('2026-12-24', '18:15'),
+    });
     assert.strictEqual(next.dispatched, false);
     assert.strictEqual(next.reason, 'checkout_completed');
-    assert.strictEqual(h.stateStore.getMetrics({ operationalDate: '2026-12-24' }).checkoutCompletedAfterReminder, 1);
+
+    const metrics = h.stateStore.getMetrics({ operationalDate: '2026-12-24' });
+    assert.strictEqual(metrics.checkoutCompletedAfterReminder, 1);
   });
 
   await test('E-03 Checkout during dispatch race condition is suppressed before sending push', async () => {
     const staff = makeStaff();
     const h = makeHarness({
-      contextsByStaff: { [staff.id]: { staff, attendance: { checkin_at: istDate('2026-12-24', '09:00').toISOString(), checkout_at: null, status: 'present' } } },
+      contextsByStaff: {
+        [staff.id]: {
+          staff,
+          attendance: { checkin_at: istDate('2026-12-24', '09:00').toISOString(), checkout_at: null, status: 'present' },
+        },
+      },
       recheckHook: async () => ({ eligible: false, reason: 'checkout_completed' }),
     });
-    const res = await h.scheduler.evaluateAndDispatchCheckoutForStaff({ staffIdOrCode: staff.id, operationalDate: '2026-12-24', now: istDate('2026-12-24', '18:00'), useDeterministicClock: true });
+
+    const res = await h.scheduler.evaluateAndDispatchCheckoutForStaff({
+      staffIdOrCode: staff.id,
+      operationalDate: '2026-12-24',
+      now: istDate('2026-12-24', '18:00'),
+    });
     assert.strictEqual(res.dispatched, false);
     assert.strictEqual(res.suppressed, true);
     assert.strictEqual(res.reason, 'checkout_completed');
@@ -271,10 +368,15 @@ function makeHarness({ contextsByStaff = {}, pushResult = { sent: 1 }, recheckHo
   await test('E-04 Duplicate scheduler execution never double-dispatches same 15-min slot', async () => {
     const staff = makeStaff();
     const h = makeHarness({
-      contextsByStaff: { [staff.id]: { staff, attendance: { checkin_at: istDate('2026-12-24', '09:00').toISOString(), checkout_at: null, status: 'present' } } },
+      contextsByStaff: {
+        [staff.id]: {
+          staff,
+          attendance: { checkin_at: istDate('2026-12-24', '09:00').toISOString(), checkout_at: null, status: 'present' },
+        },
+      },
     });
-    const run1 = await h.scheduler.runCycle({ now: istDate('2026-12-24', '18:00'), useDeterministicClock: true });
-    const run2 = await h.scheduler.runCycle({ now: istDate('2026-12-24', '18:02'), useDeterministicClock: true });
+    const run1 = await h.scheduler.runCycle({ now: istDate('2026-12-24', '18:00') });
+    const run2 = await h.scheduler.runCycle({ now: istDate('2026-12-24', '18:02') });
     assert.strictEqual(run1.dispatched, 1);
     assert.strictEqual(run2.dispatched, 0);
     assert.strictEqual(run2.duplicates, 1);
@@ -284,18 +386,41 @@ function makeHarness({ contextsByStaff = {}, pushResult = { sent: 1 }, recheckHo
   await test('E-05 Shift modification is honored dynamically', async () => {
     const staff = makeStaff({ shift_start_time: '08:00:00', shift_end_time: '16:00:00' });
     const att = { checkin_at: istDate('2026-12-24', '08:00').toISOString(), checkout_at: null, status: 'present' };
-    assert.strictEqual(engine.evaluateCheckoutReminder({ staff, attendance: att, now: istDate('2026-12-24', '15:45') }).reminderType, 'checkout_pre_15');
-    assert.strictEqual(engine.evaluateCheckoutReminder({ staff: { ...staff, shift_end_time: '17:00:00' }, attendance: att, now: istDate('2026-12-24', '15:45') }).reason, 'before_reminder_window');
+    const orig = engine.evaluateCheckoutReminder({ staff, attendance: att, now: istDate('2026-12-24', '15:45') });
+    assert.strictEqual(orig.eligible, true);
+    assert.strictEqual(orig.reminderType, 'checkout_pre_15');
+
+    const shifted = engine.evaluateCheckoutReminder({
+      staff: { ...staff, shift_end_time: '17:00:00' },
+      attendance: att,
+      now: istDate('2026-12-24', '15:45'),
+    });
+    assert.strictEqual(shifted.eligible, false);
+    assert.strictEqual(shifted.reason, 'before_reminder_window');
   });
 
-  await test('E-06 Cross-midnight shift (22:00 -> 06:00) schedules +1d_05:45 and +1d_06:00', async () => {
+  await test('E-06 Cross-midnight shift (22:00 -> 06:00) schedules 05:45 and 06:00 on next day', async () => {
     const staff = makeStaff({ shift_start_time: '22:00:00', shift_end_time: '06:00:00' });
     const att = { checkin_at: istDate('2026-12-24', '22:00').toISOString(), checkout_at: null, status: 'present' };
-    const r0545 = engine.evaluateCheckoutReminder({ staff, attendance: att, operationalDate: '2026-12-24', now: istDate('2026-12-25', '05:45') });
+
+    const r0545 = engine.evaluateCheckoutReminder({
+      staff,
+      attendance: att,
+      operationalDate: '2026-12-24',
+      now: istDate('2026-12-25', '05:45'),
+    });
     assert.strictEqual(r0545.eligible, true);
+    assert.strictEqual(r0545.reminderType, 'checkout_pre_15');
     assert.strictEqual(r0545.slotKey, '+1d_05:45');
-    const r0600 = engine.evaluateCheckoutReminder({ staff, attendance: att, operationalDate: '2026-12-24', now: istDate('2026-12-25', '06:00') });
+
+    const r0600 = engine.evaluateCheckoutReminder({
+      staff,
+      attendance: att,
+      operationalDate: '2026-12-24',
+      now: istDate('2026-12-25', '06:00'),
+    });
     assert.strictEqual(r0600.eligible, true);
+    assert.strictEqual(r0600.reminderType, 'checkout_due');
     assert.strictEqual(r0600.slotKey, '+1d_06:00');
   });
 
@@ -303,55 +428,57 @@ function makeHarness({ contextsByStaff = {}, pushResult = { sent: 1 }, recheckHo
     const staff = makeStaff();
     const res = engine.evaluateCheckoutReminder({
       staff,
-      attendance: { checkin_at: istDate('2026-12-24', '09:00').toISOString(), checkout_at: null, status: 'present', verification_status: 'overridden' },
+      attendance: {
+        checkin_at: istDate('2026-12-24', '09:00').toISOString(),
+        checkout_at: null,
+        status: 'present',
+        verification_status: 'overridden',
+      },
       now: istDate('2026-12-24', '18:00'),
     });
     assert.strictEqual(res.eligible, false);
     assert.strictEqual(res.reason, 'admin_override');
   });
 
-  await test('H-01 Slot expiry guard skips missed ticks past slotStart + 10 min', async () => {
-    const staff = makeStaff();
-    const att = { checkin_at: istDate('2026-12-24', '09:00').toISOString(), checkout_at: null, status: 'present' };
-    assert.strictEqual(engine.evaluateCheckoutReminder({ staff, attendance: att, now: istDate('2026-12-24', '18:10') }).eligible, true);
-    assert.strictEqual(engine.evaluateCheckoutReminder({ staff, attendance: att, now: istDate('2026-12-24', '18:11') }).reason, 'slot_expired');
-  });
-
-  await test('H-02 Pilot allowlist restricts scheduler cycle strictly to approved staff IDs', async () => {
-    const s1 = makeStaff({ id: 'pilot-1', staff_code: 'P1', name: 'Pilot 1' });
-    const s2 = makeStaff({ id: 'other-2', staff_code: 'O2', name: 'Other 2' });
-    const att = { checkin_at: istDate('2026-12-24', '09:00').toISOString(), checkout_at: null, status: 'present' };
-    const h = makeHarness({ contextsByStaff: { 'pilot-1': { staff: s1, attendance: att }, 'other-2': { staff: s2, attendance: att } } });
-    const pilotSched = createShiftReminderScheduler({ engine, stateStore: h.stateStore, dispatcher: h.dispatcher, dataProvider: h.dataProvider, pilotStaffIds: 'pilot-1' });
-    const res = await pilotSched.runCycle({ now: istDate('2026-12-24', '18:00'), useDeterministicClock: true });
-    assert.strictEqual(res.pilotRestricted, true);
-    assert.strictEqual(res.checkedStaff, 1);
-    assert.strictEqual(res.dispatched, 1);
-    assert.strictEqual(h.pushes[0].staffId, 'pilot-1');
-    assert.strictEqual(h.pushes[0].ttlSeconds, 900);
-  });
-
-  await test('P-01 Dispatched push uses TTL=900 and is NEVER marked delivered without provider confirmation', async () => {
+  // --- C. PUSH & DELIVERY SEMANTICS ---
+  await test('P-01 Dispatched push is NEVER marked delivered without provider confirmation', async () => {
     const staff = makeStaff();
     const h = makeHarness({
-      contextsByStaff: { [staff.id]: { staff, attendance: { checkin_at: istDate('2026-12-24', '09:00').toISOString(), checkout_at: null, status: 'present' } } },
-      pushResult: { sent: 1 },
+      contextsByStaff: {
+        [staff.id]: {
+          staff,
+          attendance: { checkin_at: istDate('2026-12-24', '09:00').toISOString(), checkout_at: null, status: 'present' },
+        },
+      },
+      pushResult: { sent: 1 }, // HTTP 201 only, no deliveryConfirmed
     });
-    const res = await h.scheduler.evaluateAndDispatchCheckoutForStaff({ staffIdOrCode: staff.id, operationalDate: '2026-12-24', now: istDate('2026-12-24', '18:00'), useDeterministicClock: true });
+    const res = await h.scheduler.evaluateAndDispatchCheckoutForStaff({
+      staffIdOrCode: staff.id,
+      operationalDate: '2026-12-24',
+      now: istDate('2026-12-24', '18:00'),
+    });
     assert.strictEqual(res.status, 'dispatched');
-    assert.strictEqual(res.ttlSeconds, 900);
     assert.strictEqual(res.deliveryConfirmed, false);
     assert.strictEqual(res.payload.voicePlayed, false);
-    assert.strictEqual(h.pushes[0].ttlSeconds, 900);
+    assert.strictEqual(h.stateStore.getMetrics({ operationalDate: '2026-12-24' }).confirmedDeliveries, 0);
   });
 
-  await test('P-02 schemaPending push degrades cleanly without claiming delivery', async () => {
+  await test('P-02 schemaPending push degrades cleanly without claiming delivery or failing loudly', async () => {
     const staff = makeStaff();
     const h = makeHarness({
-      contextsByStaff: { [staff.id]: { staff, attendance: { checkin_at: istDate('2026-12-24', '09:00').toISOString(), checkout_at: null, status: 'present' } } },
+      contextsByStaff: {
+        [staff.id]: {
+          staff,
+          attendance: { checkin_at: istDate('2026-12-24', '09:00').toISOString(), checkout_at: null, status: 'present' },
+        },
+      },
       pushResult: { sent: 0, schemaPending: true },
     });
-    const res = await h.scheduler.evaluateAndDispatchCheckoutForStaff({ staffIdOrCode: staff.id, operationalDate: '2026-12-24', now: istDate('2026-12-24', '18:00'), useDeterministicClock: true });
+    const res = await h.scheduler.evaluateAndDispatchCheckoutForStaff({
+      staffIdOrCode: staff.id,
+      operationalDate: '2026-12-24',
+      now: istDate('2026-12-24', '18:00'),
+    });
     assert.strictEqual(res.pushSchemaPending, true);
     assert.strictEqual(res.deliveryConfirmed, false);
   });
@@ -365,8 +492,16 @@ function makeHarness({ contextsByStaff = {}, pushResult = { sent: 1 }, recheckHo
       self: {
         location: { origin: 'https://cwp.example' },
         addEventListener: (ev, fn) => { listeners[ev] = fn; },
-        registration: { showNotification: async (title, opts) => { shownNotif = { title, opts }; } },
-        clients: { matchAll: async () => [], openWindow: async (u) => { openedUrl = u; }, claim: async () => {} },
+        registration: {
+          showNotification: async (title, opts) => {
+            shownNotif = { title, opts };
+          },
+        },
+        clients: {
+          matchAll: async () => [],
+          openWindow: async (u) => { openedUrl = u; },
+          claim: async () => {},
+        },
         skipWaiting: () => {},
       },
       caches: { open: async () => ({}), keys: async () => [], delete: async () => {} },
@@ -379,21 +514,47 @@ function makeHarness({ contextsByStaff = {}, pushResult = { sent: 1 }, recheckHo
 
     let waitPromise = null;
     listeners.push({
-      data: { json: () => ({ category: 'attendance_reminder', title: 'CWP', body: 'रमेश जी', reminderId: 'r-1', reminderType: 'checkout_due', url: 'https://evil.example/phish' }) },
+      data: {
+        json: () => ({
+          category: 'attendance_reminder',
+          title: 'CWP चेक-आउट अनुस्मारक',
+          body: 'रमेश जी, चेक-आउट करें।',
+          reminderId: 'r-1',
+          reminderType: 'checkout_due',
+          url: 'https://evil.example/phish',
+        }),
+      },
       waitUntil: (p) => { waitPromise = p; },
     });
     await waitPromise;
-    assert.strictEqual(shownNotif.opts.data.url, '/staff/attendance');
-    listeners.notificationclick({ notification: { close: () => {}, data: shownNotif.opts.data }, waitUntil: (p) => { waitPromise = p; } });
+    assert.ok(shownNotif, 'Notification must be displayed');
+    assert.strictEqual(shownNotif.opts.data.url, '/staff/attendance', 'External URL must be rejected in favor of /staff/attendance');
+
+    listeners.notificationclick({
+      notification: { close: () => {}, data: shownNotif.opts.data },
+      waitUntil: (p) => { waitPromise = p; },
+    });
     await waitPromise;
     assert.strictEqual(openedUrl, '/staff/attendance');
   });
 
+  // --- D. API AUTHORIZATION & IDOR ---
   await test('API-01 Acknowledge rejects cross-staff IDOR with 403', async () => {
     const staffA = makeStaff({ id: 'staff-a', staff_code: 'STF-A', name: 'Staff A' });
     const h = makeHarness({ contextsByStaff: { [staffA.id]: { staff: staffA, attendance: null } } });
-    const subsystem = createAttendanceReminderSubsystem({ db: { isConfigured: () => false }, stateStore: h.stateStore, staffPushService: h.staffPushService, realtimeEventService: h.realtimeEventService, dataProvider: h.dataProvider });
-    const issued = await subsystem.scheduler.evaluateAndDispatchMorningForStaff({ staffIdOrCode: staffA.id, now: istDate('2026-12-24', '09:00') });
+    const subsystem = createAttendanceReminderSubsystem({
+      db: { isConfigured: () => false },
+      stateStore: h.stateStore,
+      staffPushService: h.staffPushService,
+      realtimeEventService: h.realtimeEventService,
+      dataProvider: h.dataProvider,
+    });
+    const issued = await subsystem.scheduler.evaluateAndDispatchMorningForStaff({
+      staffIdOrCode: staffA.id,
+      now: istDate('2026-12-24', '09:00'),
+    });
+    assert.strictEqual(issued.shouldAnnounce, true);
+
     const res = makeRes();
     await handleWorkforceRoute({
       method: 'POST',
@@ -401,27 +562,42 @@ function makeHarness({ contextsByStaff = {}, pushResult = { sent: 1 }, recheckHo
       query: new URLSearchParams(),
       req: makeReq('POST', '/me/attendance-reminders/acknowledge', { reminderId: issued.reminderId }),
       res,
-      authContext: { actor: { staffId: 'staff-b', staffCode: 'STF-B', role: 'cleaner' }, scope: { role: 'cleaner', staffId: 'staff-b', isSuperadmin: false, permissions: new Set(['ops.attendance.self']) } },
+      authContext: {
+        actor: { staffId: 'staff-b', staffCode: 'STF-B', role: 'cleaner' },
+        scope: { role: 'cleaner', staffId: 'staff-b', isSuperadmin: false, permissions: new Set(['ops.attendance.self']) },
+      },
       deps: { attendanceReminderSubsystem: subsystem, staffPushService: h.staffPushService },
     });
     assert.strictEqual(res.statusCode, 403);
   });
 
-  await test('API-02 Admin metrics endpoint denies cleaner role and returns metrics without payroll data', async () => {
+  await test('API-02 Admin metrics endpoint denies cleaner role and returns metrics for admin without payroll data', async () => {
     const h = makeHarness({ contextsByStaff: {} });
-    const subsystem = createAttendanceReminderSubsystem({ db: { isConfigured: () => false }, stateStore: h.stateStore, staffPushService: h.staffPushService, realtimeEventService: h.realtimeEventService, dataProvider: h.dataProvider });
+    const subsystem = createAttendanceReminderSubsystem({
+      db: { isConfigured: () => false },
+      stateStore: h.stateStore,
+      staffPushService: h.staffPushService,
+      realtimeEventService: h.realtimeEventService,
+      dataProvider: h.dataProvider,
+    });
+
     await assert.rejects(
-      () => handleWorkforceRoute({
-        method: 'GET',
-        subPath: '/attendance-reminders/metrics',
-        query: new URLSearchParams('date=2026-12-24'),
-        req: makeReq('GET', '/attendance-reminders/metrics?date=2026-12-24'),
-        res: makeRes(),
-        authContext: { actor: { staffId: 'staff-b', role: 'cleaner' }, scope: { role: 'cleaner', staffId: 'staff-b', isSuperadmin: false, permissions: new Set(['ops.attendance.self']) } },
-        deps: { attendanceReminderSubsystem: subsystem, staffPushService: h.staffPushService },
-      }),
+      () =>
+        handleWorkforceRoute({
+          method: 'GET',
+          subPath: '/attendance-reminders/metrics',
+          query: new URLSearchParams('date=2026-12-24'),
+          req: makeReq('GET', '/attendance-reminders/metrics?date=2026-12-24'),
+          res: makeRes(),
+          authContext: {
+            actor: { staffId: 'staff-b', role: 'cleaner' },
+            scope: { role: 'cleaner', staffId: 'staff-b', isSuperadmin: false, permissions: new Set(['ops.attendance.self']) },
+          },
+          deps: { attendanceReminderSubsystem: subsystem, staffPushService: h.staffPushService },
+        }),
       (err) => err.statusCode === 403
     );
+
     const adminRes = makeRes();
     await handleWorkforceRoute({
       method: 'GET',
@@ -429,12 +605,16 @@ function makeHarness({ contextsByStaff = {}, pushResult = { sent: 1 }, recheckHo
       query: new URLSearchParams('date=2026-12-24'),
       req: makeReq('GET', '/attendance-reminders/metrics?date=2026-12-24'),
       res: adminRes,
-      authContext: { actor: { username: 'admin', role: 'superadmin' }, scope: { role: 'superadmin', username: 'admin', isSuperadmin: true, permissions: new Set(['*']) } },
+      authContext: {
+        actor: { username: 'admin', role: 'superadmin' },
+        scope: { role: 'superadmin', username: 'admin', isSuperadmin: true, permissions: new Set(['*']) },
+      },
       deps: { attendanceReminderSubsystem: subsystem, staffPushService: h.staffPushService },
     });
     assert.strictEqual(adminRes.statusCode, 200);
     const body = JSON.parse(adminRes.body);
     assert.strictEqual(body.success, true);
+    assert.strictEqual(body.data.durablePersistencePending, true);
     assert.strictEqual('salary' in body.data, false);
     assert.strictEqual(body.data.pushSchemaReady, false);
   });

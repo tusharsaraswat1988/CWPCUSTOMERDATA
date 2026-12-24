@@ -28,9 +28,8 @@ const DAY_NAME_TO_DOW = Object.freeze({
   saturday: 6, sat: 6,
 });
 
-const DEFAULT_MAX_CHECKOUT_OVERDUE_MINUTES = 240; // 4h safety cap to prevent infinite reminder loops (D-VOICE-03)
+const DEFAULT_MAX_CHECKOUT_OVERDUE_MINUTES = 240; // 4h safety cap to prevent infinite reminder loops
 const REMINDER_INTERVAL_MINUTES = 15;
-const SLOT_EXPIRY_MINUTES = 10; // slotExpiryAt = slotStart + 10 min (prevents stale late dispatches)
 
 function toIstDateAndMinutes(now = new Date()) {
   const d = now instanceof Date ? now : new Date(now);
@@ -359,22 +358,7 @@ function evaluateCheckoutReminder({
   const offsetFromFirst = relMinutes - firstReminderMin;
   const slotIndex = Math.floor(offsetFromFirst / REMINDER_INTERVAL_MINUTES);
   const slotMinutes = firstReminderMin + slotIndex * REMINDER_INTERVAL_MINUTES;
-  const slotStartUtcMs = opStartUtcMs + slotMinutes * 60000;
-  const slotExpiryUtcMs = slotStartUtcMs + SLOT_EXPIRY_MINUTES * 60000;
   const slotKey = `${slotMinutes >= 1440 ? '+1d_' : ''}${formatMinutesHHMM(slotMinutes)}`;
-
-  // Slot expiry guard (prevents missed-tick backlog storms and stale late alerts)
-  if (ist.timestampMs > slotExpiryUtcMs) {
-    return {
-      eligible: false,
-      operationalDate: opDate,
-      shift,
-      slotKey,
-      slotStartAt: new Date(slotStartUtcMs).toISOString(),
-      slotExpiresAt: new Date(slotExpiryUtcMs).toISOString(),
-      reason: 'slot_expired',
-    };
-  }
 
   let reminderType = 'checkout_overdue';
   if (slotMinutes === firstReminderMin) {
@@ -390,8 +374,6 @@ function evaluateCheckoutReminder({
     slotKey,
     slotMinutes,
     slotTime: formatMinutesHHMM(slotMinutes),
-    slotStartAt: new Date(slotStartUtcMs).toISOString(),
-    slotExpiresAt: new Date(slotExpiryUtcMs).toISOString(),
     shift,
     staffId: staff.id || staff.staffId,
     staffCode: staff.staff_code || staff.staffCode || null,
@@ -427,7 +409,6 @@ function buildCheckoutScheduleSlots({ shift, maxOverdueMinutes = DEFAULT_MAX_CHE
 
 module.exports = {
   REMINDER_INTERVAL_MINUTES,
-  SLOT_EXPIRY_MINUTES,
   DEFAULT_MAX_CHECKOUT_OVERDUE_MINUTES,
   toIstDateAndMinutes,
   formatMinutesHHMM,

@@ -169,7 +169,7 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
       return sendError(res, 'reminderId is required', 400, 'VALIDATION_ERROR');
     }
     const reminderSubsystem = deps.attendanceReminderSubsystem || require('../../services/attendanceReminder').getDefaultAttendanceReminderSubsystem();
-    const ack = await reminderSubsystem.scheduler.acknowledgeReminder({
+    const ack = reminderSubsystem.scheduler.acknowledgeReminder({
       staffId,
       staffCode,
       reminderId: String(body.reminderId),
@@ -188,7 +188,7 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     const operationalDate = (query && query.get('date')) || operationalCalendarService.formatIstDate();
     const reminderSubsystem = deps.attendanceReminderSubsystem || require('../../services/attendanceReminder').getDefaultAttendanceReminderSubsystem();
     const pushSchemaReady = await (deps.staffPushService || require('../../services/staffPushService')).ensureSchema().catch(() => false);
-    const metrics = await reminderSubsystem.stateStore.getMetrics({
+    const metrics = reminderSubsystem.stateStore.getMetrics({
       operationalDate,
       businessUnitIds: scope.isSuperadmin ? null : Array.from(scope.businessUnitIds || []),
       cityIds: scope.isSuperadmin ? null : Array.from(scope.cityIds || []),
@@ -545,11 +545,11 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
       });
       try {
         const reminderSubsystem = deps.attendanceReminderSubsystem || require('../../services/attendanceReminder').getDefaultAttendanceReminderSubsystem();
-        Promise.resolve(reminderSubsystem.scheduler.cancelRemindersOnCheckout({
+        reminderSubsystem.scheduler.cancelRemindersOnCheckout({
           staffId: authContext.actor.staffId || staffId,
           staffCode: authContext.actor.staffCode || scope.staffId || null,
           operationalDate: result?.todayDate || operationalCalendarService.formatIstDate(),
-        })).catch(() => {});
+        });
       } catch (_) {}
       return sendSuccess(res, result);
     }
@@ -580,22 +580,22 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
         });
         try {
           const reminderSubsystem = deps.attendanceReminderSubsystem || require('../../services/attendanceReminder').getDefaultAttendanceReminderSubsystem();
-          Promise.resolve(reminderSubsystem.scheduler.cancelRemindersOnCheckout({
+          reminderSubsystem.scheduler.cancelRemindersOnCheckout({
             staffId: authContext.actor.staffId || staffId,
             staffCode: authContext.actor.staffCode || scope.staffId || null,
             operationalDate: attendanceDate,
-          })).catch(() => {});
+          });
         } catch (_) {}
         return sendSuccess(res, { attendance: out.data, idempotentReplay: out.replayed, persistenceMode: 'postgresql' });
       }
       const record = await execPg();
       try {
         const reminderSubsystem = deps.attendanceReminderSubsystem || require('../../services/attendanceReminder').getDefaultAttendanceReminderSubsystem();
-        Promise.resolve(reminderSubsystem.scheduler.cancelRemindersOnCheckout({
+        reminderSubsystem.scheduler.cancelRemindersOnCheckout({
           staffId: authContext.actor.staffId || staffId,
           staffCode: authContext.actor.staffCode || scope.staffId || null,
           operationalDate: attendanceDate,
-        })).catch(() => {});
+        });
       } catch (_) {}
       return sendSuccess(res, { attendance: record, persistenceMode: 'postgresql' });
     }
@@ -608,11 +608,11 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     });
     try {
       const reminderSubsystem = deps.attendanceReminderSubsystem || require('../../services/attendanceReminder').getDefaultAttendanceReminderSubsystem();
-      Promise.resolve(reminderSubsystem.scheduler.cancelRemindersOnCheckout({
+      reminderSubsystem.scheduler.cancelRemindersOnCheckout({
         staffId: authContext.actor.staffId || staffId,
         staffCode: authContext.actor.staffCode || scope.staffId || null,
         operationalDate: body.attendanceDate || operationalCalendarService.formatIstDate(),
-      })).catch(() => {});
+      });
     } catch (_) {}
     return sendSuccess(res, { attendance: record });
   }

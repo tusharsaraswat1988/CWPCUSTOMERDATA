@@ -24,7 +24,6 @@ const REMINDER_TYPES = Object.freeze([
 
 const REMINDER_STATUSES = Object.freeze([
   'scheduled',
-  'claimed',
   'dispatched',
   'delivered',
   'displayed',
@@ -388,209 +387,17 @@ function createInMemoryReminderStore({ maxAuditEvents = DEFAULT_MAX_AUDIT_EVENTS
       .reverse();
   }
 
-  async function isReady() {
-    return true;
-  }
-
-  function findByStaffSlot({ staffId, operationalDate, reminderType, slotKey }) {
-    const sId = String(staffId || '').trim().toUpperCase();
-    for (const rec of reminders.values()) {
-      if (
-        rec.staffIdNormalized === sId &&
-        rec.operationalDate === operationalDate &&
-        rec.reminderType === reminderType &&
-        rec.slotKey === slotKey
-      ) {
-        return rec;
-      }
-    }
-    return null;
-  }
-
-  function ensureScheduledRow({
-    reminderId,
-    staffId,
-    staffCode = null,
-    staffName = '',
-    businessUnitId = null,
-    cityId = null,
-    shiftId = null,
-    shiftSource = 'staff_profile',
-    operationalDate,
-    reminderType,
-    slotKey,
-    scheduledFor = new Date().toISOString(),
-    slotExpiresAt = null,
-    channel = 'push_and_sse',
-  }) {
-    const existing = findByStaffSlot({ staffId, operationalDate, reminderType, slotKey }) || reminders.get(reminderId);
-    if (existing) return { created: false, record: { ...existing } };
-
-    const now = new Date().toISOString();
-    const record = {
-      id: crypto.randomUUID(),
-      reminderId,
-      reminderKey: reminderId,
-      staffId: String(staffId),
-      staffIdNormalized: String(staffId).trim().toUpperCase(),
-      staffCode: staffCode ? String(staffCode) : null,
-      staffName: String(staffName || ''),
-      businessUnitId: businessUnitId || null,
-      cityId: cityId || null,
-      shiftId: shiftId || 'profile',
-      shiftSource,
-      operationalDate,
-      reminderType,
-      slotKey,
-      scheduledAt: scheduledFor,
-      slotExpiresAt,
-      message: '',
-      channel,
-      status: 'scheduled',
-      suppressedReason: null,
-      error: null,
-      pushDispatchAttempts: 0,
-      pushServiceAcceptedCount: 0,
-      pushConfirmedDelivered: false,
-      pushSchemaPending: false,
-      sseClientsNotified: 0,
-      claimedBy: null,
-      claimLeaseUntil: null,
-      claimCount: 0,
-      dispatchedAt: null,
-      deliveredAt: null,
-      displayedAt: null,
-      acknowledgedAt: null,
-      voicePlayed: false,
-      voiceError: null,
-      createdAt: now,
-      updatedAt: now,
-    };
-    reminders.set(reminderId, record);
-    appendAudit({ reminderId, staffId: record.staffId, operationalDate, reminderType, slotKey, action: 'scheduled', status: 'scheduled' });
-    return { created: true, record: { ...record } };
-  }
-
-  function claimReminderSlot({
-    reminderId,
-    staffId,
-    staffCode = null,
-    staffName = '',
-    businessUnitId = null,
-    cityId = null,
-    shiftId = null,
-    shiftSource = 'staff_profile',
-    operationalDate,
-    reminderType,
-    slotKey,
-    scheduledFor = new Date().toISOString(),
-    slotExpiresAt = null,
-    channel = 'push_and_sse',
-    claimOwner = 'in-memory-worker',
-  }) {
-    const { record } = ensureScheduledRow({
-      reminderId,
-      staffId,
-      staffCode,
-      staffName,
-      businessUnitId,
-      cityId,
-      shiftId,
-      shiftSource,
-      operationalDate,
-      reminderType,
-      slotKey,
-      scheduledFor,
-      slotExpiresAt,
-      channel,
-    });
-    const live = findByStaffSlot({ staffId, operationalDate, reminderType, slotKey }) || reminders.get(record.reminderId);
-    const nowMs = Date.now();
-    if (slotExpiresAt && Date.parse(slotExpiresAt) <= nowMs) {
-      return { claimed: false, existing: { ...live } };
-    }
-    const leaseExpired = live.status === 'claimed' && live.claimLeaseUntil && Date.parse(live.claimLeaseUntil) < nowMs && live.claimCount < 3;
-    if (live.status !== 'scheduled' && !leaseExpired) {
-      return { claimed: false, existing: { ...live } };
-    }
-    live.status = 'claimed';
-    live.claimedBy = claimOwner;
-    live.claimLeaseUntil = new Date(nowMs + 120 * 1000).toISOString();
-    live.claimCount = Number(live.claimCount || 0) + 1;
-    live.channel = channel;
-    live.updatedAt = new Date().toISOString();
-    appendAudit({ reminderId: live.reminderId, staffId: live.staffId, operationalDate, reminderType, slotKey, action: live.claimCount > 1 ? 'lease_reclaimed' : 'claimed', status: 'claimed' });
-    return { claimed: true, record: { ...live }, claimOwner };
-  }
-
-  function finalizeReminder({
-    reminderUuid,
-    reminderId = null,
-    claimOwner = 'in-memory-worker',
-    status,
-    suppressedReason = null,
-    pushDispatchAttempts = 0,
-    pushServiceAcceptedCount = 0,
-    pushConfirmedDelivered = false,
-    pushSchemaPending = false,
-    sseClientsNotified = 0,
-    dispatchedAt = null,
-    deliveredAt = null,
-    error = null,
-  }) {
-    let rec = reminderId ? reminders.get(reminderId) : null;
-    if (!rec && reminderUuid) {
-      for (const r of reminders.values()) {
-        if (r.id === reminderUuid) { rec = r; break; }
-      }
-    }
-    if (!rec || rec.status !== 'claimed' || rec.claimedBy !== claimOwner) return null;
-    rec.status = status;
-    if (suppressedReason) rec.suppressedReason = suppressedReason;
-    rec.pushDispatchAttempts = Math.max(rec.pushDispatchAttempts || 0, Number(pushDispatchAttempts || 0));
-    rec.pushServiceAcceptedCount = Math.max(rec.pushServiceAcceptedCount || 0, Number(pushServiceAcceptedCount || 0));
-    rec.pushConfirmedDelivered = Boolean(rec.pushConfirmedDelivered || pushConfirmedDelivered);
-    rec.pushSchemaPending = Boolean(pushSchemaPending);
-    rec.sseClientsNotified = Math.max(rec.sseClientsNotified || 0, Number(sseClientsNotified || 0));
-    if (dispatchedAt && !rec.dispatchedAt) rec.dispatchedAt = dispatchedAt;
-    if (deliveredAt && !rec.deliveredAt) rec.deliveredAt = deliveredAt;
-    if (error) rec.error = error;
-    rec.claimLeaseUntil = null;
-    rec.updatedAt = new Date().toISOString();
-    appendAudit({ reminderId: rec.reminderId, staffId: rec.staffId, operationalDate: rec.operationalDate, reminderType: rec.reminderType, slotKey: rec.slotKey, action: status, status, reason: suppressedReason || error || null });
-    return { ...rec };
-  }
-
-  function acknowledgeReminder({ staffId, staffCode = null, reminderKey, displayed = false, voicePlayed = false, voiceError = null }) {
-    const existing = getReminder(reminderKey);
-    if (!existing) return { ok: false, statusCode: 404, code: 'REMINDER_NOT_FOUND', error: 'Reminder not found' };
-    const allowed = new Set([staffId, staffCode].filter(Boolean).map((k) => String(k).trim().toUpperCase()));
-    const owns = allowed.has(existing.staffIdNormalized) || (existing.staffCode && allowed.has(existing.staffCode.toUpperCase()));
-    if (!owns) return { ok: false, statusCode: 403, code: 'REMINDER_FORBIDDEN', error: 'Reminder does not belong to you' };
-    const nowIso = new Date().toISOString();
-    const patch = { status: 'acknowledged', acknowledgedAt: existing.acknowledgedAt || nowIso };
-    if (displayed && !existing.displayedAt) patch.displayedAt = nowIso;
-    if (voicePlayed) patch.voicePlayed = true;
-    if (voiceError) patch.voiceError = String(voiceError).slice(0, 120);
-    return { ok: true, reminder: updateStatus(reminderKey, patch, 'acknowledged') };
-  }
-
   return {
     persistenceMode: 'in_memory',
     durablePersistencePending: true,
-    isReady,
     recordEligibleStaff,
     getReminder,
     hasReminderForKey,
     hasSuccessfulMorningForDate,
-    ensureScheduledRow,
-    claimReminderSlot,
-    finalizeReminder,
     claimReminder,
     updateStatus,
     recordSuppressed,
     cancelPendingCheckoutReminders,
-    acknowledgeReminder,
     listRemindersForStaff,
     getLastReminderForStaff,
     getMetrics,
