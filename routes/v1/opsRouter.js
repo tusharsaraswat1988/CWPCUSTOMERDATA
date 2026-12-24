@@ -93,7 +93,7 @@ async function handleOpsRoute({ method, subPath, query, req, res, authContext, d
     const routeId = decodeURIComponent(routeIdMatch[1]);
     await assertRouteInScope(scope, routeId, repos);
     const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
-    const result = await routeService.updateRoute({ ...body, routeId }, actorName);
+    const result = await routeService.updateRoute(routeId, body, actorName);
     return sendSuccess(res, result);
   }
 

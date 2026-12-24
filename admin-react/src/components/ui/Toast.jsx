@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppIcon } from './AppIcon';
 
 const ToastContext = createContext(null);
@@ -19,6 +19,7 @@ const VARIANT_ICONS = {
 
 export function ToastProvider({ children }) {
   const [toasts, setToasts] = useState([]);
+  const containerRef = useRef(null);
 
   const dismiss = useCallback((id) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -33,6 +34,43 @@ export function ToastProvider({ children }) {
     return id;
   }, [dismiss]);
 
+  // Promote the toast container to the top of the browser Top Layer so it
+  // always renders above open native <dialog> modals, drawers, and backdrops.
+  const promoteToTopLayer = useCallback((hasToasts) => {
+    const el = containerRef.current;
+    if (!el || typeof el.showPopover !== 'function') return;
+
+    if (hasToasts) {
+      try {
+        if (el.matches(':popover-open')) {
+          el.hidePopover();
+        }
+        el.showPopover();
+      } catch {
+        // Ignore transient state errors if popover API isn't ready
+      }
+    } else {
+      try {
+        if (el.matches(':popover-open')) {
+          el.hidePopover();
+        }
+      } catch {
+        // Ignore
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    promoteToTopLayer(toasts.length > 0);
+  }, [toasts, promoteToTopLayer]);
+
+  useEffect(() => {
+    if (toasts.length === 0) return undefined;
+    const handleDialogOpened = () => promoteToTopLayer(true);
+    window.addEventListener('cwp:dialog-opened', handleDialogOpened);
+    return () => window.removeEventListener('cwp:dialog-opened', handleDialogOpened);
+  }, [toasts.length, promoteToTopLayer]);
+
   const api = useMemo(() => ({
     show,
     success: (msg, ms) => show(msg, 'success', ms),
@@ -46,28 +84,32 @@ export function ToastProvider({ children }) {
     <ToastContext.Provider value={api}>
       {children}
       <div
+        ref={containerRef}
+        popover="manual"
         aria-live="polite"
         aria-atomic="false"
-        className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0"
+        className="fixed bottom-4 right-4 left-auto top-auto m-0 p-0 border-0 bg-transparent overflow-visible z-[9999] max-w-sm w-full pointer-events-none px-4 sm:px-0"
       >
-        {toasts.map((t) => (
-          <div
-            key={t.id}
-            role={t.type === 'error' ? 'alert' : 'status'}
-            className={`pointer-events-auto flex items-start gap-2.5 px-4 py-3 rounded-xl border shadow-lg text-sm ${VARIANT_STYLES[t.type] || VARIANT_STYLES.info}`}
-          >
-            <AppIcon name={VARIANT_ICONS[t.type] || 'info'} size={18} className="mt-0.5" />
-            <span className="flex-1 leading-snug">{t.message}</span>
-            <button
-              type="button"
-              onClick={() => dismiss(t.id)}
-              aria-label="Dismiss notification"
-              className="opacity-70 hover:opacity-100 rounded p-0.5"
+        <div className="flex flex-col gap-2">
+          {toasts.map((t) => (
+            <div
+              key={t.id}
+              role={t.type === 'error' ? 'alert' : 'status'}
+              className={`pointer-events-auto flex items-start gap-2.5 px-4 py-3 rounded-xl border shadow-lg text-sm ${VARIANT_STYLES[t.type] || VARIANT_STYLES.info}`}
             >
-              <AppIcon name="close" size={16} />
-            </button>
-          </div>
-        ))}
+              <AppIcon name={VARIANT_ICONS[t.type] || 'info'} size={18} className="mt-0.5" />
+              <span className="flex-1 leading-snug">{t.message}</span>
+              <button
+                type="button"
+                onClick={() => dismiss(t.id)}
+                aria-label="Dismiss notification"
+                className="opacity-70 hover:opacity-100 rounded p-0.5 cursor-pointer"
+              >
+                <AppIcon name="close" size={16} />
+              </button>
+            </div>
+          ))}
+        </div>
       </div>
     </ToastContext.Provider>
   );

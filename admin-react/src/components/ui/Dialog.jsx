@@ -17,6 +17,7 @@ export function Dialog({ open, onClose, title, subtitle, size = 'md', children, 
     if (!el) return;
     if (open && !el.open) {
       el.showModal();
+      window.dispatchEvent(new Event('cwp:dialog-opened'));
     } else if (!open && el.open) {
       el.close();
     }
@@ -98,6 +99,7 @@ export function Drawer({ open, onClose, title, subtitle, children, footer, width
     if (!el) return;
     if (open && !el.open) {
       el.showModal();
+      window.dispatchEvent(new Event('cwp:dialog-opened'));
     } else if (!open && el.open) {
       el.close();
     }
