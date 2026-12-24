@@ -329,11 +329,95 @@ async function run() {
     assert.ok(res.body.data.jobs[0].assignedStaff.distanceFromJobMeters <= 30);
   });
 
-  // 3. Frontend UI Prop Contract Regression Tests
+  // 3. Business-First UX & Google Maps Contract Tests
   const fs = require('fs');
   const path = require('path');
 
-  await test('StaffTrackingPage passes valid Tabs prop contract (tabs, activeId, onChange) with all 5 tabs', async () => {
+  await test('GET /api/v1/tracking/map-config enforces RBAC and reflects GOOGLE_MAPS_API_KEY', async () => {
+    const prevKey = process.env.GOOGLE_MAPS_API_KEY;
+    try {
+      process.env.GOOGLE_MAPS_API_KEY = 'test-key-placeholder';
+      const resAdmin = makeRes();
+      await handleTrackingRoute({ method: 'GET', subPath: '/map-config', query: new URLSearchParams(), req: makeReq(), res: resAdmin, authContext: superAuth, deps: { db: createMockDb() } });
+      assert.strictEqual(resAdmin.statusCode, 200);
+      assert.strictEqual(resAdmin.body.data.provider, 'google_maps');
+      assert.strictEqual(resAdmin.body.data.googleMapsEnabled, true);
+
+      delete process.env.GOOGLE_MAPS_API_KEY;
+      const resUnconf = makeRes();
+      await handleTrackingRoute({ method: 'GET', subPath: '/map-config', query: new URLSearchParams(), req: makeReq(), res: resUnconf, authContext: superAuth, deps: { db: createMockDb() } });
+      assert.strictEqual(resUnconf.statusCode, 200);
+      assert.strictEqual(resUnconf.body.data.provider, 'unconfigured');
+      assert.strictEqual(resUnconf.body.data.googleMapsEnabled, false);
+
+      let threw = null;
+      try {
+        await handleTrackingRoute({ method: 'GET', subPath: '/map-config', query: new URLSearchParams(), req: makeReq(), res: makeRes(), authContext: staffAuth, deps: { db: createMockDb() } });
+      } catch (e) { threw = e; }
+      assert.ok(threw && threw.statusCode === 403);
+    } finally {
+      if (prevKey !== undefined) process.env.GOOGLE_MAPS_API_KEY = prevKey;
+      else delete process.env.GOOGLE_MAPS_API_KEY;
+    }
+  });
+
+  await test('GET /api/v1/tracking/stoppages separates Customer Visit from General Stop and keeps active dwell', async () => {
+    const mockDb = createMockDb({
+      'FROM public.staff s': (sql) => {
+        if (sql.includes('business_units')) {
+          return { rows: [{ id: '11111111-1111-1111-1111-111111111111', staff_code: 'STF01', business_unit_id: 'bu-A', city_id: 'city-1' }] };
+        }
+        return { rows: [{ staff_id: '11111111-1111-1111-1111-111111111111', staff_code: 'STF01', name: 'Ravi', last_latitude: 25.3176, last_longitude: 82.9739, last_seen_at: new Date().toISOString() }] };
+      },
+      'FROM public.staff_stoppages st': () => ({
+        rows: [
+          {
+            id: 'stop-1',
+            staff_id: '11111111-1111-1111-1111-111111111111',
+            staff_code: 'STF01',
+            staff_name: 'Ravi',
+            latitude: 25.3176,
+            longitude: 82.9739,
+            address_text: 'Location (25.3176, 82.9739)',
+            customer_name: null,
+            arrived_at: new Date(Date.now() - 18 * 60000).toISOString(),
+            departed_at: null,
+            dwell_minutes: 10,
+            is_active: true,
+          },
+          {
+            id: 'stop-2',
+            staff_id: '11111111-1111-1111-1111-111111111111',
+            staff_code: 'STF01',
+            staff_name: 'Ravi',
+            latitude: 25.3200,
+            longitude: 82.9800,
+            address_text: 'Sharma Residency',
+            customer_name: 'Sharma Residency',
+            arrived_at: new Date(Date.now() - 40 * 60000).toISOString(),
+            departed_at: new Date(Date.now() - 25 * 60000).toISOString(),
+            dwell_minutes: 15,
+            is_active: false,
+          },
+        ],
+      }),
+    });
+    const res = makeRes();
+    await handleTrackingRoute({ method: 'GET', subPath: '/stoppages', query: new URLSearchParams(), req: makeReq(), res, authContext: superAuth, deps: { db: mockDb } });
+    assert.strictEqual(res.statusCode, 200);
+    const stops = res.body.data.stoppages;
+    assert.strictEqual(stops.length, 2);
+    const gen = stops.find((s) => s.id === 'stop-1');
+    const cust = stops.find((s) => s.id === 'stop-2');
+    assert.strictEqual(gen.isCustomerVisit, false);
+    assert.strictEqual(gen.displayLocation, 'General Stop');
+    assert.strictEqual(gen.isActive, true);
+    assert.ok(gen.dwellMinutes >= 17);
+    assert.strictEqual(cust.isCustomerVisit, true);
+    assert.strictEqual(cust.displayLocation, 'Sharma Residency');
+  });
+
+  await test('StaffTrackingPage passes valid Tabs prop contract with 3 simplified business tabs', async () => {
     const src = fs.readFileSync(path.join(__dirname, '..', 'admin-react', 'src', 'modules', 'StaffTrackingPage.jsx'), 'utf8');
     const tabsMatch = src.match(/<Tabs\s+([\s\S]*?)\/>/);
     assert.ok(tabsMatch, 'Tabs invocation not found in StaffTrackingPage.jsx');
@@ -345,31 +429,41 @@ async function run() {
     assert.ok(!/\bvalue=/.test(propsBlock), 'Tabs must NOT receive invalid value prop');
 
     for (const [id, label] of [
-      ['live', 'Live Tracking'],
-      ['history', 'Movement History'],
-      ['timeline', 'Activity Timeline'],
-      ['alerts', 'Alerts & Exceptions'],
-      ['config', 'Configuration'],
+      ['live', 'Live Staff'],
+      ['route', 'Daily Route'],
+      ['stoppages', 'Stoppages'],
     ]) {
       assert.ok(src.includes(`id: '${id}'`), `Missing tab id '${id}'`);
       assert.ok(src.includes(`label: '${label}'`), `Missing tab label '${label}'`);
     }
-    assert.ok(src.includes('badge: kpis.activeAlertCount > 0 ? kpis.activeAlertCount : undefined'), 'Missing alert badge wiring');
+    assert.ok(!src.includes("id: 'config'"), 'Public Configuration tab should be removed from primary Admin workflow');
+    assert.ok(src.includes('No Job Assigned'), 'Must handle unassigned staff honestly');
+    assert.ok(src.includes('Job Details Unavailable'), 'Must handle unavailable job data honestly');
+    assert.ok(src.includes('General Stop'), 'Must distinguish General Stop from Customer Visit');
+    assert.ok(src.includes('Still Stopped'), 'Must handle active stoppages without departure time');
+    for (const tech of ['batteryLevel', 'appVersion', 'networkType', 'accuracyTier']) {
+      assert.ok(!src.includes(tech), `Technical metric '${tech}' should not be exposed in primary Admin UI`);
+    }
   });
 
-  await test('StaffTrackingPage and TrackingMap use only valid KpiCard tones and mapped AppIcon names', async () => {
+  await test('TrackingMap uses Google Maps JS API exclusively with zero OpenStreetMap fallback', async () => {
+    const mapSrc = fs.readFileSync(path.join(__dirname, '..', 'admin-react', 'src', 'components', 'TrackingMap.jsx'), 'utf8');
+    const loaderSrc = fs.readFileSync(path.join(__dirname, '..', 'admin-react', 'src', 'lib', 'googleMapsLoader.js'), 'utf8');
+    assert.ok(mapSrc.includes('loadGoogleMapsSdk'), 'TrackingMap must use loadGoogleMapsSdk');
+    assert.ok(loaderSrc.includes('maps.googleapis.com/maps/api/js'), 'Loader must load Google Maps JS API');
+    assert.ok(!mapSrc.includes('tile.openstreetmap.org'), 'TrackingMap must NOT fall back to OpenStreetMap');
+    assert.ok(mapSrc.includes('Google Maps could not be loaded'), 'Must show clear operational error state');
+    assert.ok(mapSrc.includes("addListener('mouseover'"), 'Must support hover popup on markers/segments');
+    assert.ok(mapSrc.includes("addListener('mouseout'"), 'Hover popup must disappear on mouse leave');
+    assert.ok(mapSrc.includes('Time between recorded GPS points'), 'Segment popup must clarify interval is not driving time');
+    assert.ok(mapSrc.includes('GPS Gap (No movement fabricated)'), 'Must clearly label GPS gaps');
+  });
+
+  await test('StaffTrackingPage and TrackingMap use only mapped AppIcon names and error guards', async () => {
     const pageSrc = fs.readFileSync(path.join(__dirname, '..', 'admin-react', 'src', 'modules', 'StaffTrackingPage.jsx'), 'utf8');
     const mapSrc = fs.readFileSync(path.join(__dirname, '..', 'admin-react', 'src', 'components', 'TrackingMap.jsx'), 'utf8');
     const iconSrc = fs.readFileSync(path.join(__dirname, '..', 'admin-react', 'src', 'components', 'ui', 'AppIcon.jsx'), 'utf8');
     const iconMapBlock = iconSrc.slice(iconSrc.indexOf('const ICON_MAP = {'), iconSrc.indexOf('};', iconSrc.indexOf('const ICON_MAP = {')));
-
-    const validTones = new Set(['blue', 'emerald', 'amber', 'rose', 'cyan']);
-    for (const m of pageSrc.matchAll(/<KpiCard[\s\S]*?\/>/g)) {
-      const toneMatch = m[0].match(/tone="([^"]+)"/);
-      if (toneMatch) {
-        assert.ok(validTones.has(toneMatch[1]), `Invalid KpiCard tone '${toneMatch[1]}'`);
-      }
-    }
 
     for (const [fileLabel, src] of [['StaffTrackingPage.jsx', pageSrc], ['TrackingMap.jsx', mapSrc]]) {
       for (const m of src.matchAll(/\bicon[:=]\s*['"]([a-z0-9_]+)['"]/g)) {
@@ -379,17 +473,9 @@ async function run() {
         assert.ok(iconMapBlock.includes(`${m[1]}:`), `Unmapped AppIcon '${m[1]}' in ${fileLabel}`);
       }
     }
-  });
-
-  await test('StaffTrackingPage handles API errors and null/undefined fields defensively', async () => {
-    const src = fs.readFileSync(path.join(__dirname, '..', 'admin-react', 'src', 'modules', 'StaffTrackingPage.jsx'), 'utf8');
-    for (const errFlag of ['liveQuery.isError', 'historyQuery.isError', 'timelineQuery.isError', 'alertsQuery.isError', 'configQuery.isError', 'pingsQuery.isError']) {
-      assert.ok(src.includes(errFlag), `Missing error handling for ${errFlag}`);
+    for (const errFlag of ['liveQuery.isError', 'routeQuery.isError', 'stoppagesQuery.isError']) {
+      assert.ok(pageSrc.includes(errFlag), `Missing error handling for ${errFlag}`);
     }
-    assert.ok(src.includes('function formatCoordPair('), 'Missing safe coordinate formatter');
-    assert.ok(src.includes('function asArray('), 'Missing safe array guard');
-    assert.ok(!src.includes('selectedPoint.lat.toFixed('), 'Unsafe unguarded selectedPoint.lat.toFixed call found');
-    assert.ok(!src.includes('ev.actualLocation.lat.toFixed('), 'Unsafe unguarded ev.actualLocation.lat.toFixed call found');
   });
 
   console.log(`\nALL ${passed} STAFF TRACKING & INTELLIGENCE TESTS PASSED.`);

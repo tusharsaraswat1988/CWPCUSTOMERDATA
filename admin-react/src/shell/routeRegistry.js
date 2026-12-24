@@ -172,9 +172,9 @@ export const ROUTE_REGISTRY = [
     id: 'tracking',
     path: '/tracking',
     group: 'Workforce',
-    title: 'Staff Tracking & Intelligence',
-    subtitle: 'Live GPS freshness, movement history, activity timelines, alerts & config',
-    icon: 'my_location',
+    title: 'Staff Live Operations',
+    subtitle: 'Live staff locations, current jobs, daily routes & stoppages',
+    icon: 'pin_drop',
     permission: [
       'workforce.staff.read',
       'ops.work.verify',

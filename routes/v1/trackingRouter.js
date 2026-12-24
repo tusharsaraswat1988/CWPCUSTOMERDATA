@@ -377,6 +377,100 @@ async function handleTrackingRoute({ method, subPath, query, req, res, authConte
   // =========================================================================
   // 2. ADMIN LIVE TRACKING & INTELLIGENCE (/api/v1/tracking/*)
   // =========================================================================
+  if (method === 'GET' && subPath === '/map-config') {
+    assertAdminTrackingRead(scope);
+    const apiKey = String(process.env.GOOGLE_MAPS_API_KEY || '').trim();
+    return sendSuccess(res, {
+      provider: apiKey ? 'google_maps' : 'unconfigured',
+      googleMapsEnabled: Boolean(apiKey),
+      googleMapsApiKey: apiKey || null,
+    });
+  }
+
+  if (method === 'GET' && subPath === '/stoppages') {
+    assertAdminTrackingRead(scope);
+    const date = (query && query.get('date')) || trackingRepo.getTodayIstDate();
+    const staffFilter = query && query.get('staffId') ? String(query.get('staffId')).trim() : '';
+    const [summary, staffMetaMap, jobsRes] = await Promise.all([
+      trackingRepo.getCurrentTrackingSummary(date, db),
+      loadStaffScopeMap(db),
+      db.query(
+        `SELECT j.id, j.assigned_staff_id, j.service_category, j.service_name_snapshot, j.status,
+                c.name AS customer_name, loc.latitude, loc.longitude, loc.address_text, loc.label AS location_label
+         FROM public.service_jobs j
+         LEFT JOIN public.customers c ON c.id = j.customer_id
+         LEFT JOIN public.service_locations loc ON loc.id = j.location_id
+         WHERE j.scheduled_date = $1::date AND j.status <> 'cancelled'`,
+        [date]
+      ).catch(() => ({ rows: [] })),
+    ]);
+
+    const jobsByStaff = new Map();
+    for (const j of jobsRes.rows) {
+      if (!j.assigned_staff_id) continue;
+      const key = String(j.assigned_staff_id);
+      if (!jobsByStaff.has(key)) jobsByStaff.set(key, []);
+      jobsByStaff.get(key).push(j);
+    }
+
+    const nowMs = Date.now();
+    const stoppages = (summary.stoppages || [])
+      .filter((st) => {
+        const meta = staffMetaMap.get(String(st.staffId));
+        if (!isStaffInScope(scope, meta)) return false;
+        if (staffFilter && String(st.staffId) !== staffFilter) return false;
+        return true;
+      })
+      .map((st) => {
+        const isActive = Boolean(st.isActive && !st.departedAt);
+        const arrivedMs = st.arrivedAt ? new Date(st.arrivedAt).getTime() : NaN;
+        const departedMs = st.departedAt ? new Date(st.departedAt).getTime() : NaN;
+        const computedDwell = isActive && Number.isFinite(arrivedMs)
+          ? Math.max(Number(st.dwellMinutes || 0), Math.round(((nowMs - arrivedMs) / 60000) * 10) / 10)
+          : (Number.isFinite(arrivedMs) && Number.isFinite(departedMs)
+              ? Math.max(0, Math.round(((departedMs - arrivedMs) / 60000) * 10) / 10)
+              : Number(st.dwellMinutes || 0));
+
+        // Reliably match to an assigned job within 120m
+        let relatedJob = null;
+        const staffJobs = jobsByStaff.get(String(st.staffId)) || [];
+        for (const j of staffJobs) {
+          if (trackingRepo.isValidCoordinate(st.latitude, st.longitude) && trackingRepo.isValidCoordinate(j.latitude, j.longitude)) {
+            const dist = trackingRepo.calculateHaversineDistanceMeters(st.latitude, st.longitude, j.latitude, j.longitude);
+            if (dist <= 120) {
+              relatedJob = {
+                jobId: j.id,
+                serviceName: j.service_name_snapshot || String(j.service_category || 'Service').replace(/_/g, ' '),
+                customerName: j.customer_name || null,
+                status: j.status,
+                distanceMeters: Math.round(dist),
+              };
+              break;
+            }
+          }
+        }
+
+        const isCustomerVisit = Boolean(st.customerName || relatedJob?.customerName);
+        const locationLabel = isCustomerVisit
+          ? (relatedJob?.customerName || st.customerName)
+          : 'General Stop';
+
+        return {
+          ...st,
+          lat: Number.isFinite(Number(st.latitude)) ? Number(st.latitude) : null,
+          lng: Number.isFinite(Number(st.longitude)) ? Number(st.longitude) : null,
+          isActive,
+          dwellMinutes: computedDwell,
+          isCustomerVisit,
+          stopType: isCustomerVisit ? 'customer_visit' : 'general_stop',
+          displayLocation: locationLabel,
+          relatedJob,
+        };
+      });
+
+    return sendSuccess(res, { date, stoppages });
+  }
+
   if (method === 'GET' && subPath === '/live') {
     assertAdminTrackingRead(scope);
     const date = (query && query.get('date')) || trackingRepo.getTodayIstDate();
@@ -385,10 +479,12 @@ async function handleTrackingRoute({ method, subPath, query, req, res, authConte
     const filterZone = query && query.get('zoneId');
     const filterTeam = query && query.get('team');
     const filterRoute = query && query.get('routeId');
+    const filterWorkStatus = query && query.get('workStatus') ? String(query.get('workStatus')).trim().toLowerCase() : '';
     const filterSearch = query && query.get('search') ? String(query.get('search')).trim().toLowerCase() : '';
 
     await trackingRepo.expireStalePings(db);
-    const [summary, staffMetaMap, attRes, routeRes, cfg] = await Promise.all([
+    let jobDataUnavailable = false;
+    const [summary, staffMetaMap, attRes, routeRes, cfg, serviceJobsRes, dccJobsRes, solarVisitsRes] = await Promise.all([
       trackingRepo.getCurrentTrackingSummary(date, db),
       loadStaffScopeMap(db),
       db.query(
@@ -404,10 +500,214 @@ async function handleTrackingRoute({ method, subPath, query, req, res, authConte
          ORDER BY r.staff_id, r.created_at ASC`
       ).catch(() => ({ rows: [] })),
       trackingRepo.getTrackingConfig({}, db),
+      db.query(
+        `SELECT j.id AS job_id, j.assigned_staff_id AS staff_id, j.service_category, j.service_name_snapshot,
+                j.status, j.scheduled_date, j.scheduled_time, j.started_at, j.completed_at,
+                j.start_gps_verified, j.complete_gps_verified,
+                c.name AS customer_name, loc.building_society, loc.locality, loc.address_text, loc.label AS location_label
+         FROM public.service_jobs j
+         LEFT JOIN public.customers c ON c.id = j.customer_id
+         LEFT JOIN public.service_locations loc ON loc.id = j.location_id
+         WHERE j.assigned_staff_id IS NOT NULL
+           AND j.scheduled_date = $1::date
+           AND j.status <> 'cancelled'
+         ORDER BY CASE WHEN j.status = 'in_progress' THEN 0 WHEN j.status IN ('enrolled', 'assigned', 'scheduled') THEN 1 ELSE 2 END,
+                  j.scheduled_time ASC NULLS LAST, j.created_at ASC`,
+        [date]
+      ).catch(() => { jobDataUnavailable = true; return { rows: [] }; }),
+      db.query(
+        `SELECT COALESCE(dj.actual_staff_id, dj.assigned_staff_id) AS staff_id,
+                COUNT(*)::int AS total_count,
+                COUNT(*) FILTER (WHERE dj.status IN ('completed', 'car_not_available'))::int AS done_count,
+                MAX(dj.completed_at) AS last_completed_at
+         FROM public.dcc_daily_jobs dj
+         WHERE (dj.assigned_staff_id IS NOT NULL OR dj.actual_staff_id IS NOT NULL)
+           AND dj.job_date = $1::date
+           AND dj.status <> 'cancelled'
+         GROUP BY COALESCE(dj.actual_staff_id, dj.assigned_staff_id)`,
+        [date]
+      ).catch(() => { jobDataUnavailable = true; return { rows: [] }; }),
+      db.query(
+        `SELECT wo.id AS job_id, wo.assigned_staff_id AS staff_id, wo.work_status AS status,
+                wo.scheduled_date, wo.completed_at, wo.contract_visit_number,
+                c.name AS customer_name, loc.building_society, loc.locality, loc.address_text
+         FROM public.work_occurrences wo
+         LEFT JOIN public.customers c ON c.id = wo.customer_id
+         LEFT JOIN public.solar_installations si ON si.id = wo.solar_installation_id
+         LEFT JOIN public.service_locations loc ON loc.id = si.location_id
+         WHERE wo.assigned_staff_id IS NOT NULL
+           AND wo.scheduled_date = $1::date
+           AND wo.work_status <> 'cancelled'
+         ORDER BY CASE WHEN wo.work_status = 'in_progress' THEN 0 WHEN wo.work_status IN ('assigned', 'rescheduled') THEN 1 ELSE 2 END`,
+        [date]
+      ).catch(() => { jobDataUnavailable = true; return { rows: [] }; }),
     ]);
 
     const attByStaff = new Map(attRes.rows.map((r) => [String(r.staff_id), r]));
     const routeByStaff = new Map(routeRes.rows.map((r) => [String(r.staff_id), r]));
+
+    const serviceJobsByStaff = new Map();
+    for (const j of serviceJobsRes.rows) {
+      const k = String(j.staff_id);
+      if (!serviceJobsByStaff.has(k)) serviceJobsByStaff.set(k, []);
+      serviceJobsByStaff.get(k).push(j);
+    }
+    const dccByStaff = new Map(dccJobsRes.rows.map((r) => [String(r.staff_id), r]));
+    const solarByStaff = new Map();
+    for (const sv of solarVisitsRes.rows) {
+      const k = String(sv.staff_id);
+      if (!solarByStaff.has(k)) solarByStaff.set(k, []);
+      solarByStaff.get(k).push(sv);
+    }
+
+    function formatStatusLabel(rawStatus) {
+      const map = {
+        in_progress: 'In Progress',
+        assigned: 'Assigned',
+        enrolled: 'Accepted',
+        scheduled: 'Scheduled',
+        completed: 'Completed',
+        verified: 'Verified',
+        car_not_available: 'Car Not Available',
+        customer_unavailable: 'Customer Unavailable',
+        company_missed: 'Missed',
+      };
+      return map[String(rawStatus || '').toLowerCase()] || String(rawStatus || 'Assigned').replace(/_/g, ' ');
+    }
+
+    function resolveBusinessJobContext(staffId, hasCoords, displayStatus, rawStatus) {
+      const sJobs = serviceJobsByStaff.get(String(staffId)) || [];
+      const dcc = dccByStaff.get(String(staffId)) || null;
+      const solar = solarByStaff.get(String(staffId)) || [];
+
+      const activeSvcJob = sJobs.find((j) => j.status === 'in_progress');
+      const activeSolar = solar.find((j) => j.status === 'in_progress');
+      const nextSvcJob = activeSvcJob || sJobs.find((j) => ['assigned', 'enrolled', 'scheduled'].includes(j.status)) || sJobs[0] || null;
+      const nextSolar = activeSolar || solar.find((j) => ['assigned', 'rescheduled'].includes(j.status)) || solar[0] || null;
+
+      let currentJob = null;
+      if (activeSvcJob || (!activeSolar && nextSvcJob && nextSvcJob.status !== 'completed' && nextSvcJob.status !== 'verified')) {
+        const j = activeSvcJob || nextSvcJob;
+        const soc = [j.building_society, j.locality].filter(Boolean).join(', ') || j.address_text || j.location_label || null;
+        currentJob = {
+          jobId: j.job_id,
+          source: 'service_jobs',
+          customerName: j.customer_name || null,
+          societyOrLocation: soc,
+          serviceName: j.service_name_snapshot || String(j.service_category || 'Service').replace(/_/g, ' '),
+          scheduledDate: j.scheduled_date,
+          startedAt: j.started_at || null,
+          completedAt: j.completed_at || null,
+          status: j.status,
+          statusLabel: formatStatusLabel(j.status),
+          progressText: j.status === 'in_progress'
+            ? (j.started_at ? `In progress (started ${new Date(j.started_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })})` : 'In progress')
+            : j.status === 'completed' || j.status === 'verified'
+              ? 'Job completed'
+              : 'Scheduled — not started yet',
+          locationVerified: j.complete_gps_verified ?? j.start_gps_verified ?? null,
+        };
+      } else if (activeSolar || (nextSolar && nextSolar.status !== 'completed')) {
+        const sv = activeSolar || nextSolar;
+        const soc = [sv.building_society, sv.locality].filter(Boolean).join(', ') || sv.address_text || null;
+        currentJob = {
+          jobId: sv.job_id,
+          source: 'work_occurrences',
+          customerName: sv.customer_name || null,
+          societyOrLocation: soc,
+          serviceName: `Solar AMC Visit #${sv.contract_visit_number || 1}`,
+          scheduledDate: sv.scheduled_date,
+          startedAt: null,
+          completedAt: sv.completed_at || null,
+          status: sv.status,
+          statusLabel: formatStatusLabel(sv.status),
+          progressText: sv.status === 'in_progress' ? 'Visit in progress' : sv.status === 'completed' ? 'Visit completed' : 'Scheduled visit',
+          locationVerified: null,
+        };
+      } else if (dcc && dcc.total_count > 0) {
+        currentJob = {
+          jobId: null,
+          source: 'dcc_daily_jobs',
+          customerName: 'Daily Car Cleaning Route',
+          societyOrLocation: null,
+          serviceName: 'Daily Car Cleaning',
+          scheduledDate: date,
+          startedAt: null,
+          completedAt: dcc.last_completed_at || null,
+          status: dcc.done_count >= dcc.total_count ? 'completed' : dcc.done_count > 0 ? 'in_progress' : 'assigned',
+          statusLabel: dcc.done_count >= dcc.total_count ? 'Completed' : dcc.done_count > 0 ? 'In Progress' : 'Not Started',
+          progressText: `${dcc.done_count} of ${dcc.total_count} daily cleans done`,
+          locationVerified: null,
+        };
+      } else if (nextSvcJob) {
+        const j = nextSvcJob;
+        const soc = [j.building_society, j.locality].filter(Boolean).join(', ') || j.address_text || j.location_label || null;
+        currentJob = {
+          jobId: j.job_id,
+          source: 'service_jobs',
+          customerName: j.customer_name || null,
+          societyOrLocation: soc,
+          serviceName: j.service_name_snapshot || String(j.service_category || 'Service').replace(/_/g, ' '),
+          scheduledDate: j.scheduled_date,
+          startedAt: j.started_at || null,
+          completedAt: j.completed_at || null,
+          status: j.status,
+          statusLabel: formatStatusLabel(j.status),
+          progressText: 'Job completed',
+          locationVerified: j.complete_gps_verified ?? j.start_gps_verified ?? null,
+        };
+      } else if (nextSolar) {
+        const sv = nextSolar;
+        currentJob = {
+          jobId: sv.job_id,
+          source: 'work_occurrences',
+          customerName: sv.customer_name || null,
+          societyOrLocation: [sv.building_society, sv.locality].filter(Boolean).join(', ') || sv.address_text || null,
+          serviceName: `Solar AMC Visit #${sv.contract_visit_number || 1}`,
+          scheduledDate: sv.scheduled_date,
+          startedAt: null,
+          completedAt: sv.completed_at || null,
+          status: sv.status,
+          statusLabel: formatStatusLabel(sv.status),
+          progressText: 'Visit completed',
+          locationVerified: null,
+        };
+      }
+
+      const totalAssigned = sJobs.length + solar.length + (dcc ? Number(dcc.total_count || 0) : 0);
+      const totalCompleted = sJobs.filter((j) => j.status === 'completed' || j.status === 'verified').length
+        + solar.filter((j) => j.status === 'completed').length
+        + (dcc ? Number(dcc.done_count || 0) : 0);
+
+      let workStatus = 'not_started';
+      if (activeSvcJob || activeSolar || (dcc && dcc.done_count > 0 && dcc.done_count < dcc.total_count)) {
+        workStatus = 'working';
+      } else if (totalAssigned > 0 && totalCompleted >= totalAssigned) {
+        workStatus = 'job_completed';
+      } else if (hasCoords && displayStatus === 'live' && rawStatus === 'moving') {
+        workStatus = 'on_the_way';
+      } else if (!hasCoords || displayStatus === 'unavailable' || displayStatus === 'permission_denied') {
+        workStatus = 'location_unavailable';
+      }
+
+      const workStatusLabels = {
+        working: 'Working',
+        on_the_way: 'On the Way',
+        job_completed: 'Job Completed',
+        not_started: 'Not Started',
+        location_unavailable: 'Location Unavailable',
+      };
+
+      return {
+        currentJob,
+        jobDataUnavailable,
+        workStatus,
+        workStatusLabel: workStatusLabels[workStatus],
+        jobsAssignedCount: totalAssigned,
+        jobsCompletedCount: totalCompleted,
+        pendingJobsCount: Math.max(0, totalAssigned - totalCompleted),
+      };
+    }
 
     let scopedStaff = summary.staff.map((st) => {
       const meta = staffMetaMap.get(String(st.staffId)) || staffMetaMap.get(String(st.staffCode || '').toUpperCase()) || null;
@@ -423,12 +723,15 @@ async function handleTrackingRoute({ method, subPath, query, req, res, authConte
         currentStatus: st.status,
       });
 
-      const assignedCount = st.analytics?.jobsAssignedCount || 0;
-      const completedCount = st.analytics?.jobsCompletedCount || 0;
+      const jobCtx = resolveBusinessJobContext(st.staffId, hasCoords, displayStatus, st.status);
 
       return {
         ...st,
         displayStatus,
+        workStatus: jobCtx.workStatus,
+        workStatusLabel: jobCtx.workStatusLabel,
+        currentJob: jobCtx.currentJob,
+        jobDataUnavailable: jobCtx.jobDataUnavailable,
         businessUnitId: meta?.business_unit_id || null,
         businessUnitName: meta?.business_unit_name || '',
         cityId: meta?.city_id || null,
@@ -444,7 +747,12 @@ async function handleTrackingRoute({ method, subPath, query, req, res, authConte
         checkOutAt: att?.checkout_at || null,
         checkInStatus: att?.checkin_geofence_status || null,
         checkOutStatus: att?.checkout_geofence_status || null,
-        pendingJobsCount: Math.max(0, assignedCount - completedCount),
+        pendingJobsCount: jobCtx.pendingJobsCount,
+        analytics: {
+          ...(st.analytics || {}),
+          jobsAssignedCount: jobCtx.jobsAssignedCount,
+          jobsCompletedCount: jobCtx.jobsCompletedCount,
+        },
       };
     }).filter((st) => {
       const meta = staffMetaMap.get(String(st.staffId));
@@ -454,8 +762,9 @@ async function handleTrackingRoute({ method, subPath, query, req, res, authConte
       if (filterZone && String(st.zoneId || '') !== String(filterZone)) return false;
       if (filterTeam && String(st.teamName || '').toLowerCase() !== String(filterTeam).toLowerCase()) return false;
       if (filterRoute && String(st.routeId || '') !== String(filterRoute)) return false;
+      if (filterWorkStatus && st.workStatus !== filterWorkStatus) return false;
       if (filterSearch) {
-        const hay = `${st.name || ''} ${st.staffCode || ''} ${st.phone || ''} ${st.teamName || ''} ${st.routeName || ''}`.toLowerCase();
+        const hay = `${st.name || ''} ${st.staffCode || ''} ${st.phone || ''} ${st.teamName || ''} ${st.routeName || ''} ${st.currentJob?.customerName || ''} ${st.currentJob?.serviceName || ''}`.toLowerCase();
         if (!hay.includes(filterSearch)) return false;
       }
       return true;
@@ -483,6 +792,11 @@ async function handleTrackingRoute({ method, subPath, query, req, res, authConte
         stationaryCount,
         noRecentLocationCount,
         activeAlertCount,
+        workingCount: scopedStaff.filter((s) => s.workStatus === 'working').length,
+        onTheWayCount: scopedStaff.filter((s) => s.workStatus === 'on_the_way').length,
+        completedCount: scopedStaff.filter((s) => s.workStatus === 'job_completed').length,
+        notStartedCount: scopedStaff.filter((s) => s.workStatus === 'not_started').length,
+        locationUnavailableCount: scopedStaff.filter((s) => s.workStatus === 'location_unavailable').length,
         fleetDistanceKm: Math.round(scopedStaff.reduce((acc, s) => acc + (s.todayDistanceKm || 0), 0) * 100) / 100,
         totalStoppages: stoppages.length,
       },
@@ -499,25 +813,19 @@ async function handleTrackingRoute({ method, subPath, query, req, res, authConte
     const date = (query && query.get('date')) || trackingRepo.getTodayIstDate();
     const cfg = await trackingRepo.getTrackingConfig({}, db);
     const history = await trackingRepo.getMovementHistory(resolvedId, date, db);
-    const gaps = detectGpsGaps(history.breadcrumbs, cfg.gpsGapMinutes || 45);
+    const breadcrumbs = [...(history.breadcrumbs || [])]
+      .filter((pt) => pt && trackingRepo.isValidCoordinate(pt.lat, pt.lng))
+      .sort((a, b) => new Date(a.time || 0).getTime() - new Date(b.time || 0).getTime());
 
-    // Compute moving vs stationary duration from consecutive points (excluding gaps)
-    let movingMinutes = 0;
-    let stationaryMinutes = 0;
-    for (let i = 1; i < history.breadcrumbs.length; i += 1) {
-      const prev = history.breadcrumbs[i - 1];
-      const curr = history.breadcrumbs[i];
-      const diffMin = (new Date(curr.time).getTime() - new Date(prev.time).getTime()) / 60000;
-      if (diffMin <= 0 || diffMin >= (cfg.gpsGapMinutes || 45)) continue;
-      const dist = trackingRepo.calculateHaversineDistanceMeters(prev.lat, prev.lng, curr.lat, curr.lng);
-      if (dist >= 15) movingMinutes += diffMin;
-      else stationaryMinutes += diffMin;
-    }
+    const gapThresholdMin = cfg.gpsGapMinutes || 45;
+    const gaps = detectGpsGaps(breadcrumbs, gapThresholdMin);
+    const gapSet = new Set(gaps.map((g) => `${g.fromTime}|${g.toTime}`));
 
     // Fetch assigned job/customer destinations for that staff on that date (kept distinct from breadcrumbs)
     const destRes = await db.query(
-      `SELECT j.id AS job_id, j.service_category, j.status, c.name AS customer_name,
-              loc.address_text, loc.latitude, loc.longitude
+      `SELECT j.id AS job_id, j.service_category, j.service_name_snapshot, j.status,
+              j.started_at, j.completed_at, c.name AS customer_name,
+              loc.building_society, loc.locality, loc.address_text, loc.latitude, loc.longitude
        FROM public.service_jobs j
        LEFT JOIN public.customers c ON c.id = j.customer_id
        LEFT JOIN public.service_locations loc ON loc.id = j.location_id
@@ -526,20 +834,110 @@ async function handleTrackingRoute({ method, subPath, query, req, res, authConte
       [resolvedId, date]
     ).catch(() => ({ rows: [] }));
 
+    const jobDestinations = destRes.rows.map((d) => ({
+      jobId: d.job_id,
+      serviceCategory: d.service_category,
+      serviceName: d.service_name_snapshot || String(d.service_category || 'Service').replace(/_/g, ' '),
+      status: d.status,
+      startedAt: d.started_at || null,
+      completedAt: d.completed_at || null,
+      customerName: d.customer_name || 'Customer',
+      societyOrLocation: [d.building_society, d.locality].filter(Boolean).join(', ') || d.address_text || '',
+      addressText: d.address_text || '',
+      lat: parseFloat(d.latitude),
+      lng: parseFloat(d.longitude),
+    }));
+
+    const findMatchedJob = (lat, lng) => {
+      for (const jd of jobDestinations) {
+        if (!trackingRepo.isValidCoordinate(jd.lat, jd.lng)) continue;
+        const dist = trackingRepo.calculateHaversineDistanceMeters(lat, lng, jd.lat, jd.lng);
+        if (dist <= (cfg.jobArrivalRadiusMeters || 120)) {
+          return {
+            jobId: jd.jobId,
+            customerName: jd.customerName,
+            serviceName: jd.serviceName,
+            status: jd.status,
+            distanceMeters: Math.round(dist),
+          };
+        }
+      }
+      return null;
+    };
+
+    const enrichedBreadcrumbs = breadcrumbs.map((pt) => ({
+      ...pt,
+      matchedJob: findMatchedJob(pt.lat, pt.lng),
+    }));
+
+    // Build chronological segments between consecutive recorded GPS points (never fabricating across gaps)
+    let movingMinutes = 0;
+    let stationaryMinutes = 0;
+    const routeSegments = [];
+    for (let i = 1; i < enrichedBreadcrumbs.length; i += 1) {
+      const prev = enrichedBreadcrumbs[i - 1];
+      const curr = enrichedBreadcrumbs[i];
+      const prevMs = new Date(prev.time).getTime();
+      const currMs = new Date(curr.time).getTime();
+      const durationSeconds = Number.isFinite(prevMs) && Number.isFinite(currMs) ? Math.max(0, Math.round((currMs - prevMs) / 1000)) : null;
+      const diffMin = durationSeconds !== null ? durationSeconds / 60 : 0;
+      const isGap = gapSet.has(`${prev.time}|${curr.time}`);
+      const distMeters = trackingRepo.calculateHaversineDistanceMeters(prev.lat, prev.lng, curr.lat, curr.lng);
+      if (!isGap && diffMin > 0) {
+        if (distMeters >= 15) movingMinutes += diffMin;
+        else stationaryMinutes += diffMin;
+      }
+      routeSegments.push({
+        index: i - 1,
+        fromLat: prev.lat,
+        fromLng: prev.lng,
+        toLat: curr.lat,
+        toLng: curr.lng,
+        prevTime: prev.time,
+        nextTime: curr.time,
+        durationSeconds,
+        distanceMeters: isGap ? null : Math.round(distMeters),
+        isGap,
+      });
+    }
+
+    // Enrich stoppages with customer visit vs general stop distinction
+    const nowMs = Date.now();
+    const enrichedStoppages = (history.stoppages || []).map((st) => {
+      const isActive = Boolean(st.isActive && !st.departedAt);
+      const arrivedMs = st.arrivedAt ? new Date(st.arrivedAt).getTime() : NaN;
+      const departedMs = st.departedAt ? new Date(st.departedAt).getTime() : NaN;
+      const computedDwell = isActive && Number.isFinite(arrivedMs)
+        ? Math.max(Number(st.dwellMinutes || 0), Math.round(((nowMs - arrivedMs) / 60000) * 10) / 10)
+        : (Number.isFinite(arrivedMs) && Number.isFinite(departedMs)
+            ? Math.max(0, Math.round(((departedMs - arrivedMs) / 60000) * 10) / 10)
+            : Number(st.dwellMinutes || 0));
+      const relatedJob = trackingRepo.isValidCoordinate(st.lat, st.lng) ? findMatchedJob(st.lat, st.lng) : null;
+      const rawLoc = String(st.locationText || '');
+      const hasCustomerHint = Boolean(relatedJob?.customerName) || (rawLoc && !rawLoc.startsWith('Location (') && rawLoc !== 'Field Stop');
+      return {
+        ...st,
+        isActive,
+        dwellMinutes: computedDwell,
+        isCustomerVisit: hasCustomerHint,
+        stopType: hasCustomerHint ? 'customer_visit' : 'general_stop',
+        displayLocation: relatedJob?.customerName || (hasCustomerHint ? rawLoc : 'General Stop'),
+        relatedJob,
+      };
+    });
+
     return sendSuccess(res, {
       ...history,
+      breadcrumbs: enrichedBreadcrumbs,
+      breadcrumbCount: enrichedBreadcrumbs.length,
+      startPoint: enrichedBreadcrumbs[0] || null,
+      endPoint: enrichedBreadcrumbs.length > 0 ? enrichedBreadcrumbs[enrichedBreadcrumbs.length - 1] : null,
+      routeSegments,
+      stoppages: enrichedStoppages,
       gaps,
       movingMinutes: Math.round(movingMinutes * 10) / 10,
       stationaryMinutes: Math.round(stationaryMinutes * 10) / 10,
-      jobDestinations: destRes.rows.map((d) => ({
-        jobId: d.job_id,
-        serviceCategory: d.service_category,
-        status: d.status,
-        customerName: d.customer_name || 'Customer',
-        addressText: d.address_text || '',
-        lat: parseFloat(d.latitude),
-        lng: parseFloat(d.longitude),
-      })),
+      jobDestinations,
     });
   }
 

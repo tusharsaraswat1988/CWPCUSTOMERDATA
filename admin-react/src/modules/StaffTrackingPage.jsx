@@ -1,14 +1,15 @@
 /**
- * Staff Tracking & Intelligence Module (Admin Portal)
+ * Staff Productivity & Live Operations Dashboard (Admin Portal)
  *
- * Sections:
- *   A. Live Tracking — KPI cards, map, filters, staff list, detail drawer, on-demand ping
- *   B. Movement History — route polyline, breadcrumbs, stoppages, GPS gaps (never fabricated)
- *   C. Activity Timeline — unified operational + location timeline (device GPS != customer coords)
- *   D. Alerts & Exceptions — actionable alerts with supervisor acknowledgement
- *   E. Tracking Configuration — Super Admin editable thresholds stored in app_settings
+ * Simplified 3-tab business-first UX:
+ *   1. Live Staff   — Google Maps live view + compact staff list + real job hover popups
+ *   2. Daily Route  — Chronological Google Maps polyline, GPS gap indicators, segment hover intervals,
+ *                     clickable GPS points & day stoppage summary
+ *   3. Stoppages    — Clean stoppage table (Customer Visit vs General Stop) with Map Focus action
+ *
+ * All technical tracking configuration, alerts, and diagnostics remain backend-side.
  */
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { restRequest, formatIstDate, formatIstDateTime } from '../lib/apiClient';
 import {
@@ -17,7 +18,6 @@ import {
   Drawer,
   ErrorState,
   Input,
-  KpiCard,
   Select,
   StatusBadge,
   Tabs,
@@ -25,13 +25,28 @@ import {
 } from '../components/ui';
 import { TrackingMap } from '../components/TrackingMap';
 
-const TRACKING_TABS = [
-  { id: 'live', label: 'Live Tracking', icon: 'pin_drop' },
-  { id: 'history', label: 'Movement History', icon: 'alt_route' },
-  { id: 'timeline', label: 'Activity Timeline', icon: 'history' },
-  { id: 'alerts', label: 'Alerts & Exceptions', icon: 'warning' },
-  { id: 'config', label: 'Configuration', icon: 'tune' },
+const BUSINESS_TABS = [
+  { id: 'live', label: 'Live Staff', icon: 'pin_drop' },
+  { id: 'route', label: 'Daily Route', icon: 'alt_route' },
+  { id: 'stoppages', label: 'Stoppages', icon: 'pause_circle' },
 ];
+
+const WORK_STATUS_META = {
+  working: { label: 'Working', tone: 'success' },
+  on_the_way: { label: 'On the Way', tone: 'info' },
+  job_completed: { label: 'Job Completed', tone: 'cyan' },
+  not_started: { label: 'Not Started', tone: 'warning' },
+  location_unavailable: { label: 'Location Unavailable', tone: 'neutral' },
+};
+
+function WorkStatusBadge({ status, label }) {
+  const meta = WORK_STATUS_META[status] || { label: label || 'Not Started', tone: 'neutral' };
+  return <StatusBadge label={label || meta.label} tone={meta.tone} dot />;
+}
+
+function asArray(val) {
+  return Array.isArray(val) ? val : [];
+}
 
 function formatCoordPair(lat, lng) {
   const nLat = Number(lat);
@@ -40,24 +55,104 @@ function formatCoordPair(lat, lng) {
   return `${nLat.toFixed(5)}, ${nLng.toFixed(5)}`;
 }
 
-function asArray(val) {
-  return Array.isArray(val) ? val : [];
+function formatTimeOnly(ts) {
+  if (!ts) return '—';
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleTimeString('en-IN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+    timeZone: 'Asia/Kolkata',
+  });
 }
 
-const DISPLAY_STATUS_META = {
-  live: { label: 'Live', tone: 'success' },
-  recent: { label: 'Recently Updated', tone: 'info' },
-  stopped: { label: 'Stationary / Stopped', tone: 'warning' },
-  stale: { label: 'Stale', tone: 'neutral' },
-  poor_accuracy: { label: 'GPS Accuracy Poor', tone: 'warning' },
-  permission_denied: { label: 'Permission Denied', tone: 'danger' },
-  offline: { label: 'Offline', tone: 'neutral' },
-  unavailable: { label: 'Location Unavailable', tone: 'neutral' },
-};
+function formatDwell(minutes) {
+  const mins = Math.round(Number(minutes || 0));
+  if (!Number.isFinite(mins) || mins < 0) return '—';
+  if (mins < 60) return `${mins} min`;
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem > 0 ? `${hrs}h ${rem}m` : `${hrs}h`;
+}
 
-function StatusChip({ status }) {
-  const meta = DISPLAY_STATUS_META[status] || { label: String(status || 'Unknown'), tone: 'neutral' };
-  return <StatusBadge label={meta.label} tone={meta.tone} />;
+function StoppagesTable({ stoppages = [], showStaffColumn = false, onFocusMap }) {
+  const rows = asArray(stoppages);
+  if (rows.length === 0) {
+    return <p className="text-xs text-slate-500">No stoppages recorded for the selected date.</p>;
+  }
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-xs text-left">
+        <thead>
+          <tr className="border-b border-slate-200 text-slate-500 font-semibold">
+            {showStaffColumn && <th className="py-2 pr-3">Staff</th>}
+            <th className="py-2 pr-3">Arrival Time</th>
+            <th className="py-2 pr-3">Departure Time</th>
+            <th className="py-2 pr-3">Location / Customer</th>
+            <th className="py-2 pr-3">Duration</th>
+            <th className="py-2 pr-3">Related Job</th>
+            <th className="py-2 text-right">Map Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((st, idx) => {
+            const isActive = Boolean(st.isActive && !st.departedAt);
+            const hasCustomer = Boolean(st.isCustomerVisit);
+            return (
+              <tr key={st.id || `stop-${idx}`} className="border-b border-slate-100 hover:bg-slate-50/70">
+                {showStaffColumn && (
+                  <td className="py-2.5 pr-3">
+                    <div className="font-semibold text-slate-900">{st.staffName || '—'}</div>
+                    <div className="text-[11px] text-slate-500">{st.staffCode || ''}</div>
+                  </td>
+                )}
+                <td className="py-2.5 pr-3 whitespace-nowrap text-slate-800">{formatTimeOnly(st.arrivedAt)}</td>
+                <td className="py-2.5 pr-3 whitespace-nowrap">
+                  {isActive ? (
+                    <StatusBadge label="Still Stopped" tone="warning" dot />
+                  ) : (
+                    <span className="text-slate-700">{formatTimeOnly(st.departedAt)}</span>
+                  )}
+                </td>
+                <td className="py-2.5 pr-3">
+                  <div className="flex items-center gap-1.5">
+                    <StatusBadge
+                      label={hasCustomer ? 'Customer Visit' : 'General Stop'}
+                      tone={hasCustomer ? 'info' : 'neutral'}
+                    />
+                    <span className="text-slate-800 font-medium">
+                      {hasCustomer ? (st.displayLocation || st.customerName || 'Customer') : 'General Stop'}
+                    </span>
+                  </div>
+                </td>
+                <td className="py-2.5 pr-3 whitespace-nowrap font-semibold text-slate-900">
+                  {formatDwell(st.dwellMinutes)}
+                </td>
+                <td className="py-2.5 pr-3 text-slate-700">
+                  {st.relatedJob ? (
+                    <span>{st.relatedJob.serviceName} <span className="text-slate-400">({st.relatedJob.status})</span></span>
+                  ) : (
+                    <span className="text-slate-400">—</span>
+                  )}
+                </td>
+                <td className="py-2.5 text-right">
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    icon="pin_drop"
+                    onClick={() => onFocusMap && onFocusMap(st)}
+                  >
+                    View on Map
+                  </Button>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
 }
 
 export default function StaffTrackingPage() {
@@ -69,24 +164,32 @@ export default function StaffTrackingPage() {
   const [search, setSearch] = useState('');
   const [filterBu, setFilterBu] = useState('');
   const [filterCity, setFilterCity] = useState('');
-  const [filterZone, setFilterZone] = useState('');
-  const [filterTeam, setFilterTeam] = useState('');
+  const [filterWorkStatus, setFilterWorkStatus] = useState('');
   const [selectedStaff, setSelectedStaff] = useState(null);
-  const [historyStaffId, setHistoryStaffId] = useState('');
-  const [timelineStaffId, setTimelineStaffId] = useState('');
-  const [selectedPoint, setSelectedPoint] = useState(null);
-  const [mapCenter, setMapCenter] = useState(null);
-  const [alertsActiveOnly, setAlertsActiveOnly] = useState(true);
-  const [configDraft, setConfigDraft] = useState(null);
+  const [showDrawerCoords, setShowDrawerCoords] = useState(false);
 
+  const [routeStaffId, setRouteStaffId] = useState('');
+  const [selectedPoint, setSelectedPoint] = useState(null);
+  const [stoppageStaffFilter, setStoppageStaffFilter] = useState('');
+  const [mapCenter, setMapCenter] = useState(null);
+  const [focusStoppage, setFocusStoppage] = useState(null);
+
+  // Google Maps config (reuses server GOOGLE_MAPS_API_KEY via /api/v1/tracking/map-config)
+  const mapConfigQuery = useQuery({
+    queryKey: ['tracking-map-config'],
+    queryFn: () => restRequest('/api/v1/tracking/map-config'),
+    staleTime: 10 * 60_000,
+    retry: 1,
+  });
+
+  // Live Staff feed
   const liveQuery = useQuery({
-    queryKey: ['tracking-live', date, filterBu, filterCity, filterZone, filterTeam, search],
+    queryKey: ['tracking-live', date, filterBu, filterCity, filterWorkStatus, search],
     queryFn: () => {
       const qs = new URLSearchParams({ date });
       if (filterBu) qs.set('businessUnitId', filterBu);
       if (filterCity) qs.set('cityId', filterCity);
-      if (filterZone) qs.set('zoneId', filterZone);
-      if (filterTeam) qs.set('team', filterTeam);
+      if (filterWorkStatus) qs.set('workStatus', filterWorkStatus);
       if (search.trim()) qs.set('search', search.trim());
       return restRequest(`/api/v1/tracking/live?${qs.toString()}`);
     },
@@ -94,55 +197,40 @@ export default function StaffTrackingPage() {
   });
 
   const staffList = asArray(liveQuery.data?.staff);
-  const kpis = {
-    totalStaffCount: 0,
-    activeStaffCount: 0,
-    movingCount: 0,
-    stationaryCount: 0,
-    noRecentLocationCount: 0,
-    activeAlertCount: 0,
-    ...(liveQuery.data?.kpis && typeof liveQuery.data.kpis === 'object' ? liveQuery.data.kpis : {}),
-  };
-  const liveStoppages = asArray(liveQuery.data?.stoppages);
 
   const filterOptions = useMemo(() => {
     const bus = new Map();
     const cities = new Map();
-    const zones = new Map();
-    const teams = new Set();
     for (const s of staffList) {
       if (!s) continue;
       if (s.businessUnitId) bus.set(s.businessUnitId, s.businessUnitName || s.businessUnitId);
       if (s.cityId) cities.set(s.cityId, s.cityName || s.cityId);
-      if (s.zoneId) zones.set(s.zoneId, s.zoneName || s.zoneId);
-      if (s.teamName) teams.add(s.teamName);
     }
     return {
       bus: Array.from(bus.entries()),
       cities: Array.from(cities.entries()),
-      zones: Array.from(zones.entries()),
-      teams: Array.from(teams),
     };
   }, [staffList]);
 
-  const historyQuery = useQuery({
-    queryKey: ['tracking-history', historyStaffId, date],
-    queryFn: () => restRequest(`/api/v1/tracking/staff/${encodeURIComponent(historyStaffId)}/history?date=${encodeURIComponent(date)}`),
-    enabled: Boolean(historyStaffId && tab === 'history'),
+  // Daily Route feed
+  const routeQuery = useQuery({
+    queryKey: ['tracking-route', routeStaffId, date],
+    queryFn: () => restRequest(`/api/v1/tracking/staff/${encodeURIComponent(routeStaffId)}/history?date=${encodeURIComponent(date)}`),
+    enabled: Boolean(routeStaffId && tab === 'route'),
   });
 
-  const timelineQuery = useQuery({
-    queryKey: ['tracking-timeline', timelineStaffId, date],
-    queryFn: () => restRequest(`/api/v1/tracking/staff/${encodeURIComponent(timelineStaffId)}/timeline?date=${encodeURIComponent(date)}`),
-    enabled: Boolean(timelineStaffId && tab === 'timeline'),
+  // Stoppages feed
+  const stoppagesQuery = useQuery({
+    queryKey: ['tracking-stoppages', date, stoppageStaffFilter],
+    queryFn: () => {
+      const qs = new URLSearchParams({ date });
+      if (stoppageStaffFilter) qs.set('staffId', stoppageStaffFilter);
+      return restRequest(`/api/v1/tracking/stoppages?${qs.toString()}`);
+    },
+    enabled: tab === 'stoppages',
   });
 
-  const alertsQuery = useQuery({
-    queryKey: ['tracking-alerts', date, alertsActiveOnly],
-    queryFn: () => restRequest(`/api/v1/tracking/alerts?date=${encodeURIComponent(date)}&activeOnly=${alertsActiveOnly}`),
-    enabled: tab === 'alerts',
-  });
-
+  // Ping history (shown on demand inside detail drawer)
   const pingsQuery = useQuery({
     queryKey: ['tracking-pings', selectedStaff?.staffId],
     queryFn: () => restRequest(`/api/v1/tracking/staff/${encodeURIComponent(selectedStaff.staffId)}/pings`),
@@ -150,84 +238,55 @@ export default function StaffTrackingPage() {
     refetchInterval: selectedStaff?.staffId ? 10_000 : false,
   });
 
-  const configQuery = useQuery({
-    queryKey: ['tracking-config'],
-    queryFn: () => restRequest('/api/v1/tracking/config'),
-    enabled: tab === 'config',
-  });
-
-  useEffect(() => {
-    if (configQuery.data?.config && typeof configQuery.data.config === 'object') {
-      setConfigDraft(configQuery.data.config);
-    }
-  }, [configQuery.data]);
-
   const pingMutation = useMutation({
-    mutationFn: (staffId) => restRequest(`/api/v1/tracking/staff/${encodeURIComponent(staffId)}/ping`, { method: 'POST', body: {} }),
+    mutationFn: (staffId) =>
+      restRequest(`/api/v1/tracking/staff/${encodeURIComponent(staffId)}/ping`, { method: 'POST', body: {} }),
     onSuccess: () => {
-      toast.success('Fresh location ping requested. Waiting for staff device response.');
+      toast.success('Fresh location requested from staff device.');
       queryClient.invalidateQueries({ queryKey: ['tracking-pings'] });
     },
-    onError: (err) => toast.error(err?.message || 'Failed to send location ping'),
+    onError: (err) => toast.error(err?.message || 'Unable to request location right now.'),
   });
 
-  const ackMutation = useMutation({
-    mutationFn: (eventId) => restRequest(`/api/v1/tracking/alerts/${encodeURIComponent(eventId)}/acknowledge`, { method: 'POST', body: {} }),
-    onSuccess: () => {
-      toast.success('Alert acknowledged.');
-      queryClient.invalidateQueries({ queryKey: ['tracking-alerts'] });
-      queryClient.invalidateQueries({ queryKey: ['tracking-live'] });
-    },
-    onError: (err) => toast.error(err?.message || 'Failed to acknowledge alert'),
-  });
-
-  const saveConfigMutation = useMutation({
-    mutationFn: (cfg) => restRequest('/api/v1/tracking/config', { method: 'PUT', body: { config: cfg } }),
-    onSuccess: () => {
-      toast.success('Tracking configuration saved.');
-      queryClient.invalidateQueries({ queryKey: ['tracking-config'] });
-      queryClient.invalidateQueries({ queryKey: ['tracking-live'] });
-    },
-    onError: (err) => toast.error(err?.message || 'Failed to save configuration'),
-  });
-
-  const openStaffHistory = (staffId) => {
-    setHistoryStaffId(staffId);
+  const openDailyRoute = (staffId) => {
+    setRouteStaffId(staffId);
     setSelectedPoint(null);
-    setTab('history');
+    setFocusStoppage(null);
+    setTab('route');
   };
 
-  const openStaffTimeline = (staffId) => {
-    setTimelineStaffId(staffId);
-    setTab('timeline');
+  const handleFocusStoppage = (st) => {
+    if (!st) return;
+    // Clone object with timestamp so clicking the same row twice re-triggers pan & popup
+    setFocusStoppage({ ...st, _focusAt: Date.now() });
   };
 
-  const tabs = useMemo(
-    () =>
-      TRACKING_TABS.map((item) =>
-        item.id === 'alerts'
-          ? { ...item, badge: kpis.activeAlertCount > 0 ? kpis.activeAlertCount : undefined }
-          : item
-      ),
-    [kpis.activeAlertCount]
-  );
-
-  const historyBreadcrumbs = asArray(historyQuery.data?.breadcrumbs);
-  const historyStoppages = asArray(historyQuery.data?.stoppages);
-  const historyJobDestinations = asArray(historyQuery.data?.jobDestinations);
-  const historyGaps = asArray(historyQuery.data?.gaps);
-  const timelineEvents = asArray(timelineQuery.data?.events);
-  const alertList = asArray(alertsQuery.data?.alerts);
+  const routeBreadcrumbs = asArray(routeQuery.data?.breadcrumbs);
+  const routeSegments = asArray(routeQuery.data?.routeSegments);
+  const routeStoppages = asArray(routeQuery.data?.stoppages);
+  const routeJobs = asArray(routeQuery.data?.jobDestinations);
+  const routeGaps = asArray(routeQuery.data?.gaps);
+  const allStoppages = asArray(stoppagesQuery.data?.stoppages);
   const pingList = asArray(pingsQuery.data?.pings);
+
+  const mapSharedProps = {
+    mapConfig: mapConfigQuery.data || null,
+    mapConfigLoading: mapConfigQuery.isLoading,
+    mapConfigError: mapConfigQuery.isError ? mapConfigQuery.error : null,
+    onRetryMapConfig: () => mapConfigQuery.refetch(),
+  };
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Tabs
-          tabs={tabs}
+          tabs={BUSINESS_TABS}
           activeId={tab}
-          onChange={setTab}
-          ariaLabel="Staff Tracking sections"
+          onChange={(nextTab) => {
+            setTab(nextTab);
+            setFocusStoppage(null);
+          }}
+          ariaLabel="Staff Live Operations sections"
         />
         <div className="flex items-center gap-2">
           <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="w-40" />
@@ -235,61 +294,65 @@ export default function StaffTrackingPage() {
             size="sm"
             variant="secondary"
             icon="refresh"
-            onClick={() => queryClient.invalidateQueries({ queryKey: ['tracking-live'] })}
+            onClick={() => {
+              queryClient.invalidateQueries({ queryKey: ['tracking-live'] });
+              if (tab === 'route' && routeStaffId) queryClient.invalidateQueries({ queryKey: ['tracking-route'] });
+              if (tab === 'stoppages') queryClient.invalidateQueries({ queryKey: ['tracking-stoppages'] });
+            }}
           >
             Refresh
           </Button>
         </div>
       </div>
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
-        <KpiCard label="Total Staff" value={kpis.totalStaffCount ?? 0} icon="groups" tone="blue" />
-        <KpiCard label="Currently Active" value={kpis.activeStaffCount ?? 0} icon="verified_user" tone="emerald" />
-        <KpiCard label="Moving" value={kpis.movingCount ?? 0} icon="directions_car" tone="blue" />
-        <KpiCard label="Stationary" value={kpis.stationaryCount ?? 0} icon="pause_circle" tone="amber" />
-        <KpiCard label="No Recent Location" value={kpis.noRecentLocationCount ?? 0} icon="cloud_off" tone="cyan" />
-        <KpiCard label="Active Alerts" value={kpis.activeAlertCount ?? 0} icon="warning" tone={kpis.activeAlertCount > 0 ? 'rose' : 'cyan'} />
-      </div>
-
-      {/* A. LIVE TRACKING */}
+      {/* 1. LIVE STAFF (DEFAULT LANDING SCREEN) */}
       {tab === 'live' && (
         <div className="space-y-4">
           {liveQuery.isError && (
             <Card>
               <ErrorState
-                title="Failed to load live tracking data"
+                title="Unable to load live staff status"
                 error={liveQuery.error}
                 onRetry={() => liveQuery.refetch()}
               />
             </Card>
           )}
+
           <Card>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
               <Input
-                placeholder="Search staff name, code, route..."
+                placeholder="Search staff name, code, customer..."
+                leadingIcon="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
               <Select
                 value={filterBu}
                 onChange={(e) => setFilterBu(e.target.value)}
-                options={[{ value: '', label: 'All Business Units' }, ...filterOptions.bus.map(([v, l]) => ({ value: v, label: l }))]}
+                options={[
+                  { value: '', label: 'All Business Units' },
+                  ...filterOptions.bus.map(([v, l]) => ({ value: v, label: l })),
+                ]}
               />
               <Select
                 value={filterCity}
                 onChange={(e) => setFilterCity(e.target.value)}
-                options={[{ value: '', label: 'All Cities' }, ...filterOptions.cities.map(([v, l]) => ({ value: v, label: l }))]}
+                options={[
+                  { value: '', label: 'All Cities' },
+                  ...filterOptions.cities.map(([v, l]) => ({ value: v, label: l })),
+                ]}
               />
               <Select
-                value={filterZone}
-                onChange={(e) => setFilterZone(e.target.value)}
-                options={[{ value: '', label: 'All Zones' }, ...filterOptions.zones.map(([v, l]) => ({ value: v, label: l }))]}
-              />
-              <Select
-                value={filterTeam}
-                onChange={(e) => setFilterTeam(e.target.value)}
-                options={[{ value: '', label: 'All Teams' }, ...filterOptions.teams.map((t) => ({ value: t, label: t }))]}
+                value={filterWorkStatus}
+                onChange={(e) => setFilterWorkStatus(e.target.value)}
+                options={[
+                  { value: '', label: 'All Work Statuses' },
+                  { value: 'working', label: 'Working' },
+                  { value: 'on_the_way', label: 'On the Way' },
+                  { value: 'job_completed', label: 'Job Completed' },
+                  { value: 'not_started', label: 'Not Started' },
+                  { value: 'location_unavailable', label: 'Location Unavailable' },
+                ]}
               />
             </div>
           </Card>
@@ -297,393 +360,334 @@ export default function StaffTrackingPage() {
           <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
             <div className="xl:col-span-2">
               <TrackingMap
+                {...mapSharedProps}
                 staffMarkers={staffList}
-                stoppages={liveStoppages}
                 selectedStaffId={selectedStaff?.staffId}
                 centerTarget={mapCenter}
-                onSelectStaff={(st) => setSelectedStaff(st)}
-                heightClass="h-[520px]"
+                onSelectStaff={(st) => {
+                  setSelectedStaff(st);
+                  setShowDrawerCoords(false);
+                }}
+                heightClass="h-[540px]"
               />
             </div>
 
-            <Card title={`Staff (${staffList.length})`} subtitle="Click a staff member for details & actions">
-              <div className="space-y-2 max-h-[450px] overflow-y-auto pr-1">
-                {liveQuery.isLoading && <p className="text-xs text-slate-500">Loading tracking status...</p>}
-                {!liveQuery.isLoading && staffList.length === 0 && (
-                  <p className="text-xs text-slate-500">No authorized staff match your filters.</p>
+            <Card
+              title={`Staff (${staffList.length})`}
+              subtitle="Hover a pin for job details · Click to open profile"
+            >
+              <div className="space-y-2 max-h-[470px] overflow-y-auto pr-1">
+                {liveQuery.isLoading && (
+                  <p className="text-xs text-slate-500">Loading staff...</p>
                 )}
-                {staffList.map((st) => (
-                  <button
-                    key={st.staffId}
-                    type="button"
-                    onClick={() => {
-                      setSelectedStaff(st);
-                      if (Number.isFinite(Number(st.latitude)) && Number.isFinite(Number(st.longitude))) {
-                        setMapCenter({ lat: Number(st.latitude), lng: Number(st.longitude), zoom: 15 });
-                      }
-                    }}
-                    className={`w-full text-left p-2.5 rounded-xl border transition-colors ${
-                      selectedStaff?.staffId === st.staffId
-                        ? 'border-sky-500 bg-sky-50'
-                        : 'border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-slate-900 truncate">{st.name}</div>
-                        <div className="text-[11px] text-slate-500">
-                          {st.staffCode}{st.routeName ? ` · ${st.routeName}` : ''}
+                {!liveQuery.isLoading && staffList.length === 0 && (
+                  <p className="text-xs text-slate-500">No staff match the selected filters.</p>
+                )}
+                {staffList.map((st) => {
+                  const jobSummary = st.jobDataUnavailable
+                    ? 'Job Details Unavailable'
+                    : st.currentJob
+                      ? `${st.currentJob.customerName || st.currentJob.serviceName}`
+                      : 'No Job Assigned';
+                  return (
+                    <button
+                      key={st.staffId}
+                      type="button"
+                      onClick={() => {
+                        setSelectedStaff(st);
+                        setShowDrawerCoords(false);
+                        if (st.latitude != null && st.longitude != null && Number.isFinite(Number(st.latitude))) {
+                          setMapCenter({ lat: Number(st.latitude), lng: Number(st.longitude), zoom: 15 });
+                        }
+                      }}
+                      className={`w-full text-left p-2.5 rounded-lg border transition-colors cursor-pointer ${
+                        selectedStaff?.staffId === st.staffId
+                          ? 'border-blue-600 bg-blue-50/70'
+                          : 'border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-slate-900 truncate">{st.name}</div>
+                          <div className="text-[11px] text-slate-500">{st.staffCode}</div>
                         </div>
+                        <WorkStatusBadge status={st.workStatus} label={st.workStatusLabel} />
                       </div>
-                      <StatusChip status={st.displayStatus} />
-                    </div>
-                    <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-600">
-                      <span>{st.lastSeenAt ? formatIstDateTime(st.lastSeenAt) : 'No GPS fix yet'}</span>
-                      <span>{st.todayDistanceKm || 0} km</span>
-                    </div>
-                  </button>
-                ))}
+                      <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-600">
+                        <span className="truncate">{jobSummary}</span>
+                        <span className="shrink-0 text-slate-400">
+                          {st.lastSeenAt ? formatTimeOnly(st.lastSeenAt) : '—'}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             </Card>
           </div>
         </div>
       )}
 
-      {/* B. MOVEMENT HISTORY */}
-      {tab === 'history' && (
+      {/* 2. DAILY ROUTE */}
+      {tab === 'route' && (
         <div className="space-y-4">
           <Card>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
               <Select
                 label="Staff Member"
-                value={historyStaffId}
-                onChange={(e) => { setHistoryStaffId(e.target.value); setSelectedPoint(null); }}
+                value={routeStaffId}
+                onChange={(e) => {
+                  setRouteStaffId(e.target.value);
+                  setSelectedPoint(null);
+                  setFocusStoppage(null);
+                }}
                 options={[
                   { value: '', label: 'Select staff member...' },
                   ...staffList.map((s) => ({ value: s.staffId, label: `${s.name} (${s.staffCode})` })),
                 ]}
               />
-              <div className="flex items-end gap-2 text-xs text-slate-600">
-                {historyQuery.data && (
-                  <>
-                    <span className="px-2.5 py-1.5 rounded-lg bg-slate-100">Points: <strong>{historyQuery.data.breadcrumbCount ?? historyBreadcrumbs.length}</strong></span>
-                    <span className="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-800">Moving: <strong>{historyQuery.data.movingMinutes ?? 0} min</strong></span>
-                    <span className="px-2.5 py-1.5 rounded-lg bg-amber-50 text-amber-800">Stationary: <strong>{historyQuery.data.stationaryMinutes ?? 0} min</strong></span>
-                    <span className="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-800">GPS Gaps: <strong>{historyGaps.length}</strong></span>
-                  </>
-                )}
-              </div>
+              {routeQuery.data && (
+                <div className="flex flex-wrap gap-2 text-xs">
+                  <span className="px-2.5 py-1.5 rounded-md bg-slate-100 text-slate-700">
+                    Recorded Points: <strong>{routeBreadcrumbs.length}</strong>
+                  </span>
+                  <span className="px-2.5 py-1.5 rounded-md bg-amber-50 text-amber-800">
+                    Stops: <strong>{routeStoppages.length}</strong>
+                  </span>
+                  {routeGaps.length > 0 && (
+                    <span className="px-2.5 py-1.5 rounded-md bg-rose-50 text-rose-800">
+                      GPS Gaps: <strong>{routeGaps.length}</strong>
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           </Card>
 
-          {!historyStaffId ? (
-            <Card><p className="text-xs text-slate-500">Select a staff member to inspect movement history, stoppages, and GPS gaps.</p></Card>
-          ) : historyQuery.isLoading ? (
-            <Card><p className="text-xs text-slate-500">Loading movement history...</p></Card>
-          ) : historyQuery.isError ? (
+          {!routeStaffId ? (
+            <Card>
+              <p className="text-xs text-slate-500">Select a staff member to view their daily route, recorded movement segments, and stoppages.</p>
+            </Card>
+          ) : routeQuery.isLoading ? (
+            <Card>
+              <p className="text-xs text-slate-500">Loading daily route...</p>
+            </Card>
+          ) : routeQuery.isError ? (
             <Card>
               <ErrorState
-                title="Failed to load movement history"
-                error={historyQuery.error}
-                onRetry={() => historyQuery.refetch()}
+                title="Unable to load daily route"
+                error={routeQuery.error}
+                onRetry={() => routeQuery.refetch()}
               />
             </Card>
           ) : (
             <div className="space-y-4">
               <TrackingMap
-                breadcrumbs={historyBreadcrumbs}
-                stoppages={historyStoppages}
-                jobDestinations={historyJobDestinations}
-                gaps={historyGaps}
+                {...mapSharedProps}
+                breadcrumbs={routeBreadcrumbs}
+                routeSegments={routeSegments}
+                stoppages={routeStoppages}
+                jobDestinations={routeJobs}
+                focusStoppage={focusStoppage}
                 onSelectPoint={setSelectedPoint}
-                centerTarget={
-                  historyBreadcrumbs[0] &&
-                  Number.isFinite(Number(historyBreadcrumbs[0].lat)) &&
-                  Number.isFinite(Number(historyBreadcrumbs[0].lng))
-                    ? { lat: Number(historyBreadcrumbs[0].lat), lng: Number(historyBreadcrumbs[0].lng), zoom: 14 }
-                    : null
-                }
-                heightClass="h-[440px]"
+                heightClass="h-[460px]"
               />
+
+              <p className="text-[11px] text-slate-500">
+                Hover over any route line segment to view the time interval between recorded GPS points. Dashed red segments indicate GPS gaps where no movement data was recorded.
+              </p>
+
               {selectedPoint && (
-                <Card title="Selected Breadcrumb Point">
-                  <div className="text-xs text-slate-700 grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    <div>Time: <strong>{selectedPoint.time ? formatIstDateTime(selectedPoint.time) : '—'}</strong></div>
-                    <div>Coords: <strong>{formatCoordPair(selectedPoint.lat, selectedPoint.lng)}</strong></div>
-                    <div>Accuracy: <strong>{selectedPoint.accuracy != null ? `±${selectedPoint.accuracy}m` : '—'}</strong></div>
-                    <div>Trigger: <strong>{selectedPoint.trigger || '—'}</strong></div>
+                <Card title="Selected GPS Point">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs text-slate-700">
+                    <div>Recorded Time: <strong>{selectedPoint.time ? formatIstDateTime(selectedPoint.time) : '—'}</strong></div>
+                    <div>Coordinates: <strong className="font-mono">{formatCoordPair(selectedPoint.lat, selectedPoint.lng)}</strong></div>
+                    <div>
+                      Related Job:{' '}
+                      <strong>
+                        {selectedPoint.matchedJob
+                          ? `${selectedPoint.matchedJob.customerName} (${selectedPoint.matchedJob.serviceName})`
+                          : 'No matched job'}
+                      </strong>
+                    </div>
                   </div>
                 </Card>
               )}
-              {historyGaps.length > 0 && (
-                <Card title="Detected GPS Gaps" subtitle="No movement is fabricated across gaps">
-                  <div className="space-y-1.5 text-xs">
-                    {historyGaps.map((g, i) => (
-                      <div key={i} className="p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-900">
-                        Gap of <strong>{g.durationMinutes ?? 0} min</strong> from {g.fromTime ? formatIstDateTime(g.fromTime) : '—'} to {g.toTime ? formatIstDateTime(g.toTime) : '—'}
-                      </div>
-                    ))}
-                  </div>
-                </Card>
-              )}
+
+              <Card title="Stoppages During This Route" subtitle="Customer Visit is shown only when reliably matched to a customer or job location">
+                <StoppagesTable stoppages={routeStoppages} onFocusMap={handleFocusStoppage} />
+              </Card>
             </div>
           )}
         </div>
       )}
 
-      {/* C. ACTIVITY TIMELINE */}
-      {tab === 'timeline' && (
+      {/* 3. STOPPAGES */}
+      {tab === 'stoppages' && (
         <div className="space-y-4">
           <Card>
-            <Select
-              label="Staff Member"
-              value={timelineStaffId}
-              onChange={(e) => setTimelineStaffId(e.target.value)}
-              options={[
-                { value: '', label: 'Select staff member...' },
-                ...staffList.map((s) => ({ value: s.staffId, label: `${s.name} (${s.staffCode})` })),
-              ]}
-            />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Select
+                label="Filter by Staff"
+                value={stoppageStaffFilter}
+                onChange={(e) => {
+                  setStoppageStaffFilter(e.target.value);
+                  setFocusStoppage(null);
+                }}
+                options={[
+                  { value: '', label: 'All Staff' },
+                  ...staffList.map((s) => ({ value: s.staffId, label: `${s.name} (${s.staffCode})` })),
+                ]}
+              />
+            </div>
           </Card>
 
-          <Card title="Chronological Activity Timeline" subtitle="Actual device GPS is shown separately from customer address coordinates">
-            {!timelineStaffId ? (
-              <p className="text-xs text-slate-500">Select a staff member to view their activity timeline.</p>
-            ) : timelineQuery.isLoading ? (
-              <p className="text-xs text-slate-500">Loading timeline...</p>
-            ) : timelineQuery.isError ? (
+          {focusStoppage && (
+            <TrackingMap
+              {...mapSharedProps}
+              stoppages={allStoppages}
+              focusStoppage={focusStoppage}
+              heightClass="h-[360px]"
+            />
+          )}
+
+          <Card
+            title={`Stoppages (${allStoppages.length})`}
+            subtitle="Only stops reliably matched to a customer or job are marked as Customer Visit; all others are General Stop."
+          >
+            {stoppagesQuery.isLoading ? (
+              <p className="text-xs text-slate-500">Loading stoppages...</p>
+            ) : stoppagesQuery.isError ? (
               <ErrorState
-                title="Failed to load activity timeline"
-                error={timelineQuery.error}
-                onRetry={() => timelineQuery.refetch()}
+                title="Unable to load stoppages"
+                error={stoppagesQuery.error}
+                onRetry={() => stoppagesQuery.refetch()}
               />
-            ) : timelineEvents.length === 0 ? (
-              <p className="text-xs text-slate-500">No tracking or job activity recorded for this date.</p>
             ) : (
-              <div className="space-y-2.5">
-                {timelineEvents.map((ev) => (
-                  <div key={ev.id} className="p-3 rounded-xl border border-slate-200 bg-white flex flex-col gap-1">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="text-xs font-bold text-slate-900">{ev.title}</div>
-                      <div className="flex items-center gap-2">
-                        <StatusBadge label={ev.status || ev.eventType || 'event'} tone={ev.severity === 'warning' ? 'warning' : 'info'} />
-                        <span className="text-[11px] text-slate-500">{ev.time ? formatIstDateTime(ev.time) : '—'}</span>
-                      </div>
-                    </div>
-                    {ev.details && <div className="text-xs text-slate-600">{ev.details}</div>}
-                    <div className="flex flex-wrap gap-3 text-[11px] text-slate-500 pt-1">
-                      <span>Source: <strong>{ev.source || 'system'}</strong></span>
-                      <span>
-                        Device GPS: <strong>{ev.actualLocation ? formatCoordPair(ev.actualLocation.lat, ev.actualLocation.lng) : 'Unavailable'}</strong>
-                        {ev.accuracyMeters != null && Number.isFinite(Number(ev.accuracyMeters)) ? ` (±${Math.round(Number(ev.accuracyMeters))}m)` : ''}
-                      </span>
-                      {ev.customerLocation && (
-                        <span>Customer Pin: <strong>{formatCoordPair(ev.customerLocation.lat, ev.customerLocation.lng)}</strong></span>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
+              <StoppagesTable
+                stoppages={allStoppages}
+                showStaffColumn
+                onFocusMap={handleFocusStoppage}
+              />
             )}
           </Card>
         </div>
       )}
 
-      {/* D. ALERTS & EXCEPTIONS */}
-      {tab === 'alerts' && (
-        <Card
-          title="Operational Alerts & Exceptions"
-          subtitle="GPS anomalies are informational operational signals, not automatic proof of misconduct"
-          actions={
-            <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={alertsActiveOnly}
-                onChange={(e) => setAlertsActiveOnly(e.target.checked)}
-              />
-              Active & unacknowledged only
-            </label>
-          }
-        >
-          {alertsQuery.isLoading ? (
-            <p className="text-xs text-slate-500">Loading alerts...</p>
-          ) : alertsQuery.isError ? (
-            <ErrorState
-              title="Failed to load tracking alerts"
-              error={alertsQuery.error}
-              onRetry={() => alertsQuery.refetch()}
-            />
-          ) : alertList.length === 0 ? (
-            <p className="text-xs text-slate-500">No tracking alerts for this filter.</p>
-          ) : (
-            <div className="space-y-2">
-              {alertList.map((al) => (
-                <div key={al.id} className="p-3 rounded-xl border border-slate-200 flex flex-wrap items-start justify-between gap-3">
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex items-center gap-2">
-                      <StatusBadge label={al.severity || 'info'} tone={al.severity === 'warning' || al.severity === 'high' ? 'warning' : 'info'} />
-                      <span className="text-xs font-bold text-slate-900">{al.title}</span>
-                    </div>
-                    <div className="text-xs text-slate-700">{al.staffName} ({al.staffCode}) — {al.details}</div>
-                    <div className="text-[11px] text-slate-500">
-                      Triggered: {al.occurredAt ? formatIstDateTime(al.occurredAt) : '—'}
-                      {al.acknowledgedAt ? ` · Acknowledged by ${al.acknowledgedBy || 'admin'} at ${formatIstDateTime(al.acknowledgedAt)}` : ''}
-                    </div>
-                  </div>
-                  {!al.acknowledgedAt && (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      loading={ackMutation.isPending}
-                      onClick={() => ackMutation.mutate(al.id)}
-                    >
-                      Acknowledge
-                    </Button>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </Card>
-      )}
-
-      {/* E. TRACKING CONFIGURATION */}
-      {tab === 'config' && (
-        <Card
-          title="Tracking Configuration"
-          subtitle={configQuery.data?.canEdit ? 'Super Admin configuration saved in app_settings' : 'Read-only view (Super Admin required to modify)'}
-        >
-          {configQuery.isLoading ? (
-            <p className="text-xs text-slate-500">Loading configuration...</p>
-          ) : configQuery.isError ? (
-            <ErrorState
-              title="Failed to load tracking configuration"
-              error={configQuery.error}
-              onRetry={() => configQuery.refetch()}
-            />
-          ) : !configDraft ? (
-            <p className="text-xs text-slate-500">No tracking configuration returned.</p>
-          ) : (
-            <div className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                <Input label="Work Hour Start (IST)" type="number" value={configDraft.workHourStartIst ?? ''} onChange={(e) => setConfigDraft({ ...configDraft, workHourStartIst: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
-                <Input label="Work Hour End (IST)" type="number" value={configDraft.workHourEndIst ?? ''} onChange={(e) => setConfigDraft({ ...configDraft, workHourEndIst: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
-                <Input label="Heartbeat Interval (sec)" type="number" value={configDraft.heartbeatIntervalSec ?? ''} onChange={(e) => setConfigDraft({ ...configDraft, heartbeatIntervalSec: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
-                <Input label="Min Acceptable Accuracy (m)" type="number" value={configDraft.minAcceptableAccuracyMeters ?? ''} onChange={(e) => setConfigDraft({ ...configDraft, minAcceptableAccuracyMeters: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
-                <Input label="Stoppage Threshold (min)" type="number" value={configDraft.stoppageThresholdMinutes ?? ''} onChange={(e) => setConfigDraft({ ...configDraft, stoppageThresholdMinutes: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
-                <Input label="Stoppage Radius (m)" type="number" value={configDraft.stoppageRadiusMeters ?? ''} onChange={(e) => setConfigDraft({ ...configDraft, stoppageRadiusMeters: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
-                <Input label="Route Deviation Threshold (m)" type="number" value={configDraft.routeDeviationMeters ?? ''} onChange={(e) => setConfigDraft({ ...configDraft, routeDeviationMeters: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
-                <Input label="Job Arrival Radius (m)" type="number" value={configDraft.jobArrivalRadiusMeters ?? ''} onChange={(e) => setConfigDraft({ ...configDraft, jobArrivalRadiusMeters: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
-                <Input label="Job Departure Radius (m)" type="number" value={configDraft.jobDepartureRadiusMeters ?? ''} onChange={(e) => setConfigDraft({ ...configDraft, jobDepartureRadiusMeters: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
-                <Input label="GPS Gap Threshold (min)" type="number" value={configDraft.gpsGapMinutes ?? ''} onChange={(e) => setConfigDraft({ ...configDraft, gpsGapMinutes: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
-                <Input label="Data Retention (days)" type="number" value={configDraft.dataRetentionDays ?? ''} onChange={(e) => setConfigDraft({ ...configDraft, dataRetentionDays: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
-              </div>
-              {configQuery.data?.canEdit && (
-                <div className="flex justify-end">
-                  <Button
-                    variant="primary"
-                    loading={saveConfigMutation.isPending}
-                    onClick={() => saveConfigMutation.mutate(configDraft)}
-                  >
-                    Save Configuration
-                  </Button>
-                </div>
-              )}
-            </div>
-          )}
-        </Card>
-      )}
-
-      {/* STAFF TRACKING DETAIL DRAWER */}
+      {/* STAFF DETAIL DRAWER */}
       <Drawer
         open={Boolean(selectedStaff)}
-        onClose={() => setSelectedStaff(null)}
-        title={selectedStaff ? `${selectedStaff.name} (${selectedStaff.staffCode})` : ''}
-        subtitle={selectedStaff ? `${selectedStaff.teamName || 'Field Staff'}${selectedStaff.supervisorName ? ` · Supervisor: ${selectedStaff.supervisorName}` : ''}` : ''}
+        onClose={() => {
+          setSelectedStaff(null);
+          setShowDrawerCoords(false);
+        }}
+        title={selectedStaff ? selectedStaff.name : ''}
+        subtitle={
+          selectedStaff
+            ? `${selectedStaff.staffCode || ''}${selectedStaff.supervisorName ? ` · Supervisor: ${selectedStaff.supervisorName}` : ''}`
+            : ''
+        }
       >
         {selectedStaff && (
           <div className="space-y-4 text-xs">
             <div className="flex items-center justify-between">
-              <StatusChip status={selectedStaff.displayStatus} />
-              <span className="text-slate-500">Last update: {selectedStaff.lastSeenAt ? formatIstDateTime(selectedStaff.lastSeenAt) : 'Never'}</span>
+              <WorkStatusBadge status={selectedStaff.workStatus} label={selectedStaff.workStatusLabel} />
+              <span className="text-slate-500">
+                Last updated: {selectedStaff.lastSeenAt ? formatIstDateTime(selectedStaff.lastSeenAt) : 'Not available'}
+              </span>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200">
-              <div>Coordinates: <strong>{formatCoordPair(selectedStaff.latitude, selectedStaff.longitude)}</strong></div>
-              <div>Accuracy: <strong>{selectedStaff.accuracy != null && Number.isFinite(Number(selectedStaff.accuracy)) ? `±${Math.round(Number(selectedStaff.accuracy))}m (${selectedStaff.accuracyTier || 'unknown'})` : '—'}</strong></div>
-              <div>Today's Distance: <strong>{selectedStaff.todayDistanceKm || 0} km</strong></div>
-              <div>Stoppages: <strong>{selectedStaff.stoppageCount || 0}</strong></div>
-              <div>Jobs Assigned: <strong>{selectedStaff.analytics?.jobsAssignedCount || 0}</strong></div>
-              <div>Jobs Completed: <strong>{selectedStaff.analytics?.jobsCompletedCount || 0}</strong></div>
-              <div>Pending Jobs: <strong>{selectedStaff.pendingJobsCount || 0}</strong></div>
-              <div>Network: <strong>{selectedStaff.networkType || selectedStaff.connectivityStatus || '—'}</strong></div>
-              <div>Battery: <strong>{selectedStaff.batteryLevel != null && Number.isFinite(Number(selectedStaff.batteryLevel)) ? `${Math.round(Number(selectedStaff.batteryLevel))}%` : '—'}</strong></div>
-              <div>App Version: <strong>{selectedStaff.appVersion || '—'}</strong></div>
-              <div>Check-In: <strong>{selectedStaff.checkInAt ? formatIstDateTime(selectedStaff.checkInAt) : 'Not yet'}</strong></div>
-              <div>Check-Out: <strong>{selectedStaff.checkOutAt ? formatIstDateTime(selectedStaff.checkOutAt) : 'Not yet'}</strong></div>
+            {/* Current Job Section */}
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+              <div className="font-semibold text-slate-900">Current Job</div>
+              {selectedStaff.jobDataUnavailable ? (
+                <p className="text-amber-700">Job Details Unavailable</p>
+              ) : !selectedStaff.currentJob ? (
+                <p className="text-slate-500">No Job Assigned</p>
+              ) : (
+                <>
+                  <div>Customer: <strong>{selectedStaff.currentJob.customerName || '—'}</strong></div>
+                  {selectedStaff.currentJob.societyOrLocation && (
+                    <div>Location: <strong>{selectedStaff.currentJob.societyOrLocation}</strong></div>
+                  )}
+                  <div>Service: <strong>{selectedStaff.currentJob.serviceName || '—'}</strong></div>
+                  <div>Job Status: <strong>{selectedStaff.currentJob.statusLabel || selectedStaff.currentJob.status || '—'}</strong></div>
+                  {selectedStaff.currentJob.startedAt && (
+                    <div>Started: <strong>{formatIstDateTime(selectedStaff.currentJob.startedAt)}</strong></div>
+                  )}
+                  {selectedStaff.currentJob.completedAt && (
+                    <div>Completed: <strong>{formatIstDateTime(selectedStaff.currentJob.completedAt)}</strong></div>
+                  )}
+                  {selectedStaff.currentJob.progressText && (
+                    <div>Progress: <strong>{selectedStaff.currentJob.progressText}</strong></div>
+                  )}
+                </>
+              )}
+            </div>
+
+            {/* Day Summary */}
+            <div className="grid grid-cols-2 gap-2.5 p-3.5 rounded-xl bg-white border border-slate-200">
+              <div>Jobs Assigned: <strong>{selectedStaff.analytics?.jobsAssignedCount ?? 0}</strong></div>
+              <div>Jobs Completed: <strong>{selectedStaff.analytics?.jobsCompletedCount ?? 0}</strong></div>
+              <div>Pending Jobs: <strong>{selectedStaff.pendingJobsCount ?? 0}</strong></div>
+              <div>Stops Today: <strong>{selectedStaff.stoppageCount ?? 0}</strong></div>
+              <div>Check-In: <strong>{selectedStaff.checkInAt ? formatTimeOnly(selectedStaff.checkInAt) : 'Not yet'}</strong></div>
+              <div>Check-Out: <strong>{selectedStaff.checkOutAt ? formatTimeOnly(selectedStaff.checkOutAt) : 'Not yet'}</strong></div>
+            </div>
+
+            {/* On-demand Coordinates */}
+            <div className="flex items-center justify-between text-[11px] text-slate-600">
+              <span>
+                {showDrawerCoords
+                  ? `Coordinates: ${formatCoordPair(selectedStaff.latitude, selectedStaff.longitude)}`
+                  : 'Exact coordinates hidden'}
+              </span>
+              <button
+                type="button"
+                className="text-blue-700 font-medium hover:underline cursor-pointer"
+                onClick={() => setShowDrawerCoords((prev) => !prev)}
+              >
+                {showDrawerCoords ? 'Hide Coordinates' : 'Show Coordinates'}
+              </button>
             </div>
 
             <div className="flex flex-wrap gap-2">
               <Button
                 size="sm"
                 variant="primary"
+                icon="alt_route"
+                onClick={() => {
+                  openDailyRoute(selectedStaff.staffId);
+                  setSelectedStaff(null);
+                }}
+              >
+                View Daily Route
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
                 icon="pin_drop"
                 loading={pingMutation.isPending}
                 onClick={() => pingMutation.mutate(selectedStaff.staffId)}
               >
-                Request Current Location
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                icon="alt_route"
-                onClick={() => { openStaffHistory(selectedStaff.staffId); setSelectedStaff(null); }}
-              >
-                Movement History
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                icon="history"
-                onClick={() => { openStaffTimeline(selectedStaff.staffId); setSelectedStaff(null); }}
-              >
-                Activity Timeline
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                icon="warning"
-                onClick={() => { setTab('alerts'); setSelectedStaff(null); }}
-              >
-                View Alerts
+                Request Fresh Location
               </Button>
             </div>
 
-            <div className="space-y-1.5">
-              <div className="font-bold text-slate-800">Recent Location Ping Requests</div>
-              {pingsQuery.isError ? (
-                <p className="text-rose-600">Unable to load ping history. Please retry.</p>
-              ) : pingList.length === 0 ? (
-                <p className="text-slate-500">No recent location requests.</p>
-              ) : (
-                pingList.slice(0, 5).map((p) => (
-                  <div key={p.id} className="p-2 rounded-lg border border-slate-200 flex items-center justify-between gap-2">
-                    <div>
-                      <div className="font-medium text-slate-800">{p.requestedAt ? formatIstDateTime(p.requestedAt) : '—'}</div>
-                      {p.status === 'fulfilled' && p.latitude != null && (
-                        <div className="text-[11px] text-slate-500">
-                          {formatCoordPair(p.latitude, p.longitude)} (±{p.accuracy ?? '—'}m)
-                        </div>
-                      )}
-                    </div>
+            {pingList.length > 0 && (
+              <div className="space-y-1.5 pt-1">
+                <div className="font-semibold text-slate-800">Recent Location Requests</div>
+                {pingList.slice(0, 3).map((p) => (
+                  <div key={p.id} className="p-2 rounded-lg border border-slate-200 flex items-center justify-between">
+                    <span className="text-slate-700">{p.requestedAt ? formatIstDateTime(p.requestedAt) : '—'}</span>
                     <StatusBadge
-                      label={p.status || 'unknown'}
+                      label={p.status || 'pending'}
                       tone={p.status === 'fulfilled' ? 'success' : p.status === 'pending' ? 'warning' : 'neutral'}
                     />
                   </div>
-                ))
-              )}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </Drawer>
