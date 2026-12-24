@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'wouter';
 import GeofenceConfigTab from './GeofenceConfigTab';
 import ShiftDefinitionsPanel from './ShiftDefinitionsPanel';
+import { CalendarSettingsPanel } from './CalendarSettingsPanel';
 import {
   restRequest,
   formatIstDateTime,
@@ -57,6 +58,7 @@ export default function SecuritySettingsPage() {
     if (raw === 'roles' || raw === 'org' || raw === 'audit' || raw === 'settings') return raw;
     if (raw === 'location_rules' || raw === 'geofences') return 'location_rules';
     if (raw === 'workforce_config' || raw === 'shifts') return 'workforce_config';
+    if (raw === 'calendar' || raw === 'calendar_settings') return 'calendar';
     return 'sessions';
   });
   const [autoVerifyHours, setAutoVerifyHours] = useState('24');
@@ -281,6 +283,9 @@ export default function SecuritySettingsPage() {
                 { id: 'location_rules', label: 'Location & Attendance Rules' },
                 { id: 'workforce_config', label: 'Workforce Configuration' },
               ]
+            : []),
+          ...(canManageZone || hasPermission('ops.bookings.manage')
+            ? [{ id: 'calendar', label: 'Calendar & Slot Settings' }]
             : []),
           { id: 'audit', label: 'Audit Logs' },
           { id: 'settings', label: 'Settings' },
@@ -824,6 +829,10 @@ export default function SecuritySettingsPage() {
           </Card>
           <ShiftDefinitionsPanel />
         </div>
+      ) : null}
+
+      {activeTab === 'calendar' && (canManageZone || hasPermission('ops.bookings.manage')) ? (
+        <CalendarSettingsPanel />
       ) : null}
 
       {activeTab === 'settings' ? (

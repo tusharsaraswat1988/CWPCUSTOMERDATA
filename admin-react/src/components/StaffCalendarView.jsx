@@ -177,12 +177,15 @@ export function StaffCalendarView({
   calendarDate,
   onChangeDate,
   jobs = [],
+  unifiedEvents = null,
+  dccRouteSummaries = null,
   staffList = [],
   routes = [],
   leaveRequests = [],
   operatingHours = null,
   closures = [],
   onSelectJob,
+  onSelectSolarVisit = null,
   onQuickBookSlot,
   canManageBookings = false,
 }) {
@@ -190,6 +193,44 @@ export function StaffCalendarView({
   const [serviceFilter, setServiceFilter] = useState('all');
   const [staffFilter, setStaffFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
+
+  // Normalize Unified Calendar events (service_jobs + Solar AMC work_occurrences)
+  const normalizedJobs = useMemo(() => {
+    if (Array.isArray(unifiedEvents)) {
+      return unifiedEvents.map((ev) => ({
+        id: ev.sourceId,
+        sourceType: ev.sourceType,
+        eventKind: ev.eventKind,
+        customer_name: ev.customer?.name || 'Customer',
+        service_category: ev.serviceCategory,
+        service_name: ev.serviceName,
+        scheduled_date: ev.scheduledDate,
+        scheduled_time: ev.scheduledTime,
+        duration_minutes: ev.durationMinutes || 60,
+        assigned_staff_id: ev.assignedStaff?.id || null,
+        assigned_staff_name: ev.assignedStaff?.name || null,
+        status: ev.status,
+        registration_no: ev.asset?.type === 'vehicle' ? ev.asset?.label : null,
+        panel_count: null,
+        location_label: ev.asset?.label || null,
+        parentRef: ev.parentRef || null,
+        _unifiedEvent: ev,
+      }));
+    }
+    return jobs;
+  }, [unifiedEvents, jobs]);
+
+  const effectiveRouteSummaries = useMemo(() => {
+    if (Array.isArray(dccRouteSummaries)) return dccRouteSummaries;
+    return routes.map((r) => ({
+      sourceId: r.id,
+      routeName: r.name,
+      assignedStaff: r.staff_id ? { id: r.staff_id, name: r.staff_name } : null,
+      stopCount: r.stop_count || r.stops?.length || 0,
+      dailyJobCount: 0,
+      completedJobCount: 0,
+    }));
+  }, [dccRouteSummaries, routes]);
 
   const activeStaff = useMemo(() => {
     return staffList
@@ -202,14 +243,22 @@ export function StaffCalendarView({
   }, [staffList, serviceFilter, staffFilter]);
 
   const filteredJobs = useMemo(() => {
-    return jobs.filter((j) => {
+    return normalizedJobs.filter((j) => {
       if (String(j.status || '').toLowerCase() === 'cancelled' && statusFilter !== 'cancelled') return false;
       if (serviceFilter !== 'all' && String(j.service_category || '').toLowerCase() !== serviceFilter) return false;
       if (staffFilter !== 'all' && String(j.assigned_staff_id || '') !== staffFilter) return false;
       if (statusFilter !== 'all' && String(j.status || '').toLowerCase() !== statusFilter) return false;
       return true;
     });
-  }, [jobs, serviceFilter, staffFilter, statusFilter]);
+  }, [normalizedJobs, serviceFilter, staffFilter, statusFilter]);
+
+  const handleSelectItem = (item) => {
+    if (item?.sourceType === 'work_occurrence' && onSelectSolarVisit) {
+      onSelectSolarVisit(item._unifiedEvent || item);
+      return;
+    }
+    onSelectJob?.(item);
+  };
 
   const dayState = useMemo(
     () => resolveEffectiveDayState(calendarDate, operatingHours, closures),
@@ -324,7 +373,8 @@ export function StaffCalendarView({
       <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-slate-600">
         <div className="flex flex-wrap items-center gap-3">
           <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-emerald-100 border border-emerald-400" /> Available</span>
-          <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-sky-100 border border-sky-400" /> Booked (One-Time Appointment)</span>
+          <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-sky-100 border border-sky-400" /> Appointment</span>
+          <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-teal-100 border border-teal-500" /> Solar AMC Visit</span>
           <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-amber-100 border border-amber-400" /> On Leave</span>
           <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-slate-200 border border-slate-400" /> Closed / Holiday</span>
         </div>
@@ -343,7 +393,7 @@ export function StaffCalendarView({
               <button
                 key={j.id}
                 type="button"
-                onClick={() => onSelectJob?.(j)}
+                onClick={() => handleSelectItem(j)}
                 className="underline font-medium hover:text-amber-800 cursor-pointer"
               >
                 {j.customer_name} ({j.scheduled_time ? fmtMin(toMin(j.scheduled_time)) : 'Flexible'})
@@ -412,9 +462,13 @@ export function StaffCalendarView({
                                     key={`${seg.job?.id || idx}`}
                                     type="button"
                                     style={{ width: `${pct}%`, minWidth: '58px' }}
-                                    onClick={() => onSelectJob?.(seg.job)}
+                                    onClick={() => handleSelectItem(seg.job)}
                                     title={`${fmtMin(seg.startMin)}–${fmtMin(seg.endMin)} · ${seg.label}`}
-                                    className="h-full bg-sky-100 hover:bg-sky-200 border-x border-sky-400 text-sky-950 px-1.5 text-[10px] font-semibold truncate text-center cursor-pointer transition-colors"
+                                    className={`h-full border-x px-1.5 text-[10px] font-semibold truncate text-center cursor-pointer transition-colors ${
+                                      seg.job?.sourceType === 'work_occurrence'
+                                        ? 'bg-teal-100 hover:bg-teal-200 border-teal-500 text-teal-950'
+                                        : 'bg-sky-100 hover:bg-sky-200 border-sky-400 text-sky-950'
+                                    }`}
                                   >
                                     {pct > 14 ? `${fmtMin24(seg.startMin)}–${fmtMin24(seg.endMin)} ${seg.job?.customer_name || ''}` : `${fmtMin24(seg.startMin)}`}
                                   </button>
@@ -477,10 +531,14 @@ export function StaffCalendarView({
                               <button
                                 key={uj.id}
                                 type="button"
-                                onClick={() => onSelectJob?.(uj)}
-                                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 bg-indigo-50 text-indigo-800 border border-indigo-200 font-medium cursor-pointer"
+                                onClick={() => handleSelectItem(uj)}
+                                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 border font-medium cursor-pointer ${
+                                  uj.sourceType === 'work_occurrence'
+                                    ? 'bg-teal-50 text-teal-900 border-teal-200'
+                                    : 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                }`}
                               >
-                                Flexible time: {uj.customer_name} ({uj.service_name || uj.service_category})
+                                {uj.sourceType === 'work_occurrence' ? 'Solar AMC (flexible)' : 'Flexible time'}: {uj.customer_name} ({uj.service_name || uj.service_category})
                               </button>
                             ))}
                           </div>
@@ -542,8 +600,12 @@ export function StaffCalendarView({
                               <button
                                 key={j.id}
                                 type="button"
-                                onClick={() => onSelectJob?.(j)}
-                                className="w-full text-left rounded bg-sky-100 border border-sky-200 px-1.5 py-0.5 text-[10px] text-sky-950 truncate cursor-pointer hover:bg-sky-200"
+                                onClick={() => handleSelectItem(j)}
+                                className={`w-full text-left rounded border px-1.5 py-0.5 text-[10px] truncate cursor-pointer ${
+                                  j.sourceType === 'work_occurrence'
+                                    ? 'bg-teal-100 border-teal-300 text-teal-950 hover:bg-teal-200'
+                                    : 'bg-sky-100 border-sky-200 text-sky-950 hover:bg-sky-200'
+                                }`}
                               >
                                 {j.scheduled_time ? fmtMin24(toMin(j.scheduled_time)) : 'Flex'} {j.customer_name}
                               </button>
@@ -574,7 +636,7 @@ export function StaffCalendarView({
                 <button
                   key={j.id}
                   type="button"
-                  onClick={() => onSelectJob?.(j)}
+                  onClick={() => handleSelectItem(j)}
                   className="w-full text-left px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 hover:bg-slate-50 cursor-pointer"
                 >
                   <div className="flex items-center gap-3 min-w-0">
@@ -602,10 +664,17 @@ export function StaffCalendarView({
       {/* Compact Read-Only Recurring DCC Route Responsibility Strip */}
       <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-2 flex-wrap text-slate-700">
-          <strong className="text-slate-900">Recurring DCC Routes ({routes.length} active):</strong>
-          <span className="text-slate-600">
-            Managed by route assignment in Operations &amp; Route Planning, separate from hourly appointment closures.
-          </span>
+          <strong className="text-slate-900">Recurring DCC Routes ({effectiveRouteSummaries.length} active):</strong>
+          {effectiveRouteSummaries.length > 0 ? (
+            <span className="text-slate-600">
+              {effectiveRouteSummaries
+                .slice(0, 4)
+                .map((r) => `${r.routeName} (${r.stopCount} stops${r.dailyJobCount ? ` · ${r.completedJobCount}/${r.dailyJobCount} today` : ''})`)
+                .join(' · ')}
+            </span>
+          ) : (
+            <span className="text-slate-600">Managed in Route Planning, separate from hourly appointments.</span>
+          )}
         </div>
         <Link href="/routes">
           <Button size="xs" variant="secondary" icon="open_in_new">

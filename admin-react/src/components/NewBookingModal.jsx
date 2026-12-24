@@ -5,6 +5,7 @@ import { restRequest, formatCurrency, extractIstDate, formatIstDate } from '../l
 import { formatIstDateDisplay, formatIstTime } from '../lib/dateTime';
 import { isStaffActive, staffMatchesCategory } from '../lib/staffFilters';
 import { useAuth } from '../lib/authContext';
+import { EmbeddedSlotPicker } from './EmbeddedSlotPicker';
 
 function sanitize(raw) {
   if (raw === null || raw === undefined) return '';
@@ -383,50 +384,28 @@ export function NewBookingModal({
 
   const oneTimeBookingMutation = useMutation({
     mutationFn: async (params) => {
-      // Create authoritative catalogue booking + linked service appointment
-      const bookingRes = await restRequest('/api/v1/bookings/legacy-create', {
+      // Single atomic backend transaction: booking + slot reservation + service_jobs + entitlement reserve
+      return restRequest('/api/v1/bookings/create-one-time', {
         method: 'POST',
         body: {
           customerId: params.customerId,
-          assetType: 'vehicle',
+          serviceId: params.serviceId,
           vehicleId: params.vehicleId,
           locationId: params.locationId,
-          serviceId: params.serviceId,
-          frequency: 'one_time',
-          validityDays: 30,
-          startDate: params.scheduledDate,
+          scheduledDate: params.scheduledDate,
+          scheduledTime: params.scheduledTime || undefined,
+          staffId: params.staffId || undefined,
           notes: params.notes || undefined,
+          idempotencyKey: `ot-${params.customerId}-${params.serviceId}-${params.scheduledDate}-${params.scheduledTime || 'flex'}-${Date.now()}`,
         },
       });
-      const bookingId = bookingRes?.booking?.id;
-      if (bookingId) {
-        try {
-          await restRequest('/api/v1/bookings/service-jobs', {
-            method: 'POST',
-            body: {
-              customerId: params.customerId,
-              bookingId,
-              serviceCategory: params.serviceCategory,
-              serviceId: params.serviceId,
-              vehicleId: params.vehicleId,
-              locationId: params.locationId,
-              scheduledDate: params.scheduledDate,
-              scheduledTime: params.scheduledTime || undefined,
-              staffId: params.staffId || undefined,
-              notes: params.notes || undefined,
-            },
-          });
-        } catch (jobErr) {
-          toast.error(`Booking created, but appointment scheduling failed: ${jobErr.message}. Schedule it from the booking drawer.`);
-          return bookingRes;
-        }
-      }
-      return bookingRes;
     },
     onSuccess: () => {
-      toast.success('One-time service booked & scheduled.');
+      toast.success('One-time service booked & scheduled atomically.');
       queryClient.invalidateQueries({ queryKey: ['bookings'] });
       queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
+      queryClient.invalidateQueries({ queryKey: ['unified-calendar-events'] });
+      queryClient.invalidateQueries({ queryKey: ['embedded-slots'] });
       queryClient.invalidateQueries({ queryKey: ['booking-slots'] });
       onClose?.();
     },
@@ -1077,52 +1056,14 @@ export function NewBookingModal({
                 </div>
               ) : null}
 
-              {/* Real Slot Selection */}
+              {/* Real Embedded Slot Picker */}
               {form.serviceId ? (
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                    Available Time Slots (IST)
-                  </label>
-                  {oneTimeSlotsQuery.isLoading ? (
-                    <p className="text-xs text-slate-500">Checking real operating hours &amp; slot capacity…</p>
-                  ) : oneTimeSlotsQuery.isError ? (
-                    <p className="text-xs text-rose-600">{oneTimeSlotsQuery.error?.message || 'Unable to check slots.'}</p>
-                  ) : !oneTimeSlotsQuery.data?.isOpen ? (
-                    <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
-                      Closed on {formatIstDateDisplay(form.startDate)}: {oneTimeSlotsQuery.data?.reason || 'No operating hours'}.
-                    </div>
-                  ) : (oneTimeSlotsQuery.data?.slots || []).length === 0 ? (
-                    <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                      {oneTimeSlotsQuery.data?.reason === 'SERVICE_DURATION_NOT_CONFIGURED'
-                        ? 'Service duration is not configured in Catalogue. You can leave time flexible or configure duration in Services & Add-ons.'
-                        : 'No available time slots for this date.'}
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-4 sm:grid-cols-6 gap-1.5 max-h-36 overflow-y-auto p-1 border border-slate-200 rounded-xl bg-slate-50/50">
-                      {oneTimeSlotsQuery.data.slots.map((slot) => {
-                        const selected = form.scheduledTime === slot.time;
-                        return (
-                          <button
-                            key={slot.time}
-                            type="button"
-                            disabled={!slot.available}
-                            onClick={() => setForm((f) => ({ ...f, scheduledTime: selected ? '' : slot.time }))}
-                            className={`rounded-lg border px-2 py-1.5 text-[11px] tabular-nums transition ${
-                              !slot.available
-                                ? 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
-                                : selected
-                                  ? 'border-blue-600 bg-blue-600 text-white font-semibold'
-                                  : 'border-slate-200 bg-white text-slate-800 hover:border-blue-400 cursor-pointer'
-                            }`}
-                          >
-                            <div>{formatIstTime(slot.time, { includeSeconds: false })}</div>
-                            <div className="text-[9px] opacity-80">{slot.available ? `${slot.remainingCapacity} left` : 'Full'}</div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
+                <EmbeddedSlotPicker
+                  date={form.startDate}
+                  serviceId={form.serviceId}
+                  selectedTime={form.scheduledTime}
+                  onSelectTime={(time) => setForm((f) => ({ ...f, scheduledTime: time }))}
+                />
               ) : null}
 
               {/* Eligible Staff with Real Conflict / Leave Detection */}
