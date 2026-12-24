@@ -70,6 +70,7 @@ function buildInitialForm(staff) {
       weeklyOff: '',
       shiftStartTime: '',
       shiftEndTime: '',
+      salary: '',
       aadharNumber: '',
       panNumber: '',
       drivingLicenseNumber: '',
@@ -107,6 +108,7 @@ function buildInitialForm(staff) {
     weeklyOff: staff.weeklyOff || '',
     shiftStartTime: staff.shiftStartTime || '',
     shiftEndTime: staff.shiftEndTime || '',
+    salary: staff.salary !== undefined && staff.salary !== null && staff.salary !== '' ? String(staff.salary) : '',
     aadharNumber: '',
     panNumber: '',
     drivingLicenseNumber: '',
@@ -245,6 +247,12 @@ export default function StaffFormDialog({
         nextErrors.emergencyContactPhone = 'Emergency phone must be a valid 10-digit mobile number.';
       }
     }
+    if (form.salary.trim() !== '') {
+      const parsedSalary = Number(form.salary);
+      if (!Number.isFinite(parsedSalary) || parsedSalary < 0) {
+        nextErrors.salary = 'Salary must be a non-negative number.';
+      }
+    }
     if (!isEdit) {
       if (!/^\d{4,6}$/.test(form.pin.trim())) {
         nextErrors.pin = 'Initial PIN must be 4 to 6 numeric digits.';
@@ -258,6 +266,8 @@ export default function StaffFormDialog({
         setSection('basic');
       } else if (nextErrors.pin || nextErrors.confirmPin) {
         setSection('role');
+      } else if (nextErrors.salary) {
+        setSection('work');
       }
       return false;
     }
@@ -290,6 +300,7 @@ export default function StaffFormDialog({
         weeklyOff: form.weeklyOff || null,
         shiftStartTime: form.shiftStartTime || null,
         shiftEndTime: form.shiftEndTime || null,
+        salary_amount: form.salary.trim() === '' ? null : Number(form.salary),
         can_dcc: isSupervisor ? false : Boolean(form.can_dcc),
         can_car_wash: isSupervisor ? false : Boolean(form.can_car_wash),
         can_solar: isSupervisor ? false : Boolean(form.can_solar),
@@ -659,6 +670,16 @@ export default function StaffFormDialog({
                 value={form.shiftEndTime}
                 onChange={(e) => updateField('shiftEndTime', e.target.value)}
               />
+              <Input
+                label="Current Monthly Salary (₹)"
+                type="number"
+                min="0"
+                step="0.01"
+                placeholder="e.g., 14000"
+                value={form.salary}
+                error={errors.salary}
+                onChange={(e) => updateField('salary', e.target.value)}
+              />
             </div>
 
             <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 space-y-3">
@@ -759,6 +780,7 @@ export default function StaffFormDialog({
               <div><span className="text-slate-500">City / Zone:</span> <strong className="text-slate-900">{cityLabel} / {zoneLabel}</strong></div>
               <div><span className="text-slate-500">Supervisor:</span> <strong className="text-slate-900">{supLabel}</strong></div>
               <div><span className="text-slate-500">Employment:</span> <strong className="text-slate-900">{form.employmentType} · {form.weeklyOff || 'No weekly off'}</strong></div>
+              <div><span className="text-slate-500">Current Salary:</span> <strong className="text-slate-900">{form.salary.trim() ? `₹${Number(form.salary).toLocaleString('en-IN')}/mo` : 'Not set'}</strong></div>
               <div className="sm:col-span-2">
                 <span className="text-slate-500">Capabilities:</span>{' '}
                 <strong className="text-slate-900">

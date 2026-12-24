@@ -53,6 +53,17 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
     const adj = r.attendance_adjustment_rules && typeof r.attendance_adjustment_rules === 'object'
       ? r.attendance_adjustment_rules
       : {};
+    const rawFuelPolicy = adj.fuelPolicy && typeof adj.fuelPolicy === 'object' ? adj.fuelPolicy : null;
+    const fuelRate = Number(rawFuelPolicy?.ratePerKm ?? adj.fuelRatePerKm ?? 0);
+    const fixedFuel = Number(rawFuelPolicy?.fixedAllowance ?? adj.fixedFuelAllowance ?? 0);
+    const fuelMode = rawFuelPolicy?.mode || (fuelRate > 0 && fixedFuel > 0 ? 'hybrid' : fuelRate > 0 ? 'per_km' : fixedFuel > 0 ? 'fixed' : 'none');
+    const fuelPolicy = fuelMode !== 'none' || rawFuelPolicy
+      ? {
+          mode: fuelMode,
+          ratePerKm: Number.isFinite(fuelRate) && fuelRate > 0 ? fuelRate : 0,
+          fixedAllowance: Number.isFinite(fixedFuel) && fixedFuel > 0 ? fixedFuel : 0,
+        }
+      : null;
     return {
       ...r,
       businessUnitId: r.business_unit_id,
@@ -69,7 +80,8 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
       trainingStipendRate: adj.trainingStipendRate != null ? Number(adj.trainingStipendRate) : 0,
       replaceBasePayOnTrainingDays: adj.replaceBasePayOnTrainingDays !== false,
       jobTypeRates: (adj.jobTypeRates && typeof adj.jobTypeRates === 'object') ? adj.jobTypeRates : {},
-      fixedFuelAllowance: Number(adj.fixedFuelAllowance || 0),
+      fixedFuelAllowance: Number.isFinite(fixedFuel) ? fixedFuel : 0,
+      fuelPolicy,
       attendanceAdjustmentRules: adj,
       effectiveFrom: r.effective_from ? (r.effective_from instanceof Date ? operationalCalendarService.formatIstDate(r.effective_from) : String(r.effective_from).slice(0, 10)) : null,
       effectiveTo: r.effective_to ? (r.effective_to instanceof Date ? operationalCalendarService.formatIstDate(r.effective_to) : String(r.effective_to).slice(0, 10)) : null,
@@ -222,8 +234,28 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
       ...(input.trainingPayMode ? { trainingPayMode: input.trainingPayMode } : {}),
       ...(input.trainingStipendRate !== undefined ? { trainingStipendRate: Number(input.trainingStipendRate || 0) } : {}),
       ...(input.replaceBasePayOnTrainingDays !== undefined ? { replaceBasePayOnTrainingDays: Boolean(input.replaceBasePayOnTrainingDays) } : {}),
-      ...(input.jobTypeRates && typeof input.jobTypeRates === 'object' ? { jobTypeRates: input.jobTypeRates } : {})
+      ...(input.jobTypeRates && typeof input.jobTypeRates === 'object' ? { jobTypeRates: input.jobTypeRates } : {}),
+      ...(input.fixedFuelAllowance !== undefined ? { fixedFuelAllowance: Number(input.fixedFuelAllowance || 0) } : {}),
     };
+    if (input.fuelPolicy && typeof input.fuelPolicy === 'object') {
+      const fpMode = input.fuelPolicy.mode || 'none';
+      const fpRate = Number(input.fuelPolicy.ratePerKm || 0);
+      const fpFixed = Number(input.fuelPolicy.fixedAllowance ?? input.fixedFuelAllowance ?? 0);
+      if (fpMode === 'none' || (fpRate <= 0 && fpFixed <= 0)) {
+        delete adjRules.fuelPolicy;
+        delete adjRules.fuelRatePerKm;
+        delete adjRules.fixedFuelAllowance;
+      } else {
+        adjRules.fuelPolicy = {
+          mode: fpMode,
+          ratePerKm: fpRate > 0 ? fpRate : 0,
+          fixedAllowance: fpFixed > 0 ? fpFixed : 0,
+        };
+        if (fpRate > 0) adjRules.fuelRatePerKm = fpRate;
+        else delete adjRules.fuelRatePerKm;
+        if (fpFixed > 0) adjRules.fixedFuelAllowance = fpFixed;
+      }
+    }
     const verRes = await runner.query(
       `SELECT COALESCE(MAX(version_number), 0)::int AS max_ver
        FROM public.staff_compensation_configs
@@ -984,6 +1016,7 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
       const staffRes = await client.query(
         `SELECT s.id, s.staff_code, s.name, s.business_unit_id, s.city_id, s.employment_status, s.is_active,
                 s.shift_start_time, s.shift_end_time, s.weekly_off, s.joining_date, s.exit_date,
+                s.salary_amount,
                 s.designation_id, d.role_key AS designation_role_key, sd.id AS staff_desig_id
          FROM public.staff s
          LEFT JOIN public.designations d
@@ -1005,13 +1038,30 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
 
       for (const st of staffRes.rows) {
         const desig = st.designation_role_key || st.staff_desig_id || st.designation_id || 'cleaner';
-        const cfg = await resolveEffectiveCompensationConfigPg({
+        let cfg = await resolveEffectiveCompensationConfigPg({
           businessUnitId: run.business_unit_id,
           cityId: st.city_id || run.city_id,
           staffId: st.id,
           designationCode: desig,
           asOfDate: endStr
         }, client);
+        const profileSalary = Number(st.salary_amount || 0);
+        if (!cfg && profileSalary > 0) {
+          cfg = {
+            id: null,
+            versionNumber: 1,
+            ruleName: 'Staff Profile Base Salary',
+            modelType: 'fixed_monthly',
+            baseAmount: profileSalary,
+            perUnitRate: 0,
+            jobTypeRates: {},
+            fuelPolicy: null,
+            fixedFuelAllowance: 0,
+            attendanceAdjustmentRules: {},
+          };
+        } else if (cfg && cfg.modelType === 'fixed_monthly' && Number(cfg.baseAmount || 0) === 0 && profileSalary > 0) {
+          cfg = { ...cfg, baseAmount: profileSalary };
+        }
         if (!cfg) continue;
 
         const [logsRes, woRes, woSubRes, leaveRes, trainRes, ovrRes, advRes, fuelRes] = await Promise.all([

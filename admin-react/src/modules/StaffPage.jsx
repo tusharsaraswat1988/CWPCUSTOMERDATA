@@ -111,6 +111,7 @@ export function maskSensitiveStaffView(staff = {}) {
     reportsToCode: staff.reportsToCode || '',
     routeName: staff.routeName || staff.assignedRoute || '',
     dateOfJoining: staff.dateOfJoining || '',
+    salary: staff.salary !== undefined && staff.salary !== null && staff.salary !== '' ? Number(staff.salary) : null,
     weeklyOff: staff.weeklyOff || '',
     shiftStartTime: staff.shiftStartTime || staff.shift_start_time || '',
     shiftEndTime: staff.shiftEndTime || staff.shift_end_time || '',
@@ -142,6 +143,7 @@ export default function StaffPage() {
   const canOverrideAttendance = hasPermission(['workforce.attendance.override', 'ops.attendance.manage']);
   const canVerifyAttendance = canVerifyOnly || canOverrideAttendance;
   const canApproveLeave = hasPermission('workforce.leave.approve');
+  const canViewPayroll = hasPermission('workforce.payroll.view');
 
   const todayIst = formatIstDate();
   const initialStaffSearch = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
@@ -1275,6 +1277,16 @@ export default function StaffPage() {
                         : ' · Shift not configured'}
                     </div>
                   </div>
+                  {canViewPayroll ? (
+                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 col-span-2">
+                      <div className="text-[11px] text-slate-500 uppercase font-semibold">Current Monthly Salary</div>
+                      <div className="mt-1 font-semibold text-slate-900">
+                        {selectedStaff.salary !== null && selectedStaff.salary !== undefined
+                          ? `₹${Number(selectedStaff.salary).toLocaleString('en-IN')} / month`
+                          : 'Not set on profile (uses Payroll compensation rule if configured)'}
+                      </div>
+                    </div>
+                  ) : null}
                 </div>
 
                 {selectedStaff.address ? (

@@ -80,6 +80,22 @@ export default function PayrollPage() {
   const [tpEffectiveTo, setTpEffectiveTo] = useState('');
   const [tpFormError, setTpFormError] = useState('');
 
+  // Salary, Rate & Fuel Policy Rule form state
+  const [compBuId, setCompBuId] = useState('');
+  const [compStaffId, setCompStaffId] = useState('');
+  const [compCategory, setCompCategory] = useState('cleaner');
+  const [compRuleName, setCompRuleName] = useState('');
+  const [compModelType, setCompModelType] = useState('fixed_monthly');
+  const [compBaseAmount, setCompBaseAmount] = useState('');
+  const [compPerUnitRate, setCompPerUnitRate] = useState('');
+  const [compOvertimeRate, setCompOvertimeRate] = useState('');
+  const [compFuelMode, setCompFuelMode] = useState('none');
+  const [compFuelRatePerKm, setCompFuelRatePerKm] = useState('');
+  const [compFuelFixedAllowance, setCompFuelFixedAllowance] = useState('');
+  const [compEffectiveFrom, setCompEffectiveFrom] = useState(() => getCurrentIstDate());
+  const [compEffectiveTo, setCompEffectiveTo] = useState('');
+  const [compFormError, setCompFormError] = useState('');
+
   const buQuery = useQuery({
     queryKey: ['payroll-business-units'],
     queryFn: () => restRequest('/api/v1/org/business-units'),
@@ -110,7 +126,10 @@ export default function PayrollPage() {
     if (!tpBuId && businessUnits.length > 0) {
       setTpBuId(businessUnits[0].id);
     }
-  }, [tpBuId, businessUnits]);
+    if (!compBuId && businessUnits.length > 0) {
+      setCompBuId(businessUnits[0].id);
+    }
+  }, [tpBuId, compBuId, businessUnits]);
 
   // Strict frontend defense-in-depth (backend also enforces assertPermission)
   const rulesQuery = useQuery({
@@ -364,6 +383,233 @@ export default function PayrollPage() {
       {activeTab === 'compensation' ? (
         <div className="space-y-4">
           <Card
+            title="Salary, Rate & Fuel Policy Rule"
+            subtitle={
+              canManageComp
+                ? 'Configure base monthly salary, per-job/per-day rates, and D-10 fuel reimbursement policy.'
+                : 'Read-only view (compensation management permission required to edit).'
+            }
+          >
+            {canManageComp ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setCompFormError('');
+                  if (!compBuId.trim()) {
+                    setCompFormError('Business Unit is required.');
+                    return;
+                  }
+                  if (compEffectiveTo && compEffectiveFrom && compEffectiveTo < compEffectiveFrom) {
+                    setCompFormError('Effective To date must be on or after Effective From date.');
+                    return;
+                  }
+                  const baseAmt = compBaseAmount.trim() === '' ? 0 : Number(compBaseAmount);
+                  const unitAmt = compPerUnitRate.trim() === '' ? 0 : Number(compPerUnitRate);
+                  const otAmt = compOvertimeRate.trim() === '' ? 0 : Number(compOvertimeRate);
+                  if (!Number.isFinite(baseAmt) || baseAmt < 0 || !Number.isFinite(unitAmt) || unitAmt < 0 || !Number.isFinite(otAmt) || otAmt < 0) {
+                    setCompFormError('Salary and rate amounts must be non-negative numbers.');
+                    return;
+                  }
+                  if (['fixed_monthly', 'hybrid_fixed_variable'].includes(compModelType) && baseAmt <= 0) {
+                    setCompFormError('Enter a positive Base Monthly Salary (₹) for this model.');
+                    return;
+                  }
+                  if (['per_day', 'per_cleaning', 'per_job', 'per_service', 'hybrid_fixed_variable'].includes(compModelType) && unitAmt <= 0) {
+                    setCompFormError('Enter a positive Per-Unit / Per-Job Rate (₹) for this model.');
+                    return;
+                  }
+                  const fuelRate = compFuelRatePerKm.trim() === '' ? 0 : Number(compFuelRatePerKm);
+                  const fuelFixed = compFuelFixedAllowance.trim() === '' ? 0 : Number(compFuelFixedAllowance);
+                  if (['per_km', 'hybrid'].includes(compFuelMode) && (!Number.isFinite(fuelRate) || fuelRate <= 0)) {
+                    setCompFormError('Enter a positive Fuel Rate (₹/km) or switch Fuel Mode to None.');
+                    return;
+                  }
+                  if (['fixed', 'hybrid'].includes(compFuelMode) && (!Number.isFinite(fuelFixed) || fuelFixed <= 0)) {
+                    setCompFormError('Enter a positive Fixed Fuel Allowance (₹) or switch Fuel Mode to None.');
+                    return;
+                  }
+                  createTrainingRuleMutation.mutate(
+                    {
+                      businessUnitId: compBuId.trim(),
+                      staffId: compStaffId.trim() || null,
+                      designationCode: compStaffId.trim() ? null : compCategory,
+                      ruleName: compRuleName.trim() || `${compModelType} (${compStaffId.trim() ? 'Staff Override' : compCategory})`,
+                      modelType: compModelType,
+                      baseAmount: baseAmt,
+                      perUnitRate: unitAmt,
+                      overtimeHourlyRate: otAmt,
+                      fuelPolicy: compFuelMode === 'none'
+                        ? { mode: 'none', ratePerKm: 0, fixedAllowance: 0 }
+                        : {
+                            mode: compFuelMode,
+                            ratePerKm: ['per_km', 'hybrid'].includes(compFuelMode) ? fuelRate : 0,
+                            fixedAllowance: ['fixed', 'hybrid'].includes(compFuelMode) ? fuelFixed : 0,
+                          },
+                      fixedFuelAllowance: ['fixed', 'hybrid'].includes(compFuelMode) ? fuelFixed : 0,
+                      effectiveFrom: compEffectiveFrom || undefined,
+                      effectiveTo: compEffectiveTo || null,
+                    },
+                    {
+                      onSuccess: () => {
+                        queryClient.invalidateQueries({ queryKey: ['payrollFuelClaims'] });
+                      },
+                    }
+                  );
+                }}
+                className="space-y-4"
+              >
+                {compFormError ? (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800" role="alert">
+                    {compFormError}
+                  </div>
+                ) : null}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  <Select
+                    label="Business Unit"
+                    value={compBuId}
+                    onChange={(e) => setCompBuId(e.target.value)}
+                    options={[
+                      { value: '', label: 'Select Business Unit...' },
+                      ...businessUnits.map((b) => ({ value: b.id, label: `${b.name} (${b.code})` })),
+                    ]}
+                    required
+                  />
+                  <Select
+                    label="Staff Override (Optional)"
+                    value={compStaffId}
+                    onChange={(e) => setCompStaffId(e.target.value)}
+                    options={[
+                      { value: '', label: 'Apply to Category Default' },
+                      ...staffList.map((s) => ({ value: s.id || s.dbId, label: `${s.name} (${s.staffCode || s.id})` })),
+                    ]}
+                  />
+                  <Select
+                    label="Staff Category"
+                    disabled={Boolean(compStaffId)}
+                    value={compCategory}
+                    onChange={(e) => setCompCategory(e.target.value)}
+                    options={[
+                      { value: 'cleaner', label: 'Cleaner / Field Executive (cleaner)' },
+                      { value: 'supervisor', label: 'Zone Supervisor (supervisor)' },
+                      { value: 'city_manager', label: 'City Manager (city_manager)' },
+                      { value: 'business_unit_admin', label: 'Business Unit Admin' },
+                      { value: 'finance_admin', label: 'Finance Admin' },
+                    ]}
+                  />
+                  <Select
+                    label="Compensation Model"
+                    value={compModelType}
+                    onChange={(e) => setCompModelType(e.target.value)}
+                    options={[
+                      { value: 'fixed_monthly', label: 'Fixed Monthly Salary' },
+                      { value: 'per_day', label: 'Per Day Wage' },
+                      { value: 'per_cleaning', label: 'Per Cleaning (DCC)' },
+                      { value: 'per_job', label: 'Per Job (Service)' },
+                      { value: 'per_service', label: 'Per Service' },
+                      { value: 'hybrid_fixed_variable', label: 'Hybrid Fixed + Variable' },
+                    ]}
+                  />
+                  {['fixed_monthly', 'hybrid_fixed_variable'].includes(compModelType) ? (
+                    <Input
+                      label="Base Monthly Salary (₹)"
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={compBaseAmount}
+                      onChange={(e) => setCompBaseAmount(e.target.value)}
+                      placeholder="e.g., 14000"
+                    />
+                  ) : null}
+                  {['per_day', 'per_cleaning', 'per_job', 'per_service', 'hybrid_fixed_variable'].includes(compModelType) ? (
+                    <Input
+                      label={compModelType === 'per_day' ? 'Per-Day Rate (₹)' : 'Per-Job / Per-Cleaning Rate (₹)'}
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={compPerUnitRate}
+                      onChange={(e) => setCompPerUnitRate(e.target.value)}
+                      placeholder="e.g., 450"
+                    />
+                  ) : null}
+                  <Input
+                    label="Overtime Hourly Rate (₹/hr)"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={compOvertimeRate}
+                    onChange={(e) => setCompOvertimeRate(e.target.value)}
+                    placeholder="Optional (0)"
+                  />
+                  <Select
+                    label="Fuel Allowance Mode (D-10)"
+                    value={compFuelMode}
+                    onChange={(e) => setCompFuelMode(e.target.value)}
+                    options={[
+                      { value: 'none', label: 'None / Pending D-10 Policy' },
+                      { value: 'per_km', label: 'Per Kilometre (₹/km)' },
+                      { value: 'fixed', label: 'Fixed Monthly Allowance (₹)' },
+                      { value: 'hybrid', label: 'Hybrid (₹/km + Fixed Allowance)' },
+                    ]}
+                  />
+                  {['per_km', 'hybrid'].includes(compFuelMode) ? (
+                    <Input
+                      label="Fuel Rate (₹/km)"
+                      type="number"
+                      min="0.01"
+                      step="0.01"
+                      value={compFuelRatePerKm}
+                      onChange={(e) => setCompFuelRatePerKm(e.target.value)}
+                      placeholder="Enter approved ₹/km rate"
+                      required
+                    />
+                  ) : null}
+                  {['fixed', 'hybrid'].includes(compFuelMode) ? (
+                    <Input
+                      label="Fixed Fuel Allowance (₹/period)"
+                      type="number"
+                      min="0.01"
+                      step="0.01"
+                      value={compFuelFixedAllowance}
+                      onChange={(e) => setCompFuelFixedAllowance(e.target.value)}
+                      placeholder="Enter fixed allowance"
+                      required
+                    />
+                  ) : null}
+                  <Input
+                    label="Rule Name (Optional)"
+                    value={compRuleName}
+                    onChange={(e) => setCompRuleName(e.target.value)}
+                    placeholder="e.g., Standard Cleaner Monthly"
+                  />
+                  <DatePicker
+                    label="Effective From (IST)"
+                    value={compEffectiveFrom}
+                    onChange={(val) => setCompEffectiveFrom(val)}
+                    required
+                    clearable={false}
+                  />
+                  <DatePicker
+                    label="Effective To (Optional)"
+                    value={compEffectiveTo}
+                    minDate={compEffectiveFrom}
+                    onChange={(val) => setCompEffectiveTo(val)}
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <Button type="submit" variant="primary" loading={createTrainingRuleMutation.isPending}>
+                    Save Compensation &amp; Fuel Rule
+                  </Button>
+                </div>
+              </form>
+            ) : (
+              <p className="text-xs text-slate-600">
+                Your role has read-only access. Only <code>superadmin</code> and <code>business_unit_admin</code> (with{' '}
+                <code>workforce.compensation.manage</code>) can configure compensation and fuel rules.
+              </p>
+            )}
+          </Card>
+
+          <Card
             title="Training Day Pay Policy"
             subtitle={
               canManageComp
@@ -542,6 +788,30 @@ export default function PayrollPage() {
                 columns={[
                   { key: 'scope', label: 'Scope / Category', render: (r) => <span className="text-xs font-medium text-slate-800">{resolveBuLabel(r.businessUnitId)} · {resolveScopeTarget(r.staffId, r.designationCode, 'Default')}</span> },
                   { key: 'type', label: 'Model', render: (r) => <StatusBadge label={r.modelType || r.compensationType || 'rule'} tone="info" /> },
+                  {
+                    key: 'rates',
+                    label: 'Base / Unit Rate',
+                    render: (r) => {
+                      const parts = [];
+                      if (Number(r.baseAmount || 0) > 0) parts.push(`${formatCurrency(r.baseAmount)}/mo`);
+                      if (Number(r.perUnitRate || 0) > 0) parts.push(`${formatCurrency(r.perUnitRate)}/unit`);
+                      return <span className="text-xs font-semibold text-slate-800">{parts.length > 0 ? parts.join(' + ') : '—'}</span>;
+                    },
+                  },
+                  {
+                    key: 'fuel',
+                    label: 'Fuel Policy',
+                    render: (r) => {
+                      const rate = Number(r.fuelPolicy?.ratePerKm ?? r.attendanceAdjustmentRules?.fuelRatePerKm ?? 0);
+                      const fixed = Number(r.fuelPolicy?.fixedAllowance ?? r.fixedFuelAllowance ?? 0);
+                      const parts = [];
+                      if (rate > 0) parts.push(`${formatCurrency(rate)}/km`);
+                      if (fixed > 0) parts.push(`${formatCurrency(fixed)} fixed`);
+                      return parts.length > 0
+                        ? <span className="text-xs font-medium text-emerald-700">{parts.join(' + ')}</span>
+                        : <span className="text-xs text-slate-400">Not configured</span>;
+                    },
+                  },
                   {
                     key: 'training',
                     label: 'Training Pay',

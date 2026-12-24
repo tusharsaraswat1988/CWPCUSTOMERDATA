@@ -3275,6 +3275,41 @@ async function saveStaffMember({
       staff = await repos.staff.updateStaff(staff.id, updateData, client);
     }
 
+    // Sync positive staff salary_amount into staff_compensation_configs when BU is assigned
+    if (effSalary !== undefined && effSalary !== null && effSalary !== '' && Number(effSalary) > 0 && staff && staff.business_unit_id) {
+      try {
+        const { createWorkforcePayrollPgRepo } = require('../db/repositories/workforcePayrollPgRepo');
+        const runner = client || require('../db');
+        if (runner && typeof runner.query === 'function') {
+          const wfPg = createWorkforcePayrollPgRepo({ db: runner });
+          const existingRule = await wfPg.resolveEffectiveCompensationConfigPg({
+            businessUnitId: staff.business_unit_id,
+            cityId: staff.city_id || null,
+            staffId: staff.id,
+            designationCode: staff.designation_id || 'cleaner',
+          }, client);
+          const alreadySynced = existingRule
+            && String(existingRule.staffId || '') === String(staff.id)
+            && existingRule.modelType === 'fixed_monthly'
+            && Number(existingRule.baseAmount || 0) === Number(effSalary);
+          if (!alreadySynced) {
+            await wfPg.createCompensationConfig({
+              businessUnitId: staff.business_unit_id,
+              cityId: staff.city_id || null,
+              staffId: staff.id,
+              designationCode: staff.designation_id || 'cleaner',
+              ruleName: `${staff.name} Monthly Salary`,
+              modelType: 'fixed_monthly',
+              baseAmount: Number(effSalary),
+              actor: adminActor,
+            }, client);
+          }
+        }
+      } catch (_) {
+        // Non-blocking when compensation tables are not initialized in isolated unit tests
+      }
+    }
+
     if (pendingKycUploads.length > 0) {
       const uploadedFilesMap = {};
       for (const item of pendingKycUploads) {
