@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'wouter';
 import { useAuth } from '../lib/authContext';
@@ -18,6 +18,7 @@ import {
   useToast,
 } from '../components/ui';
 import { PersistenceStatusPill } from '../components/OperationalStatePanel';
+import { RouteStopSequencer } from '../components/RouteStopSequencer';
 import { staffMatchesCategory } from '../lib/staffFilters';
 
 function isDccStaff(staff) {
@@ -36,6 +37,12 @@ export default function RoutesPage() {
   const [statusFilter, setStatusFilter] = useState('all'); // all | active | inactive
   const [selectedRouteId, setSelectedRouteId] = useState(null);
   const [quickAssignRouteByVehicle, setQuickAssignRouteByVehicle] = useState({});
+
+  // Optimistic drag-and-drop sequence & auto-save state
+  const [optimisticOrderByRoute, setOptimisticOrderByRoute] = useState({});
+  const [saveStateByRoute, setSaveStateByRoute] = useState({}); // { [routeId]: { status, error, previousOrder, lastFailedOrder } }
+  const reorderVersionRef = useRef(0);
+  const savedTimerRef = useRef(new Map());
 
   const [routeModalOpen, setRouteModalOpen] = useState(false);
   const [editingRoute, setEditingRoute] = useState(null);
@@ -128,8 +135,32 @@ export default function RoutesPage() {
 
   const selectedStops = useMemo(() => {
     const list = Array.isArray(selectedRoute?.stops) ? [...selectedRoute.stops] : [];
-    return list.sort((a, b) => Number(a.sequence_order ?? 0) - Number(b.sequence_order ?? 0));
-  }, [selectedRoute]);
+    const sorted = list.sort((a, b) => Number(a.sequence_order ?? 0) - Number(b.sequence_order ?? 0));
+    const optimisticIds = selectedRoute ? optimisticOrderByRoute[selectedRoute.id] : null;
+    if (!optimisticIds || optimisticIds.length === 0) return sorted;
+    const byId = new Map(sorted.map((s) => [s.id, s]));
+    const ordered = [];
+    for (const id of optimisticIds) {
+      if (byId.has(id)) {
+        ordered.push(byId.get(id));
+        byId.delete(id);
+      }
+    }
+    for (const remaining of byId.values()) {
+      ordered.push(remaining);
+    }
+    return ordered;
+  }, [selectedRoute, optimisticOrderByRoute]);
+
+  useEffect(() => {
+    const timers = savedTimerRef.current;
+    return () => {
+      for (const id of timers.values()) {
+        clearTimeout(id);
+      }
+      timers.clear();
+    };
+  }, []);
 
   const invalidateRouteData = () => {
     queryClient.invalidateQueries({ queryKey: ['routes'] });
@@ -176,17 +207,93 @@ export default function RoutesPage() {
     onError: (err) => toast.error(err?.message || 'Failed to update route status'),
   });
 
+  const updateRouteInCache = useCallback(
+    (updatedRoute) => {
+      if (!updatedRoute?.id) return;
+      queryClient.setQueriesData({ queryKey: ['routes'] }, (old) => {
+        if (!old) return old;
+        if (Array.isArray(old)) {
+          return old.map((r) => (r.id === updatedRoute.id ? updatedRoute : r));
+        }
+        if (Array.isArray(old.routes)) {
+          return {
+            ...old,
+            routes: old.routes.map((r) => (r.id === updatedRoute.id ? updatedRoute : r)),
+          };
+        }
+        return old;
+      });
+    },
+    [queryClient]
+  );
+
+  const scheduleSavedReset = useCallback((routeId) => {
+    const existingTimer = savedTimerRef.current.get(routeId);
+    if (existingTimer) clearTimeout(existingTimer);
+    const timer = setTimeout(() => {
+      setSaveStateByRoute((prev) => {
+        const cur = prev[routeId];
+        if (!cur || cur.status !== 'saved') return prev;
+        return {
+          ...prev,
+          [routeId]: { status: 'idle', error: null, previousOrder: null, lastFailedOrder: null },
+        };
+      });
+      savedTimerRef.current.delete(routeId);
+    }, 6000);
+    savedTimerRef.current.set(routeId, timer);
+  }, []);
+
   const reorderStopsMutation = useMutation({
     mutationFn: ({ routeId, orderedStopIds }) =>
       restRequest(`/api/v1/ops/routes/${encodeURIComponent(routeId)}/stops/reorder`, {
         method: 'POST',
         body: { orderedStopIds },
       }),
-    onSuccess: () => {
-      toast.success('Stop sequence updated.');
-      invalidateRouteData();
+    onSuccess: (res, vars) => {
+      if (vars.version !== reorderVersionRef.current) return;
+      if (res?.route) {
+        updateRouteInCache(res.route);
+      } else {
+        queryClient.invalidateQueries({ queryKey: ['routes'] });
+      }
+      queryClient.invalidateQueries({ queryKey: ['dcc-overview'] });
+      setOptimisticOrderByRoute((prev) => {
+        if (!prev[vars.routeId]) return prev;
+        const next = { ...prev };
+        delete next[vars.routeId];
+        return next;
+      });
+      setSaveStateByRoute((prev) => ({
+        ...prev,
+        [vars.routeId]: {
+          status: 'saved',
+          error: null,
+          previousOrder: vars.isUndo ? null : vars.previousOrder || null,
+          lastFailedOrder: null,
+        },
+      }));
+      scheduleSavedReset(vars.routeId);
     },
-    onError: (err) => toast.error(err?.message || 'Failed to reorder stops'),
+    onError: (err, vars) => {
+      if (vars.version !== reorderVersionRef.current) return;
+      setOptimisticOrderByRoute((prev) => {
+        if (!prev[vars.routeId]) return prev;
+        const next = { ...prev };
+        delete next[vars.routeId];
+        return next;
+      });
+      setSaveStateByRoute((prev) => ({
+        ...prev,
+        [vars.routeId]: {
+          status: 'error',
+          error: err?.message || 'Failed to save stop sequence',
+          previousOrder: null,
+          lastFailedOrder: vars.orderedStopIds,
+        },
+      }));
+      toast.error(err?.message || 'Failed to reorder stops. Sequence reverted.');
+    },
   });
 
   const removeStopMutation = useMutation({
@@ -281,18 +388,66 @@ export default function RoutesPage() {
     }
   };
 
-  const handleMoveStop = (index, delta) => {
-    if (!selectedRoute || selectedRoute.is_active === false) return;
-    const nextIndex = index + delta;
-    if (nextIndex < 0 || nextIndex >= selectedStops.length) return;
-    const nextOrder = selectedStops.map((s) => s.id);
-    const [moved] = nextOrder.splice(index, 1);
-    nextOrder.splice(nextIndex, 0, moved);
-    reorderStopsMutation.mutate({
-      routeId: selectedRoute.id,
-      orderedStopIds: nextOrder,
-    });
-  };
+  const handleReorderStops = useCallback(
+    (orderedStopIds, { isUndo = false } = {}) => {
+      if (!selectedRoute || selectedRoute.is_active === false) return;
+      if (!Array.isArray(orderedStopIds) || orderedStopIds.length === 0) return;
+
+      const routeId = selectedRoute.id;
+      const previousOrder = selectedStops.map((s) => s.id);
+      const changed =
+        previousOrder.length !== orderedStopIds.length ||
+        previousOrder.some((id, idx) => id !== orderedStopIds[idx]);
+      if (!changed) return;
+
+      const existingTimer = savedTimerRef.current.get(routeId);
+      if (existingTimer) {
+        clearTimeout(existingTimer);
+        savedTimerRef.current.delete(routeId);
+      }
+
+      const version = ++reorderVersionRef.current;
+      setOptimisticOrderByRoute((prev) => ({ ...prev, [routeId]: orderedStopIds }));
+      setSaveStateByRoute((prev) => ({
+        ...prev,
+        [routeId]: {
+          status: 'saving',
+          error: null,
+          previousOrder: isUndo ? null : previousOrder,
+          lastFailedOrder: null,
+        },
+      }));
+
+      reorderStopsMutation.mutate({
+        routeId,
+        orderedStopIds,
+        previousOrder,
+        version,
+        isUndo,
+      });
+    },
+    [selectedRoute, selectedStops, reorderStopsMutation]
+  );
+
+  const handleUndoReorder = useCallback(() => {
+    if (!selectedRoute) return;
+    const prevOrder = saveStateByRoute[selectedRoute.id]?.previousOrder;
+    if (Array.isArray(prevOrder) && prevOrder.length > 0) {
+      handleReorderStops(prevOrder, { isUndo: true });
+    }
+  }, [selectedRoute, saveStateByRoute, handleReorderStops]);
+
+  const handleRetryReorder = useCallback(() => {
+    if (!selectedRoute) return;
+    const failedOrder = saveStateByRoute[selectedRoute.id]?.lastFailedOrder;
+    if (Array.isArray(failedOrder) && failedOrder.length > 0) {
+      handleReorderStops(failedOrder);
+    }
+  }, [selectedRoute, saveStateByRoute, handleReorderStops]);
+
+  const selectedSaveState = selectedRoute
+    ? saveStateByRoute[selectedRoute.id] || { status: 'idle', error: null, previousOrder: null }
+    : { status: 'idle', error: null, previousOrder: null };
 
   const kpis = useMemo(() => {
     const activeCount = activeRoutes.length;
@@ -581,88 +736,25 @@ export default function RoutesPage() {
           ) : null}
 
           {selectedRoute ? (
-            selectedStops.length === 0 ? (
-              <div className="py-12 text-center text-sm text-slate-500">
-                No stops assigned to this route yet. Add vehicles from the Unassigned DCC Vehicles queue below.
-              </div>
-            ) : (
-              <div className="space-y-2.5">
-                {selectedStops.map((stop, idx) => (
-                  <div
-                    key={stop.id}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-3"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <span className="w-7 h-7 rounded-full bg-blue-50 text-blue-700 font-bold text-xs flex items-center justify-center shrink-0">
-                        {idx + 1}
-                      </span>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <p className="font-semibold text-sm text-slate-900">
-                            {stop.registration_no || 'Vehicle'}
-                          </p>
-                          {stop.car_model ? (
-                            <span className="text-xs text-slate-500">
-                              {stop.car_model}
-                              {stop.car_color ? ` · ${stop.car_color}` : ''}
-                            </span>
-                          ) : null}
-                          {stop.package_name ? (
-                            <StatusBadge label={stop.package_name} tone="info" />
-                          ) : null}
-                        </div>
-                        <p className="text-xs text-slate-600 truncate mt-0.5">
-                          {stop.customer_name || 'Customer'} ({stop.customer_phone || '—'}) ·{' '}
-                          {stop.address_text || stop.location_label || 'No address'}
-                        </p>
-                      </div>
-                    </div>
-
-                    {canManageRoutes ? (
-                      <div className="flex items-center gap-1 shrink-0">
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          icon="arrow_upward"
-                          title="Move stop up"
-                          disabled={
-                            idx === 0 ||
-                            selectedRoute.is_active === false ||
-                            reorderStopsMutation.isPending
-                          }
-                          onClick={() => handleMoveStop(idx, -1)}
-                        />
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          icon="arrow_downward"
-                          title="Move stop down"
-                          disabled={
-                            idx === selectedStops.length - 1 ||
-                            selectedRoute.is_active === false ||
-                            reorderStopsMutation.isPending
-                          }
-                          onClick={() => handleMoveStop(idx, 1)}
-                        />
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          icon="delete_outline"
-                          title="Remove stop from route"
-                          disabled={removeStopMutation.isPending}
-                          onClick={() =>
-                            removeStopMutation.mutate({
-                              routeId: selectedRoute.id,
-                              stopId: stop.id,
-                            })
-                          }
-                        />
-                      </div>
-                    ) : null}
-                  </div>
-                ))}
-              </div>
-            )
+            <RouteStopSequencer
+              stops={selectedStops}
+              routeId={selectedRoute.id}
+              isActive={selectedRoute.is_active !== false}
+              canManage={canManageRoutes}
+              saveState={selectedSaveState.status}
+              saveError={selectedSaveState.error}
+              canUndo={Boolean(selectedSaveState.previousOrder)}
+              onUndo={handleUndoReorder}
+              onReorder={(nextOrder) => handleReorderStops(nextOrder)}
+              onRetrySave={handleRetryReorder}
+              removingStop={removeStopMutation.isPending}
+              onRemoveStop={(stop) =>
+                removeStopMutation.mutate({
+                  routeId: selectedRoute.id,
+                  stopId: stop.id,
+                })
+              }
+            />
           ) : null}
         </Card>
       </div>
