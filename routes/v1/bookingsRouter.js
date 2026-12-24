@@ -221,9 +221,11 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
           bufferAfterMinutes = Number(svcRes.rows[0].buffer_after_minutes || 0);
         }
       }
+      const closureStartDate = (query && query.get('closureStartDate')) || dateStr;
+      const closureEndDate = (query && query.get('closureEndDate')) || dateStr;
       const [oh, closures, reservations] = await Promise.all([
         bookingPg.getOperatingHours({ businessUnitId, cityId, zoneId }),
-        bookingPg.listClosures({ businessUnitId, cityId, startDate: dateStr, endDate: dateStr }),
+        bookingPg.listClosures({ businessUnitId, cityId, startDate: closureStartDate, endDate: closureEndDate }),
         typeof bookingPg.listActiveSlotReservationRows === 'function'
           ? bookingPg.listActiveSlotReservationRows({ businessUnitId, cityId, zoneId, slotDate: dateStr })
           : bookingPg.listSlotReservations({ businessUnitId, cityId, zoneId, slotDate: dateStr })

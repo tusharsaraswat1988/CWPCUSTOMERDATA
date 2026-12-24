@@ -42,6 +42,7 @@ import {
 } from '../components/OperationalStatePanel';
 import { CompactKpiStrip } from '../components/CompactKpiStrip';
 import { CustomerContextPanel } from '../components/CustomerContextPanel';
+import { DCCJobDetailDrawer } from '../components/DCCJobDetailDrawer';
 
 export function classifyDccStatus(record) {
   const raw = String(record?.status || '').toLowerCase().trim();
@@ -261,8 +262,6 @@ export default function OperationsPage() {
 
   // Drawers & Modals
   const [selectedDcc, setSelectedDcc] = useState(null);
-  const [dccVerifyStatus, setDccVerifyStatus] = useState('completed');
-  const [dccVerifyNote, setDccVerifyNote] = useState('');
 
   const [selectedJob, setSelectedJob] = useState(null);
   const [verifyNotes, setVerifyNotes] = useState('');
@@ -352,7 +351,13 @@ export default function OperationsPage() {
     const q = dccSearch.trim().toLowerCase();
     return activeDccSource.filter((rec) => {
       const cls = classifyDccStatus(rec);
-      if (dccStatusFilter !== 'all' && cls.code !== dccStatusFilter) return false;
+      if (dccStatusFilter === 'attention') {
+        if (!['missed', 'car_not_available', 'customer_skipped'].includes(cls.code)) return false;
+      } else if (dccStatusFilter === 'all') {
+        if (cls.code === 'cancelled') return false;
+      } else if (cls.code !== dccStatusFilter) {
+        return false;
+      }
       if (dccRouteFilter !== 'all' && String(rec.route_id || '') !== dccRouteFilter) return false;
       if (
         dccStaffFilter !== 'all' &&
@@ -393,7 +398,17 @@ export default function OperationsPage() {
         if (!cls.isOverdue) return false;
       } else if (jobStatusFilter === 'unassigned') {
         if (j.assigned_staff_id || ['cancelled', 'verified', 'completed'].includes(cls.code)) return false;
-      } else if (jobStatusFilter !== 'all' && cls.code !== jobStatusFilter) {
+      } else if (jobStatusFilter === 'done') {
+        if (!['completed', 'verified'].includes(cls.code)) return false;
+      } else if (jobStatusFilter === 'pending') {
+        if (!['scheduled', 'assigned', 'enrolled', 'in_progress'].includes(cls.code)) return false;
+      } else if (jobStatusFilter === 'attention') {
+        const isOpen = !['cancelled', 'verified', 'completed'].includes(cls.code);
+        const qualifies = cls.isOverdue || (isOpen && !j.assigned_staff_id) || cls.code === 'completed';
+        if (!qualifies) return false;
+      } else if (jobStatusFilter === 'all') {
+        if (cls.code === 'cancelled') return false;
+      } else if (cls.code !== jobStatusFilter) {
         return false;
       }
       if (jobAssignedFilter === 'unassigned' && j.assigned_staff_id) return false;
@@ -420,59 +435,82 @@ export default function OperationsPage() {
     [scopedDccLookback, calendarMetaQuery.data]
   );
 
-  // Strict Status Breakdown (Consistent Date Scope for KPI strip!)
+  // Strict Service-Wise KPI Separation (Zero Cross-Contamination, Zero Double Counting)
   const stats = useMemo(() => {
+    // 1. DCC-only metrics (strictly from activeDccSource; excludes cancelled)
     const dccCounts = { auto_generated: 0, completed: 0, car_not_available: 0, missed: 0, customer_skipped: 0, cancelled: 0 };
+    const dccMissed = [];
+    const dccUnavailable = [];
+    const dccSkipped = [];
     for (const r of activeDccSource) {
       const cls = classifyDccStatus(r);
       dccCounts[cls.code] = (dccCounts[cls.code] || 0) + 1;
+      if (cls.code === 'missed') dccMissed.push(r);
+      else if (cls.code === 'car_not_available') dccUnavailable.push(r);
+      else if (cls.code === 'customer_skipped') dccSkipped.push(r);
     }
-    const dayJobs = jobsForSelectedDate.filter((j) => String(j.status || '').toLowerCase() !== 'cancelled');
-    const dayJobsDone = dayJobs.filter((j) => ['completed', 'verified'].includes(String(j.status || '').toLowerCase())).length;
-    const dayJobsPending = dayJobs.filter((j) => ['scheduled', 'assigned', 'enrolled', 'in_progress'].includes(String(j.status || '').toLowerCase())).length;
+    const dccCompleted = dccCounts.completed;
+    const dccPending = dccCounts.auto_generated;
+    const dccAttentionCount = dccMissed.length + dccUnavailable.length + dccSkipped.length;
+    const dccScheduled = dccCompleted + dccPending + dccAttentionCount;
 
+    // 2. Other Services-only metrics (strictly from activeJobsSource; excludes cancelled)
+    const otherNonCancelled = activeJobsSource.filter((j) => String(j.status || '').toLowerCase() !== 'cancelled');
+    const otherCompleted = otherNonCancelled.filter((j) => ['completed', 'verified'].includes(String(j.status || '').toLowerCase())).length;
+    const otherAwaitingVerifyInScope = otherNonCancelled.filter((j) => String(j.status || '').toLowerCase() === 'completed').length;
+    const otherPending = otherNonCancelled.filter((j) => ['scheduled', 'assigned', 'enrolled', 'in_progress'].includes(String(j.status || '').toLowerCase())).length;
+    const otherOverdueInScope = otherNonCancelled.filter((j) => classifyServiceJobStatus(j, todayIst).isOverdue).length;
+    const otherUnassignedInScope = otherNonCancelled.filter(
+      (j) => !j.assigned_staff_id && !['completed', 'verified'].includes(String(j.status || '').toLowerCase())
+    ).length;
+    const otherAttentionSet = new Set();
+    for (const j of otherNonCancelled) {
+      const code = String(j.status || '').toLowerCase();
+      const isOpen = !['completed', 'verified', 'cancelled'].includes(code);
+      if (classifyServiceJobStatus(j, todayIst).isOverdue || (isOpen && !j.assigned_staff_id) || code === 'completed') {
+        otherAttentionSet.add(String(j.id));
+      }
+    }
+    const otherAttentionCount = otherAttentionSet.size;
+    const otherScheduled = otherNonCancelled.length;
+
+    // 3. Combined Attention Required tab (deduplicated across DCC + Other Services + Unassigned DCC Vehicles)
     const allAwaitingVerify = scopedJobs.filter((j) => String(j.status || '').toLowerCase() === 'completed');
     const allOverdue = scopedJobs.filter((j) => classifyServiceJobStatus(j, todayIst).isOverdue);
     const allUnassignedJobs = scopedJobs.filter(
       (j) => !j.assigned_staff_id && !['cancelled', 'verified', 'completed'].includes(String(j.status || '').toLowerCase())
     );
-    const dccMissed = activeDccSource.filter((r) => classifyDccStatus(r).code === 'missed');
-    const dccUnavailable = activeDccSource.filter((r) => classifyDccStatus(r).code === 'car_not_available');
-    const dccSkipped = activeDccSource.filter((r) => classifyDccStatus(r).code === 'customer_skipped');
-
-    const dayDccActive = dccForSelectedDate.filter((r) => classifyDccStatus(r).code !== 'cancelled').length;
-    const dayDccCompleted = dccForSelectedDate.filter((r) => classifyDccStatus(r).code === 'completed').length;
-    const dayDccPending = dccForSelectedDate.filter((r) => classifyDccStatus(r).code === 'auto_generated').length;
-
-    const totalScheduled = dayDccActive + dayJobs.length;
-    const totalCompleted = dayDccCompleted + dayJobsDone;
-    const totalPending = dayDccPending + dayJobsPending;
-    const attentionCount =
-      dccMissed.length +
-      dccUnavailable.length +
-      dccSkipped.length +
-      allOverdue.length +
-      allUnassignedJobs.length +
-      allAwaitingVerify.length +
-      unassignedCount;
+    const allOtherAttentionIds = new Set([
+      ...allAwaitingVerify.map((j) => String(j.id)),
+      ...allOverdue.map((j) => String(j.id)),
+      ...allUnassignedJobs.map((j) => String(j.id)),
+    ]);
+    const combinedOtherAttention = allOtherAttentionIds.size;
+    const combinedAttentionCount = dccAttentionCount + combinedOtherAttention + unassignedCount;
 
     return {
       dccCounts,
       dccMissed,
       dccUnavailable,
       dccSkipped,
-      dayDccPending,
-      dayJobsPending,
-      activeDccTotal: activeDccSource.filter((r) => classifyDccStatus(r).code !== 'cancelled').length,
+      dccScheduled,
+      dccCompleted,
+      dccPending,
+      dccAttentionCount,
+      otherScheduled,
+      otherCompleted,
+      otherPending,
+      otherAttentionCount,
+      otherAwaitingVerifyInScope,
+      otherOverdueInScope,
+      otherUnassignedInScope,
       allAwaitingVerify,
       allOverdue,
       allUnassignedJobs,
-      totalScheduled,
-      totalCompleted,
-      totalPending,
-      attentionCount,
+      combinedOtherAttention,
+      combinedAttentionCount,
     };
-  }, [activeDccSource, dccForSelectedDate, jobsForSelectedDate, scopedJobs, todayIst, unassignedCount]);
+  }, [activeDccSource, activeJobsSource, scopedJobs, todayIst, unassignedCount]);
 
   // Read-only route progress for selected date
   const routeProgress = useMemo(() => {
@@ -669,73 +707,153 @@ export default function OperationsPage() {
         </Button>
       </div>
 
-      {/* Slim Clickable KPI Strip (selected-date scope!) */}
-      <CompactKpiStrip
-        items={[
-          {
-            id: 'scheduled',
-            label: `Scheduled (${formatIstDateDisplay(selectedDate, { compact: true })})`,
-            value: stats.totalScheduled,
-            hint: 'DCC + Other Services',
-            icon: 'event',
-            tone: 'info',
-            active: activeTab === 'dcc' && dccStatusFilter === 'all' && dccWindowMode === 'day',
-            onClick: () => {
-              setActiveTab('dcc');
-              setDccWindowMode('day');
-              setDccStatusFilter('all');
-            },
-          },
-          {
-            id: 'completed',
-            label: 'Completed',
-            value: stats.totalCompleted,
-            hint: stats.totalScheduled > 0 ? `${Math.round((stats.totalCompleted / stats.totalScheduled) * 100)}% done` : 'No jobs yet',
-            icon: 'check_circle',
-            tone: 'success',
-            active: activeTab === 'dcc' && dccStatusFilter === 'completed',
-            onClick: () => {
-              setActiveTab('dcc');
-              setDccWindowMode('day');
-              setDccStatusFilter(dccStatusFilter === 'completed' ? 'all' : 'completed');
-            },
-          },
-          {
-            id: 'pending',
-            label: 'Pending',
-            value: stats.totalPending,
-            hint: stats.dayJobsPending > 0 ? `${stats.dayDccPending} DCC · ${stats.dayJobsPending} other` : 'Yet to finish',
-            icon: 'pending_actions',
-            tone: stats.totalPending > 0 ? 'warning' : 'neutral',
-            active: activeTab === 'dcc' && dccStatusFilter === 'auto_generated',
-            onClick: () => {
-              setActiveTab('dcc');
-              setDccWindowMode('day');
-              setDccStatusFilter(dccStatusFilter === 'auto_generated' ? 'all' : 'auto_generated');
-            },
-          },
-          {
-            id: 'attention',
-            label: 'Attention Required',
-            value: stats.attentionCount,
-            hint: `${stats.dccMissed.length} missed · ${stats.dccUnavailable.length} unavailable${stats.dccSkipped.length > 0 ? ` · ${stats.dccSkipped.length} skipped` : ''}`,
-            icon: 'warning_amber',
-            tone: stats.attentionCount > 0 ? 'danger' : 'success',
-            active: activeTab === 'attention',
-            onClick: () => setActiveTab('attention'),
-          },
+      {/* Primary 3-Tab Service Navigation (strictly ABOVE KPI summary) */}
+      <Tabs
+        activeId={activeTab}
+        onChange={(next) => {
+          setActiveTab(next);
+          updateCurrentQueryParams({ tab: next });
+        }}
+        ariaLabel="Operations sections"
+        tabs={[
+          { id: 'dcc', label: 'Daily Cleaning (DCC)', icon: 'cleaning_services', badge: stats.dccScheduled },
+          { id: 'jobs', label: 'Other Services', icon: 'build_circle', badge: stats.otherScheduled },
+          { id: 'attention', label: 'Attention Required', icon: 'warning_amber', badge: stats.combinedAttentionCount },
         ]}
       />
 
-      <DrillDownScopeBanner
-        params={{
-          status: activeTab === 'dcc' ? dccStatusFilter : jobStatusFilter,
-          category: jobCategoryFilter,
-          assigned: jobAssignedFilter,
-          ...orgScope,
-        }}
-        onClear={clearFilters}
-      />
+      {/* Context-Sensitive KPI Strip (changes strictly with selected tab) */}
+      {activeTab === 'dcc' ? (
+        <CompactKpiStrip
+          items={[
+            {
+              id: 'dcc-scheduled',
+              label: `DCC Scheduled (${dccWindowMode === 'day' ? formatIstDateDisplay(selectedDate, { compact: true }) : 'Last 14 Days'})`,
+              value: stats.dccScheduled,
+              hint: 'Daily Cleaning only',
+              tone: 'info',
+              active: dccStatusFilter === 'all',
+              onClick: () => setDccStatusFilter('all'),
+            },
+            {
+              id: 'dcc-completed',
+              label: 'DCC Completed',
+              value: stats.dccCompleted,
+              hint: stats.dccScheduled > 0 ? `${Math.round((stats.dccCompleted / stats.dccScheduled) * 100)}% done` : 'No DCC jobs',
+              tone: 'success',
+              active: dccStatusFilter === 'completed',
+              onClick: () => setDccStatusFilter(dccStatusFilter === 'completed' ? 'all' : 'completed'),
+            },
+            {
+              id: 'dcc-pending',
+              label: 'DCC Pending',
+              value: stats.dccPending,
+              hint: 'Yet to finish',
+              tone: stats.dccPending > 0 ? 'warning' : 'neutral',
+              active: dccStatusFilter === 'auto_generated',
+              onClick: () => setDccStatusFilter(dccStatusFilter === 'auto_generated' ? 'all' : 'auto_generated'),
+            },
+            {
+              id: 'dcc-attention',
+              label: 'DCC Attention Required',
+              value: stats.dccAttentionCount,
+              hint: `${stats.dccMissed.length} missed · ${stats.dccUnavailable.length} unavailable${stats.dccSkipped.length > 0 ? ` · ${stats.dccSkipped.length} skipped` : ''}`,
+              tone: stats.dccAttentionCount > 0 ? 'danger' : 'success',
+              active: dccStatusFilter === 'attention',
+              onClick: () => setDccStatusFilter(dccStatusFilter === 'attention' ? 'all' : 'attention'),
+            },
+          ]}
+        />
+      ) : activeTab === 'jobs' ? (
+        <CompactKpiStrip
+          items={[
+            {
+              id: 'other-scheduled',
+              label: `Other Scheduled (${jobScopeMode === 'day' ? formatIstDateDisplay(selectedDate, { compact: true }) : 'All Scheduled'})`,
+              value: stats.otherScheduled,
+              hint: 'Non-DCC services only',
+              tone: 'info',
+              active: jobStatusFilter === 'all' && jobAssignedFilter === 'all',
+              onClick: () => {
+                setJobStatusFilter('all');
+                setJobAssignedFilter('all');
+              },
+            },
+            {
+              id: 'other-completed',
+              label: 'Other Completed',
+              value: stats.otherCompleted,
+              hint: stats.otherAwaitingVerifyInScope > 0 ? `${stats.otherAwaitingVerifyInScope} awaiting verify` : (stats.otherScheduled > 0 ? `${Math.round((stats.otherCompleted / stats.otherScheduled) * 100)}% done` : 'No jobs'),
+              tone: 'success',
+              active: jobStatusFilter === 'done',
+              onClick: () => setJobStatusFilter(jobStatusFilter === 'done' ? 'all' : 'done'),
+            },
+            {
+              id: 'other-pending',
+              label: 'Other Pending',
+              value: stats.otherPending,
+              hint: 'Open appointments',
+              tone: stats.otherPending > 0 ? 'warning' : 'neutral',
+              active: jobStatusFilter === 'pending',
+              onClick: () => setJobStatusFilter(jobStatusFilter === 'pending' ? 'all' : 'pending'),
+            },
+            {
+              id: 'other-attention',
+              label: 'Other Attention Required',
+              value: stats.otherAttentionCount,
+              hint: `${stats.otherOverdueInScope} overdue · ${stats.otherUnassignedInScope} unassigned · ${stats.otherAwaitingVerifyInScope} verify`,
+              tone: stats.otherAttentionCount > 0 ? 'danger' : 'success',
+              active: jobStatusFilter === 'attention',
+              onClick: () => setJobStatusFilter(jobStatusFilter === 'attention' ? 'all' : 'attention'),
+            },
+          ]}
+        />
+      ) : (
+        <CompactKpiStrip
+          items={[
+            {
+              id: 'att-total',
+              label: 'Total Attention Required',
+              value: stats.combinedAttentionCount,
+              hint: 'Combined DCC + Other Services',
+              tone: stats.combinedAttentionCount > 0 ? 'danger' : 'success',
+            },
+            {
+              id: 'att-dcc',
+              label: 'DCC Exceptions',
+              value: stats.dccAttentionCount,
+              hint: `${stats.dccMissed.length} missed · ${stats.dccUnavailable.length} unavailable${stats.dccSkipped.length > 0 ? ` · ${stats.dccSkipped.length} skipped` : ''}`,
+              tone: stats.dccAttentionCount > 0 ? 'warning' : 'neutral',
+            },
+            {
+              id: 'att-other',
+              label: 'Other Service Exceptions',
+              value: stats.combinedOtherAttention,
+              hint: `${stats.allOverdue.length} overdue · ${stats.allUnassignedJobs.length} unassigned · ${stats.allAwaitingVerify.length} verify`,
+              tone: stats.combinedOtherAttention > 0 ? 'warning' : 'neutral',
+            },
+            {
+              id: 'att-unassigned-dcc',
+              label: 'Unassigned DCC Vehicles',
+              value: unassignedCount,
+              hint: repeatedMissedWatchlist.length > 0 ? `${repeatedMissedWatchlist.length} repeat miss watchlist` : 'Route assignment queue',
+              tone: unassignedCount > 0 ? 'warning' : 'neutral',
+            },
+          ]}
+        />
+      )}
+
+      {activeTab !== 'attention' ? (
+        <DrillDownScopeBanner
+          params={{
+            status: activeTab === 'dcc' ? dccStatusFilter : jobStatusFilter,
+            category: activeTab === 'jobs' ? jobCategoryFilter : 'all',
+            assigned: activeTab === 'jobs' ? jobAssignedFilter : 'all',
+            ...orgScope,
+          }}
+          onClear={clearFilters}
+        />
+      ) : null}
 
       {dccPersistence === 'unavailable' && jobsPersistence === 'unavailable' ? (
         <DatabaseUnavailableCard
@@ -746,21 +864,6 @@ export default function OperationsPage() {
           }}
         />
       ) : null}
-
-      {/* Primary 3-Tab Navigation */}
-      <Tabs
-        activeId={activeTab}
-        onChange={(next) => {
-          setActiveTab(next);
-          updateCurrentQueryParams({ tab: next });
-        }}
-        ariaLabel="Operations sections"
-        tabs={[
-          { id: 'dcc', label: 'Daily Cleaning (DCC)', icon: 'cleaning_services', badge: stats.activeDccTotal },
-          { id: 'jobs', label: 'Other Services', icon: 'build_circle', badge: filteredJobs.length },
-          { id: 'attention', label: 'Attention Required', icon: 'warning_amber', badge: stats.attentionCount },
-        ]}
-      />
 
       {/* TAB 1: DAILY CLEANING (DCC) */}
       {activeTab === 'dcc' ? (
@@ -797,6 +900,7 @@ export default function OperationsPage() {
               value={dccStatusFilter}
               options={[
                 { value: 'all', label: 'All Statuses' },
+                { value: 'attention', label: 'Attention Required' },
                 { value: 'auto_generated', label: 'Pending Cleaning' },
                 { value: 'completed', label: 'Completed' },
                 { value: 'car_not_available', label: 'Customer Unavailable' },
@@ -904,9 +1008,6 @@ export default function OperationsPage() {
                       onClick={(e) => {
                         e.stopPropagation();
                         setSelectedDcc(r);
-                        const code = classifyDccStatus(r).code;
-                        setDccVerifyStatus(code === 'customer_skipped' ? 'car_not_available' : code);
-                        setDccVerifyNote(r.notes || '');
                       }}
                     >
                       Details
@@ -920,9 +1021,6 @@ export default function OperationsPage() {
               onRetry={() => dccQuery.refetch()}
               onRowClick={(r) => {
                 setSelectedDcc(r);
-                const code = classifyDccStatus(r).code;
-                setDccVerifyStatus(code === 'customer_skipped' ? 'car_not_available' : code);
-                setDccVerifyNote(r.notes || '');
               }}
               emptyTitle={dccWindowMode === 'day' ? `No DCC jobs scheduled for ${formatIstDateDisplay(selectedDate, { compact: true })}` : 'No DCC jobs found in last 14 days'}
               emptyDescription="Try switching to Last 14 Days or adjusting filters."
@@ -1006,6 +1104,9 @@ export default function OperationsPage() {
               value={jobStatusFilter}
               options={[
                 { value: 'all', label: 'All Statuses' },
+                { value: 'pending', label: 'Pending Jobs' },
+                { value: 'done', label: 'Completed & Verified' },
+                { value: 'attention', label: 'Attention Required' },
                 { value: 'scheduled', label: 'Scheduled / Awaiting Assign' },
                 { value: 'assigned', label: 'Assigned' },
                 { value: 'in_progress', label: 'In Progress' },
@@ -1078,6 +1179,9 @@ export default function OperationsPage() {
                           Assign Staff
                         </Button>
                       );
+                    }
+                    if (closed) {
+                      return <span className="text-xs text-slate-400">—</span>;
                     }
                     return <StatusBadge label="Awaiting Assignment" tone="warning" />;
                   },
@@ -1181,10 +1285,11 @@ export default function OperationsPage() {
           ) : null}
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-            <Card title={`Company Missed (${stats.dccMissed.length})`} subtitle="Company responsibility requiring follow-up." padding="p-0">
+            <Card title={`DCC · Company Missed (${stats.dccMissed.length})`} subtitle="Daily Cleaning — company responsibility requiring follow-up." padding="p-0">
               <DataTable
                 columns={[
                   { key: 'veh', label: 'Vehicle / Customer', render: (r) => <div><p className="font-semibold text-slate-900">{r.registration_no || '—'}</p><p className="text-[11px] text-slate-500">{r.customer_name}</p></div> },
+                  { key: 'svc', label: 'Service', render: () => <StatusBadge label="DCC" tone="neutral" /> },
                   { key: 'date', label: 'Date / Staff', render: (r) => <div className="text-[11px]"><p>{formatIstDateDisplay(r.job_date, { compact: true })}</p><p className="text-slate-500">{r.staff_name || 'Unassigned'}</p></div> },
                 ]}
                 rows={stats.dccMissed}
@@ -1194,10 +1299,11 @@ export default function OperationsPage() {
               />
             </Card>
 
-            <Card title={`Customer Unavailable (${stats.dccUnavailable.length})`} subtitle="Car not present — separate from company missed." padding="p-0">
+            <Card title={`DCC · Customer Unavailable (${stats.dccUnavailable.length})`} subtitle="Daily Cleaning — car not present (separate from company missed)." padding="p-0">
               <DataTable
                 columns={[
                   { key: 'veh', label: 'Vehicle / Customer', render: (r) => <div><p className="font-semibold text-slate-900">{r.registration_no || '—'}</p><p className="text-[11px] text-slate-500">{r.customer_name}</p></div> },
+                  { key: 'svc', label: 'Service', render: () => <StatusBadge label="DCC" tone="neutral" /> },
                   { key: 'date', label: 'Date / Note', render: (r) => <div className="text-[11px]"><p>{formatIstDateDisplay(r.job_date, { compact: true })}</p><p className="text-slate-500 truncate max-w-[180px]">{r.notes || 'Car unavailable'}</p></div> },
                 ]}
                 rows={stats.dccUnavailable}
@@ -1209,10 +1315,11 @@ export default function OperationsPage() {
           </div>
 
           {stats.dccSkipped.length > 0 ? (
-            <Card title={`Customer Skipped (${stats.dccSkipped.length})`} subtitle="Customer declined service — separate from missed and unavailable." padding="p-0">
+            <Card title={`DCC · Customer Skipped (${stats.dccSkipped.length})`} subtitle="Daily Cleaning — customer declined service." padding="p-0">
               <DataTable
                 columns={[
                   { key: 'veh', label: 'Vehicle / Customer', render: (r) => <div><p className="font-semibold text-slate-900">{r.registration_no || '—'}</p><p className="text-[11px] text-slate-500">{r.customer_name}</p></div> },
+                  { key: 'svc', label: 'Service', render: () => <StatusBadge label="DCC" tone="neutral" /> },
                   { key: 'date', label: 'Date / Note', render: (r) => <div className="text-[11px]"><p>{formatIstDateDisplay(r.job_date, { compact: true })}</p><p className="text-slate-500 truncate max-w-[220px]">{r.notes || 'Customer skipped'}</p></div> },
                 ]}
                 rows={stats.dccSkipped}
@@ -1224,10 +1331,11 @@ export default function OperationsPage() {
           ) : null}
 
           {repeatedMissedWatchlist.length > 0 ? (
-            <Card title={`Repeated Missed Service Watchlist (${repeatedMissedWatchlist.length})`} subtitle="2+ consecutive applicable days without completed service." padding="p-0">
+            <Card title={`DCC · Repeated Missed Watchlist (${repeatedMissedWatchlist.length})`} subtitle="Daily Cleaning — 2+ consecutive applicable days without completed service." padding="p-0">
               <DataTable
                 columns={[
                   { key: 'c', label: 'Customer & Vehicle', render: (w) => <div><p className="font-semibold text-slate-900">{w.customer_name}</p><p className="text-[11px] text-slate-500">{w.registration_no}</p></div> },
+                  { key: 'svc', label: 'Service', render: () => <StatusBadge label="DCC" tone="neutral" /> },
                   { key: 's', label: 'Streak', render: (w) => <StatusBadge label={`${w.consecutive_days} days · ${w.streak_kind === 'missed' ? 'Company Missed' : 'Unavailable'}`} tone={w.streak_kind === 'missed' ? 'danger' : 'warning'} dot /> },
                   { key: 'r', label: 'Route / Last Done', render: (w) => <div className="text-[11px]"><p>{w.route_name || 'No route'}</p><p className="text-slate-500">Last: {w.last_completed_date ? formatIstDateDisplay(w.last_completed_date, { compact: true }) : 'None in 14d'}</p></div> },
                 ]}
@@ -1239,10 +1347,11 @@ export default function OperationsPage() {
           ) : null}
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-            <Card title={`Unassigned One-Time Jobs (${stats.allUnassignedJobs.length})`} subtitle="Non-DCC jobs waiting for staff." padding="p-0">
+            <Card title={`Other Services · Unassigned (${stats.allUnassignedJobs.length})`} subtitle="Non-DCC jobs waiting for staff assignment." padding="p-0">
               <DataTable
                 columns={[
                   { key: 'c', label: 'Customer & Service', render: (j) => <div><p className="font-semibold text-slate-900">{j.customer_name}</p><p className="text-[11px] text-slate-500">{j.service_name || j.service_category}</p></div> },
+                  { key: 'svc', label: 'Type', render: () => <StatusBadge label="Other Service" tone="info" /> },
                   { key: 'd', label: 'Date', render: (j) => <span className="text-[11px]">{formatIstDateDisplay(j.scheduled_date, { compact: true })}</span> },
                   {
                     key: 'a',
@@ -1261,10 +1370,11 @@ export default function OperationsPage() {
               />
             </Card>
 
-            <Card title={`Overdue & Pending Verification (${stats.allOverdue.length + stats.allAwaitingVerify.length})`} subtitle="Past-date open jobs and completed jobs awaiting owner sign-off." padding="p-0">
+            <Card title={`Other Services · Overdue & Verify (${stats.allOverdue.length + stats.allAwaitingVerify.length})`} subtitle="Non-DCC past-date open jobs and completed jobs awaiting sign-off." padding="p-0">
               <DataTable
                 columns={[
                   { key: 'c', label: 'Customer & Service', render: (j) => <div><p className="font-semibold text-slate-900">{j.customer_name}</p><p className="text-[11px] text-slate-500">{j.service_name || j.service_category}</p></div> },
+                  { key: 'svc', label: 'Type', render: () => <StatusBadge label="Other Service" tone="info" /> },
                   {
                     key: 's',
                     label: 'Attention Type',
@@ -1283,101 +1393,15 @@ export default function OperationsPage() {
         </div>
       ) : null}
 
-      {/* DCC Job + Full Customer Context Drawer */}
-      <Drawer
+      {/* Dedicated DCC Job Detail Drawer (with Service-Month Vehicle History Calendar) */}
+      <DCCJobDetailDrawer
+        job={selectedDcc}
         open={Boolean(selectedDcc)}
         onClose={() => setSelectedDcc(null)}
-        title={selectedDcc ? `Daily Cleaning · ${selectedDcc.registration_no || ''}` : 'DCC Details'}
-        subtitle={selectedDcc ? `${selectedDcc.customer_name} · ${formatIstDateDisplay(selectedDcc.job_date)}` : ''}
-        widthClass="max-w-2xl"
-      >
-        {selectedDcc ? (
-          <div className="space-y-4 text-xs">
-            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <p className="text-[10px] font-semibold uppercase text-slate-500">Status</p>
-                <div className="mt-1">
-                  <StatusBadge label={classifyDccStatus(selectedDcc).label} tone={classifyDccStatus(selectedDcc).tone} dot />
-                </div>
-              </div>
-              <div className="text-right text-slate-600">
-                <p>Route: <strong className="text-slate-900">{selectedDcc.route_name || '—'}</strong></p>
-                <p>Staff: <strong className="text-slate-900">{selectedDcc.staff_name || 'Unassigned'}</strong></p>
-                {selectedDcc.actual_staff_name && selectedDcc.actual_staff_name !== selectedDcc.staff_name ? (
-                  <p className="text-sky-700 font-medium">Actual Cover: {selectedDcc.actual_staff_name}</p>
-                ) : null}
-              </div>
-            </div>
-
-            {selectedDcc.photo_url ? (
-              <div>
-                <p className="text-[11px] font-semibold uppercase text-slate-500 mb-1">Cleaning Proof Photo</p>
-                <img
-                  src={selectedDcc.photo_url}
-                  alt="DCC punch proof"
-                  className="w-full max-h-60 object-cover rounded-xl border border-slate-200"
-                />
-              </div>
-            ) : null}
-
-            <div className="p-3 rounded-xl border border-slate-200 bg-white space-y-1">
-              <p>Completed At: <strong>{selectedDcc.completed_at ? formatIstDateTime(selectedDcc.completed_at) : '—'}</strong></p>
-              <p>GPS Verification: <strong>{selectedDcc.gps_verified === true ? 'Verified inside radius' : selectedDcc.gps_verified === false ? 'Outside radius' : 'Not recorded'}</strong></p>
-              {selectedDcc.notes ? <p className="italic text-slate-600">Notes: {selectedDcc.notes}</p> : null}
-            </div>
-
-            {/* Full Customer Context */}
-            <CustomerContextPanel
-              customerId={selectedDcc.customer_id}
-              customerNameFallback={selectedDcc.customer_name}
-              activeDcc={selectedDcc}
-              compact
-            />
-
-            {canVerifyWork ? (
-              <div className="p-3.5 rounded-xl border border-slate-200 bg-white space-y-2.5">
-                <p className="text-[11px] font-semibold uppercase text-slate-700">Update / Verify Cleaning Status</p>
-                <Select
-                  label="Outcome"
-                  value={dccVerifyStatus}
-                  options={[
-                    { value: 'completed', label: 'Completed' },
-                    { value: 'car_not_available', label: 'Customer Unavailable (Car Not Present)' },
-                    { value: 'customer_skipped', label: 'Customer Skipped' },
-                    { value: 'missed', label: 'Company Missed Work' },
-                    { value: 'cancelled', label: 'Cancelled' },
-                    { value: 'auto_generated', label: 'Reset to Pending' },
-                  ]}
-                  onChange={(e) => setDccVerifyStatus(e.target.value)}
-                />
-                <Textarea
-                  label="Mandatory Reason"
-                  required
-                  rows={2}
-                  placeholder="Explain why this cleaning outcome is being set…"
-                  value={dccVerifyNote}
-                  onChange={(e) => setDccVerifyNote(e.target.value)}
-                />
-                <Button
-                  size="sm"
-                  variant="primary"
-                  loading={updateDccStatusMutation.isPending}
-                  onClick={() => {
-                    if (!dccVerifyNote.trim()) return toast.error('A mandatory reason is required.');
-                    updateDccStatusMutation.mutate({
-                      reportId: selectedDcc.id,
-                      status: dccVerifyStatus,
-                      reason: dccVerifyNote.trim(),
-                    });
-                  }}
-                >
-                  Save Verified Status
-                </Button>
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-      </Drawer>
+        canVerifyWork={canVerifyWork}
+        isUpdatingStatus={updateDccStatusMutation.isPending}
+        onUpdateStatus={(payload) => updateDccStatusMutation.mutate(payload)}
+      />
 
       {/* Non-DCC Service Job + Full Customer Context Drawer */}
       <Drawer

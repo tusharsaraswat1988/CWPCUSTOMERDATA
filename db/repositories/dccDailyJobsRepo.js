@@ -342,6 +342,8 @@ async function queryDailyJobs({
   endDate = null,
   staffId = null,
   routeId = null,
+  vehicleId = null,
+  contractId = null,
   status = null,
   hasPhoto = null,
   search = null,
@@ -411,6 +413,14 @@ async function queryDailyJobs({
     params.push(routeId);
     conditions.push(`dj.route_id = $${params.length}`);
   }
+  if (vehicleId) {
+    params.push(vehicleId);
+    conditions.push(`dj.vehicle_id = $${params.length}`);
+  }
+  if (contractId) {
+    params.push(contractId);
+    conditions.push(`dj.contract_id = $${params.length}`);
+  }
   if (status && status !== 'all') {
     params.push(status);
     conditions.push(`dj.status = $${params.length}`);
@@ -472,6 +482,12 @@ async function queryDailyJobs({
            rs.sequence_order,
            COALESCE(p.name, cp.name) AS package_name,
            cnt.cycle_number,
+           cnt.start_date AS contract_start_date,
+           cnt.end_date AS contract_end_date,
+           cnt.status AS contract_status,
+           cnt.service_frequency AS contract_service_frequency,
+           b.start_date AS booking_start_date,
+           b.end_date AS booking_end_date,
            ea.purchased_qty AS entitlement_purchased_qty,
            ea.consumed_qty AS entitlement_consumed_qty,
            ea.remaining_qty AS entitlement_remaining_qty,

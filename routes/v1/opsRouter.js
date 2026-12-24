@@ -177,6 +177,8 @@ async function handleOpsRoute({ method, subPath, query, req, res, authContext, d
     const endDate = (query && query.get('endDate')) || null;
     const staffId = (query && query.get('staffId')) || null;
     const routeId = (query && query.get('routeId')) || null;
+    const vehicleId = (query && query.get('vehicleId')) || null;
+    const contractId = (query && query.get('contractId')) || null;
     const status = (query && query.get('status')) || null;
     const limit = query && query.get('limit') ? Number(query.get('limit')) : 500;
     const qRes = await repos.dccDailyJobs.queryDailyJobs({
@@ -184,6 +186,8 @@ async function handleOpsRoute({ method, subPath, query, req, res, authContext, d
       endDate,
       staffId,
       routeId,
+      vehicleId,
+      contractId,
       status,
       limit
     });

@@ -30,7 +30,7 @@ export function Tabs({ tabs, activeId, onChange, ariaLabel = 'Sections' }) {
     <div
       role="tablist"
       aria-label={ariaLabel}
-      className="flex items-center gap-1 border-b border-slate-200 overflow-x-auto max-w-full"
+      className="flex items-center gap-1 border-b border-slate-200 overflow-x-auto overflow-y-hidden max-w-full"
     >
       {tabs.map((tab, idx) => {
         const selected = tab.id === activeId;
@@ -46,7 +46,7 @@ export function Tabs({ tabs, activeId, onChange, ariaLabel = 'Sections' }) {
             tabIndex={selected ? 0 : -1}
             onKeyDown={(e) => handleKeyDown(e, idx)}
             onClick={() => onChange(tab.id)}
-            className={`relative inline-flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium whitespace-nowrap shrink-0 border-b-2 -mb-px transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-600 ${
+            className={`relative inline-flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium whitespace-nowrap shrink-0 border-b-2 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-600 ${
               selected
                 ? 'border-blue-600 text-slate-900'
                 : 'border-transparent text-slate-500 hover:text-slate-900 hover:border-slate-300'
