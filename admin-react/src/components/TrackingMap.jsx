@@ -49,6 +49,11 @@ export function TrackingMap({
   onSelectPoint = null,
   heightClass = 'h-[460px]',
 }) {
+  const safeStaff = Array.isArray(staffMarkers) ? staffMarkers : [];
+  const safeBreadcrumbs = Array.isArray(breadcrumbs) ? breadcrumbs : [];
+  const safeStoppages = Array.isArray(stoppages) ? stoppages : [];
+  const safeJobs = Array.isArray(jobDestinations) ? jobDestinations : [];
+  const safeGaps = Array.isArray(gaps) ? gaps : [];
   const containerRef = useRef(null);
   const [size, setSize] = useState({ width: 720, height: 460 });
   const [center, setCenter] = useState(DEFAULT_CENTER);
@@ -144,20 +149,22 @@ export function TrackingMap({
   };
 
   // Build polyline segments split across GPS gaps (never draw solid fabricated line over gaps)
-  const gapTimes = useMemo(() => new Set(gaps.map((g) => `${g.fromTime}|${g.toTime}`)), [gaps]);
+  const gapTimes = useMemo(() => new Set(safeGaps.map((g) => `${g?.fromTime}|${g?.toTime}`)), [safeGaps]);
   const trailSegments = useMemo(() => {
     const segs = [];
-    for (let i = 1; i < breadcrumbs.length; i += 1) {
-      const p1 = breadcrumbs[i - 1];
-      const p2 = breadcrumbs[i];
-      if (!Number.isFinite(p1.lat) || !Number.isFinite(p2.lat)) continue;
+    for (let i = 1; i < safeBreadcrumbs.length; i += 1) {
+      const p1 = safeBreadcrumbs[i - 1];
+      const p2 = safeBreadcrumbs[i];
+      if (!p1 || !p2) continue;
+      if (!Number.isFinite(Number(p1.lat)) || !Number.isFinite(Number(p1.lng))) continue;
+      if (!Number.isFinite(Number(p2.lat)) || !Number.isFinite(Number(p2.lng))) continue;
       const isGap = gapTimes.has(`${p1.time}|${p2.time}`);
       const a = project(p1.lat, p1.lng);
       const b = project(p2.lat, p2.lng);
       segs.push({ key: `${i}`, x1: a.x, y1: a.y, x2: b.x, y2: b.y, isGap });
     }
     return segs;
-  }, [breadcrumbs, gapTimes, centerWorld, zoom, size]);
+  }, [safeBreadcrumbs, gapTimes, centerWorld, zoom, size]);
 
   return (
     <div
@@ -210,8 +217,8 @@ export function TrackingMap({
       </svg>
 
       {/* Stoppage rings */}
-      {stoppages.map((st, idx) => {
-        if (!Number.isFinite(Number(st.lat ?? st.latitude)) || !Number.isFinite(Number(st.lng ?? st.longitude))) return null;
+      {safeStoppages.map((st, idx) => {
+        if (!st || !Number.isFinite(Number(st.lat ?? st.latitude)) || !Number.isFinite(Number(st.lng ?? st.longitude))) return null;
         const p = project(st.lat ?? st.latitude, st.lng ?? st.longitude);
         return (
           <div
@@ -226,8 +233,8 @@ export function TrackingMap({
       })}
 
       {/* Customer / Job Destinations */}
-      {jobDestinations.map((j, idx) => {
-        if (!Number.isFinite(Number(j.lat)) || !Number.isFinite(Number(j.lng))) return null;
+      {safeJobs.map((j, idx) => {
+        if (!j || !Number.isFinite(Number(j.lat)) || !Number.isFinite(Number(j.lng))) return null;
         const p = project(j.lat, j.lng);
         return (
           <div
@@ -243,17 +250,17 @@ export function TrackingMap({
       })}
 
       {/* Clickable Breadcrumb points */}
-      {breadcrumbs.map((pt, idx) => {
-        if (!Number.isFinite(pt.lat) || !Number.isFinite(pt.lng)) return null;
+      {safeBreadcrumbs.map((pt, idx) => {
+        if (!pt || !Number.isFinite(Number(pt.lat)) || !Number.isFinite(Number(pt.lng))) return null;
         const isFirst = idx === 0;
-        const isLast = idx === breadcrumbs.length - 1;
+        const isLast = idx === safeBreadcrumbs.length - 1;
         const p = project(pt.lat, pt.lng);
         return (
           <button
             key={pt.id || `pt-${idx}`}
             type="button"
             onClick={() => onSelectPoint && onSelectPoint(pt)}
-            title={`${isFirst ? 'Start · ' : isLast ? 'Last · ' : ''}${new Date(pt.time).toLocaleTimeString()}`}
+            title={`${isFirst ? 'Start · ' : isLast ? 'Last · ' : ''}${pt.time ? new Date(pt.time).toLocaleTimeString() : 'Unknown time'}`}
             className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow cursor-pointer ${
               isFirst ? 'w-4 h-4 bg-emerald-600 z-20' : isLast ? 'w-4 h-4 bg-rose-600 z-20' : 'w-2.5 h-2.5 bg-sky-600 hover:scale-125 z-10'
             }`}
@@ -263,8 +270,8 @@ export function TrackingMap({
       })}
 
       {/* Staff Markers */}
-      {staffMarkers.map((st) => {
-        if (!Number.isFinite(Number(st.latitude)) || !Number.isFinite(Number(st.longitude))) return null;
+      {safeStaff.map((st) => {
+        if (!st || !Number.isFinite(Number(st.latitude)) || !Number.isFinite(Number(st.longitude))) return null;
         const p = project(st.latitude, st.longitude);
         const color = STATUS_COLOR[st.displayStatus] || '#64748b';
         const isSelected = selectedStaffId && String(selectedStaffId) === String(st.staffId);
@@ -306,7 +313,7 @@ export function TrackingMap({
         <button
           type="button"
           onClick={() => {
-            const withCoords = staffMarkers.find((s) => Number.isFinite(Number(s.latitude)) && Number.isFinite(Number(s.longitude)));
+            const withCoords = safeStaff.find((s) => s && Number.isFinite(Number(s.latitude)) && Number.isFinite(Number(s.longitude)));
             if (withCoords) {
               setCenter({ lat: Number(withCoords.latitude), lng: Number(withCoords.longitude) });
             } else {
@@ -316,7 +323,7 @@ export function TrackingMap({
           className="w-8 h-8 rounded-lg bg-white/95 border border-slate-200 shadow text-slate-700 flex items-center justify-center hover:bg-slate-50"
           aria-label="Recenter map"
         >
-          <AppIcon name="my_location" size={16} />
+          <AppIcon name="pin_drop" size={16} />
         </button>
       </div>
 

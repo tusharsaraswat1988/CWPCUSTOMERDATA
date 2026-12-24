@@ -8,14 +8,14 @@
  *   D. Alerts & Exceptions — actionable alerts with supervisor acknowledgement
  *   E. Tracking Configuration — Super Admin editable thresholds stored in app_settings
  */
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { restRequest, formatIstDate, formatIstDateTime } from '../lib/apiClient';
 import {
-  AppIcon,
   Button,
   Card,
   Drawer,
+  ErrorState,
   Input,
   KpiCard,
   Select,
@@ -24,6 +24,25 @@ import {
   useToast,
 } from '../components/ui';
 import { TrackingMap } from '../components/TrackingMap';
+
+const TRACKING_TABS = [
+  { id: 'live', label: 'Live Tracking', icon: 'pin_drop' },
+  { id: 'history', label: 'Movement History', icon: 'alt_route' },
+  { id: 'timeline', label: 'Activity Timeline', icon: 'history' },
+  { id: 'alerts', label: 'Alerts & Exceptions', icon: 'warning' },
+  { id: 'config', label: 'Configuration', icon: 'tune' },
+];
+
+function formatCoordPair(lat, lng) {
+  const nLat = Number(lat);
+  const nLng = Number(lng);
+  if (!Number.isFinite(nLat) || !Number.isFinite(nLng)) return 'Unavailable';
+  return `${nLat.toFixed(5)}, ${nLng.toFixed(5)}`;
+}
+
+function asArray(val) {
+  return Array.isArray(val) ? val : [];
+}
 
 const DISPLAY_STATUS_META = {
   live: { label: 'Live', tone: 'success' },
@@ -74,16 +93,17 @@ export default function StaffTrackingPage() {
     refetchInterval: tab === 'live' ? 30_000 : false,
   });
 
-  const staffList = liveQuery.data?.staff || [];
-  const kpis = liveQuery.data?.kpis || {
+  const staffList = asArray(liveQuery.data?.staff);
+  const kpis = {
     totalStaffCount: 0,
     activeStaffCount: 0,
     movingCount: 0,
     stationaryCount: 0,
     noRecentLocationCount: 0,
     activeAlertCount: 0,
+    ...(liveQuery.data?.kpis && typeof liveQuery.data.kpis === 'object' ? liveQuery.data.kpis : {}),
   };
-  const liveStoppages = liveQuery.data?.stoppages || [];
+  const liveStoppages = asArray(liveQuery.data?.stoppages);
 
   const filterOptions = useMemo(() => {
     const bus = new Map();
@@ -91,6 +111,7 @@ export default function StaffTrackingPage() {
     const zones = new Map();
     const teams = new Set();
     for (const s of staffList) {
+      if (!s) continue;
       if (s.businessUnitId) bus.set(s.businessUnitId, s.businessUnitName || s.businessUnitId);
       if (s.cityId) cities.set(s.cityId, s.cityName || s.cityId);
       if (s.zoneId) zones.set(s.zoneId, s.zoneName || s.zoneId);
@@ -131,13 +152,15 @@ export default function StaffTrackingPage() {
 
   const configQuery = useQuery({
     queryKey: ['tracking-config'],
-    queryFn: async () => {
-      const res = await restRequest('/api/v1/tracking/config');
-      setConfigDraft(res.config || null);
-      return res;
-    },
+    queryFn: () => restRequest('/api/v1/tracking/config'),
     enabled: tab === 'config',
   });
+
+  useEffect(() => {
+    if (configQuery.data?.config && typeof configQuery.data.config === 'object') {
+      setConfigDraft(configQuery.data.config);
+    }
+  }, [configQuery.data]);
 
   const pingMutation = useMutation({
     mutationFn: (staffId) => restRequest(`/api/v1/tracking/staff/${encodeURIComponent(staffId)}/ping`, { method: 'POST', body: {} }),
@@ -179,19 +202,32 @@ export default function StaffTrackingPage() {
     setTab('timeline');
   };
 
+  const tabs = useMemo(
+    () =>
+      TRACKING_TABS.map((item) =>
+        item.id === 'alerts'
+          ? { ...item, badge: kpis.activeAlertCount > 0 ? kpis.activeAlertCount : undefined }
+          : item
+      ),
+    [kpis.activeAlertCount]
+  );
+
+  const historyBreadcrumbs = asArray(historyQuery.data?.breadcrumbs);
+  const historyStoppages = asArray(historyQuery.data?.stoppages);
+  const historyJobDestinations = asArray(historyQuery.data?.jobDestinations);
+  const historyGaps = asArray(historyQuery.data?.gaps);
+  const timelineEvents = asArray(timelineQuery.data?.events);
+  const alertList = asArray(alertsQuery.data?.alerts);
+  const pingList = asArray(pingsQuery.data?.pings);
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Tabs
-          value={tab}
+          tabs={tabs}
+          activeId={tab}
           onChange={setTab}
-          items={[
-            { id: 'live', label: 'Live Tracking', icon: 'my_location' },
-            { id: 'history', label: 'Movement History', icon: 'route' },
-            { id: 'timeline', label: 'Activity Timeline', icon: 'timeline' },
-            { id: 'alerts', label: 'Alerts & Exceptions', icon: 'warning', badge: kpis.activeAlertCount || undefined },
-            { id: 'config', label: 'Configuration', icon: 'tune' },
-          ]}
+          ariaLabel="Staff Tracking sections"
         />
         <div className="flex items-center gap-2">
           <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="w-40" />
@@ -208,17 +244,26 @@ export default function StaffTrackingPage() {
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
-        <KpiCard label="Total Staff" value={kpis.totalStaffCount} icon="groups" />
-        <KpiCard label="Currently Active" value={kpis.activeStaffCount} icon="verified_user" tone="success" />
-        <KpiCard label="Moving" value={kpis.movingCount} icon="directions_run" tone="info" />
-        <KpiCard label="Stationary" value={kpis.stationaryCount} icon="pause_circle" tone="warning" />
-        <KpiCard label="No Recent Location" value={kpis.noRecentLocationCount} icon="location_off" tone="neutral" />
-        <KpiCard label="Active Alerts" value={kpis.activeAlertCount} icon="warning" tone={kpis.activeAlertCount > 0 ? 'danger' : 'neutral'} />
+        <KpiCard label="Total Staff" value={kpis.totalStaffCount ?? 0} icon="groups" tone="blue" />
+        <KpiCard label="Currently Active" value={kpis.activeStaffCount ?? 0} icon="verified_user" tone="emerald" />
+        <KpiCard label="Moving" value={kpis.movingCount ?? 0} icon="directions_car" tone="blue" />
+        <KpiCard label="Stationary" value={kpis.stationaryCount ?? 0} icon="pause_circle" tone="amber" />
+        <KpiCard label="No Recent Location" value={kpis.noRecentLocationCount ?? 0} icon="cloud_off" tone="cyan" />
+        <KpiCard label="Active Alerts" value={kpis.activeAlertCount ?? 0} icon="warning" tone={kpis.activeAlertCount > 0 ? 'rose' : 'cyan'} />
       </div>
 
       {/* A. LIVE TRACKING */}
       {tab === 'live' && (
         <div className="space-y-4">
+          {liveQuery.isError && (
+            <Card>
+              <ErrorState
+                title="Failed to load live tracking data"
+                error={liveQuery.error}
+                onRetry={() => liveQuery.refetch()}
+              />
+            </Card>
+          )}
           <Card>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
               <Input
@@ -321,10 +366,10 @@ export default function StaffTrackingPage() {
               <div className="flex items-end gap-2 text-xs text-slate-600">
                 {historyQuery.data && (
                   <>
-                    <span className="px-2.5 py-1.5 rounded-lg bg-slate-100">Points: <strong>{historyQuery.data.breadcrumbCount}</strong></span>
-                    <span className="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-800">Moving: <strong>{historyQuery.data.movingMinutes} min</strong></span>
-                    <span className="px-2.5 py-1.5 rounded-lg bg-amber-50 text-amber-800">Stationary: <strong>{historyQuery.data.stationaryMinutes} min</strong></span>
-                    <span className="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-800">GPS Gaps: <strong>{historyQuery.data.gaps?.length || 0}</strong></span>
+                    <span className="px-2.5 py-1.5 rounded-lg bg-slate-100">Points: <strong>{historyQuery.data.breadcrumbCount ?? historyBreadcrumbs.length}</strong></span>
+                    <span className="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-800">Moving: <strong>{historyQuery.data.movingMinutes ?? 0} min</strong></span>
+                    <span className="px-2.5 py-1.5 rounded-lg bg-amber-50 text-amber-800">Stationary: <strong>{historyQuery.data.stationaryMinutes ?? 0} min</strong></span>
+                    <span className="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-800">GPS Gaps: <strong>{historyGaps.length}</strong></span>
                   </>
                 )}
               </div>
@@ -335,17 +380,27 @@ export default function StaffTrackingPage() {
             <Card><p className="text-xs text-slate-500">Select a staff member to inspect movement history, stoppages, and GPS gaps.</p></Card>
           ) : historyQuery.isLoading ? (
             <Card><p className="text-xs text-slate-500">Loading movement history...</p></Card>
+          ) : historyQuery.isError ? (
+            <Card>
+              <ErrorState
+                title="Failed to load movement history"
+                error={historyQuery.error}
+                onRetry={() => historyQuery.refetch()}
+              />
+            </Card>
           ) : (
             <div className="space-y-4">
               <TrackingMap
-                breadcrumbs={historyQuery.data?.breadcrumbs || []}
-                stoppages={historyQuery.data?.stoppages || []}
-                jobDestinations={historyQuery.data?.jobDestinations || []}
-                gaps={historyQuery.data?.gaps || []}
+                breadcrumbs={historyBreadcrumbs}
+                stoppages={historyStoppages}
+                jobDestinations={historyJobDestinations}
+                gaps={historyGaps}
                 onSelectPoint={setSelectedPoint}
                 centerTarget={
-                  historyQuery.data?.breadcrumbs?.[0]
-                    ? { lat: historyQuery.data.breadcrumbs[0].lat, lng: historyQuery.data.breadcrumbs[0].lng, zoom: 14 }
+                  historyBreadcrumbs[0] &&
+                  Number.isFinite(Number(historyBreadcrumbs[0].lat)) &&
+                  Number.isFinite(Number(historyBreadcrumbs[0].lng))
+                    ? { lat: Number(historyBreadcrumbs[0].lat), lng: Number(historyBreadcrumbs[0].lng), zoom: 14 }
                     : null
                 }
                 heightClass="h-[440px]"
@@ -353,19 +408,19 @@ export default function StaffTrackingPage() {
               {selectedPoint && (
                 <Card title="Selected Breadcrumb Point">
                   <div className="text-xs text-slate-700 grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    <div>Time: <strong>{formatIstDateTime(selectedPoint.time)}</strong></div>
-                    <div>Coords: <strong>{selectedPoint.lat.toFixed(5)}, {selectedPoint.lng.toFixed(5)}</strong></div>
+                    <div>Time: <strong>{selectedPoint.time ? formatIstDateTime(selectedPoint.time) : '—'}</strong></div>
+                    <div>Coords: <strong>{formatCoordPair(selectedPoint.lat, selectedPoint.lng)}</strong></div>
                     <div>Accuracy: <strong>{selectedPoint.accuracy != null ? `±${selectedPoint.accuracy}m` : '—'}</strong></div>
-                    <div>Trigger: <strong>{selectedPoint.trigger}</strong></div>
+                    <div>Trigger: <strong>{selectedPoint.trigger || '—'}</strong></div>
                   </div>
                 </Card>
               )}
-              {(historyQuery.data?.gaps || []).length > 0 && (
+              {historyGaps.length > 0 && (
                 <Card title="Detected GPS Gaps" subtitle="No movement is fabricated across gaps">
                   <div className="space-y-1.5 text-xs">
-                    {historyQuery.data.gaps.map((g, i) => (
+                    {historyGaps.map((g, i) => (
                       <div key={i} className="p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-900">
-                        Gap of <strong>{g.durationMinutes} min</strong> from {formatIstDateTime(g.fromTime)} to {formatIstDateTime(g.toTime)}
+                        Gap of <strong>{g.durationMinutes ?? 0} min</strong> from {g.fromTime ? formatIstDateTime(g.fromTime) : '—'} to {g.toTime ? formatIstDateTime(g.toTime) : '—'}
                       </div>
                     ))}
                   </div>
@@ -396,28 +451,34 @@ export default function StaffTrackingPage() {
               <p className="text-xs text-slate-500">Select a staff member to view their activity timeline.</p>
             ) : timelineQuery.isLoading ? (
               <p className="text-xs text-slate-500">Loading timeline...</p>
-            ) : (timelineQuery.data?.events || []).length === 0 ? (
+            ) : timelineQuery.isError ? (
+              <ErrorState
+                title="Failed to load activity timeline"
+                error={timelineQuery.error}
+                onRetry={() => timelineQuery.refetch()}
+              />
+            ) : timelineEvents.length === 0 ? (
               <p className="text-xs text-slate-500">No tracking or job activity recorded for this date.</p>
             ) : (
               <div className="space-y-2.5">
-                {timelineQuery.data.events.map((ev) => (
+                {timelineEvents.map((ev) => (
                   <div key={ev.id} className="p-3 rounded-xl border border-slate-200 bg-white flex flex-col gap-1">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="text-xs font-bold text-slate-900">{ev.title}</div>
                       <div className="flex items-center gap-2">
-                        <StatusBadge label={ev.status || ev.eventType} tone={ev.severity === 'warning' ? 'warning' : 'info'} />
-                        <span className="text-[11px] text-slate-500">{formatIstDateTime(ev.time)}</span>
+                        <StatusBadge label={ev.status || ev.eventType || 'event'} tone={ev.severity === 'warning' ? 'warning' : 'info'} />
+                        <span className="text-[11px] text-slate-500">{ev.time ? formatIstDateTime(ev.time) : '—'}</span>
                       </div>
                     </div>
                     {ev.details && <div className="text-xs text-slate-600">{ev.details}</div>}
                     <div className="flex flex-wrap gap-3 text-[11px] text-slate-500 pt-1">
                       <span>Source: <strong>{ev.source || 'system'}</strong></span>
                       <span>
-                        Device GPS: <strong>{ev.actualLocation ? `${ev.actualLocation.lat.toFixed(5)}, ${ev.actualLocation.lng.toFixed(5)}` : 'Unavailable'}</strong>
-                        {ev.accuracyMeters != null ? ` (±${Math.round(ev.accuracyMeters)}m)` : ''}
+                        Device GPS: <strong>{ev.actualLocation ? formatCoordPair(ev.actualLocation.lat, ev.actualLocation.lng) : 'Unavailable'}</strong>
+                        {ev.accuracyMeters != null && Number.isFinite(Number(ev.accuracyMeters)) ? ` (±${Math.round(Number(ev.accuracyMeters))}m)` : ''}
                       </span>
                       {ev.customerLocation && (
-                        <span>Customer Pin: <strong>{ev.customerLocation.lat.toFixed(5)}, {ev.customerLocation.lng.toFixed(5)}</strong></span>
+                        <span>Customer Pin: <strong>{formatCoordPair(ev.customerLocation.lat, ev.customerLocation.lng)}</strong></span>
                       )}
                     </div>
                   </div>
@@ -446,11 +507,17 @@ export default function StaffTrackingPage() {
         >
           {alertsQuery.isLoading ? (
             <p className="text-xs text-slate-500">Loading alerts...</p>
-          ) : (alertsQuery.data?.alerts || []).length === 0 ? (
+          ) : alertsQuery.isError ? (
+            <ErrorState
+              title="Failed to load tracking alerts"
+              error={alertsQuery.error}
+              onRetry={() => alertsQuery.refetch()}
+            />
+          ) : alertList.length === 0 ? (
             <p className="text-xs text-slate-500">No tracking alerts for this filter.</p>
           ) : (
             <div className="space-y-2">
-              {alertsQuery.data.alerts.map((al) => (
+              {alertList.map((al) => (
                 <div key={al.id} className="p-3 rounded-xl border border-slate-200 flex flex-wrap items-start justify-between gap-3">
                   <div className="space-y-1 min-w-0">
                     <div className="flex items-center gap-2">
@@ -459,8 +526,8 @@ export default function StaffTrackingPage() {
                     </div>
                     <div className="text-xs text-slate-700">{al.staffName} ({al.staffCode}) — {al.details}</div>
                     <div className="text-[11px] text-slate-500">
-                      Triggered: {formatIstDateTime(al.occurredAt)}
-                      {al.acknowledgedAt ? ` · Acknowledged by ${al.acknowledgedBy} at ${formatIstDateTime(al.acknowledgedAt)}` : ''}
+                      Triggered: {al.occurredAt ? formatIstDateTime(al.occurredAt) : '—'}
+                      {al.acknowledgedAt ? ` · Acknowledged by ${al.acknowledgedBy || 'admin'} at ${formatIstDateTime(al.acknowledgedAt)}` : ''}
                     </div>
                   </div>
                   {!al.acknowledgedAt && (
@@ -486,22 +553,30 @@ export default function StaffTrackingPage() {
           title="Tracking Configuration"
           subtitle={configQuery.data?.canEdit ? 'Super Admin configuration saved in app_settings' : 'Read-only view (Super Admin required to modify)'}
         >
-          {!configDraft ? (
+          {configQuery.isLoading ? (
             <p className="text-xs text-slate-500">Loading configuration...</p>
+          ) : configQuery.isError ? (
+            <ErrorState
+              title="Failed to load tracking configuration"
+              error={configQuery.error}
+              onRetry={() => configQuery.refetch()}
+            />
+          ) : !configDraft ? (
+            <p className="text-xs text-slate-500">No tracking configuration returned.</p>
           ) : (
             <div className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                <Input label="Work Hour Start (IST)" type="number" value={configDraft.workHourStartIst} onChange={(e) => setConfigDraft({ ...configDraft, workHourStartIst: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
-                <Input label="Work Hour End (IST)" type="number" value={configDraft.workHourEndIst} onChange={(e) => setConfigDraft({ ...configDraft, workHourEndIst: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
-                <Input label="Heartbeat Interval (sec)" type="number" value={configDraft.heartbeatIntervalSec} onChange={(e) => setConfigDraft({ ...configDraft, heartbeatIntervalSec: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
-                <Input label="Min Acceptable Accuracy (m)" type="number" value={configDraft.minAcceptableAccuracyMeters} onChange={(e) => setConfigDraft({ ...configDraft, minAcceptableAccuracyMeters: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
-                <Input label="Stoppage Threshold (min)" type="number" value={configDraft.stoppageThresholdMinutes} onChange={(e) => setConfigDraft({ ...configDraft, stoppageThresholdMinutes: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
-                <Input label="Stoppage Radius (m)" type="number" value={configDraft.stoppageRadiusMeters} onChange={(e) => setConfigDraft({ ...configDraft, stoppageRadiusMeters: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
-                <Input label="Route Deviation Threshold (m)" type="number" value={configDraft.routeDeviationMeters} onChange={(e) => setConfigDraft({ ...configDraft, routeDeviationMeters: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
-                <Input label="Job Arrival Radius (m)" type="number" value={configDraft.jobArrivalRadiusMeters} onChange={(e) => setConfigDraft({ ...configDraft, jobArrivalRadiusMeters: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
-                <Input label="Job Departure Radius (m)" type="number" value={configDraft.jobDepartureRadiusMeters} onChange={(e) => setConfigDraft({ ...configDraft, jobDepartureRadiusMeters: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
-                <Input label="GPS Gap Threshold (min)" type="number" value={configDraft.gpsGapMinutes} onChange={(e) => setConfigDraft({ ...configDraft, gpsGapMinutes: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
-                <Input label="Data Retention (days)" type="number" value={configDraft.dataRetentionDays} onChange={(e) => setConfigDraft({ ...configDraft, dataRetentionDays: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
+                <Input label="Work Hour Start (IST)" type="number" value={configDraft.workHourStartIst ?? ''} onChange={(e) => setConfigDraft({ ...configDraft, workHourStartIst: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
+                <Input label="Work Hour End (IST)" type="number" value={configDraft.workHourEndIst ?? ''} onChange={(e) => setConfigDraft({ ...configDraft, workHourEndIst: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
+                <Input label="Heartbeat Interval (sec)" type="number" value={configDraft.heartbeatIntervalSec ?? ''} onChange={(e) => setConfigDraft({ ...configDraft, heartbeatIntervalSec: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
+                <Input label="Min Acceptable Accuracy (m)" type="number" value={configDraft.minAcceptableAccuracyMeters ?? ''} onChange={(e) => setConfigDraft({ ...configDraft, minAcceptableAccuracyMeters: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
+                <Input label="Stoppage Threshold (min)" type="number" value={configDraft.stoppageThresholdMinutes ?? ''} onChange={(e) => setConfigDraft({ ...configDraft, stoppageThresholdMinutes: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
+                <Input label="Stoppage Radius (m)" type="number" value={configDraft.stoppageRadiusMeters ?? ''} onChange={(e) => setConfigDraft({ ...configDraft, stoppageRadiusMeters: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
+                <Input label="Route Deviation Threshold (m)" type="number" value={configDraft.routeDeviationMeters ?? ''} onChange={(e) => setConfigDraft({ ...configDraft, routeDeviationMeters: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
+                <Input label="Job Arrival Radius (m)" type="number" value={configDraft.jobArrivalRadiusMeters ?? ''} onChange={(e) => setConfigDraft({ ...configDraft, jobArrivalRadiusMeters: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
+                <Input label="Job Departure Radius (m)" type="number" value={configDraft.jobDepartureRadiusMeters ?? ''} onChange={(e) => setConfigDraft({ ...configDraft, jobDepartureRadiusMeters: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
+                <Input label="GPS Gap Threshold (min)" type="number" value={configDraft.gpsGapMinutes ?? ''} onChange={(e) => setConfigDraft({ ...configDraft, gpsGapMinutes: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
+                <Input label="Data Retention (days)" type="number" value={configDraft.dataRetentionDays ?? ''} onChange={(e) => setConfigDraft({ ...configDraft, dataRetentionDays: Number(e.target.value) })} disabled={!configQuery.data?.canEdit} />
               </div>
               {configQuery.data?.canEdit && (
                 <div className="flex justify-end">
@@ -534,15 +609,15 @@ export default function StaffTrackingPage() {
             </div>
 
             <div className="grid grid-cols-2 gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200">
-              <div>Coordinates: <strong>{selectedStaff.latitude != null ? `${Number(selectedStaff.latitude).toFixed(5)}, ${Number(selectedStaff.longitude).toFixed(5)}` : 'Unavailable'}</strong></div>
-              <div>Accuracy: <strong>{selectedStaff.accuracy != null ? `±${Math.round(selectedStaff.accuracy)}m (${selectedStaff.accuracyTier})` : '—'}</strong></div>
+              <div>Coordinates: <strong>{formatCoordPair(selectedStaff.latitude, selectedStaff.longitude)}</strong></div>
+              <div>Accuracy: <strong>{selectedStaff.accuracy != null && Number.isFinite(Number(selectedStaff.accuracy)) ? `±${Math.round(Number(selectedStaff.accuracy))}m (${selectedStaff.accuracyTier || 'unknown'})` : '—'}</strong></div>
               <div>Today's Distance: <strong>{selectedStaff.todayDistanceKm || 0} km</strong></div>
               <div>Stoppages: <strong>{selectedStaff.stoppageCount || 0}</strong></div>
               <div>Jobs Assigned: <strong>{selectedStaff.analytics?.jobsAssignedCount || 0}</strong></div>
               <div>Jobs Completed: <strong>{selectedStaff.analytics?.jobsCompletedCount || 0}</strong></div>
               <div>Pending Jobs: <strong>{selectedStaff.pendingJobsCount || 0}</strong></div>
               <div>Network: <strong>{selectedStaff.networkType || selectedStaff.connectivityStatus || '—'}</strong></div>
-              <div>Battery: <strong>{selectedStaff.batteryLevel != null ? `${Math.round(selectedStaff.batteryLevel)}%` : '—'}</strong></div>
+              <div>Battery: <strong>{selectedStaff.batteryLevel != null && Number.isFinite(Number(selectedStaff.batteryLevel)) ? `${Math.round(Number(selectedStaff.batteryLevel))}%` : '—'}</strong></div>
               <div>App Version: <strong>{selectedStaff.appVersion || '—'}</strong></div>
               <div>Check-In: <strong>{selectedStaff.checkInAt ? formatIstDateTime(selectedStaff.checkInAt) : 'Not yet'}</strong></div>
               <div>Check-Out: <strong>{selectedStaff.checkOutAt ? formatIstDateTime(selectedStaff.checkOutAt) : 'Not yet'}</strong></div>
@@ -552,7 +627,7 @@ export default function StaffTrackingPage() {
               <Button
                 size="sm"
                 variant="primary"
-                icon="my_location"
+                icon="pin_drop"
                 loading={pingMutation.isPending}
                 onClick={() => pingMutation.mutate(selectedStaff.staffId)}
               >
@@ -561,7 +636,7 @@ export default function StaffTrackingPage() {
               <Button
                 size="sm"
                 variant="secondary"
-                icon="route"
+                icon="alt_route"
                 onClick={() => { openStaffHistory(selectedStaff.staffId); setSelectedStaff(null); }}
               >
                 Movement History
@@ -569,7 +644,7 @@ export default function StaffTrackingPage() {
               <Button
                 size="sm"
                 variant="secondary"
-                icon="timeline"
+                icon="history"
                 onClick={() => { openStaffTimeline(selectedStaff.staffId); setSelectedStaff(null); }}
               >
                 Activity Timeline
@@ -586,21 +661,23 @@ export default function StaffTrackingPage() {
 
             <div className="space-y-1.5">
               <div className="font-bold text-slate-800">Recent Location Ping Requests</div>
-              {(pingsQuery.data?.pings || []).length === 0 ? (
+              {pingsQuery.isError ? (
+                <p className="text-rose-600">Unable to load ping history. Please retry.</p>
+              ) : pingList.length === 0 ? (
                 <p className="text-slate-500">No recent location requests.</p>
               ) : (
-                pingsQuery.data.pings.slice(0, 5).map((p) => (
+                pingList.slice(0, 5).map((p) => (
                   <div key={p.id} className="p-2 rounded-lg border border-slate-200 flex items-center justify-between gap-2">
                     <div>
-                      <div className="font-medium text-slate-800">{formatIstDateTime(p.requestedAt)}</div>
+                      <div className="font-medium text-slate-800">{p.requestedAt ? formatIstDateTime(p.requestedAt) : '—'}</div>
                       {p.status === 'fulfilled' && p.latitude != null && (
                         <div className="text-[11px] text-slate-500">
-                          {Number(p.latitude).toFixed(5)}, {Number(p.longitude).toFixed(5)} (±{p.accuracy ?? '—'}m)
+                          {formatCoordPair(p.latitude, p.longitude)} (±{p.accuracy ?? '—'}m)
                         </div>
                       )}
                     </div>
                     <StatusBadge
-                      label={p.status}
+                      label={p.status || 'unknown'}
                       tone={p.status === 'fulfilled' ? 'success' : p.status === 'pending' ? 'warning' : 'neutral'}
                     />
                   </div>

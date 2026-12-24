@@ -329,6 +329,69 @@ async function run() {
     assert.ok(res.body.data.jobs[0].assignedStaff.distanceFromJobMeters <= 30);
   });
 
+  // 3. Frontend UI Prop Contract Regression Tests
+  const fs = require('fs');
+  const path = require('path');
+
+  await test('StaffTrackingPage passes valid Tabs prop contract (tabs, activeId, onChange) with all 5 tabs', async () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'admin-react', 'src', 'modules', 'StaffTrackingPage.jsx'), 'utf8');
+    const tabsMatch = src.match(/<Tabs\s+([\s\S]*?)\/>/);
+    assert.ok(tabsMatch, 'Tabs invocation not found in StaffTrackingPage.jsx');
+    const propsBlock = tabsMatch[1];
+    assert.ok(/\btabs=/.test(propsBlock), 'Tabs must receive tabs prop');
+    assert.ok(/\bactiveId=/.test(propsBlock), 'Tabs must receive activeId prop');
+    assert.ok(/\bonChange=/.test(propsBlock), 'Tabs must receive onChange prop');
+    assert.ok(!/\bitems=/.test(propsBlock), 'Tabs must NOT receive invalid items prop');
+    assert.ok(!/\bvalue=/.test(propsBlock), 'Tabs must NOT receive invalid value prop');
+
+    for (const [id, label] of [
+      ['live', 'Live Tracking'],
+      ['history', 'Movement History'],
+      ['timeline', 'Activity Timeline'],
+      ['alerts', 'Alerts & Exceptions'],
+      ['config', 'Configuration'],
+    ]) {
+      assert.ok(src.includes(`id: '${id}'`), `Missing tab id '${id}'`);
+      assert.ok(src.includes(`label: '${label}'`), `Missing tab label '${label}'`);
+    }
+    assert.ok(src.includes('badge: kpis.activeAlertCount > 0 ? kpis.activeAlertCount : undefined'), 'Missing alert badge wiring');
+  });
+
+  await test('StaffTrackingPage and TrackingMap use only valid KpiCard tones and mapped AppIcon names', async () => {
+    const pageSrc = fs.readFileSync(path.join(__dirname, '..', 'admin-react', 'src', 'modules', 'StaffTrackingPage.jsx'), 'utf8');
+    const mapSrc = fs.readFileSync(path.join(__dirname, '..', 'admin-react', 'src', 'components', 'TrackingMap.jsx'), 'utf8');
+    const iconSrc = fs.readFileSync(path.join(__dirname, '..', 'admin-react', 'src', 'components', 'ui', 'AppIcon.jsx'), 'utf8');
+    const iconMapBlock = iconSrc.slice(iconSrc.indexOf('const ICON_MAP = {'), iconSrc.indexOf('};', iconSrc.indexOf('const ICON_MAP = {')));
+
+    const validTones = new Set(['blue', 'emerald', 'amber', 'rose', 'cyan']);
+    for (const m of pageSrc.matchAll(/<KpiCard[\s\S]*?\/>/g)) {
+      const toneMatch = m[0].match(/tone="([^"]+)"/);
+      if (toneMatch) {
+        assert.ok(validTones.has(toneMatch[1]), `Invalid KpiCard tone '${toneMatch[1]}'`);
+      }
+    }
+
+    for (const [fileLabel, src] of [['StaffTrackingPage.jsx', pageSrc], ['TrackingMap.jsx', mapSrc]]) {
+      for (const m of src.matchAll(/\bicon[:=]\s*['"]([a-z0-9_]+)['"]/g)) {
+        assert.ok(iconMapBlock.includes(`${m[1]}:`), `Unmapped icon '${m[1]}' in ${fileLabel}`);
+      }
+      for (const m of src.matchAll(/<AppIcon\s+name=['"]([a-z0-9_]+)['"]/g)) {
+        assert.ok(iconMapBlock.includes(`${m[1]}:`), `Unmapped AppIcon '${m[1]}' in ${fileLabel}`);
+      }
+    }
+  });
+
+  await test('StaffTrackingPage handles API errors and null/undefined fields defensively', async () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'admin-react', 'src', 'modules', 'StaffTrackingPage.jsx'), 'utf8');
+    for (const errFlag of ['liveQuery.isError', 'historyQuery.isError', 'timelineQuery.isError', 'alertsQuery.isError', 'configQuery.isError', 'pingsQuery.isError']) {
+      assert.ok(src.includes(errFlag), `Missing error handling for ${errFlag}`);
+    }
+    assert.ok(src.includes('function formatCoordPair('), 'Missing safe coordinate formatter');
+    assert.ok(src.includes('function asArray('), 'Missing safe array guard');
+    assert.ok(!src.includes('selectedPoint.lat.toFixed('), 'Unsafe unguarded selectedPoint.lat.toFixed call found');
+    assert.ok(!src.includes('ev.actualLocation.lat.toFixed('), 'Unsafe unguarded ev.actualLocation.lat.toFixed call found');
+  });
+
   console.log(`\nALL ${passed} STAFF TRACKING & INTELLIGENCE TESTS PASSED.`);
 }
 
