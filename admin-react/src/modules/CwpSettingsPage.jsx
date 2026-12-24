@@ -1,3 +1,4 @@
+import PayrollPage from "./PayrollPage";
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'wouter';
@@ -521,14 +522,6 @@ export default function CwpSettingsPage() {
               <Card
                 title="Salary & Compensation Policy"
                 subtitle="Canonical rules governing monthly salary runs (individual staff assignments live in Staff 360)"
-                actions={
-                  <Link
-                    href="/payroll?tab=rules"
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#0E141B] px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
-                  >
-                    Manage Compensation Rules
-                  </Link>
-                }
               >
                 {payrollPolicyQuery.isError ? (
                   <DependencyErrorBanner
@@ -573,6 +566,8 @@ export default function CwpSettingsPage() {
               </Card>
             )
           ) : null}
+
+          {effectiveSection === 'salary' && canViewPayroll ? <PayrollPage settingsMode /> : null}
 
           {/* 6. Training */}
           {effectiveSection === 'training' ? (

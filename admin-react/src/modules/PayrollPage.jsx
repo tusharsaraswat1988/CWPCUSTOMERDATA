@@ -38,7 +38,7 @@ function runTone(status) {
   return 'info';
 }
 
-export default function PayrollPage() {
+export default function PayrollPage({ settingsMode = false } = {}) {
   const { hasPermission } = useAuth();
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -53,6 +53,7 @@ export default function PayrollPage() {
   const canReverse = hasPermission('workforce.payroll.reverse');
 
   const initialPayrollTab = (() => {
+    if (settingsMode) return "compensation";
     const raw = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('tab') : '';
     if (raw === 'rules' || raw === 'compensation') return 'compensation';
     if (raw === 'advances' || raw === 'claims') return 'advances';
@@ -381,6 +382,7 @@ export default function PayrollPage() {
   }
   return (
     <div className="space-y-5">
+      {!settingsMode && <>
       {/* Operational Salary Month & BU Control Strip */}
       <div className="flex flex-wrap items-end justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4">
         <div className="flex flex-wrap items-end gap-3">
@@ -464,10 +466,11 @@ export default function PayrollPage() {
         tabs={[
           { id: 'runs', label: 'Monthly Processing', badge: runs.length || null },
           { id: 'advances', label: 'Advances & Fuel Claims', badge: pendingFuelClaimsCount || null },
-          { id: 'compensation', label: 'Salary Rules', badge: rules.length || null },
+
         ]}
       />
 
+      </>}
       {activeTab === 'advances' ? (
         <div className="space-y-6">
           <PayrollAdvancesPanel canApprove={canApprove} canManageComp={canManageComp} />
@@ -494,7 +497,7 @@ export default function PayrollPage() {
         </div>
       ) : null}
 
-      {activeTab === 'compensation' ? (
+      {(settingsMode || activeTab === 'compensation') ? (
         <div className="space-y-4">
           <Card
             title="Salary, Rate & Fuel Policy Rule"

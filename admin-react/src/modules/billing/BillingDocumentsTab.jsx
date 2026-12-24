@@ -1,3 +1,4 @@
+import { CustomerCreditsAndRefundsTab } from "./CustomerCreditsAndRefundsTab";
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation } from 'wouter';
@@ -1217,6 +1218,7 @@ export function BillingDocumentsTab({ businessUnitId = 'all', businessUnits = []
             </div>
           </div>
         ) : null}
+        {activeDoc?.customer_id && <details className="mt-4 rounded-xl border border-slate-200 p-3"><summary className="cursor-pointer font-semibold">Customer credits and refunds</summary><CustomerCreditsAndRefundsTab key={activeDoc.customer_id} customerId={activeDoc.customer_id} businessUnitId={activeDoc.business_unit_id || businessUnitId} businessUnits={businessUnits} /></details>}
       </Drawer>
 
       {/* Print Preview Modal */}

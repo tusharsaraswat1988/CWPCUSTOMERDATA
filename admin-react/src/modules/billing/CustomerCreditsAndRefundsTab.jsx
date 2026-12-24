@@ -39,7 +39,7 @@ function makeKey(prefix) {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export function CustomerCreditsAndRefundsTab({ businessUnitId = 'all', businessUnits = [] }) {
+export function CustomerCreditsAndRefundsTab({ businessUnitId = 'all', businessUnits = [], customerId = null }) {
   const { hasPermission } = useAuth();
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -113,8 +113,8 @@ export function CustomerCreditsAndRefundsTab({ businessUnitId = 'all', businessU
     queryFn: () => restRequest(`/api/v1/finance/payments${buQuery}`),
   });
 
-  const credits = creditsQuery.data?.credits || [];
-  const refunds = refundsQuery.data?.refunds || [];
+  const credits = (creditsQuery.data?.credits || []).filter(c => !customerId || String(c.customer_id) === String(customerId));
+  const refunds = (refundsQuery.data?.refunds || []).filter(r => !customerId || String(r.customer_id) === String(customerId));
 
   const eligibleTargetBills = useMemo(() => {
     const docs = openBillsQuery.data?.documents || [];
@@ -132,10 +132,10 @@ export function CustomerCreditsAndRefundsTab({ businessUnitId = 'all', businessU
   const unallocatedPayments = useMemo(() => {
     const rows = paymentsQuery.data?.payments || [];
     return rows.filter((p) =>
-      String(p.verification_status || '').toLowerCase() === 'confirmed'
+      (!customerId || String(p.customer_id) === String(customerId)) && String(p.verification_status || '').toLowerCase() === 'confirmed'
       && Number(p.unallocated_credit_amount ?? p.unallocated_amount ?? p.amount ?? 0) > 0
     );
-  }, [paymentsQuery.data]);
+  }, [paymentsQuery.data, customerId]);
 
   const invalidateAll = () => {
     queryClient.invalidateQueries({ queryKey: ['billing-v23-credits'] });
@@ -502,6 +502,7 @@ export function CustomerCreditsAndRefundsTab({ businessUnitId = 'all', businessU
 
   return (
     <div className="space-y-4">
+      {(creditsQuery.isError || refundsQuery.isError) && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">Credit or refund records could not be loaded. Do not interpret missing records as zero balances. <Button size="xs" onClick={() => { creditsQuery.refetch(); refundsQuery.refetch(); }}>Retry</Button></div>}
       {policyBlockBanner && (
         <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 flex items-start justify-between gap-3">
           <div>

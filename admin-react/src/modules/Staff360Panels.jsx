@@ -195,7 +195,7 @@ export function StaffSalaryAndAdvancesPanel({ staff, canViewPayroll, canApprove 
         title="Effective Salary Configuration"
         subtitle={effectiveRule ? effectiveRule._scope : 'No rule linked yet'}
         actions={
-          <Link href="/payroll?tab=rules" className="text-[11px] font-semibold text-blue-700 hover:underline">
+          <Link href="/settings?section=salary" className="text-[11px] font-semibold text-blue-700 hover:underline">
             Edit Rule →
           </Link>
         }

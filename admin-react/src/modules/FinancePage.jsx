@@ -1154,12 +1154,14 @@ export default function FinancePage() {
         tabs={[
           { id: 'documents', label: 'Bills' },
           { id: 'ledger', label: 'Payments', badge: payments.length },
-          { id: 'verification', label: 'Verify Queue', badge: pendingQueue.length || null },
-          { id: 'credits', label: 'Credits & Refunds' },
-          { id: 'audit', label: 'Reconciliation' },
-        ]}
+          { id: 'verification', label: 'Verify Queue', badge: pendingQueue.length || null },        ]}
       />
 
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button size="xs" variant="secondary" onClick={() => setActiveTab('credits')}>Refund approval & credit exceptions</Button>
+        <Button size="xs" variant="secondary" onClick={() => setActiveTab('audit')}>Financial reconciliation</Button>
+        {['credits','audit'].includes(activeTab) && <Button size="xs" onClick={() => setActiveTab('documents')}>Back to bills</Button>}
+      </div>
       {activeTab === 'ledger' ? (
         <Card title="Payment Ledger" subtitle="Payments pending verification are held separately and do not reduce customer dues until confirmed.">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-4">
