@@ -313,9 +313,24 @@ async function run() {
     ok('9b. Optional structured address on lead create/edit carries over cleanly on conversion');
 
     const convRes = await crmService.convertLead(quoteYesRes.id, {
-      addressText: 'Lanka, Varanasi',
+      name: 'Quoted Yes Customer Edited',
+      email: 'quoted.edited@example.com',
+      interestedService: 'Car Washing',
+      locations: [{
+        addressVersion: 'v1',
+        label: 'Home',
+        addressType: 'house',
+        houseUnitDetails: 'House 22B',
+        locality: 'Lanka',
+        isPrimary: true,
+      }],
     }, { actor: 'test-runner' });
     assert.strictEqual(convRes.success, true, 'Lead conversion must succeed');
+    assert.strictEqual(convRes.customer.name, 'Quoted Yes Customer Edited');
+    assert.strictEqual(convRes.customer.email, 'quoted.edited@example.com');
+    assert.strictEqual(convRes.customer.interested_service, 'Car Washing');
+    assert.strictEqual(convRes.locations[0].house_unit_details, 'House 22B');
+    assert.strictEqual(convRes.locations[0].locality, 'Lanka');
 
     // Check operational customer profile API & list
     const adminScope = orgScopeService.buildActorScope({ username: 'admin', role: 'superadmin' });

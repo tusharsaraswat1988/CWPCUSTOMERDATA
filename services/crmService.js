@@ -12,6 +12,7 @@ const defaultRepos = require('../db/repositories/index');
 const orgScopeService = require('./orgScopeService');
 const idempotencyService = require('./idempotencyService');
 const outboxService = require('./outboxService');
+const addressFoundationService = require('./addressFoundationService');
 const {
   normalizeIndianMobile,
   isValidIndianMobile,
@@ -205,15 +206,84 @@ async function convertLead(leadId, convertData = {}, {
 
         const convertedCustomer = await repos.customers.convertLeadToCustomer(lead.id, { phone }, client);
 
-        await repos.customers.updateCustomer(lead.id, {
+        const editedName = (convertData.name || convertData.customerName || '').trim();
+        const editedCategory = (convertData.interestedService || convertData.serviceCategory || '').trim();
+        const customerPatch = {
           leadStage: 'converted',
           lead_stage: 'converted',
           notes: convertData.notes ? `${lead.notes ? `${lead.notes}\n` : ''}[Converted] ${String(convertData.notes).trim()}` : lead.notes
-        }, client);
+        };
+        if (editedName) customerPatch.name = editedName;
+        if (convertData.email !== undefined) customerPatch.email = convertData.email ? String(convertData.email).trim() : null;
+        if (editedCategory) customerPatch.interestedService = editedCategory;
 
-        // Ensure primary location exists without duplicating
+        const updatedCustomer = await repos.customers.updateCustomer(lead.id, customerPatch, client);
+
+        // Ensure primary location exists or is updated from conversion review
         let locations = await repos.serviceLocations.findByCustomerId(lead.id, { client });
-        if (!locations || locations.length === 0) {
+        const incomingLocs = Array.isArray(convertData.locations)
+          ? convertData.locations.filter((l) => l && (
+              l.addressText || l.address || l.houseUnitDetails || l.house_unit_details || l.locality || l.googleMapsUrl || l.google_maps_url
+            ))
+          : [];
+
+        if (incomingLocs.length > 0) {
+          const item = incomingLocs.find((l) => l.isPrimary || l.is_primary) || incomingLocs[0];
+          const hasStructuredSignal = Boolean(
+            item.addressVersion === 'v1' ||
+            item.houseUnitDetails !== undefined || item.house_unit_details !== undefined ||
+            item.locality !== undefined ||
+            item.addressType !== undefined || item.address_type !== undefined
+          );
+          const hasLegacyText = Boolean((item.addressText || item.address || '').trim());
+          const allowLegacyFallback = !hasStructuredSignal && hasLegacyText && item.addressVersion !== 'v1';
+          const validation = addressFoundationService.validateStructuredAddress(
+            { ...item, label: item.label || item.locationName || 'Home', isPrimary: true },
+            { allowLegacyFallback }
+          );
+          if (!validation.valid) {
+            throw createDomainError(validation.message || 'Invalid service address', 400, 'INVALID_ADDRESS');
+          }
+          const vData = validation.data;
+          const locPayload = {
+            label: vData.label,
+            locationName: vData.locationName,
+            addressType: vData.addressType,
+            addressText: vData.addressText,
+            houseUnitDetails: vData.houseUnitDetails,
+            locality: vData.locality,
+            buildingSociety: vData.buildingSociety,
+            streetRoad: vData.streetRoad,
+            landmark: vData.landmark,
+            gateEntryInstructions: vData.gateEntryInstructions,
+            addressNotes: vData.addressNotes,
+            onsiteContactName: vData.onsiteContactName,
+            onsiteContactMobile: vData.onsiteContactMobile,
+            legacyAddressText: vData.legacyAddressText,
+            needsAddressReview: vData.needsAddressReview,
+            googleMapsUrl: vData.googleMapsUrl,
+            latitude: vData.latitude,
+            longitude: vData.longitude,
+            locationSource: vData.locationSource,
+            locationVerifiedAt: vData.locationVerifiedAt,
+            parkingDetails: vData.parkingDetails,
+            isPrimary: true,
+          };
+          const existingPrimary = (locations || []).find((l) => l.is_primary) || (locations || [])[0] || null;
+          if (existingPrimary && typeof repos.serviceLocations.updateLocation === 'function') {
+            const updatedLoc = await repos.serviceLocations.updateLocation(existingPrimary.id, locPayload, client);
+            locations = updatedLoc ? [updatedLoc, ...(locations || []).slice(1)] : locations;
+          } else {
+            const createdLoc = await repos.serviceLocations.createLocation({
+              customerId: lead.id,
+              cityId: convertData.cityId || lead.city_id || null,
+              zoneId: convertData.zoneId || lead.zone_id || null,
+              isActive: true,
+              ...locPayload,
+            }, client);
+            locations = createdLoc ? [createdLoc] : [];
+          }
+        } else if (!locations || locations.length === 0) {
           const createdLoc = await repos.serviceLocations.createLocation({
             customerId: lead.id,
             label: convertData.locationLabel || 'Home',
@@ -225,8 +295,38 @@ async function convertLead(leadId, convertData = {}, {
           locations = createdLoc ? [createdLoc] : [];
         }
 
-        const vehicles = await repos.vehicles.findByCustomerId(lead.id, { client });
-        const solarInstallations = await repos.solarInstallations.findByCustomerId(lead.id, { client });
+        const primaryLocation = (locations || []).find((l) => l.is_primary) || (locations || [])[0] || null;
+        let vehicles = await repos.vehicles.findByCustomerId(lead.id, { client });
+        let solarInstallations = await repos.solarInstallations.findByCustomerId(lead.id, { client });
+
+        const effectiveCat = editedCategory || lead.interested_service || '';
+        const isSolarConv = /solar/i.test(effectiveCat);
+        const rawPanelCount = parseInt(convertData.panelCount || convertData.panel_count, 10);
+        const rawVehicleText = (convertData.vehicle || convertData.registrationNo || '').trim();
+
+        if (isSolarConv && Number.isInteger(rawPanelCount) && rawPanelCount > 0 && primaryLocation) {
+          if (solarInstallations.length === 0 && typeof repos.solarInstallations.createSolarInstallation === 'function') {
+            const createdSolar = await repos.solarInstallations.createSolarInstallation({
+              customerId: lead.id,
+              locationId: primaryLocation.id,
+              panelCount: rawPanelCount,
+            }, client);
+            if (createdSolar) solarInstallations = [createdSolar];
+          } else if (solarInstallations.length > 0 && typeof repos.solarInstallations.updateSolarInstallation === 'function') {
+            const updatedSolar = await repos.solarInstallations.updateSolarInstallation(solarInstallations[0].id, {
+              panelCount: rawPanelCount,
+            }, client);
+            if (updatedSolar) solarInstallations = [updatedSolar, ...solarInstallations.slice(1)];
+          }
+        } else if (!isSolarConv && rawVehicleText && primaryLocation && vehicles.length === 0 && typeof repos.vehicles.createVehicle === 'function') {
+          const createdVeh = await repos.vehicles.createVehicle({
+            customerId: lead.id,
+            locationId: primaryLocation.id,
+            registrationNo: rawVehicleText,
+            seaterType: convertData.seaterType || '5_seater',
+          }, client);
+          if (createdVeh) vehicles = [createdVeh];
+        }
 
         await repos.auditLogs.logChange({
           entityType: 'lead',
@@ -265,7 +365,7 @@ async function convertLead(leadId, convertData = {}, {
         return {
           success: true,
           idempotentReplay: false,
-          customer: convertedCustomer || lead,
+          customer: updatedCustomer || convertedCustomer || lead,
           locations,
           vehicles,
           solarInstallations

@@ -171,6 +171,18 @@ export default function LeadsPage() {
   const [formErrors, setFormErrors] = useState({});
   const [noteTarget, setNoteTarget] = useState(null);
   const [noteText, setNoteText] = useState('');
+  const [convertTarget, setConvertTarget] = useState(null);
+  const [convertForm, setConvertForm] = useState({
+    name: '',
+    phone: '',
+    email: '',
+    serviceCategory: 'dcc',
+    vehicle: '',
+    notes: '',
+    includeAddress: false,
+    addressDraft: createEmptyAddressDraft(),
+  });
+  const [convertErrors, setConvertErrors] = useState({});
 
   const leadsQuery = useQuery({
     queryKey: ['leads'],
@@ -302,18 +314,88 @@ export default function LeadsPage() {
   });
 
   const convertMutation = useMutation({
-    mutationFn: (lead) =>
-      restRequest(`/api/v1/crm/leads/${encodeURIComponent(lead.id)}/convert`, {
+    mutationFn: ({ leadId, payload }) =>
+      restRequest(`/api/v1/crm/leads/${encodeURIComponent(leadId)}/convert`, {
         method: 'POST',
-        body: {},
+        body: payload,
       }),
     onSuccess: () => {
       toast.success('Lead converted to customer!');
+      setConvertTarget(null);
+      setConvertErrors({});
       queryClient.invalidateQueries({ queryKey: ['leads'] });
       queryClient.invalidateQueries({ queryKey: ['customers'] });
     },
     onError: (err) => toast.error(err.message || 'Could not convert lead.'),
   });
+
+  function openConvertReview(l) {
+    setConvertErrors({});
+    const primaryLoc = Array.isArray(l.locations) && l.locations.length > 0
+      ? (l.locations.find((loc) => loc.isPrimary || loc.is_primary) || l.locations[0])
+      : null;
+    const hasExistingAddress = Boolean(primaryLoc || String(l.address || '').trim());
+    const addressDraft = primaryLoc
+      ? locationRecordToDraft(primaryLoc)
+      : createEmptyAddressDraft({
+          legacyAddressText: l.address || '',
+          needsAddressReview: Boolean(String(l.address || '').trim()),
+          googleMapsUrl: l.googleMapsUrl || '',
+          latitude: l.latitude ?? null,
+          longitude: l.longitude ?? null,
+        });
+    setConvertTarget(l);
+    setConvertForm({
+      name: l.name || l.customerName || '',
+      phone: l.phone || l.customerNumber || '',
+      email: l.email || '',
+      serviceCategory: normalizeLeadCategory(l.serviceCategory || l.interestedService),
+      vehicle: l.vehicle || l.vehicleDetails || (l.panelCount ? `${l.panelCount} panels` : ''),
+      notes: '',
+      includeAddress: hasExistingAddress,
+      addressDraft,
+    });
+  }
+
+  function handleConfirmConvert(e) {
+    e.preventDefault();
+    if (!convertTarget) return;
+    const errs = {};
+    if (!convertForm.name.trim()) errs.name = 'Customer name is required.';
+    const cleanPhone = String(convertForm.phone || '').replace(/\D/g, '').slice(-10);
+    if (!/^[6-9]\d{9}$/.test(cleanPhone)) {
+      errs.phone = 'Valid 10-digit Indian mobile number (starting with 6-9) is required.';
+    }
+    const useStructuredAddr = Boolean(convertForm.includeAddress && hasAddressDraftContent(convertForm.addressDraft));
+    if (useStructuredAddr) {
+      const addrErrs = validateAddressDraft(convertForm.addressDraft);
+      if (Object.keys(addrErrs).length > 0) {
+        errs.address = addrErrs;
+      }
+    }
+    setConvertErrors(errs);
+    if (Object.keys(errs).length > 0) return;
+
+    const isSolar = convertForm.serviceCategory === 'solar_cleaning';
+    const parsedPanelCount = isSolar ? parseSolarPanelCount(convertForm.vehicle) : null;
+    const locationPayload = useStructuredAddr ? draftToLocationPayload(convertForm.addressDraft) : null;
+    const payload = {
+      name: convertForm.name.trim(),
+      customerName: convertForm.name.trim(),
+      phone: cleanPhone,
+      email: convertForm.email.trim() || null,
+      serviceCategory: CATEGORY_LABELS[convertForm.serviceCategory] || convertForm.serviceCategory,
+      interestedService: CATEGORY_LABELS[convertForm.serviceCategory] || convertForm.serviceCategory,
+      vehicle: convertForm.vehicle.trim(),
+      ...(parsedPanelCount ? { panelCount: parsedPanelCount } : {}),
+      ...(locationPayload
+        ? { locations: [locationPayload], addressText: locationPayload.addressText, address: locationPayload.addressText }
+        : (convertTarget.address ? { addressText: convertTarget.address } : {})),
+      ...(convertForm.notes.trim() ? { notes: convertForm.notes.trim() } : {}),
+    };
+
+    convertMutation.mutate({ leadId: convertTarget.id, payload });
+  }
 
   function openCreate() {
     setFormErrors({});
@@ -524,8 +606,7 @@ export default function LeadsPage() {
             <Button
               variant="tonal"
               size="sm"
-              onClick={() => convertMutation.mutate(r)}
-              loading={convertMutation.isPending}
+              onClick={() => openConvertReview(r)}
             >
               Convert
             </Button>
@@ -834,6 +915,144 @@ export default function LeadsPage() {
             onChange={(e) => setFormState((s) => ({ ...s, notes: e.target.value }))}
           />
         </form>
+      </Dialog>
+
+      {/* Convert Lead to Customer Review & Edit Dialog */}
+      <Dialog
+        open={Boolean(convertTarget)}
+        onClose={() => !convertMutation.isPending && setConvertTarget(null)}
+        title={`Convert Lead to Customer — ${convertTarget?.name || convertTarget?.customerName || ''}`}
+        size="lg"
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              disabled={convertMutation.isPending}
+              onClick={() => setConvertTarget(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              form="convert-lead-form"
+              variant="primary"
+              icon="check_circle"
+              loading={convertMutation.isPending}
+            >
+              Confirm & Convert to Customer
+            </Button>
+          </>
+        }
+      >
+        {convertTarget && (
+          <form id="convert-lead-form" noValidate onSubmit={handleConfirmConvert} className="space-y-4">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-slate-800">
+                  Summary of Lead Data Going to Customer Profile
+                  {convertTarget.customerCode ? ` (${convertTarget.customerCode})` : ''}
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(() => {
+                    const src = String(convertTarget.leadSource || convertTarget.lead_source || '').toLowerCase();
+                    const otherName = convertTarget.otherSourceName || convertTarget.other_source_name || '';
+                    const lbl = src === 'other' && otherName ? toTitleCase(otherName) : (LEAD_SOURCE_LABELS[src] || '');
+                    return lbl ? <StatusBadge label={`Source: ${lbl}`} tone="info" /> : null;
+                  })()}
+                  {formatInrAmount(convertTarget.quotedAmount ?? convertTarget.quoted_amount) && (
+                    <StatusBadge
+                      label={`Quote: ${formatInrAmount(convertTarget.quotedAmount ?? convertTarget.quoted_amount)}`}
+                      tone="success"
+                    />
+                  )}
+                </div>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Review or edit the customer details below before converting. Lead source, referral, and quotation records stay preserved on the original lead for reporting and are not copied to the customer operational profile.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <Input
+                label="Customer Name"
+                required
+                value={convertForm.name}
+                error={convertErrors.name}
+                onChange={(e) => setConvertForm((s) => ({ ...s, name: e.target.value }))}
+              />
+              <Input
+                label="Mobile Number"
+                required
+                type="tel"
+                value={convertForm.phone}
+                error={convertErrors.phone}
+                onChange={(e) => setConvertForm((s) => ({ ...s, phone: e.target.value }))}
+              />
+              <Input
+                label="Email (Optional)"
+                type="email"
+                value={convertForm.email}
+                onChange={(e) => setConvertForm((s) => ({ ...s, email: e.target.value }))}
+              />
+              <Select
+                label="Service Category"
+                value={convertForm.serviceCategory}
+                onChange={(e) => setConvertForm((s) => ({ ...s, serviceCategory: e.target.value }))}
+                options={[
+                  { value: 'dcc', label: 'Daily Car Cleaning' },
+                  { value: 'car_washing', label: 'Car Washing' },
+                  { value: 'solar_cleaning', label: 'Solar Cleaning' },
+                  { value: 'detailing', label: 'Detailing' },
+                ]}
+              />
+              <Input
+                label={convertForm.serviceCategory === 'solar_cleaning' ? 'Solar Panels / Asset Info' : 'Vehicle / Asset Info'}
+                placeholder={convertForm.serviceCategory === 'solar_cleaning' ? 'e.g. 8 panels' : 'e.g. UP 65 AB 1234'}
+                className="sm:col-span-2"
+                value={convertForm.vehicle}
+                onChange={(e) => setConvertForm((s) => ({ ...s, vehicle: e.target.value }))}
+              />
+              <div className="sm:col-span-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3 space-y-3">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <span className="text-xs font-semibold text-slate-700">Customer Service Address</span>
+                    <p className="text-[11px] text-slate-500">
+                      Review or add structured address details for this customer.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    icon={convertForm.includeAddress ? 'close' : 'add_location_alt'}
+                    onClick={() => setConvertForm((s) => ({
+                      ...s,
+                      includeAddress: !s.includeAddress,
+                      ...(s.includeAddress ? { addressDraft: createEmptyAddressDraft() } : {}),
+                    }))}
+                  >
+                    {convertForm.includeAddress ? 'Skip Address' : 'Add / Edit Address'}
+                  </Button>
+                </div>
+                {convertForm.includeAddress && (
+                  <CustomerAddressForm
+                    value={convertForm.addressDraft}
+                    onChange={(nextDraft) => setConvertForm((s) => ({ ...s, addressDraft: nextDraft }))}
+                    errors={convertErrors.address || {}}
+                    showErrors={Boolean(convertErrors.address)}
+                  />
+                )}
+              </div>
+              <Textarea
+                label="Conversion Note (Optional)"
+                placeholder="Any onboarding note to append on conversion..."
+                className="sm:col-span-2"
+                value={convertForm.notes}
+                onChange={(e) => setConvertForm((s) => ({ ...s, notes: e.target.value }))}
+              />
+            </div>
+          </form>
+        )}
       </Dialog>
 
       {/* Add Note Dialog */}
