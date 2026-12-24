@@ -224,6 +224,63 @@ function makeMockClient(handlers = {}) {
     assert.strictEqual(out.dccRouteSummaries[0].completedJobCount, 9);
   });
 
+  await test('DEFECT-04 regression: unifiedCalendarService scopes dccRouteSummaries by actor scope', async () => {
+    const capturedQueries = [];
+    const mockDb = {
+      async query(sql, params = []) {
+        capturedQueries.push({ sql: String(sql), params });
+        return { rows: [] };
+      },
+    };
+    await unifiedCalendar.getUnifiedCalendarEvents(mockDb, {
+      fromDate: '2026-12-24',
+      toDate: '2026-12-24',
+      scope: {
+        isSuperadmin: false,
+        role: 'city_manager',
+        businessUnitIds: new Set(['bu-1']),
+        cityIds: new Set(['city-1']),
+        zoneIds: new Set(),
+      },
+    });
+    const routesQuery = capturedQueries.find((q) => q.sql.includes('FROM public.routes'));
+    assert.ok(routesQuery, 'Expected routes query');
+    assert.ok(routesQuery.sql.includes('st.business_unit_id'), 'Expected BU scope filter on routes query');
+    assert.ok(routesQuery.sql.includes('st.city_id'), 'Expected city scope filter on routes query');
+  });
+
+  await test('DEFECT-03 regression: bookingsRouter rejects unauthorized cross-zone calendar/events query with 403', async () => {
+    const { handleBookingsRoute } = require('../routes/v1/bookingsRouter');
+    let statusCode = 200;
+    let body = null;
+    const res = {
+      setHeader() {},
+      writeHead(s) { statusCode = s; },
+      end(b) { body = b ? JSON.parse(b) : null; },
+    };
+    await handleBookingsRoute({
+      method: 'GET',
+      subPath: '/calendar/events',
+      query: new URLSearchParams({ from: '2026-12-24', to: '2026-12-24', zoneId: 'unauthorized-zone' }),
+      req: { headers: {} },
+      res,
+      authContext: {
+        actorType: 'admin',
+        actor: { role: 'supervisor', username: 'sup1' },
+        scope: {
+          isSuperadmin: false,
+          role: 'supervisor',
+          permissions: new Set(['org.read']),
+          businessUnitIds: new Set(['bu-1']),
+          cityIds: new Set(['city-1']),
+          zoneIds: new Set(['zone-1']),
+        },
+      },
+    });
+    assert.strictEqual(statusCode, 403);
+    assert.strictEqual(body.error?.code || body.code || body.errorCode, 'CROSS_ZONE_DENIED');
+  });
+
   console.log(`\nUnified Scheduling Policy & Calendar Summary: ${passed} passed, ${failed} failed.`);
   if (failed > 0) process.exit(1);
 })();

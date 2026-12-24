@@ -606,14 +606,21 @@ async function rescheduleServiceJob(payload = {}, { actor = 'admin', scope = nul
   const effDate = payload.scheduledDate || payload.date || existingJob?.scheduled_date || null;
   const effTime = payload.scheduledTime !== undefined ? (payload.scheduledTime || null) : (existingJob?.scheduled_time || null);
 
-  // Full unified policy validation + slot_reservations sync when running on PostgreSQL
+  // Single atomic transaction: policy validation + slot_reservations sync + service_jobs reschedule + audit log
   if (database?.isConfigured?.() && typeof database.withTransaction === 'function' && existingJob) {
-    const syncInfo = await database.withTransaction(async (client) => {
-      const locRes = existingJob.location_id
-        ? await client.query('SELECT city_id, zone_id FROM public.service_locations WHERE id = $1 LIMIT 1', [existingJob.location_id])
+    const updatedJob = await database.withTransaction(async (client) => {
+      const lockRes = await client.query(`SELECT * FROM public.service_jobs WHERE id = $1 FOR UPDATE`, [jobId]);
+      const lockedJob = lockRes.rows[0];
+      if (!lockedJob) throw createHttpError(`Job '${jobId}' not found.`, 404, 'NOT_FOUND');
+      if (['completed', 'verified', 'in_progress'].includes(String(lockedJob.status || '').toLowerCase())) {
+        throw createHttpError(`Cannot reschedule job in '${lockedJob.status}' status.`, 409, 'INVALID_STATE');
+      }
+
+      const locRes = lockedJob.location_id
+        ? await client.query('SELECT city_id, zone_id FROM public.service_locations WHERE id = $1 LIMIT 1', [lockedJob.location_id])
         : { rows: [] };
-      const custRes = existingJob.customer_id
-        ? await client.query('SELECT business_unit_id, city_id, zone_id FROM public.customers WHERE id = $1 LIMIT 1', [existingJob.customer_id])
+      const custRes = lockedJob.customer_id
+        ? await client.query('SELECT business_unit_id, city_id, zone_id FROM public.customers WHERE id = $1 LIMIT 1', [lockedJob.customer_id])
         : { rows: [] };
       const buId = custRes.rows[0]?.business_unit_id || null;
       const cityId = locRes.rows[0]?.city_id || custRes.rows[0]?.city_id || null;
@@ -623,14 +630,14 @@ async function rescheduleServiceJob(payload = {}, { actor = 'admin', scope = nul
         businessUnitId: buId,
         cityId,
         zoneId,
-        serviceId: existingJob.service_id || null,
-        serviceCategory: existingJob.service_category || null,
+        serviceId: lockedJob.service_id || null,
+        serviceCategory: lockedJob.service_category || null,
         scheduledDate: effDate,
         scheduledTime: effTime ? String(effTime).slice(0, 5) : null,
-        durationMinutes: existingJob.duration_minutes || payload.durationMinutes || null,
+        durationMinutes: lockedJob.duration_minutes || payload.durationMinutes || null,
         staffId: effStaffId || null,
         excludeJobId: jobId,
-        excludeReservationId: existingJob.slot_reservation_id || null,
+        excludeReservationId: lockedJob.slot_reservation_id || null,
         checkCalendar: true,
         checkSlotCapacity: Boolean(effTime),
         checkLeave: Boolean(effStaffId),
@@ -638,9 +645,10 @@ async function rescheduleServiceJob(payload = {}, { actor = 'admin', scope = nul
         allowMissingDuration: true,
       });
 
-      let newSlotResId = existingJob.slot_reservation_id || null;
-      if (existingJob.slot_reservation_id) {
-        await schedulingPolicyService.releaseSlotReservation(client, existingJob.slot_reservation_id);
+      const resolvedStaffId = policyRes.staffRow ? policyRes.staffRow.id : (effStaffId ? null : (payload.staffId !== undefined ? null : lockedJob.assigned_staff_id));
+      let newSlotResId = lockedJob.slot_reservation_id || null;
+      if (lockedJob.slot_reservation_id) {
+        await schedulingPolicyService.releaseSlotReservation(client, lockedJob.slot_reservation_id);
         newSlotResId = null;
       }
       if (policyRes.timeHhmm) {
@@ -648,8 +656,8 @@ async function rescheduleServiceJob(payload = {}, { actor = 'admin', scope = nul
           businessUnitId: buId,
           cityId,
           zoneId,
-          bookingId: existingJob.booking_id || null,
-          serviceId: existingJob.service_id || null,
+          bookingId: lockedJob.booking_id || null,
+          serviceId: lockedJob.service_id || null,
           scheduledDate: policyRes.dateYmd,
           scheduledTime: policyRes.timeHhmm,
           durationMinutes: policyRes.durationMinutes,
@@ -659,29 +667,68 @@ async function rescheduleServiceJob(payload = {}, { actor = 'admin', scope = nul
         newSlotResId = newSlot.id;
       }
 
+      const nextStatus = resolvedStaffId ? 'assigned' : 'scheduled';
+      const fromDate = toIstYmd(lockedJob.scheduled_date) || 'Unscheduled';
+      const cleanReason = String(payload.reason || payload.notes || 'Rescheduled by admin').trim();
+      const reschedLine = `[Rescheduled ${fromDate} → ${policyRes.dateYmd}${policyRes.timeHhmm ? ` (${policyRes.timeHhmm})` : ''}: ${cleanReason}]`;
+      const combinedNotes = [lockedJob.notes, reschedLine].filter(Boolean).join('\n');
+
       await client.query(
         `UPDATE public.service_jobs
-         SET scheduled_time = $2::time,
-             duration_minutes = COALESCE($3, duration_minutes),
-             slot_reservation_id = $4,
+         SET scheduled_date = $2::date,
+             scheduled_time = $3::time,
+             duration_minutes = COALESCE($4, duration_minutes),
+             slot_reservation_id = $5,
+             assigned_staff_id = $6,
+             status = $7,
+             notes = $8,
              updated_at = CURRENT_TIMESTAMP
          WHERE id = $1`,
-        [jobId, policyRes.timeHhmm || null, policyRes.durationMinutes || null, newSlotResId]
+        [
+          jobId,
+          policyRes.dateYmd,
+          policyRes.timeHhmm || null,
+          policyRes.durationMinutes || null,
+          newSlotResId,
+          resolvedStaffId || null,
+          nextStatus,
+          combinedNotes,
+        ]
       );
-      return { dateYmd: policyRes.dateYmd, timeHhmm: policyRes.timeHhmm, newSlotResId };
+
+      if (r.auditLogs && typeof r.auditLogs.logChange === 'function') {
+        await r.auditLogs.logChange({
+          entityType: 'service_job',
+          entityId: jobId,
+          action: 'BOOKING_RESCHEDULED',
+          changedBy: actor || 'admin',
+          beforeState: {
+            customerId: lockedJob.customer_id,
+            status: lockedJob.status,
+            scheduledDate: fromDate,
+            scheduledTime: lockedJob.scheduled_time || null,
+            assignedStaffId: lockedJob.assigned_staff_id,
+            slotReservationId: lockedJob.slot_reservation_id || null,
+          },
+          afterState: {
+            customerId: lockedJob.customer_id,
+            status: nextStatus,
+            scheduledDate: policyRes.dateYmd,
+            scheduledTime: policyRes.timeHhmm || null,
+            assignedStaffId: resolvedStaffId || null,
+            slotReservationId: newSlotResId,
+            reason: cleanReason,
+          },
+        }, client);
+      }
+
+      const hydrated = r.serviceJobs?.findById ? await r.serviceJobs.findById(jobId, client) : null;
+      return hydrated || (await client.query(`SELECT * FROM public.service_jobs WHERE id = $1`, [jobId])).rows[0];
     });
 
-    const result = await bkgSvc.rescheduleJob({
-      jobId,
-      scheduledDate: syncInfo.dateYmd,
-      scheduledTime: syncInfo.timeHhmm,
-      staffId: payload.staffId !== undefined ? payload.staffId : undefined,
-      reason: payload.reason || payload.notes || null,
-      actor
-    });
-    const enrichedJob = enrichJobForApi(result.job);
+    const enrichedJob = enrichJobForApi(updatedJob);
     rtSvc.broadcastAdminRealtimeEvent('SPECIAL_JOB_CHANGED', { action: 'rescheduled', jobId: enrichedJob?.id || jobId });
-    return { success: true, job: enrichedJob, message: result.message };
+    return { success: true, job: enrichedJob, message: 'Booking rescheduled successfully.' };
   }
 
   const result = await bkgSvc.rescheduleJob({

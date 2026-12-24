@@ -104,6 +104,7 @@ export function NewBookingModal({
 
   const [flow, setFlow] = useState(initialFlow || '');
   const [customerSearch, setCustomerSearch] = useState('');
+  const [submitIdempotencyKey, setSubmitIdempotencyKey] = useState('');
   const [error, setError] = useState('');
   const [solarQuotePreview, setSolarQuotePreview] = useState(null);
   const [solarQuoteError, setSolarQuoteError] = useState('');
@@ -137,6 +138,11 @@ export function NewBookingModal({
     if (!open) return;
     setFlow(initialFlow || '');
     setCustomerSearch('');
+    setSubmitIdempotencyKey(
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? `bk-${crypto.randomUUID()}`
+        : `bk-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+    );
     setError('');
     setSolarQuotePreview(null);
     setSolarQuoteError('');
@@ -396,7 +402,7 @@ export function NewBookingModal({
           scheduledTime: params.scheduledTime || undefined,
           staffId: params.staffId || undefined,
           notes: params.notes || undefined,
-          idempotencyKey: `ot-${params.customerId}-${params.serviceId}-${params.scheduledDate}-${params.scheduledTime || 'flex'}-${Date.now()}`,
+          idempotencyKey: submitIdempotencyKey || undefined,
         },
       });
     },

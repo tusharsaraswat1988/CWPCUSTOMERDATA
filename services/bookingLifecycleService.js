@@ -692,6 +692,38 @@ async function createAtomicOneTimeBooking(payload = {}, { actor = 'admin', scope
   const effZoneId = locObj.zone_id || cust.zone_id || null;
 
   const result = await database.withTransaction(async (client) => {
+    // 0. Check idempotency key FIRST (before slot capacity check!) so network retries always replay cleanly
+    const effIdemKey = payload.idempotencyKey || idempotencyKey || null;
+    if (effIdemKey) {
+      const dupRes = await client.query(
+        `SELECT sale_reference FROM public.purchase_snapshots
+         WHERE pricing_snapshot->>'clientIdempotencyKey' = $1
+         LIMIT 1`,
+        [String(effIdemKey)]
+      );
+      const dupSaleRef = dupRes.rows[0]?.sale_reference || '';
+      if (dupSaleRef.startsWith('BOOKING:')) {
+        const existingBookingId = dupSaleRef.slice('BOOKING:'.length);
+        const existingBooking = await r.bookings.findById(existingBookingId, client);
+        if (existingBooking) {
+          const jRes = await client.query(
+            `SELECT * FROM public.service_jobs WHERE booking_id = $1 AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 1`,
+            [existingBookingId]
+          );
+          const srRes = jRes.rows[0]?.slot_reservation_id
+            ? await client.query(`SELECT * FROM public.slot_reservations WHERE id = $1 LIMIT 1`, [jRes.rows[0].slot_reservation_id])
+            : { rows: [] };
+          return {
+            success: true,
+            booking: existingBooking,
+            job: jRes.rows[0] || null,
+            slotReservation: srRes.rows[0] || null,
+            idempotentReplay: true,
+          };
+        }
+      }
+    }
+
     // 1. Validate & lock schedule BEFORE inserting any rows
     const policyRes = await schedulingPolicyService.validateAndLockSchedule(client, {
       businessUnitId: effBuId,

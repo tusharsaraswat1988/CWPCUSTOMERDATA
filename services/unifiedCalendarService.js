@@ -268,6 +268,24 @@ async function getUnifiedCalendarEvents(db, {
       rtParams.push(staffId);
       rtWhere.push(`r.staff_id::text = $${rtParams.length}`);
     }
+    if (businessUnitId) {
+      rtParams.push(businessUnitId);
+      rtWhere.push(`st.business_unit_id = $${rtParams.length}::uuid`);
+    }
+    if (cityId) {
+      rtParams.push(cityId);
+      rtWhere.push(`st.city_id = $${rtParams.length}::uuid`);
+    }
+    if (zoneId) {
+      rtParams.push(zoneId);
+      rtWhere.push(`st.zone_id = $${rtParams.length}::uuid`);
+    }
+    rtWhere.push(...buildOrgScopeWhere(scope, {
+      aliasBu: 'st.business_unit_id',
+      aliasCity: 'st.city_id',
+      aliasZone: 'st.zone_id',
+      params: rtParams,
+    }));
     const rtRes = await db.query(
       `SELECT r.id AS route_id, r.name AS route_name, r.area,
               r.staff_id, st.name AS staff_name, st.staff_code,

@@ -260,6 +260,9 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     let bufferAfterMinutes = 0;
     if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
     if (cityId) orgScopeService.assertCityAccess(scope, cityId, businessUnitId || null);
+    if (zoneId && !scope.isSuperadmin && scope.role === 'supervisor' && scope.zoneIds?.size > 0 && !scope.zoneIds.has(String(zoneId))) {
+      return sendError(res, 'Access denied for target Zone', 403, 'CROSS_ZONE_DENIED');
+    }
     if (!businessUnitId && !scope.isSuperadmin && scope.businessUnitIds?.size === 1) {
       businessUnitId = Array.from(scope.businessUnitIds)[0];
     }
@@ -339,17 +342,20 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
   // GET /api/v1/bookings/calendar/events — Unified Calendar Projection (service_jobs + Solar AMC work_occurrences + DCC route summaries)
   if (method === 'GET' && subPath === '/calendar/events') {
     orgScopeService.assertPermission(scope, 'org.read');
+    const businessUnitId = (query && query.get('businessUnitId')) || null;
+    const cityId = (query && query.get('cityId')) || null;
+    const zoneId = (query && query.get('zoneId')) || null;
+    if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
+    if (cityId) orgScopeService.assertCityAccess(scope, cityId, businessUnitId || null);
+    if (zoneId && !scope.isSuperadmin && scope.role === 'supervisor' && scope.zoneIds?.size > 0 && !scope.zoneIds.has(String(zoneId))) {
+      return sendError(res, 'Access denied for target Zone', 403, 'CROSS_ZONE_DENIED');
+    }
     if (!usePg) {
       return sendSuccess(res, { fromDate: null, toDate: null, events: [], dccRouteSummaries: [], counts: { totalEvents: 0, appointments: 0, solarAmcVisits: 0, dccRoutes: 0 } });
     }
     const todayIst = operationalCalendarService.formatIstDate();
     const fromDate = (query && (query.get('from') || query.get('date'))) || todayIst;
     const toDate = (query && (query.get('to') || query.get('date'))) || fromDate;
-    const businessUnitId = (query && query.get('businessUnitId')) || null;
-    const cityId = (query && query.get('cityId')) || null;
-    const zoneId = (query && query.get('zoneId')) || null;
-    if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
-    if (cityId) orgScopeService.assertCityAccess(scope, cityId, businessUnitId || null);
 
     const data = await unifiedCalendarService.getUnifiedCalendarEvents(db, {
       fromDate,
