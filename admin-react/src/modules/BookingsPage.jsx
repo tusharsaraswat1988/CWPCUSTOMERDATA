@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useSearch } from 'wouter';
 import {
@@ -148,6 +148,21 @@ function mapLegacyTab(tab) {
   return 'bookings';
 }
 
+function normalizePhoneDigits(raw) {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length === 12 && digits.startsWith('91')) return digits.slice(2);
+  if (digits.length === 11 && digits.startsWith('0')) return digits.slice(1);
+  return digits;
+}
+
+function getCustomerVehiclesText(c) {
+  if (Array.isArray(c?.vehicles) && c.vehicles.length > 0) {
+    const regs = c.vehicles.map((v) => v?.registration_no || v?.registrationNo).filter(Boolean);
+    if (regs.length > 0) return regs.join(', ');
+  }
+  return c?.vehicle && c.vehicle !== '—' ? String(c.vehicle) : '';
+}
+
 export default function BookingsPage() {
   const { hasPermission } = useAuth();
   const queryClient = useQueryClient();
@@ -165,6 +180,9 @@ export default function BookingsPage() {
 
   const [activeTab, setActiveTab] = useState(mapLegacyTab(urlParams.tab));
   const [search, setSearch] = useState(urlParams.search || '');
+  const [debouncedSearch, setDebouncedSearch] = useState(urlParams.search || '');
+  const pendingAutoTabRef = useRef(urlParams.tab === 'list');
+  const handledBookingIdRef = useRef('');
   const [categoryFilter, setCategoryFilter] = useState(urlParams.category || 'all');
   const [statusFilter, setStatusFilter] = useState(urlParams.status || 'all');
   const [paymentFilter, setPaymentFilter] = useState(urlParams.paymentStatus || 'all');
@@ -211,8 +229,17 @@ export default function BookingsPage() {
   const [rescheduleForm, setRescheduleForm] = useState({ scheduledDate: formatIstDate(), scheduledTime: '', staffId: '', reason: '' });
 
   useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search.trim());
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
     if (urlParams.tab) {
       setActiveTab(mapLegacyTab(urlParams.tab));
+      if (urlParams.tab === 'list') pendingAutoTabRef.current = true;
+      else pendingAutoTabRef.current = false;
       if (urlParams.tab === 'unassigned') setAssignedFilter('unassigned');
     }
     if (urlParams.search !== undefined) setSearch(urlParams.search);
@@ -342,6 +369,20 @@ export default function BookingsPage() {
     enabled: Boolean(scheduleJobTarget?.id),
   });
 
+  const matchingCustomersQuery = useQuery({
+    queryKey: ['crm-customers-booking-search', debouncedSearch],
+    queryFn: () =>
+      restRequest(
+        `/api/v1/crm/customers?search=${encodeURIComponent(debouncedSearch)}&limit=5&includeSummary=false`
+      ),
+    enabled: Boolean(
+      canReadCustomers &&
+      (activeTab === 'bookings' || activeTab === 'plans') &&
+      debouncedSearch.length >= 3
+    ),
+    staleTime: 20_000,
+  });
+
   const scheduleEntitlements = scheduleEntitlementsQuery.data?.entitlements || [];
   const selectedScheduleEntitlement =
     scheduleEntitlements.find((e) => String(e.id) === String(scheduleJobForm.consumableId)) || null;
@@ -387,6 +428,8 @@ export default function BookingsPage() {
 
   const applyCommonFilters = (list) => {
     const q = search.trim().toLowerCase();
+    const qDigits = normalizePhoneDigits(q);
+    const isPhoneLike = qDigits.length >= 4 && !/[a-z]/.test(q);
     return list.filter((b) => {
       if (statusFilter !== 'all' && String(b.status || '').toLowerCase() !== statusFilter) return false;
       if (paymentFilter !== 'all' && String(b.payment_status || 'unpaid').toLowerCase() !== paymentFilter) return false;
@@ -403,7 +446,9 @@ export default function BookingsPage() {
       if (q) {
         const hay = [
           b.customer_name,
+          b.customer_name_hi,
           b.customer_phone,
+          b.customer_alt_phone,
           b.customer_code,
           b.booking_code,
           b.registration_no,
@@ -411,11 +456,19 @@ export default function BookingsPage() {
           b.service_name,
           b.route_name,
           b.location_label,
+          b.address_text,
         ]
           .filter(Boolean)
           .join(' ')
           .toLowerCase();
-        if (!hay.includes(q)) return false;
+        const phoneMatched = isPhoneLike && [b.customer_phone, b.customer_alt_phone]
+          .filter(Boolean)
+          .some((ph) => {
+            const pDigits = normalizePhoneDigits(ph);
+            const rawDigits = String(ph).replace(/\D/g, '');
+            return pDigits.includes(qDigits) || rawDigits.includes(qDigits);
+          });
+        if (!hay.includes(q) && !phoneMatched) return false;
       }
       return true;
     });
@@ -430,6 +483,50 @@ export default function BookingsPage() {
     () => applyCommonFilters(planRows),
     [planRows, search, statusFilter, paymentFilter, categoryFilter, assignedFilter, dateRange, jobsByBookingId]
   );
+
+  const matchingCustomers = useMemo(() => {
+    const raw = matchingCustomersQuery.data;
+    return Array.isArray(raw) ? raw : (raw?.customers || []);
+  }, [matchingCustomersQuery.data]);
+
+  const bookingsByCustomerId = useMemo(() => {
+    const map = new Map();
+    for (const b of scopedBookings) {
+      if (!b?.customer_id) continue;
+      const key = String(b.customer_id);
+      if (!map.has(key)) map.set(key, []);
+      map.get(key).push(b);
+    }
+    return map;
+  }, [scopedBookings]);
+
+  // Legacy ?tab=list link resolution: auto-open Plans tab when only Plans match
+  useEffect(() => {
+    if (!bookingsQuery.isSuccess || !pendingAutoTabRef.current) return;
+    if (activeTab === 'bookings' && filteredOneTimeBookings.length === 0 && filteredPlans.length > 0) {
+      pendingAutoTabRef.current = false;
+      setActiveTab('plans');
+      updateCurrentQueryParams({ tab: 'plans' });
+      return;
+    }
+    if (filteredOneTimeBookings.length > 0 || (filteredOneTimeBookings.length === 0 && filteredPlans.length === 0 && !search.trim())) {
+      pendingAutoTabRef.current = false;
+    }
+  }, [bookingsQuery.isSuccess, activeTab, filteredOneTimeBookings.length, filteredPlans.length, search]);
+
+  // Deep-link ?bookingId=<id>: auto-switch to the matching tab and open its drawer
+  useEffect(() => {
+    const targetId = urlParams.bookingId;
+    if (!targetId || !bookingsQuery.isSuccess || handledBookingIdRef.current === targetId) return;
+    const match = bookings.find((b) => String(b.id) === String(targetId));
+    if (match) {
+      handledBookingIdRef.current = targetId;
+      const nextTab = getBookingType(match) === 'package' ? 'plans' : 'bookings';
+      setActiveTab(nextTab);
+      setSelectedBooking(match);
+      updateCurrentQueryParams({ tab: nextTab, bookingId: '' });
+    }
+  }, [urlParams.bookingId, bookingsQuery.isSuccess, bookings]);
 
   const unassignedJobsCount = useMemo(
     () =>
@@ -1038,8 +1135,14 @@ export default function BookingsPage() {
       <Tabs
         activeId={activeTab}
         onChange={(next) => {
+          pendingAutoTabRef.current = false;
           setActiveTab(next);
-          syncUrl({ tab: next });
+          if (next === 'bookings' && categoryFilter === 'dcc') {
+            setCategoryFilter('all');
+            syncUrl({ tab: next, category: 'all' });
+          } else {
+            syncUrl({ tab: next });
+          }
         }}
         ariaLabel="Bookings, plans, and unified calendar views"
         tabs={[
@@ -1121,6 +1224,139 @@ export default function BookingsPage() {
         </div>
       ) : null}
 
+      {/* Cross-Tab Match Banner & Existing Customer Lookup */}
+      {(activeTab === 'bookings' || activeTab === 'plans') && activeTab === 'bookings' && filteredOneTimeBookings.length === 0 && filteredPlans.length > 0 ? (
+        <div className="rounded-md border border-sky-200 bg-sky-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-sky-950">
+          <span className="inline-flex items-center gap-1.5">
+            <AppIcon name="inventory_2" size={16} className="text-sky-700" />
+            No one-time bookings matched{search.trim() ? <> for <strong>“{search.trim()}”</strong></> : null}, but{' '}
+            <strong>{filteredPlans.length} matching Plan{filteredPlans.length === 1 ? '' : 's'} / Package{filteredPlans.length === 1 ? '' : 's'}</strong> found.
+          </span>
+          <Button
+            size="xs"
+            variant="primary"
+            icon="arrow_forward"
+            onClick={() => {
+              pendingAutoTabRef.current = false;
+              setActiveTab('plans');
+              syncUrl({ tab: 'plans' });
+            }}
+          >
+            View Matching Plans ({filteredPlans.length})
+          </Button>
+        </div>
+      ) : null}
+
+      {(activeTab === 'bookings' || activeTab === 'plans') && activeTab === 'plans' && filteredPlans.length === 0 && filteredOneTimeBookings.length > 0 ? (
+        <div className="rounded-md border border-sky-200 bg-sky-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-sky-950">
+          <span className="inline-flex items-center gap-1.5">
+            <AppIcon name="event_available" size={16} className="text-sky-700" />
+            No packages/plans matched{search.trim() ? <> for <strong>“{search.trim()}”</strong></> : null}, but{' '}
+            <strong>{filteredOneTimeBookings.length} matching One-Time Booking{filteredOneTimeBookings.length === 1 ? '' : 's'}</strong> found.
+          </span>
+          <Button
+            size="xs"
+            variant="primary"
+            icon="arrow_forward"
+            onClick={() => {
+              pendingAutoTabRef.current = false;
+              setActiveTab('bookings');
+              if (categoryFilter === 'dcc') {
+                setCategoryFilter('all');
+                syncUrl({ tab: 'bookings', category: 'all' });
+              } else {
+                syncUrl({ tab: 'bookings' });
+              }
+            }}
+          >
+            View Matching Bookings ({filteredOneTimeBookings.length})
+          </Button>
+        </div>
+      ) : null}
+
+      {(activeTab === 'bookings' || activeTab === 'plans') &&
+      debouncedSearch.length >= 3 &&
+      matchingCustomers.length > 0 &&
+      (activeTab === 'bookings' ? filteredOneTimeBookings.length === 0 : filteredPlans.length === 0) ? (
+        <div className="rounded-md border border-emerald-200 bg-emerald-50/60 px-3 py-2.5 space-y-2 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-emerald-950 inline-flex items-center gap-1.5">
+              <AppIcon name="person_search" size={16} className="text-emerald-700" />
+              Matching Customer{matchingCustomers.length === 1 ? '' : 's'} Found ({matchingCustomers.length})
+            </span>
+            <span className="text-[11px] text-emerald-800">Assign a package/booking or open an existing plan</span>
+          </div>
+          <div className="divide-y divide-emerald-100 rounded-md border border-emerald-200/80 bg-white">
+            {matchingCustomers.map((c) => {
+              const name = c.customerName || c.name || c.full_name || 'Customer';
+              const phone = c.phone || c.customerNumber || '—';
+              const code = c.customerCode || c.customer_code || '';
+              const veh = getCustomerVehiclesText(c);
+              const custBookings = bookingsByCustomerId.get(String(c.id)) || [];
+              const custPlans = custBookings.filter((b) => getBookingType(b) === 'package');
+              const activePlan = custPlans.find((b) => String(b.status || '').toLowerCase() === 'active') || custPlans[0] || null;
+              return (
+                <div key={c.id} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="font-semibold text-slate-900 truncate">
+                      {name} {code ? <span className="text-[11px] font-normal text-slate-500">({code})</span> : null}
+                    </p>
+                    <p className="text-[11px] text-slate-600">
+                      {phone}{veh ? ` · ${veh}` : ''} ·{' '}
+                      {custPlans.length > 0 ? `${custPlans.length} plan${custPlans.length === 1 ? '' : 's'}` : 'No package yet'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {activePlan ? (
+                      <Button
+                        size="xs"
+                        variant="primary"
+                        icon="event"
+                        onClick={() => {
+                          setActiveTab('plans');
+                          setSelectedBooking(activePlan);
+                        }}
+                      >
+                        Open Plan
+                      </Button>
+                    ) : null}
+                    {canManageBookings ? (
+                      <>
+                        <Button
+                          size="xs"
+                          variant={activePlan ? 'secondary' : 'primary'}
+                          icon="inventory_2"
+                          onClick={() =>
+                            setNewBookingState({ open: true, flow: 'package', customerId: c.id, date: '', time: '', staffId: '' })
+                          }
+                        >
+                          Assign Package
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="secondary"
+                          icon="add"
+                          onClick={() =>
+                            setNewBookingState({ open: true, flow: 'one_time', customerId: c.id, date: '', time: '', staffId: '' })
+                          }
+                        >
+                          New Booking
+                        </Button>
+                      </>
+                    ) : null}
+                    <Link href={`/customers?customerId=${encodeURIComponent(c.id)}&tab=plans`}>
+                      <Button size="xs" variant="ghost" icon="open_in_new">
+                        Profile
+                      </Button>
+                    </Link>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
       {/* TAB 1: BOOKINGS (One-Time Services & Appointments) */}
       {activeTab === 'bookings' ? (
         <Card padding="p-0">
@@ -1131,8 +1367,16 @@ export default function BookingsPage() {
             error={bookingsQuery.error?.message}
             onRetry={() => bookingsQuery.refetch()}
             onRowClick={(row) => setSelectedBooking(row)}
-            emptyTitle="No one-time bookings found"
-            emptyDescription="Click New Booking to schedule a single Car Wash, Detailing, or Solar service."
+            emptyTitle={
+              hasActiveFilters
+                ? `No matching one-time bookings${search.trim() ? ` for “${search.trim()}”` : ''}`
+                : 'No one-time bookings found'
+            }
+            emptyDescription={
+              hasActiveFilters && (kpis.oneTimeTotal > 0 || kpis.plansTotal > 0)
+                ? `There are ${kpis.oneTimeTotal} one-time booking${kpis.oneTimeTotal === 1 ? '' : 's'} and ${kpis.plansTotal} plan${kpis.plansTotal === 1 ? '' : 's'} in total. Clear filters or check the Plans tab.`
+                : 'Click New Booking to schedule a single Car Wash, Detailing, or Solar service.'
+            }
             ariaLabel="One-time bookings registry"
           />
         </Card>
@@ -1149,8 +1393,16 @@ export default function BookingsPage() {
               error={bookingsQuery.error?.message}
               onRetry={() => bookingsQuery.refetch()}
               onRowClick={(row) => setSelectedBooking(row)}
-              emptyTitle="No packages or plans found"
-              emptyDescription="Click New Package to create a DCC subscription or wash combo."
+              emptyTitle={
+                hasActiveFilters
+                  ? `No matching packages or plans${search.trim() ? ` for “${search.trim()}”` : ''}`
+                  : 'No packages or plans found'
+              }
+              emptyDescription={
+                hasActiveFilters && (kpis.plansTotal > 0 || kpis.oneTimeTotal > 0)
+                  ? `There are ${kpis.plansTotal} plan${kpis.plansTotal === 1 ? '' : 's'} and ${kpis.oneTimeTotal} one-time booking${kpis.oneTimeTotal === 1 ? '' : 's'} in total. Clear filters to view all.`
+                  : 'Click New Package to create a DCC subscription or wash combo.'
+              }
               ariaLabel="Customer plans and subscriptions registry"
             />
           </Card>
@@ -1454,7 +1706,10 @@ export default function BookingsPage() {
         existingJobs={jobs}
         existingBookings={bookings}
         leaveRequests={leaveRequests}
-        onOpenExistingBooking={(booking) => setSelectedBooking(booking)}
+        onOpenExistingBooking={(booking) => {
+          setActiveTab(getBookingType(booking) === 'package' ? 'plans' : 'bookings');
+          setSelectedBooking(booking);
+        }}
       />
 
       {/* Edit Booking / Plan Modal */}

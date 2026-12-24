@@ -37,19 +37,35 @@ function formatCustomerLabel(c) {
   return meta ? `${name} (${meta})` : name;
 }
 
+function normalizePhoneDigits(raw) {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length === 12 && digits.startsWith('91')) return digits.slice(2);
+  if (digits.length === 11 && digits.startsWith('0')) return digits.slice(1);
+  return digits;
+}
+
 function customerMatches(c, q) {
   const needle = String(q || '').trim().toLowerCase();
   if (!needle) return true;
   const hay = [
     sanitize(c?.customerName || c?.name || c?.full_name),
+    sanitize(c?.name_hi),
     sanitize(c?.phone || c?.customerNumber || c?.customer_phone),
+    sanitize(c?.alt_phone),
     sanitize(c?.customerCode || c?.customer_code),
     ...getCustomerRegs(c),
   ]
     .filter(Boolean)
     .join(' ')
     .toLowerCase();
-  return hay.includes(needle);
+  if (hay.includes(needle)) return true;
+  const qDigits = normalizePhoneDigits(needle);
+  if (qDigits.length >= 4 && !/[a-z]/.test(needle)) {
+    return [c?.phone, c?.customerNumber, c?.customer_phone, c?.alt_phone]
+      .filter(Boolean)
+      .some((ph) => normalizePhoneDigits(ph).includes(qDigits));
+  }
+  return false;
 }
 
 function toMin(hhmm) {
@@ -106,6 +122,8 @@ export function NewBookingModal({
 
   const [flow, setFlow] = useState(initialFlow || '');
   const [customerSearch, setCustomerSearch] = useState('');
+  const [debouncedCustomerSearch, setDebouncedCustomerSearch] = useState('');
+  const [selectedCustomerSnapshot, setSelectedCustomerSnapshot] = useState(null);
   const [submitIdempotencyKey, setSubmitIdempotencyKey] = useState('');
   const [error, setError] = useState('');
   const [solarQuotePreview, setSolarQuotePreview] = useState(null);
@@ -137,9 +155,18 @@ export function NewBookingModal({
   });
 
   useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedCustomerSearch(customerSearch.trim());
+    }, 220);
+    return () => clearTimeout(timer);
+  }, [customerSearch]);
+
+  useEffect(() => {
     if (!open) return;
     setFlow(initialFlow || '');
     setCustomerSearch('');
+    setDebouncedCustomerSearch('');
+    setSelectedCustomerSnapshot(null);
     setSubmitIdempotencyKey(
       typeof crypto !== 'undefined' && crypto.randomUUID
         ? `bk-${crypto.randomUUID()}`
@@ -173,10 +200,15 @@ export function NewBookingModal({
   }, [open, initialFlow, initialCustomerId, initialDate, initialTime, initialStaffId]);
 
   const customersQuery = useQuery({
-    queryKey: ['customers', 'booking-picker'],
-    queryFn: () => restRequest('/api/v1/crm/customers?limit=200'),
+    queryKey: ['customers', 'booking-picker', debouncedCustomerSearch],
+    queryFn: () => {
+      const sp = new URLSearchParams({ limit: '50', includeSummary: 'false' });
+      if (debouncedCustomerSearch) sp.set('search', debouncedCustomerSearch);
+      return restRequest(`/api/v1/crm/customers?${sp.toString()}`);
+    },
     enabled: Boolean(open && canReadCustomers),
-    staleTime: 60_000,
+    staleTime: 30_000,
+    placeholderData: (prev) => prev,
   });
 
   const profileQuery = useQuery({
@@ -207,16 +239,27 @@ export function NewBookingModal({
     return Array.isArray(raw) ? raw : (raw?.customers || []);
   }, [customersQuery.data]);
 
+  const profile = profileQuery.data?.profile || null;
+
+  useEffect(() => {
+    if (profile?.customer && String(profile.customer.id) === String(form.customerId)) {
+      setSelectedCustomerSnapshot(profile.customer);
+    }
+  }, [profile, form.customerId]);
+
   const filteredCustomers = useMemo(() => {
     const matched = customers.filter((c) => customerMatches(c, customerSearch));
     if (form.customerId && !matched.some((c) => String(c.id) === String(form.customerId))) {
-      const sel = customers.find((c) => String(c.id) === String(form.customerId));
+      const sel =
+        customers.find((c) => String(c.id) === String(form.customerId)) ||
+        (selectedCustomerSnapshot && String(selectedCustomerSnapshot.id) === String(form.customerId)
+          ? selectedCustomerSnapshot
+          : null);
       if (sel) matched.unshift(sel);
     }
     return matched;
-  }, [customers, customerSearch, form.customerId]);
+  }, [customers, customerSearch, form.customerId, selectedCustomerSnapshot]);
 
-  const profile = profileQuery.data?.profile || null;
   const vehicles = profile?.vehicles || [];
   const solars = profile?.solarInstallations || [];
   const addresses = profile?.addresses || [];
@@ -658,21 +701,50 @@ export function NewBookingModal({
             const activeCustBookings = (Array.isArray(profile?.bookings) ? profile.bookings : []).filter(
               (b) => String(b.status || '').toLowerCase() === 'active'
             );
+            const activeCustPlans = activeCustBookings.filter(
+              (b) => b.package_id || b.frequency === 'daily' || b.frequency === 'alternate'
+            );
+            const preferredTab = activeCustPlans.length > 0 || !form.customerId ? 'plans' : 'bookings';
             const targetKey = sanitize(profile?.customer?.phone || '') || sanitize(profile?.customer?.name || '');
             const bookingsUrl = targetKey
-              ? `/bookings?tab=list&search=${encodeURIComponent(targetKey)}`
-              : '/bookings?tab=list';
+              ? `/bookings?tab=${preferredTab}&search=${encodeURIComponent(targetKey)}`
+              : `/bookings?tab=${preferredTab}`;
             const hasExistingSolar = Array.isArray(profile?.solarInstallations) && profile.solarInstallations.length > 0;
 
             return (
               <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2.5 text-[11px] text-slate-600 space-y-2">
                 <p>
-                  <strong className="text-slate-800">Already have an active package or AMC?</strong> Do not sell a duplicate package just to schedule a visit — open the active booking in <strong>Bookings</strong> and click <strong>Schedule Visit</strong>, or choose Solar → <em>Visit Against Existing AMC</em> inside the Package flow.
+                  <strong className="text-slate-800">Already have an active package or AMC?</strong> Do not sell a duplicate package just to schedule a visit — open the active plan in <strong>Bookings → Plans</strong> and click <strong>Schedule Visit</strong>, or choose Solar → <em>Visit Against Existing AMC</em> inside the Package flow.
                 </p>
                 {form.customerId && activeCustBookings.length > 0 ? (
-                  <p className="text-blue-800 font-medium">
-                    This customer currently has <strong>{activeCustBookings.length}</strong> active booking{activeCustBookings.length > 1 ? 's' : ''}/package{activeCustBookings.length > 1 ? 's' : ''}.
-                  </p>
+                  <div className="space-y-1.5">
+                    <p className="text-blue-800 font-medium">
+                      This customer currently has <strong>{activeCustBookings.length}</strong> active booking{activeCustBookings.length > 1 ? 's' : ''}/plan{activeCustBookings.length > 1 ? 's' : ''}.
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {activeCustBookings.slice(0, 3).map((b) => {
+                        const isPkg = Boolean(b.package_id || b.frequency === 'daily' || b.frequency === 'alternate');
+                        return (
+                          <button
+                            key={b.id}
+                            type="button"
+                            onClick={() => {
+                              onClose?.();
+                              if (onOpenExistingBooking) {
+                                onOpenExistingBooking(b);
+                              } else {
+                                navigate(`/bookings?tab=${isPkg ? 'plans' : 'bookings'}&bookingId=${encodeURIComponent(b.id)}${targetKey ? `&search=${encodeURIComponent(targetKey)}` : ''}`);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 rounded border border-blue-200 bg-white px-2 py-1 text-[11px] font-medium text-blue-900 hover:bg-blue-50 cursor-pointer"
+                          >
+                            <AppIcon name="event" size={13} />
+                            {b.package_name || b.service_name || (isPkg ? 'Active Plan' : 'Active Booking')}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 ) : null}
                 <div className="flex flex-wrap items-center gap-2">
                   <Button
@@ -685,7 +757,9 @@ export function NewBookingModal({
                       navigate(bookingsUrl);
                     }}
                   >
-                    {form.customerId && targetKey ? 'Open Active Bookings for Customer' : 'Open Bookings to Schedule Visit'}
+                    {form.customerId && targetKey
+                      ? `Open Active ${activeCustPlans.length > 0 ? 'Plans' : 'Bookings'} for Customer`
+                      : 'Open Plans to Schedule Visit'}
                   </Button>
                   <Button
                     type="button"
@@ -736,9 +810,12 @@ export function NewBookingModal({
                 },
                 ...filteredCustomers.map((c) => ({ value: c.id, label: formatCustomerLabel(c) })),
               ]}
-              onChange={(e) =>
-                setForm((f) => ({ ...f, customerId: e.target.value, vehicleId: '', solarId: '', locationId: '' }))
-              }
+              onChange={(e) => {
+                const nextId = e.target.value;
+                const picked = customers.find((c) => String(c.id) === String(nextId)) || null;
+                setSelectedCustomerSnapshot(picked);
+                setForm((f) => ({ ...f, customerId: nextId, vehicleId: '', solarId: '', locationId: '' }));
+              }}
             />
           </div>
 
