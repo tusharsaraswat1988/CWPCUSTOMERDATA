@@ -345,6 +345,7 @@ export default function RecordPaymentPage() {
             <div className="md:col-span-2">
               <CustomerSearchSelector
                 label="Customer *"
+                searchOnDemand
                 initialQuery={searchPrefill}
                 selectedCustomerId={form.customerId}
                 selectedCustomer={selectedCustomer}

@@ -47,6 +47,7 @@ export function CustomerSearchSelector({
   label = 'Customer',
   placeholder = 'Search by name, phone, code, vehicle reg, or Hindi name...',
   initialQuery = '',
+  searchOnDemand = false,
 }) {
   const [searchInput, setSearchInput] = useState(initialQuery || '');
   const [debouncedSearch, setDebouncedSearch] = useState(String(initialQuery || '').trim());
@@ -74,6 +75,14 @@ export function CustomerSearchSelector({
 
   const fetchPage = useCallback(async ({ pageToLoad = 1, append = false } = {}) => {
     if (disabled) return;
+    if (searchOnDemand && !debouncedSearch) {
+      setResults([]);
+      setPagination({ page: 1, limit: FINANCE_CUSTOMER_PAGE_SIZE, total: 0, hasNext: false });
+      setLoading(false);
+      setLoadingMore(false);
+      setError('');
+      return;
+    }
     const mySeq = ++seqRef.current;
     if (abortRef.current) {
       try { abortRef.current.abort(); } catch { /* ignore */ }
@@ -128,7 +137,7 @@ export function CustomerSearchSelector({
         setLoadingMore(false);
       }
     }
-  }, [debouncedSearch, businessUnitId, disabled]);
+  }, [debouncedSearch, businessUnitId, disabled, searchOnDemand]);
 
   useEffect(() => {
     fetchPage({ pageToLoad: 1, append: false });
@@ -188,7 +197,14 @@ export function CustomerSearchSelector({
             type="button"
             size="sm"
             variant="secondary"
-            onClick={() => onSelect?.(null)}
+            onClick={() => {
+              onSelect?.(null);
+              if (searchOnDemand) {
+                setSearchInput('');
+                setDebouncedSearch('');
+                setResults([]);
+              }
+            }}
             disabled={disabled}
           >
             Change
@@ -196,6 +212,7 @@ export function CustomerSearchSelector({
         </div>
       )}
 
+      {(!searchOnDemand || (debouncedSearch && !selectedCustomerId)) ? (
       <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
         <div className="px-3 py-2 bg-slate-50 border-b border-slate-100 flex items-center justify-between text-[11px] text-slate-600">
           <span>
@@ -235,7 +252,14 @@ export function CustomerSearchSelector({
                   role="option"
                   aria-selected={isSelected}
                   disabled={disabled}
-                  onClick={() => onSelect?.(c)}
+                  onClick={() => {
+                    onSelect?.(c);
+                    if (searchOnDemand) {
+                      setSearchInput('');
+                      setDebouncedSearch('');
+                      setResults([]);
+                    }
+                  }}
                   className={`w-full text-left px-3 py-2 text-xs transition-colors flex items-center justify-between gap-2 cursor-pointer ${
                     isSelected ? 'bg-blue-50/90 text-blue-950' : 'hover:bg-slate-50 text-slate-800'
                   }`}
@@ -276,6 +300,7 @@ export function CustomerSearchSelector({
           </div>
         )}
       </div>
+      ) : null}
     </div>
   );
 }
