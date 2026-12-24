@@ -324,7 +324,6 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       `SELECT id, staff_code, name, phone, status, designation_id, reports_to_id, team_name,
               primary_device_id, business_unit_id, city_id, zone_id, employment_type,
               employment_status, joining_date, exit_date,
-              shift_start_time, shift_end_time, weekly_off,
               emergency_contact_name, emergency_contact_phone, emergency_contact_relation,
               created_at, updated_at
        FROM public.staff
@@ -472,7 +471,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
               business_unit_id, city_id, zone_id, employment_type, employment_status,
               joining_date, exit_date, emergency_contact_name, emergency_contact_phone,
               emergency_contact_relation, can_dcc, can_car_wash, can_solar, can_detailing,
-              weekly_off, shift_start_time, shift_end_time, address, photo_url, documents,
+              address, photo_url, documents,
               aadhar_number, pan_number, driving_license_number,
               created_at, updated_at
        FROM public.staff
