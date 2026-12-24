@@ -11,11 +11,38 @@ const VARIANTS = {
   ghost: 'bg-transparent text-slate-600 hover:bg-slate-100 hover:text-slate-900 border-transparent',
 };
 
-const SIZES = {
-  xs: 'h-7 px-2.5 text-xs rounded-md gap-1 whitespace-nowrap',
-  sm: 'h-8 px-3 text-xs rounded-md gap-1.5 whitespace-nowrap',
-  md: 'h-9 px-3.5 text-[13px] rounded-md gap-1.5 whitespace-nowrap',
-  lg: 'h-10 px-4 text-sm rounded-md gap-2 whitespace-nowrap',
+const SIZE_STYLES = {
+  xs: {
+    height: 'var(--cwp-d-btn-xs-h)',
+    paddingLeft: 'var(--cwp-d-btn-xs-px)',
+    paddingRight: 'var(--cwp-d-btn-xs-px)',
+    fontSize: 'var(--cwp-d-btn-xs-font)',
+  },
+  sm: {
+    height: 'var(--cwp-d-btn-sm-h)',
+    paddingLeft: 'var(--cwp-d-btn-sm-px)',
+    paddingRight: 'var(--cwp-d-btn-sm-px)',
+    fontSize: 'var(--cwp-d-btn-xs-font)',
+  },
+  md: {
+    height: 'var(--cwp-d-btn-md-h)',
+    paddingLeft: 'var(--cwp-d-btn-md-px)',
+    paddingRight: 'var(--cwp-d-btn-md-px)',
+    fontSize: 'var(--cwp-d-btn-font)',
+  },
+  lg: {
+    height: 'var(--cwp-d-btn-lg-h)',
+    paddingLeft: 'var(--cwp-d-btn-lg-px)',
+    paddingRight: 'var(--cwp-d-btn-lg-px)',
+    fontSize: 'var(--cwp-d-btn-font)',
+  },
+};
+
+const ICON_SIZES = {
+  xs: 14,
+  sm: 15,
+  md: 16,
+  lg: 18,
 };
 
 export function Button({
@@ -27,21 +54,25 @@ export function Button({
   icon,
   type = 'button',
   className = '',
+  style,
   ...rest
 }) {
   const isDisabled = disabled || loading;
+  const sizeStyle = SIZE_STYLES[size] || SIZE_STYLES.md;
+  const iconSize = ICON_SIZES[size] || 16;
   return (
     <button
       type={type}
       disabled={isDisabled}
       aria-busy={loading || undefined}
-      className={`inline-flex items-center justify-center font-medium border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 ${VARIANTS[variant] || VARIANTS.primary} ${SIZES[size] || SIZES.md} ${className}`}
+      style={{ ...sizeStyle, ...style }}
+      className={`inline-flex items-center justify-center rounded-md gap-1.5 whitespace-nowrap font-medium border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 ${VARIANTS[variant] || VARIANTS.primary} ${className}`}
       {...rest}
     >
       {loading ? (
-        <AppIcon name="progress_activity" size={18} className="animate-spin" />
+        <AppIcon name="progress_activity" size={iconSize} className="animate-spin" />
       ) : icon ? (
-        <AppIcon name={icon} size={18} />
+        <AppIcon name={icon} size={iconSize} />
       ) : null}
       {children}
     </button>

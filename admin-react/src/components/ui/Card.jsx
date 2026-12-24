@@ -1,19 +1,38 @@
 import React from 'react';
 import { AppIcon } from './AppIcon';
 
-export function Card({ title, subtitle, actions, children, className = '', padding = 'p-4' }) {
+export function Card({ title, subtitle, actions, children, className = '', padding }) {
   return (
-    <section className={`bg-white rounded-md border border-slate-200 ${className}`}>
+    <section
+      style={{ borderRadius: 'var(--cwp-d-card-radius)' }}
+      className={`bg-white border border-slate-200 ${className}`}
+    >
       {(title || actions) && (
-        <header className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-slate-200">
+        <header
+          style={{ padding: 'var(--cwp-d-card-head-py) var(--cwp-d-card-head-px)' }}
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200"
+        >
           <div>
-            {title && <h2 className="text-[13px] font-semibold text-slate-900 leading-tight">{title}</h2>}
-            {subtitle && <p className="text-[11px] text-slate-500 mt-0.5">{subtitle}</p>}
+            {title && (
+              <h2 style={{ fontSize: 'var(--cwp-d-card-title)' }} className="font-semibold text-slate-900 leading-tight">
+                {title}
+              </h2>
+            )}
+            {subtitle && (
+              <p style={{ fontSize: 'var(--cwp-d-card-subtitle)' }} className="text-slate-500 mt-0.5 leading-tight">
+                {subtitle}
+              </p>
+            )}
           </div>
-          {actions && <div className="flex items-center gap-2">{actions}</div>}
+          {actions && <div className="flex items-center gap-1.5">{actions}</div>}
         </header>
       )}
-      <div className={padding}>{children}</div>
+      <div
+        className={padding || ''}
+        style={padding ? undefined : { padding: 'var(--cwp-d-card-py) var(--cwp-d-card-px)' }}
+      >
+        {children}
+      </div>
     </section>
   );
 }
@@ -27,13 +46,30 @@ export function KpiCard({ label, value, hint, icon, tone = 'blue' }) {
     cyan: 'text-slate-900',
   };
   return (
-    <div className="bg-white rounded-md border border-slate-200 px-3.5 py-2.5 flex items-start justify-between gap-2.5">
+    <div
+      style={{
+        padding: 'var(--cwp-d-kpi-py) var(--cwp-d-kpi-px)',
+        borderRadius: 'var(--cwp-d-card-radius)',
+      }}
+      className="bg-white border border-slate-200 flex items-start justify-between gap-2"
+    >
       <div className="min-w-0 flex-1">
-        <p className="text-[11px] font-medium text-slate-500 leading-tight">{label}</p>
-        <p className={`text-xl font-semibold mt-0.5 tracking-tight tabular-nums ${tone === 'rose' ? toneClasses.rose : 'text-slate-900'}`}>{value}</p>
-        {hint && <p className="text-[11px] text-slate-500 mt-0.5 leading-tight">{hint}</p>}
+        <p style={{ fontSize: 'var(--cwp-d-kpi-label)' }} className="font-medium text-slate-500 leading-tight truncate">
+          {label}
+        </p>
+        <p
+          style={{ fontSize: 'var(--cwp-d-kpi-value)' }}
+          className={`font-semibold mt-0.5 tracking-tight tabular-nums leading-tight ${tone === 'rose' ? toneClasses.rose : 'text-slate-900'}`}
+        >
+          {value}
+        </p>
+        {hint && (
+          <p style={{ fontSize: 'var(--cwp-d-kpi-hint)' }} className="text-slate-500 mt-0.5 leading-tight truncate">
+            {hint}
+          </p>
+        )}
       </div>
-      {icon && <AppIcon name={icon} size={18} className={`shrink-0 mt-0.5 ${toneClasses[tone] || 'text-slate-400'}`} />}
+      {icon && <AppIcon name={icon} size={16} className={`shrink-0 mt-0.5 ${toneClasses[tone] || 'text-slate-400'}`} />}
     </div>
   );
 }

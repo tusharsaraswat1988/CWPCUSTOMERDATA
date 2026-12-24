@@ -3,20 +3,20 @@ import { AppIcon } from './AppIcon';
 
 function FieldShell({ id, label, required, error, hint, children, className = '' }) {
   return (
-    <div className={`flex flex-col gap-1.5 ${className}`}>
+    <div style={{ gap: 'var(--cwp-d-field-gap)' }} className={`flex flex-col ${className}`}>
       {label && (
-        <label htmlFor={id} className="text-xs font-semibold text-slate-700">
+        <label htmlFor={id} style={{ fontSize: 'var(--cwp-d-label-font)' }} className="font-semibold text-slate-700 leading-tight">
           {label}
           {required && <span className="text-rose-600 ml-0.5">*</span>}
         </label>
       )}
       {children}
       {error ? (
-        <p id={`${id}-error`} role="alert" className="text-xs text-rose-600 font-medium">
+        <p id={`${id}-error`} role="alert" className="text-[11px] text-rose-600 font-medium leading-tight">
           {error}
         </p>
       ) : hint ? (
-        <p id={`${id}-hint`} className="text-xs text-slate-500">
+        <p id={`${id}-hint`} className="text-[11px] text-slate-500 leading-tight">
           {hint}
         </p>
       ) : null}
@@ -25,7 +25,13 @@ function FieldShell({ id, label, required, error, hint, children, className = ''
 }
 
 const CONTROL_BASE =
-  'w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[13px] text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-600/20 disabled:bg-slate-100 disabled:text-slate-500 transition-colors';
+  'w-full rounded-md border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-600/20 disabled:bg-slate-100 disabled:text-slate-500 transition-colors';
+
+const CONTROL_STYLE = {
+  padding: 'var(--cwp-d-input-py) var(--cwp-d-input-px)',
+  minHeight: 'var(--cwp-d-input-min-h)',
+  fontSize: 'var(--cwp-d-input-font)',
+};
 
 export const Input = React.forwardRef(function Input(
   { label, error, hint, required, leadingIcon, className = '', id: propId, ...rest },
@@ -38,7 +44,7 @@ export const Input = React.forwardRef(function Input(
     <FieldShell id={id} label={label} required={required} error={error} hint={hint} className={className}>
       <div className="relative flex items-center">
         {leadingIcon && (
-          <AppIcon name={leadingIcon} size={18} className="text-slate-400 absolute left-3 pointer-events-none" />
+          <AppIcon name={leadingIcon} size={15} className="text-slate-400 absolute left-2 pointer-events-none" />
         )}
         <input
           ref={ref}
@@ -46,7 +52,8 @@ export const Input = React.forwardRef(function Input(
           required={required}
           aria-invalid={error ? 'true' : undefined}
           aria-describedby={describedBy}
-          className={`${CONTROL_BASE} ${leadingIcon ? 'pl-9' : ''} ${error ? 'border-rose-500' : ''}`}
+          style={leadingIcon ? { ...CONTROL_STYLE, paddingLeft: '1.9rem' } : CONTROL_STYLE}
+          className={`${CONTROL_BASE} ${error ? 'border-rose-500' : ''}`}
           {...rest}
         />
       </div>
@@ -65,6 +72,7 @@ export function Select({ label, error, hint, required, options = [], children, c
         required={required}
         aria-invalid={error ? 'true' : undefined}
         aria-describedby={describedBy}
+        style={CONTROL_STYLE}
         className={`${CONTROL_BASE} ${error ? 'border-rose-500' : ''}`}
         {...rest}
       >
@@ -91,6 +99,7 @@ export function Textarea({ label, error, hint, required, rows = 3, className = '
         required={required}
         aria-invalid={error ? 'true' : undefined}
         aria-describedby={describedBy}
+        style={{ padding: 'var(--cwp-d-input-py) var(--cwp-d-input-px)', fontSize: 'var(--cwp-d-input-font)' }}
         className={`${CONTROL_BASE} ${error ? 'border-rose-500' : ''}`}
         {...rest}
       />

@@ -92,9 +92,12 @@ export function DataTable({
         aria-label={ariaLabel}
         className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-blue-600 focus-visible:outline-offset-2 rounded-md"
       >
-        <table aria-label={ariaLabel} className="w-full text-left border-collapse text-[13px]">
+        <table aria-label={ariaLabel} style={{ fontSize: 'var(--cwp-d-table-font)' }} className="w-full text-left border-collapse">
           <thead>
-            <tr className="border-b border-slate-200 bg-slate-50 sticky top-0 z-10 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+            <tr
+              style={{ fontSize: 'var(--cwp-d-th-font)' }}
+              className="border-b border-slate-200 bg-slate-50 sticky top-0 z-10 font-semibold uppercase tracking-wide text-slate-500"
+            >
               {columns.map((col) => {
                 const isSorted = sortKey === col.key;
                 return (
@@ -102,7 +105,8 @@ export function DataTable({
                     key={col.key}
                     scope="col"
                     aria-sort={col.sortable ? (isSorted ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none') : undefined}
-                    className={`px-3 py-2 whitespace-nowrap ${col.headerClassName || ''}`}
+                    style={{ padding: 'var(--cwp-d-th-py) var(--cwp-d-th-px)' }}
+                    className={`whitespace-nowrap ${col.headerClassName || ''}`}
                   >
                     {col.sortable ? (
                       <button
@@ -113,7 +117,7 @@ export function DataTable({
                         <span>{col.label}</span>
                         <AppIcon
                           name={isSorted ? (sortDir === 'asc' ? 'arrow_upward' : 'arrow_downward') : 'unfold_more'}
-                          size={15}
+                          size={14}
                         />
                       </button>
                     ) : (
@@ -143,7 +147,11 @@ export function DataTable({
                   }
                 >
                   {columns.map((col) => (
-                    <td key={col.key} className={`px-3 py-2 align-middle ${col.cellClassName || ''}`}>
+                    <td
+                      key={col.key}
+                      style={{ padding: 'var(--cwp-d-td-py) var(--cwp-d-td-px)' }}
+                      className={`align-middle leading-snug ${col.cellClassName || ''}`}
+                    >
                       {col.render ? col.render(row) : (row[col.key] ?? '—')}
                     </td>
                   ))}
@@ -155,7 +163,10 @@ export function DataTable({
       </div>
 
       {!hidePagination && totalPages > 1 && (
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t border-slate-100 text-xs text-slate-600">
+        <div
+          style={{ padding: 'var(--cwp-d-table-foot-py) var(--cwp-d-table-foot-px)' }}
+          className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 text-[11px] text-slate-600"
+        >
           <span>
             Showing {(safePage - 1) * effectivePageSize + 1}–{Math.min(safePage * effectivePageSize, sortedRows.length)} of {sortedRows.length}
           </span>

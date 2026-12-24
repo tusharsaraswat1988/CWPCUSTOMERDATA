@@ -2,6 +2,7 @@ import React, { Suspense, useEffect } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Redirect, Route, Router, Switch, useLocation, Link } from 'wouter';
 import { AuthProvider, useAuth } from './lib/authContext';
+import { DensityProvider } from './lib/densityContext';
 import { ToastProvider, ErrorBoundary, Card, AppIcon, LoadingState } from './components/ui';
 import { AdminShell } from './shell/AdminShell';
 import { LoginGate } from './shell/LoginGate';
@@ -148,13 +149,15 @@ function AuthGate() {
 export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <ToastProvider>
-        <AuthProvider>
-          <Router base="/admin">
-            <AuthGate />
-          </Router>
-        </AuthProvider>
-      </ToastProvider>
+      <DensityProvider>
+        <ToastProvider>
+          <AuthProvider>
+            <Router base="/admin">
+              <AuthGate />
+            </Router>
+          </AuthProvider>
+        </ToastProvider>
+      </DensityProvider>
     </QueryClientProvider>
   );
 }

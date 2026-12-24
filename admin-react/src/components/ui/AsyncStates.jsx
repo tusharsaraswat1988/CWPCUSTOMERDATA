@@ -7,10 +7,10 @@ import { Button } from './Button';
  */
 export function LoadingState({ rows = 4, label = 'Loading data...' }) {
   return (
-    <div className="p-6 space-y-3" role="status" aria-busy="true" aria-label={label}>
+    <div style={{ padding: 'var(--cwp-d-skeleton-p)' }} className="space-y-2" role="status" aria-busy="true" aria-label={label}>
       <span className="sr-only">{label}</span>
       {Array.from({ length: rows }).map((_, i) => (
-        <div key={i} className="h-10 rounded-xl bg-slate-100 animate-pulse" />
+        <div key={i} style={{ height: 'var(--cwp-d-skeleton-h)' }} className="rounded-lg bg-slate-100 animate-pulse" />
       ))}
     </div>
   );
@@ -27,12 +27,12 @@ export function EmptyState({
   onAction,
 }) {
   return (
-    <div className="p-10 text-center">
-      <AppIcon name={icon} size={36} className="text-slate-300 mx-auto mb-2" />
-      <p className="text-sm font-semibold text-slate-800">{title}</p>
-      {description && <p className="text-xs text-slate-500 mt-1">{description}</p>}
+    <div style={{ padding: 'var(--cwp-d-empty-p)' }} className="text-center">
+      <AppIcon name={icon} size={30} className="text-slate-300 mx-auto mb-1.5" />
+      <p className="text-xs font-semibold text-slate-800">{title}</p>
+      {description && <p className="text-[11px] text-slate-500 mt-0.5">{description}</p>}
       {actionLabel && onAction && (
-        <div className="mt-4">
+        <div className="mt-3">
           <Button variant="secondary" size="sm" onClick={onAction}>
             {actionLabel}
           </Button>
@@ -56,10 +56,10 @@ export function ErrorState({
     : 'Unable to reach the service right now. Please try again.';
 
   return (
-    <div className="p-8 text-center" role="alert">
-      <AppIcon name="cloud_off" size={32} className="text-rose-500 mx-auto mb-2" />
-      <p className="text-sm font-semibold text-slate-900">{title}</p>
-      <p className="text-xs text-slate-500 mt-1 mb-4 max-w-md mx-auto">{safeMessage}</p>
+    <div style={{ padding: 'var(--cwp-d-empty-p)' }} className="text-center" role="alert">
+      <AppIcon name="cloud_off" size={28} className="text-rose-500 mx-auto mb-1.5" />
+      <p className="text-xs font-semibold text-slate-900">{title}</p>
+      <p className="text-[11px] text-slate-500 mt-0.5 mb-3 max-w-md mx-auto">{safeMessage}</p>
       {onRetry && (
         <Button variant="secondary" size="sm" icon="refresh" onClick={onRetry}>
           Retry

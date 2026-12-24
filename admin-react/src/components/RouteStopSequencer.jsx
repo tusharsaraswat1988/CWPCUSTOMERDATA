@@ -452,8 +452,14 @@ export function RouteStopSequencer({
       {/* Scrollable Stop List Container (auto-scrolls smoothly on drag) */}
       <div
         ref={scrollContainerRef}
-        className={`space-y-2 max-h-[min(68vh,640px)] overflow-y-auto overscroll-contain pr-1.5 pb-1 rounded-lg transition-colors ${
-          isDragging ? 'ring-2 ring-blue-500/20 bg-slate-50/50 p-1.5 -m-1.5' : ''
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 'var(--cwp-d-stop-gap)',
+          maxHeight: 'var(--cwp-d-stop-list-max)',
+        }}
+        className={`overflow-y-auto overscroll-contain pr-1 pb-1 rounded-lg transition-colors ${
+          isDragging ? 'ring-2 ring-blue-500/20 bg-slate-50/50 p-1 -m-1' : ''
         }`}
         aria-label="Route stops sequence list"
       >
@@ -468,23 +474,26 @@ export function RouteStopSequencer({
                 key={stop.id}
                 ref={(el) => setItemRef(stop.id, el)}
                 style={{ height: dragUI.height }}
-                className="flex items-center justify-between gap-3 rounded-xl border-2 border-dashed border-blue-400 bg-blue-50/70 px-3.5 py-2 transition-all duration-150 overflow-hidden"
+                className="flex items-center justify-between gap-2 rounded-lg border-2 border-dashed border-blue-400 bg-blue-50/70 px-2.5 py-1 transition-all duration-150 overflow-hidden"
                 aria-hidden="true"
               >
-                <div className="flex items-center gap-3 min-w-0">
-                  <span className="w-7 h-7 rounded-full bg-blue-600 text-white font-bold text-xs flex items-center justify-center shrink-0 tabular-nums shadow-sm">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    style={{ width: 'var(--cwp-d-stop-badge)', height: 'var(--cwp-d-stop-badge)' }}
+                    className="rounded-full bg-blue-600 text-white font-bold text-[11px] flex items-center justify-center shrink-0 tabular-nums shadow-sm"
+                  >
                     {idx + 1}
                   </span>
                   <div className="min-w-0">
-                    <p className="text-sm font-semibold text-blue-700 truncate">
+                    <p style={{ fontSize: 'var(--cwp-d-stop-title)' }} className="font-semibold text-blue-700 truncate leading-tight">
                       Drop here · {stop.registration_no || 'Vehicle'}
                     </p>
-                    <p className="text-xs text-blue-600/80 truncate">
+                    <p style={{ fontSize: 'var(--cwp-d-stop-meta)' }} className="text-blue-600/80 truncate leading-tight">
                       Stop #{dragUI.fromIndex + 1} → Stop #{idx + 1}
                     </p>
                   </div>
                 </div>
-                <span className="text-[11px] font-semibold uppercase tracking-wide text-blue-600/80 shrink-0 hidden sm:inline">
+                <span className="text-[10px] font-semibold uppercase tracking-wide text-blue-600/80 shrink-0 hidden sm:inline">
                   Release to save
                 </span>
               </div>
@@ -495,11 +504,17 @@ export function RouteStopSequencer({
             <div
               key={stop.id}
               ref={(el) => setItemRef(stop.id, el)}
-              className={`group flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white pr-3 pl-1.5 py-2.5 transition-all duration-150 ${
+              style={{
+                paddingTop: 'var(--cwp-d-stop-py)',
+                paddingBottom: 'var(--cwp-d-stop-py)',
+                paddingLeft: 'var(--cwp-d-stop-pl)',
+                paddingRight: 'var(--cwp-d-stop-pr)',
+              }}
+              className={`group flex items-center justify-between gap-1.5 rounded-lg border border-slate-200 bg-white transition-all duration-150 ${
                 canDragThis ? 'hover:border-blue-300 hover:shadow-sm' : ''
               } ${isDragging && originalIdx !== idx ? 'border-slate-300 bg-slate-50/60' : ''}`}
             >
-              <div className="flex items-center gap-2 min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 min-w-0 flex-1">
                 {/* Tactile Drag Handle */}
                 {canManage ? (
                   <button
@@ -515,19 +530,21 @@ export function RouteStopSequencer({
                         : 'Activate route to reorder stops'
                     }
                     aria-label={`Reorder ${stop.registration_no || 'vehicle'} (stop ${idx + 1}). Drag or use Arrow keys.`}
-                    className={`flex items-center justify-center w-8 self-stretch min-h-[44px] rounded-lg shrink-0 touch-none transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                    style={{ minHeight: 'var(--cwp-d-stop-handle-h)' }}
+                    className={`flex items-center justify-center w-6 self-stretch rounded shrink-0 touch-none transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                       canDragThis
                         ? 'text-slate-300 group-hover:text-slate-500 hover:text-blue-600 hover:bg-blue-50 cursor-grab active:cursor-grabbing'
                         : 'text-slate-200 cursor-not-allowed'
                     }`}
                   >
-                    <AppIcon name="drag_indicator" size={18} />
+                    <AppIcon name="drag_indicator" size={16} />
                   </button>
                 ) : null}
 
                 {/* Sequence Number Badge */}
                 <span
-                  className={`w-7 h-7 rounded-full font-bold text-xs flex items-center justify-center shrink-0 tabular-nums transition-colors ${
+                  style={{ width: 'var(--cwp-d-stop-badge)', height: 'var(--cwp-d-stop-badge)' }}
+                  className={`rounded-full font-bold text-[11px] flex items-center justify-center shrink-0 tabular-nums transition-colors ${
                     isDragging && originalIdx !== idx
                       ? 'bg-blue-100 text-blue-800'
                       : 'bg-blue-50 text-blue-700'
@@ -537,13 +554,13 @@ export function RouteStopSequencer({
                 </span>
 
                 {/* Vehicle & Customer Info */}
-                <div className="min-w-0 flex-1 ml-1">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <p className="font-semibold text-sm text-slate-900">
+                <div className="min-w-0 flex-1 ml-0.5">
+                  <div className="flex items-center gap-1.5 flex-wrap leading-tight">
+                    <p style={{ fontSize: 'var(--cwp-d-stop-title)' }} className="font-semibold text-slate-900 leading-tight">
                       {stop.registration_no || 'Vehicle'}
                     </p>
                     {stop.car_model ? (
-                      <span className="text-xs text-slate-500">
+                      <span style={{ fontSize: 'var(--cwp-d-stop-meta)' }} className="text-slate-500 leading-tight">
                         {stop.car_model}
                         {stop.car_color ? ` · ${stop.car_color}` : ''}
                       </span>
@@ -552,7 +569,7 @@ export function RouteStopSequencer({
                       <StatusBadge label={stop.package_name} tone="info" />
                     ) : null}
                   </div>
-                  <p className="text-xs text-slate-600 truncate mt-0.5">
+                  <p style={{ fontSize: 'var(--cwp-d-stop-meta)' }} className="text-slate-600 truncate leading-tight mt-0.5">
                     {stop.customer_name || 'Customer'} ({stop.customer_phone || '—'}) ·{' '}
                     {stop.address_text || stop.location_label || 'No address'}
                   </p>
@@ -569,7 +586,7 @@ export function RouteStopSequencer({
                     title="Move stop up one position"
                     disabled={idx === 0 || !isActive}
                     onClick={() => handleMoveStep(idx, -1)}
-                    className="opacity-70 group-hover:opacity-100"
+                    className="opacity-70 group-hover:opacity-100 !px-1"
                   />
                   <Button
                     size="xs"
@@ -578,7 +595,7 @@ export function RouteStopSequencer({
                     title="Move stop down one position"
                     disabled={idx === stops.length - 1 || !isActive}
                     onClick={() => handleMoveStep(idx, 1)}
-                    className="opacity-70 group-hover:opacity-100"
+                    className="opacity-70 group-hover:opacity-100 !px-1"
                   />
                   <Button
                     size="xs"
@@ -587,7 +604,7 @@ export function RouteStopSequencer({
                     title="Remove stop from route"
                     disabled={removingStop}
                     onClick={() => onRemoveStop?.(stop)}
-                    className="opacity-70 group-hover:opacity-100 hover:!text-red-600"
+                    className="opacity-70 group-hover:opacity-100 hover:!text-red-600 !px-1"
                   />
                 </div>
               ) : null}

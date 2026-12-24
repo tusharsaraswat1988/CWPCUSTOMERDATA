@@ -31,6 +31,354 @@
   font-family: var(--font-sans);
 }
 
+/* ==========================================================================
+   Global Density Design Tokens (Compact default ≈ 80% zoom feel at 100%)
+   Driven by html[data-density="compact" | "standard" | "comfortable"]
+   Zero browser zoom manipulation or transform scaling.
+   ========================================================================== */
+:root,
+html[data-density="compact"] {
+  /* Shell */
+  --cwp-d-header-h: 2.75rem;          /* 44px (was 56px) */
+  --cwp-d-sidebar-w: 13.25rem;        /* 212px (was 264px) */
+  --cwp-d-sidebar-collapsed-w: 3.5rem;/* 56px (was 72px) */
+  --cwp-d-nav-px: 0.5rem;             /* 8px */
+  --cwp-d-nav-py: 0.3125rem;          /* 5px (was 8px) */
+  --cwp-d-nav-gap: 0.5rem;            /* 8px */
+  --cwp-d-nav-group-gap: 0.625rem;    /* 10px (was 16px) */
+  --cwp-d-nav-font: 0.75rem;          /* 12px (was 14px) */
+  --cwp-d-nav-group-font: 0.59375rem; /* 9.5px */
+  --cwp-d-nav-icon: 1rem;             /* 16px */
+  --cwp-d-main-px: 0.75rem;           /* 12px */
+  --cwp-d-main-py: 0.625rem;          /* 10px */
+  --cwp-d-main-px-lg: 1rem;           /* 16px (was 24px) */
+  --cwp-d-main-py-lg: 0.75rem;        /* 12px (was 24px) */
+  --cwp-d-page-head-mb: 0.625rem;     /* 10px (was 20px) */
+  --cwp-d-page-title: 1rem;           /* 16px (was 20px) */
+  --cwp-d-page-subtitle: 0.6875rem;   /* 11px (was 12px) */
+  --cwp-d-section-gap: 0.625rem;      /* 10px */
+
+  /* Cards & KPIs */
+  --cwp-d-card-px: 0.625rem;          /* 10px (was 16px) */
+  --cwp-d-card-py: 0.5rem;            /* 8px (was 16px) */
+  --cwp-d-card-head-px: 0.75rem;      /* 12px (was 16px) */
+  --cwp-d-card-head-py: 0.375rem;     /* 6px (was 10px) */
+  --cwp-d-card-title: 0.75rem;        /* 12px (was 13px) */
+  --cwp-d-card-subtitle: 0.625rem;    /* 10px (was 11px) */
+  --cwp-d-card-radius: 0.5rem;        /* 8px */
+  --cwp-d-kpi-px: 0.625rem;           /* 10px (was 14px) */
+  --cwp-d-kpi-py: 0.375rem;           /* 6px (was 10px) */
+  --cwp-d-kpi-label: 0.625rem;        /* 10px */
+  --cwp-d-kpi-value: 1.0625rem;       /* 17px (was 20px) */
+  --cwp-d-kpi-hint: 0.625rem;         /* 10px */
+
+  /* Tables */
+  --cwp-d-table-font: 0.75rem;        /* 12px (was 13px) */
+  --cwp-d-th-font: 0.625rem;          /* 10px (was 11px) */
+  --cwp-d-th-px: 0.5rem;              /* 8px (was 12px) */
+  --cwp-d-th-py: 0.3125rem;           /* 5px (was 8px) */
+  --cwp-d-td-px: 0.5rem;              /* 8px (was 12px) */
+  --cwp-d-td-py: 0.25rem;             /* 4px (was 8px) */
+  --cwp-d-table-foot-px: 0.75rem;     /* 12px */
+  --cwp-d-table-foot-py: 0.375rem;    /* 6px */
+
+  /* Controls & Buttons */
+  --cwp-d-btn-xs-h: 1.5rem;           /* 24px */
+  --cwp-d-btn-sm-h: 1.625rem;         /* 26px */
+  --cwp-d-btn-md-h: 1.875rem;         /* 30px */
+  --cwp-d-btn-lg-h: 2.125rem;         /* 34px */
+  --cwp-d-btn-xs-px: 0.4375rem;       /* 7px */
+  --cwp-d-btn-sm-px: 0.5rem;          /* 8px */
+  --cwp-d-btn-md-px: 0.6875rem;       /* 11px */
+  --cwp-d-btn-lg-px: 0.875rem;        /* 14px */
+  --cwp-d-btn-font: 0.75rem;          /* 12px */
+  --cwp-d-btn-xs-font: 0.6875rem;     /* 11px */
+  --cwp-d-input-px: 0.5rem;           /* 8px */
+  --cwp-d-input-py: 0.25rem;          /* 4px */
+  --cwp-d-input-min-h: 1.75rem;       /* 28px */
+  --cwp-d-input-font: 0.75rem;        /* 12px */
+  --cwp-d-label-font: 0.6875rem;      /* 11px */
+  --cwp-d-field-gap: 0.25rem;         /* 4px */
+
+  /* Modals & Drawers */
+  --cwp-d-modal-head-px: 1rem;        /* 16px */
+  --cwp-d-modal-head-py: 0.625rem;    /* 10px */
+  --cwp-d-modal-body-px: 1rem;        /* 16px */
+  --cwp-d-modal-body-py: 0.75rem;     /* 12px */
+  --cwp-d-modal-foot-px: 1rem;        /* 16px */
+  --cwp-d-modal-foot-py: 0.5rem;      /* 8px */
+  --cwp-d-drawer-head-px: 1.125rem;   /* 18px */
+  --cwp-d-drawer-head-py: 0.75rem;    /* 12px */
+  --cwp-d-drawer-body-px: 1.125rem;   /* 18px */
+  --cwp-d-drawer-body-py: 0.75rem;    /* 12px */
+
+  /* Tabs, Badges & Async */
+  --cwp-d-tab-px: 0.5rem;             /* 8px */
+  --cwp-d-tab-py: 0.375rem;           /* 6px */
+  --cwp-d-tab-font: 0.75rem;          /* 12px */
+  --cwp-d-badge-px: 0.375rem;         /* 6px */
+  --cwp-d-badge-py: 0.0625rem;        /* 1px */
+  --cwp-d-badge-font: 0.625rem;       /* 10px */
+  --cwp-d-empty-p: 1.5rem;            /* 24px */
+  --cwp-d-skeleton-p: 0.75rem;        /* 12px */
+  --cwp-d-skeleton-h: 1.75rem;        /* 28px */
+
+  /* Route Stop Sequencer */
+  --cwp-d-stop-gap: 0.25rem;          /* 4px */
+  --cwp-d-stop-py: 0.375rem;          /* 6px */
+  --cwp-d-stop-pl: 0.25rem;           /* 4px */
+  --cwp-d-stop-pr: 0.5rem;            /* 8px */
+  --cwp-d-stop-badge: 1.375rem;       /* 22px */
+  --cwp-d-stop-handle-h: 1.875rem;    /* 30px */
+  --cwp-d-stop-title: 0.75rem;        /* 12px */
+  --cwp-d-stop-meta: 0.6875rem;       /* 11px */
+  --cwp-d-stop-list-max: min(74vh, 760px);
+}
+
+html[data-density="standard"] {
+  --cwp-d-header-h: 3.5rem;           /* 56px */
+  --cwp-d-sidebar-w: 16.5rem;         /* 264px */
+  --cwp-d-sidebar-collapsed-w: 4.5rem;/* 72px */
+  --cwp-d-nav-px: 0.625rem;
+  --cwp-d-nav-py: 0.5rem;
+  --cwp-d-nav-gap: 0.625rem;
+  --cwp-d-nav-group-gap: 1rem;
+  --cwp-d-nav-font: 0.875rem;
+  --cwp-d-nav-group-font: 0.625rem;
+  --cwp-d-nav-icon: 1.1875rem;
+  --cwp-d-main-px: 1rem;
+  --cwp-d-main-py: 1rem;
+  --cwp-d-main-px-lg: 1.5rem;
+  --cwp-d-main-py-lg: 1.5rem;
+  --cwp-d-page-head-mb: 1.25rem;
+  --cwp-d-page-title: 1.25rem;
+  --cwp-d-page-subtitle: 0.75rem;
+  --cwp-d-section-gap: 1rem;
+
+  --cwp-d-card-px: 1rem;
+  --cwp-d-card-py: 1rem;
+  --cwp-d-card-head-px: 1rem;
+  --cwp-d-card-head-py: 0.625rem;
+  --cwp-d-card-title: 0.8125rem;
+  --cwp-d-card-subtitle: 0.6875rem;
+  --cwp-d-card-radius: 0.75rem;
+  --cwp-d-kpi-px: 0.875rem;
+  --cwp-d-kpi-py: 0.625rem;
+  --cwp-d-kpi-label: 0.6875rem;
+  --cwp-d-kpi-value: 1.25rem;
+  --cwp-d-kpi-hint: 0.6875rem;
+
+  --cwp-d-table-font: 0.8125rem;
+  --cwp-d-th-font: 0.6875rem;
+  --cwp-d-th-px: 0.75rem;
+  --cwp-d-th-py: 0.5rem;
+  --cwp-d-td-px: 0.75rem;
+  --cwp-d-td-py: 0.5rem;
+  --cwp-d-table-foot-px: 1rem;
+  --cwp-d-table-foot-py: 0.75rem;
+
+  --cwp-d-btn-xs-h: 1.75rem;
+  --cwp-d-btn-sm-h: 2rem;
+  --cwp-d-btn-md-h: 2.25rem;
+  --cwp-d-btn-lg-h: 2.5rem;
+  --cwp-d-btn-xs-px: 0.625rem;
+  --cwp-d-btn-sm-px: 0.75rem;
+  --cwp-d-btn-md-px: 0.875rem;
+  --cwp-d-btn-lg-px: 1rem;
+  --cwp-d-btn-font: 0.8125rem;
+  --cwp-d-btn-xs-font: 0.75rem;
+  --cwp-d-input-px: 0.625rem;
+  --cwp-d-input-py: 0.375rem;
+  --cwp-d-input-min-h: 2.125rem;
+  --cwp-d-input-font: 0.8125rem;
+  --cwp-d-label-font: 0.75rem;
+  --cwp-d-field-gap: 0.375rem;
+
+  --cwp-d-modal-head-px: 1.25rem;
+  --cwp-d-modal-head-py: 0.875rem;
+  --cwp-d-modal-body-px: 1.25rem;
+  --cwp-d-modal-body-py: 1rem;
+  --cwp-d-modal-foot-px: 1.25rem;
+  --cwp-d-modal-foot-py: 0.75rem;
+  --cwp-d-drawer-head-px: 1.5rem;
+  --cwp-d-drawer-head-py: 1rem;
+  --cwp-d-drawer-body-px: 1.5rem;
+  --cwp-d-drawer-body-py: 1.25rem;
+
+  --cwp-d-tab-px: 0.75rem;
+  --cwp-d-tab-py: 0.5rem;
+  --cwp-d-tab-font: 0.8125rem;
+  --cwp-d-badge-px: 0.5rem;
+  --cwp-d-badge-py: 0.125rem;
+  --cwp-d-badge-font: 0.6875rem;
+  --cwp-d-empty-p: 2.5rem;
+  --cwp-d-skeleton-p: 1.5rem;
+  --cwp-d-skeleton-h: 2.5rem;
+
+  --cwp-d-stop-gap: 0.5rem;
+  --cwp-d-stop-py: 0.625rem;
+  --cwp-d-stop-pl: 0.375rem;
+  --cwp-d-stop-pr: 0.75rem;
+  --cwp-d-stop-badge: 1.75rem;
+  --cwp-d-stop-handle-h: 2.75rem;
+  --cwp-d-stop-title: 0.875rem;
+  --cwp-d-stop-meta: 0.75rem;
+  --cwp-d-stop-list-max: min(68vh, 640px);
+}
+
+html[data-density="comfortable"] {
+  --cwp-d-header-h: 3.75rem;          /* 60px */
+  --cwp-d-sidebar-w: 17.5rem;         /* 280px */
+  --cwp-d-sidebar-collapsed-w: 4.75rem;
+  --cwp-d-nav-px: 0.75rem;
+  --cwp-d-nav-py: 0.625rem;
+  --cwp-d-nav-gap: 0.75rem;
+  --cwp-d-nav-group-gap: 1.25rem;
+  --cwp-d-nav-font: 0.9375rem;
+  --cwp-d-nav-group-font: 0.6875rem;
+  --cwp-d-nav-icon: 1.25rem;
+  --cwp-d-main-px: 1.25rem;
+  --cwp-d-main-py: 1.25rem;
+  --cwp-d-main-px-lg: 2rem;
+  --cwp-d-main-py-lg: 1.75rem;
+  --cwp-d-page-head-mb: 1.5rem;
+  --cwp-d-page-title: 1.375rem;
+  --cwp-d-page-subtitle: 0.8125rem;
+  --cwp-d-section-gap: 1.25rem;
+
+  --cwp-d-card-px: 1.25rem;
+  --cwp-d-card-py: 1.25rem;
+  --cwp-d-card-head-px: 1.25rem;
+  --cwp-d-card-head-py: 0.875rem;
+  --cwp-d-card-title: 0.9375rem;
+  --cwp-d-card-subtitle: 0.75rem;
+  --cwp-d-card-radius: 0.75rem;
+  --cwp-d-kpi-px: 1.125rem;
+  --cwp-d-kpi-py: 0.875rem;
+  --cwp-d-kpi-label: 0.75rem;
+  --cwp-d-kpi-value: 1.5rem;
+  --cwp-d-kpi-hint: 0.75rem;
+
+  --cwp-d-table-font: 0.875rem;
+  --cwp-d-th-font: 0.75rem;
+  --cwp-d-th-px: 1rem;
+  --cwp-d-th-py: 0.6875rem;
+  --cwp-d-td-px: 1rem;
+  --cwp-d-td-py: 0.75rem;
+  --cwp-d-table-foot-px: 1.25rem;
+  --cwp-d-table-foot-py: 0.875rem;
+
+  --cwp-d-btn-xs-h: 2rem;
+  --cwp-d-btn-sm-h: 2.25rem;
+  --cwp-d-btn-md-h: 2.5rem;
+  --cwp-d-btn-lg-h: 2.75rem;
+  --cwp-d-btn-xs-px: 0.75rem;
+  --cwp-d-btn-sm-px: 0.875rem;
+  --cwp-d-btn-md-px: 1rem;
+  --cwp-d-btn-lg-px: 1.25rem;
+  --cwp-d-btn-font: 0.875rem;
+  --cwp-d-btn-xs-font: 0.75rem;
+  --cwp-d-input-px: 0.75rem;
+  --cwp-d-input-py: 0.5rem;
+  --cwp-d-input-min-h: 2.5rem;
+  --cwp-d-input-font: 0.875rem;
+  --cwp-d-label-font: 0.8125rem;
+  --cwp-d-field-gap: 0.5rem;
+
+  --cwp-d-modal-head-px: 1.5rem;
+  --cwp-d-modal-head-py: 1rem;
+  --cwp-d-modal-body-px: 1.5rem;
+  --cwp-d-modal-body-py: 1.25rem;
+  --cwp-d-modal-foot-px: 1.5rem;
+  --cwp-d-modal-foot-py: 0.875rem;
+  --cwp-d-drawer-head-px: 1.75rem;
+  --cwp-d-drawer-head-py: 1.125rem;
+  --cwp-d-drawer-body-px: 1.75rem;
+  --cwp-d-drawer-body-py: 1.5rem;
+
+  --cwp-d-tab-px: 1rem;
+  --cwp-d-tab-py: 0.625rem;
+  --cwp-d-tab-font: 0.875rem;
+  --cwp-d-badge-px: 0.625rem;
+  --cwp-d-badge-py: 0.1875rem;
+  --cwp-d-badge-font: 0.75rem;
+  --cwp-d-empty-p: 3rem;
+  --cwp-d-skeleton-p: 1.75rem;
+  --cwp-d-skeleton-h: 2.75rem;
+
+  --cwp-d-stop-gap: 0.625rem;
+  --cwp-d-stop-py: 0.875rem;
+  --cwp-d-stop-pl: 0.5rem;
+  --cwp-d-stop-pr: 1rem;
+  --cwp-d-stop-badge: 2rem;
+  --cwp-d-stop-handle-h: 3rem;
+  --cwp-d-stop-title: 0.9375rem;
+  --cwp-d-stop-meta: 0.8125rem;
+  --cwp-d-stop-list-max: min(65vh, 620px);
+}
+
+/* Global compact-mode utility helpers for consistent vertical rhythm across pages */
+.cwp-main-content {
+  padding: var(--cwp-d-main-py) var(--cwp-d-main-px);
+}
+@media (min-width: 1024px) {
+  .cwp-main-content {
+    padding: var(--cwp-d-main-py-lg) var(--cwp-d-main-px-lg);
+  }
+}
+
+/* In compact mode, subtly tighten top-level module section gaps without touching individual pages */
+html[data-density="compact"] .cwp-main-content > div.space-y-4 > :not(:first-child),
+html[data-density="compact"] .cwp-main-content > div.space-y-5 > :not(:first-child),
+html[data-density="compact"] .cwp-main-content > div.space-y-6 > :not(:first-child) {
+  margin-top: 0.625rem;
+}
+html[data-density="compact"] .cwp-main-content .space-y-4 > :not(:first-child) {
+  margin-top: 0.625rem;
+}
+html[data-density="compact"] .cwp-main-content .space-y-5 > :not(:first-child) {
+  margin-top: 0.75rem;
+}
+html[data-density="compact"] .cwp-main-content .space-y-6 > :not(:first-child) {
+  margin-top: 0.875rem;
+}
+html[data-density="compact"] .cwp-main-content .gap-4 {
+  gap: 0.625rem;
+}
+html[data-density="compact"] .cwp-main-content .gap-5 {
+  gap: 0.75rem;
+}
+html[data-density="compact"] .cwp-main-content .gap-6 {
+  gap: 0.875rem;
+}
+
+/* Native sidebar responsive width using density tokens */
+.cwp-admin-sidebar {
+  width: var(--cwp-d-sidebar-w);
+}
+@media (min-width: 1024px) {
+  .cwp-admin-sidebar[data-collapsed="true"] {
+    width: var(--cwp-d-sidebar-collapsed-w);
+  }
+}
+
+/* Compact density also softens excessive rounded pill paddings inside main content */
+html[data-density="compact"] .cwp-main-content h1 {
+  font-size: var(--cwp-d-page-title);
+  line-height: 1.25;
+}
+html[data-density="compact"] .cwp-main-content h2 {
+  line-height: 1.25;
+}
+
+/* Native scrollbar styling for dense data views */
+@media (min-width: 1024px) {
+  html[data-density="compact"] .overflow-x-auto,
+  html[data-density="compact"] .overflow-y-auto {
+    scrollbar-width: thin;
+  }
+}
+
 /* Native <dialog> scroll containment (Modern Web Guidance) */
 dialog:modal {
   overscroll-behavior: contain;

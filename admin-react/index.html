@@ -6,6 +6,17 @@
   <meta name="theme-color" content="#0E141B">
   <title>CWP Admin — Operations Portal</title>
   <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32x32.png">
+  <script>
+    (function () {
+      try {
+        var d = localStorage.getItem('cwp_admin_density');
+        if (d !== 'compact' && d !== 'standard' && d !== 'comfortable') d = 'compact';
+        document.documentElement.dataset.density = d;
+      } catch (e) {
+        document.documentElement.dataset.density = 'compact';
+      }
+    })();
+  </script>
 </head>
 <body class="bg-[#F5F7FB] text-slate-900 antialiased">
   <div id="root"></div>

@@ -2,12 +2,14 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation } from 'wouter';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../lib/authContext';
+import { useDensity } from '../lib/densityContext';
 import { restRequest, formatIstDateTime } from '../lib/apiClient';
 import { NAV_GROUPS, ROUTE_REGISTRY, preloadRouteModule } from './routeRegistry';
 import { Button, Dialog, Drawer, Input, StatusBadge, useToast, AppIcon } from '../components/ui';
 
 export function AdminShell({ activeRoute, children }) {
   const { user, logout, hasPermission } = useAuth();
+  const { density, setDensity, presets: densityPresets } = useDensity();
   const [, navigate] = useLocation();
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -271,18 +273,22 @@ export function AdminShell({ activeRoute, children }) {
       {/* Sidebar: Midnight Navy #0E141B + Electric Cyan #05EAF5 */}
       <aside
         aria-label="Admin Navigation"
-        className={`fixed lg:sticky top-0 left-0 z-40 h-dvh bg-[#0E141B] text-slate-300 border-r border-white/10 flex flex-col transition-all duration-200 ${
-          sidebarCollapsed ? 'lg:w-[72px]' : 'lg:w-[264px]'
-        } w-[264px] ${sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}
+        data-collapsed={sidebarCollapsed ? 'true' : 'false'}
+        className={`cwp-admin-sidebar fixed lg:sticky top-0 left-0 z-40 h-dvh bg-[#0E141B] text-slate-300 border-r border-white/10 flex flex-col transition-all duration-200 ${
+          sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+        }`}
       >
         {/* Brand Header */}
-        <div className="h-14 px-4 flex items-center justify-between border-b border-white/10 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <img src="/cwp-logo.png" alt="CWP" className="w-8 h-8 rounded-lg object-contain shrink-0" />
+        <div
+          style={{ height: 'var(--cwp-d-header-h)' }}
+          className="px-3 flex items-center justify-between border-b border-white/10 shrink-0"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <img src="/cwp-logo.png" alt="CWP" className="w-6 h-6 rounded-md object-contain shrink-0" />
             {!sidebarCollapsed && (
               <div className="min-w-0">
-                <div className="text-sm font-bold text-white truncate leading-tight">CWP Detailers</div>
-                <div className="text-[11px] font-medium text-[#05EAF5]/90 mt-0.5 truncate">
+                <div className="text-[12.5px] font-bold text-white truncate leading-tight">CWP Detailers</div>
+                <div className="text-[10px] font-medium text-[#05EAF5]/90 leading-none truncate mt-0.5">
                   Operations Portal
                 </div>
               </div>
@@ -292,29 +298,36 @@ export function AdminShell({ activeRoute, children }) {
             type="button"
             onClick={() => setSidebarCollapsed((c) => !c)}
             aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            className="hidden lg:inline-flex p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
+            className="hidden lg:inline-flex p-1 rounded-md text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
           >
-            <AppIcon name={sidebarCollapsed ? 'chevron_right' : 'chevron_left'} size={18} />
+            <AppIcon name={sidebarCollapsed ? 'chevron_right' : 'chevron_left'} size={16} />
           </button>
           <button
             type="button"
             onClick={() => setSidebarOpen(false)}
             aria-label="Close navigation menu"
-            className="lg:hidden min-w-11 min-h-11 inline-flex items-center justify-center rounded-xl text-slate-400 hover:text-white cursor-pointer"
+            className="lg:hidden min-w-9 min-h-9 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-white cursor-pointer"
           >
-            <AppIcon name="close" size={20} />
+            <AppIcon name="close" size={18} />
           </button>
         </div>
 
         {/* Navigation Groups */}
-        <nav className="flex-1 overflow-y-auto px-2.5 py-3 space-y-4">
+        <nav
+          aria-label="Admin sections"
+          style={{ display: 'flex', flexDirection: 'column', gap: 'var(--cwp-d-nav-group-gap)' }}
+          className="flex-1 overflow-y-auto px-2 py-2"
+        >
           {NAV_GROUPS.map((group) => {
             const items = visibleRoutesByGroup[group] || [];
             if (!items.length) return null;
             return (
               <div key={group}>
                 {!sidebarCollapsed && (
-                  <div className="px-2.5 mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  <div
+                    style={{ fontSize: 'var(--cwp-d-nav-group-font)' }}
+                    className="px-2 mb-1 font-bold uppercase tracking-wider text-slate-500"
+                  >
                     {group}
                   </div>
                 )}
@@ -329,13 +342,18 @@ export function AdminShell({ activeRoute, children }) {
                         onFocus={() => preloadRouteModule(item.path)}
                         aria-current={isActive ? 'page' : undefined}
                         title={item.title}
-                        className={`flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-sm font-medium transition-colors ${
+                        style={{
+                          padding: 'var(--cwp-d-nav-py) var(--cwp-d-nav-px)',
+                          gap: 'var(--cwp-d-nav-gap)',
+                          fontSize: 'var(--cwp-d-nav-font)',
+                        }}
+                        className={`flex items-center rounded-lg font-medium transition-colors leading-tight ${
                           isActive
                             ? 'bg-[#05EAF5]/15 text-[#05EAF5] border border-[#05EAF5]/30'
                             : 'text-slate-300 hover:bg-white/5 hover:text-white border border-transparent'
                         }`}
                       >
-                        <AppIcon name={item.icon} size={19} />
+                        <AppIcon name={item.icon} size={16} />
                         {!sidebarCollapsed && (
                           <span className="truncate flex-1">{item.title}</span>
                         )}
@@ -349,11 +367,11 @@ export function AdminShell({ activeRoute, children }) {
         </nav>
 
         {/* Footer Status & Public Site Link */}
-        <div className="p-3 border-t border-white/10 shrink-0">
-          <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-white/5 text-[11px] text-slate-300">
+        <div className="p-2 border-t border-white/10 shrink-0">
+          <div className="flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg bg-white/5 text-[10px] text-slate-300">
             <span className="inline-flex items-center gap-1.5 truncate">
               <span className="w-1.5 h-1.5 rounded-full bg-[#05EAF5] shrink-0" />
-              {!sidebarCollapsed && <span className="truncate">CWP Operations · IST</span>}
+              {!sidebarCollapsed && <span className="truncate">CWP Ops · IST</span>}
             </span>
             {!sidebarCollapsed && (
               <a href="/" className="text-[#05EAF5] hover:underline shrink-0">
@@ -367,17 +385,20 @@ export function AdminShell({ activeRoute, children }) {
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Top Header */}
-        <header className="sticky top-0 z-20 h-14 bg-white/95 backdrop-blur border-b border-slate-200 px-4 lg:px-6 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
+        <header
+          style={{ height: 'var(--cwp-d-header-h)' }}
+          className="sticky top-0 z-20 bg-white/95 backdrop-blur border-b border-slate-200 px-3 lg:px-4 flex items-center justify-between gap-2"
+        >
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
               aria-label="Open navigation menu"
-              className="lg:hidden min-w-11 min-h-11 inline-flex items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 cursor-pointer shrink-0"
+              className="lg:hidden min-w-9 min-h-9 inline-flex items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer shrink-0"
             >
-              <AppIcon name="menu" size={20} />
+              <AppIcon name="menu" size={18} />
             </button>
-            <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs text-slate-500 truncate">
+            <nav aria-label="Breadcrumb" className="flex items-center gap-1 text-[11px] text-slate-500 truncate">
               <span className="hidden sm:inline">Admin</span>
               <span className="hidden sm:inline">/</span>
               {activeRoute?.group && activeRoute.group !== activeRoute.title && (
@@ -390,26 +411,53 @@ export function AdminShell({ activeRoute, children }) {
             </nav>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             {canGlobalSearch && (
               <button
                 type="button"
                 onClick={() => setSearchOpen(true)}
                 aria-label="Open global search"
-                className="inline-flex items-center gap-2 px-3 py-2 min-h-10 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs text-slate-600 cursor-pointer whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-2.5 h-7 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] text-slate-600 cursor-pointer whitespace-nowrap shrink-0"
               >
-                <AppIcon name="search" size={16} />
+                <AppIcon name="search" size={14} />
                 <span className="hidden sm:inline lg:hidden">Search</span>
                 <span className="hidden lg:inline">Search customers, leads...</span>
-                <kbd className="hidden xl:inline px-1.5 py-0.5 text-[10px] bg-white border border-slate-200 rounded">
+                <kbd className="hidden xl:inline px-1 py-0 text-[9.5px] bg-white border border-slate-200 rounded">
                   Ctrl K
                 </kbd>
               </button>
             )}
 
+            {/* Global Density Switcher */}
+            <div
+              role="group"
+              aria-label="Display density"
+              className="hidden sm:inline-flex items-center p-0.5 rounded-md border border-slate-200 bg-slate-100/80"
+            >
+              {densityPresets.map((preset) => {
+                const isSelected = density === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => setDensity(preset.id)}
+                    aria-pressed={isSelected}
+                    title={`${preset.label} density — ${preset.description}`}
+                    className={`px-1.5 h-6 rounded text-[10px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                      isSelected
+                        ? 'bg-white text-slate-900 shadow-xs ring-1 ring-slate-200/80'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    {preset.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+
             <span
               title={sseConnected ? 'Realtime stream connected' : 'Realtime stream standby'}
-              className={`hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-medium ${
+              className={`hidden md:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium ${
                 sseConnected ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'
               }`}
             >
@@ -426,42 +474,55 @@ export function AdminShell({ activeRoute, children }) {
                 }}
                 aria-label="Open notifications"
                 title="Notifications"
-                className="relative min-w-10 min-h-10 inline-flex items-center justify-center rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 cursor-pointer shrink-0"
+                className="relative w-7 h-7 inline-flex items-center justify-center rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 cursor-pointer shrink-0"
               >
-                <AppIcon name="notifications" size={19} />
+                <AppIcon name="notifications" size={16} />
                 {unreadCount > 0 && (
-                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center">
+                  <span className="absolute -top-1 -right-1 min-w-[15px] h-[15px] px-0.5 rounded-full bg-rose-600 text-white text-[9px] font-bold flex items-center justify-center">
                     {unreadCount > 99 ? '99+' : unreadCount}
                   </span>
                 )}
               </button>
             )}
 
-            <div className="flex items-center gap-2 pl-2 border-l border-slate-200">
+            <div className="flex items-center gap-1.5 pl-1.5 border-l border-slate-200">
               <div className="hidden md:block text-right">
-                <div className="text-xs font-semibold text-slate-800 leading-none">{user?.username || 'admin'}</div>
-                <div className="text-[10px] text-slate-500 mt-0.5">{user?.role || 'superadmin'}</div>
+                <div className="text-[11px] font-semibold text-slate-800 leading-none">{user?.username || 'admin'}</div>
+                <div className="text-[9.5px] text-slate-500 mt-0.5 leading-none">{user?.role || 'superadmin'}</div>
               </div>
               <button
                 type="button"
                 onClick={logout}
                 title="Sign out"
                 aria-label="Sign out"
-                className="min-w-11 min-h-11 inline-flex items-center justify-center rounded-xl text-slate-600 hover:bg-rose-50 hover:text-rose-700 cursor-pointer"
+                className="w-7 h-7 inline-flex items-center justify-center rounded-md text-slate-600 hover:bg-rose-50 hover:text-rose-700 cursor-pointer"
               >
-                <AppIcon name="logout" size={19} />
+                <AppIcon name="logout" size={16} />
               </button>
             </div>
           </div>
         </header>
 
         {/* Page Header + Body */}
-        <main id="main-content" className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">
+        <main id="main-content" className="cwp-main-content flex-1 w-full max-w-none">
           {activeRoute && (
-            <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h1 className="text-xl font-bold text-slate-900 tracking-tight">{activeRoute.title}</h1>
-                <p className="text-xs text-slate-500 mt-0.5">{activeRoute.subtitle}</p>
+            <div
+              style={{ marginBottom: 'var(--cwp-d-page-head-mb)' }}
+              className="flex flex-wrap items-center justify-between gap-2"
+            >
+              <div className="min-w-0">
+                <h1
+                  style={{ fontSize: 'var(--cwp-d-page-title)' }}
+                  className="font-bold text-slate-900 tracking-tight leading-tight"
+                >
+                  {activeRoute.title}
+                </h1>
+                <p
+                  style={{ fontSize: 'var(--cwp-d-page-subtitle)' }}
+                  className="text-slate-500 mt-0.5 leading-tight"
+                >
+                  {activeRoute.subtitle}
+                </p>
               </div>
               {activeRoute.id === 'not-found' ? (
                 <StatusBadge label="404 Not Found" tone="warning" />

@@ -48,15 +48,23 @@ export function Tabs({ tabs, activeId, onChange, ariaLabel = 'Sections', compact
             tabIndex={selected ? 0 : -1}
             onKeyDown={(e) => handleKeyDown(e, idx)}
             onClick={() => onChange(tab.id)}
+            style={
+              compact
+                ? undefined
+                : {
+                    padding: 'var(--cwp-d-tab-py) var(--cwp-d-tab-px)',
+                    fontSize: 'var(--cwp-d-tab-font)',
+                  }
+            }
             className={`relative inline-flex items-center whitespace-nowrap shrink-0 border-b-2 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-600 ${
-              compact ? 'gap-1 px-2 py-2 text-xs font-medium' : 'gap-1.5 px-3 py-2 text-[13px] font-medium'
+              compact ? 'gap-1 px-2 py-1.5 text-[11px] font-medium' : 'gap-1.5 font-medium'
             } ${
               selected
                 ? 'border-blue-600 text-slate-900'
                 : 'border-transparent text-slate-500 hover:text-slate-900 hover:border-slate-300'
             }`}
           >
-            {tab.icon && !compact && <AppIcon name={tab.icon} size={16} />}
+            {tab.icon && !compact && <AppIcon name={tab.icon} size={15} />}
             <span>{tab.label}</span>
             {tab.badge !== undefined && tab.badge !== null && (
               <span

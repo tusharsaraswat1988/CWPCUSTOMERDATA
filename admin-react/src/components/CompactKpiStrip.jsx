@@ -36,7 +36,8 @@ export function CompactKpiStrip({ items = [], columnsClass = 'grid-cols-2 lg:gri
             type={clickable ? 'button' : undefined}
             onClick={clickable ? item.onClick : undefined}
             aria-pressed={clickable ? Boolean(item.active) : undefined}
-            className={`text-left px-3.5 py-2 transition-colors border-b-2 ${
+            style={{ padding: 'var(--cwp-d-kpi-py) var(--cwp-d-kpi-px)' }}
+            className={`text-left transition-colors border-b-2 ${
               item.active
                 ? 'border-b-blue-600 bg-slate-50'
                 : 'border-b-transparent bg-white'
@@ -46,15 +47,15 @@ export function CompactKpiStrip({ items = [], columnsClass = 'grid-cols-2 lg:gri
                 : ''
             }`}
           >
-            <p className="text-[11px] font-medium text-slate-500 truncate leading-tight">
+            <p style={{ fontSize: 'var(--cwp-d-kpi-label)' }} className="font-medium text-slate-500 truncate leading-tight">
               {item.label}
             </p>
-            <div className="flex items-baseline gap-2 mt-0.5 min-w-0">
-              <span className={`text-lg font-semibold tabular-nums leading-tight ${valueColor}`}>
+            <div className="flex items-baseline gap-1.5 mt-0.5 min-w-0">
+              <span style={{ fontSize: 'var(--cwp-d-kpi-value)' }} className={`font-semibold tabular-nums leading-tight ${valueColor}`}>
                 {item.value}
               </span>
               {item.hint ? (
-                <span className="text-[11px] text-slate-500 truncate">{item.hint}</span>
+                <span style={{ fontSize: 'var(--cwp-d-kpi-hint)' }} className="text-slate-500 truncate leading-tight">{item.hint}</span>
               ) : null}
             </div>
           </Tag>
