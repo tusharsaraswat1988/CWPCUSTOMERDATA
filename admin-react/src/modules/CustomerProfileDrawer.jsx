@@ -471,7 +471,7 @@ export function CustomerProfileDrawer({
         footer={
           <div className="flex flex-wrap items-center justify-between w-full gap-2">
             <div className="flex items-center gap-2">
-              {canBook && (
+              {canBook && addresses.length > 0 && totalAssets > 0 && (
                 <Button
                   type="button"
                   size="sm"
@@ -482,7 +482,7 @@ export function CustomerProfileDrawer({
                   Open Assign Booking
                 </Button>
               )}
-              {canViewContracts && (
+              {canViewContracts && contracts.length > 0 && (
                 <Button
                   type="button"
                   size="sm"
@@ -615,7 +615,7 @@ export function CustomerProfileDrawer({
                     <Button size="sm" variant="secondary" onClick={() => navigate('/pricing')}>
                       View Catalogue
                     </Button>
-                    {canBook && (
+                    {canBook && addresses.length > 0 && totalAssets > 0 && (
                       <Button size="sm" variant="primary" onClick={() => navigate('/bookings')}>
                         Go to Assign Booking
                       </Button>

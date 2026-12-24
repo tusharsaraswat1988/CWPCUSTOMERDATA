@@ -167,6 +167,10 @@ export function MatchedCustomerBookingCard({
     activePlans.length > 0 ||
     availableConsumables.length > 0;
 
+  const hasAddress = !isLoadingMeta && profile ? addresses.length > 0 : true;
+  const hasAsset = !isLoadingMeta && profile ? (vehicles.length + solars.length) > 0 : true;
+  const canCreateNewBookingForCustomer = hasAddress && hasAsset;
+
   return (
     <div className="px-3 py-2.5 space-y-2.5">
       {/* Top Customer Summary Row */}
@@ -182,24 +186,30 @@ export function MatchedCustomerBookingCard({
               <StatusBadge label="Credits Available" tone="success" dot />
             ) : hasAnyActiveEntitlementOrPlan ? (
               <StatusBadge label="Active Plan" tone="info" dot />
+            ) : !canCreateNewBookingForCustomer ? (
+              <StatusBadge label="Setup Incomplete" tone="warning" dot />
             ) : null}
           </div>
           <p className="text-[11px] text-slate-600">
             {phone}
             {vehText ? ` · ${vehText}` : ''}
             {!isLoadingMeta && !hasAnyActiveEntitlementOrPlan ? (
-              lastBooking
-                ? ` · No active package (Last: ${lastBooking.package_name || lastBooking.service_name || 'Booking'} — ${String(lastBooking.status || 'completed')})`
-                : entitlements.length > 0
-                  ? ` · No active credits (${entitlements.length} past/expired entitlement${entitlements.length === 1 ? '' : 's'})`
-                  : ' · No active package or wash credits on this record'
+              !hasAddress
+                ? ' · No service location added yet'
+                : !hasAsset
+                  ? ' · No vehicle or solar asset registered yet'
+                  : lastBooking
+                    ? ` · No active package (Last: ${lastBooking.package_name || lastBooking.service_name || 'Booking'} — ${String(lastBooking.status || 'completed')})`
+                    : entitlements.length > 0
+                      ? ` · No active credits (${entitlements.length} past/expired entitlement${entitlements.length === 1 ? '' : 's'})`
+                      : ' · No active package or wash credits on this record'
             ) : null}
           </p>
         </div>
 
-        {/* Secondary / Always-Available Actions */}
+        {/* Secondary / Always-Available Actions (hide booking/package buttons when prerequisites are missing) */}
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-          {canManageBookings ? (
+          {canManageBookings && canCreateNewBookingForCustomer ? (
             <>
               <Button
                 size="xs"
@@ -219,9 +229,9 @@ export function MatchedCustomerBookingCard({
               </Button>
             </>
           ) : null}
-          <Link href={`/customers?customerId=${encodeURIComponent(customerId)}&tab=plans`}>
-            <Button size="xs" variant="ghost" icon="open_in_new">
-              View Plans
+          <Link href={`/customers?customerId=${encodeURIComponent(customerId)}&tab=${hasAnyActiveEntitlementOrPlan ? 'plans' : 'overview'}`}>
+            <Button size="xs" variant={!canCreateNewBookingForCustomer ? 'primary' : 'ghost'} icon="open_in_new">
+              {!canCreateNewBookingForCustomer ? 'Complete Setup' : 'View Plans'}
             </Button>
           </Link>
         </div>

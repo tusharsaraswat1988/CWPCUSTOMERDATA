@@ -20,7 +20,7 @@ function visitTone(status) {
   return 'neutral';
 }
 
-export default function StaffSolarVisitsPanel({ highlightVisitId = '' }) {
+export default function StaffSolarVisitsPanel({ highlightVisitId = '', activeOpenJob = null }) {
   const { staff } = useStaffAuth();
   const { lang, t } = useI18n();
   const { executeOrQueue, queue, retryItem, dismissFailedItem, syncing } = useSync();
@@ -244,7 +244,23 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '' }) {
 
   async function handleStartVisit(visit) {
     if (!visit || startingVisitId) return;
-    setStartingVisitId(String(visit.id));
+    const visitId = String(visit.id);
+    if (activeOpenJob && String(activeOpenJob.id) !== visitId) {
+      toast.warning(t('jobs.closePreviousFirst', { customer: activeOpenJob.customerName }));
+      return;
+    }
+    const localOpenVisit = (visitsQuery.data?.visits || []).find((v) => {
+      const id = String(v.id || '');
+      if (id === visitId) return false;
+      const q = queuedByVisit.get(id);
+      if (q && q.syncStatus !== 'sync_failed') return false;
+      return String(v.work_status || '').toLowerCase() === 'in_progress';
+    });
+    if (localOpenVisit) {
+      toast.warning(t('jobs.closePreviousFirst', { customer: localOpenVisit.customer_name || 'Customer' }));
+      return;
+    }
+    setStartingVisitId(visitId);
     try {
       const gps = await getFastSoftGps(350);
       const meta = getClientTelemetryMeta();

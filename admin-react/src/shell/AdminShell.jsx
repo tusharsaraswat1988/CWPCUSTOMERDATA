@@ -201,7 +201,7 @@ export function AdminShell({ activeRoute, children }) {
                         href: `/operations?tab=jobs&search=${encodedKey}`,
                       }]
                     : []),
-                  ...(canBook
+                  ...(canBook && Number(raw.assetCount ?? ((Number(raw.vehicleCount) || 0) + (Number(raw.solarCount) || 0))) > 0
                     ? [{
                         key: 'new_booking',
                         label: 'New Booking',

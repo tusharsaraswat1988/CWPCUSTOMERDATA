@@ -698,6 +698,48 @@ function createSolarContractLifecycleService({ db = defaultDb } = {}) {
       if (!['assigned', 'rescheduled'].includes(occ.work_status)) {
         throw createSolarLifecycleError(`Cannot start visit in status '${occ.work_status}'`, 409, 'INVALID_VISIT_STATE');
       }
+      if (occ.assigned_staff_id) {
+        const activeJobRes = await client.query(
+          `SELECT j.id, c.name AS customer_name, j.service_category, 'special_job' AS source
+           FROM public.service_jobs j
+           JOIN public.customers c ON c.id = j.customer_id
+           WHERE j.assigned_staff_id = $1
+             AND j.status = 'in_progress'
+           ORDER BY j.started_at ASC NULLS LAST, j.updated_at ASC NULLS LAST
+           LIMIT 1`,
+          [occ.assigned_staff_id]
+        );
+        const activeOccRes = activeJobRes.rows[0]
+          ? { rows: [] }
+          : await client.query(
+              `SELECT wo.id, c.name AS customer_name, 'solar' AS service_category, 'solar_visit' AS source
+               FROM public.work_occurrences wo
+               JOIN public.customers c ON c.id = wo.customer_id
+               WHERE wo.assigned_staff_id = $1
+                 AND wo.work_status = 'in_progress'
+                 AND wo.id::text <> $2::text
+               ORDER BY wo.updated_at ASC NULLS LAST
+               LIMIT 1`,
+              [occ.assigned_staff_id, String(workOccurrenceId)]
+            );
+        const activeRow = activeJobRes.rows[0] || activeOccRes.rows[0] || null;
+        if (activeRow) {
+          const custName = activeRow.customer_name || 'Customer';
+          throw createSolarLifecycleError(
+            `First close your previous job of ${custName}`,
+            409,
+            'ACTIVE_JOB_ALREADY_OPEN',
+            {
+              activeJob: {
+                id: activeRow.id,
+                customerName: custName,
+                serviceCategory: activeRow.service_category || null,
+                source: activeRow.source
+              }
+            }
+          );
+        }
+      }
       const upd = (await client.query(
         `UPDATE public.work_occurrences
          SET work_status = 'in_progress', updated_at = CURRENT_TIMESTAMP

@@ -227,6 +227,58 @@ export default function JobsPage() {
 
   const hasMoreHistory = Boolean(historyQuery.data?.hasMore);
 
+  const solarVisitsForGuardQuery = useQuery({
+    queryKey: ['staffSolarVisits', staff?.staffId],
+    enabled: Boolean(staff?.staffId && canSolar),
+    queryFn: async () => {
+      const res = await restStaffRequest('/api/v1/workforce/me/solar-visits');
+      return { visits: Array.isArray(res?.visits) ? res.visits : [], source: 'server' };
+    },
+    staleTime: 30_000,
+    retry: false,
+  });
+
+  const activeOpenJob = useMemo(() => {
+    const queuedClosingJobs = new Set();
+    const queuedClosingSolar = new Set();
+    for (const q of queue) {
+      if (q.syncStatus === 'sync_failed') continue;
+      if ((q.kind === 'special_complete' || q.kind === 'special_fail') && q.payload?.jobId) {
+        queuedClosingJobs.add(String(q.payload.jobId));
+      }
+      if ((q.kind === 'solar_visit_complete' || q.kind === 'solar_visit_outcome') && q.payload?.visitId) {
+        queuedClosingSolar.add(String(q.payload.visitId));
+      }
+    }
+
+    const openSpecial = otherJobs.find((j) => {
+      const id = String(j.jobId || j.id || '');
+      return String(j.status || '').toLowerCase() === 'in_progress' && !queuedClosingJobs.has(id);
+    });
+    if (openSpecial) {
+      return {
+        id: String(openSpecial.jobId || openSpecial.id || ''),
+        customerName: openSpecial.customerName || 'Customer',
+        source: 'special_job',
+      };
+    }
+
+    const solarList = solarVisitsForGuardQuery.data?.visits || [];
+    const openSolar = solarList.find((v) => {
+      const id = String(v.id || '');
+      return String(v.work_status || '').toLowerCase() === 'in_progress' && !queuedClosingSolar.has(id);
+    });
+    if (openSolar) {
+      return {
+        id: String(openSolar.id || ''),
+        customerName: openSolar.customer_name || 'Customer',
+        source: 'solar_visit',
+      };
+    }
+
+    return null;
+  }, [otherJobs, solarVisitsForGuardQuery.data, queue]);
+
   const [search, setSearch] = useState('');
   /** @type {[string | null, Function]} */
   const [busyJobId, setBusyJobId] = useState(null);
@@ -369,6 +421,11 @@ export default function JobsPage() {
 
   /** @param {any} job */
   function openSpecialStartModal(job) {
+    const jId = String(job?.jobId || job?.id || '');
+    if (activeOpenJob && activeOpenJob.id !== jId) {
+      toast.warning(t('jobs.closePreviousFirst', { customer: activeOpenJob.customerName }));
+      return;
+    }
     prewarmSoftGps();
     setSpecialStartTarget(job);
     setSpecialBeforePhoto(null);
@@ -1049,7 +1106,7 @@ export default function JobsPage() {
           )}
         </Card>
       ) : segment === 'solar' ? (
-        <StaffSolarVisitsPanel highlightVisitId={highlightJobId} />
+        <StaffSolarVisitsPanel highlightVisitId={highlightJobId} activeOpenJob={activeOpenJob} />
       ) : isLoading ? (
         <div className="space-y-3" aria-busy="true">
           {[1, 2, 3].map((i) => <div key={i} className="h-28 rounded-2xl bg-slate-200 animate-pulse" />)}

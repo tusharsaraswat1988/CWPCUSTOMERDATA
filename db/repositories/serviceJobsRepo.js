@@ -566,6 +566,55 @@ async function updateJob(id, updates = {}, client = null) {
   return res.rows[0] || null;
 }
 
+async function findActiveInProgressForStaff(staffId, { excludeJobId = null, excludeOccurrenceId = null } = {}, client = null) {
+  if (!staffId) return null;
+  const runner = client || db;
+
+  const jobRes = await runner.query(
+    `SELECT j.id, c.name AS customer_name, j.service_category, 'special_job' AS source
+     FROM public.service_jobs j
+     JOIN public.customers c ON c.id = j.customer_id
+     WHERE j.assigned_staff_id = $1
+       AND j.status = 'in_progress'
+       AND ($2::text IS NULL OR j.id::text <> $2::text)
+     ORDER BY j.started_at ASC NULLS LAST, j.updated_at ASC NULLS LAST
+     LIMIT 1`,
+    [staffId, excludeJobId ? String(excludeJobId) : null]
+  );
+  if (jobRes.rows[0]) {
+    const row = jobRes.rows[0];
+    return {
+      id: row.id,
+      customerName: row.customer_name || 'Customer',
+      serviceCategory: row.service_category || null,
+      source: 'special_job'
+    };
+  }
+
+  const occRes = await runner.query(
+    `SELECT wo.id, c.name AS customer_name, 'solar' AS service_category, 'solar_visit' AS source
+     FROM public.work_occurrences wo
+     JOIN public.customers c ON c.id = wo.customer_id
+     WHERE wo.assigned_staff_id = $1
+       AND wo.work_status = 'in_progress'
+       AND ($2::text IS NULL OR wo.id::text <> $2::text)
+     ORDER BY wo.updated_at ASC NULLS LAST
+     LIMIT 1`,
+    [staffId, excludeOccurrenceId ? String(excludeOccurrenceId) : null]
+  );
+  if (occRes.rows[0]) {
+    const row = occRes.rows[0];
+    return {
+      id: row.id,
+      customerName: row.customer_name || 'Customer',
+      serviceCategory: 'solar',
+      source: 'solar_visit'
+    };
+  }
+
+  return null;
+}
+
 module.exports = {
   NON_DCC_CATEGORIES,
   JOB_STATUSES,
@@ -576,6 +625,7 @@ module.exports = {
   findByCustomerId,
   findByBookingId,
   findDispatchedForStaff,
+  findActiveInProgressForStaff,
   createJob,
   assignStaff,
   enrollJob,

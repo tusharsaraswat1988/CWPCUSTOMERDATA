@@ -420,12 +420,13 @@ export function QuickUpdatePlanModal({
 
   const activeBookings = bookings.filter((b) => String(b.status || '').toLowerCase() === 'active');
   const activeContracts = contracts.filter((c) => String(c.status || '').toLowerCase() === 'active');
+  const hasActivePlan = activeBookings.length > 0 || activeContracts.length > 0;
 
   return (
     <Dialog
       open={open}
       onClose={onClose}
-      title="Update Customer Plan"
+      title={hasActivePlan ? 'Update Customer Plan' : 'Add Plan / Package'}
       subtitle={customer ? `Customer: ${customer.name || customer.customerName || ''}` : ''}
       size="lg"
       footer={
@@ -433,14 +434,14 @@ export function QuickUpdatePlanModal({
           <Button type="button" variant="secondary" onClick={onClose}>
             Close
           </Button>
-          {onOpenContracts && (
+          {onOpenContracts && contracts.length > 0 && (
             <Button type="button" variant="secondary" icon="assignment" onClick={() => { onClose?.(); onOpenContracts(); }}>
               Manage Contracts
             </Button>
           )}
           {onStartNewPackage && (
             <Button type="button" variant="primary" icon="add_card" onClick={() => { onClose?.(); onStartNewPackage(); }}>
-              Assign / Upgrade Package
+              {hasActivePlan ? 'Upgrade / Add Package' : 'Sell New Package'}
             </Button>
           )}
         </>

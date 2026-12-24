@@ -831,6 +831,21 @@ async function startSpecialJob(jobId, payload = {}, { actor = 'staff', isStaff =
     throw createHttpError(`Job must be enrolled before starting (current status: '${existingJob.status}')`, 409, 'INVALID_STATE');
   }
 
+  const assignedStaffForGuard = existingJob.assigned_staff_id || staffId || null;
+  if (assignedStaffForGuard && typeof r.serviceJobs.findActiveInProgressForStaff === 'function') {
+    const activeOpen = await r.serviceJobs.findActiveInProgressForStaff(assignedStaffForGuard, { excludeJobId: jobId });
+    if (activeOpen) {
+      const custName = activeOpen.customerName || 'Customer';
+      const activeErr = createHttpError(
+        `First close your previous job of ${custName}`,
+        409,
+        'ACTIVE_JOB_ALREADY_OPEN'
+      );
+      activeErr.details = { activeJob: activeOpen };
+      throw activeErr;
+    }
+  }
+
   let beforePhotoUrls = [];
   try {
     beforePhotoUrls = await uploadListFn(payload, payload.beforePhotoUrls, 2);

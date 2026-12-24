@@ -507,7 +507,7 @@ export default function CustomersPage() {
                 </span>
               </div>
             )}
-            {canBook && (
+            {canBook && Number(c.assetCount ?? ((Number(c.vehicleCount) || 0) + (Number(c.solarCount) || 0))) > 0 && (
               <div className="relative group">
                 <button
                   type="button"

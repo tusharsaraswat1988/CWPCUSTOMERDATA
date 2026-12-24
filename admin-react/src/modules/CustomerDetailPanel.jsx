@@ -254,6 +254,25 @@ export function CustomerDetailPanel({
     () => contracts.filter((c) => String(c.status || '').toLowerCase() === 'active'),
     [contracts]
   );
+
+  const openServiceJobs = useMemo(
+    () =>
+      serviceJobs.filter((j) =>
+        ['pending', 'requested', 'booked', 'assigned', 'scheduled', 'enrolled', 'in_progress'].includes(
+          String(j.status || '').toLowerCase()
+        )
+      ),
+    [serviceJobs]
+  );
+
+  const hasAddress = addresses.length > 0;
+  const totalAssets = vehicles.length + solars.length;
+  const hasAsset = totalAssets > 0;
+  const hasActivePlan = activeBookings.length > 0 || activeContracts.length > 0;
+  const canShowAssignJob = canBook && hasAddress && hasAsset;
+  const canShowLogService = (canBook || canWrite) && openServiceJobs.length > 0;
+  const canShowPlanAction = (canBook || canViewContracts) && hasAddress && hasAsset;
+  const hasSetupGap = !hasAddress || !hasAsset;
   const activeCategories = useMemo(() => {
     const set = new Set();
     if (customerSummary?.serviceCategory && customerSummary.serviceCategory !== 'None') {
@@ -609,49 +628,105 @@ export function CustomerDetailPanel({
           </div>
         </div>
 
-        {/* Section G: Four Persistent Operational Quick Actions */}
-        <div className="grid grid-cols-2 gap-1.5">
-          <Button
-            size="sm"
-            variant="primary"
-            icon="event_available"
-            disabled={!canBook}
-            onClick={() => onAssignJob?.(customerSummary || customer)}
-            className="justify-center text-xs px-2.5 whitespace-nowrap"
-          >
-            Assign Job
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            icon="task_alt"
-            disabled={!canBook && !canWrite}
-            onClick={() => setLogModalOpen(true)}
-            className="justify-center text-xs px-2.5 whitespace-nowrap"
-          >
-            Log Service
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            icon="directions_car"
-            disabled={!canWrite}
-            onClick={() => setVehModal({ open: true, editing: null })}
-            className="justify-center text-xs px-2.5 whitespace-nowrap"
-          >
-            Add Vehicle
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            icon="loyalty"
-            disabled={!canBook && !canViewContracts}
-            onClick={() => setPlanModalOpen(true)}
-            className="justify-center text-xs px-2.5 whitespace-nowrap"
-          >
-            Update Plan
-          </Button>
-        </div>
+        {/* Section G: Context-Aware Operational Quick Actions (never show actions whose prerequisites don't exist) */}
+        {loading && !profile ? null : (
+          <div className="space-y-1.5">
+            {hasSetupGap && canWrite && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 text-[11px] text-amber-950 flex items-center gap-1.5">
+                <AppIcon name="info" size={14} className="text-amber-700 shrink-0" />
+                <span>
+                  {!hasAddress
+                    ? 'Add a service location first before registering vehicles or creating bookings.'
+                    : 'No vehicle or solar site registered yet — add an asset before assigning jobs or selling a plan.'}
+                </span>
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-1.5">
+              {!hasAddress && canWrite ? (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  icon="add_location_alt"
+                  onClick={openAddLocation}
+                  className="justify-center text-xs px-2.5 whitespace-nowrap col-span-2"
+                >
+                  Add Service Location
+                </Button>
+              ) : null}
+
+              {hasAddress && !hasAsset && canWrite ? (
+                <>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    icon="directions_car"
+                    onClick={() => setVehModal({ open: true, editing: null })}
+                    className="justify-center text-xs px-2.5 whitespace-nowrap"
+                  >
+                    Add Vehicle
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    icon="solar_power"
+                    onClick={openAddSolar}
+                    className="justify-center text-xs px-2.5 whitespace-nowrap"
+                  >
+                    Add Solar Site
+                  </Button>
+                </>
+              ) : null}
+
+              {canShowAssignJob ? (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  icon="event_available"
+                  onClick={() => onAssignJob?.(customerSummary || customer)}
+                  className="justify-center text-xs px-2.5 whitespace-nowrap"
+                >
+                  Assign Job
+                </Button>
+              ) : null}
+
+              {canShowLogService ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon="task_alt"
+                  onClick={() => setLogModalOpen(true)}
+                  className="justify-center text-xs px-2.5 whitespace-nowrap"
+                >
+                  Log Service ({openServiceJobs.length})
+                </Button>
+              ) : null}
+
+              {hasAddress && hasAsset && canWrite ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon="directions_car"
+                  onClick={() => setVehModal({ open: true, editing: null })}
+                  className="justify-center text-xs px-2.5 whitespace-nowrap"
+                >
+                  Add Vehicle
+                </Button>
+              ) : null}
+
+              {canShowPlanAction ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon="loyalty"
+                  onClick={() => setPlanModalOpen(true)}
+                  className="justify-center text-xs px-2.5 whitespace-nowrap"
+                >
+                  {hasActivePlan ? 'Update Plan' : 'Add Plan'}
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Tabs */}
@@ -709,7 +784,7 @@ export function CustomerDetailPanel({
                     <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                       Registered Vehicles ({vehicles.length})
                     </h3>
-                    {canWrite && (
+                    {canWrite && hasAddress && (
                       <Button size="sm" variant="ghost" icon="add" onClick={() => setVehModal({ open: true, editing: null })}>
                         Add Vehicle
                       </Button>
@@ -808,8 +883,8 @@ export function CustomerDetailPanel({
                       <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                         Solar Assets ({solars.length})
                       </h3>
-                      {canWrite && (
-                        <Button size="sm" variant="ghost" icon="solar_power" onClick={openAddSolar} disabled={addresses.length === 0}>
+                      {canWrite && hasAddress && (
+                        <Button size="sm" variant="ghost" icon="solar_power" onClick={openAddSolar}>
                           Add Solar Site
                         </Button>
                       )}
@@ -1027,11 +1102,11 @@ export function CustomerDetailPanel({
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="text-xs font-semibold text-slate-800">Active Plans &amp; Credits</h3>
-                  {canBook && (
+                  {canShowPlanAction ? (
                     <Button size="sm" variant="primary" icon="add_card" onClick={() => setPlanModalOpen(true)}>
-                      Update Plan
+                      {hasActivePlan ? 'Update Plan' : 'Add Plan'}
                     </Button>
-                  )}
+                  ) : null}
                 </div>
                 {entitlementData.loading ? (
                   <p className="text-xs text-slate-500">Loading plans...</p>
