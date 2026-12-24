@@ -23,7 +23,6 @@ import {
   formatIndianPhone,
   getCustomerStatusMeta,
   getTelHref,
-  getWhatsAppHref,
 } from '../lib/customerDisplay';
 import { CustomerArchiveDialog } from './CustomerArchiveDialog';
 import { CustomerFormDialog } from './CustomerFormDialog';
@@ -469,63 +468,63 @@ export default function CustomersPage() {
       key: 'actions',
       label: 'Actions',
       render: (c) => {
-        const raw = c.customerNumber || c.phone || '';
-        const telHref = getTelHref(raw);
-        const waHref = getWhatsAppHref(raw);
+        const custName = c.customerName || c.name || 'customer';
         return (
-          <div className="flex items-center gap-0.5 whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-            <button
-              type="button"
-              title="View details"
-              aria-label={`View ${c.customerName || c.name}`}
-              onClick={() => { setPanelInitialTab('overview'); setSelectedCustomer(c); }}
-              className="h-7 w-7 rounded inline-flex items-center justify-center text-slate-600 hover:bg-slate-100 hover:text-blue-700 cursor-pointer"
-            >
-              <AppIcon name="visibility" size={16} />
-            </button>
-            {canWrite && (
+          <div className="flex items-center gap-1 whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+            <div className="relative group">
               <button
                 type="button"
-                title="Edit customer"
-                aria-label={`Edit ${c.customerName || c.name}`}
-                onClick={() => setFormDialog({ open: true, mode: 'edit', customer: c })}
-                className="h-7 w-7 rounded inline-flex items-center justify-center text-slate-600 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                title="View customer details"
+                aria-label={`View details for ${custName}`}
+                onClick={() => { setPanelInitialTab('overview'); setSelectedCustomer(c); }}
+                className="h-7 w-7 rounded inline-flex items-center justify-center text-slate-600 hover:bg-slate-100 hover:text-blue-700 cursor-pointer"
               >
-                <AppIcon name="edit" size={16} />
+                <AppIcon name="visibility" size={16} />
               </button>
-            )}
-            {telHref && (
-              <a
-                href={telHref}
-                title="Call customer"
-                aria-label={`Call ${c.customerName || c.name}`}
-                className="h-7 w-7 rounded inline-flex items-center justify-center text-slate-600 hover:bg-blue-50 hover:text-blue-700"
+              <span
+                role="tooltip"
+                className="pointer-events-none opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150 absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 z-30 rounded bg-slate-900 px-2 py-1 text-[11px] font-medium text-white shadow-sm whitespace-nowrap"
               >
-                <AppIcon name="call" size={15} />
-              </a>
-            )}
-            {waHref && (
-              <a
-                href={waHref}
-                target="_blank"
-                rel="noreferrer"
-                title="WhatsApp customer"
-                aria-label={`WhatsApp ${c.customerName || c.name}`}
-                className="h-7 w-7 rounded inline-flex items-center justify-center text-slate-600 hover:bg-emerald-50 hover:text-emerald-700"
-              >
-                <AppIcon name="chat" size={15} />
-              </a>
+                View Details
+              </span>
+            </div>
+            {canWrite && (
+              <div className="relative group">
+                <button
+                  type="button"
+                  title="Edit customer profile"
+                  aria-label={`Edit ${custName}`}
+                  onClick={() => setFormDialog({ open: true, mode: 'edit', customer: c })}
+                  className="h-7 w-7 rounded inline-flex items-center justify-center text-slate-600 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                >
+                  <AppIcon name="edit" size={16} />
+                </button>
+                <span
+                  role="tooltip"
+                  className="pointer-events-none opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150 absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 z-30 rounded bg-slate-900 px-2 py-1 text-[11px] font-medium text-white shadow-sm whitespace-nowrap"
+                >
+                  Edit Customer
+                </span>
+              </div>
             )}
             {canBook && (
-              <button
-                type="button"
-                title="Assign job"
-                aria-label={`Assign job for ${c.customerName || c.name}`}
-                onClick={() => openAssignJob(c)}
-                className="h-7 w-7 rounded inline-flex items-center justify-center text-slate-600 hover:bg-blue-50 hover:text-blue-700 cursor-pointer"
-              >
-                <AppIcon name="event_available" size={16} />
-              </button>
+              <div className="relative group">
+                <button
+                  type="button"
+                  title="Assign booking or schedule service"
+                  aria-label={`Assign booking for ${custName}`}
+                  onClick={() => openAssignJob(c)}
+                  className="h-7 w-7 rounded inline-flex items-center justify-center text-slate-600 hover:bg-blue-50 hover:text-blue-700 cursor-pointer"
+                >
+                  <AppIcon name="event_available" size={16} />
+                </button>
+                <span
+                  role="tooltip"
+                  className="pointer-events-none opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150 absolute bottom-full right-0 mb-1.5 z-30 rounded bg-slate-900 px-2 py-1 text-[11px] font-medium text-white shadow-sm whitespace-nowrap"
+                >
+                  Assign Booking
+                </span>
+              </div>
             )}
           </div>
         );

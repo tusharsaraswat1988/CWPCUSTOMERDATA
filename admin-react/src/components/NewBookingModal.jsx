@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useLocation } from 'wouter';
 import { AppIcon, Button, DatePicker, Dialog, Input, Select, StatusBadge, Textarea, useToast } from './ui';
 import { restRequest, formatCurrency, extractIstDate, formatIstDate } from '../lib/apiClient';
 import { formatIstDateDisplay, formatIstTime } from '../lib/dateTime';
@@ -98,6 +99,7 @@ export function NewBookingModal({
   onOpenExistingBooking = null,
 }) {
   const { hasPermission } = useAuth();
+  const [, navigate] = useLocation();
   const queryClient = useQueryClient();
   const toast = useToast();
   const canReadCustomers = hasPermission('crm.customers.read');
@@ -652,9 +654,59 @@ export function NewBookingModal({
             </button>
           </div>
 
-          <p className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
-            <strong className="text-slate-800">Already have an active package or AMC?</strong> Do not sell a duplicate package just to schedule a visit — open the active booking in <strong>Bookings</strong> and click <strong>Schedule Visit</strong>, or choose Solar → <em>Visit Against Existing AMC</em> inside the Package flow.
-          </p>
+          {(() => {
+            const activeCustBookings = (Array.isArray(profile?.bookings) ? profile.bookings : []).filter(
+              (b) => String(b.status || '').toLowerCase() === 'active'
+            );
+            const targetKey = sanitize(profile?.customer?.phone || '') || sanitize(profile?.customer?.name || '');
+            const bookingsUrl = targetKey
+              ? `/bookings?tab=list&search=${encodeURIComponent(targetKey)}`
+              : '/bookings?tab=list';
+            const hasExistingSolar = Array.isArray(profile?.solarInstallations) && profile.solarInstallations.length > 0;
+
+            return (
+              <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2.5 text-[11px] text-slate-600 space-y-2">
+                <p>
+                  <strong className="text-slate-800">Already have an active package or AMC?</strong> Do not sell a duplicate package just to schedule a visit — open the active booking in <strong>Bookings</strong> and click <strong>Schedule Visit</strong>, or choose Solar → <em>Visit Against Existing AMC</em> inside the Package flow.
+                </p>
+                {form.customerId && activeCustBookings.length > 0 ? (
+                  <p className="text-blue-800 font-medium">
+                    This customer currently has <strong>{activeCustBookings.length}</strong> active booking{activeCustBookings.length > 1 ? 's' : ''}/package{activeCustBookings.length > 1 ? 's' : ''}.
+                  </p>
+                ) : null}
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    icon="open_in_new"
+                    onClick={() => {
+                      onClose?.();
+                      navigate(bookingsUrl);
+                    }}
+                  >
+                    {form.customerId && targetKey ? 'Open Active Bookings for Customer' : 'Open Bookings to Schedule Visit'}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={hasExistingSolar ? 'tonal' : 'ghost'}
+                    icon="solar_power"
+                    onClick={() => {
+                      setFlow('package');
+                      setForm((f) => ({
+                        ...f,
+                        assetType: 'solar',
+                        solarBookingMode: 'existing_amc',
+                      }));
+                    }}
+                  >
+                    Solar: Visit Against Existing AMC
+                  </Button>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       ) : (
         <form id="new-booking-wizard-form" onSubmit={handleSubmit} className="space-y-3.5 text-sm">
