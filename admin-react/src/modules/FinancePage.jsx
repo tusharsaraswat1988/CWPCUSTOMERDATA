@@ -1870,6 +1870,18 @@ export default function FinancePage() {
             value={writeOffForm.amount}
             onChange={(e) => setWriteOffForm((f) => ({ ...f, amount: e.target.value }))}
           />
+          {writeOffTarget ? (
+            <div className="text-[11px] text-slate-600">
+              Estimated balance after write-off:{' '}
+              <strong className="text-slate-900 tabular-nums">
+                {formatCurrency(
+                  writeOffForm.amount === ''
+                    ? 0
+                    : Math.max(0, Number(writeOffTarget.outstanding_balance || 0) - Number(writeOffForm.amount || 0))
+                )}
+              </strong>
+            </div>
+          ) : null}
           <Textarea
             label="Reason (required for audit)"
             required
