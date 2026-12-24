@@ -1,7 +1,7 @@
 import React, { useRef } from 'react';
 import { AppIcon } from './AppIcon';
 
-export function Tabs({ tabs, activeId, onChange, ariaLabel = 'Sections' }) {
+export function Tabs({ tabs, activeId, onChange, ariaLabel = 'Sections', compact = false }) {
   const tabRefs = useRef([]);
 
   function handleKeyDown(e, index) {
@@ -30,7 +30,9 @@ export function Tabs({ tabs, activeId, onChange, ariaLabel = 'Sections' }) {
     <div
       role="tablist"
       aria-label={ariaLabel}
-      className="flex items-center gap-1 border-b border-slate-200 overflow-x-auto overflow-y-hidden max-w-full"
+      className={`flex items-center border-b border-slate-200 overflow-x-auto overflow-y-hidden max-w-full ${
+        compact ? 'gap-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden' : 'gap-1'
+      }`}
     >
       {tabs.map((tab, idx) => {
         const selected = tab.id === activeId;
@@ -46,17 +48,21 @@ export function Tabs({ tabs, activeId, onChange, ariaLabel = 'Sections' }) {
             tabIndex={selected ? 0 : -1}
             onKeyDown={(e) => handleKeyDown(e, idx)}
             onClick={() => onChange(tab.id)}
-            className={`relative inline-flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium whitespace-nowrap shrink-0 border-b-2 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-600 ${
+            className={`relative inline-flex items-center whitespace-nowrap shrink-0 border-b-2 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-600 ${
+              compact ? 'gap-1 px-2 py-2 text-xs font-medium' : 'gap-1.5 px-3 py-2 text-[13px] font-medium'
+            } ${
               selected
                 ? 'border-blue-600 text-slate-900'
                 : 'border-transparent text-slate-500 hover:text-slate-900 hover:border-slate-300'
             }`}
           >
-            {tab.icon && <AppIcon name={tab.icon} size={16} />}
+            {tab.icon && !compact && <AppIcon name={tab.icon} size={16} />}
             <span>{tab.label}</span>
             {tab.badge !== undefined && tab.badge !== null && (
               <span
-                className={`px-1.5 py-0.5 text-[11px] rounded tabular-nums ${
+                className={`rounded tabular-nums ${
+                  compact ? 'px-1 py-0 text-[10px]' : 'px-1.5 py-0.5 text-[11px]'
+                } ${
                   selected ? 'bg-slate-100 text-slate-900 font-semibold' : 'text-slate-500'
                 }`}
               >

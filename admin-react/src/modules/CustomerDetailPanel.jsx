@@ -535,7 +535,7 @@ export function CustomerDetailPanel({
   return (
     <div className="flex flex-col h-full bg-white rounded-xl border border-slate-200 overflow-hidden shadow-xs">
       {/* Section A: Customer Identity (Sticky Header) */}
-      <div className="border-b border-slate-200 bg-slate-50/60 px-4 py-3 space-y-2.5 shrink-0">
+      <div className="border-b border-slate-200 bg-slate-50/70 px-3.5 py-2.5 space-y-2 shrink-0">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
@@ -655,12 +655,12 @@ export function CustomerDetailPanel({
       </div>
 
       {/* Tabs */}
-      <div className="border-b border-slate-200 px-3 bg-white shrink-0 overflow-x-auto">
-        <Tabs tabs={tabs} activeId={activeTab} onChange={setActiveTab} ariaLabel="Customer detail tabs" />
+      <div className="bg-white px-2.5 shrink-0">
+        <Tabs tabs={tabs} activeId={activeTab} onChange={setActiveTab} ariaLabel="Customer detail tabs" compact />
       </div>
 
-      {/* Body */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+      {/* Body (Scrolls independently inside the pinned panel) */}
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 space-y-3.5">
         {loading && !profile ? (
           <div className="py-10 text-center text-xs text-slate-500">Loading customer details...</div>
         ) : error && !profile ? (

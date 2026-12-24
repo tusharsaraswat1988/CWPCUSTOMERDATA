@@ -766,11 +766,11 @@ export default function CustomersPage() {
           </div>
         </div>
 
-        {/* Right: Persistent Contextual Customer Detail Panel (Desktop only — single mounted instance) */}
+        {/* Right: Viewport-pinned Contextual Customer Detail Panel (Desktop only — never slides behind h-14 topbar) */}
         {selectedCustomer && isDesktopSplit && (
           <aside
             aria-label="Customer Detail Panel"
-            className="lg:col-span-5 lg:sticky lg:top-4 lg:h-[calc(100vh-8rem)]"
+            className="lg:col-span-5 lg:sticky lg:top-[68px] lg:self-start lg:h-[calc(100dvh-84px)] lg:max-h-[calc(100dvh-84px)]"
           >
             <CustomerDetailPanel
               customerSummary={selectedCustomer}
