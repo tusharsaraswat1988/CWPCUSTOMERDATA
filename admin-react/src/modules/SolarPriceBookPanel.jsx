@@ -77,9 +77,19 @@ function formatPricingModelBadge(cfg) {
   return 'Fixed Rate / Panel';
 }
 
-function mapVersionToForm(version, fallbackKind) {
+function inferDefaultPlanType(fallbackKind, itemName = '', validityDays = 0) {
+  if (fallbackKind === 'services') return 'one_time';
+  const name = String(itemName || '');
+  const days = Number(validityDays || 0);
+  if (/12[\s-]*month|annual|year|12m/i.test(name) || days >= 300) return '12_month';
+  if (/6[\s-]*month|half[\s-]*year|6m/i.test(name) || (days >= 150 && days < 300)) return '6_month';
+  if (/one[\s-]*time/i.test(name)) return 'one_time';
+  return 'custom';
+}
+
+function mapVersionToForm(version, fallbackKind, itemName = '') {
   const cfg = getPlanConfig(version);
-  const defaultType = fallbackKind === 'services' ? 'one_time' : '6_month';
+  const defaultType = inferDefaultPlanType(fallbackKind, itemName, cfg.validity_days ?? version?.validity_days);
   const planType = cfg.plan_type || defaultType;
   const defaults = PLAN_TYPE_DEFAULTS[planType] || PLAN_TYPE_DEFAULTS.custom || {};
   const pricingModel =
@@ -315,7 +325,7 @@ export default function SolarPriceBookPanel({
   // Opens the edit modal for an existing draft version
   const openEditDraft = async (item, draftVersion, sourceSlabsOverride = null, sourceVersionOverride = null) => {
     const verForForm = sourceVersionOverride || draftVersion;
-    setPlanForm(mapVersionToForm(verForForm, item.kind));
+    setPlanForm(mapVersionToForm(verForForm, item.kind, item.name));
     setShowAdvanced(false);
     setShowValidation(false);
     setEditorTarget({
