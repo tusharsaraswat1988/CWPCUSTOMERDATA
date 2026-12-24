@@ -119,8 +119,8 @@ async function processCompletionBatch({ staffCodeOrId, completions = [], clientI
           const existingAfterPhotos = Array.isArray(job.after_photos) ? job.after_photos.filter(Boolean) : [];
           const finalAfterPhotos = [...new Set([...existingAfterPhotos, ...uploadedPhotoUrls])].slice(0, 2);
           const jobCat = String(job.service_category || '').trim().toLowerCase();
-          if ((jobCat === 'car_wash' || jobCat === 'car_washing') && finalAfterPhotos.length < 2) {
-            throw new Error('Two after-service photos are required to complete a car wash job.');
+          if ((jobCat === 'car_wash' || jobCat === 'car_washing') && finalAfterPhotos.length < 1) {
+            throw new Error('At least one after-service photo is required to complete the job.');
           }
           const completed = await repos.serviceJobs.completeJob(item.jobId, {
             afterPhotos: finalAfterPhotos,

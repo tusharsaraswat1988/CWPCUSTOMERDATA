@@ -448,7 +448,7 @@ export default function JobsPage() {
     setSpecialCompleteTarget(job);
     setSpecialPhoto(null);
     setSpecialPhoto2(null);
-    setShowSecondSpecialPhoto(isCarWashJob(job));
+    setShowSecondSpecialPhoto(false);
     setSpecialPhotoProcessing(false);
     setSpecialPhoto2Processing(false);
     setSpecialNotes('');
@@ -738,11 +738,6 @@ export default function JobsPage() {
     }
     if (specialPhotoProcessing || specialPhoto2Processing) {
       setSpecialFormError(t('jobs.photoOptimizingErr'));
-      return;
-    }
-    const requiresTwoAfter = isCarWashJob(specialCompleteTarget);
-    if (requiresTwoAfter && (!specialPhoto?.base64 || !specialPhoto2?.base64)) {
-      setSpecialFormError(t('jobs.carWashTwoAfterErr'));
       return;
     }
     if (!specialPhoto?.base64) {
@@ -1703,7 +1698,7 @@ export default function JobsPage() {
       >
         <form id="special-complete-form" onSubmit={submitSpecialCompletion} className="space-y-4">
           <PhotoCaptureField
-            label={isCarWashJob(specialCompleteTarget) ? t('jobs.afterPhoto1RequiredLabel') : t('jobs.afterPhotoLabel')}
+            label={t('jobs.afterPhotoLabel')}
             required
             captureMode="environment"
             photo={specialPhoto}
@@ -1715,10 +1710,9 @@ export default function JobsPage() {
             emptyHint={t('jobs.afterPhotoHint')}
           />
 
-          {isCarWashJob(specialCompleteTarget) || showSecondSpecialPhoto ? (
+          {showSecondSpecialPhoto ? (
             <PhotoCaptureField
-              label={isCarWashJob(specialCompleteTarget) ? t('jobs.afterPhoto2RequiredLabel') : t('jobs.secondPhotoLabel')}
-              required={isCarWashJob(specialCompleteTarget)}
+              label={t('jobs.secondPhotoLabel')}
               captureMode="environment"
               photo={specialPhoto2}
               onChange={(next) => {

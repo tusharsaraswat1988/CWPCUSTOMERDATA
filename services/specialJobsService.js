@@ -994,13 +994,8 @@ async function completeSpecialJob(jobId, payload = {}, { actor = 'staff', isStaf
   }
   const existingAfterPhotos = Array.isArray(existingJob.after_photos) ? existingJob.after_photos.filter(Boolean) : [];
   afterPhotoUrls = [...new Set([...existingAfterPhotos, ...afterPhotoUrls])].slice(0, 2);
-  const jobCatComplete = String(existingJob.service_category || existingJob.service_category_id || '').trim().toLowerCase();
-  const isCarWashComplete = jobCatComplete === 'car_wash' || jobCatComplete === 'car_washing';
-  if (isCarWashComplete && !isAdminManual && afterPhotoUrls.length < 2) {
-    throw createHttpError('Two after-service photos are required to complete a car wash job.', 400, 'PHOTO_REQUIRED');
-  }
   if (afterPhotoUrls.length === 0 && !isAdminManual) {
-    throw createHttpError('At least one after-photo is required to complete the job.', 400, 'PHOTO_REQUIRED');
+    throw createHttpError('At least one after-service photo is required to complete the job.', 400, 'PHOTO_REQUIRED');
   }
 
   const completedAt = payload.completedAt || payload.completedAtDevice || new Date().toISOString();
