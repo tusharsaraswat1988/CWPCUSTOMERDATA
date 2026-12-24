@@ -52,6 +52,7 @@ const CATEGORY_LABELS = {
 };
 
 const STAGE_LABELS = {
+  open: 'Open',
   new: 'New',
   contacted: 'Contacted',
   quoted: 'Quoted',
@@ -60,6 +61,39 @@ const STAGE_LABELS = {
   lost: 'Lost',
   converted: 'Converted',
 };
+
+function toTitleCase(str) {
+  return String(str || '')
+    .trim()
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function getIstDateKey(value) {
+  if (!value) return '';
+  const dt = new Date(value);
+  if (Number.isNaN(dt.getTime())) return '';
+  return dt.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+}
+
+function formatShortDate(value) {
+  if (!value) return '—';
+  const dt = new Date(value);
+  if (Number.isNaN(dt.getTime())) return '—';
+  return dt.toLocaleDateString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+function formatInrAmount(amount) {
+  if (amount === null || amount === undefined || amount === '') return null;
+  const num = Number(amount);
+  if (!Number.isFinite(num)) return null;
+  return `₹${num.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+}
 
 const LEAD_SOURCE_OPTIONS = [
   { value: '', label: '— Select Source —' },
@@ -128,6 +162,10 @@ export default function LeadsPage() {
 
   const [search, setSearch] = useState('');
   const [stageFilter, setStageFilter] = useState('all');
+  const [sourceFilter, setSourceFilter] = useState('all');
+  const [dateFilter, setDateFilter] = useState('all');
+  const [customDateFrom, setCustomDateFrom] = useState('');
+  const [customDateTo, setCustomDateTo] = useState('');
   const [formOpen, setFormOpen] = useState(false);
   const [formState, setFormState] = useState(EMPTY_LEAD);
   const [formErrors, setFormErrors] = useState({});
@@ -146,15 +184,40 @@ export default function LeadsPage() {
 
   const filteredLeads = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const todayKey = getIstDateKey(new Date());
+    const daysAgoKey = (days) => {
+      const d = new Date();
+      d.setDate(d.getDate() - days);
+      return getIstDateKey(d);
+    };
+
     return leads.filter((l) => {
-      const stage = String(l.stage || l.leadStatus || 'new').toLowerCase();
-      if (stageFilter !== 'all' && stage !== stageFilter) return false;
+      const rawStage = String(l.stage || l.leadStatus || 'new').toLowerCase();
+      const normalizedStage = rawStage === 'open' ? 'new' : rawStage;
+      if (stageFilter !== 'all' && normalizedStage !== stageFilter && rawStage !== stageFilter) return false;
+
+      const src = String(l.leadSource || l.lead_source || '').toLowerCase();
+      if (sourceFilter === 'unspecified' && src) return false;
+      if (sourceFilter !== 'all' && sourceFilter !== 'unspecified' && src !== sourceFilter) return false;
+
+      if (dateFilter !== 'all') {
+        const createdKey = getIstDateKey(l.createdAt || l.created_at);
+        if (!createdKey) return false;
+        if (dateFilter === 'today' && createdKey !== todayKey) return false;
+        if (dateFilter === '7d' && createdKey < daysAgoKey(6)) return false;
+        if (dateFilter === '30d' && createdKey < daysAgoKey(29)) return false;
+        if (dateFilter === 'custom') {
+          if (customDateFrom && createdKey < customDateFrom) return false;
+          if (customDateTo && createdKey > customDateTo) return false;
+        }
+      }
+
       if (!q) return true;
-      return `${l.name || l.customerName || ''} ${l.phone || l.customerNumber || ''} ${l.address || ''}`
+      return `${l.name || l.customerName || ''} ${l.phone || l.customerNumber || ''} ${l.address || ''} ${l.referrerNameSnapshot || l.referrer_name_snapshot || ''} ${l.otherSourceName || l.other_source_name || ''}`
         .toLowerCase()
         .includes(q);
     });
-  }, [leads, search, stageFilter]);
+  }, [leads, search, stageFilter, sourceFilter, dateFilter, customDateFrom, customDateTo]);
 
   const saveLeadMutation = useMutation({
     mutationFn: async (data) => {
@@ -339,38 +402,77 @@ export default function LeadsPage() {
       key: 'name',
       label: 'Lead',
       sortable: true,
+      render: (r) => (
+        <div>
+          <div className="font-semibold text-slate-900">{r.name || r.customerName || 'Unnamed'}</div>
+          <div className="text-xs text-slate-500 mt-0.5">{r.phone || r.customerNumber || '—'}</div>
+        </div>
+      ),
+    },
+    {
+      key: 'serviceCategory',
+      label: 'Interest',
       render: (r) => {
-        const src = String(r.leadSource || r.lead_source || '').toLowerCase();
-        const otherName = r.otherSourceName || r.other_source_name || '';
-        const srcLabel = src === 'other' && otherName ? otherName : (LEAD_SOURCE_LABELS[src] || '');
+        const normCat = normalizeLeadCategory(r.serviceCategory || r.interestedService);
+        const catLabel = CATEGORY_LABELS[normCat] || toTitleCase(r.serviceCategory || 'Daily Car Cleaning');
         return (
           <div>
-            <div className="font-semibold text-slate-900">{r.name || r.customerName || 'Unnamed'}</div>
-            <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
-              <span className="text-xs text-slate-500">{r.phone || r.customerNumber || '—'}</span>
-              {srcLabel && (
-                <StatusBadge
-                  label={srcLabel}
-                  tone={src === 'reference' ? 'info' : 'neutral'}
-                  className="text-[11px] px-2 py-0"
-                />
-              )}
+            <div className="text-xs font-semibold text-slate-800">{catLabel}</div>
+            <div className="text-xs text-slate-500 truncate max-w-[200px]">
+              {r.vehicle || (r.panelCount ? `${r.panelCount} panels` : '') || r.address || '—'}
             </div>
           </div>
         );
       },
     },
     {
-      key: 'serviceCategory',
-      label: 'Interest',
+      key: 'leadSource',
+      label: 'Source',
       render: (r) => {
-        const cat = String(r.serviceCategory || 'dcc').toLowerCase();
+        const src = String(r.leadSource || r.lead_source || '').toLowerCase();
+        const otherName = r.otherSourceName || r.other_source_name || '';
+        const refName = r.referrerNameSnapshot || r.referrer_name_snapshot || '';
+        const srcLabel = src === 'other' && otherName
+          ? toTitleCase(otherName)
+          : (LEAD_SOURCE_LABELS[src] || (src ? toTitleCase(src) : ''));
+        if (!srcLabel) {
+          return <span className="text-xs text-slate-400">—</span>;
+        }
         return (
           <div>
-            <div className="text-xs font-semibold text-slate-800">{CATEGORY_LABELS[cat] || cat.replace(/_/g, ' ')}</div>
-            <div className="text-xs text-slate-500 truncate max-w-[180px]">
-              {r.vehicle || (r.panelCount ? `${r.panelCount} panels` : '') || r.address || '—'}
+            <StatusBadge
+              label={srcLabel}
+              tone={src === 'reference' ? 'info' : 'neutral'}
+              className="text-[11px] px-2 py-0.5"
+            />
+            {src === 'reference' && refName && (
+              <div className="text-[11px] text-slate-500 truncate max-w-[160px] mt-0.5">
+                Ref: {refName}
+              </div>
+            )}
+          </div>
+        );
+      },
+    },
+    {
+      key: 'quotedAmount',
+      label: 'Quote & Added',
+      render: (r) => {
+        const qDiscussed = Boolean(r.quotationDiscussed ?? r.quotation_discussed);
+        const formattedAmt = formatInrAmount(r.quotedAmount ?? r.quoted_amount);
+        const createdLabel = formatShortDate(r.createdAt || r.created_at);
+        return (
+          <div>
+            <div className="text-xs font-semibold text-slate-800">
+              {formattedAmt ? (
+                <span className="text-emerald-700">{formattedAmt}</span>
+              ) : qDiscussed ? (
+                <span className="text-amber-700">Quoted</span>
+              ) : (
+                <span className="text-slate-400 font-normal">No quote</span>
+              )}
             </div>
+            <div className="text-[11px] text-slate-500 mt-0.5">{createdLabel}</div>
           </div>
         );
       },
@@ -380,22 +482,24 @@ export default function LeadsPage() {
       label: 'Stage',
       sortable: true,
       render: (r) => {
-        const st = String(r.stage || r.leadStatus || 'new').toLowerCase();
-        if (!canWriteLeads || st === 'converted') {
-          return <StatusBadge label={STAGE_LABELS[st] || st} tone={statusToneFor(st)} dot />;
+        const rawSt = String(r.stage || r.leadStatus || 'new').toLowerCase();
+        const badgeLabel = STAGE_LABELS[rawSt] || toTitleCase(rawSt);
+        const selectValue = rawSt === 'open' ? 'new' : (STAGES.includes(rawSt) ? rawSt : 'new');
+        if (!canWriteLeads || rawSt === 'converted') {
+          return <StatusBadge label={badgeLabel} tone={statusToneFor(rawSt)} dot />;
         }
         return (
           <div className="flex items-center gap-2">
-            <StatusBadge label={STAGE_LABELS[st] || st} tone={statusToneFor(st)} dot />
+            <StatusBadge label={badgeLabel} tone={statusToneFor(rawSt)} dot />
             <select
               aria-label={`Change stage for ${r.name || 'lead'}`}
-              value={st}
+              value={selectValue}
               onChange={(e) => stageMutation.mutate({ leadId: r.id, stage: e.target.value })}
               className="text-xs font-medium rounded-lg border border-slate-200 bg-white px-2 py-1 text-slate-700"
             >
               {STAGES.map((s) => (
                 <option key={s} value={s}>
-                  {STAGE_LABELS[s] || s}
+                  {STAGE_LABELS[s] || toTitleCase(s)}
                 </option>
               ))}
             </select>
@@ -448,7 +552,7 @@ export default function LeadsPage() {
         <div className="p-4 border-b border-slate-100 flex flex-wrap items-center gap-3">
           <div className="flex-1 min-w-[220px]">
             <Input
-              placeholder="Search lead name, phone, address..."
+              placeholder="Search lead name, phone, address, referrer..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               leadingIcon="search"
@@ -463,6 +567,50 @@ export default function LeadsPage() {
               ...STAGES.map((s) => ({ value: s, label: STAGE_LABELS[s] || s })),
             ]}
           />
+          <Select
+            aria-label="Filter by lead source"
+            value={sourceFilter}
+            onChange={(e) => setSourceFilter(e.target.value)}
+            options={[
+              { value: 'all', label: 'All Sources' },
+              { value: 'facebook', label: 'Facebook' },
+              { value: 'instagram', label: 'Instagram' },
+              { value: 'google', label: 'Google' },
+              { value: 'justdial', label: 'Justdial' },
+              { value: 'reference', label: 'Reference' },
+              { value: 'other', label: 'Other' },
+              { value: 'unspecified', label: 'No Source' },
+            ]}
+          />
+          <Select
+            aria-label="Filter by date"
+            value={dateFilter}
+            onChange={(e) => setDateFilter(e.target.value)}
+            options={[
+              { value: 'all', label: 'All Dates' },
+              { value: 'today', label: 'Today' },
+              { value: '7d', label: 'Last 7 Days' },
+              { value: '30d', label: 'Last 30 Days' },
+              { value: 'custom', label: 'Custom Range' },
+            ]}
+          />
+          {dateFilter === 'custom' && (
+            <div className="flex items-center gap-2">
+              <Input
+                type="date"
+                aria-label="From date"
+                value={customDateFrom}
+                onChange={(e) => setCustomDateFrom(e.target.value)}
+              />
+              <span className="text-xs text-slate-400">to</span>
+              <Input
+                type="date"
+                aria-label="To date"
+                value={customDateTo}
+                onChange={(e) => setCustomDateTo(e.target.value)}
+              />
+            </div>
+          )}
         </div>
 
         <DataTable
