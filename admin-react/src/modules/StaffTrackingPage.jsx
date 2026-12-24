@@ -166,6 +166,8 @@ export default function StaffTrackingPage() {
   const [filterCity, setFilterCity] = useState('');
   const [filterWorkStatus, setFilterWorkStatus] = useState('');
   const [selectedStaff, setSelectedStaff] = useState(null);
+  const [focusedStaffId, setFocusedStaffId] = useState(null);
+  const [focusStaff, setFocusStaff] = useState(null);
   const [showDrawerCoords, setShowDrawerCoords] = useState(false);
 
   const [routeStaffId, setRouteStaffId] = useState('');
@@ -362,9 +364,11 @@ export default function StaffTrackingPage() {
               <TrackingMap
                 {...mapSharedProps}
                 staffMarkers={staffList}
-                selectedStaffId={selectedStaff?.staffId}
+                selectedStaffId={focusedStaffId || selectedStaff?.staffId}
                 centerTarget={mapCenter}
+                focusStaff={focusStaff}
                 onSelectStaff={(st) => {
+                  setFocusedStaffId(st.staffId);
                   setSelectedStaff(st);
                   setShowDrawerCoords(false);
                 }}
@@ -374,7 +378,7 @@ export default function StaffTrackingPage() {
 
             <Card
               title={`Staff (${staffList.length})`}
-              subtitle="Hover a pin for job details · Click to open profile"
+              subtitle="Click staff to locate on map · Use Details for full view"
             >
               <div className="space-y-2 max-h-[470px] overflow-y-auto pr-1">
                 {liveQuery.isLoading && (
@@ -384,24 +388,41 @@ export default function StaffTrackingPage() {
                   <p className="text-xs text-slate-500">No staff match the selected filters.</p>
                 )}
                 {staffList.map((st) => {
+                  const hasCoords = st.latitude != null && st.longitude != null && Number.isFinite(Number(st.latitude)) && Number.isFinite(Number(st.longitude));
                   const jobSummary = st.jobDataUnavailable
                     ? 'Job Details Unavailable'
                     : st.currentJob
                       ? `${st.currentJob.customerName || st.currentJob.serviceName}`
                       : 'No Job Assigned';
+                  const isFocused = (focusedStaffId || selectedStaff?.staffId) === st.staffId;
                   return (
-                    <button
+                    <div
                       key={st.staffId}
-                      type="button"
+                      role="button"
+                      tabIndex={0}
                       onClick={() => {
-                        setSelectedStaff(st);
-                        setShowDrawerCoords(false);
-                        if (st.latitude != null && st.longitude != null && Number.isFinite(Number(st.latitude))) {
-                          setMapCenter({ lat: Number(st.latitude), lng: Number(st.longitude), zoom: 15 });
+                        setFocusedStaffId(st.staffId);
+                        if (hasCoords) {
+                          setFocusStaff({ ...st, _focusAt: Date.now() });
+                        } else {
+                          setFocusStaff(null);
+                          toast.warning(`No GPS location recorded for ${st.name} yet.`);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setFocusedStaffId(st.staffId);
+                          if (hasCoords) {
+                            setFocusStaff({ ...st, _focusAt: Date.now() });
+                          } else {
+                            setFocusStaff(null);
+                            toast.warning(`No GPS location recorded for ${st.name} yet.`);
+                          }
                         }
                       }}
                       className={`w-full text-left p-2.5 rounded-lg border transition-colors cursor-pointer ${
-                        selectedStaff?.staffId === st.staffId
+                        isFocused
                           ? 'border-blue-600 bg-blue-50/70'
                           : 'border-slate-200 hover:bg-slate-50'
                       }`}
@@ -419,7 +440,30 @@ export default function StaffTrackingPage() {
                           {st.lastSeenAt ? formatTimeOnly(st.lastSeenAt) : '—'}
                         </span>
                       </div>
-                    </button>
+                      <div className="mt-2 flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100">
+                        {!hasCoords && st.workStatus !== 'location_unavailable' ? (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-medium">
+                            No GPS
+                          </span>
+                        ) : (
+                          <span className="text-[10px] text-slate-400">
+                            {hasCoords ? (st.locationSource && st.locationSource !== 'tracking_current' ? `Last GPS: ${st.locationSource.replace(/_/g, ' ')}` : 'Click to locate') : 'No GPS yet'}
+                          </span>
+                        )}
+                        <Button
+                          size="xs"
+                          variant="secondary"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setFocusedStaffId(st.staffId);
+                            setSelectedStaff(st);
+                            setShowDrawerCoords(false);
+                          }}
+                        >
+                          Details
+                        </Button>
+                      </div>
+                    </div>
                   );
                 })}
               </div>
@@ -594,6 +638,9 @@ export default function StaffTrackingPage() {
               <WorkStatusBadge status={selectedStaff.workStatus} label={selectedStaff.workStatusLabel} />
               <span className="text-slate-500">
                 Last updated: {selectedStaff.lastSeenAt ? formatIstDateTime(selectedStaff.lastSeenAt) : 'Not available'}
+                {selectedStaff.locationSource && selectedStaff.locationSource !== 'tracking_current'
+                  ? ` (${selectedStaff.locationSource.replace(/_/g, ' ')})`
+                  : ''}
               </span>
             </div>
 

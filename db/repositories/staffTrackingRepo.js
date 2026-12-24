@@ -941,6 +941,84 @@ async function getCurrentTrackingSummary(date = null, client = null) {
     [targetDate]
   );
 
+  // 6. Fallback actual-device-GPS lookup for staff with no valid coords in staff_tracking_current.
+  //    Strictly uses ACTUAL recorded device GPS (dcc_daily_jobs, service_jobs, staff_attendance_logs)
+  //    — NEVER customer address coordinates.
+  const staffMissingCoordsIds = staffRes.rows
+    .filter((r) => !isValidCoordinate(r.latitude, r.longitude))
+    .map((r) => r.staff_id);
+  const fallbackLocByStaff = {};
+  if (staffMissingCoordsIds.length > 0) {
+    const considerFallback = (staffId, lat, lng, accuracy, seenAt, source) => {
+      if (!staffId || !isValidCoordinate(lat, lng) || !seenAt) return;
+      const ms = new Date(seenAt).getTime();
+      if (!Number.isFinite(ms)) return;
+      const prev = fallbackLocByStaff[staffId];
+      if (!prev || ms > prev.ms) {
+        fallbackLocByStaff[staffId] = {
+          latitude: parseFloat(lat),
+          longitude: parseFloat(lng),
+          accuracy: accuracy !== null && accuracy !== undefined && Number.isFinite(Number(accuracy)) ? parseFloat(accuracy) : null,
+          lastSeenAt: seenAt,
+          source,
+          ms,
+        };
+      }
+    };
+
+    const [dccFallback, sjFallback, attFallback] = await Promise.all([
+      runner.query(
+        `SELECT DISTINCT ON (COALESCE(dj.actual_staff_id, dj.assigned_staff_id))
+                COALESCE(dj.actual_staff_id, dj.assigned_staff_id) AS staff_id,
+                dj.gps_lat, dj.gps_lng, dj.gps_accuracy, dj.completed_at
+         FROM public.dcc_daily_jobs dj
+         WHERE COALESCE(dj.actual_staff_id, dj.assigned_staff_id) = ANY($1::uuid[])
+           AND dj.job_date = $2::date
+           AND dj.gps_lat IS NOT NULL AND dj.gps_lng IS NOT NULL
+         ORDER BY COALESCE(dj.actual_staff_id, dj.assigned_staff_id), dj.completed_at DESC NULLS LAST`,
+        [staffMissingCoordsIds, targetDate]
+      ).catch(() => ({ rows: [] })),
+      runner.query(
+        `SELECT j.assigned_staff_id AS staff_id,
+                j.start_gps_lat, j.start_gps_lng, j.start_gps_accuracy, j.started_at,
+                j.complete_gps_lat, j.complete_gps_lng, j.complete_gps_accuracy, j.completed_at
+         FROM public.service_jobs j
+         WHERE j.assigned_staff_id = ANY($1::uuid[])
+           AND j.scheduled_date = $2::date
+           AND (
+             (j.complete_gps_lat IS NOT NULL AND j.complete_gps_lng IS NOT NULL)
+             OR (j.start_gps_lat IS NOT NULL AND j.start_gps_lng IS NOT NULL)
+           )`,
+        [staffMissingCoordsIds, targetDate]
+      ).catch(() => ({ rows: [] })),
+      runner.query(
+        `SELECT a.staff_id,
+                a.checkin_lat, a.checkin_lng, a.checkin_accuracy_m, a.checkin_at,
+                a.checkout_lat, a.checkout_lng, a.checkout_accuracy_m, a.checkout_at
+         FROM public.staff_attendance_logs a
+         WHERE a.staff_id = ANY($1::uuid[])
+           AND a.attendance_date = $2::date
+           AND (
+             (a.checkout_lat IS NOT NULL AND a.checkout_lng IS NOT NULL)
+             OR (a.checkin_lat IS NOT NULL AND a.checkin_lng IS NOT NULL)
+           )`,
+        [staffMissingCoordsIds, targetDate]
+      ).catch(() => ({ rows: [] })),
+    ]);
+
+    for (const r of dccFallback.rows) {
+      considerFallback(r.staff_id, r.gps_lat, r.gps_lng, r.gps_accuracy, r.completed_at, 'dcc_completion');
+    }
+    for (const r of sjFallback.rows) {
+      considerFallback(r.staff_id, r.complete_gps_lat, r.complete_gps_lng, r.complete_gps_accuracy, r.completed_at, 'job_completion');
+      considerFallback(r.staff_id, r.start_gps_lat, r.start_gps_lng, r.start_gps_accuracy, r.started_at, 'job_start');
+    }
+    for (const r of attFallback.rows) {
+      considerFallback(r.staff_id, r.checkout_lat, r.checkout_lng, r.checkout_accuracy_m, r.checkout_at, 'check_out');
+      considerFallback(r.staff_id, r.checkin_lat, r.checkin_lng, r.checkin_accuracy_m, r.checkin_at, 'check_in');
+    }
+  }
+
   const eventsByStaff = {};
   for (const ev of eventsRes.rows) {
     if (!eventsByStaff[ev.staff_id]) eventsByStaff[ev.staff_id] = [];
@@ -968,16 +1046,25 @@ async function getCurrentTrackingSummary(date = null, client = null) {
       status = 'idle';
     }
 
-    const lat = row.latitude ? parseFloat(row.latitude) : null;
-    const lng = row.longitude ? parseFloat(row.longitude) : null;
-    const accuracy = row.accuracy !== null && row.accuracy !== undefined ? parseFloat(row.accuracy) : null;
-    const accuracyTier = row.accuracy_tier || classifyAccuracy(accuracy);
-    const freshnessTier = isValidCoordinate(lat, lng) ? classifyFreshness(row.last_seen_at) : 'unavailable';
+    const rawLat = row.latitude ? parseFloat(row.latitude) : null;
+    const rawLng = row.longitude ? parseFloat(row.longitude) : null;
+    const hasPrimaryCoords = isValidCoordinate(rawLat, rawLng);
+    const fb = !hasPrimaryCoords ? (fallbackLocByStaff[row.staff_id] || null) : null;
+
+    const lat = hasPrimaryCoords ? rawLat : (fb ? fb.latitude : null);
+    const lng = hasPrimaryCoords ? rawLng : (fb ? fb.longitude : null);
+    const effectiveLastSeenAt = hasPrimaryCoords ? row.last_seen_at : (fb ? fb.lastSeenAt : row.last_seen_at);
+    const locationSource = hasPrimaryCoords ? 'tracking_current' : (fb ? fb.source : null);
+    const accuracy = hasPrimaryCoords
+      ? (row.accuracy !== null && row.accuracy !== undefined ? parseFloat(row.accuracy) : null)
+      : (fb ? fb.accuracy : null);
+    const accuracyTier = hasPrimaryCoords ? (row.accuracy_tier || classifyAccuracy(accuracy)) : classifyAccuracy(accuracy);
+    const freshnessTier = isValidCoordinate(lat, lng) ? classifyFreshness(effectiveLastSeenAt) : 'unavailable';
 
     const staffJobs = jobsByStaff[row.staff_id] || [];
     const activeJob = staffJobs.find(j => j.status !== 'completed') || staffJobs[0] || null;
     const jobVerification = activeJob
-      ? Object.assign({}, activeJob, computeJobVerification({ latitude: lat, longitude: lng, lastSeenAt: row.last_seen_at, accuracyTier }, activeJob))
+      ? Object.assign({}, activeJob, computeJobVerification({ latitude: lat, longitude: lng, lastSeenAt: effectiveLastSeenAt, accuracyTier }, activeJob))
       : null;
 
     const locStat = locStatsByStaff[row.staff_id] || null;
@@ -1004,6 +1091,7 @@ async function getCurrentTrackingSummary(date = null, client = null) {
       photoUrl: row.photo_url,
       latitude: lat,
       longitude: lng,
+      locationSource,
       accuracy,
       accuracyTier,
       freshnessTier,
@@ -1012,7 +1100,7 @@ async function getCurrentTrackingSummary(date = null, client = null) {
       batteryLevel: row.battery_level !== null ? parseFloat(row.battery_level) : null,
       isCharging: row.is_charging,
       status,
-      lastSeenAt: row.last_seen_at,
+      lastSeenAt: effectiveLastSeenAt,
       receivedAt: row.last_received_at || null,
       lastHeartbeatAt: row.last_heartbeat_at || row.last_seen_at || null,
       deviceId: row.device_id || null,

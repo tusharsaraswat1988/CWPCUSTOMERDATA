@@ -478,6 +478,71 @@ async function run() {
     }
   });
 
+  await test('TrackingMap uses staff name initials (not ST code prefix) and supports focusStaff popup', async () => {
+    const mapSrc = fs.readFileSync(path.join(__dirname, '..', 'admin-react', 'src', 'components', 'TrackingMap.jsx'), 'utf8');
+    assert.ok(mapSrc.includes('export function getStaffPinLabel('), 'Missing getStaffPinLabel helper');
+    assert.ok(mapSrc.includes('focusStaff = null'), 'TrackingMap must accept focusStaff prop');
+    assert.ok(mapSrc.includes('LOCATION_SOURCE_LABELS'), 'TrackingMap must disclose fallback locationSource honestly');
+    assert.ok(!mapSrc.includes('String(st.staffCode || st.name || \'S\').slice(0, 4)'), 'Old ST prefix bug must be removed');
+    const pageSrc = fs.readFileSync(path.join(__dirname, '..', 'admin-react', 'src', 'modules', 'StaffTrackingPage.jsx'), 'utf8');
+    assert.ok(pageSrc.includes('setFocusStaff({ ...st, _focusAt: Date.now() })'), 'Clicking staff card must focus map popup');
+    assert.ok(pageSrc.includes('No GPS location recorded for'), 'Clicking staff without GPS must show clear toast');
+    assert.ok(pageSrc.includes('Details'), 'Staff card must have explicit Details button for drawer');
+    assert.ok(pageSrc.includes('No GPS'), 'Staff card must indicate missing GPS when work status is Job Completed');
+  });
+
+  await test('getCurrentTrackingSummary falls back to actual recorded action GPS when staff_tracking_current is empty', async () => {
+    const nowIso = new Date(Date.now() - 20 * 60000).toISOString();
+    const olderIso = new Date(Date.now() - 120 * 60000).toISOString();
+    const mockDb = createMockDb({
+      'FROM public.staff s': () => ({
+        rows: [
+          {
+            staff_id: '22222222-2222-2222-2222-222222222222',
+            staff_code: 'STF02',
+            name: 'Danish Arshi',
+            latitude: null,
+            longitude: null,
+            last_seen_at: null,
+            current_status: null,
+          },
+        ],
+      }),
+      'FROM public.dcc_daily_jobs dj': () => ({
+        rows: [
+          {
+            staff_id: '22222222-2222-2222-2222-222222222222',
+            gps_lat: 25.2912,
+            gps_lng: 82.9991,
+            gps_accuracy: 18,
+            completed_at: nowIso,
+          },
+        ],
+      }),
+      'FROM public.staff_attendance_logs a': () => ({
+        rows: [
+          {
+            staff_id: '22222222-2222-2222-2222-222222222222',
+            checkin_lat: 25.2800,
+            checkin_lng: 82.9800,
+            checkin_accuracy_m: 15,
+            checkin_at: olderIso,
+            checkout_lat: null,
+            checkout_lng: null,
+          },
+        ],
+      }),
+    });
+    const summary = await staffTrackingRepo.getCurrentTrackingSummary('2026-12-24', mockDb);
+    assert.strictEqual(summary.staff.length, 1);
+    const danish = summary.staff[0];
+    assert.strictEqual(danish.latitude, 25.2912);
+    assert.strictEqual(danish.longitude, 82.9991);
+    assert.strictEqual(danish.locationSource, 'dcc_completion');
+    assert.strictEqual(danish.lastSeenAt, nowIso);
+    assert.strictEqual(danish.freshnessTier, 'stale'); // 20 min old — NEVER falsely marked live
+  });
+
   console.log(`\nALL ${passed} STAFF TRACKING & INTELLIGENCE TESTS PASSED.`);
 }
 

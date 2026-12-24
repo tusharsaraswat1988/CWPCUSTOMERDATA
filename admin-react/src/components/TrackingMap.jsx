@@ -84,9 +84,32 @@ function isValidLatLng(lat, lng) {
   );
 }
 
+const LOCATION_SOURCE_LABELS = {
+  tracking_current: null,
+  dcc_completion: 'from DCC completion',
+  job_completion: 'from job completion',
+  job_start: 'from job start',
+  check_out: 'from check-out',
+  check_in: 'from check-in',
+};
+
+export function getStaffPinLabel(st) {
+  const name = String(st?.name || '').trim();
+  if (name) {
+    const parts = name.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+    }
+    return parts[0].slice(0, 2).toUpperCase();
+  }
+  const code = String(st?.staffCode || 'S').trim();
+  return code.length >= 2 ? code.slice(-2).toUpperCase() : code.toUpperCase();
+}
+
 function buildStaffPopupHtml(st) {
   const job = st.currentJob;
   const statusColor = WORK_STATUS_COLORS[st.workStatus] || '#64748b';
+  const sourceNote = LOCATION_SOURCE_LABELS[st.locationSource] || null;
   let jobBlock = '';
   if (st.jobDataUnavailable) {
     jobBlock = `<div style="color:#b45309;font-size:12px;margin-top:4px;">Job Details Unavailable</div>`;
@@ -111,7 +134,7 @@ function buildStaffPopupHtml(st) {
       </div>
       <div style="font-size:11px;color:#64748b;">${escapeHtml(st.staffCode || '')}</div>
       ${jobBlock}
-      <div style="margin-top:6px;font-size:11px;color:#64748b;">Last update: ${escapeHtml(formatTimeShort(st.lastSeenAt))}</div>
+      <div style="margin-top:6px;font-size:11px;color:#64748b;">Last update: ${escapeHtml(formatTimeShort(st.lastSeenAt))}${sourceNote ? ` <span style="color:#475569;">(${escapeHtml(sourceNote)})</span>` : ''}</div>
     </div>`;
 }
 
@@ -153,6 +176,7 @@ export function TrackingMap({
   stoppages = [],
   jobDestinations = [],
   centerTarget = null,
+  focusStaff = null,
   focusStoppage = null,
   selectedStaffId = null,
   onSelectStaff = null,
@@ -432,7 +456,7 @@ export function TrackingMap({
       hasPoint = true;
       const isSelected = selectedStaffId && String(selectedStaffId) === String(st.staffId);
       const fill = WORK_STATUS_COLORS[st.workStatus] || '#64748b';
-      const initials = String(st.staffCode || st.name || 'S').slice(0, 4);
+      const pinLabel = getStaffPinLabel(st);
 
       const marker = new maps.Marker({
         position: pos,
@@ -446,7 +470,7 @@ export function TrackingMap({
           strokeWeight: isSelected ? 3 : 2,
         },
         label: {
-          text: initials.slice(0, 2).toUpperCase(),
+          text: pinLabel,
           color: '#ffffff',
           fontSize: '9px',
           fontWeight: '700',
@@ -468,7 +492,7 @@ export function TrackingMap({
       overlaysRef.current.push(marker);
     }
 
-    if (hasPoint && !hasFittedRef.current && !centerTarget && !focusStoppage) {
+    if (hasPoint && !hasFittedRef.current && !centerTarget && !focusStoppage && !focusStaff) {
       map.fitBounds(bounds, 48);
       hasFittedRef.current = true;
     }
@@ -486,6 +510,22 @@ export function TrackingMap({
     map.panTo({ lat: Number(centerTarget.lat), lng: Number(centerTarget.lng) });
     if (centerTarget.zoom) map.setZoom(Number(centerTarget.zoom));
   }, [sdkState, centerTarget]);
+
+  // Focus staff marker & open info popup when a staff card is clicked in the right list
+  useEffect(() => {
+    const map = mapRef.current;
+    const maps = typeof window !== 'undefined' ? window.google?.maps : null;
+    if (sdkState !== 'ready' || !map || !maps || !focusStaff) return;
+    if (!isValidLatLng(focusStaff.latitude, focusStaff.longitude)) return;
+    const pos = { lat: Number(focusStaff.latitude), lng: Number(focusStaff.longitude) };
+    map.panTo(pos);
+    map.setZoom(16);
+    if (infoWindowRef.current) {
+      infoWindowRef.current.setContent(buildStaffPopupHtml(focusStaff));
+      infoWindowRef.current.setPosition(pos);
+      infoWindowRef.current.open({ map });
+    }
+  }, [sdkState, focusStaff]);
 
   // Focus stoppage & open popup with coordinates when Stoppage Table "Map" action is clicked
   useEffect(() => {
