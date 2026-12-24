@@ -1,4 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearch } from 'wouter';
+import { parseDrillDownSearch, updateCurrentQueryParams } from '../lib/drillDown';
 import {
   AppIcon,
   Button,
@@ -66,7 +68,38 @@ export default function CustomersPage() {
   // Modals / Drawers
   const [formDialog, setFormDialog] = useState({ open: false, mode: 'create', customer: null });
   const [profileCustomer, setProfileCustomer] = useState(null);
+  const [profileInitialTab, setProfileInitialTab] = useState('overview');
   const [archiveDialog, setArchiveDialog] = useState({ open: false, customer: null, mode: 'toggle' });
+
+  const wouterSearch = useSearch();
+  const urlParams = useMemo(() => parseDrillDownSearch(wouterSearch), [wouterSearch]);
+  const handledDeepLinkRef = useRef('');
+
+  useEffect(() => {
+    const targetId = urlParams.customerId;
+    if (!targetId || !canRead) {
+      handledDeepLinkRef.current = '';
+      return;
+    }
+    const targetTab = urlParams.tab || 'overview';
+    const sig = `${targetId}:${targetTab}`;
+    if (handledDeepLinkRef.current === sig) return;
+    handledDeepLinkRef.current = sig;
+
+    setProfileInitialTab(targetTab);
+    const localMatch = customers.find((c) => String(c.id) === String(targetId));
+    if (localMatch) {
+      setProfileCustomer(localMatch);
+      return;
+    }
+    getV1(`/api/v1/crm/customers/${encodeURIComponent(targetId)}/profile`)
+      .then((res) => {
+        if (res?.profile?.customer) {
+          setProfileCustomer(res.profile.customer);
+        }
+      })
+      .catch(() => {});
+  }, [urlParams.customerId, urlParams.tab, canRead, customers]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -496,11 +529,16 @@ export default function CustomersPage() {
       <CustomerProfileDrawer
         open={Boolean(profileCustomer)}
         customerSummary={profileCustomer}
+        initialTab={profileInitialTab}
         canWrite={canWrite}
         canDeleteAsset={canDeleteAsset}
         canViewFinance={canViewFinance}
         canViewContracts={canViewContracts}
-        onClose={() => setProfileCustomer(null)}
+        onClose={() => {
+          setProfileCustomer(null);
+          setProfileInitialTab('overview');
+          if (urlParams.customerId) updateCurrentQueryParams({ customerId: '', tab: '' });
+        }}
         onEditCustomer={(cust) => setFormDialog({ open: true, mode: 'edit', customer: cust })}
         onArchiveCustomer={(cust) => setArchiveDialog({ open: true, customer: cust, mode: 'toggle' })}
         onProfileMutated={() => loadDirectory(true)}

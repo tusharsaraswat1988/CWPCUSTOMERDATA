@@ -66,6 +66,7 @@ function groupedPackagesCountOrNull(entitlementData, contracts) {
 export function CustomerProfileDrawer({
   open,
   customerSummary,
+  initialTab = 'overview',
   canWrite = false,
   canDeleteAsset = false,
   canViewFinance = false,
@@ -129,13 +130,13 @@ export function CustomerProfileDrawer({
 
   useEffect(() => {
     if (!open || !customerId) return;
-    setActiveTab('overview');
+    setActiveTab(initialTab || 'overview');
     setEntitlementData({ loaded: false, loading: false, entitlements: [], consumables: [], error: '' });
     setContractData({ loaded: false, loading: false, contracts: [], error: '' });
     setFinanceData({ loaded: false, loading: false, summary: null, error: '' });
     setAuditData({ loaded: false, loading: false, logs: [], error: '' });
     loadProfile();
-  }, [open, customerId, loadProfile]);
+  }, [open, customerId, initialTab, loadProfile]);
 
   // Lazy load tab data on demand
   useEffect(() => {

@@ -96,7 +96,28 @@ export function AdminShell({ activeRoute, children }) {
   // Keyboard shortcut Ctrl+K / Cmd+K for Global Search
   const canSearchCustomers = hasPermission('crm.customers.read');
   const canSearchLeads = hasPermission('crm.leads.read');
+  const canBook = hasPermission('ops.bookings.manage');
+  const canViewFinance = hasPermission('finance.ar.view');
+  const canViewOps = hasPermission('ops.work.verify') || canBook;
   const canGlobalSearch = canSearchCustomers || canSearchLeads;
+  const searchInputRef = React.useRef(null);
+
+  useEffect(() => {
+    if (!searchOpen) return undefined;
+    const focusInput = () => {
+      const el = searchInputRef.current;
+      if (el && typeof el.focus === 'function') {
+        el.focus({ preventScroll: true });
+        if (el.value) el.select();
+      }
+    };
+    const raf = requestAnimationFrame(focusInput);
+    const timer = setTimeout(focusInput, 40);
+    return () => {
+      cancelAnimationFrame(raf);
+      clearTimeout(timer);
+    };
+  }, [searchOpen]);
 
   useEffect(() => {
     const onKeyDown = (e) => {
@@ -141,13 +162,65 @@ export function AdminShell({ activeRoute, children }) {
               `${name} ${phone} ${vehicleText} ${raw.customerCode || raw.customer_code || ''}`.toLowerCase().includes(clean)
             )
             .slice(0, 6)
-            .map(({ raw, name, phone, vehicleText }) => ({
-              id: `cust-${raw.id}`,
-              type: 'Customer',
-              title: name,
-              subtitle: `${phone} · ${vehicleText}`,
-              href: '/customers',
-            }))
+            .map(({ raw, name, phone, vehicleText }) => {
+              const searchKey = phone && phone !== '—' ? phone : name;
+              const encodedKey = encodeURIComponent(searchKey);
+              const encodedId = encodeURIComponent(raw.id);
+              return {
+                id: `cust-${raw.id}`,
+                customerId: raw.id,
+                type: 'Customer',
+                title: name,
+                code: raw.customerCode || raw.customer_code || '',
+                subtitle: `${phone} · ${vehicleText}`,
+                href: `/customers?customerId=${encodedId}&tab=overview`,
+                actions: [
+                  {
+                    key: 'details',
+                    label: 'Customer Details',
+                    icon: 'person',
+                    href: `/customers?customerId=${encodedId}&tab=overview`,
+                  },
+                  {
+                    key: 'plans',
+                    label: 'Plans & Assigned',
+                    icon: 'loyalty',
+                    href: `/customers?customerId=${encodedId}&tab=plans`,
+                  },
+                  {
+                    key: 'bookings',
+                    label: 'Existing Bookings',
+                    icon: 'event_note',
+                    href: `/bookings?tab=list&search=${encodedKey}`,
+                  },
+                  ...(canViewOps
+                    ? [{
+                        key: 'jobs',
+                        label: 'Service Work',
+                        icon: 'build',
+                        href: `/operations?tab=jobs&search=${encodedKey}`,
+                      }]
+                    : []),
+                  ...(canBook
+                    ? [{
+                        key: 'new_booking',
+                        label: 'New Booking',
+                        icon: 'add_circle',
+                        tone: 'primary',
+                        href: `/bookings?tab=list&newBooking=1&customerId=${encodedId}`,
+                      }]
+                    : []),
+                  ...(canViewFinance
+                    ? [{
+                        key: 'payments',
+                        label: 'Payments & Dues',
+                        icon: 'payments',
+                        href: `/finance?search=${encodedKey}`,
+                      }]
+                    : []),
+                ],
+              };
+            })
         : [];
       const leads = canSearchLeads
         ? (leadRes.leads || leadRes.data || [])
@@ -403,40 +476,88 @@ export function AdminShell({ activeRoute, children }) {
       <Dialog
         open={searchOpen}
         onClose={() => setSearchOpen(false)}
-        title="Global Search"
-        subtitle="Search across Customers and Leads"
-        size="md"
+        title="Quick Customer & Lead Search"
+        subtitle="Type name, mobile, or vehicle number — then jump straight to any action"
+        size="lg"
       >
         <div className="space-y-4">
-          <Input
-            placeholder="Type name, phone, or vehicle number..."
-            value={searchTerm}
-            onChange={(e) => runGlobalSearch(e.target.value)}
-            leadingIcon="search"
-            autoFocus
-          />
+          <div className="relative">
+            <Input
+              ref={searchInputRef}
+              placeholder="Type name, phone, customer code, or vehicle number..."
+              value={searchTerm}
+              onChange={(e) => runGlobalSearch(e.target.value)}
+              leadingIcon="search"
+            />
+            {searchTerm && (
+              <button
+                type="button"
+                onClick={() => {
+                  runGlobalSearch('');
+                  searchInputRef.current?.focus();
+                }}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-slate-400 hover:text-slate-700 px-1.5 py-0.5 rounded cursor-pointer"
+              >
+                Clear
+              </button>
+            )}
+          </div>
           {searching && <p className="text-xs text-slate-500">Searching...</p>}
           {!searching && searchTerm.trim().length >= 2 && searchResults.length === 0 && (
             <p className="text-xs text-slate-500">No matching customers or leads found.</p>
           )}
-          <div className="divide-y divide-slate-100">
-            {searchResults.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setSearchOpen(false);
-                  navigate(item.href);
-                }}
-                className="w-full text-left py-2.5 px-2 hover:bg-slate-50 rounded-xl flex items-center justify-between gap-3 cursor-pointer"
-              >
-                <div>
-                  <div className="text-sm font-medium text-slate-900">{item.title}</div>
-                  <div className="text-xs text-slate-500">{item.subtitle}</div>
+          <div className="space-y-2.5">
+            {searchResults.map((item) => {
+              const go = (href) => {
+                setSearchOpen(false);
+                navigate(href);
+              };
+              return (
+                <div
+                  key={item.id}
+                  className="rounded-2xl border border-slate-200 bg-white p-3 hover:border-slate-300 transition-colors space-y-2.5"
+                >
+                  <button
+                    type="button"
+                    onClick={() => go(item.href)}
+                    className="w-full text-left flex items-center justify-between gap-3 cursor-pointer group"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-semibold text-slate-900 group-hover:text-blue-700">
+                          {item.title}
+                        </span>
+                        {item.code && (
+                          <span className="text-[11px] font-mono text-slate-500">{item.code}</span>
+                        )}
+                      </div>
+                      <div className="text-xs text-slate-500 truncate">{item.subtitle}</div>
+                    </div>
+                    <StatusBadge label={item.type} tone={item.type === 'Customer' ? 'info' : 'warning'} />
+                  </button>
+
+                  {Array.isArray(item.actions) && item.actions.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-100">
+                      {item.actions.map((act) => (
+                        <button
+                          key={act.key}
+                          type="button"
+                          onClick={() => go(act.href)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                            act.tone === 'primary'
+                              ? 'bg-blue-600 text-white hover:bg-blue-700'
+                              : 'bg-slate-50 text-slate-700 border border-slate-200 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-200'
+                          }`}
+                        >
+                          <AppIcon name={act.icon} size={14} />
+                          <span>{act.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
-                <StatusBadge label={item.type} tone={item.type === 'Customer' ? 'info' : 'warning'} />
-              </button>
-            ))}
+              );
+            })}
           </div>
         </div>
       </Dialog>

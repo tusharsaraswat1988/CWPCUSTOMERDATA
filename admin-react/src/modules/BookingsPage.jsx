@@ -219,12 +219,21 @@ export default function BookingsPage() {
     if (urlParams.category) setCategoryFilter(urlParams.category);
     if (urlParams.assigned) setAssignedFilter(urlParams.assigned);
     if (urlParams.date) setCalendarDate(urlParams.date);
+    const sp = new URLSearchParams(wouterSearch || '');
+    if (sp.get('newBooking') === '1' && canManageBookings) {
+      const targetCustId = sp.get('customerId') || urlParams.customerId || '';
+      setCreateOpen(true);
+      if (targetCustId) {
+        setCreateForm((f) => ({ ...f, customerId: targetCustId }));
+      }
+      updateCurrentQueryParams({ newBooking: '', customerId: '' });
+    }
     setOrgScope({
       businessUnitId: urlParams.businessUnitId || '',
       cityId: urlParams.cityId || '',
       zoneId: urlParams.zoneId || '',
     });
-  }, [urlParams]);
+  }, [urlParams, wouterSearch, canManageBookings]);
 
   // Selection & Modals
   const [selectedBooking, setSelectedBooking] = useState(null);
