@@ -478,6 +478,100 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     return sendSuccess(res, data);
   }
 
+  // Staff-scoped Pre-Sale Solar Site Visit Surveys (strict D-18: NO financial/quote data exposed)
+  if (method === 'GET' && subPath === '/me/solar-site-visits') {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    const staffId = scope.staffId || authContext.actor.staffId;
+    if (!staffId) {
+      return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    }
+    if (!usePg) return sendSuccess(res, { siteVisits: [] });
+    const r = await db.query(
+      `SELECT r.id, r.request_number, r.status, r.scheduled_date, r.scheduled_time,
+              r.requested_panel_count, r.target_plan_name, r.request_notes,
+              r.verified_panel_count, r.roof_access_type, r.water_available,
+              r.inverter_condition, r.cleaning_difficulty, r.survey_notes,
+              r.survey_submitted_at,
+              cust.name AS customer_name, cust.phone AS customer_phone,
+              si.site_label, si.kw_load,
+              loc.label AS location_label, loc.address_text, loc.google_maps_url
+       FROM public.solar_site_visit_requests r
+       LEFT JOIN public.customers cust ON cust.id::text = r.customer_id
+       LEFT JOIN public.solar_installations si ON si.id::text = r.solar_installation_id
+       LEFT JOIN public.service_locations loc ON loc.id = si.location_id
+       WHERE r.assigned_staff_id = $1::text
+         AND r.status IN ('assigned', 'visited', 'quoted', 'converted')
+       ORDER BY
+         CASE r.status WHEN 'assigned' THEN 1 WHEN 'visited' THEN 2 ELSE 3 END,
+         r.scheduled_date ASC NULLS LAST,
+         r.created_at DESC
+       LIMIT 100`,
+      [staffId]
+    );
+    return sendSuccess(res, { siteVisits: r.rows, persistenceMode: 'postgresql' });
+  }
+
+  const meSolarSurveyMatch = subPath.match(/^\/me\/solar-site-visits\/([^/]+)\/submit-survey$/);
+  if (method === 'POST' && meSolarSurveyMatch) {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    const staffId = scope.staffId || authContext.actor.staffId;
+    if (!staffId) {
+      return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    }
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const svrId = decodeURIComponent(meSolarSurveyMatch[1]);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req, 256 * 1024));
+    const verifiedPanelCount = Number(body.verifiedPanelCount || 0);
+    if (!Number.isInteger(verifiedPanelCount) || verifiedPanelCount < 1) {
+      return sendError(res, 'Verified panel count must be a positive integer', 400, 'VALIDATION_ERROR');
+    }
+    const difficulty = ['easy', 'moderate', 'difficult'].includes(body.cleaningDifficulty)
+      ? body.cleaningDifficulty
+      : null;
+
+    const cur = await db.query(
+      `SELECT id, assigned_staff_id, status FROM public.solar_site_visit_requests WHERE id = $1`,
+      [svrId]
+    );
+    const row = cur.rows[0];
+    if (!row) return sendError(res, 'Site visit request not found', 404, 'NOT_FOUND');
+    if (String(row.assigned_staff_id || '') !== String(staffId)) {
+      return sendError(res, 'Forbidden: Site visit is not assigned to you', 403, 'STAFF_IDOR_FORBIDDEN');
+    }
+    if (['converted', 'cancelled'].includes(row.status)) {
+      return sendError(res, 'This site visit is already closed', 409, 'INVALID_STATE');
+    }
+
+    const upd = await db.query(
+      `UPDATE public.solar_site_visit_requests
+       SET verified_panel_count = $1,
+           roof_access_type = $2,
+           water_available = $3,
+           inverter_condition = $4,
+           cleaning_difficulty = $5,
+           survey_notes = $6,
+           status = CASE WHEN status IN ('assigned', 'visited') THEN 'visited' ELSE status END,
+           survey_submitted_at = CURRENT_TIMESTAMP,
+           survey_submitted_by = $7,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $8
+       RETURNING id, request_number, status, verified_panel_count, roof_access_type,
+                 water_available, inverter_condition, cleaning_difficulty,
+                 survey_notes, survey_submitted_at`,
+      [
+        verifiedPanelCount,
+        body.roofAccessType || null,
+        typeof body.waterAvailable === 'boolean' ? body.waterAvailable : null,
+        body.inverterCondition || null,
+        difficulty,
+        body.surveyNotes || null,
+        actorName,
+        svrId
+      ]
+    );
+    return sendSuccess(res, { siteVisit: upd.rows[0] });
+  }
+
   if (method === 'POST' && subPath === '/me/attendance/checkin') {
     orgScopeService.assertPermission(scope, 'ops.attendance.self');
     const body = await readJsonBody(req, 10 * 1024 * 1024);

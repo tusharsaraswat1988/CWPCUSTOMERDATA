@@ -287,6 +287,8 @@ export default function SolarPriceBookPanel({
   const [quoteError, setQuoteError] = useState(null);
   const [negAmount, setNegAmount] = useState('');
   const [negReason, setNegReason] = useState('');
+  const [svrDate, setSvrDate] = useState('');
+  const [svrNotes, setSvrNotes] = useState('');
 
   const customersQuery = useQuery({
     queryKey: ['solarQuoteCustomers'],
@@ -586,6 +588,34 @@ export default function SolarPriceBookPanel({
     setQuoteError(null);
     setCalcOpen(true);
   };
+
+  const requestSiteVisitMutation = useMutation({
+    mutationFn: () => {
+      if (!activeCalcOption) throw new Error('Select a rate card first.');
+      if (!quoteCustomerId) throw new Error('Select a customer first.');
+      return restRequest('/api/v1/contracts/solar/site-visits', {
+        method: 'POST',
+        body: {
+          customerId: quoteCustomerId,
+          solarInstallationId: quoteSiteId || null,
+          targetKind: activeCalcOption.kind,
+          targetVersionId: activeCalcOption.versionId,
+          targetPlanName: activeCalcOption.label.split(' — ')[0] || null,
+          requestedPanelCount: Number(quotePanels || 101),
+          scheduledDate: svrDate || null,
+          requestNotes: svrNotes.trim() || null,
+        },
+      });
+    },
+    onSuccess: (res) => {
+      toast.success(`Site visit ${res?.siteVisit?.request_number || ''} created! Assign staff in "Quotations, Contracts & Visits" tab.`);
+      setSvrDate('');
+      setSvrNotes('');
+      setQuoteError(null);
+      queryClient.invalidateQueries({ queryKey: ['solarSiteVisits'] });
+    },
+    onError: (err) => toast.error(err.message || 'Failed to create site visit request.'),
+  });
 
   const testQuoteMutation = useMutation({
     mutationFn: ({ withNegotiated = false, saveQuote = false } = {}) => {
@@ -933,48 +963,99 @@ export default function SolarPriceBookPanel({
                 [{quoteError.code}] {quoteError.message}
               </p>
               {quoteError.code === 'NEGOTIATED_QUOTE_REQUIRED' && (
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
-                  <div>
-                    <label className="block text-xs font-medium text-amber-900 mb-1">Negotiated Total (₹)</label>
-                    <input
-                      aria-label="Negotiated Quote Amount"
-                      type="number"
-                      min="0"
-                      value={negAmount}
-                      onChange={(e) => setNegAmount(e.target.value)}
-                      className="w-full px-3 py-1.5 border border-amber-300 rounded-lg text-sm bg-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-amber-900 mb-1">Approval Reason</label>
-                    <input
-                      aria-label="Negotiated Quote Reason"
-                      type="text"
-                      placeholder="Site visit verified"
-                      value={negReason}
-                      onChange={(e) => setNegReason(e.target.value)}
-                      className="w-full px-3 py-1.5 border border-amber-300 rounded-lg text-sm bg-white"
-                    />
-                  </div>
-                  <div className="flex gap-2">
-                    <Button
-                      variant="primary"
-                      loading={testQuoteMutation.isPending}
-                      disabled={!negAmount || !negReason.trim()}
-                      onClick={() => testQuoteMutation.mutate({ withNegotiated: true, saveQuote: false })}
-                    >
-                      Approve Quote
-                    </Button>
-                    {quoteCustomerId && quoteSiteId && (
-                      <Button
-                        variant="tonal"
-                        loading={testQuoteMutation.isPending}
-                        disabled={!negAmount || !negReason.trim()}
-                        onClick={() => testQuoteMutation.mutate({ withNegotiated: true, saveQuote: true })}
-                      >
-                        Approve &amp; Save
-                      </Button>
+                <div className="space-y-4">
+                  <div className="p-3 rounded-lg bg-white border border-amber-200 space-y-2">
+                    <div className="text-xs font-semibold text-slate-900">
+                      Option 1 (Recommended): Schedule Pre-Sale Site Visit / Survey
+                    </div>
+                    {!quoteCustomerId ? (
+                      <p className="text-xs text-amber-800">
+                        Site visit request banane ke liye upar <strong>Customer</strong> select karein.
+                      </p>
+                    ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-2 items-end">
+                        <div>
+                          <label className="block text-xs font-medium text-slate-600 mb-1">Preferred Visit Date</label>
+                          <input
+                            type="date"
+                            aria-label="Preferred Site Visit Date"
+                            value={svrDate}
+                            onChange={(e) => setSvrDate(e.target.value)}
+                            className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-sm bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-600 mb-1">Site Notes (Optional)</label>
+                          <input
+                            type="text"
+                            aria-label="Site Visit Notes"
+                            placeholder="Roof type, contact person…"
+                            value={svrNotes}
+                            onChange={(e) => setSvrNotes(e.target.value)}
+                            className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-sm bg-white"
+                          />
+                        </div>
+                        <div>
+                          <Button
+                            variant="primary"
+                            loading={requestSiteVisitMutation.isPending}
+                            onClick={() => requestSiteVisitMutation.mutate()}
+                          >
+                            Request Site Visit
+                          </Button>
+                        </div>
+                      </div>
                     )}
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="text-xs font-semibold text-amber-900">
+                      Option 2: Direct Superadmin Quote Approval (if survey already done)
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+                      <div>
+                        <label className="block text-xs font-medium text-amber-900 mb-1">Negotiated Total (₹)</label>
+                        <input
+                          aria-label="Negotiated Quote Amount"
+                          type="number"
+                          min="0"
+                          value={negAmount}
+                          onChange={(e) => setNegAmount(e.target.value)}
+                          className="w-full px-3 py-1.5 border border-amber-300 rounded-lg text-sm bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-amber-900 mb-1">Approval Reason</label>
+                        <input
+                          aria-label="Negotiated Quote Reason"
+                          type="text"
+                          placeholder="Site visit verified"
+                          value={negReason}
+                          onChange={(e) => setNegReason(e.target.value)}
+                          className="w-full px-3 py-1.5 border border-amber-300 rounded-lg text-sm bg-white"
+                        />
+                      </div>
+                      <div className="flex gap-2">
+                        <Button
+                          variant="secondary"
+                          loading={testQuoteMutation.isPending}
+                          disabled={!negAmount || !negReason.trim()}
+                          onClick={() => testQuoteMutation.mutate({ withNegotiated: true, saveQuote: false })}
+                        >
+                          Approve Quote
+                        </Button>
+                        {quoteCustomerId && quoteSiteId && (
+                          <Button
+                            variant="tonal"
+                            loading={testQuoteMutation.isPending}
+                            disabled={!negAmount || !negReason.trim()}
+                            onClick={() => testQuoteMutation.mutate({ withNegotiated: true, saveQuote: true })}
+                          >
+                            Approve &amp; Save
+                          </Button>
+                        )}
+                      </div>
+                    </div>
                   </div>
                 </div>
               )}

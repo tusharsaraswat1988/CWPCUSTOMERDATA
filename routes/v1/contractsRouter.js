@@ -294,7 +294,290 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
       actor: actorName,
       assertScope: (q) => assertPgContractScope(q, scope)
     });
+    await db.query(
+      `UPDATE public.solar_site_visit_requests
+       SET status = 'converted', updated_at = CURRENT_TIMESTAMP
+       WHERE quote_id = $1::text AND status = 'quoted'`,
+      [body.quoteId]
+    ).catch(() => {});
     return sendSuccess(res, data, 201);
+  }
+
+  // -------------------------------------------------------------------------
+  // Pre-Sale Solar Site Visit Requests (101+ panel negotiated quotes)
+  // -------------------------------------------------------------------------
+  // GET /api/v1/contracts/solar/site-visits
+  if (method === 'GET' && subPath === '/solar/site-visits') {
+    orgScopeService.assertPermission(scope, 'ops.contracts.read');
+    if (!usePg) return sendSuccess(res, { siteVisits: [] });
+    const statusFilter = query && query.get('status');
+    const params = [];
+    const where = ['1=1'];
+    if (statusFilter) {
+      params.push(statusFilter);
+      where.push(`r.status = $${params.length}`);
+    }
+    const resRows = await db.query(
+      `SELECT r.*,
+              cust.name AS customer_name, cust.phone AS customer_phone,
+              si.site_label, si.panel_count AS site_panel_count, si.kw_load,
+              loc.label AS location_label, loc.address_text, loc.google_maps_url,
+              st.name AS assigned_staff_name,
+              q.quote_number, q.total_amount AS quote_total_amount, q.status AS quote_status
+       FROM public.solar_site_visit_requests r
+       LEFT JOIN public.customers cust ON cust.id::text = r.customer_id
+       LEFT JOIN public.solar_installations si ON si.id::text = r.solar_installation_id
+       LEFT JOIN public.service_locations loc ON loc.id = si.location_id
+       LEFT JOIN public.staff st ON st.id::text = r.assigned_staff_id
+       LEFT JOIN public.solar_quotes q ON q.id::text = r.quote_id
+       WHERE ${where.join(' AND ')}
+       ORDER BY
+         CASE r.status
+           WHEN 'visited' THEN 1
+           WHEN 'requested' THEN 2
+           WHEN 'assigned' THEN 3
+           WHEN 'quoted' THEN 4
+           WHEN 'converted' THEN 5
+           ELSE 6
+         END,
+         r.created_at DESC
+       LIMIT 200`,
+      params
+    );
+    return sendSuccess(res, { siteVisits: resRows.rows, persistenceMode: 'postgresql' });
+  }
+
+  // POST /api/v1/contracts/solar/site-visits
+  if (method === 'POST' && subPath === '/solar/site-visits') {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const customerId = String(body.customerId || '').trim();
+    const targetKind = body.targetKind === 'services' ? 'services' : 'packages';
+    const targetVersionId = String(body.targetVersionId || '').trim();
+    const requestedPanelCount = Number(body.requestedPanelCount || 0);
+    if (!customerId) return sendError(res, 'customerId is required', 400, 'VALIDATION_ERROR');
+    if (!targetVersionId) return sendError(res, 'targetVersionId is required', 400, 'VALIDATION_ERROR');
+    if (!Number.isInteger(requestedPanelCount) || requestedPanelCount < 1) {
+      return sendError(res, 'requestedPanelCount must be a positive integer', 400, 'VALIDATION_ERROR');
+    }
+    const id = `SSV-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    const reqNum = `SV-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+    const assignedStaffId = body.assignedStaffId ? String(body.assignedStaffId).trim() : null;
+    const status = assignedStaffId ? 'assigned' : 'requested';
+    const ins = await db.query(
+      `INSERT INTO public.solar_site_visit_requests (
+         id, request_number, customer_id, solar_installation_id,
+         target_kind, target_version_id, target_plan_name,
+         requested_panel_count, status, assigned_staff_id,
+         scheduled_date, scheduled_time, request_notes, requested_by
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::date,$12,$13,$14)
+       RETURNING *`,
+      [
+        id, reqNum, customerId, body.solarInstallationId || null,
+        targetKind, targetVersionId, body.targetPlanName || null,
+        requestedPanelCount, status, assignedStaffId,
+        body.scheduledDate || null, body.scheduledTime || null,
+        body.requestNotes || null, actorName
+      ]
+    );
+    return sendSuccess(res, { siteVisit: ins.rows[0], persistenceMode: 'postgresql' }, 201);
+  }
+
+  // POST /api/v1/contracts/solar/site-visits/:id/(assign|survey|approve-quote|cancel)
+  const svrActionMatch = subPath.match(/^\/solar\/site-visits\/([^/]+)\/(assign|survey|approve-quote|cancel)$/);
+  if (method === 'POST' && svrActionMatch) {
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const svrId = decodeURIComponent(svrActionMatch[1]);
+    const action = svrActionMatch[2];
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+
+    if (action === 'assign') {
+      orgScopeService.assertPermission(scope, 'ops.contracts.manage');
+      const staffId = String(body.staffId || '').trim();
+      if (!staffId) return sendError(res, 'staffId is required', 400, 'VALIDATION_ERROR');
+      const upd = await db.query(
+        `UPDATE public.solar_site_visit_requests
+         SET assigned_staff_id = $1,
+             scheduled_date = COALESCE($2::date, scheduled_date, CURRENT_DATE),
+             scheduled_time = COALESCE($3, scheduled_time),
+             status = CASE WHEN status = 'requested' THEN 'assigned' ELSE status END,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $4 AND status NOT IN ('converted', 'cancelled')
+         RETURNING *`,
+        [staffId, body.scheduledDate || null, body.scheduledTime || null, svrId]
+      );
+      if (!upd.rows[0]) return sendError(res, 'Site visit request not found or closed', 404, 'NOT_FOUND');
+      return sendSuccess(res, { siteVisit: upd.rows[0] });
+    }
+
+    if (action === 'survey') {
+      orgScopeService.assertPermission(scope, 'ops.contracts.manage');
+      const verifiedPanels = Number(body.verifiedPanelCount || 0);
+      if (!Number.isInteger(verifiedPanels) || verifiedPanels < 1) {
+        return sendError(res, 'verifiedPanelCount must be a positive integer', 400, 'VALIDATION_ERROR');
+      }
+      const upd = await db.query(
+        `UPDATE public.solar_site_visit_requests
+         SET verified_panel_count = $1,
+             roof_access_type = $2,
+             water_available = $3,
+             inverter_condition = $4,
+             cleaning_difficulty = $5,
+             survey_notes = $6,
+             status = CASE WHEN status IN ('requested', 'assigned', 'visited') THEN 'visited' ELSE status END,
+             survey_submitted_at = CURRENT_TIMESTAMP,
+             survey_submitted_by = $7,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $8 AND status NOT IN ('converted', 'cancelled')
+         RETURNING *`,
+        [
+          verifiedPanels,
+          body.roofAccessType || null,
+          typeof body.waterAvailable === 'boolean' ? body.waterAvailable : null,
+          body.inverterCondition || null,
+          body.cleaningDifficulty || null,
+          body.surveyNotes || null,
+          actorName,
+          svrId
+        ]
+      );
+      if (!upd.rows[0]) return sendError(res, 'Site visit request not found or closed', 404, 'NOT_FOUND');
+      return sendSuccess(res, { siteVisit: upd.rows[0] });
+    }
+
+    if (action === 'cancel') {
+      orgScopeService.assertPermission(scope, 'ops.contracts.manage');
+      const upd = await db.query(
+        `UPDATE public.solar_site_visit_requests
+         SET status = 'cancelled',
+             request_notes = COALESCE($1, request_notes),
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $2 AND status NOT IN ('converted')
+         RETURNING *`,
+        [body.reason ? `Cancelled: ${body.reason}` : null, svrId]
+      );
+      if (!upd.rows[0]) return sendError(res, 'Site visit request not found or already converted', 404, 'NOT_FOUND');
+      return sendSuccess(res, { siteVisit: upd.rows[0] });
+    }
+
+    if (action === 'approve-quote') {
+      if (!scope.isSuperadmin && scope.role !== 'business_unit_admin') {
+        return sendError(res, 'Negotiated quote approval requires superadmin or business_unit_admin', 403, 'NEGOTIATED_QUOTE_FORBIDDEN');
+      }
+      const negAmount = Number(body.amount);
+      const reason = String(body.reason || '').trim();
+      if (!Number.isFinite(negAmount) || negAmount <= 0) {
+        return sendError(res, 'A valid negotiated amount (> 0) is required', 400, 'INVALID_NEGOTIATED_AMOUNT');
+      }
+      if (!reason) {
+        return sendError(res, 'Approval reason is required', 400, 'NEGOTIATED_QUOTE_REASON_REQUIRED');
+      }
+
+      const curRes = await db.query(
+        `SELECT r.*, si.business_unit_id AS site_bu_id, si.city_id AS site_city_id, si.zone_id AS site_zone_id
+         FROM public.solar_site_visit_requests r
+         LEFT JOIN public.solar_installations si ON si.id::text = r.solar_installation_id
+         WHERE r.id = $1`,
+        [svrId]
+      );
+      const svr = curRes.rows[0];
+      if (!svr) return sendError(res, 'Site visit request not found', 404, 'NOT_FOUND');
+      if (svr.status === 'converted' || svr.status === 'cancelled') {
+        return sendError(res, `Cannot approve quote for status '${svr.status}'`, 409, 'INVALID_STATE');
+      }
+
+      const finalPanels = Number(body.panelCount || svr.verified_panel_count || svr.requested_panel_count || 1);
+      const tbl = svr.target_kind === 'services' ? 'public.service_versions' : 'public.package_versions';
+      const vRes = await db.query(`SELECT * FROM ${tbl} WHERE id::text = $1`, [svr.target_version_id]);
+      const ver = vRes.rows[0];
+      const cfg = (ver && (ver.pricing_json?.planConfig || ver.config_json)) || {};
+      const visits = Math.max(1, Number(body.visitCount || cfg.visits_count || 1));
+      const taxRatePct = Number(body.taxRatePct ?? 18);
+      const taxDisplayMode = (ver && ver.tax_display_mode) || 'exclusive';
+      const baseAmount = Math.round(negAmount * 100) / 100;
+      const taxAmount =
+        taxDisplayMode === 'inclusive'
+          ? Math.round((baseAmount - baseAmount / (1 + taxRatePct / 100)) * 100) / 100
+          : Math.round(baseAmount * (taxRatePct / 100) * 100) / 100;
+      const taxableSubtotal = taxDisplayMode === 'inclusive' ? Math.round((baseAmount - taxAmount) * 100) / 100 : baseAmount;
+      const totalAmount = taxDisplayMode === 'inclusive' ? baseAmount : Math.round((baseAmount + taxAmount) * 100) / 100;
+
+      const quoteNumber = `SQ-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+      const snapshot = {
+        baseAmount: taxableSubtotal,
+        taxAmount,
+        totalAmount,
+        taxDisplayMode,
+        visitCount: visits,
+        siteVisitRequestId: svr.id,
+        siteVisitRequestNumber: svr.request_number,
+        solarMeta: {
+          pricingModel: 'negotiated_fixed',
+          requiresNegotiatedQuote: true,
+          tierName: '101+ Site Visit Negotiated',
+          visitCount: visits,
+          perVisitAmount: Math.round((taxableSubtotal / visits) * 100) / 100,
+          negotiatedQuote: {
+            amount: baseAmount,
+            reason,
+            approver: actorName,
+            approverRole: scope.role || (scope.isSuperadmin ? 'superadmin' : null),
+          },
+          surveySummary: {
+            verifiedPanelCount: finalPanels,
+            roofAccessType: svr.roof_access_type,
+            waterAvailable: svr.water_available,
+            inverterCondition: svr.inverter_condition,
+            cleaningDifficulty: svr.cleaning_difficulty,
+            surveyNotes: svr.survey_notes,
+          },
+        },
+      };
+
+      const saved = await db.withTransaction(async (client) => {
+        const qIns = await client.query(
+          `INSERT INTO public.solar_quotes (
+             quote_number, customer_id, solar_installation_id, business_unit_id, city_id, zone_id,
+             package_version_id, service_version_id, panel_count_snapshot, pricing_model,
+             slab_calculation_method, visit_count, base_amount, addons_subtotal, discount_amount,
+             taxable_subtotal, tax_rate_pct, tax_amount, total_amount, pricing_hash,
+             quote_snapshot, status, valid_until, created_by
+           ) VALUES (
+             $1, $2, $3, $4, $5, $6,
+             $7, $8, $9, 'negotiated_fixed',
+             'single_slab', $10, $11, 0, 0,
+             $12, $13, $14, $15, $16,
+             $17::jsonb, 'quoted', (CURRENT_DATE + 15), $18
+           ) RETURNING *`,
+          [
+            quoteNumber, svr.customer_id, svr.solar_installation_id || null,
+            svr.site_bu_id || null, svr.site_city_id || null, svr.site_zone_id || null,
+            svr.target_kind === 'packages' ? svr.target_version_id : null,
+            svr.target_kind === 'services' ? svr.target_version_id : null,
+            finalPanels, visits, taxableSubtotal, taxableSubtotal, taxRatePct, taxAmount, totalAmount,
+            `svr:${svr.id}:${totalAmount}`, JSON.stringify(snapshot), actorName
+          ]
+        );
+        const q = qIns.rows[0];
+        const rUpd = await client.query(
+          `UPDATE public.solar_site_visit_requests
+           SET status = 'quoted',
+               verified_panel_count = $1,
+               quote_id = $2,
+               approved_amount = $3,
+               approval_reason = $4,
+               approved_by = $5,
+               approved_at = CURRENT_TIMESTAMP,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = $6
+           RETURNING *`,
+          [finalPanels, String(q.id), totalAmount, reason, actorName, svr.id]
+        );
+        return { quote: q, siteVisit: rUpd.rows[0] };
+      });
+      return sendSuccess(res, saved, 201);
+    }
   }
 
   // POST /api/v1/contracts/:id/solar-activate

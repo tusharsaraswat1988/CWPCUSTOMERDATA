@@ -49,6 +49,58 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '' }) {
   const [outcomeNotes, setOutcomeNotes] = useState('');
   const [submittingOutcome, setSubmittingOutcome] = useState(false);
 
+  // Pre-sale Site Visit Survey state (D-18 safe: operational fields only)
+  /** @type {[any, Function]} */
+  const [surveyTarget, setSurveyTarget] = useState(null);
+  const [surveyPanels, setSurveyPanels] = useState('');
+  const [surveyRoof, setSurveyRoof] = useState('staircase');
+  const [surveyWater, setSurveyWater] = useState(true);
+  const [surveyInverter, setSurveyInverter] = useState('normal');
+  const [surveyDifficulty, setSurveyDifficulty] = useState('moderate');
+  const [surveyNotes, setSurveyNotes] = useState('');
+  const [submittingSurvey, setSubmittingSurvey] = useState(false);
+
+  const siteSurveysQuery = useQuery({
+    queryKey: ['staffSolarSiteSurveys', staffId],
+    enabled: Boolean(staffId),
+    queryFn: async () => {
+      const res = await restStaffRequest('/api/v1/workforce/me/solar-site-visits');
+      return Array.isArray(res?.siteVisits) ? res.siteVisits : [];
+    },
+    staleTime: 30_000,
+    retry: 1,
+  });
+
+  async function handleSurveySubmit() {
+    if (!surveyTarget || submittingSurvey) return;
+    const count = Number(surveyPanels || 0);
+    if (!Number.isInteger(count) || count < 1) {
+      toast.error('Please enter valid verified panel count.');
+      return;
+    }
+    setSubmittingSurvey(true);
+    try {
+      await restStaffRequest(`/api/v1/workforce/me/solar-site-visits/${encodeURIComponent(surveyTarget.id)}/submit-survey`, {
+        method: 'POST',
+        body: {
+          verifiedPanelCount: count,
+          roofAccessType: surveyRoof,
+          waterAvailable: Boolean(surveyWater),
+          inverterCondition: surveyInverter,
+          cleaningDifficulty: surveyDifficulty,
+          surveyNotes: surveyNotes.trim() || null,
+        },
+      });
+      toast.success('Site survey submitted! Admin panel par details bhej di gayi hain.');
+      setSurveyTarget(null);
+      queryClient.invalidateQueries({ queryKey: ['staffSolarSiteSurveys'] });
+    } catch (/** @type {any} */ err) {
+      toast.error(err?.message || 'Survey submit karne mein error aayi.');
+    } finally {
+      setSubmittingSurvey(false);
+    }
+  }
+
   function visitStatusLabel(status) {
     const s = String(status || 'assigned').toLowerCase();
     if (s === 'in_progress') return t('solar.statusInProgress');
@@ -267,8 +319,83 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '' }) {
   }
 
   const visits = visitsQuery.data?.visits || [];
+  const siteSurveys = siteSurveysQuery.data || [];
 
-  if (visitsQuery.isLoading) {
+  const renderSiteSurveysSection = () => {
+    if (siteSurveys.length === 0) return null;
+    return (
+      <div className="space-y-3 mb-4">
+        <div className="px-1 text-xs font-semibold uppercase tracking-wide text-slate-600">
+          Site Survey Visits (Pre-Quote Inspection)
+        </div>
+        {siteSurveys.map((sv) => {
+          const isDone = sv.status !== 'assigned';
+          const badgeTone = isDone ? 'success' : 'info';
+          const badgeLabel =
+            sv.status === 'assigned'
+              ? 'Survey Pending'
+              : sv.status === 'visited'
+              ? 'Survey Submitted'
+              : sv.status === 'quoted'
+              ? 'Reviewed by Admin'
+              : sv.status === 'converted'
+              ? 'Booked'
+              : sv.status;
+          return (
+            <Card
+              key={`svr-${sv.id}`}
+              title={sv.customer_name || 'Solar Customer'}
+              subtitle={`${sv.site_label || sv.location_label || 'Solar Site'} · ${sv.request_number || 'Survey'}`}
+              actions={<StatusBadge label={badgeLabel} tone={badgeTone} />}
+            >
+              <div className="space-y-1.5 text-xs text-slate-700">
+                <div><strong>Plan:</strong> {sv.target_plan_name || 'Solar Cleaning'} · <strong>Approx Panels:</strong> {sv.requested_panel_count}</div>
+                {sv.scheduled_date && (
+                  <div><strong>Scheduled:</strong> {formatStaffDateDisplay(sv.scheduled_date, lang, { compact: true })}</div>
+                )}
+                {sv.address_text && <div><strong>Address:</strong> {sv.address_text}</div>}
+                {sv.google_maps_url && (
+                  <div>
+                    <a href={sv.google_maps_url} target="_blank" rel="noopener noreferrer" className="min-h-11 inline-flex items-center text-sky-700 font-medium hover:underline">
+                      {t('solar.openMaps')}
+                    </a>
+                  </div>
+                )}
+                {sv.request_notes && <div><strong>Notes:</strong> {sv.request_notes}</div>}
+                {sv.survey_submitted_at && (
+                  <div className="p-2 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900">
+                    Verified: <strong>{sv.verified_panel_count}</strong> panels · {sv.cleaning_difficulty || '—'} · Water: {sv.water_available ? 'Yes' : 'No'}
+                    {sv.survey_notes ? ` · “${sv.survey_notes}”` : ''}
+                  </div>
+                )}
+                {['assigned', 'visited'].includes(sv.status) && (
+                  <div className="pt-1.5">
+                    <Button
+                      size="sm"
+                      variant={sv.status === 'assigned' ? 'primary' : 'secondary'}
+                      onClick={() => {
+                        setSurveyTarget(sv);
+                        setSurveyPanels(String(sv.verified_panel_count || sv.requested_panel_count || 100));
+                        setSurveyRoof(sv.roof_access_type || 'staircase');
+                        setSurveyWater(sv.water_available !== false);
+                        setSurveyInverter(sv.inverter_condition || 'normal');
+                        setSurveyDifficulty(sv.cleaning_difficulty || 'moderate');
+                        setSurveyNotes(sv.survey_notes || '');
+                      }}
+                    >
+                      {sv.status === 'assigned' ? 'Submit Site Survey' : 'Update Survey'}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </Card>
+          );
+        })}
+      </div>
+    );
+  };
+
+  if (visitsQuery.isLoading && siteSurveysQuery.isLoading) {
     return (
       <div className="space-y-3" aria-busy="true">
         <div className="h-28 rounded-2xl bg-slate-200 animate-pulse" />
@@ -277,7 +404,7 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '' }) {
     );
   }
 
-  if (visitsQuery.isError) {
+  if (visitsQuery.isError && siteSurveys.length === 0) {
     return (
       <Card title={t('solar.title')}>
         <div role="alert" className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-2">
@@ -290,12 +417,13 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '' }) {
     );
   }
 
-  if (visits.length === 0) {
+  if (visits.length === 0 && siteSurveys.length === 0) {
     return <Card title={t('solar.title')}><p className="text-xs text-slate-500">{t('solar.empty')}</p></Card>;
   }
 
   return (
     <div className="space-y-3">
+      {renderSiteSurveysSection()}
       {visitsQuery.data?.source === 'offline_cache' && (
         <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
           {t('solar.offlineBanner')}
@@ -510,6 +638,83 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '' }) {
               placeholder={t('solar.issueNotesPlaceholder')}
               value={outcomeNotes}
               onChange={(e) => setOutcomeNotes(e.target.value)}
+            />
+          </div>
+        </Dialog>
+      )}
+
+      {surveyTarget && (
+        <Dialog
+          open
+          title="Submit Site Survey"
+          subtitle={`${surveyTarget.customer_name || 'Solar Customer'} · ${surveyTarget.request_number || ''}`}
+          busy={submittingSurvey}
+          onClose={() => !submittingSurvey && setSurveyTarget(null)}
+          footer={
+            <>
+              <Button variant="secondary" disabled={submittingSurvey} onClick={() => setSurveyTarget(null)}>Cancel</Button>
+              <Button variant="primary" loading={submittingSurvey} onClick={handleSurveySubmit}>
+                Submit Survey
+              </Button>
+            </>
+          }
+        >
+          <div className="space-y-3">
+            <Input
+              label="Verified Panel Count (Actual)"
+              type="number"
+              value={surveyPanels}
+              onChange={(e) => setSurveyPanels(e.target.value)}
+            />
+            <div className="grid grid-cols-2 gap-3">
+              <Select
+                label="Roof Access"
+                value={surveyRoof}
+                onChange={(e) => setSurveyRoof(e.target.value)}
+                options={[
+                  { value: 'staircase', label: 'Staircase' },
+                  { value: 'ladder', label: 'Ladder Required' },
+                  { value: 'lift_and_stairs', label: 'Lift + Stairs' },
+                  { value: 'shed_roof', label: 'Shed / Tin Roof' },
+                ]}
+              />
+              <Select
+                label="Cleaning Difficulty"
+                value={surveyDifficulty}
+                onChange={(e) => setSurveyDifficulty(e.target.value)}
+                options={[
+                  { value: 'easy', label: 'Easy' },
+                  { value: 'moderate', label: 'Moderate' },
+                  { value: 'difficult', label: 'Difficult' },
+                ]}
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3 items-center">
+              <Select
+                label="Inverter Condition"
+                value={surveyInverter}
+                onChange={(e) => setSurveyInverter(e.target.value)}
+                options={[
+                  { value: 'normal', label: 'Normal' },
+                  { value: 'warning', label: 'Warning / Dust' },
+                  { value: 'fault', label: 'Fault' },
+                  { value: 'offline', label: 'Offline' },
+                ]}
+              />
+              <label className="flex items-center gap-2 text-xs font-medium text-slate-700 pt-5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={surveyWater}
+                  onChange={(e) => setSurveyWater(e.target.checked)}
+                />
+                Water Available
+              </label>
+            </div>
+            <Input
+              label="Survey Notes / Observations"
+              placeholder="Roof height, safety, heavy dust, shade…"
+              value={surveyNotes}
+              onChange={(e) => setSurveyNotes(e.target.value)}
             />
           </div>
         </Dialog>
