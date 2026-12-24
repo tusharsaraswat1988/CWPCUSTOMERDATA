@@ -10,6 +10,7 @@ import {
   formatIstDateTime,
 } from '../lib/apiClient';
 import { formatIstDateDisplay, formatIstTime } from '../lib/dateTime';
+import { staffMatchesCategory } from '../lib/staffFilters';
 import { useAuth } from '../lib/authContext';
 import {
   buildDrillDownHref,
@@ -156,17 +157,6 @@ function customerMatchesSearch(c, query) {
     .join(' ')
     .toLowerCase();
   return hay.includes(q);
-}
-
-function staffMatchesCategory(staff, category) {
-  if (!staff) return false;
-  const active = staff.is_active === true || staff.active === true || staff.isActive === true || staff.active === 'Yes';
-  if (!active || String(staff.status || '').toLowerCase() === 'inactive') return false;
-  if (category === 'dcc') return staff.can_dcc !== false && Boolean(staff.can_dcc ?? true);
-  if (category === 'car_wash') return Boolean(staff.can_wash ?? staff.can_car_wash ?? true);
-  if (category === 'solar') return Boolean(staff.can_solar ?? true);
-  if (category === 'detailing') return Boolean(staff.can_detailing ?? true);
-  return true;
 }
 
 export default function BookingsPage() {

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Button, DatePicker, Dialog, Input, Select, Textarea, useToast } from './ui';
 import { restRequest } from '../lib/apiClient';
 import { formatIstDateDisplay } from '../lib/dateTime';
+import { staffMatchesCategory } from '../lib/staffFilters';
 
 const ONE_TIME_KINDS = new Set(['wash_credit', 'detailing_visit', 'addon_credit', 'custom']);
 
@@ -127,24 +128,6 @@ export function groupEntitlementsByPackage(entitlements = []) {
             : statuses[0] || 'active';
     return { ...group, overallStatus };
   });
-}
-
-function staffMatchesCategory(staff, category) {
-  if (!staff) return false;
-  const statusStr = String(staff.status || staff.employment_status || '').trim().toLowerCase();
-  const explicitlyInactive =
-    staff.is_active === false
-    || staff.active === false
-    || staff.isActive === false
-    || staff.active === 'No'
-    || statusStr === 'inactive'
-    || statusStr === 'terminated'
-    || statusStr === 'exited';
-  if (explicitlyInactive) return false;
-  if (category === 'car_wash') return Boolean(staff.can_car_wash ?? staff.can_wash ?? false);
-  if (category === 'solar') return Boolean(staff.can_solar ?? false);
-  if (category === 'detailing') return Boolean(staff.can_detailing ?? false);
-  return true;
 }
 
 export function EntitlementAssignDialog({
