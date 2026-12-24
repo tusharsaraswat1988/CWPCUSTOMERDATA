@@ -7,7 +7,7 @@ ENV NODE_ENV=production
 COPY package.json package-lock.json ./
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN npm ci --omit=dev \
-    && npx --no-install playwright install --with-deps chromium
+    && node ./node_modules/playwright/cli.js install --with-deps chromium
 
 COPY . .
 
