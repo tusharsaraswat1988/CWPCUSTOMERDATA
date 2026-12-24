@@ -194,15 +194,27 @@ export function CustomerContextPanel({
   }, [activeBooking, activeJob, activeDcc, canAssignWork]);
 
   // Reconciled Payment Summary: combines issued billing_documents with unbilled
-  // non-cancelled bookings (deduplicated by booking_id) so drawer figures never
-  // contradict the Bookings KPI/table when no invoice has been issued yet.
+  // non-cancelled bookings (deduplicated by booking_id / contract_id) so drawer
+  // figures match Finance & Bookings KPIs without double-counting unbilled dues.
   const financeSummary = financeQuery.data || null;
   const reconciledPayment = useMemo(() => {
+    const round2 = (n) => Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
+    const receivableDocTypes = new Set(['standard_service_bill', 'tax_invoice', 'bill_of_supply', 'debit_note']);
     const invoices = Array.isArray(financeSummary?.invoices) ? financeSummary.invoices : [];
+    const issuedReceivableInvoices = invoices.filter((i) => {
+      const status = String(i.document_status || i.status || '').toLowerCase();
+      const docType = String(i.doc_type || '').toLowerCase();
+      return status === 'issued' && (!docType || receivableDocTypes.has(docType));
+    });
     const invoicedBookingIds = new Set(
-      invoices
-        .filter((i) => i.booking_id && String(i.document_status || i.status || '').toLowerCase() !== 'cancelled')
+      issuedReceivableInvoices
+        .filter((i) => i.booking_id)
         .map((i) => String(i.booking_id))
+    );
+    const invoicedContractIds = new Set(
+      issuedReceivableInvoices
+        .filter((i) => i.contract_id)
+        .map((i) => String(i.contract_id))
     );
 
     // Build booking list from profile, falling back to activeBooking if profile is still loading
@@ -210,30 +222,52 @@ export function CustomerContextPanel({
     const unbilledBookings = candidateBookings.filter((b) => {
       if (String(b.status || '').toLowerCase() === 'cancelled') return false;
       if (invoicedBookingIds.has(String(b.id))) return false;
+      if (b.contract_id && invoicedContractIds.has(String(b.contract_id))) return false;
       return Number(b.total_amount || 0) > 0 || Number(b.paid_amount || 0) > 0;
     });
 
     const unbilledTotal = unbilledBookings.reduce((s, b) => s + Number(b.total_amount || 0), 0);
     const unbilledPaid = unbilledBookings.reduce((s, b) => s + Number(b.paid_amount || 0), 0);
-    const unbilledDue = unbilledBookings.reduce(
-      (s, b) => s + Math.max(0, Number(b.total_amount || 0) - Number(b.paid_amount || 0)),
-      0
-    );
+    const unbilledDueFromBookings = unbilledBookings.reduce((s, b) => {
+      const rawDue = b.due_amount != null
+        ? Number(b.due_amount)
+        : Number(b.total_amount || 0) - Number(b.paid_amount || 0);
+      return s + Math.max(0, rawDue);
+    }, 0);
 
     const invoicedTotal = Number(financeSummary?.totalInvoiced || 0);
-    const invoicedOutstanding = Number(financeSummary?.totalOutstanding || 0);
+    const hasServerSplit =
+      financeSummary?.invoiceOutstandingTotal != null &&
+      financeSummary?.bookingDueTotal != null;
     const confirmedReceived = Number(financeSummary?.confirmedPaymentsTotal || 0);
     const pendingVerification = Number(financeSummary?.pendingPaymentsTotal || 0);
 
+    // GET /api/v1/finance/customer/:id/summary already returns:
+    //   totalOutstanding = invoiceOutstandingTotal + bookingDueTotal
+    // Do NOT add unbilledDue on top of totalOutstanding (that double-counts it).
+    const outstanding = hasServerSplit
+      ? Number(
+          financeSummary?.totalOutstanding ??
+            Number(financeSummary.invoiceOutstandingTotal || 0) + Number(financeSummary.bookingDueTotal || 0)
+        )
+      : Number(financeSummary?.totalOutstanding || 0) + unbilledDueFromBookings;
+    const unbilledDue = hasServerSplit
+      ? Number(financeSummary.bookingDueTotal || 0)
+      : unbilledDueFromBookings;
+    const unbilledCount =
+      hasServerSplit && financeSummary?.bookingDueCount != null
+        ? Number(financeSummary.bookingDueCount || 0)
+        : unbilledBookings.length;
+
     return {
-      totalPayable: Math.round((invoicedTotal + unbilledTotal + Number.EPSILON) * 100) / 100,
+      totalPayable: round2(invoicedTotal + unbilledTotal),
       received: confirmedReceived,
       pendingVerification,
       unbilledBookingPaid: confirmedReceived === 0 && unbilledPaid > 0 ? unbilledPaid : 0,
-      outstanding: Math.round((invoicedOutstanding + unbilledDue + Number.EPSILON) * 100) / 100,
-      unbilledCount: unbilledBookings.length,
-      unbilledDue: Math.round((unbilledDue + Number.EPSILON) * 100) / 100,
-      invoicedCount: invoices.filter((i) => String(i.document_status || i.status || '').toLowerCase() !== 'cancelled').length,
+      outstanding: round2(outstanding),
+      unbilledCount,
+      unbilledDue: round2(unbilledDue),
+      invoicedCount: issuedReceivableInvoices.length,
     };
   }, [financeSummary, allBookings, activeBooking]);
 
@@ -525,11 +559,13 @@ export function CustomerContextPanel({
                 </div>
               </div>
 
-              {reconciledPayment.unbilledCount > 0 ? (
+              {reconciledPayment.unbilledCount > 0 || reconciledPayment.unbilledBookingPaid > 0 ? (
                 <p className="text-[11px] text-slate-500 tabular-nums">
-                  Includes {formatCurrency(reconciledPayment.unbilledDue)} across {reconciledPayment.unbilledCount} unbilled booking{reconciledPayment.unbilledCount === 1 ? '' : 's'} (no invoice issued yet).
+                  {reconciledPayment.unbilledCount > 0
+                    ? `Includes ${formatCurrency(reconciledPayment.unbilledDue)} across ${reconciledPayment.unbilledCount} unbilled booking${reconciledPayment.unbilledCount === 1 ? '' : 's'} (no invoice issued yet).`
+                    : ''}
                   {reconciledPayment.unbilledBookingPaid > 0
-                    ? ` Booking records show ${formatCurrency(reconciledPayment.unbilledBookingPaid)} paid pending ledger reconciliation.`
+                    ? `${reconciledPayment.unbilledCount > 0 ? ' ' : ''}Booking records show ${formatCurrency(reconciledPayment.unbilledBookingPaid)} paid pending ledger reconciliation.`
                     : ''}
                 </p>
               ) : null}
