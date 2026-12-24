@@ -71,6 +71,7 @@ const D17_ROLE_PERMISSIONS = Object.freeze({
     'finance.ar.view': 'global',
     'finance.payment.record': 'global',
     'finance.payment.verify': 'global',
+    'finance.payment.allocate': 'global',
     'finance.payment.reverse': 'global',
     'finance.allocation.reverse': 'global',
     'finance.bill.draft.edit': 'global',
