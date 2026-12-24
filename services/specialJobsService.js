@@ -132,7 +132,35 @@ function enrichJobForApi(j) {
   return { ...j, assignedAt, elapsedMinutes };
 }
 
-async function createServiceJob(payload = {}, { scope = null, deps = {} } = {}) {
+function resolveServiceCategoryValue(rawCat, entKind = null) {
+  const c = String(rawCat || '').trim().toLowerCase();
+  if (c === 'car_wash' || c === 'car_washing') return 'car_wash';
+  if (c === 'solar' || c === 'solar_cleaning') return 'solar';
+  if (c === 'detailing' || c === 'interior_detailing' || c === 'exterior_detailing') return 'detailing';
+  const k = String(entKind || '').trim().toLowerCase();
+  if (k === 'wash_credit') return 'car_wash';
+  if (k === 'detailing_visit') return 'detailing';
+  if (k === 'solar_visit') return 'solar';
+  return null;
+}
+
+function getIstTodayStr() {
+  return new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+function toIstYmd(val) {
+  if (!val) return null;
+  if (val instanceof Date) {
+    return new Date(val.getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+  }
+  const s = String(val).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return s.slice(0, 10);
+  return new Date(d.getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+async function createServiceJob(payload = {}, { actor = 'admin', scope = null, deps = {} } = {}) {
   const database = deps.db || db;
   const r = deps.repos || repos;
   const rtSvc = deps.realtimeEventService || realtimeEventService;
@@ -141,8 +169,46 @@ async function createServiceJob(payload = {}, { scope = null, deps = {} } = {}) 
   if (!cust) throw createHttpError('Customer not found', 404, 'NOT_FOUND');
   assertRecordScope(scope, cust);
 
+  let entAccount = null;
+  if (payload.entitlementAccountId) {
+    const eaRes = await database.query(
+      `SELECT ea.*,
+              s.name AS service_name,
+              s.category AS service_category,
+              ps.sale_reference,
+              ps.location_id AS snapshot_location_id,
+              ps.vehicle_id AS snapshot_vehicle_id,
+              ps.package_name AS snapshot_package_name
+       FROM public.entitlement_accounts ea
+       LEFT JOIN public.services s ON s.id = ea.service_id
+       LEFT JOIN public.purchase_snapshots ps ON ps.id = ea.purchase_snapshot_id
+       WHERE ea.id = $1
+       LIMIT 1`,
+      [payload.entitlementAccountId]
+    );
+    entAccount = eaRes.rows[0] || null;
+    if (!entAccount || String(entAccount.customer_id) !== String(cust.id)) {
+      throw createHttpError('Entitlement account not found for this customer', 404, 'NOT_FOUND');
+    }
+    if (String(entAccount.entitlement_kind || '').toLowerCase() === 'dcc_daily') {
+      throw createHttpError('Daily Car Cleaning (DCC) recurring cycles cannot be assigned as a one-time service job.', 400, 'RECURRING_ENTITLEMENT_NOT_ASSIGNABLE');
+    }
+    if (String(entAccount.status || '').toLowerCase() !== 'active') {
+      throw createHttpError(`Entitlement is not active (status: ${entAccount.status}).`, 409, 'ENTITLEMENT_NOT_ACTIVE');
+    }
+    if (Number(entAccount.remaining_qty || 0) < 1) {
+      throw createHttpError(
+        Number(entAccount.reserved_qty || 0) > 0
+          ? 'All remaining credits for this entitlement are currently reserved by open visits.'
+          : 'No remaining credits left on this entitlement.',
+        409,
+        'NO_REMAINING_CREDITS'
+      );
+    }
+  }
+
   let booking = null;
-  if (payload.bookingId) {
+  if (payload.bookingId && !entAccount) {
     booking = await r.bookings.findById(payload.bookingId);
     if (!booking || String(booking.customer_id) !== String(cust.id) || booking.status !== 'active') {
       throw createHttpError('Active booking not found for customer', 400, 'VALIDATION_ERROR');
@@ -155,14 +221,29 @@ async function createServiceJob(payload = {}, { scope = null, deps = {} } = {}) 
   const bookingCat = booking && (booking.asset_type === 'solar' || booking.resolved_category === 'solar')
     ? 'solar'
     : (booking && ['car_wash', 'solar', 'detailing'].includes(booking.resolved_category) ? booking.resolved_category : null);
+  const entCat = entAccount ? resolveServiceCategoryValue(entAccount.service_category, entAccount.entitlement_kind) : null;
   const cat = bookingCat === 'solar'
     ? 'solar'
-    : (payload.serviceCategory || payload.service_category || bookingCat);
+    : (resolveServiceCategoryValue(payload.serviceCategory || payload.service_category, null) || entCat || bookingCat);
   if (!['car_wash', 'solar', 'detailing'].includes(cat)) {
     throw createHttpError('Non-DCC serviceCategory must be car_wash, solar, or detailing', 400, 'VALIDATION_ERROR');
   }
 
-  const locId = payload.locationId || (booking && booking.location_id);
+  const scheduledDate = payload.scheduledDate || (r.routes && typeof r.routes.getTodayIstDate === 'function' ? r.routes.getTodayIstDate() : getIstTodayStr());
+  if (entAccount) {
+    const validFromYmd = toIstYmd(entAccount.valid_from);
+    const validToYmd = toIstYmd(entAccount.valid_to);
+    if (validFromYmd && scheduledDate < validFromYmd) {
+      throw createHttpError(`Entitlement is valid from ${validFromYmd}. Choose a date on or after that.`, 409, 'ENTITLEMENT_NOT_YET_VALID');
+    }
+    if (validToYmd && scheduledDate > validToYmd) {
+      throw createHttpError(`Entitlement expires on ${validToYmd}. Choose a date on or before that.`, 409, 'ENTITLEMENT_EXPIRED');
+    }
+  }
+
+  const locId = payload.locationId
+    || (entAccount && (entAccount.location_id || entAccount.snapshot_location_id))
+    || (booking && booking.location_id);
   if (!locId) throw createHttpError('Valid locationId is required', 400, 'VALIDATION_ERROR');
 
   let initialStatus = 'scheduled';
@@ -182,8 +263,15 @@ async function createServiceJob(payload = {}, { scope = null, deps = {} } = {}) 
   if (!locObj || String(locObj.customer_id) !== String(cust.id)) {
     throw createHttpError('locationId does not belong to customer', 400, 'VALIDATION_ERROR');
   }
-  const effVehicleId = cat === 'solar' ? null : (payload.vehicleId || (booking && booking.vehicle_id) || null);
-  const effSolarId = cat === 'solar' ? (payload.solarId || (booking && booking.solar_id) || null) : null;
+  const effVehicleId = cat === 'solar'
+    ? null
+    : (payload.vehicleId
+      || (entAccount && (entAccount.vehicle_id || entAccount.asset_id || entAccount.snapshot_vehicle_id))
+      || (booking && booking.vehicle_id)
+      || null);
+  const effSolarId = cat === 'solar'
+    ? (payload.solarId || (entAccount && entAccount.asset_id) || (booking && booking.solar_id) || null)
+    : null;
   if (effVehicleId) {
     const vObj = await r.vehicles.findById(effVehicleId);
     if (!vObj || String(vObj.customer_id) !== String(cust.id)) {
@@ -197,7 +285,79 @@ async function createServiceJob(payload = {}, { scope = null, deps = {} } = {}) 
     }
   }
 
+  let updatedEntitlementAccount = null;
   const job = await database.withTransaction(async (client) => {
+    if (entAccount) {
+      const eaLockRes = await client.query(
+        'SELECT * FROM public.entitlement_accounts WHERE id = $1 FOR UPDATE',
+        [entAccount.id]
+      );
+      const lockedEa = eaLockRes.rows[0];
+      if (!lockedEa || String(lockedEa.customer_id) !== String(cust.id) || String(lockedEa.status || '').toLowerCase() !== 'active') {
+        throw createHttpError('Active entitlement account not found for customer', 409, 'ENTITLEMENT_NOT_ACTIVE');
+      }
+      if (Number(lockedEa.remaining_qty || 0) < 1) {
+        throw createHttpError('No remaining credits left on this entitlement.', 409, 'NO_REMAINING_CREDITS');
+      }
+      const createdJob = await r.serviceJobs.createJob({
+        bookingId: null,
+        customerId: cust.id,
+        serviceCategory: cat,
+        serviceId: lockedEa.service_id || payload.serviceId || null,
+        serviceNameSnapshot: entAccount.service_name || payload.serviceName || null,
+        entitlementAccountId: lockedEa.id,
+        purchaseSnapshotId: lockedEa.purchase_snapshot_id || null,
+        assetType: cat === 'solar' ? 'solar' : 'vehicle',
+        vehicleId: effVehicleId,
+        solarId: effSolarId,
+        locationId: locId,
+        assignedStaffId,
+        status: initialStatus,
+        scheduledDate,
+        scheduledTime: payload.scheduledTime || null,
+        notes: payload.notes || null
+      }, client);
+
+      const entRepo = getCanonicalEntitlementsRepo(database);
+      const reserveRes = await entRepo.applyEntitlementEvent({
+        entitlementAccountId: lockedEa.id,
+        eventType: 'reserve',
+        quantity: 1,
+        referenceType: 'service_job',
+        referenceId: createdJob.id,
+        saleReference: entAccount.sale_reference || null,
+        workOccurrenceId: createdJob.id,
+        idempotencyKey: `reserve:job:${createdJob.id}`,
+        actor,
+        reason: payload.notes
+          ? `Assigned ${entAccount.service_name || cat} from package entitlement: ${String(payload.notes).trim()}`
+          : `Assigned ${entAccount.service_name || cat} from package entitlement`,
+        client
+      });
+      updatedEntitlementAccount = reserveRes.account || null;
+
+      if (r.auditLogs && typeof r.auditLogs.logChange === 'function') {
+        await r.auditLogs.logChange({
+          entityType: 'service_job',
+          entityId: createdJob.id,
+          action: 'ENTITLEMENT_JOB_ASSIGNED',
+          changedBy: actor,
+          afterState: {
+            customerId: cust.id,
+            entitlementAccountId: lockedEa.id,
+            saleReference: entAccount.sale_reference || null,
+            serviceCategory: cat,
+            serviceName: entAccount.service_name || null,
+            assignedStaffId,
+            scheduledDate,
+            scheduledTime: payload.scheduledTime || null,
+            status: initialStatus
+          }
+        }, client);
+      }
+      return createdJob;
+    }
+
     if (payload.bookingId) {
       const locked = await r.bookings.findByIdForUpdate(payload.bookingId, client);
       if (!locked || String(locked.customer_id) !== String(cust.id) || locked.status !== 'active') {
@@ -222,7 +382,8 @@ async function createServiceJob(payload = {}, { scope = null, deps = {} } = {}) 
       locationId: locId,
       assignedStaffId,
       status: initialStatus,
-      scheduledDate: payload.scheduledDate || r.routes.getTodayIstDate(),
+      scheduledDate,
+      scheduledTime: payload.scheduledTime || null,
       notes: payload.notes || null
     }, client);
   });
@@ -237,7 +398,7 @@ async function createServiceJob(payload = {}, { scope = null, deps = {} } = {}) 
       scheduledDate: job.scheduled_date,
     });
   }
-  return { success: true, job };
+  return { success: true, job, entitlementAccount: updatedEntitlementAccount };
 }
 
 async function listSpecialJobs(filters = {}, { scope = null, deps = {} } = {}) {
@@ -619,7 +780,22 @@ async function completeSpecialJob(jobId, payload = {}, { actor = 'staff', isStaf
     if (lockedJob.booking_id && r.bookingConsumables && typeof r.bookingConsumables.consumeReservedCredit === 'function') {
       await r.bookingConsumables.consumeReservedCredit(lockedJob.booking_id, lockedJob.service_id, completedAt, client);
     }
-    if (lockedJob.booking_id) {
+    if (lockedJob.entitlement_account_id) {
+      const entRepo = getCanonicalEntitlementsRepo(database);
+      await entRepo.applyEntitlementEvent({
+        entitlementAccountId: lockedJob.entitlement_account_id,
+        eventType: 'consume',
+        quantity: 1,
+        referenceType: 'service_job',
+        referenceId: jobId,
+        workOccurrenceId: jobId,
+        idempotencyKey: `consume:job:${jobId}`,
+        actor,
+        reason: isAdminManual ? `Manual completion override (${overrideReason})` : 'Special job completed',
+        consumeFromReserved: true,
+        client
+      });
+    } else if (lockedJob.booking_id) {
       const entRepo = getCanonicalEntitlementsRepo(database);
       await entRepo.syncBookingEntitlementEvent({
         bookingId: lockedJob.booking_id,
@@ -734,7 +910,23 @@ async function reopenSpecialJob(jobId, payload = {}, { actor = 'admin', scope = 
     if (lockedJob.booking_id && r.bookingConsumables && typeof r.bookingConsumables.restoreConsumedToReservedCredit === 'function') {
       await r.bookingConsumables.restoreConsumedToReservedCredit(lockedJob.booking_id, lockedJob.service_id, client);
     }
-    if (lockedJob.booking_id) {
+    if (lockedJob.entitlement_account_id) {
+      const entRepo = getCanonicalEntitlementsRepo(database);
+      const revEpoch = lockedJob.updated_at ? new Date(lockedJob.updated_at).getTime() : Date.now();
+      await entRepo.applyEntitlementEvent({
+        entitlementAccountId: lockedJob.entitlement_account_id,
+        eventType: 'reverse',
+        quantity: 1,
+        referenceType: 'service_job',
+        referenceId: jobId,
+        workOccurrenceId: jobId,
+        idempotencyKey: `reopen:job:${jobId}:${revEpoch}`,
+        actor,
+        reason: reopenReason,
+        reverseToReserved: true,
+        client
+      });
+    } else if (lockedJob.booking_id) {
       const entRepo = getCanonicalEntitlementsRepo(database);
       const revEpoch = lockedJob.updated_at ? new Date(lockedJob.updated_at).getTime() : Date.now();
       await entRepo.syncBookingEntitlementEvent({
@@ -802,9 +994,29 @@ async function cancelSpecialJob(jobId, payload = {}, { actor = 'staff', isStaff 
   const combinedNote = (remarks ? `${reason} (${remarks})` : reason) + settlementSuffix;
 
   const cancelledJob = await database.withTransaction(async (client) => {
+    const lockedBefore = await r.serviceJobs.findByIdForUpdate(jobId, client);
+    if (!lockedBefore || ['verified', 'cancelled'].includes(lockedBefore.status)) {
+      throw createHttpError(`Cannot cancel job in status '${lockedBefore?.status || existingJob.status}'`, 409, 'INVALID_STATE');
+    }
     const jobRow = await r.serviceJobs.cancelJob(jobId, { notes: combinedNote }, client);
-    if (!jobRow) throw createHttpError(`Cannot cancel job in status '${existingJob.status}'`, 409, 'INVALID_STATE');
-    if (existingJob.booking_id) {
+    if (!jobRow) throw createHttpError(`Cannot cancel job in status '${lockedBefore.status}'`, 409, 'INVALID_STATE');
+    if (lockedBefore.entitlement_account_id) {
+      const entRepo = getCanonicalEntitlementsRepo(database);
+      const isConsumed = lockedBefore.status === 'completed';
+      await entRepo.applyEntitlementEvent({
+        entitlementAccountId: lockedBefore.entitlement_account_id,
+        eventType: isConsumed ? 'reverse' : 'release',
+        quantity: 1,
+        referenceType: 'service_job',
+        referenceId: jobId,
+        workOccurrenceId: jobId,
+        idempotencyKey: `${isConsumed ? 'reverse' : 'release'}:cancel:job:${jobId}`,
+        actor,
+        reason,
+        reverseToReserved: false,
+        client
+      });
+    } else if (existingJob.booking_id) {
       await r.bookings.restoreRemainingCount(existingJob.booking_id, 1, client);
       if (r.bookingConsumables && typeof r.bookingConsumables.releaseReservedCredit === 'function') {
         await r.bookingConsumables.releaseReservedCredit(existingJob.booking_id, existingJob.service_id, client);
@@ -901,7 +1113,23 @@ async function failServiceJob(jobId, payload = {}, { actor = 'staff', isStaff = 
     if (!cancelledRow) {
       throw createHttpError(`Cannot fail job in status '${locked.status}'`, 409, 'INVALID_STATE');
     }
-    if (locked.booking_id) {
+    if (locked.entitlement_account_id) {
+      const entRepo = getCanonicalEntitlementsRepo(database);
+      const isConsumed = locked.status === 'completed';
+      await entRepo.applyEntitlementEvent({
+        entitlementAccountId: locked.entitlement_account_id,
+        eventType: isConsumed ? 'reverse' : 'release',
+        quantity: 1,
+        referenceType: 'service_job',
+        referenceId: jobId,
+        workOccurrenceId: jobId,
+        idempotencyKey: `${isConsumed ? 'reverse' : 'release'}:fail:job:${jobId}`,
+        actor,
+        reason: failNote,
+        reverseToReserved: false,
+        client
+      });
+    } else if (locked.booking_id) {
       await r.bookings.restoreRemainingCount(locked.booking_id, 1, client);
       if (r.bookingConsumables && typeof r.bookingConsumables.releaseReservedCredit === 'function') {
         await r.bookingConsumables.releaseReservedCredit(locked.booking_id, locked.service_id, client);

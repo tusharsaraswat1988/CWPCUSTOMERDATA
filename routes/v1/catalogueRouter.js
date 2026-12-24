@@ -792,20 +792,36 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
           `SELECT ea.*,
                   ps.sale_reference,
                   ps.pricing_snapshot,
+                  ps.package_name AS snapshot_package_name,
+                  ps.package_id,
+                  ps.package_version_id,
+                  ps.vehicle_id AS snapshot_vehicle_id,
+                  ps.location_id AS snapshot_location_id,
+                  ps.purchased_at AS snapshot_purchased_at,
                   ps.created_at AS purchased_at,
                   p.name AS package_name,
                   pv.version_number,
                   s.name AS service_name,
                   s.service_code,
+                  s.category AS service_category,
                   v.registration_no AS vehicle_registration_no
            FROM public.entitlement_accounts ea
            LEFT JOIN public.purchase_snapshots ps ON ps.id = ea.purchase_snapshot_id
            LEFT JOIN public.packages p ON p.id = ps.package_id
            LEFT JOIN public.package_versions pv ON pv.id = ps.package_version_id
            LEFT JOIN public.services s ON s.id = ea.service_id
-           LEFT JOIN public.vehicles v ON v.id = ea.asset_id
+           LEFT JOIN public.vehicles v ON v.id = COALESCE(ea.vehicle_id, ea.asset_id)
            WHERE ea.customer_id = $1
-           ORDER BY ea.created_at DESC`,
+           ORDER BY COALESCE(ps.purchased_at, ps.created_at, ea.created_at) DESC,
+                    CASE ea.entitlement_kind
+                      WHEN 'dcc_daily' THEN 1
+                      WHEN 'solar_visit' THEN 2
+                      WHEN 'wash_credit' THEN 3
+                      WHEN 'detailing_visit' THEN 4
+                      WHEN 'addon_credit' THEN 5
+                      ELSE 6
+                    END ASC,
+                    ea.created_at ASC`,
           [customerId]
         );
         entitlements = entRes.rows;

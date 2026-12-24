@@ -1056,8 +1056,8 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
 
   if (method === 'POST' && subPath === '/service-jobs') {
     orgScopeService.assertPermission(scope, 'ops.bookings.manage');
-    const body = await readJsonBody(req);
-    const result = await specialJobsService.createServiceJob(body, { scope });
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const result = await specialJobsService.createServiceJob(body, { actor: actorName, scope });
     return sendSuccess(res, result);
   }
 
