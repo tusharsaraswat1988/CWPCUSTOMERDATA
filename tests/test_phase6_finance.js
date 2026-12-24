@@ -604,6 +604,127 @@ async function runTests() {
     assert.strictEqual(recon.pendingVerificationPayments.length, 0);
   });
 
+  // 20. Receiving accounts multi-account create, edit, default switching, duplicate guard, type validation & inactive filtering
+  await run('Receiving accounts supports multiple accounts, PATCH edit/default/deactivate, duplicate guard & type validation', async () => {
+    const h = makeHarness();
+    const deps = {
+      ledgerEngine: h.ledgerEngine,
+      invoiceEngine: h.invoiceEngine,
+      receivablesEngine: h.receivablesEngine,
+      billingIntegration: h.billingIntegration,
+      reconciliationService: h.reconciliationSvc
+    };
+    const finA = { username: 'fin-a', role: 'finance_admin', businessUnitIds: [BU_A] };
+    const superAdmin = { username: 'owner', role: 'superadmin' };
+
+    // Non-policy role (finance_admin) cannot create receiving accounts under D-17
+    const finDenied = await callV1({
+      method: 'POST',
+      path: '/api/v1/finance/receiving-accounts',
+      actor: finA,
+      deps,
+      body: { businessUnitId: BU_A, name: 'Blocked UPI', accountType: 'upi' }
+    });
+    assert.strictEqual(finDenied.statusCode, 403);
+
+    // Reject unsupported account types (aligned with DB CHECK constraint)
+    const badType = await callV1({
+      method: 'POST',
+      path: '/api/v1/finance/receiving-accounts',
+      actor: superAdmin,
+      deps,
+      body: { businessUnitId: BU_A, name: 'POS Card Machine', accountType: 'card' }
+    });
+    assert.strictEqual(badType.statusCode, 400);
+
+    // Create two UPI accounts in the same BU
+    const upi1 = await callV1({
+      method: 'POST',
+      path: '/api/v1/finance/receiving-accounts',
+      actor: superAdmin,
+      deps,
+      body: { businessUnitId: BU_A, name: 'HDFC Business UPI', accountType: 'upi', upiId: 'cwp@hdfc', isDefault: true }
+    });
+    assert.strictEqual(upi1.statusCode, 201);
+    const upi1Id = upi1.json.data.receivingAccount.id;
+    assert.strictEqual(upi1.json.data.receivingAccount.isDefault, true);
+
+    const upi2 = await callV1({
+      method: 'POST',
+      path: '/api/v1/finance/receiving-accounts',
+      actor: superAdmin,
+      deps,
+      body: { businessUnitId: BU_A, name: 'Kotak Personal UPI', accountType: 'upi', upiId: 'cwp@kotak', isDefault: true }
+    });
+    assert.strictEqual(upi2.statusCode, 201);
+    const upi2Id = upi2.json.data.receivingAccount.id;
+    assert.strictEqual(upi2.json.data.receivingAccount.isDefault, true);
+    assert.strictEqual(h.receivablesEngine.store.receivingAccounts.get(upi1Id).isDefault, false, 'Previous default must be unset');
+
+    // Duplicate name in same BU rejected with 409
+    const dupRes = await callV1({
+      method: 'POST',
+      path: '/api/v1/finance/receiving-accounts',
+      actor: superAdmin,
+      deps,
+      body: { businessUnitId: BU_A, name: 'Kotak Personal UPI', accountType: 'upi' }
+    });
+    assert.strictEqual(dupRes.statusCode, 409);
+
+    // Edit & deactivate upi2 -> clears isDefault
+    const patchDeact = await callV1({
+      method: 'PATCH',
+      path: `/api/v1/finance/receiving-accounts/${upi2Id}`,
+      actor: superAdmin,
+      deps,
+      body: { name: 'Kotak UPI Old', isActive: false }
+    });
+    assert.strictEqual(patchDeact.statusCode, 200);
+    assert.strictEqual(patchDeact.json.data.receivingAccount.isActive, false);
+    assert.strictEqual(patchDeact.json.data.receivingAccount.isDefault, false);
+
+    // Default GET hides inactive accounts; includeInactive=true returns them
+    const activeOnly = await callV1({
+      method: 'GET',
+      path: `/api/v1/finance/receiving-accounts?businessUnitId=${BU_A}`,
+      actor: finA,
+      deps
+    });
+    assert.strictEqual(activeOnly.statusCode, 200);
+    assert.ok(!activeOnly.json.data.receivingAccounts.some((a) => a.id === upi2Id));
+
+    const withInactive = await callV1({
+      method: 'GET',
+      path: `/api/v1/finance/receiving-accounts?businessUnitId=${BU_A}&includeInactive=true`,
+      actor: finA,
+      deps
+    });
+    assert.strictEqual(withInactive.statusCode, 200);
+    assert.ok(withInactive.json.data.receivingAccounts.some((a) => a.id === upi2Id));
+
+    // finance_admin PATCH blocked under D-17
+    const finPatchDenied = await callV1({
+      method: 'PATCH',
+      path: `/api/v1/finance/receiving-accounts/${upi1Id}`,
+      actor: finA,
+      deps,
+      body: { name: 'Hijacked' }
+    });
+    assert.strictEqual(finPatchDenied.statusCode, 403);
+
+    // Superadmin can promote upi1 back to default and reactivate upi2
+    const reactivate = await callV1({
+      method: 'PATCH',
+      path: `/api/v1/finance/receiving-accounts/${upi2Id}`,
+      actor: superAdmin,
+      deps,
+      body: { isActive: true, isDefault: true }
+    });
+    assert.strictEqual(reactivate.statusCode, 200);
+    assert.strictEqual(reactivate.json.data.receivingAccount.isActive, true);
+    assert.strictEqual(reactivate.json.data.receivingAccount.isDefault, true);
+  });
+
   console.log(`\nPhase 6 Financial Suite Summary: ${passed} passed, 0 failed.`);
 }
 

@@ -214,22 +214,36 @@ async function handleBillingV23Route({ method, subPath, query, req, res, authCon
     }
     const payFilter = payConds.length ? `AND ${payConds.join(' AND ')}` : '';
 
+    const canViewSensitiveDetails = Boolean(scope.isSuperadmin || scope.role === 'finance_admin');
+
     const r = await db.query(
       `SELECT ra.id AS receiving_account_id,
               ra.business_unit_id,
+              bu.name AS business_unit_name,
+              bu.code AS business_unit_code,
               ra.name,
               ra.account_type,
+              ra.account_identifier,
+              ra.ifsc_code,
+              ra.upi_id,
+              ra.is_default,
               ra.is_active,
+              ra.created_at,
+              ra.updated_at,
               COALESCE(SUM(CASE WHEN vpe.verification_status = 'confirmed' THEN vpe.amount ELSE 0 END), 0)::numeric(12,2) AS confirmed_total,
               COALESCE(SUM(CASE WHEN vpe.verification_status = 'pending_verification' THEN vpe.amount ELSE 0 END), 0)::numeric(12,2) AS pending_total,
               COALESCE(SUM(CASE WHEN vpe.verification_status = 'reversed' THEN vpe.amount ELSE 0 END), 0)::numeric(12,2) AS reversed_total,
               COUNT(vpe.id)::int AS transaction_count
        FROM public.receiving_accounts ra
+       LEFT JOIN public.business_units bu
+         ON bu.id = ra.business_unit_id
        LEFT JOIN public.v_payments_effective vpe
          ON vpe.effective_receiving_account_id = ra.id ${payFilter}
        ${raWhere}
-       GROUP BY ra.id, ra.business_unit_id, ra.name, ra.account_type, ra.is_active
-       ORDER BY ra.is_active DESC, ra.name ASC`,
+       GROUP BY ra.id, ra.business_unit_id, bu.name, bu.code, ra.name, ra.account_type,
+                ra.account_identifier, ra.ifsc_code, ra.upi_id, ra.is_default, ra.is_active,
+                ra.created_at, ra.updated_at
+       ORDER BY bu.name ASC NULLS LAST, ra.is_active DESC, ra.is_default DESC, ra.account_type ASC, ra.name ASC`,
       raParams
     );
 
@@ -237,9 +251,17 @@ async function handleBillingV23Route({ method, subPath, query, req, res, authCon
       accounts: r.rows.map((row) => ({
         receivingAccountId: row.receiving_account_id,
         businessUnitId: row.business_unit_id,
+        businessUnitName: row.business_unit_name || null,
+        businessUnitCode: row.business_unit_code || null,
         name: row.name,
         accountType: row.account_type,
+        accountIdentifier: canViewSensitiveDetails ? (row.account_identifier || null) : null,
+        ifscCode: canViewSensitiveDetails ? (row.ifsc_code || null) : null,
+        upiId: canViewSensitiveDetails ? (row.upi_id || null) : null,
+        isDefault: Boolean(row.is_default),
         isActive: Boolean(row.is_active),
+        createdAt: row.created_at || null,
+        updatedAt: row.updated_at || null,
         confirmedTotal: Number(row.confirmed_total || 0),
         pendingTotal: Number(row.pending_total || 0),
         reversedTotal: Number(row.reversed_total || 0),

@@ -34,6 +34,7 @@ import { CustomerSearchSelector } from '../components/CustomerSearchSelector';
 import { BillingDocumentsTab } from './billing/BillingDocumentsTab';
 import { CustomerCreditsAndRefundsTab } from './billing/CustomerCreditsAndRefundsTab';
 import { BillingSettingsTab } from './billing/BillingSettingsTab';
+import { ReceivingAccountsTab } from './billing/ReceivingAccountsTab';
 
 export function isPaymentConfirmed(payment) {
   const vs = String(payment?.verification_status || payment?.verificationStatus || payment?.status || '')
@@ -194,6 +195,15 @@ export default function FinancePage() {
   const persistenceMode = bootstrapQuery.data?.persistenceMode || (bootstrapQuery.isError ? 'unavailable' : 'postgresql');
   const businessUnits = useMemo(() => bootstrapQuery.data?.businessUnits || [], [bootstrapQuery.data]);
   const receivingAccounts = useMemo(() => bootstrapQuery.data?.receivingAccounts || [], [bootstrapQuery.data]);
+  const recordFormReceivingAccounts = useMemo(() => {
+    return receivingAccounts.filter((a) => {
+      if (a.is_active === false || a.isActive === false) return false;
+      if (recordForm.businessUnitId) {
+        return String(a.business_unit_id || a.businessUnitId) === String(recordForm.businessUnitId);
+      }
+      return true;
+    });
+  }, [receivingAccounts, recordForm.businessUnitId]);
   const kpis = bootstrapQuery.data?.kpis || {};
 
   // --- Payments Ledger ---
@@ -262,38 +272,6 @@ export default function FinancePage() {
         `/api/v1/finance/receivables${businessUnitId !== 'all' ? `?businessUnitId=${encodeURIComponent(businessUnitId)}` : ''}`
       ),
     enabled: activeTab === 'audit',
-  });
-
-  const [newAccountForm, setNewAccountForm] = useState({
-    businessUnitId: '',
-    name: '',
-    accountType: 'bank',
-    accountIdentifier: '',
-    ifscCode: '',
-    upiId: '',
-    isDefault: false,
-  });
-
-  const createReceivingAccountMutation = useMutation({
-    mutationFn: (payload) =>
-      restRequest('/api/v1/finance/receiving-accounts', {
-        method: 'POST',
-        body: payload,
-      }),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['admin-finance-bootstrap'] });
-      setNewAccountForm({
-        businessUnitId: '',
-        name: '',
-        accountType: 'bank',
-        accountIdentifier: '',
-        ifscCode: '',
-        upiId: '',
-        isDefault: false,
-      });
-      toast.success('Receiving account added.');
-    },
-    onError: (err) => toast.error(err?.message || 'Failed to add receiving account.'),
   });
 
   const customerSummaryQuery = useQuery({
@@ -459,13 +437,6 @@ export default function FinancePage() {
       }
     },
     onError: (err) => toast.error(err.message || 'Payment correction/reversal blocked.'),
-  });
-
-  const accountsReportQuery = useQuery({
-    queryKey: ['admin-finance-receiving-report', businessUnitId],
-    enabled: activeTab === 'accounts_report',
-    queryFn: () =>
-      restRequest(`/api/v1/finance/reports/receiving-accounts${businessUnitId !== 'all' ? `?businessUnitId=${encodeURIComponent(businessUnitId)}` : ''}`),
   });
 
   const allocateMutation = useMutation({
@@ -1002,7 +973,23 @@ export default function FinancePage() {
               <Select
                 label="Business Unit"
                 value={recordForm.businessUnitId}
-                onChange={(e) => setRecordForm({ ...recordForm, businessUnitId: e.target.value })}
+                onChange={(e) => {
+                  const nextBu = e.target.value;
+                  setRecordForm((prev) => {
+                    const stillValid = !prev.receivingAccountId || receivingAccounts.some(
+                      (a) =>
+                        String(a.id) === String(prev.receivingAccountId) &&
+                        a.is_active !== false &&
+                        a.isActive !== false &&
+                        (!nextBu || String(a.business_unit_id || a.businessUnitId) === String(nextBu))
+                    );
+                    return {
+                      ...prev,
+                      businessUnitId: nextBu,
+                      receivingAccountId: stillValid ? prev.receivingAccountId : '',
+                    };
+                  });
+                }}
                 options={[
                   { value: '', label: 'Select Business Unit...' },
                   ...businessUnits.map((bu) => ({ value: bu.id, label: bu.name || bu.code || bu.id })),
@@ -1033,8 +1020,23 @@ export default function FinancePage() {
                 value={recordForm.receivingAccountId}
                 onChange={(e) => setRecordForm({ ...recordForm, receivingAccountId: e.target.value })}
                 options={[
-                  { value: '', label: 'Default / Unspecified' },
-                  ...receivingAccounts.map((a) => ({ value: a.id, label: `${a.name} (${a.account_type || a.accountType || 'acct'})` })),
+                  {
+                    value: '',
+                    label: recordFormReceivingAccounts.length === 0
+                      ? 'No active receiving accounts for selected BU'
+                      : 'Default / Unspecified',
+                  },
+                  ...recordFormReceivingAccounts.map((a) => {
+                    const typeTag = String(a.account_type || a.accountType || 'acct').toUpperCase();
+                    const defaultTag = a.is_default || a.isDefault ? ' · Default' : '';
+                    const buTag = !recordForm.businessUnitId && (a.business_unit_name || a.businessUnitName)
+                      ? ` · ${a.business_unit_name || a.businessUnitName}`
+                      : '';
+                    return {
+                      value: a.id,
+                      label: `${a.name} (${typeTag}${defaultTag}${buTag})`,
+                    };
+                  }),
                 ]}
               />
               <Input
@@ -1071,38 +1073,11 @@ export default function FinancePage() {
       ) : null}
 
       {activeTab === 'accounts_report' ? (
-        <Card
-          title="Receiving Accounts Collection Report"
-          subtitle="Aggregated through v_payments_effective so corrected accounts/dates reflect accurately while preserving payment history"
-        >
-          <DataTable
-            columns={[
-              {
-                key: 'name',
-                label: 'Account Name',
-                render: (a) => (
-                  <div>
-                    <div className="font-semibold text-slate-900">{a.name}</div>
-                    <div className="text-[11px] text-slate-500">{a.accountType}</div>
-                  </div>
-                ),
-              },
-              {
-                key: 'isActive',
-                label: 'Status',
-                render: (a) => <StatusBadge label={a.isActive ? 'active' : 'inactive'} tone={a.isActive ? 'success' : 'neutral'} />,
-              },
-              { key: 'confirmedTotal', label: 'Confirmed', align: 'right', render: (a) => <span className="font-semibold text-emerald-700">{formatCurrency(a.confirmedTotal)}</span> },
-              { key: 'pendingTotal', label: 'Pending Verification', align: 'right', render: (a) => formatCurrency(a.pendingTotal) },
-              { key: 'reversedTotal', label: 'Reversed', align: 'right', render: (a) => formatCurrency(a.reversedTotal) },
-              { key: 'transactionCount', label: 'Txns', align: 'right' },
-            ]}
-            rows={accountsReportQuery.data?.accounts || []}
-            loading={accountsReportQuery.isLoading}
-            keyField="receivingAccountId"
-            emptyTitle="No receiving accounts found"
-          />
-        </Card>
+        <ReceivingAccountsTab
+          businessUnitId={businessUnitId}
+          businessUnits={businessUnits}
+          canManage={canManageGst}
+        />
       ) : null}
 
       {activeTab === 'settings' ? (
@@ -1439,79 +1414,26 @@ export default function FinancePage() {
                 </ul>
               </Card>
             )}
-            {canManageGst ? (
-              <Card title="Receiving Accounts" subtitle="Active cash/bank/UPI accounts used for manual payment recording">
-                <div className="space-y-3">
-                  <div className="max-h-36 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200 px-3">
-                    {receivingAccounts.length === 0 ? (
-                      <div className="py-3 text-xs text-slate-500">No receiving accounts configured.</div>
-                    ) : (
-                      receivingAccounts.map((acc) => (
-                        <div key={acc.id} className="py-2 flex items-center justify-between gap-2 text-xs">
-                          <div>
-                            <div className="font-semibold text-slate-900">{acc.name}</div>
-                            <div className="text-[11px] text-slate-500">
-                              {acc.account_type || acc.accountType} {acc.upi_id || acc.upiId ? `· ${acc.upi_id || acc.upiId}` : ''}
-                            </div>
-                          </div>
-                          {acc.is_default || acc.isDefault ? <StatusBadge label="Default" tone="success" /> : null}
-                        </div>
-                      ))
-                    )}
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <Select
-                      label="Business Unit"
-                      value={newAccountForm.businessUnitId || (businessUnitId !== 'all' ? businessUnitId : businessUnits[0]?.id || '')}
-                      onChange={(e) => setNewAccountForm((f) => ({ ...f, businessUnitId: e.target.value }))}
-                      options={businessUnits.map((b) => ({ value: b.id, label: b.name || b.code || b.id }))}
-                    />
-                    <Input
-                      label="Account Name *"
-                      placeholder="e.g. HDFC Main UPI"
-                      value={newAccountForm.name}
-                      onChange={(e) => setNewAccountForm((f) => ({ ...f, name: e.target.value }))}
-                    />
-                    <Select
-                      label="Account Type"
-                      value={newAccountForm.accountType}
-                      onChange={(e) => setNewAccountForm((f) => ({ ...f, accountType: e.target.value }))}
-                      options={[
-                        { value: 'bank', label: 'Bank' },
-                        { value: 'upi', label: 'UPI' },
-                        { value: 'cash', label: 'Cash' },
-                        { value: 'card', label: 'Card / POS' },
-                        { value: 'wallet', label: 'Wallet' },
-                      ]}
-                    />
-                    <Input
-                      label="UPI ID / Account Ref"
-                      placeholder="e.g. cwp@hdfcbank"
-                      value={newAccountForm.upiId}
-                      onChange={(e) => setNewAccountForm((f) => ({ ...f, upiId: e.target.value }))}
-                    />
-                  </div>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    loading={createReceivingAccountMutation.isPending}
-                    onClick={() => {
-                      const buId = newAccountForm.businessUnitId || (businessUnitId !== 'all' ? businessUnitId : businessUnits[0]?.id || '');
-                      if (!newAccountForm.name.trim()) {
-                        toast.error('Account name is required.');
-                        return;
-                      }
-                      createReceivingAccountMutation.mutate({
-                        ...newAccountForm,
-                        businessUnitId: buId,
-                      });
-                    }}
-                  >
-                    Add Receiving Account
-                  </Button>
-                </div>
-              </Card>
-            ) : null}
+            <Card title="Receiving Accounts" subtitle="Active cash, bank, UPI & wallet accounts per Business Unit">
+              <div className="space-y-3 text-xs text-slate-700">
+                <p>
+                  {receivingAccounts.filter((a) => a.is_active !== false && a.isActive !== false).length} active account(s) configured across{' '}
+                  {new Set(
+                    receivingAccounts
+                      .filter((a) => a.is_active !== false && a.isActive !== false)
+                      .map((a) => String(a.business_unit_id || a.businessUnitId))
+                  ).size}{' '}
+                  Business Unit(s).
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Add multiple accounts, edit details, set defaults, or deactivate accounts in the{' '}
+                  <strong>Receiving Accounts</strong> tab.
+                </p>
+                <Button variant="secondary" size="sm" icon="account_balance" onClick={() => setActiveTab('accounts_report')}>
+                  Manage Receiving Accounts
+                </Button>
+              </div>
+            </Card>
             <Card title="Finance Permissions" subtitle="Your current access levels">
               <div className="space-y-2 text-xs text-slate-700">
                 <div className="flex justify-between">

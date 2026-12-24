@@ -35,13 +35,18 @@ const defaultRecon = reconciliationService.createReconciliationService({
   receivablesEngine: defaultReceivables
 });
 
+const VALID_RECEIVING_ACCOUNT_TYPES = ['cash', 'bank', 'upi', 'wallet'];
+
 function sanitizeReceivingAccount(acc, scope) {
   if (scope.isSuperadmin || scope.role === 'finance_admin') return acc;
   return {
     id: acc.id,
     businessUnitId: acc.businessUnitId || acc.business_unit_id,
+    businessUnitName: acc.businessUnitName || acc.business_unit_name || null,
+    businessUnitCode: acc.businessUnitCode || acc.business_unit_code || null,
     name: acc.name,
     accountType: acc.accountType || acc.account_type,
+    isDefault: Boolean(acc.isDefault !== undefined ? acc.isDefault : acc.is_default),
     isActive: acc.isActive !== undefined ? acc.isActive : acc.is_active
   };
 }
@@ -50,6 +55,8 @@ function mapPgReceivingAccount(row) {
   return {
     id: row.id,
     businessUnitId: row.business_unit_id,
+    businessUnitName: row.business_unit_name || null,
+    businessUnitCode: row.business_unit_code || null,
     name: row.name,
     accountType: row.account_type,
     accountIdentifier: row.account_identifier || null,
@@ -57,8 +64,16 @@ function mapPgReceivingAccount(row) {
     upiId: row.upi_id || null,
     isDefault: Boolean(row.is_default),
     isActive: Boolean(row.is_active),
-    createdAt: row.created_at
+    createdAt: row.created_at,
+    updatedAt: row.updated_at || null
   };
+}
+
+async function runReceivingAccountTx(db, fn) {
+  if (db && typeof db.withTransaction === 'function') {
+    return db.withTransaction(fn);
+  }
+  return fn(db);
 }
 
 function toUuidIdempotencyKey(raw) {
@@ -200,22 +215,33 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
   // GET /api/v1/finance/receiving-accounts
   if (method === 'GET' && subPath === '/receiving-accounts') {
     orgScopeService.assertPermission(scope, 'finance.ar.view');
-    const businessUnitId = query && query.get('businessUnitId');
+    const businessUnitId = query && query.get('businessUnitId') && query.get('businessUnitId') !== 'all'
+      ? query.get('businessUnitId')
+      : null;
+    const includeInactive = Boolean(query && query.get('includeInactive') === 'true');
     if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
     if (usePg) {
-      const conds = ['is_active = TRUE'];
+      const conds = includeInactive ? ['1=1'] : ['ra.is_active = TRUE'];
       const params = [];
       if (businessUnitId) {
         params.push(businessUnitId);
-        conds.push(`business_unit_id = $${params.length}`);
+        conds.push(`ra.business_unit_id = $${params.length}`);
       } else if (!scope.isSuperadmin && scope.businessUnitIds && scope.businessUnitIds.size > 0) {
         params.push(Array.from(scope.businessUnitIds));
-        conds.push(`business_unit_id = ANY($${params.length}::uuid[])`);
+        conds.push(`ra.business_unit_id = ANY($${params.length}::uuid[])`);
       }
-      const r = await db.query(`SELECT * FROM public.receiving_accounts WHERE ${conds.join(' AND ')} ORDER BY is_default DESC, name ASC`, params);
+      const r = await db.query(
+        `SELECT ra.*, bu.name AS business_unit_name, bu.code AS business_unit_code
+         FROM public.receiving_accounts ra
+         LEFT JOIN public.business_units bu ON bu.id = ra.business_unit_id
+         WHERE ${conds.join(' AND ')}
+         ORDER BY bu.name ASC NULLS LAST, ra.account_type ASC, ra.is_default DESC, ra.is_active DESC, ra.name ASC`,
+        params
+      );
       return sendSuccess(res, { receivingAccounts: r.rows.map(mapPgReceivingAccount).map((a) => sanitizeReceivingAccount(a, scope)) });
     }
     const list = Array.from(receivables.store.receivingAccounts.values())
+      .filter((a) => includeInactive || a.isActive !== false)
       .filter((a) => (!businessUnitId || String(a.businessUnitId) === String(businessUnitId)))
       .filter((a) => scope.isSuperadmin || scope.businessUnitIds.has(String(a.businessUnitId)))
       .map((a) => sanitizeReceivingAccount(a, scope));
@@ -229,9 +255,16 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     const name = String(body.name || '').trim();
     const accountType = String(body.accountType || body.account_type || 'bank').trim().toLowerCase();
     const businessUnitId = body.businessUnitId || body.business_unit_id || (scope.businessUnitIds && Array.from(scope.businessUnitIds)[0]) || null;
+    const isDefault = Boolean(body.isDefault !== undefined ? body.isDefault : body.is_default);
+    const upiId = body.upiId || body.upi_id ? String(body.upiId || body.upi_id).trim() : null;
+    const ifscCode = body.ifscCode || body.ifsc_code ? String(body.ifscCode || body.ifsc_code).trim().toUpperCase() : null;
+    const accountIdentifier = body.accountIdentifier || body.account_identifier
+      ? String(body.accountIdentifier || body.account_identifier).trim()
+      : (upiId || name);
     if (!name) return sendError(res, 'Receiving account name is required', 400, 'VALIDATION_ERROR');
-    if (!['cash', 'bank', 'upi', 'card', 'wallet', 'other'].includes(accountType)) {
-      return sendError(res, 'Invalid accountType (expected cash, bank, upi, card, wallet, other)', 400, 'VALIDATION_ERROR');
+    if (name.length > 120) return sendError(res, 'Receiving account name must be 120 characters or fewer', 400, 'VALIDATION_ERROR');
+    if (!VALID_RECEIVING_ACCOUNT_TYPES.includes(accountType)) {
+      return sendError(res, `Invalid accountType (expected ${VALID_RECEIVING_ACCOUNT_TYPES.join(', ')})`, 400, 'VALIDATION_ERROR');
     }
     if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
 
@@ -242,30 +275,210 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
         resolvedBuId = buRes.rows[0]?.id || null;
       }
       if (!resolvedBuId) return sendError(res, 'businessUnitId is required', 400, 'VALIDATION_ERROR');
-      const r = await db.query(
-        `INSERT INTO public.receiving_accounts (
-           business_unit_id, name, account_type, account_identifier, ifsc_code, upi_id, is_default, is_active
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE)
-         RETURNING *`,
-        [resolvedBuId, name, accountType, body.accountIdentifier || body.upiId || name, body.ifscCode || null, body.upiId || null, Boolean(body.isDefault)]
-      );
-      return sendSuccess(res, { receivingAccount: mapPgReceivingAccount(r.rows[0]) }, 201);
+      try {
+        const row = await runReceivingAccountTx(db, async (client) => {
+          if (isDefault) {
+            await client.query(
+              `UPDATE public.receiving_accounts
+               SET is_default = FALSE, updated_at = CURRENT_TIMESTAMP
+               WHERE business_unit_id = $1 AND account_type = $2 AND is_default = TRUE AND is_active = TRUE`,
+              [resolvedBuId, accountType]
+            );
+          }
+          const ins = await client.query(
+            `INSERT INTO public.receiving_accounts (
+               business_unit_id, name, account_type, account_identifier, ifsc_code, upi_id, is_default, is_active
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE)
+             RETURNING *`,
+            [resolvedBuId, name, accountType, accountIdentifier, ifscCode, upiId, isDefault]
+          );
+          const buMeta = await client.query('SELECT name, code FROM public.business_units WHERE id = $1 LIMIT 1', [resolvedBuId]);
+          return {
+            ...ins.rows[0],
+            business_unit_name: buMeta.rows[0]?.name || null,
+            business_unit_code: buMeta.rows[0]?.code || null
+          };
+        });
+        return sendSuccess(res, { receivingAccount: mapPgReceivingAccount(row) }, 201);
+      } catch (err) {
+        if (err && err.code === '23505') {
+          return sendError(
+            res,
+            `A receiving account named "${name}" already exists in this Business Unit.`,
+            409,
+            'DUPLICATE_ACCOUNT_NAME'
+          );
+        }
+        throw err;
+      }
     }
 
     const id = body.id || crypto.randomUUID();
+    const resolvedBuId = businessUnitId || 'default-bu';
+    const dup = Array.from(receivables.store.receivingAccounts.values()).find(
+      (a) => String(a.businessUnitId) === String(resolvedBuId) && String(a.name || '').toLowerCase() === name.toLowerCase()
+    );
+    if (dup) {
+      return sendError(
+        res,
+        `A receiving account named "${name}" already exists in this Business Unit.`,
+        409,
+        'DUPLICATE_ACCOUNT_NAME'
+      );
+    }
+    if (isDefault) {
+      for (const existing of receivables.store.receivingAccounts.values()) {
+        if (String(existing.businessUnitId) === String(resolvedBuId) && existing.accountType === accountType && existing.isDefault) {
+          existing.isDefault = false;
+        }
+      }
+    }
     const acc = {
       id,
-      businessUnitId: businessUnitId || 'default-bu',
+      businessUnitId: resolvedBuId,
       name,
       accountType,
-      accountIdentifier: body.accountIdentifier || null,
-      ifscCode: body.ifscCode || null,
-      upiId: body.upiId || null,
-      isDefault: Boolean(body.isDefault),
+      accountIdentifier,
+      ifscCode,
+      upiId,
+      isDefault,
       isActive: true
     };
     receivables.store.receivingAccounts.set(id, acc);
     return sendSuccess(res, { receivingAccount: acc }, 201);
+  }
+
+  // PATCH /api/v1/finance/receiving-accounts/:id
+  const raPatchMatch = subPath.match(/^\/receiving-accounts\/([^/]+)$/);
+  if (method === 'PATCH' && raPatchMatch) {
+    orgScopeService.assertPermission(scope, 'finance.gst.policy.manage');
+    const accountId = decodeURIComponent(raPatchMatch[1]);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+
+    if (usePg) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(accountId)) {
+        return sendError(res, 'Receiving account not found', 404, 'NOT_FOUND');
+      }
+      try {
+        const result = await runReceivingAccountTx(db, async (client) => {
+          const curRes = await client.query('SELECT * FROM public.receiving_accounts WHERE id = $1 LIMIT 1', [accountId]);
+          const cur = curRes.rows[0];
+          if (!cur) return { notFound: true };
+          orgScopeService.assertBusinessUnitAccess(scope, cur.business_unit_id);
+
+          const nextName = body.name !== undefined ? String(body.name || '').trim() : cur.name;
+          if (!nextName) return { validationError: 'Receiving account name is required' };
+          if (nextName.length > 120) return { validationError: 'Receiving account name must be 120 characters or fewer' };
+
+          const nextType = body.accountType !== undefined || body.account_type !== undefined
+            ? String(body.accountType !== undefined ? body.accountType : body.account_type).trim().toLowerCase()
+            : cur.account_type;
+          if (!VALID_RECEIVING_ACCOUNT_TYPES.includes(nextType)) {
+            return { validationError: `Invalid accountType (expected ${VALID_RECEIVING_ACCOUNT_TYPES.join(', ')})` };
+          }
+
+          const nextActive = body.isActive !== undefined || body.is_active !== undefined
+            ? Boolean(body.isActive !== undefined ? body.isActive : body.is_active)
+            : Boolean(cur.is_active);
+          const rawDefault = body.isDefault !== undefined || body.is_default !== undefined
+            ? Boolean(body.isDefault !== undefined ? body.isDefault : body.is_default)
+            : Boolean(cur.is_default);
+          const nextDefault = nextActive ? rawDefault : false;
+
+          const nextUpi = body.upiId !== undefined || body.upi_id !== undefined
+            ? (String(body.upiId !== undefined ? body.upiId : body.upi_id || '').trim() || null)
+            : cur.upi_id;
+          const nextIfsc = body.ifscCode !== undefined || body.ifsc_code !== undefined
+            ? (String(body.ifscCode !== undefined ? body.ifscCode : body.ifsc_code || '').trim().toUpperCase() || null)
+            : cur.ifsc_code;
+          const nextIdentifier = body.accountIdentifier !== undefined || body.account_identifier !== undefined
+            ? (String(body.accountIdentifier !== undefined ? body.accountIdentifier : body.account_identifier || '').trim() || nextUpi || nextName)
+            : (cur.account_identifier || nextUpi || nextName);
+
+          if (nextActive && nextDefault) {
+            await client.query(
+              `UPDATE public.receiving_accounts
+               SET is_default = FALSE, updated_at = CURRENT_TIMESTAMP
+               WHERE business_unit_id = $1 AND account_type = $2 AND is_default = TRUE AND is_active = TRUE AND id <> $3`,
+              [cur.business_unit_id, nextType, accountId]
+            );
+          }
+
+          const upd = await client.query(
+            `UPDATE public.receiving_accounts
+             SET name = $2,
+                 account_type = $3,
+                 account_identifier = $4,
+                 ifsc_code = $5,
+                 upi_id = $6,
+                 is_default = $7,
+                 is_active = $8,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = $1
+             RETURNING *`,
+            [accountId, nextName, nextType, nextIdentifier, nextIfsc, nextUpi, nextDefault, nextActive]
+          );
+          const buMeta = await client.query('SELECT name, code FROM public.business_units WHERE id = $1 LIMIT 1', [cur.business_unit_id]);
+          return {
+            row: {
+              ...upd.rows[0],
+              business_unit_name: buMeta.rows[0]?.name || null,
+              business_unit_code: buMeta.rows[0]?.code || null
+            }
+          };
+        });
+        if (result.notFound) return sendError(res, 'Receiving account not found', 404, 'NOT_FOUND');
+        if (result.validationError) return sendError(res, result.validationError, 400, 'VALIDATION_ERROR');
+        return sendSuccess(res, { receivingAccount: mapPgReceivingAccount(result.row) });
+      } catch (err) {
+        if (err && err.code === '23505') {
+          return sendError(
+            res,
+            'Another receiving account with this name already exists in this Business Unit.',
+            409,
+            'DUPLICATE_ACCOUNT_NAME'
+          );
+        }
+        throw err;
+      }
+    }
+
+    const cur = receivables.store.receivingAccounts.get(accountId);
+    if (!cur) return sendError(res, 'Receiving account not found', 404, 'NOT_FOUND');
+    orgScopeService.assertBusinessUnitAccess(scope, cur.businessUnitId);
+    const nextName = body.name !== undefined ? String(body.name || '').trim() : cur.name;
+    if (!nextName) return sendError(res, 'Receiving account name is required', 400, 'VALIDATION_ERROR');
+    const nextType = body.accountType !== undefined ? String(body.accountType).trim().toLowerCase() : cur.accountType;
+    if (!VALID_RECEIVING_ACCOUNT_TYPES.includes(nextType)) {
+      return sendError(res, `Invalid accountType (expected ${VALID_RECEIVING_ACCOUNT_TYPES.join(', ')})`, 400, 'VALIDATION_ERROR');
+    }
+    const nextActive = body.isActive !== undefined ? Boolean(body.isActive) : Boolean(cur.isActive !== false);
+    const nextDefault = nextActive ? (body.isDefault !== undefined ? Boolean(body.isDefault) : Boolean(cur.isDefault)) : false;
+    const dup = Array.from(receivables.store.receivingAccounts.values()).find(
+      (a) => a.id !== accountId && String(a.businessUnitId) === String(cur.businessUnitId) && String(a.name || '').toLowerCase() === nextName.toLowerCase()
+    );
+    if (dup) {
+      return sendError(res, 'Another receiving account with this name already exists in this Business Unit.', 409, 'DUPLICATE_ACCOUNT_NAME');
+    }
+    if (nextActive && nextDefault) {
+      for (const existing of receivables.store.receivingAccounts.values()) {
+        if (existing.id !== accountId && String(existing.businessUnitId) === String(cur.businessUnitId) && existing.accountType === nextType && existing.isDefault) {
+          existing.isDefault = false;
+        }
+      }
+    }
+    const updated = {
+      ...cur,
+      name: nextName,
+      accountType: nextType,
+      accountIdentifier: body.accountIdentifier !== undefined ? (String(body.accountIdentifier || '').trim() || null) : cur.accountIdentifier,
+      ifscCode: body.ifscCode !== undefined ? (String(body.ifscCode || '').trim().toUpperCase() || null) : cur.ifscCode,
+      upiId: body.upiId !== undefined ? (String(body.upiId || '').trim() || null) : cur.upiId,
+      isDefault: nextDefault,
+      isActive: nextActive
+    };
+    receivables.store.receivingAccounts.set(accountId, updated);
+    return sendSuccess(res, { receivingAccount: updated });
   }
 
   // POST /api/v1/finance/gst-policy

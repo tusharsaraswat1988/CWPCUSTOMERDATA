@@ -54,7 +54,8 @@ export function RecordCashPaymentDialog({
         }`
       ),
     enabled: Boolean(open && canViewAccounts),
-    staleTime: 60_000,
+    staleTime: 10_000,
+    refetchOnMount: 'always',
   });
 
   const receivingAccounts = useMemo(() => {
@@ -165,9 +166,9 @@ export function RecordCashPaymentDialog({
             {noAccountsConfigured ? 'Close' : 'Cancel'}
           </Button>
           {noAccountsConfigured ? (
-            <Link href="/finance" onClick={() => onClose?.()}>
+            <Link href="/finance?tab=accounts_report" onClick={() => onClose?.()}>
               <Button variant="primary" icon="open_in_new">
-                Open Finance Settings
+                Open Receiving Accounts
               </Button>
             </Link>
           ) : (
@@ -205,7 +206,8 @@ export function RecordCashPaymentDialog({
             <div className="space-y-1">
               <p className="font-semibold text-slate-900">No active receiving accounts configured</p>
               <p className="text-slate-600 leading-relaxed">
-                A payment cannot be recorded until at least one active Cash, UPI, or Bank receiving account is configured in <strong>Finance</strong>.
+                A payment cannot be recorded until at least one active Cash, UPI, Bank, or Wallet receiving account is configured
+                {businessUnitId ? ' for this booking’s Business Unit' : ''} in <strong>Finance &rarr; Receiving Accounts</strong>.
               </p>
               <p className="text-[11px] text-slate-500">
                 No payment has been saved and the booking settlement status remains unchanged.
@@ -251,10 +253,17 @@ export function RecordCashPaymentDialog({
             value={form.receivingAccountId}
             options={[
               { value: '', label: 'Select receiving account…' },
-              ...receivingAccounts.map((a) => ({
-                value: a.id,
-                label: `${a.name} (${String(a.accountType || a.account_type || 'account').toUpperCase()})`,
-              })),
+              ...receivingAccounts.map((a) => {
+                const typeTag = String(a.accountType || a.account_type || 'account').toUpperCase();
+                const defaultTag = a.isDefault || a.is_default ? ' · Default' : '';
+                const buTag = !businessUnitId && (a.businessUnitName || a.business_unit_name)
+                  ? ` · ${a.businessUnitName || a.business_unit_name}`
+                  : '';
+                return {
+                  value: a.id,
+                  label: `${a.name} (${typeTag}${defaultTag}${buTag})`,
+                };
+              }),
             ]}
             onChange={(e) => setForm((f) => ({ ...f, receivingAccountId: e.target.value }))}
           />
