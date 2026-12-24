@@ -1130,6 +1130,11 @@ export function CustomerProfileDrawer({
                       <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-3">
                         <p className="text-[11px] font-medium text-rose-800">Outstanding Receivables</p>
                         <p className="text-lg font-bold text-rose-900 mt-0.5">{fmtMoney(financeData.summary?.totalOutstanding)}</p>
+                        {(Number(financeData.summary?.invoiceOutstandingTotal || 0) > 0 || Number(financeData.summary?.bookingDueTotal || 0) > 0) && (
+                          <p className="text-[10px] text-rose-700 mt-0.5">
+                            Bills: {fmtMoney(financeData.summary?.invoiceOutstandingTotal)} · Bookings: {fmtMoney(financeData.summary?.bookingDueTotal)}
+                          </p>
+                        )}
                       </div>
                     </div>
 

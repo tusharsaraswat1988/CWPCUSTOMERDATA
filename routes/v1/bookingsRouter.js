@@ -119,8 +119,13 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
       }
       const paymentStatusFilter = query && query.get('paymentStatus');
       if (paymentStatusFilter && paymentStatusFilter !== 'all') {
-        params.push(String(paymentStatusFilter).trim().toLowerCase());
-        where.push(`LOWER(COALESCE(b.payment_status, 'unpaid')) = $${params.length}`);
+        const psNorm = String(paymentStatusFilter).trim().toLowerCase();
+        if (psNorm === 'open' || psNorm === 'unpaid_all') {
+          where.push(`LOWER(COALESCE(b.status, '')) <> 'cancelled' AND (LOWER(COALESCE(b.payment_status, 'unpaid')) IN ('unpaid', 'partial', 'legacy_unverified') OR GREATEST(0, COALESCE(b.due_amount, COALESCE(b.total_amount, 0) - COALESCE(b.paid_amount, 0))) > 0)`);
+        } else {
+          params.push(psNorm);
+          where.push(`LOWER(COALESCE(b.payment_status, 'unpaid')) = $${params.length}`);
+        }
       }
       const searchFilter = query && query.get('search') ? String(query.get('search')).trim().toLowerCase() : '';
       if (searchFilter) {

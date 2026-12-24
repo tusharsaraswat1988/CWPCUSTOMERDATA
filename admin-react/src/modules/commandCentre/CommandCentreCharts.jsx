@@ -290,7 +290,12 @@ export function FinancialMixBar({ financeMetrics }) {
   const items = [
     { key: 'confirmed', label: 'Confirmed Collections', value: financeMetrics.confirmedCollections, color: '#10B981' },
     { key: 'pending', label: 'Pending Verification', value: financeMetrics.pendingVerificationAmount, color: '#F59E0B' },
-    { key: 'dues', label: 'Active Booking Dues', value: financeMetrics.activeDuesAmount, color: '#E11D48' },
+    {
+      key: 'dues',
+      label: 'Total Receivables (Bills + Bookings)',
+      value: financeMetrics.totalReceivablesAmount ?? financeMetrics.activeDuesAmount,
+      color: '#E11D48',
+    },
   ];
 
   const numericAmounts = items

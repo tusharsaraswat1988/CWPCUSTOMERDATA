@@ -531,7 +531,7 @@ export function RouteStopSequencer({
                     }
                     aria-label={`Reorder ${stop.registration_no || 'vehicle'} (stop ${idx + 1}). Drag or use Arrow keys.`}
                     style={{ minHeight: 'var(--cwp-d-stop-handle-h)' }}
-                    className={`flex items-center justify-center w-6 self-stretch rounded shrink-0 touch-none transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                    className={`flex items-center justify-center w-10 md:w-6 self-stretch min-h-[44px] md:min-h-0 rounded shrink-0 touch-none transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                       canDragThis
                         ? 'text-slate-300 group-hover:text-slate-500 hover:text-blue-600 hover:bg-blue-50 cursor-grab active:cursor-grabbing'
                         : 'text-slate-200 cursor-not-allowed'
@@ -576,35 +576,38 @@ export function RouteStopSequencer({
                 </div>
               </div>
 
-              {/* Action Buttons (Subtle Quick Nudge + Remove) */}
+              {/* Action Buttons (44x44px touch targets on mobile, subtle nudge on desktop hover) */}
               {canManage ? (
-                <div className="flex items-center gap-0.5 shrink-0">
+                <div className="flex items-center gap-1 md:gap-0.5 shrink-0">
                   <Button
                     size="xs"
                     variant="ghost"
                     icon="arrow_upward"
+                    aria-label="Move stop up"
                     title="Move stop up one position"
                     disabled={idx === 0 || !isActive}
                     onClick={() => handleMoveStep(idx, -1)}
-                    className="opacity-70 group-hover:opacity-100 !px-1"
+                    className="opacity-100 md:opacity-70 md:group-hover:opacity-100 !px-1 min-w-[44px] min-h-[44px] md:min-w-0 md:min-h-0"
                   />
                   <Button
                     size="xs"
                     variant="ghost"
                     icon="arrow_downward"
+                    aria-label="Move stop down"
                     title="Move stop down one position"
                     disabled={idx === stops.length - 1 || !isActive}
                     onClick={() => handleMoveStep(idx, 1)}
-                    className="opacity-70 group-hover:opacity-100 !px-1"
+                    className="opacity-100 md:opacity-70 md:group-hover:opacity-100 !px-1 min-w-[44px] min-h-[44px] md:min-w-0 md:min-h-0"
                   />
                   <Button
                     size="xs"
                     variant="ghost"
                     icon="delete_outline"
+                    aria-label="Remove stop"
                     title="Remove stop from route"
                     disabled={removingStop}
                     onClick={() => onRemoveStop?.(stop)}
-                    className="opacity-70 group-hover:opacity-100 hover:!text-red-600 !px-1"
+                    className="opacity-100 md:opacity-70 md:group-hover:opacity-100 hover:!text-red-600 !px-1 min-w-[44px] min-h-[44px] md:min-w-0 md:min-h-0"
                   />
                 </div>
               ) : null}

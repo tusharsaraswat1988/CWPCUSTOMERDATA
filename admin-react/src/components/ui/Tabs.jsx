@@ -30,8 +30,8 @@ export function Tabs({ tabs, activeId, onChange, ariaLabel = 'Sections', compact
     <div
       role="tablist"
       aria-label={ariaLabel}
-      className={`flex items-center border-b border-slate-200 overflow-x-auto overflow-y-hidden max-w-full ${
-        compact ? 'gap-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden' : 'gap-1'
+      className={`flex items-center border-b border-slate-200 overflow-x-auto overflow-y-hidden max-w-full cwp-no-scrollbar snap-x ${
+        compact ? 'gap-0.5' : 'gap-0.5 sm:gap-1'
       }`}
     >
       {tabs.map((tab, idx) => {

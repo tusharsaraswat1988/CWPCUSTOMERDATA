@@ -759,8 +759,35 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
           .filter((p) => String(p.verification_status || '').toLowerCase() === 'rejected')
           .reduce((s, p) => s + Number(p.amount || 0), 0)
       );
-      const totalInvoiced = round2(invoices.reduce((s, i) => s + Number(i.total_amount || 0), 0));
-      const totalOutstanding = round2(invoices.reduce((s, i) => s + Number(i.outstanding_balance || 0), 0));
+      const receivableDocTypes = new Set(['standard_service_bill', 'tax_invoice', 'bill_of_supply', 'debit_note']);
+      const totalInvoiced = round2(
+        invoices
+          .filter((i) => receivableDocTypes.has(String(i.doc_type || '').toLowerCase()) && String(i.document_status || i.status || '').toLowerCase() === 'issued')
+          .reduce((s, i) => s + Number(i.total_amount || 0), 0)
+      );
+      const invoiceOutstandingTotal = round2(
+        invoices
+          .filter((i) => receivableDocTypes.has(String(i.doc_type || '').toLowerCase()) && String(i.document_status || i.status || '').toLowerCase() === 'issued')
+          .reduce((s, i) => s + Number(i.outstanding_balance || 0), 0)
+      );
+      const bookingDueRes = await db.query(
+        `SELECT COALESCE(SUM(GREATEST(0, COALESCE(b.due_amount, COALESCE(b.total_amount, 0) - COALESCE(b.paid_amount, 0)))), 0)::numeric(12,2) AS booking_due_total,
+                COUNT(*)::int AS booking_due_count
+         FROM public.bookings b
+         WHERE b.customer_id = $1
+           AND LOWER(COALESCE(b.status, '')) <> 'cancelled'
+           AND GREATEST(0, COALESCE(b.due_amount, COALESCE(b.total_amount, 0) - COALESCE(b.paid_amount, 0))) > 0
+           ${flags.inv_ready ? `AND NOT EXISTS (
+             SELECT 1 FROM public.billing_documents bd
+             WHERE (bd.booking_id = b.id OR (b.contract_id IS NOT NULL AND bd.contract_id = b.contract_id))
+               AND bd.doc_type IN ('standard_service_bill', 'tax_invoice', 'bill_of_supply', 'debit_note')
+               AND bd.document_status = 'issued'
+           )` : ''}`,
+        [customerId]
+      );
+      const bookingDueTotal = round2(bookingDueRes.rows[0]?.booking_due_total || 0);
+      const bookingDueCount = Number(bookingDueRes.rows[0]?.booking_due_count || 0);
+      const totalOutstanding = round2(invoiceOutstandingTotal + bookingDueTotal);
 
       return sendSuccess(res, {
         customerId,
@@ -768,6 +795,9 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
         pendingPaymentsTotal,
         rejectedPaymentsTotal,
         totalInvoiced,
+        invoiceOutstandingTotal,
+        bookingDueTotal,
+        bookingDueCount,
         totalOutstanding,
         payments,
         invoices,
@@ -1246,15 +1276,28 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
         `SELECT i.*, i.document_number AS invoice_number, i.document_status AS status, c.contract_number, c.contract_type, c.status AS contract_status
          FROM public.billing_documents i
          LEFT JOIN public.contracts c ON c.id = i.contract_id
-         WHERE i.customer_id = $1 AND i.document_status = 'issued' AND i.outstanding_balance > 0
+         WHERE i.customer_id = $1
+           AND i.doc_type IN ('standard_service_bill', 'tax_invoice', 'bill_of_supply', 'debit_note')
+           AND i.document_status = 'issued'
+           AND i.outstanding_balance > 0
          ORDER BY i.due_date ASC`,
         [customerId]
       ),
       db.query(
-        `SELECT id, start_date, end_date, total_amount, paid_amount, due_amount, status, contract_id
-         FROM public.bookings
-         WHERE customer_id = $1 AND due_amount > 0 AND contract_id IS NULL
-         ORDER BY start_date DESC`,
+        `SELECT b.id, b.start_date, b.end_date, b.total_amount, b.paid_amount,
+                GREATEST(0, COALESCE(b.due_amount, COALESCE(b.total_amount, 0) - COALESCE(b.paid_amount, 0))) AS due_amount,
+                b.status, b.contract_id
+         FROM public.bookings b
+         WHERE b.customer_id = $1
+           AND LOWER(COALESCE(b.status, '')) <> 'cancelled'
+           AND GREATEST(0, COALESCE(b.due_amount, COALESCE(b.total_amount, 0) - COALESCE(b.paid_amount, 0))) > 0
+           AND NOT EXISTS (
+             SELECT 1 FROM public.billing_documents bd
+             WHERE (bd.booking_id = b.id OR (b.contract_id IS NOT NULL AND bd.contract_id = b.contract_id))
+               AND bd.doc_type IN ('standard_service_bill', 'tax_invoice', 'bill_of_supply', 'debit_note')
+               AND bd.document_status = 'issued'
+           )
+         ORDER BY b.start_date DESC`,
         [customerId]
       ),
     ]);
@@ -1282,22 +1325,35 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
       if (!scope.isSuperadmin && (!scope.businessUnitIds || scope.businessUnitIds.size === 0)) {
         return sendError(res, 'Forbidden: Business unit scope required for receivables summary', 403, 'SCOPE_FORBIDDEN');
       }
-      const invConds = [`document_status = 'issued'`];
+      const invConds = [
+        `doc_type IN ('standard_service_bill', 'tax_invoice', 'bill_of_supply', 'debit_note')`,
+        `document_status = 'issued'`,
+        `outstanding_balance > 0`
+      ];
       const invParams = [];
-      const bConds = [`due_amount > 0`];
+      const bConds = [
+        `LOWER(COALESCE(b.status, '')) <> 'cancelled'`,
+        `GREATEST(0, COALESCE(b.due_amount, COALESCE(b.total_amount, 0) - COALESCE(b.paid_amount, 0))) > 0`,
+        `NOT EXISTS (
+          SELECT 1 FROM public.billing_documents bd
+          WHERE (bd.booking_id = b.id OR (b.contract_id IS NOT NULL AND bd.contract_id = b.contract_id))
+            AND bd.doc_type IN ('standard_service_bill', 'tax_invoice', 'bill_of_supply', 'debit_note')
+            AND bd.document_status = 'issued'
+        )`
+      ];
       const bParams = [];
 
       if (businessUnitId) {
         invParams.push(businessUnitId);
         invConds.push(`business_unit_id = $${invParams.length}`);
         bParams.push(businessUnitId);
-        bConds.push(`business_unit_id = $${bParams.length}`);
+        bConds.push(`b.business_unit_id = $${bParams.length}`);
       } else if (!scope.isSuperadmin) {
         const buList = Array.from(scope.businessUnitIds);
         invParams.push(buList);
         invConds.push(`business_unit_id = ANY($${invParams.length}::uuid[])`);
         bParams.push(buList);
-        bConds.push(`business_unit_id = ANY($${bParams.length}::uuid[])`);
+        bConds.push(`b.business_unit_id = ANY($${bParams.length}::uuid[])`);
       }
 
       if (!scope.isSuperadmin && scope.cityIds && scope.cityIds.size > 0) {
@@ -1305,12 +1361,12 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
         invParams.push(cityList);
         invConds.push(`(city_id IS NULL OR city_id = ANY($${invParams.length}::uuid[]))`);
         bParams.push(cityList);
-        bConds.push(`(city_id IS NULL OR city_id = ANY($${bParams.length}::uuid[]))`);
+        bConds.push(`(b.city_id IS NULL OR b.city_id = ANY($${bParams.length}::uuid[]))`);
       }
 
       const [invAgg, bAgg] = await Promise.all([
         db.query(`SELECT COUNT(*)::int AS cnt, COALESCE(SUM(outstanding_balance),0)::numeric AS outstanding FROM public.billing_documents WHERE ${invConds.join(' AND ')}`, invParams),
-        db.query(`SELECT COUNT(*)::int AS cnt, COALESCE(SUM(due_amount),0)::numeric AS due_total FROM public.bookings WHERE ${bConds.join(' AND ')}`, bParams)
+        db.query(`SELECT COUNT(*)::int AS cnt, COALESCE(SUM(GREATEST(0, COALESCE(b.due_amount, COALESCE(b.total_amount, 0) - COALESCE(b.paid_amount, 0)))),0)::numeric AS due_total FROM public.bookings b WHERE ${bConds.join(' AND ')}`, bParams)
       ]);
       const invOut = Number(invAgg.rows[0]?.outstanding || 0);
       const bookDue = Number(bAgg.rows[0]?.due_total || 0);

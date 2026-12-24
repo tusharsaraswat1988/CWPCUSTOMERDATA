@@ -48,16 +48,16 @@ export function Dialog({ open, onClose, title, subtitle, size = 'md', children, 
     <dialog
       ref={ref}
       aria-labelledby={titleId}
-      className={`m-auto w-[calc(100%-2rem)] ${SIZES[size] || SIZES.md} rounded-lg bg-white p-0 shadow-xl border border-slate-200 text-slate-900 overflow-hidden`}
+      className={`cwp-dialog-sheet m-auto w-[calc(100%-2rem)] ${SIZES[size] || SIZES.md} rounded-lg bg-white p-0 shadow-xl border border-slate-200 text-slate-900 overflow-hidden`}
       onClick={(e) => {
         if (e.target === ref.current) onClose?.();
       }}
     >
       <div
         style={{ padding: 'var(--cwp-d-modal-head-py) var(--cwp-d-modal-head-px)' }}
-        className="flex items-start justify-between gap-3 border-b border-slate-200"
+        className="flex items-start justify-between gap-3 border-b border-slate-200 shrink-0"
       >
-        <div>
+        <div className="min-w-0">
           <h2 id={titleId} className="text-sm font-semibold text-slate-900 leading-tight">
             {title}
           </h2>
@@ -67,21 +67,21 @@ export function Dialog({ open, onClose, title, subtitle, size = 'md', children, 
           type="button"
           onClick={() => onClose?.()}
           aria-label="Close dialog"
-          className="p-1 rounded text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+          className="w-11 h-11 sm:w-7 sm:h-7 -mr-1.5 inline-flex items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer shrink-0"
         >
-          <AppIcon name="close" size={16} />
+          <AppIcon name="close" size={18} />
         </button>
       </div>
       <div
         style={{ padding: 'var(--cwp-d-modal-body-py) var(--cwp-d-modal-body-px)' }}
-        className="max-h-[78vh] overflow-y-auto"
+        className="max-h-[75dvh] sm:max-h-[78vh] overflow-y-auto overscroll-contain"
       >
         {children}
       </div>
       {footer && (
         <div
           style={{ padding: 'var(--cwp-d-modal-foot-py) var(--cwp-d-modal-foot-px)' }}
-          className="border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-1.5"
+          className="cwp-safe-bottom border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-end gap-1.5 shrink-0"
         >
           {footer}
         </div>
@@ -130,16 +130,16 @@ export function Drawer({ open, onClose, title, subtitle, children, footer, width
     <dialog
       ref={ref}
       aria-labelledby={titleId}
-      className={`ml-auto mr-0 my-0 h-dvh max-h-dvh w-full ${widthClass} bg-white p-0 shadow-2xl border-l border-slate-200 text-slate-900 flex flex-col`}
+      className={`cwp-drawer-sheet ml-auto mr-0 my-0 h-dvh max-h-dvh w-full ${widthClass} bg-white p-0 shadow-2xl border-l border-slate-200 text-slate-900 flex flex-col`}
       onClick={(e) => {
         if (e.target === ref.current) onClose?.();
       }}
     >
       <div
         style={{ padding: 'var(--cwp-d-drawer-head-py) var(--cwp-d-drawer-head-px)' }}
-        className="flex items-start justify-between gap-3 border-b border-slate-200 shrink-0 bg-[#0E141B] text-white"
+        className="cwp-safe-top flex items-start justify-between gap-3 border-b border-slate-200 shrink-0 bg-[#0E141B] text-white"
       >
-        <div>
+        <div className="min-w-0">
           <h2 id={titleId} className="text-sm font-semibold leading-tight">
             {title}
           </h2>
@@ -149,21 +149,21 @@ export function Drawer({ open, onClose, title, subtitle, children, footer, width
           type="button"
           onClick={() => onClose?.()}
           aria-label="Close drawer"
-          className="p-1 rounded-full text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
+          className="w-11 h-11 sm:w-8 sm:h-8 -mr-1.5 inline-flex items-center justify-center rounded-full text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer shrink-0"
         >
-          <AppIcon name="close" size={18} />
+          <AppIcon name="close" size={19} />
         </button>
       </div>
       <div
         style={{ padding: 'var(--cwp-d-drawer-body-py) var(--cwp-d-drawer-body-px)' }}
-        className="flex-1 overflow-y-auto"
+        className="flex-1 overflow-y-auto overscroll-contain"
       >
         {children}
       </div>
       {footer && (
         <div
           style={{ padding: 'var(--cwp-d-modal-foot-py) var(--cwp-d-drawer-head-px)' }}
-          className="border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-1.5 shrink-0"
+          className="cwp-safe-bottom border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-end gap-1.5 shrink-0"
         >
           {footer}
         </div>

@@ -770,12 +770,17 @@ export default function FinancePage() {
         <KpiCard
           label="Outstanding Receivables"
           value={
-            (kpis.active_dues_amount ?? kpis.outstandingReceivables) !== undefined
-              ? formatCurrency(kpis.active_dues_amount ?? kpis.outstandingReceivables)
+            (kpis.total_receivables_amount ?? kpis.active_dues_amount ?? kpis.outstandingReceivables) !== undefined
+              ? formatCurrency(kpis.total_receivables_amount ?? kpis.active_dues_amount ?? kpis.outstandingReceivables)
               : '—'
           }
-          hint="Reduced only by confirmed payments"
+          hint={
+            kpis.invoice_open_amount !== undefined || kpis.open_booking_dues_amount !== undefined
+              ? `Bills/Inv ${formatCurrency(kpis.invoice_open_amount || 0)} (${kpis.invoice_open_count || 0}) · Bookings ${formatCurrency(kpis.open_booking_dues_amount || 0)} (${kpis.open_booking_dues_count || 0})`
+              : 'Reduced only by confirmed payments'
+          }
           icon="receipt_long"
+          tone={Number(kpis.total_receivables_amount ?? kpis.active_dues_amount ?? 0) > 0 ? 'danger' : 'neutral'}
         />
       </div>
 

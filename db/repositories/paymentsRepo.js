@@ -421,10 +421,16 @@ async function recalculateBookingPaymentSummary(bookingId, client) {
   return upd.rows[0];
 }
 
-async function getFinanceKpis({ businessUnitId = null, client = null } = {}) {
+const RECEIVABLE_DOC_TYPES_SQL = `('standard_service_bill', 'tax_invoice', 'bill_of_supply', 'debit_note')`;
+
+async function getFinanceKpis({ businessUnitId = null, client = null, asOfDate = null } = {}) {
   const runner = client || db;
-  const buFilter = businessUnitId && businessUnitId !== 'all' ? 'AND business_unit_id = $1' : '';
-  const params = businessUnitId && businessUnitId !== 'all' ? [businessUnitId] : [];
+  const hasBu = Boolean(businessUnitId && businessUnitId !== 'all');
+  const buFilter = hasBu ? 'AND business_unit_id = $1' : '';
+  const params = hasBu ? [businessUnitId] : [];
+  const effectiveDate = asOfDate && /^\d{4}-\d{2}-\d{2}$/.test(String(asOfDate))
+    ? String(asOfDate)
+    : new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 
   const payRes = await runner.query(
     `SELECT
@@ -439,20 +445,85 @@ async function getFinanceKpis({ businessUnitId = null, client = null } = {}) {
     params
   );
 
+  const tblRes = await runner.query(
+    `SELECT (to_regclass('public.billing_documents') IS NOT NULL) AS has_billing_docs`
+  );
+  const hasBillingDocs = Boolean(tblRes.rows && tblRes.rows[0] && tblRes.rows[0].has_billing_docs);
+
+  const notAlreadyInvoicedClause = hasBillingDocs
+    ? `AND NOT EXISTS (
+         SELECT 1 FROM public.billing_documents bd
+         WHERE (bd.booking_id = b.id OR (b.contract_id IS NOT NULL AND bd.contract_id = b.contract_id))
+           AND bd.doc_type IN ${RECEIVABLE_DOC_TYPES_SQL}
+           AND bd.document_status = 'issued'
+       )`
+    : '';
+
+  const bookingBuFilter = hasBu ? 'AND b.business_unit_id = $1' : '';
   const legRes = await runner.query(
     `SELECT
-       COALESCE(SUM(total_amount) FILTER (WHERE historical_classification = 'legacy_unverified'), 0)::NUMERIC(12,2) AS legacy_unverified_amount,
-       COUNT(*) FILTER (WHERE historical_classification = 'legacy_unverified')::int AS legacy_unverified_count,
-       COALESCE(SUM(due_amount) FILTER (WHERE status = 'active' AND due_amount > 0), 0)::NUMERIC(12,2) AS active_dues_amount,
-       COUNT(*) FILTER (WHERE status = 'active' AND due_amount > 0)::int AS active_dues_count
-     FROM public.bookings
-     WHERE 1=1 ${buFilter}`,
+       COALESCE(SUM(b.total_amount) FILTER (WHERE b.historical_classification = 'legacy_unverified'), 0)::NUMERIC(12,2) AS legacy_unverified_amount,
+       COUNT(*) FILTER (WHERE b.historical_classification = 'legacy_unverified')::int AS legacy_unverified_count,
+       COALESCE(SUM(GREATEST(0, COALESCE(b.due_amount, COALESCE(b.total_amount, 0) - COALESCE(b.paid_amount, 0))))
+         FILTER (WHERE LOWER(COALESCE(b.status, '')) = 'active'
+           AND GREATEST(0, COALESCE(b.due_amount, COALESCE(b.total_amount, 0) - COALESCE(b.paid_amount, 0))) > 0
+           ${notAlreadyInvoicedClause}), 0)::NUMERIC(12,2) AS active_dues_amount,
+       COUNT(*)
+         FILTER (WHERE LOWER(COALESCE(b.status, '')) = 'active'
+           AND GREATEST(0, COALESCE(b.due_amount, COALESCE(b.total_amount, 0) - COALESCE(b.paid_amount, 0))) > 0
+           ${notAlreadyInvoicedClause})::int AS active_dues_count,
+       COALESCE(SUM(GREATEST(0, COALESCE(b.due_amount, COALESCE(b.total_amount, 0) - COALESCE(b.paid_amount, 0))))
+         FILTER (WHERE LOWER(COALESCE(b.status, '')) <> 'cancelled'
+           AND GREATEST(0, COALESCE(b.due_amount, COALESCE(b.total_amount, 0) - COALESCE(b.paid_amount, 0))) > 0
+           ${notAlreadyInvoicedClause}), 0)::NUMERIC(12,2) AS open_booking_dues_amount,
+       COUNT(*)
+         FILTER (WHERE LOWER(COALESCE(b.status, '')) <> 'cancelled'
+           AND GREATEST(0, COALESCE(b.due_amount, COALESCE(b.total_amount, 0) - COALESCE(b.paid_amount, 0))) > 0
+           ${notAlreadyInvoicedClause})::int AS open_booking_dues_count
+     FROM public.bookings b
+     WHERE 1=1 ${bookingBuFilter}`,
     params
   );
 
+  let invoiceRow = {
+    invoice_open_amount: 0,
+    invoice_open_count: 0,
+    overdue_invoices_amount: 0,
+    overdue_invoices_count: 0
+  };
+  if (hasBillingDocs) {
+    const invParams = hasBu ? [effectiveDate, businessUnitId] : [effectiveDate];
+    const invBuFilter = hasBu ? 'AND business_unit_id = $2' : '';
+    const invRes = await runner.query(
+      `SELECT
+         COALESCE(SUM(outstanding_balance), 0)::NUMERIC(12,2) AS invoice_open_amount,
+         COUNT(*)::int AS invoice_open_count,
+         COALESCE(SUM(outstanding_balance) FILTER (WHERE due_date < $1::date), 0)::NUMERIC(12,2) AS overdue_invoices_amount,
+         COUNT(*) FILTER (WHERE due_date < $1::date)::int AS overdue_invoices_count
+       FROM public.billing_documents
+       WHERE doc_type IN ${RECEIVABLE_DOC_TYPES_SQL}
+         AND document_status = 'issued'
+         AND outstanding_balance > 0
+         ${invBuFilter}`,
+      invParams
+    );
+    invoiceRow = invRes.rows[0] || invoiceRow;
+  }
+
+  const legRow = legRes.rows[0] || {};
+  const openBookingDuesAmount = Number(legRow.open_booking_dues_amount || 0);
+  const openBookingDuesCount = Number(legRow.open_booking_dues_count || 0);
+  const invoiceOpenAmount = Number(invoiceRow.invoice_open_amount || 0);
+  const invoiceOpenCount = Number(invoiceRow.invoice_open_count || 0);
+  const totalReceivablesAmount = Math.round(((openBookingDuesAmount + invoiceOpenAmount) + Number.EPSILON) * 100) / 100;
+  const totalReceivablesCount = openBookingDuesCount + invoiceOpenCount;
+
   return {
     ...(payRes.rows[0] || {}),
-    ...(legRes.rows[0] || {})
+    ...legRow,
+    ...invoiceRow,
+    total_receivables_amount: totalReceivablesAmount.toFixed(2),
+    total_receivables_count: totalReceivablesCount
   };
 }
 

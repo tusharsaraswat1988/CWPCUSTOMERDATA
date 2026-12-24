@@ -59,6 +59,7 @@ const BOOKING_STATUS_OPTIONS = [
 
 const PAYMENT_STATUS_OPTIONS = [
   { value: 'all', label: 'All Payments' },
+  { value: 'open', label: 'All Open Dues' },
   { value: 'unpaid', label: 'Due' },
   { value: 'partial', label: 'Partially Paid' },
   { value: 'paid', label: 'Paid' },

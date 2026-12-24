@@ -86,11 +86,81 @@ export function DataTable({
 
   return (
     <div>
+      {/* Mobile Card List (< 768px): zero horizontal scroll, all columns & actions accessible */}
+      <div
+        role="region"
+        aria-label={ariaLabel}
+        className="md:hidden divide-y divide-slate-200"
+      >
+        {pageRows.map((row, idx) => {
+          const rowKey = typeof keyField === 'function' ? keyField(row, idx) : (row[keyField] ?? idx);
+          const isSelected = selectedRowKey !== null && selectedRowKey !== undefined && String(rowKey) === String(selectedRowKey);
+          const primaryCol = columns[0];
+          const actionCol = columns.find((c) => {
+            const k = String(c.key || '').toLowerCase();
+            const l = String(c.label || '').toLowerCase();
+            return k === 'actions' || k === 'action' || k === 'assign' || l === 'actions' || l === 'action' || l.startsWith('add stop');
+          });
+          const detailCols = columns.slice(1).filter((c) => c !== actionCol);
+
+          return (
+            <div
+              key={rowKey}
+              data-selected={isSelected ? 'true' : undefined}
+              onClick={onRowClick ? () => onRowClick(row) : undefined}
+              className={`cwp-mobile-card flex flex-col transition-colors ${
+                isSelected
+                  ? 'bg-blue-50/80 ring-1 ring-inset ring-blue-200'
+                  : onRowClick
+                    ? 'bg-white active:bg-slate-50 cursor-pointer'
+                    : 'bg-white'
+              }`}
+            >
+              {/* Primary header row */}
+              {primaryCol && (
+                <div className="flex items-start justify-between gap-2 min-w-0">
+                  <div className="min-w-0 flex-1 text-[13px] font-medium text-slate-900 break-words">
+                    {primaryCol.render ? primaryCol.render(row) : (row[primaryCol.key] ?? '—')}
+                  </div>
+                </div>
+              )}
+
+              {/* Secondary key-value grid */}
+              {detailCols.length > 0 && (
+                <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11.5px]">
+                  {detailCols.map((col) => (
+                    <div key={col.key} className="min-w-0">
+                      <dt className="text-[10px] font-semibold uppercase tracking-wide text-slate-400 truncate">
+                        {col.label || col.key}
+                      </dt>
+                      <dd className="text-slate-700 break-words mt-0.5 leading-snug">
+                        {col.render ? col.render(row) : (row[col.key] ?? '—')}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              )}
+
+              {/* Action bar */}
+              {actionCol && (
+                <div
+                  className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-slate-100"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {actionCol.render ? actionCol.render(row) : (row[actionCol.key] ?? null)}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Desktop / Tablet Data Table (>= 768px) */}
       <div
         tabIndex={0}
         role="region"
         aria-label={ariaLabel}
-        className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-blue-600 focus-visible:outline-offset-2 rounded-md"
+        className="hidden md:block overflow-x-auto focus-visible:outline-2 focus-visible:outline-blue-600 focus-visible:outline-offset-2 rounded-md"
       >
         <table aria-label={ariaLabel} style={{ fontSize: 'var(--cwp-d-table-font)' }} className="w-full text-left border-collapse">
           <thead>
@@ -165,7 +235,7 @@ export function DataTable({
       {!hidePagination && totalPages > 1 && (
         <div
           style={{ padding: 'var(--cwp-d-table-foot-py) var(--cwp-d-table-foot-px)' }}
-          className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 text-[11px] text-slate-600"
+          className="cwp-pagination flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 text-[11px] text-slate-600"
         >
           <span>
             Showing {(safePage - 1) * effectivePageSize + 1}–{Math.min(safePage * effectivePageSize, sortedRows.length)} of {sortedRows.length}

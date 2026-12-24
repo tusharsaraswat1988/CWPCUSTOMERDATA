@@ -817,7 +817,7 @@ export default function RoutesPage() {
                       const targetRouteId = quickAssignRouteByVehicle[vid] ?? defaultRoute;
 
                       return (
-                        <div className="flex items-center gap-2 min-w-[260px]">
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:min-w-[240px]">
                           <Select
                             value={targetRouteId}
                             options={activeRouteOptions}
@@ -827,12 +827,13 @@ export default function RoutesPage() {
                                 [vid]: e.target.value,
                               }))
                             }
-                            className="flex-1"
+                            className="w-full sm:flex-1 min-w-0"
                           />
                           <Button
                             size="sm"
                             variant="primary"
                             icon="add_location_alt"
+                            className="w-full sm:w-auto shrink-0"
                             disabled={!targetRouteId || addStopMutation.isPending}
                             onClick={() =>
                               addStopMutation.mutate({
