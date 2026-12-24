@@ -75,7 +75,7 @@ export function summarizePaymentsByVerification(payments = []) {
     const vs = String(p?.verification_status || p?.verificationStatus || p?.status || '').toLowerCase().trim();
     if (vs === 'confirmed' || vs === 'verified' || vs === 'approved') {
       confirmedTotal += amt;
-      const unalloc = Number(p?.unallocated_amount ?? p?.unallocatedAmount ?? 0);
+      const unalloc = Number(p?.unallocated_credit_amount ?? p?.unallocated_amount ?? p?.unallocatedAmount ?? 0);
       if (Number.isFinite(unalloc) && unalloc > 0) unallocatedConfirmed += unalloc;
     } else if (vs === 'pending_verification' || vs === 'pending') {
       pendingTotal += amt;
@@ -161,6 +161,41 @@ export default function FinancePage() {
   const [allocBookingId, setAllocBookingId] = useState('');
   const [allocInvoiceId, setAllocInvoiceId] = useState('');
   const [allocAmount, setAllocAmount] = useState('');
+  const [downloadingReceiptId, setDownloadingReceiptId] = useState(null);
+
+  const handleDownloadReceipt = async (receiptDoc) => {
+    if (!receiptDoc?.id) return;
+    setDownloadingReceiptId(receiptDoc.id);
+    try {
+      const url = `/api/v1/finance/documents/${encodeURIComponent(receiptDoc.id)}/render?format=pdf&paperSize=A5`;
+      const resp = await fetch(url, { credentials: 'include' });
+      if (!resp.ok) {
+        let errMsg = `Receipt download failed (HTTP ${resp.status})`;
+        try {
+          const payload = await resp.json();
+          if (payload?.error?.message) errMsg = payload.error.message;
+        } catch {
+          // keep default HTTP status message
+        }
+        toast.error(errMsg);
+        return;
+      }
+      const blob = await resp.blob();
+      const safeName = String(receiptDoc.document_number || receiptDoc.id).replace(/[^a-zA-Z0-9._-]+/g, '_');
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objUrl;
+      a.download = `${safeName}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 5_000);
+    } catch (err) {
+      toast.error(err?.message || 'Unable to download receipt PDF.');
+    } finally {
+      setDownloadingReceiptId(null);
+    }
+  };
   const [reverseReason, setReverseReason] = useState('');
   const [payReverseForm, setPayReverseForm] = useState({
     eventType: 'bank_upi_bounce',
@@ -884,7 +919,7 @@ export default function FinancePage() {
       render: (p) =>
         isPaymentConfirmed(p) ? (
           <span className="text-xs font-medium text-slate-700">
-            {formatCurrency(p.unallocated_amount ?? p.unallocatedAmount ?? 0)}
+            {formatCurrency(p.unallocated_credit_amount ?? p.unallocated_amount ?? p.unallocatedAmount ?? 0)}
           </span>
         ) : (
           <span className="text-xs text-amber-700 font-medium">Blocked (unverified)</span>
@@ -893,11 +928,30 @@ export default function FinancePage() {
     {
       key: 'actions',
       label: 'Actions',
-      render: (p) => (
-        <Button size="sm" variant="secondary" onClick={() => setSelectedPaymentId(p.id)}>
-          Inspect
-        </Button>
-      ),
+      render: (p) => {
+        const unalloc = Number(p.unallocated_credit_amount ?? p.unallocated_amount ?? p.unallocatedAmount ?? 0);
+        return (
+          <div className="flex items-center gap-1.5">
+            {isPaymentConfirmed(p) && unalloc > 0 && canRecordPayment ? (
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => {
+                  setAllocBookingId('');
+                  setAllocInvoiceId('');
+                  setAllocAmount(String(unalloc));
+                  setSelectedPaymentId(p.id);
+                }}
+              >
+                Allocate
+              </Button>
+            ) : null}
+            <Button size="sm" variant="secondary" onClick={() => setSelectedPaymentId(p.id)}>
+              Inspect
+            </Button>
+          </div>
+        );
+      },
     },
   ];
 
@@ -949,6 +1003,34 @@ export default function FinancePage() {
   };
 
   const activePayment = detailQuery.data?.payment || null;
+  const activePaymentDuesQuery = useQuery({
+    queryKey: ['admin-finance-customer-dues', activePayment?.customer_id],
+    queryFn: () => restRequest(`/api/v1/finance/customers/${encodeURIComponent(activePayment.customer_id)}/dues`),
+    enabled: Boolean(selectedPaymentId && activePayment?.customer_id && isPaymentConfirmed(activePayment)),
+    staleTime: 15_000,
+  });
+  const activePaymentDueItems = useMemo(() => {
+    const data = activePaymentDuesQuery.data || {};
+    const invs = Array.isArray(data.canonicalInvoices)
+      ? data.canonicalInvoices.map((inv) => ({
+          id: inv.id,
+          kind: 'invoice',
+          label: `${inv.invoice_number || inv.document_number || 'Invoice'}${inv.contract_number ? ` · ${inv.contract_number}` : ''}`,
+          dueDate: inv.due_date || inv.issue_date,
+          dueAmount: Number(inv.outstanding_balance || 0),
+        }))
+      : [];
+    const books = Array.isArray(data.legacyUninvoicedBookings)
+      ? data.legacyUninvoicedBookings.map((b) => ({
+          id: b.id,
+          kind: 'booking',
+          label: b.package_name || b.service_name || 'Unbilled Booking',
+          dueDate: b.end_date || b.start_date,
+          dueAmount: Number(b.due_amount || 0),
+        }))
+      : [];
+    return [...invs, ...books].filter((item) => item.dueAmount > 0);
+  }, [activePaymentDuesQuery.data]);
   const activeAllocations = detailQuery.data?.allocations || [];
   const activeEvents = detailQuery.data?.events || [];
 
@@ -1559,24 +1641,37 @@ export default function FinancePage() {
           <div className="text-xs text-rose-700">Failed to load payment details: {detailQuery.error?.message}</div>
         ) : activePayment ? (
           <div className="space-y-5">
-            <div className="flex flex-wrap items-center gap-2">
-              <StatusBadge
-                label={activePayment.verification_status || activePayment.status || 'unknown'}
-                tone={paymentVerificationTone(activePayment.verification_status || activePayment.status)}
-                dot
-              />
-              {!isPaymentConfirmed(activePayment) ? (
-                <StatusBadge label="Allocation & Refund Blocked" tone="warning" />
-              ) : null}
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-slate-100">
+              <div className="flex flex-wrap items-center gap-2">
+                <StatusBadge
+                  label={activePayment.verification_status || activePayment.status || 'unknown'}
+                  tone={paymentVerificationTone(activePayment.verification_status || activePayment.status)}
+                  dot
+                />
+                {!isPaymentConfirmed(activePayment) ? (
+                  <StatusBadge label="Allocation & Refund Blocked" tone="warning" />
+                ) : null}
+              </div>
               {detailQuery.data?.receiptDocument ? (
-                <a
-                  href={`/api/v1/finance/documents/${encodeURIComponent(detailQuery.data.receiptDocument.id)}/render?format=pdf&paperSize=A5`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-slate-50"
-                >
-                  Download Receipt ({detailQuery.data.receiptDocument.document_number})
-                </a>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    icon="download"
+                    loading={downloadingReceiptId === detailQuery.data.receiptDocument.id}
+                    onClick={() => handleDownloadReceipt(detailQuery.data.receiptDocument)}
+                  >
+                    Download PDF
+                  </Button>
+                  <a
+                    href={`/api/v1/finance/documents/${encodeURIComponent(detailQuery.data.receiptDocument.id)}/render?format=html&paperSize=A5`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    Preview
+                  </a>
+                </div>
               ) : null}
             </div>
 
@@ -1617,12 +1712,14 @@ export default function FinancePage() {
                     />
                   ) : null}
                 </div>
-                <div className="flex gap-2">
-                  <Input
-                    placeholder="Reason for reversal/correction *"
-                    value={payReverseForm.reason}
-                    onChange={(e) => setPayReverseForm((p) => ({ ...p, reason: e.target.value }))}
-                  />
+                <div className="flex items-end gap-2">
+                  <div className="flex-1 min-w-0">
+                    <Input
+                      placeholder="Reason for reversal / correction *"
+                      value={payReverseForm.reason}
+                      onChange={(e) => setPayReverseForm((p) => ({ ...p, reason: e.target.value }))}
+                    />
+                  </div>
                   <Button
                     size="sm"
                     variant="danger"
@@ -1645,7 +1742,50 @@ export default function FinancePage() {
 
             {canRecordPayment && isPaymentConfirmed(activePayment) ? (
               <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
-                <h4 className="text-xs font-semibold uppercase text-slate-600">Allocate Confirmed Payment</h4>
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="text-xs font-semibold uppercase text-slate-600">Allocate Confirmed Payment</h4>
+                  <span className="text-[11px] font-semibold text-emerald-700 tabular-nums">
+                    Available: {formatCurrency(activePayment.unallocated_credit_amount ?? activePayment.unallocated_amount ?? activePayment.unallocatedAmount ?? 0)}
+                  </span>
+                </div>
+                {activePaymentDueItems.length > 0 ? (
+                  <div className="space-y-1.5 rounded-lg border border-amber-200 bg-amber-50 p-2.5">
+                    <p className="text-[11px] font-semibold text-amber-900">Pending dues for this customer (1-click fill)</p>
+                    {activePaymentDueItems.map((item) => {
+                      const avail = Number(activePayment.unallocated_credit_amount ?? activePayment.unallocated_amount ?? activePayment.unallocatedAmount ?? 0);
+                      const fillAmt = avail > 0 ? Math.min(avail, item.dueAmount) : item.dueAmount;
+                      return (
+                        <div key={`${item.kind}-${item.id}`} className="flex items-center justify-between gap-2 text-[11px] bg-white border border-amber-200 rounded-md px-2 py-1.5">
+                          <div className="min-w-0">
+                            <span className="font-semibold text-slate-900">{item.label}</span>
+                            {item.dueDate ? <span className="text-slate-500"> · Due {formatIstDateDisplay(item.dueDate, { compact: true })}</span> : null}
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="font-bold text-slate-900 tabular-nums">{formatCurrency(item.dueAmount)}</span>
+                            <Button
+                              size="xs"
+                              variant="secondary"
+                              onClick={() => {
+                                if (item.kind === 'invoice') {
+                                  setAllocInvoiceId(item.id);
+                                  setAllocBookingId('');
+                                } else {
+                                  setAllocBookingId(item.id);
+                                  setAllocInvoiceId('');
+                                }
+                                setAllocAmount(String(fillAmt));
+                              }}
+                            >
+                              Fill
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : activePaymentDuesQuery.isLoading ? (
+                  <p className="text-[11px] text-slate-500">Checking pending dues for this customer...</p>
+                ) : null}
                 <div className="grid grid-cols-3 gap-2">
                   <Input
                     label="Invoice ID"

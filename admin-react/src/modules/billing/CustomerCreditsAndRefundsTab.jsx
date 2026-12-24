@@ -133,7 +133,7 @@ export function CustomerCreditsAndRefundsTab({ businessUnitId = 'all', businessU
     const rows = paymentsQuery.data?.payments || [];
     return rows.filter((p) =>
       String(p.verification_status || '').toLowerCase() === 'confirmed'
-      && Number(p.unallocated_amount ?? p.amount ?? 0) > 0
+      && Number(p.unallocated_credit_amount ?? p.unallocated_amount ?? p.amount ?? 0) > 0
     );
   }, [paymentsQuery.data]);
 
@@ -790,14 +790,14 @@ export function CustomerCreditsAndRefundsTab({ businessUnitId = 'all', businessU
                 setRequestRefundDialog((p) => ({
                   ...p,
                   sourceId: e.target.value,
-                  amount: match ? String(match.unallocated_amount ?? match.amount) : p.amount,
+                  amount: match ? String(match.unallocated_credit_amount ?? match.unallocated_amount ?? match.amount) : p.amount,
                 }));
               }}
               options={[
                 { value: '', label: 'Select unallocated payment...' },
                 ...unallocatedPayments.map((pay) => ({
                   value: pay.id,
-                  label: `${pay.receipt_number || pay.id.slice(0, 8)} — ${pay.customer_name || 'Customer'} (Unallocated: ${formatCurrency(pay.unallocated_amount ?? pay.amount)})`,
+                  label: `${pay.receipt_number || pay.id.slice(0, 8)} — ${pay.customer_name || 'Customer'} (Unallocated: ${formatCurrency(pay.unallocated_credit_amount ?? pay.unallocated_amount ?? pay.amount)})`,
                 })),
               ]}
             />

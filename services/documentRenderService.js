@@ -444,8 +444,12 @@ async function getPdfBrowser() {
       if (!exePath || !fs.existsSync(exePath)) {
         throw new Error('Playwright Chromium executable not found for server-side PDF rendering');
       }
-      return chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox'] });
+      const browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox'] });
+      browser.once('disconnected', () => { if (sharedBrowserPromise === attempt) sharedBrowserPromise = null; });
+      return browser;
     })();
+    const attempt = sharedBrowserPromise;
+    attempt.catch(() => { if (sharedBrowserPromise === attempt) sharedBrowserPromise = null; });
   }
   return sharedBrowserPromise;
 }
