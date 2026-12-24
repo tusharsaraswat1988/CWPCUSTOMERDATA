@@ -55,13 +55,13 @@ export function resolveWidgetDrillDownHref(widget, { selectedDate, scopeParams, 
     case 'unassigned_work_queue':
       return buildDrillDownHref('/bookings', { tab: 'unassigned', assigned: 'unassigned', date: selectedDate, ...scope });
     case 'overdue_and_carry_forward':
-      return buildDrillDownHref('/operations', { tab: 'exceptions', status: 'overdue', ...scope });
+      return buildDrillDownHref('/operations', { tab: 'jobs', status: 'overdue', ...scope });
     case 'wip_and_completed_work':
       return buildDrillDownHref('/operations', { tab: 'jobs', status: 'completed', date: selectedDate, ...scope });
     case 'customer_unavailable_and_skipped':
       return buildDrillDownHref('/operations', { tab: 'dcc', status: 'car_not_available', date: selectedDate, ...scope });
     case 'staff_attendance_and_availability':
-      return buildDrillDownHref('/staff', { date: selectedDate, ...scope });
+      return buildDrillDownHref('/staff', { tab: 'attendance', date: selectedDate, ...scope });
     case 'closures_and_schedule_conflicts':
       return buildDrillDownHref('/bookings', { tab: 'calendar', date: selectedDate, ...scope });
     case 'upcoming_solar_amc_visits':
@@ -90,15 +90,15 @@ export function resolveAlertTargetHref(alert, { selectedDate, scopeParams }) {
     case 'alert-unassigned-work':
       return buildDrillDownHref('/bookings', { tab: 'unassigned', assigned: 'unassigned', date: selectedDate, ...scope });
     case 'alert-overdue-special-jobs':
-      return buildDrillDownHref('/operations', { tab: 'exceptions', status: 'overdue', ...scope });
+      return buildDrillDownHref('/operations', { tab: 'jobs', status: 'overdue', ...scope });
     case 'alert-awaiting-verify':
       return buildDrillDownHref('/operations', { tab: 'jobs', status: 'completed', date: selectedDate, ...scope });
     case 'alert-repeat-cna':
-      return buildDrillDownHref('/operations', { tab: 'dcc', status: 'car_not_available', ...scope });
+      return buildDrillDownHref('/operations', { tab: 'attention', date: selectedDate, ...scope });
     case 'alert-expired-still-active':
       return buildDrillDownHref('/contracts', { tab: 'contracts', filter: 'expired', status: 'active', ...scope });
     case 'alert-outside-geofence':
-      return buildDrillDownHref('/staff', { date: selectedDate, ...scope });
+      return buildDrillDownHref('/staff', { tab: 'attendance', date: selectedDate, geofence: 'outside', ...scope });
     case 'alert-pending-payments':
       return buildDrillDownHref('/finance', { ...scope });
     default:

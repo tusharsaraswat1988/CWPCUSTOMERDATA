@@ -39,9 +39,70 @@ const CANONICAL_V1_TABLES = [
   'carry_forward_obligations',
   'entitlement_accounts',
   'invoices',
+  'billing_documents',
   'leave_requests',
   'shift_definitions'
 ];
+
+// Matches dccDailyJobsRepo date-window guard: pending auto_generated jobs must be
+// covered by an active DCC contract or active booking whose [start_date, end_date]
+// includes dj.job_date. Completed/punched/exception rows are always preserved.
+const ACTIVE_DCC_JOB_VALIDITY_SQL = `(
+  dj.status <> 'auto_generated'
+  OR (
+    (
+      dj.contract_id IS NOT NULL
+      AND EXISTS (
+        SELECT 1 FROM public.contracts cnt
+        WHERE cnt.id = dj.contract_id
+          AND cnt.contract_type = 'dcc'
+          AND cnt.status = 'active'
+          AND cnt.start_date <= dj.job_date
+          AND cnt.end_date >= dj.job_date
+      )
+    )
+    OR EXISTS (
+      SELECT 1 FROM public.contracts cnt
+      WHERE cnt.asset_id = dj.vehicle_id
+        AND cnt.contract_type = 'dcc'
+        AND cnt.status = 'active'
+        AND cnt.start_date <= dj.job_date
+        AND cnt.end_date >= dj.job_date
+    )
+    OR EXISTS (
+      SELECT 1 FROM public.bookings b_dj
+      WHERE b_dj.id = dj.booking_id
+        AND LOWER(COALESCE(b_dj.status, '')) = 'active'
+        AND b_dj.start_date <= dj.job_date
+        AND (b_dj.end_date IS NULL OR b_dj.end_date >= dj.job_date)
+    )
+    OR (
+      dj.booking_id IS NULL
+      AND EXISTS (
+        SELECT 1 FROM public.bookings b2
+        LEFT JOIN public.services svc2 ON b2.service_id = svc2.id
+        LEFT JOIN public.packages pkg2 ON b2.package_id = pkg2.id
+        WHERE b2.vehicle_id = dj.vehicle_id
+          AND b2.status = 'active'
+          AND b2.start_date <= dj.job_date
+          AND (b2.end_date IS NULL OR b2.end_date >= dj.job_date)
+          AND (
+            b2.frequency IN ('daily', 'alternate')
+            OR svc2.category = 'dcc'
+            OR svc2.name ILIKE '%Daily Car Cleaning%'
+            OR pkg2.name ILIKE '%DCC%'
+            OR pkg2.name ILIKE '%Daily Car Cleaning%'
+            OR EXISTS (
+              SELECT 1 FROM public.package_items pi2
+              JOIN public.services s3 ON pi2.service_id = s3.id
+              WHERE pi2.package_id = b2.package_id
+                AND (s3.category = 'dcc' OR s3.name ILIKE '%Daily Car Cleaning%')
+            )
+          )
+      )
+    )
+  )
+)`;
 
 function createCommandCentreError(message, statusCode = 400, code = 'COMMAND_CENTRE_ERROR') {
   const err = new Error(message);
@@ -455,10 +516,14 @@ async function getOverview({
              COUNT(*) FILTER (WHERE dj.job_date = $1::date AND dj.status = 'completed')::int AS completed_count,
              COUNT(*) FILTER (WHERE dj.job_date = $1::date AND dj.status = 'car_not_available')::int AS car_not_available_count,
              COUNT(*) FILTER (WHERE dj.job_date = $1::date AND dj.status = 'missed')::int AS missed_count,
+             COUNT(*) FILTER (WHERE dj.job_date = $1::date AND dj.status = 'customer_skipped')::int AS customer_skipped_count,
              COUNT(*) FILTER (WHERE dj.job_date >= ($1::date - INTERVAL '6 days') AND dj.job_date <= $1::date AND dj.status = 'car_not_available')::int AS cna_7d
            FROM public.dcc_daily_jobs dj
            ${djJoin}
-           WHERE dj.job_date >= ($1::date - INTERVAL '6 days') AND dj.job_date <= $1::date ${djWhere}`,
+           WHERE dj.job_date >= ($1::date - INTERVAL '6 days')
+             AND dj.job_date <= $1::date
+             AND ${ACTIVE_DCC_JOB_VALIDITY_SQL}
+             ${djWhere}`,
           [operationalDate, ...sharedDjScope.params]
         );
       })()
@@ -503,7 +568,9 @@ async function getOverview({
                COUNT(*) FILTER (WHERE dj.status = 'missed')::int AS missed_count
              FROM public.dcc_daily_jobs dj
              ${joinSql}
-             WHERE dj.job_date = $1::date ${whereExtra}`,
+             WHERE dj.job_date = $1::date
+               AND ${ACTIVE_DCC_JOB_VALIDITY_SQL}
+               ${whereExtra}`,
             [operationalDate, ...sc.params]
           );
       const row = (res.rows && res.rows[0]) || {};
@@ -622,7 +689,7 @@ async function getOverview({
     }));
   } else {
     const sjScope = canScopeServiceJobs(filters, capabilities, { paramOffset: 0 });
-    const bkScope = canScopeBookingsTable(filters, capabilities, { paramOffset: 0 });
+    const bkScope = canScopeBookingsTable(filters, capabilities, { paramOffset: 1 });
     if (!sjScope.ok || !bkScope.ok) {
       return (buildScopeErrorWidget({
         ...w3Meta,
@@ -650,15 +717,20 @@ async function getOverview({
         dbClient.query(
           `SELECT COUNT(DISTINCT b.vehicle_id)::int AS unrouted_dcc_vehicles
            FROM public.bookings b
+           JOIN public.vehicles v ON b.vehicle_id = v.id AND v.deleted_at IS NULL AND v.is_active = TRUE
+           JOIN public.customers c ON v.customer_id = c.id AND c.deleted_at IS NULL
            LEFT JOIN public.services svc ON b.service_id = svc.id
            LEFT JOIN public.packages pkg ON b.package_id = pkg.id
            WHERE b.status = 'active'
              AND b.asset_type = 'vehicle'
              AND b.vehicle_id IS NOT NULL
+             AND b.start_date <= $1::date
+             AND (b.end_date IS NULL OR b.end_date >= $1::date)
              AND (
                b.frequency IN ('daily', 'alternate')
                OR svc.category = 'dcc'
                OR pkg.name ILIKE '%DCC%'
+               OR pkg.name ILIKE '%Daily Car Cleaning%'
              )
              AND NOT EXISTS (
                SELECT 1 FROM public.route_stops rs
@@ -669,7 +741,7 @@ async function getOverview({
                  AND (rs.booking_id = b.id OR rs.vehicle_id = b.vehicle_id)
              )
              ${bkWhere}`,
-          bkScope.params
+          [operationalDate, ...bkScope.params]
         )
       ]);
       const unassignedSpecialJobs = Number((unassignedJobsRes.rows && unassignedJobsRes.rows[0] && (serviceJobsAggPromise ? unassignedJobsRes.rows[0].w3_unassigned_special_jobs : unassignedJobsRes.rows[0].unassigned_special_jobs)) || 0);
@@ -879,10 +951,14 @@ async function getOverview({
           : dbClient.query(
               `SELECT
                  COUNT(*) FILTER (WHERE dj.job_date = $1::date AND dj.status = 'car_not_available')::int AS cna_today,
+                 COUNT(*) FILTER (WHERE dj.job_date = $1::date AND dj.status = 'customer_skipped')::int AS csk_today,
                  COUNT(*) FILTER (WHERE dj.job_date >= ($1::date - INTERVAL '6 days') AND dj.job_date <= $1::date AND dj.status = 'car_not_available')::int AS cna_7d
                FROM public.dcc_daily_jobs dj
                ${djJoin}
-               WHERE dj.job_date >= ($1::date - INTERVAL '6 days') AND dj.job_date <= $1::date ${djWhere}`,
+               WHERE dj.job_date >= ($1::date - INTERVAL '6 days')
+                 AND dj.job_date <= $1::date
+                 AND ${ACTIVE_DCC_JOB_VALIDITY_SQL}
+                 ${djWhere}`,
               [operationalDate, ...djScope.params]
             ),
         dbClient.query(
@@ -902,14 +978,19 @@ async function getOverview({
         ),
         has054
           ? dbClient.query(
-              `SELECT COUNT(*)::int AS skipped_today FROM public.work_occurrences WHERE scheduled_date = $1::date AND work_status = 'customer_unavailable'`,
+              `SELECT COUNT(*)::int AS skipped_today
+               FROM public.work_occurrences
+               WHERE scheduled_date = $1::date
+                 AND work_status IN ('customer_skipped', 'customer_unavailable')`,
               [operationalDate]
             )
           : Promise.resolve(null)
       ]);
       const tRow = (todayRes.rows && todayRes.rows[0]) || {};
       const sRow = (streakRes.rows && streakRes.rows[0]) || {};
-      const customerSkippedToday = skRes ? Number((skRes.rows && skRes.rows[0] && skRes.rows[0].skipped_today) || 0) : null;
+      const djSkippedToday = Number((dccJobsAggPromise ? tRow.customer_skipped_count : tRow.csk_today) || 0);
+      const woSkippedToday = skRes ? Number((skRes.rows && skRes.rows[0] && skRes.rows[0].skipped_today) || 0) : 0;
+      const customerSkippedToday = Math.max(djSkippedToday, woSkippedToday);
       return ({
         ...w6Meta,
         actualSource: has054 ? 'postgresql:public.dcc_daily_jobs + public.work_occurrences' : 'postgresql:public.dcc_daily_jobs',
@@ -917,14 +998,14 @@ async function getOverview({
         status: has054 ? 'available' : 'partial',
         unavailableReason: has054
           ? null
-          : 'car_not_available metrics come from PostgreSQL dcc_daily_jobs; distinct customer_skipped classification (054) is not yet migrated.',
+          : 'car_not_available & customer_skipped metrics come from PostgreSQL dcc_daily_jobs; work_occurrences (054) is not yet migrated.',
         missingDependencies: has054 ? [] : ['054_phase5_contract_management.sql'],
         metrics: {
           customerUnavailableToday: Number((dccJobsAggPromise ? tRow.car_not_available_count : tRow.cna_today) || 0),
           customerUnavailable7d: Number(tRow.cna_7d || 0),
           repeatUnavailableVehicles: Number(sRow.repeat_cna_vehicles || 0),
           customerSkippedToday,
-          customerSkippedStatus: has054 ? 'available' : 'unavailable'
+          customerSkippedStatus: 'available'
         }
       });
     }
@@ -979,9 +1060,13 @@ async function getOverview({
         has056
           ? dbClient.query(
               `SELECT
-                 (SELECT COUNT(*)::int FROM public.staff WHERE deleted_at IS NULL AND employment_status = 'training') AS training_cnt,
-                 (SELECT COUNT(*)::int FROM public.staff_attendance_logs WHERE attendance_date = $1::date AND is_late = TRUE) AS late_cnt`,
-              [operationalDate]
+                 COUNT(DISTINCT s.id) FILTER (WHERE s.employment_status = 'training')::int AS training_cnt,
+                 COUNT(DISTINCT s.id) FILTER (WHERE al.is_late = TRUE)::int AS late_cnt
+               FROM public.staff s
+               LEFT JOIN public.staff_attendance_logs al
+                 ON al.staff_id = s.id AND al.attendance_date = $1::date
+               WHERE s.deleted_at IS NULL ${stWhere}`,
+              [operationalDate, ...stScope.params]
             )
           : Promise.resolve(null)
       ]);
@@ -1214,23 +1299,13 @@ async function getOverview({
     }));
   } else {
     const buScopeOk = filters.isGlobal || (filters.buIds.length === 1 && !cityId && !zoneId);
+    const hasBillingDocsTable = Boolean(capabilities.tables.billing_documents || capabilities.tables.invoices);
     if (!buScopeOk && !filters.isGlobal) {
       // Multi-BU aggregation if finance_admin has >1 BU
       if (filters.buIds.length > 0 && !cityId && !zoneId) {
-        const [kpiList, invRes] = await Promise.all([
-          Promise.all(filters.buIds.map((bu) => paymentsRepo.getFinanceKpis({ businessUnitId: bu }))),
-          capabilities.tables.invoices
-            ? dbClient.query(
-                `SELECT COUNT(*)::int AS overdue_cnt
-                 FROM public.billing_documents
-                 WHERE business_unit_id = ANY($2::uuid[])
-                   AND document_status = 'issued'
-                   AND outstanding_balance > 0
-                   AND due_date < $1::date`,
-                [operationalDate, filters.buIds]
-              )
-            : Promise.resolve(null)
-        ]);
+        const kpiList = await Promise.all(
+          filters.buIds.map((bu) => paymentsRepo.getFinanceKpis({ businessUnitId: bu, asOfDate: operationalDate }))
+        );
         const agg = kpiList.reduce((acc, k) => ({
           confirmedCollections: acc.confirmedCollections + Number(k.confirmed_collections || 0),
           confirmedCount: acc.confirmedCount + Number(k.confirmed_count || 0),
@@ -1239,6 +1314,14 @@ async function getOverview({
           unallocatedCreditAmount: acc.unallocatedCreditAmount + Number(k.unallocated_credit_amount || 0),
           activeDuesAmount: acc.activeDuesAmount + Number(k.active_dues_amount || 0),
           activeDuesCount: acc.activeDuesCount + Number(k.active_dues_count || 0),
+          openBookingDuesAmount: acc.openBookingDuesAmount + Number(k.open_booking_dues_amount ?? k.active_dues_amount ?? 0),
+          openBookingDuesCount: acc.openBookingDuesCount + Number(k.open_booking_dues_count ?? k.active_dues_count ?? 0),
+          invoiceOpenAmount: acc.invoiceOpenAmount + Number(k.invoice_open_amount || 0),
+          invoiceOpenCount: acc.invoiceOpenCount + Number(k.invoice_open_count || 0),
+          overdueInvoicesAmount: acc.overdueInvoicesAmount + Number(k.overdue_invoices_amount || 0),
+          overdueInvoicesCount: acc.overdueInvoicesCount + Number(k.overdue_invoices_count || 0),
+          totalReceivablesAmount: acc.totalReceivablesAmount + Number(k.total_receivables_amount ?? k.active_dues_amount ?? 0),
+          totalReceivablesCount: acc.totalReceivablesCount + Number(k.total_receivables_count ?? k.active_dues_count ?? 0),
           legacyUnverifiedAmount: acc.legacyUnverifiedAmount + Number(k.legacy_unverified_amount || 0),
           legacyUnverifiedCount: acc.legacyUnverifiedCount + Number(k.legacy_unverified_count || 0)
         }), {
@@ -1249,25 +1332,33 @@ async function getOverview({
           unallocatedCreditAmount: 0,
           activeDuesAmount: 0,
           activeDuesCount: 0,
+          openBookingDuesAmount: 0,
+          openBookingDuesCount: 0,
+          invoiceOpenAmount: 0,
+          invoiceOpenCount: 0,
+          overdueInvoicesAmount: 0,
+          overdueInvoicesCount: 0,
+          totalReceivablesAmount: 0,
+          totalReceivablesCount: 0,
           legacyUnverifiedAmount: 0,
           legacyUnverifiedCount: 0
         });
-        const overdueInvoicesCount = invRes ? Number((invRes.rows && invRes.rows[0] && invRes.rows[0].overdue_cnt) || 0) : null;
         return ({
           ...w11Meta,
-          actualSource: capabilities.tables.invoices
-            ? 'postgresql:public.v_payments_effective + public.bookings + public.invoices'
+          actualSource: hasBillingDocsTable
+            ? 'postgresql:public.v_payments_effective + public.bookings + public.billing_documents'
             : 'postgresql:public.v_payments_effective + public.bookings',
           visibility: 'visible',
-          status: capabilities.tables.invoices ? 'available' : 'partial',
-          unavailableReason: capabilities.tables.invoices
+          status: hasBillingDocsTable ? 'available' : 'partial',
+          unavailableReason: hasBillingDocsTable
             ? null
             : 'Collections, pending verifications & booking dues read from PostgreSQL Phase 1A/1B subledger; GST invoices & ageing buckets (055) are not yet migrated.',
-          missingDependencies: capabilities.tables.invoices ? [] : ['055_phase6_financial_gst_receivables.sql'],
+          missingDependencies: hasBillingDocsTable ? [] : ['055_phase6_financial_gst_receivables.sql'],
           metrics: {
             ...agg,
-            overdueInvoicesCount,
-            gstInvoicesStatus: capabilities.tables.invoices ? 'available' : 'unavailable'
+            overdueInvoicesCount: hasBillingDocsTable ? agg.overdueInvoicesCount : null,
+            overdueInvoicesAmount: hasBillingDocsTable ? agg.overdueInvoicesAmount : null,
+            gstInvoicesStatus: hasBillingDocsTable ? 'available' : 'unavailable'
           }
         });
       } else {
@@ -1279,41 +1370,26 @@ async function getOverview({
       }
     } else {
       const buArg = filters.buIds.length === 1 ? filters.buIds[0] : null;
-      const [k, invRes] = await Promise.all([
-        paymentsRepo.getFinanceKpis({ businessUnitId: buArg }),
-        capabilities.tables.invoices
-          ? (buArg
-              ? dbClient.query(
-                  `SELECT COUNT(*)::int AS overdue_cnt
-                   FROM public.billing_documents
-                   WHERE business_unit_id = $2
-                     AND document_status = 'issued'
-                     AND outstanding_balance > 0
-                     AND due_date < $1::date`,
-                  [operationalDate, buArg]
-                )
-              : dbClient.query(
-                  `SELECT COUNT(*)::int AS overdue_cnt
-                   FROM public.billing_documents
-                   WHERE document_status = 'issued'
-                     AND outstanding_balance > 0
-                     AND due_date < $1::date`,
-                  [operationalDate]
-                ))
-          : Promise.resolve(null)
-      ]);
-      const overdueInvoicesCount = invRes ? Number((invRes.rows && invRes.rows[0] && invRes.rows[0].overdue_cnt) || 0) : null;
+      const k = await paymentsRepo.getFinanceKpis({ businessUnitId: buArg, asOfDate: operationalDate });
+      const overdueInvoicesCount = hasBillingDocsTable ? Number(k.overdue_invoices_count || 0) : null;
+      const overdueInvoicesAmount = hasBillingDocsTable ? Number(k.overdue_invoices_amount || 0) : null;
+      const openBookingDuesAmount = Number(k.open_booking_dues_amount ?? k.active_dues_amount ?? 0);
+      const openBookingDuesCount = Number(k.open_booking_dues_count ?? k.active_dues_count ?? 0);
+      const invoiceOpenAmount = Number(k.invoice_open_amount || 0);
+      const invoiceOpenCount = Number(k.invoice_open_count || 0);
+      const totalReceivablesAmount = Number(k.total_receivables_amount ?? (openBookingDuesAmount + invoiceOpenAmount));
+      const totalReceivablesCount = Number(k.total_receivables_count ?? (openBookingDuesCount + invoiceOpenCount));
       return ({
         ...w11Meta,
-        actualSource: capabilities.tables.invoices
-          ? 'postgresql:public.v_payments_effective + public.bookings + public.invoices'
+        actualSource: hasBillingDocsTable
+          ? 'postgresql:public.v_payments_effective + public.bookings + public.billing_documents'
           : 'postgresql:public.v_payments_effective + public.bookings',
         visibility: 'visible',
-        status: capabilities.tables.invoices ? 'available' : 'partial',
-        unavailableReason: capabilities.tables.invoices
+        status: hasBillingDocsTable ? 'available' : 'partial',
+        unavailableReason: hasBillingDocsTable
           ? null
           : 'Collections, pending verifications & booking dues read from PostgreSQL Phase 1A/1B subledger; GST invoices & ageing buckets (055) are not yet migrated.',
-        missingDependencies: capabilities.tables.invoices ? [] : ['055_phase6_financial_gst_receivables.sql'],
+        missingDependencies: hasBillingDocsTable ? [] : ['055_phase6_financial_gst_receivables.sql'],
         metrics: {
           confirmedCollections: Number(k.confirmed_collections || 0),
           confirmedCount: Number(k.confirmed_count || 0),
@@ -1322,10 +1398,17 @@ async function getOverview({
           unallocatedCreditAmount: Number(k.unallocated_credit_amount || 0),
           activeDuesAmount: Number(k.active_dues_amount || 0),
           activeDuesCount: Number(k.active_dues_count || 0),
+          openBookingDuesAmount,
+          openBookingDuesCount,
+          invoiceOpenAmount,
+          invoiceOpenCount,
+          totalReceivablesAmount,
+          totalReceivablesCount,
           legacyUnverifiedAmount: Number(k.legacy_unverified_amount || 0),
           legacyUnverifiedCount: Number(k.legacy_unverified_count || 0),
           overdueInvoicesCount,
-          gstInvoicesStatus: capabilities.tables.invoices ? 'available' : 'unavailable'
+          overdueInvoicesAmount,
+          gstInvoicesStatus: hasBillingDocsTable ? 'available' : 'unavailable'
         }
       });
     }

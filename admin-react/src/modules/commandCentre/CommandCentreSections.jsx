@@ -85,7 +85,7 @@ function SectionHeader({ icon, title, subtitle, badge, actionHref, actionLabel }
   );
 }
 
-function MetricTile({ label, value, sub = null, href = null, highlight = 'default' }) {
+function MetricTile({ label, value, sub = null, href = null, highlight = 'default', className = '' }) {
   const highlightStyles = {
     default: 'text-[#0E141B]',
     success: 'text-emerald-700',
@@ -93,7 +93,7 @@ function MetricTile({ label, value, sub = null, href = null, highlight = 'defaul
     danger: 'text-rose-700',
   };
   const inner = (
-    <div className={`cwp-cc-tile px-3 py-2.5 min-w-0 ${href ? 'cwp-cc-tile--interactive' : ''}`}>
+    <div className={`cwp-cc-tile px-3 py-2.5 min-w-0 ${href ? 'cwp-cc-tile--interactive' : ''} ${className}`}>
       <div className="text-[11px] font-medium text-slate-500 truncate">{label}</div>
       <div className={`text-base font-bold mt-0.5 truncate tabular-nums ${highlightStyles[highlight] || highlightStyles.default}`}>
         {value}
@@ -101,7 +101,7 @@ function MetricTile({ label, value, sub = null, href = null, highlight = 'defaul
       {sub && <div className="text-[10px] text-slate-500 mt-0.5 truncate">{sub}</div>}
     </div>
   );
-  return href ? <Link href={href}>{inner}</Link> : inner;
+  return href ? <Link href={href} className={className}>{inner}</Link> : inner;
 }
 
 function WidgetUnavailableBox({ widget }) {
@@ -391,7 +391,7 @@ export function ExecutiveKpiStrip({ widgetsByKey, priorityCount, selectedDate, s
       context: `${m.checkedIn} in · ${m.unloggedStaff} unlogged`,
       icon: 'groups',
       tone: m.unloggedStaff > 0 ? 'amber' : 'emerald',
-      href: canStaff ? buildDrillDownHref('/staff', { date: selectedDate, ...scope }) : null,
+      href: canStaff ? buildDrillDownHref('/staff', { tab: 'attendance', date: selectedDate, ...scope }) : null,
     });
   }
 
@@ -646,7 +646,7 @@ export function DailyOperationsSection({ widgetsByKey, selectedDate, scopeParams
                   <MetricTile
                     label="Wash / Solar / Detail"
                     value={`${w2.metrics.carWash} / ${w2.metrics.solar} / ${w2.metrics.detailing}`}
-                    href={canOp ? buildDrillDownHref('/operations', { tab: 'jobs', category: w2.metrics.solar > 0 ? 'solar' : w2.metrics.detailing > 0 ? 'detailing' : 'car_wash', date: selectedDate, ...scope }) : null}
+                    href={canOp ? buildDrillDownHref('/operations', { tab: 'jobs', date: selectedDate, ...scope }) : null}
                   />
                 </div>
                 <PartialNotice widget={w2} />
@@ -735,7 +735,7 @@ export function DailyOperationsSection({ widgetsByKey, selectedDate, scopeParams
                   <MetricTile
                     label="Un-routed DCC Cars"
                     value={w3.metrics.unroutedDccVehicles}
-                    href={canOp ? buildDrillDownHref('/operations', { tab: 'routes', ...scope }) : null}
+                    href={canOp ? buildDrillDownHref('/routes', { ...scope }) : null}
                   />
                 </div>
                 <PartialNotice widget={w3} />
@@ -761,14 +761,14 @@ export function DailyOperationsSection({ widgetsByKey, selectedDate, scopeParams
                     label="Overdue Special Jobs"
                     value={w4.metrics.overdueSpecialJobs}
                     highlight={w4.metrics.overdueSpecialJobs > 0 ? 'danger' : 'default'}
-                    href={canOp ? buildDrillDownHref('/operations', { tab: 'exceptions', status: 'overdue', ...scope }) : null}
+                    href={canOp ? buildDrillDownHref('/operations', { tab: 'jobs', status: 'overdue', ...scope }) : null}
                   />
                   <MetricTile
                     label="DCC Carry-Forward"
                     value={w4.metrics.carryForwardPending !== null ? w4.metrics.carryForwardPending : 'Unavailable'}
                     sub={w4.metrics.carryForwardStatus === 'unavailable' ? 'Unavailable' : null}
                     highlight={Number(w4.metrics.carryForwardPending || 0) > 0 ? 'warning' : 'default'}
-                    href={canOp ? buildDrillDownHref('/operations', { tab: 'exceptions', ...scope }) : null}
+                    href={canOp ? buildDrillDownHref('/operations', { tab: 'attention', date: selectedDate, ...scope }) : null}
                   />
                 </div>
                 <PartialNotice widget={w4} />
@@ -800,17 +800,19 @@ export function DailyOperationsSection({ widgetsByKey, selectedDate, scopeParams
                     label="Unavailable (7d)"
                     value={w6.metrics.customerUnavailable7d}
                     highlight={w6.metrics.customerUnavailable7d > 0 ? 'warning' : 'default'}
-                    href={canOp ? buildDrillDownHref('/operations', { tab: 'exceptions', ...scope }) : null}
+                    href={canOp ? buildDrillDownHref('/operations', { tab: 'attention', date: selectedDate, ...scope }) : null}
                   />
                   <MetricTile
                     label="Repeat Streak (>=2d)"
                     value={w6.metrics.repeatUnavailableVehicles}
                     highlight={w6.metrics.repeatUnavailableVehicles > 0 ? 'danger' : 'default'}
+                    href={canOp ? buildDrillDownHref('/operations', { tab: 'attention', date: selectedDate, ...scope }) : null}
                   />
                   <MetricTile
                     label="Customer Skipped"
                     value={w6.metrics.customerSkippedToday !== null ? w6.metrics.customerSkippedToday : 'Unavailable'}
                     sub={w6.metrics.customerSkippedStatus === 'unavailable' ? 'Unavailable' : null}
+                    href={canOp ? buildDrillDownHref('/operations', { tab: 'dcc', status: 'customer_skipped', date: selectedDate, ...scope }) : null}
                   />
                 </div>
                 <PartialNotice widget={w6} />
@@ -851,36 +853,46 @@ export function WorkforceCommandSection({ widgetsByKey, selectedDate, scopeParam
         <div className="space-y-4">
           <AttendanceDistributionChart staffMetrics={w7.metrics} />
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-            <MetricTile label="Active Crew" value={w7.metrics.activeStaffTotal} />
+            <MetricTile
+              label="Active Crew"
+              value={w7.metrics.activeStaffTotal}
+              href={w7.status !== 'restricted' ? buildDrillDownHref('/staff', { tab: 'directory', ...buildScopeParams(scopeParams) }) : null}
+            />
             <MetricTile
               label="Checked In / Out"
               value={`${w7.metrics.checkedIn} / ${w7.metrics.checkedOut}`}
               sub={`Open punches: ${w7.metrics.openPunches ?? 0}`}
+              href={w7.status !== 'restricted' ? buildDrillDownHref('/staff', { tab: 'attendance', date: selectedDate, ...buildScopeParams(scopeParams) }) : null}
             />
             <MetricTile
               label="Leave / Off / Absent"
               value={`${w7.metrics.onLeave} / ${w7.metrics.weeklyOff} / ${w7.metrics.absent}`}
+              href={w7.status !== 'restricted' ? buildDrillDownHref('/staff', { tab: 'attendance', date: selectedDate, ...buildScopeParams(scopeParams) }) : null}
             />
             <MetricTile
               label="Unlogged Staff"
               value={w7.metrics.unloggedStaff}
               highlight={w7.metrics.unloggedStaff > 0 ? 'warning' : 'default'}
+              href={w7.status !== 'restricted' ? buildDrillDownHref('/staff', { tab: 'attendance', date: selectedDate, ...buildScopeParams(scopeParams) }) : null}
             />
             <MetricTile
               label="Outside GPS"
               value={w7.metrics.outsideGeofence}
               highlight={w7.metrics.outsideGeofence > 0 ? 'danger' : 'default'}
+              href={w7.status !== 'restricted' ? buildDrillDownHref('/staff', { tab: 'attendance', date: selectedDate, geofence: 'outside', ...buildScopeParams(scopeParams) }) : null}
             />
             {w7.metrics.trainingCount !== null && w7.metrics.lateCount !== null ? (
               <MetricTile
                 label="Late / Training"
                 value={`${w7.metrics.lateCount} / ${w7.metrics.trainingCount}`}
+                href={w7.status !== 'restricted' ? buildDrillDownHref('/staff', { tab: 'attendance', date: selectedDate, ...buildScopeParams(scopeParams) }) : null}
               />
             ) : (
               w7.metrics.openPunches !== null && w7.metrics.openPunches !== undefined && (
                 <MetricTile
                   label="Open Punches"
                   value={w7.metrics.openPunches}
+                  href={w7.status !== 'restricted' ? buildDrillDownHref('/staff', { tab: 'attendance', date: selectedDate, ...buildScopeParams(scopeParams) }) : null}
                 />
               )
             )}
@@ -960,6 +972,21 @@ export function BusinessHealthSection({ widgetsByKey, selectedDate, scopeParams,
                 <FinancialMixBar financeMetrics={w11.metrics} />
                 <div className="grid grid-cols-2 gap-2.5">
                   <MetricTile
+                    label="Total Receivables"
+                    value={formatCurrency(w11.metrics.totalReceivablesAmount ?? w11.metrics.activeDuesAmount)}
+                    sub={`Bills/Inv: ${formatCurrency(w11.metrics.invoiceOpenAmount || 0)} · Bookings: ${formatCurrency(w11.metrics.openBookingDuesAmount ?? w11.metrics.activeDuesAmount ?? 0)}`}
+                    highlight={Number(w11.metrics.totalReceivablesCount ?? w11.metrics.activeDuesCount ?? 0) > 0 ? 'danger' : 'default'}
+                    href={canFinance ? buildDrillDownHref('/finance', { tab: 'documents', ...scope }) : (canBookings ? buildDrillDownHref('/bookings', { paymentStatus: 'open', ...scope }) : null)}
+                    className="col-span-2"
+                  />
+                  <MetricTile
+                    label="Uninvoiced Booking Dues"
+                    value={formatCurrency(w11.metrics.openBookingDuesAmount ?? w11.metrics.activeDuesAmount)}
+                    sub={`${w11.metrics.openBookingDuesCount ?? w11.metrics.activeDuesCount ?? 0} booking(s)${Number(w11.metrics.openBookingDuesCount ?? 0) > Number(w11.metrics.activeDuesCount ?? 0) ? ` · ${w11.metrics.activeDuesCount} active` : ''}`}
+                    highlight={Number(w11.metrics.openBookingDuesCount ?? w11.metrics.activeDuesCount ?? 0) > 0 ? 'danger' : 'default'}
+                    href={canBookings ? buildDrillDownHref('/bookings', { paymentStatus: 'open', ...scope }) : null}
+                  />
+                  <MetricTile
                     label="Pending Verification"
                     value={formatCurrency(w11.metrics.pendingVerificationAmount)}
                     sub={`${w11.metrics.pendingVerificationCount} payment(s)`}
@@ -967,11 +994,13 @@ export function BusinessHealthSection({ widgetsByKey, selectedDate, scopeParams,
                     href={canFinance ? buildDrillDownHref('/finance', { tab: 'verification', ...scope }) : null}
                   />
                   <MetricTile
-                    label="Active Booking Dues"
-                    value={formatCurrency(w11.metrics.activeDuesAmount)}
-                    sub={`${w11.metrics.activeDuesCount} booking(s)`}
-                    highlight={w11.metrics.activeDuesCount > 0 ? 'danger' : 'default'}
-                    href={canBookings ? buildDrillDownHref('/bookings', { paymentStatus: 'unpaid', ...scope }) : null}
+                    label="Overdue Bills / Invoices"
+                    value={w11.metrics.overdueInvoicesCount !== null && w11.metrics.overdueInvoicesCount !== undefined ? w11.metrics.overdueInvoicesCount : 'Unavailable'}
+                    sub={w11.metrics.gstInvoicesStatus === 'available'
+                      ? `${formatCurrency(w11.metrics.overdueInvoicesAmount || 0)} past due · ${w11.metrics.invoiceOpenCount || 0} open`
+                      : 'Unavailable'}
+                    highlight={Number(w11.metrics.overdueInvoicesCount || 0) > 0 ? 'danger' : 'default'}
+                    href={canFinance ? buildDrillDownHref('/finance', { tab: 'documents', ...scope }) : null}
                   />
                   <MetricTile
                     label="Confirmed Collections"
@@ -979,13 +1008,6 @@ export function BusinessHealthSection({ widgetsByKey, selectedDate, scopeParams,
                     sub={`Credit: ${formatCurrency(w11.metrics.unallocatedCreditAmount)}`}
                     highlight="success"
                     href={canFinance ? buildDrillDownHref('/finance', { ...scope }) : null}
-                  />
-                  <MetricTile
-                    label="Overdue GST Invoices"
-                    value={w11.metrics.overdueInvoicesCount !== null && w11.metrics.overdueInvoicesCount !== undefined ? w11.metrics.overdueInvoicesCount : 'Unavailable'}
-                    sub={w11.metrics.gstInvoicesStatus === 'available' ? 'Past due open balance' : 'Unavailable'}
-                    highlight={Number(w11.metrics.overdueInvoicesCount || 0) > 0 ? 'danger' : 'default'}
-                    href={canFinance ? buildDrillDownHref('/finance', { tab: 'billing', ...scope }) : null}
                   />
                 </div>
                 {Number(w11.metrics.legacyUnverifiedCount || 0) > 0 && (

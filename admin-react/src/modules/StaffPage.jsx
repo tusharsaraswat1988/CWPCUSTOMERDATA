@@ -152,8 +152,12 @@ export default function StaffPage() {
   const canApproveLeave = hasPermission('workforce.leave.approve');
 
   const todayIst = formatIstDate();
+  const initialStaffSearch = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+  const initialStaffDate = initialStaffSearch?.get('date');
+  const initialValidDate = initialStaffDate && /^\d{4}-\d{2}-\d{2}$/.test(initialStaffDate) ? initialStaffDate : todayIst;
+  const initialGeofence = initialStaffSearch?.get('geofence') || 'all';
   const [activeTab, setActiveTab] = useState(() => {
-    const raw = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('tab') : '';
+    const raw = initialStaffSearch?.get('tab') || '';
     if (raw === 'attendance') return 'attendance';
     if (raw === 'schedule' || raw === 'leave' || raw === 'roster_training') return 'schedule';
     if (raw === 'dispatch' || raw === 'workforce_ops') return 'dispatch';
@@ -164,10 +168,10 @@ export default function StaffPage() {
   const [statusFilter, setStatusFilter] = useState('all');
   const [capabilityFilter, setCapabilityFilter] = useState('all');
 
-  const [attStartDate, setAttStartDate] = useState(todayIst);
-  const [attEndDate, setAttEndDate] = useState(todayIst);
+  const [attStartDate, setAttStartDate] = useState(initialValidDate);
+  const [attEndDate, setAttEndDate] = useState(initialValidDate);
   const [attStaffId, setAttStaffId] = useState('all');
-  const [attGeofence, setAttGeofence] = useState('all');
+  const [attGeofence, setAttGeofence] = useState(initialGeofence);
 
   const [rawSelectedStaff, setSelectedStaff] = useState(null);
   const [detailTab, setDetailTab] = useState('overview');
