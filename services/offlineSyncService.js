@@ -116,9 +116,12 @@ async function processCompletionBatch({ staffCodeOrId, completions = [], clientI
           if (curStatus !== 'in_progress') {
             throw new Error(`Invalid state: Job '${item.jobId}' must be in_progress to complete (current: '${job.status}').`);
           }
-          const finalAfterPhotos = uploadedPhotoUrls.length > 0
-            ? uploadedPhotoUrls.slice(0, 2)
-            : (Array.isArray(job.after_photos) && job.after_photos.length > 0 ? job.after_photos.slice(0, 2) : []);
+          const existingAfterPhotos = Array.isArray(job.after_photos) ? job.after_photos.filter(Boolean) : [];
+          const finalAfterPhotos = [...new Set([...existingAfterPhotos, ...uploadedPhotoUrls])].slice(0, 2);
+          const jobCat = String(job.service_category || '').trim().toLowerCase();
+          if ((jobCat === 'car_wash' || jobCat === 'car_washing') && finalAfterPhotos.length < 2) {
+            throw new Error('Two after-service photos are required to complete a car wash job.');
+          }
           const completed = await repos.serviceJobs.completeJob(item.jobId, {
             afterPhotos: finalAfterPhotos,
             notes: item.notes || null,

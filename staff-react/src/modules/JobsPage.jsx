@@ -33,6 +33,11 @@ const NON_DCC_CAPABILITIES = new Set([
   'exterior_detailing',
 ]);
 
+function isCarWashJob(job) {
+  const cat = String(job?.serviceCategory || job?.service_category || job?.category || '').trim().toLowerCase();
+  return cat === 'car_wash' || cat === 'car_washing';
+}
+
 function resolveStaffNavUrl(job) {
   if (!job) return null;
   const lat = job.latitude != null && job.latitude !== '' ? Number(job.latitude) : null;
@@ -247,12 +252,16 @@ export default function JobsPage() {
   const [dccNotes, setDccNotes] = useState('');
   const [dccFormError, setDccFormError] = useState('');
 
-  // Special job start modal state (optional before photo)
+  // Special job start modal state (car wash: 1 required + optional 2nd before photo)
   /** @type {[any, Function]} */
   const [specialStartTarget, setSpecialStartTarget] = useState(null);
   /** @type {[PreparedPhoto | null, Function]} */
   const [specialBeforePhoto, setSpecialBeforePhoto] = useState(null);
+  /** @type {[PreparedPhoto | null, Function]} */
+  const [specialBeforePhoto2, setSpecialBeforePhoto2] = useState(null);
+  const [showSecondBeforePhoto, setShowSecondBeforePhoto] = useState(false);
   const [specialBeforeProcessing, setSpecialBeforeProcessing] = useState(false);
+  const [specialBefore2Processing, setSpecialBefore2Processing] = useState(false);
   const [specialStartError, setSpecialStartError] = useState('');
 
   // Special job complete modal state (1 required + optional 2nd after-service photo)
@@ -363,7 +372,10 @@ export default function JobsPage() {
     prewarmSoftGps();
     setSpecialStartTarget(job);
     setSpecialBeforePhoto(null);
+    setSpecialBeforePhoto2(null);
+    setShowSecondBeforePhoto(false);
     setSpecialBeforeProcessing(false);
+    setSpecialBefore2Processing(false);
     setSpecialStartError('');
   }
 
@@ -379,7 +391,7 @@ export default function JobsPage() {
     setSpecialCompleteTarget(job);
     setSpecialPhoto(null);
     setSpecialPhoto2(null);
-    setShowSecondSpecialPhoto(false);
+    setShowSecondSpecialPhoto(isCarWashJob(job));
     setSpecialPhotoProcessing(false);
     setSpecialPhoto2Processing(false);
     setSpecialNotes('');
@@ -590,8 +602,13 @@ export default function JobsPage() {
     e.preventDefault();
     if (!specialStartTarget || busyJobId) return;
     setSpecialStartError('');
-    if (specialBeforeProcessing) {
+    if (specialBeforeProcessing || specialBefore2Processing) {
       setSpecialStartError(t('jobs.photoOptimizingErr'));
+      return;
+    }
+    const requiresBefore = isCarWashJob(specialStartTarget);
+    if (requiresBefore && !specialBeforePhoto?.base64) {
+      setSpecialStartError(t('jobs.beforePhotoRequiredErr'));
       return;
     }
 
@@ -612,8 +629,15 @@ export default function JobsPage() {
         punchAccuracyMeters: gps.punchAccuracyMeters,
         punchLocationStatus: gps.punchLocationStatus,
       };
+      const beforePhotosList = [];
       if (specialBeforePhoto?.base64) {
-        payload.photos = [{ base64: specialBeforePhoto.base64, mimeType: specialBeforePhoto.mimeType || 'image/jpeg' }];
+        beforePhotosList.push({ base64: specialBeforePhoto.base64, mimeType: specialBeforePhoto.mimeType || 'image/jpeg' });
+      }
+      if (specialBeforePhoto2?.base64) {
+        beforePhotosList.push({ base64: specialBeforePhoto2.base64, mimeType: specialBeforePhoto2.mimeType || 'image/jpeg' });
+      }
+      if (beforePhotosList.length > 0) {
+        payload.photos = beforePhotosList;
       }
       const outcome = await executeOrQueue({
         kind: 'special_start',
@@ -627,6 +651,8 @@ export default function JobsPage() {
       });
       setSpecialStartTarget(null);
       setSpecialBeforePhoto(null);
+      setSpecialBeforePhoto2(null);
+      setShowSecondBeforePhoto(false);
       if (outcome.syncState === 'server_confirmed') {
         vibrateSuccess();
         toast.success(t('jobs.jobStartedToast'));
@@ -655,6 +681,11 @@ export default function JobsPage() {
     }
     if (specialPhotoProcessing || specialPhoto2Processing) {
       setSpecialFormError(t('jobs.photoOptimizingErr'));
+      return;
+    }
+    const requiresTwoAfter = isCarWashJob(specialCompleteTarget);
+    if (requiresTwoAfter && (!specialPhoto?.base64 || !specialPhoto2?.base64)) {
+      setSpecialFormError(t('jobs.carWashTwoAfterErr'));
       return;
     }
     if (!specialPhoto?.base64) {
@@ -1288,6 +1319,36 @@ export default function JobsPage() {
                   </p>
                 )}
 
+                {st === 'in_progress' && (
+                  <div className="mt-2.5 p-2.5 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-950 space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+                      <span className="inline-flex items-center gap-1">
+                        <span className="material-symbols-outlined text-[15px] text-sky-700" aria-hidden="true">schedule</span>
+                        {job.startedAt
+                          ? t('jobs.inProgressStartedAt', { time: formatStaffTimeDisplay(job.startedAt, lang) })
+                          : t('jobs.statusInProgress')}
+                      </span>
+                      {Array.isArray(job.beforePhotos) && job.beforePhotos.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPreviewPhoto({
+                              title: `${job.customerName} — ${t('jobs.photoPreview')}`,
+                              url: job.beforePhotos[0],
+                            })
+                          }
+                          className="text-[11px] font-semibold text-sky-800 underline cursor-pointer"
+                        >
+                          {t('jobs.inProgressBeforeCount', { count: job.beforePhotos.length })}
+                        </button>
+                      )}
+                    </div>
+                    {isCarWashJob(job) && (
+                      <div className="text-[11px] text-sky-900">{t('jobs.inProgressCarWashHint')}</div>
+                    )}
+                  </div>
+                )}
+
                 {renderJobChecklist(job)}
 
                 {syncFailed && (
@@ -1351,7 +1412,7 @@ export default function JobsPage() {
                         className="flex-1"
                         onClick={() => openSpecialCompleteModal(job)}
                       >
-                        {t('jobs.complete')}
+                        {isCarWashJob(job) ? t('jobs.completeAfterWashBtn') : t('jobs.complete')}
                       </Button>
                     )}
                     <Button
@@ -1493,7 +1554,7 @@ export default function JobsPage() {
         </form>
       </Dialog>
 
-      {/* Special Job Start Dialog (Optional Before Photo) */}
+      {/* Special Job Start Dialog (Car Wash: 1 required + optional 2nd before photo) */}
       <Dialog
         open={Boolean(specialStartTarget)}
         onClose={closeSpecialStartModal}
@@ -1510,7 +1571,7 @@ export default function JobsPage() {
               variant="action"
               icon="play_arrow"
               loading={Boolean(busyJobId)}
-              disabled={specialBeforeProcessing}
+              disabled={specialBeforeProcessing || specialBefore2Processing}
             >
               {t('jobs.startJobNow')}
             </Button>
@@ -1519,7 +1580,8 @@ export default function JobsPage() {
       >
         <form id="special-start-form" onSubmit={submitSpecialStart} className="space-y-4">
           <PhotoCaptureField
-            label={t('jobs.beforePhotoLabel')}
+            label={isCarWashJob(specialStartTarget) ? t('jobs.beforePhotoRequiredLabel') : t('jobs.beforePhotoLabel')}
+            required={isCarWashJob(specialStartTarget)}
             captureMode="environment"
             photo={specialBeforePhoto}
             onChange={(next) => {
@@ -1527,8 +1589,35 @@ export default function JobsPage() {
               if (next) setSpecialStartError('');
             }}
             onProcessingChange={setSpecialBeforeProcessing}
-            emptyHint={t('jobs.beforePhotoHint')}
+            emptyHint={isCarWashJob(specialStartTarget) ? t('jobs.beforePhotoRequiredHint') : t('jobs.beforePhotoHint')}
           />
+
+          {isCarWashJob(specialStartTarget) && (
+            !showSecondBeforePhoto ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                icon="add_photo_alternate"
+                className="w-full"
+                onClick={() => setShowSecondBeforePhoto(true)}
+              >
+                {t('jobs.addSecondBeforePhoto')}
+              </Button>
+            ) : (
+              <PhotoCaptureField
+                label={t('jobs.secondBeforePhotoLabel')}
+                captureMode="environment"
+                photo={specialBeforePhoto2}
+                onChange={(next) => {
+                  setSpecialBeforePhoto2(next);
+                  if (next) setSpecialStartError('');
+                }}
+                onProcessingChange={setSpecialBefore2Processing}
+                emptyHint={t('jobs.secondBeforePhotoHint')}
+              />
+            )
+          )}
         </form>
       </Dialog>
 
@@ -1557,7 +1646,7 @@ export default function JobsPage() {
       >
         <form id="special-complete-form" onSubmit={submitSpecialCompletion} className="space-y-4">
           <PhotoCaptureField
-            label={t('jobs.afterPhotoLabel')}
+            label={isCarWashJob(specialCompleteTarget) ? t('jobs.afterPhoto1RequiredLabel') : t('jobs.afterPhotoLabel')}
             required
             captureMode="environment"
             photo={specialPhoto}
@@ -1569,7 +1658,20 @@ export default function JobsPage() {
             emptyHint={t('jobs.afterPhotoHint')}
           />
 
-          {!showSecondSpecialPhoto ? (
+          {isCarWashJob(specialCompleteTarget) || showSecondSpecialPhoto ? (
+            <PhotoCaptureField
+              label={isCarWashJob(specialCompleteTarget) ? t('jobs.afterPhoto2RequiredLabel') : t('jobs.secondPhotoLabel')}
+              required={isCarWashJob(specialCompleteTarget)}
+              captureMode="environment"
+              photo={specialPhoto2}
+              onChange={(next) => {
+                setSpecialPhoto2(next);
+                if (next) setSpecialFormError('');
+              }}
+              onProcessingChange={setSpecialPhoto2Processing}
+              emptyHint={t('jobs.secondPhotoHint')}
+            />
+          ) : (
             <Button
               type="button"
               size="sm"
@@ -1580,18 +1682,6 @@ export default function JobsPage() {
             >
               {t('jobs.addSecondPhoto')}
             </Button>
-          ) : (
-            <PhotoCaptureField
-              label={t('jobs.secondPhotoLabel')}
-              captureMode="environment"
-              photo={specialPhoto2}
-              onChange={(next) => {
-                setSpecialPhoto2(next);
-                if (next) setSpecialFormError('');
-              }}
-              onProcessingChange={setSpecialPhoto2Processing}
-              emptyHint={t('jobs.secondPhotoHint')}
-            />
           )}
 
           <Input
