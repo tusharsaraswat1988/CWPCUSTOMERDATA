@@ -477,6 +477,22 @@ export default function SolarPriceBookPanel({
     onError: (err) => toast.error(err.message || 'Failed to publish draft.'),
   });
 
+  const deleteDraftMutation = useMutation({
+    mutationFn: ({ kind, versionId }) =>
+      restRequest(`/api/v1/catalogue/${kind}/${encodeURIComponent(versionId)}/draft`, {
+        method: 'DELETE',
+      }),
+    onSuccess: (_res, vars) => {
+      if (editorTarget?.versionId === vars.versionId) {
+        setEditorOpen(false);
+        setEditorTarget(null);
+      }
+      toast.success('Draft deleted.');
+      invalidateCatalogue();
+    },
+    onError: (err) => toast.error(err.message || 'Failed to delete draft.'),
+  });
+
   // Update a slab cell with auto-chaining of the next slab's min_panels when max_panels changes
   const updateSlabRow = (idx, field, value) => {
     setSlabs((prev) => {
@@ -762,6 +778,20 @@ export default function SolarPriceBookPanel({
                               onClick={() => publishQuickMutation.mutate({ kind: item.kind, versionId: version.id })}
                             >
                               Publish Live
+                            </Button>
+                          )}
+                          {canManageCatalogue && (
+                            <Button
+                              size="xs"
+                              variant="danger"
+                              loading={deleteDraftMutation.isPending && deleteDraftMutation.variables?.versionId === version.id}
+                              onClick={() => {
+                                if (window.confirm(`Delete v${version.version_number || 1} Draft for "${item.name}"? Live rates safe rahenge.`)) {
+                                  deleteDraftMutation.mutate({ kind: item.kind, versionId: version.id });
+                                }
+                              }}
+                            >
+                              Delete
                             </Button>
                           )}
                         </div>

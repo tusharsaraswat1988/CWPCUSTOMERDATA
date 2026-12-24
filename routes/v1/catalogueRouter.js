@@ -144,6 +144,49 @@ async function handleCatalogueRoute({ method, subPath, query, req, res, authCont
     return sendSuccess(res, { slabs, planConfig });
   }
 
+  // DELETE /api/v1/catalogue/packages/:versionId/draft or /services/:versionId/draft
+  const delDraftMatch = subPath.match(/^\/(packages|services)\/([^/]+)\/draft$/);
+  if (method === 'DELETE' && delDraftMatch) {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const kind = delDraftMatch[1];
+    const versionId = decodeURIComponent(delDraftMatch[2]);
+    if (usePg) {
+      const tbl = kind === 'packages' ? 'public.package_versions' : 'public.service_versions';
+      const col = kind === 'packages' ? 'package_version_id' : 'service_version_id';
+      try {
+        const deleted = await db.withTransaction(async (client) => {
+          const cur = await client.query(`SELECT id, status FROM ${tbl} WHERE id = $1 FOR UPDATE`, [versionId]);
+          const row = cur.rows[0];
+          if (!row) return null;
+          if (row.status !== 'draft') {
+            const err = new Error('Only draft versions can be deleted. Published or retired versions are locked for audit.');
+            err.statusCode = 409;
+            err.code = 'DRAFT_ONLY';
+            throw err;
+          }
+          await client.query(`DELETE FROM public.solar_plan_slabs WHERE ${col} = $1`, [versionId]);
+          await client.query(`DELETE FROM ${tbl} WHERE id = $1`, [versionId]);
+          return row;
+        });
+        if (!deleted) return sendError(res, 'Draft version not found', 404, 'NOT_FOUND');
+        return sendSuccess(res, { deleted: true, versionId, persistenceMode: 'postgresql' });
+      } catch (err) {
+        if (err && err.code === '23503') {
+          return sendError(res, 'This draft is already referenced and cannot be deleted.', 409, 'DRAFT_REFERENCED');
+        }
+        throw err;
+      }
+    }
+    const map = kind === 'packages' ? cat.store.packageVersions : cat.store.serviceVersions;
+    const ver = map.get(versionId);
+    if (!ver) return sendError(res, 'Draft version not found', 404, 'NOT_FOUND');
+    if (ver.status !== 'draft') {
+      return sendError(res, 'Only draft versions can be deleted.', 409, 'DRAFT_ONLY');
+    }
+    map.delete(versionId);
+    return sendSuccess(res, { deleted: true, versionId });
+  }
+
   // GET /api/v1/catalogue/services
   if (method === 'GET' && subPath === '/services') {
     orgScopeService.assertPermission(scope, 'org.read');
