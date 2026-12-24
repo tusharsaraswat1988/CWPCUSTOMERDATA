@@ -81,6 +81,25 @@ export default function CustomersPage() {
   const [pagination, setPagination] = useState({ page: 1, limit: 25, total: 0, totalPages: 0, hasNext: false, hasPrev: false });
   const [summary, setSummary] = useState(null);
 
+  // Responsive viewport tracker so mobile Drawer NEVER mounts a portal on desktop
+  const [isDesktopSplit, setIsDesktopSplit] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 1024px)').matches
+      : true
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const onChange = (e) => setIsDesktopSplit(e.matches);
+    setIsDesktopSplit(mq.matches);
+    if (mq.addEventListener) mq.addEventListener('change', onChange);
+    else if (mq.addListener) mq.addListener(onChange);
+    return () => {
+      if (mq.removeEventListener) mq.removeEventListener('change', onChange);
+      else if (mq.removeListener) mq.removeListener(onChange);
+    };
+  }, []);
+
   // Selection & Modals
   const [selectedCustomer, setSelectedCustomer] = useState(null);
   const [panelInitialTab, setPanelInitialTab] = useState('overview');
@@ -568,10 +587,10 @@ export default function CustomersPage() {
       {/* Four Compact Clickable KPIs */}
       <CompactKpiStrip items={kpiItems} />
 
-      {/* Split-View Workstation (Directory ~62% | Contextual Detail Panel ~38% on desktop) */}
-      <div className={`grid grid-cols-1 gap-4 items-start ${selectedCustomer ? 'lg:grid-cols-12' : ''}`}>
+      {/* Split-View Workstation (Directory ~60% | Contextual Detail Panel ~40% on desktop) */}
+      <div className={`grid grid-cols-1 gap-4 items-start ${selectedCustomer && isDesktopSplit ? 'lg:grid-cols-12' : ''}`}>
         {/* Left: Customer Directory */}
-        <div className={`space-y-3 min-w-0 ${selectedCustomer ? 'lg:col-span-7 xl:col-span-8' : ''}`}>
+        <div className={`space-y-3 min-w-0 ${selectedCustomer && isDesktopSplit ? 'lg:col-span-7' : ''}`}>
           {/* Filter Bar */}
           <Card padding="p-3">
             <div className="space-y-2.5">
@@ -747,11 +766,11 @@ export default function CustomersPage() {
           </div>
         </div>
 
-        {/* Right: Persistent Contextual Customer Detail Panel (Desktop) */}
-        {selectedCustomer && (
+        {/* Right: Persistent Contextual Customer Detail Panel (Desktop only — single mounted instance) */}
+        {selectedCustomer && isDesktopSplit && (
           <aside
             aria-label="Customer Detail Panel"
-            className="hidden lg:block lg:col-span-5 xl:col-span-4 lg:sticky lg:top-4 lg:h-[calc(100vh-8rem)]"
+            className="lg:col-span-5 lg:sticky lg:top-4 lg:h-[calc(100vh-8rem)]"
           >
             <CustomerDetailPanel
               customerSummary={selectedCustomer}
@@ -771,8 +790,8 @@ export default function CustomersPage() {
         )}
       </div>
 
-      {/* Mobile / Tablet Responsive Drawer Overlay */}
-      <div className="lg:hidden">
+      {/* Mobile / Tablet Responsive Drawer Overlay (mounted ONLY below lg breakpoint) */}
+      {!isDesktopSplit && (
         <Drawer
           open={Boolean(selectedCustomer)}
           onClose={closeDetailPanel}
@@ -789,6 +808,7 @@ export default function CustomersPage() {
                 canViewFinance={canViewFinance}
                 canViewContracts={canViewContracts}
                 canBook={canBook}
+                hideCloseButton
                 onClose={closeDetailPanel}
                 onEditCustomer={(cust) => setFormDialog({ open: true, mode: 'edit', customer: cust })}
                 onArchiveCustomer={(cust) => setArchiveDialog({ open: true, customer: cust, mode: 'toggle' })}
@@ -798,7 +818,7 @@ export default function CustomersPage() {
             </div>
           )}
         </Drawer>
-      </div>
+      )}
 
       {/* Add Customer 5-Step Wizard / Edit Customer 4-Tab Form */}
       <CustomerFormDialog

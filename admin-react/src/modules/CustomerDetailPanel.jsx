@@ -83,6 +83,7 @@ export function CustomerDetailPanel({
   onArchiveCustomer,
   onAssignJob,
   onProfileMutated,
+  hideCloseButton = false,
 }) {
   const [, navigate] = useLocation();
   const toast = useToast();
@@ -595,26 +596,28 @@ export function CustomerDetailPanel({
                 Edit
               </Button>
             )}
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close customer detail panel"
-              className="h-8 w-8 rounded-lg inline-flex items-center justify-center text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 cursor-pointer"
-            >
-              <AppIcon name="close" size={18} />
-            </button>
+            {!hideCloseButton && (
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close customer detail panel"
+                className="h-8 w-8 rounded-lg inline-flex items-center justify-center text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 cursor-pointer"
+              >
+                <AppIcon name="close" size={18} />
+              </button>
+            )}
           </div>
         </div>
 
         {/* Section G: Four Persistent Operational Quick Actions */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+        <div className="grid grid-cols-2 gap-1.5">
           <Button
             size="sm"
             variant="primary"
             icon="event_available"
             disabled={!canBook}
             onClick={() => onAssignJob?.(customerSummary || customer)}
-            className="justify-center text-xs px-2"
+            className="justify-center text-xs px-2.5 whitespace-nowrap"
           >
             Assign Job
           </Button>
@@ -624,7 +627,7 @@ export function CustomerDetailPanel({
             icon="task_alt"
             disabled={!canBook && !canWrite}
             onClick={() => setLogModalOpen(true)}
-            className="justify-center text-xs px-2"
+            className="justify-center text-xs px-2.5 whitespace-nowrap"
           >
             Log Service
           </Button>
@@ -634,7 +637,7 @@ export function CustomerDetailPanel({
             icon="directions_car"
             disabled={!canWrite}
             onClick={() => setVehModal({ open: true, editing: null })}
-            className="justify-center text-xs px-2"
+            className="justify-center text-xs px-2.5 whitespace-nowrap"
           >
             Add Vehicle
           </Button>
@@ -644,7 +647,7 @@ export function CustomerDetailPanel({
             icon="loyalty"
             disabled={!canBook && !canViewContracts}
             onClick={() => setPlanModalOpen(true)}
-            className="justify-center text-xs px-2"
+            className="justify-center text-xs px-2.5 whitespace-nowrap"
           >
             Update Plan
           </Button>
