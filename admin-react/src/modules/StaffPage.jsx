@@ -27,8 +27,8 @@ import {
 } from '../components/ui';
 import {
   DatabaseUnavailableCard,
-  PersistenceStatusPill,
 } from '../components/OperationalStatePanel';
+import { CompactKpiStrip } from '../components/CompactKpiStrip';
 import { PhotoCropDialog } from '../components/PhotoCropDialog';
 import StaffFormDialog from './StaffFormDialog';
 import { StaffKycDocumentsTab } from './StaffKycPanel';
@@ -755,12 +755,82 @@ export default function StaffPage() {
   }
 
   return (
-    <div className="space-y-5">
-      {/* Header status strip */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <PersistenceStatusPill persistenceMode={staffPersistenceMode} />
-        <div className="flex items-center gap-2 ml-auto">
-          <Button size="sm" variant="secondary" icon="refresh" onClick={() => queryClient.invalidateQueries({ queryKey: ['admin-staff-list'] })}>
+    <div className="space-y-3">
+      {/* Compact KPI bar — saves ~110px over 4 full cards */}
+      <CompactKpiStrip
+        columnsClass="grid-cols-2 lg:grid-cols-4"
+        items={[
+          {
+            id: 'total',
+            label: 'Total Staff',
+            value: staffRows.length,
+            hint: 'roster',
+            onClick: () => setActiveTab('directory'),
+            active: activeTab === 'directory' && statusFilter === 'all',
+          },
+          {
+            id: 'active',
+            label: 'Active Staff',
+            value: activeCount,
+            tone: 'success',
+            hint: 'crew',
+            onClick: () => {
+              setStatusFilter('active');
+              setActiveTab('directory');
+            },
+            active: activeTab === 'directory' && statusFilter === 'active',
+          },
+          {
+            id: 'inactive',
+            label: 'Inactive',
+            value: inactiveCount,
+            tone: 'neutral',
+            hint: 'paused',
+            onClick: () => {
+              setStatusFilter('inactive');
+              setActiveTab('directory');
+            },
+            active: activeTab === 'directory' && statusFilter === 'inactive',
+          },
+          {
+            id: 'exceptions',
+            label: 'Attendance Exceptions',
+            value: exceptionRows.length,
+            tone: exceptionRows.length > 0 ? 'warning' : 'success',
+            hint: attStartDate === attEndDate ? formatIstDateDisplay(attStartDate, { compact: true }) : `${attStartDate} → ${attEndDate}`,
+            onClick: () => setActiveTab('attendance'),
+            active: activeTab === 'attendance',
+          },
+        ]}
+      />
+
+      {/* Tabs + inline action buttons on one compact row */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <Tabs
+            activeId={activeTab}
+            onChange={setActiveTab}
+            tabs={[
+              { id: 'directory', label: 'Staff Directory', badge: staffRows.length },
+              { id: 'attendance', label: 'Attendance', badge: exceptionRows.length || null },
+              { id: 'schedule', label: 'Staff Schedule' },
+              { id: 'dispatch', label: 'Work Dispatch' },
+              { id: 'routes', label: 'Routes & Teams' },
+            ]}
+          />
+        </div>
+        <div className="flex items-center gap-2 shrink-0 pb-1">
+          <Button
+            size="sm"
+            variant="secondary"
+            icon="refresh"
+            onClick={() => {
+              queryClient.invalidateQueries({ queryKey: ['admin-staff-list'] });
+              if (activeTab === 'attendance') {
+                queryClient.invalidateQueries({ queryKey: ['admin-staff-attendance'] });
+              }
+            }}
+          >
             Refresh
           </Button>
           {canManageStaff ? (
@@ -774,26 +844,6 @@ export default function StaffPage() {
           ) : null}
         </div>
       </div>
-
-      {/* KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <KpiCard label="Total Staff" value={staffRows.length} hint="Assigned branch roster" icon="badge" />
-        <KpiCard label="Active Staff" value={activeCount} hint="Active operational crew" icon="check_circle" tone="success" />
-        <KpiCard label="Inactive Staff" value={inactiveCount} hint="Deactivated / suspended" icon="pause_circle" tone="neutral" />
-        <KpiCard label="Attendance Exceptions" value={exceptionRows.length} hint={`${attStartDate} → ${attEndDate}`} icon="warning" tone={exceptionRows.length > 0 ? 'warning' : 'success'} />
-      </div>
-
-      <Tabs
-        activeId={activeTab}
-        onChange={setActiveTab}
-        tabs={[
-          { id: 'directory', label: 'Staff Directory', badge: staffRows.length },
-          { id: 'attendance', label: 'Attendance', badge: exceptionRows.length || null },
-          { id: 'schedule', label: 'Staff Schedule' },
-          { id: 'dispatch', label: 'Work Dispatch' },
-          { id: 'routes', label: 'Routes & Teams' },
-        ]}
-      />
 
       {activeTab === 'directory' ? (
         <Card

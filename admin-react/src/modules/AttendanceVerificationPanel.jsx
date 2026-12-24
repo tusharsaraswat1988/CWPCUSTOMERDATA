@@ -192,17 +192,12 @@ function PunchCell({ punch, type, record, onOpenPhoto, onInspect }) {
           </span>
         </button>
       ) : (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onInspect(record);
-          }}
-          className="w-9 h-9 rounded-lg border border-dashed border-slate-200 bg-slate-50 flex items-center justify-center text-slate-300 shrink-0 hover:border-slate-300"
+        <div
+          className="w-9 h-9 rounded-lg border border-dashed border-slate-200 bg-slate-50 flex items-center justify-center text-slate-300 shrink-0"
           title="No photo captured"
         >
           <AppIcon name="visibility_off" size={14} />
-        </button>
+        </div>
       )}
 
       <div className="min-w-0 space-y-1">
@@ -429,6 +424,7 @@ export function AttendanceVerificationPanel({
             key: 'date',
             label: 'Date',
             sortValue: (r) => r.attendanceDate,
+            cellClassName: 'py-3',
             render: (r) => (
               <span className="text-xs font-medium text-slate-700 whitespace-nowrap tabular-nums">
                 {formatIstDateDisplay(r.attendanceDate, { compact: true })}
@@ -441,6 +437,7 @@ export function AttendanceVerificationPanel({
       key: 'staff',
       label: 'Staff',
       sortValue: (r) => r.staffName || r.staffCode || r.staffId,
+      cellClassName: 'py-3 min-w-[200px]',
       render: (r) => {
         const displayName = r.staffName || (r.staffCode ? r.staffCode : 'Unnamed Staff');
         const subMeta = [r.staffCode, r.zoneName || r.cityName || r.staffDesignation]
@@ -448,21 +445,21 @@ export function AttendanceVerificationPanel({
           .join(' · ');
         const initials = String(displayName || 'S').trim().slice(0, 2).toUpperCase();
         return (
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-3">
             {r.staffPhotoUrl ? (
               <img
                 src={r.staffPhotoUrl}
                 alt={displayName}
-                className="w-8 h-8 rounded-full object-cover border border-slate-200 shrink-0"
+                className="w-9 h-9 rounded-full object-cover border border-slate-200 shrink-0"
               />
             ) : (
-              <div className="w-8 h-8 rounded-full bg-slate-100 border border-slate-200 flex items-center justify-center text-[11px] font-semibold text-slate-600 shrink-0">
+              <div className="w-9 h-9 rounded-full bg-slate-100 border border-slate-200 flex items-center justify-center text-[11px] font-semibold text-slate-600 shrink-0">
                 {initials}
               </div>
             )}
             <div className="min-w-0">
-              <div className="text-xs font-semibold text-slate-900 truncate leading-tight">{displayName}</div>
-              <div className="text-[11px] text-slate-500 truncate mt-0.5 leading-tight">{subMeta || '—'}</div>
+              <div className="text-xs font-semibold text-slate-900 truncate leading-snug">{displayName}</div>
+              <div className="text-[11px] text-slate-500 truncate mt-0.5 leading-snug">{subMeta || '—'}</div>
             </div>
           </div>
         );
@@ -472,6 +469,7 @@ export function AttendanceVerificationPanel({
       key: 'checkin',
       label: 'Check-In',
       sortValue: (r) => r.checkin.at || '',
+      cellClassName: 'py-3',
       render: (r) => (
         <PunchCell
           punch={r.checkin}
@@ -486,6 +484,7 @@ export function AttendanceVerificationPanel({
       key: 'checkout',
       label: 'Check-Out',
       sortValue: (r) => r.checkout.at || '',
+      cellClassName: 'py-3',
       render: (r) => (
         <PunchCell
           punch={r.checkout}
@@ -500,11 +499,12 @@ export function AttendanceVerificationPanel({
       key: 'status',
       label: 'Status',
       sortValue: (r) => `${r.status}-${r.verificationStatus}`,
+      cellClassName: 'py-3',
       render: (r) => {
         const ver = String(r.verificationStatus || '').toLowerCase();
         const noteInfo = shortNoteLabel(r.adminNote);
         return (
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             <div className="flex items-center gap-1.5 whitespace-nowrap">
               <StatusBadge label={formatStatusLabel(r.status)} tone={attendanceTone(r.status)} dot />
               <StatusBadge label={formatStatusLabel(ver || 'pending')} tone={attendanceTone(ver)} />
@@ -532,21 +532,9 @@ export function AttendanceVerificationPanel({
       key: 'actions',
       label: 'Actions',
       headerClassName: 'text-right',
-      cellClassName: 'text-right',
+      cellClassName: 'py-3 text-right',
       render: (r) => (
         <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
-          <Button
-            size="sm"
-            variant="ghost"
-            icon="visibility"
-            title="Inspect attendance evidence"
-            onClick={(e) => {
-              e.stopPropagation();
-              openInspectDrawer(r);
-            }}
-          >
-            Inspect
-          </Button>
           {canVerifyAttendance && canVerifyOnly && String(r.verificationStatus || '').toLowerCase() !== 'verified' ? (
             <Button
               size="sm"
@@ -577,6 +565,13 @@ export function AttendanceVerificationPanel({
               Override
             </Button>
           ) : null}
+          <span
+            className="inline-flex items-center justify-center w-6 h-6 text-slate-300"
+            title="Click row to view full evidence"
+            aria-hidden="true"
+          >
+            <AppIcon name="chevron_right" size={15} />
+          </span>
         </div>
       ),
     },
@@ -588,13 +583,13 @@ export function AttendanceVerificationPanel({
   }, [inspectTarget, normalizedRows]);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <Card
         title="Attendance"
         subtitle={
           isMultiDay
-            ? `${formatIstDateDisplay(attStartDate, { compact: true })} → ${formatIstDateDisplay(attEndDate, { compact: true })} · IST`
-            : `${formatIstDateDisplay(attStartDate)} · IST`
+            ? `${formatIstDateDisplay(attStartDate, { compact: true })} → ${formatIstDateDisplay(attEndDate, { compact: true })} · Click any row for full evidence`
+            : `${formatIstDateDisplay(attStartDate)} · Click any row for full evidence`
         }
         actions={
           <div className="hidden lg:flex items-center gap-3 text-[11px] text-slate-600">
@@ -620,8 +615,8 @@ export function AttendanceVerificationPanel({
         }
       >
         {/* Clean aligned filter bar */}
-        <div className="flex flex-col sm:flex-row sm:items-end gap-3 mb-4 pb-3 border-b border-slate-100">
-          <div className="sm:w-64 shrink-0">
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end mb-4 pb-3 border-b border-slate-100">
+          <div className="sm:col-span-4">
             <DateRangePicker
               label="Date Range (IST)"
               startDate={attStartDate}
@@ -630,7 +625,7 @@ export function AttendanceVerificationPanel({
               onChange={({ startDate, endDate }) => onDateRangeChange({ startDate, endDate })}
             />
           </div>
-          <div className="sm:flex-1 min-w-0">
+          <div className="sm:col-span-4">
             <Select
               label="Staff"
               value={attStaffId}
@@ -644,7 +639,7 @@ export function AttendanceVerificationPanel({
               ]}
             />
           </div>
-          <div className="sm:flex-1 min-w-0">
+          <div className="sm:col-span-4">
             <Select
               label="Filter"
               value={attGeofence}
