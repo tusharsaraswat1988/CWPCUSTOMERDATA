@@ -45,6 +45,7 @@ import { CompactKpiStrip } from '../components/CompactKpiStrip';
 import { CustomerContextPanel } from '../components/CustomerContextPanel';
 import { StaffCalendarView } from '../components/StaffCalendarView';
 import { NewBookingModal } from '../components/NewBookingModal';
+import { normalizeOpsRoutesResponse } from '../lib/useOpsRoutesQueries';
 
 const BOOKING_STATUS_OPTIONS = [
   { value: 'all', label: 'All Statuses' },
@@ -395,7 +396,7 @@ export default function BookingsPage() {
   const bookingsPersistence = bookingsQuery.data?.persistenceMode || (bookingsQuery.isSuccess ? 'postgresql' : 'unknown');
   const jobs = jobsQuery.data?.jobs || [];
   const unassignedDccVehicles = unassignedDccQuery.data?.unassigned || unassignedDccQuery.data?.vehicles || [];
-  const routes = routesQuery.data?.routes || [];
+  const routes = normalizeOpsRoutesResponse(routesQuery.data).filter((r) => r.is_active !== false);
   const staffList = staffQuery.data?.staff || staffQuery.data?.staffList || [];
   const leaveRequests = leaveRequestsQuery.data?.leaveRequests || leaveRequestsQuery.data?.requests || [];
   const packages = packagesQuery.data?.packages || packagesQuery.data?.catalog || [];
@@ -917,15 +918,15 @@ export default function BookingsPage() {
   return (
     <div className="space-y-3">
       {/* Compact Header Action Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-3 py-2">
         <div className="flex items-center gap-2.5 flex-wrap">
           <PersistenceStatusPill persistenceMode={bookingsPersistence} />
           <span className="text-xs text-slate-600">
-            <strong className="text-slate-900">{kpis.active}</strong> active plan{kpis.active === 1 ? '' : 's'}
+            <strong className="text-slate-900 tabular-nums">{kpis.active}</strong> active plan{kpis.active === 1 ? '' : 's'}
             {kpis.needsAssignment > 0 ? (
               <>
                 {' · '}
-                <strong className="text-amber-700">{kpis.needsAssignment}</strong> needing staff/route
+                <strong className="text-amber-700 tabular-nums">{kpis.needsAssignment}</strong> needing staff/route
               </>
             ) : null}
           </span>
@@ -933,7 +934,7 @@ export default function BookingsPage() {
         <div className="flex items-center gap-2">
           <Button
             size="sm"
-            variant="ghost"
+            variant="secondary"
             icon="refresh"
             loading={bookingsQuery.isFetching || jobsQuery.isFetching}
             onClick={() => {
@@ -944,16 +945,11 @@ export default function BookingsPage() {
           >
             Refresh
           </Button>
-          <Link href="/operations">
-            <Button size="sm" variant="secondary" icon="engineering">
-              Daily Operations →
-            </Button>
-          </Link>
           {canManageBookings ? (
             <Button
               size="sm"
               variant="primary"
-              icon="add_circle"
+              icon="add"
               onClick={() => setNewBookingState({ open: true, flow: '', customerId: '', date: '', time: '', staffId: '' })}
             >
               New Booking
@@ -1054,51 +1050,53 @@ export default function BookingsPage() {
       {/* TAB 1: BOOKINGS REGISTRY */}
       {activeTab === 'list' ? (
         <div className="space-y-3">
-          <div className="rounded-xl border border-slate-200 bg-white p-2.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 items-end">
-            <Input
-              label="Search"
-              placeholder="Customer, phone, reg…"
-              leadingIcon="search"
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
-                syncUrl({ search: e.target.value });
-              }}
-              className="lg:col-span-2"
-            />
-            <DateRangePicker
-              label="Date Range (IST)"
-              startDate={dateRange.startDate}
-              endDate={dateRange.endDate}
-              compact
-              className="lg:col-span-2"
-              onChange={({ startDate, endDate }) => setDateRange({ startDate: startDate || '', endDate: endDate || '' })}
-            />
-            <Select
-              label="Type"
-              value={bookingTypeFilter}
-              options={BOOKING_TYPE_OPTIONS}
-              onChange={(e) => setBookingTypeFilter(e.target.value)}
-            />
-            <Select
-              label="Category"
-              value={categoryFilter}
-              options={CATEGORY_OPTIONS}
-              onChange={(e) => {
-                setCategoryFilter(e.target.value);
-                syncUrl({ category: e.target.value });
-              }}
-            />
-            <Select
-              label="Status"
-              value={statusFilter}
-              options={BOOKING_STATUS_OPTIONS}
-              onChange={(e) => {
-                setStatusFilter(e.target.value);
-                syncUrl({ status: e.target.value });
-              }}
-            />
-            <div className="grid grid-cols-2 gap-2">
+          <div className="rounded-md border border-slate-200 bg-white px-3 py-2.5 space-y-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 items-end">
+              <Input
+                label="Search"
+                placeholder="Customer, phone, reg…"
+                leadingIcon="search"
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  syncUrl({ search: e.target.value });
+                }}
+                className="lg:col-span-2"
+              />
+              <DateRangePicker
+                label="Date Range (IST)"
+                startDate={dateRange.startDate}
+                endDate={dateRange.endDate}
+                compact
+                className="lg:col-span-2"
+                onChange={({ startDate, endDate }) => setDateRange({ startDate: startDate || '', endDate: endDate || '' })}
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 items-end">
+              <Select
+                label="Type"
+                value={bookingTypeFilter}
+                options={BOOKING_TYPE_OPTIONS}
+                onChange={(e) => setBookingTypeFilter(e.target.value)}
+              />
+              <Select
+                label="Category"
+                value={categoryFilter}
+                options={CATEGORY_OPTIONS}
+                onChange={(e) => {
+                  setCategoryFilter(e.target.value);
+                  syncUrl({ category: e.target.value });
+                }}
+              />
+              <Select
+                label="Status"
+                value={statusFilter}
+                options={BOOKING_STATUS_OPTIONS}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value);
+                  syncUrl({ status: e.target.value });
+                }}
+              />
               <Select
                 label="Payment"
                 value={paymentFilter}
@@ -1119,7 +1117,7 @@ export default function BookingsPage() {
               />
             </div>
             {(search || bookingTypeFilter !== 'all' || categoryFilter !== 'all' || statusFilter !== 'all' || paymentFilter !== 'all' || assignedFilter !== 'all' || dateRange.startDate || dateRange.endDate) ? (
-              <div className="sm:col-span-2 lg:col-span-4 flex justify-end">
+              <div className="flex justify-end">
                 <Button size="xs" variant="ghost" icon="filter_alt_off" onClick={clearAllFilters}>
                   Clear Filters
                 </Button>
@@ -1604,8 +1602,7 @@ export default function BookingsPage() {
               {!['cancelled', 'completed'].includes(selectedBooking.status) ? (
                 <Button
                   size="sm"
-                  variant="danger"
-                  icon="cancel"
+                  variant="dangerOutline"
                   onClick={() => {
                     setCancelBookingTarget(selectedBooking);
                     setCancelForm({ reason: '', remarks: '', settlementMode: 'keep', settledAmount: '' });
@@ -1620,36 +1617,21 @@ export default function BookingsPage() {
       >
         {selectedBooking ? (
           <div className="space-y-4 text-xs">
-            {/* Booking Status & Value Strip */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              <div className="rounded-xl bg-slate-50 border border-slate-200 p-2.5">
-                <p className="text-[10px] font-semibold uppercase text-slate-500">Booking Status</p>
-                <div className="mt-1">
-                  <StatusBadge
-                    label={String(selectedBooking.status || 'active').replace(/_/g, ' ').replace(/\b\w/g, (m) => m.toUpperCase())}
-                    tone={statusToneFor(selectedBooking.status)}
-                    dot
-                  />
-                </div>
+            {/* Compact Booking Status Header Strip (no duplicated payment mini-cards) */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200">
+              <div className="flex flex-wrap items-center gap-2">
+                <StatusBadge
+                  label={String(selectedBooking.status || 'active').replace(/_/g, ' ').replace(/\b\w/g, (m) => m.toUpperCase())}
+                  tone={statusToneFor(selectedBooking.status)}
+                  dot
+                />
+                <StatusBadge
+                  label={formatPaymentLabel(selectedBooking.payment_status)}
+                  tone={selectedBooking.payment_status === 'paid' ? 'success' : selectedBooking.payment_status === 'partial' ? 'warning' : 'danger'}
+                />
               </div>
-              <div className="rounded-xl bg-slate-50 border border-slate-200 p-2.5">
-                <p className="text-[10px] font-semibold uppercase text-slate-500">Payment</p>
-                <div className="mt-1">
-                  <StatusBadge
-                    label={formatPaymentLabel(selectedBooking.payment_status)}
-                    tone={selectedBooking.payment_status === 'paid' ? 'success' : selectedBooking.payment_status === 'partial' ? 'warning' : 'danger'}
-                  />
-                </div>
-              </div>
-              <div className="rounded-xl bg-slate-50 border border-slate-200 p-2.5 tabular-nums">
-                <p className="text-[10px] font-semibold uppercase text-slate-500">Validity</p>
-                <p className="font-semibold text-slate-900 mt-1">{formatIstDateDisplay(selectedBooking.start_date, { compact: true })}</p>
-                <p className="text-[10px] text-slate-500">to {selectedBooking.end_date ? formatIstDateDisplay(selectedBooking.end_date, { compact: true }) : 'Open'}</p>
-              </div>
-              <div className="rounded-xl bg-slate-50 border border-slate-200 p-2.5 tabular-nums">
-                <p className="text-[10px] font-semibold uppercase text-slate-500">Value</p>
-                <p className="font-bold text-slate-900 mt-1">{formatCurrency(selectedBooking.total_amount || 0)}</p>
-                <p className="text-[10px] text-slate-500">Paid {formatCurrency(selectedBooking.paid_amount || 0)}</p>
+              <div className="text-[11px] text-slate-600 tabular-nums">
+                {formatIstDateDisplay(selectedBooking.start_date, { compact: true })} to {selectedBooking.end_date ? formatIstDateDisplay(selectedBooking.end_date, { compact: true }) : 'Open'} · <strong className="text-slate-900">{formatCurrency(selectedBooking.total_amount || 0)}</strong>
               </div>
             </div>
 
@@ -1895,8 +1877,11 @@ export default function BookingsPage() {
         }
       >
         <div className="space-y-3 text-xs">
+          <div className="rounded-md border border-rose-200 bg-rose-50/70 px-3 py-2 text-rose-900">
+            Cancelling stops future scheduled work and updates the booking balance according to your settlement option below.
+          </div>
           {cancelPreviewQuery.data ? (
-            <div className="p-3 rounded-lg bg-amber-50 border border-amber-200">
+            <div className="px-3 py-2 rounded-md bg-slate-50 border border-slate-200 tabular-nums">
               Total: <strong>{formatCurrency(cancelPreviewQuery.data.totalAmount)}</strong> · Paid:{' '}
               <strong>{formatCurrency(cancelPreviewQuery.data.paidAmount)}</strong> · Due:{' '}
               <strong>{formatCurrency(cancelPreviewQuery.data.dueAmount)}</strong>

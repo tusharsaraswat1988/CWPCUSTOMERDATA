@@ -77,11 +77,11 @@ export function DataTable({
         tabIndex={0}
         role="region"
         aria-label={ariaLabel}
-        className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-blue-600 focus-visible:outline-offset-2 rounded-xl"
+        className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-blue-600 focus-visible:outline-offset-2 rounded-md"
       >
-        <table aria-label={ariaLabel} className="w-full text-left border-collapse text-sm">
+        <table aria-label={ariaLabel} className="w-full text-left border-collapse text-[13px]">
           <thead>
-            <tr className="border-b border-slate-200 bg-slate-50/95 sticky top-0 z-10 text-xs font-semibold uppercase tracking-wider text-slate-500">
+            <tr className="border-b border-slate-200 bg-slate-50 sticky top-0 z-10 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
               {columns.map((col) => {
                 const isSorted = sortKey === col.key;
                 return (
@@ -89,7 +89,7 @@ export function DataTable({
                     key={col.key}
                     scope="col"
                     aria-sort={col.sortable ? (isSorted ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none') : undefined}
-                    className={`px-4 py-3 whitespace-nowrap ${col.headerClassName || ''}`}
+                    className={`px-3 py-2 whitespace-nowrap ${col.headerClassName || ''}`}
                   >
                     {col.sortable ? (
                       <button
@@ -116,10 +116,10 @@ export function DataTable({
               <tr
                 key={typeof keyField === 'function' ? keyField(row, idx) : (row[keyField] ?? idx)}
                 onClick={onRowClick ? () => onRowClick(row) : undefined}
-                className={onRowClick ? 'hover:bg-blue-50/40 cursor-pointer transition-colors' : 'hover:bg-slate-50/60'}
+                className={onRowClick ? 'hover:bg-slate-50 cursor-pointer transition-colors' : 'hover:bg-slate-50/60'}
               >
                 {columns.map((col) => (
-                  <td key={col.key} className={`px-4 py-3 align-middle ${col.cellClassName || ''}`}>
+                  <td key={col.key} className={`px-3 py-2 align-middle ${col.cellClassName || ''}`}>
                     {col.render ? col.render(row) : (row[col.key] ?? '—')}
                   </td>
                 ))}

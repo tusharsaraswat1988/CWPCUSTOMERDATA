@@ -592,12 +592,12 @@ export function NewBookingModal({
       }
       subtitle={
         !flow
-          ? 'Choose whether you are selling a new package/plan or scheduling a single service visit.'
+          ? 'Sell a package/plan or book a single service visit.'
           : flow === 'package'
             ? 'Server-authoritative catalogue pricing and validity are applied automatically.'
             : 'Select a service, date, real available slot, and optional eligible staff member.'
       }
-      size="lg"
+      size={flow ? 'lg' : 'md'}
       footer={
         flow ? (
           <div className="flex items-center justify-between w-full gap-2">
@@ -631,24 +631,22 @@ export function NewBookingModal({
         )
       }
     >
-      {/* STEP 0: Explicit Booking-Type Selection */}
+      {/* STEP 0: Compact Two-Option Booking-Type Selector */}
       {!flow ? (
-        <div className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <button
               type="button"
               onClick={() => setFlow('package')}
-              className="text-left rounded-2xl border-2 border-slate-200 hover:border-blue-500 bg-white hover:bg-blue-50/40 p-4 transition-all cursor-pointer space-y-2"
+              className="text-left rounded-md border border-slate-200 hover:border-blue-600 bg-white hover:bg-slate-50 p-3.5 transition-colors cursor-pointer space-y-1.5"
             >
-              <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center">
-                <AppIcon name="inventory_2" size={22} />
+              <div className="flex items-center gap-2 text-slate-900">
+                <AppIcon name="inventory_2" size={18} className="text-blue-600" />
+                <span className="text-[13px] font-semibold">New Package / Subscription</span>
               </div>
-              <div>
-                <p className="text-sm font-bold text-slate-900">New Package / Subscription</p>
-                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                  Sell a recurring Daily Cleaning (DCC) plan, monthly wash combo, or Solar AMC contract with catalogue validity and entitlements.
-                </p>
-              </div>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Sell a recurring DCC plan, monthly wash combo, or Solar AMC contract with catalogue validity and entitlements.
+              </p>
             </button>
 
             <button
@@ -657,29 +655,21 @@ export function NewBookingModal({
                 setFlow('one_time');
                 setForm((f) => ({ ...f, frequency: 'one_time', assetType: 'vehicle' }));
               }}
-              className="text-left rounded-2xl border-2 border-slate-200 hover:border-emerald-500 bg-white hover:bg-emerald-50/40 p-4 transition-all cursor-pointer space-y-2"
+              className="text-left rounded-md border border-slate-200 hover:border-blue-600 bg-white hover:bg-slate-50 p-3.5 transition-colors cursor-pointer space-y-1.5"
             >
-              <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
-                <AppIcon name="event_available" size={22} />
+              <div className="flex items-center gap-2 text-slate-900">
+                <AppIcon name="event_available" size={18} className="text-emerald-700" />
+                <span className="text-[13px] font-semibold">One-Time Service Booking</span>
               </div>
-              <div>
-                <p className="text-sm font-bold text-slate-900">One-Time Service Booking</p>
-                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                  Book a single Car Wash, Foam Wash, or Detailing appointment by choosing an operational date, available slot, and eligible staff.
-                </p>
-              </div>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Book a single Car Wash, Foam Wash, or Detailing visit with date, real slot availability, and eligible staff.
+              </p>
             </button>
           </div>
 
-          <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 flex items-start gap-2.5 text-xs text-amber-950">
-            <AppIcon name="info" size={18} className="shrink-0 mt-0.5 text-amber-700" />
-            <div>
-              <p className="font-semibold">Already have an active package or AMC?</p>
-              <p className="mt-0.5 text-amber-900/90">
-                Do not sell a duplicate package just to schedule a visit. Close this modal, click the customer&apos;s active booking in the <strong>Bookings</strong> list, and click <strong>Schedule Visit</strong> — or pick Solar → <em>Visit Against Existing AMC</em> inside Package flow.
-              </p>
-            </div>
-          </div>
+          <p className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+            <strong className="text-slate-800">Already have an active package or AMC?</strong> Do not sell a duplicate package just to schedule a visit — open the active booking in <strong>Bookings</strong> and click <strong>Schedule Visit</strong>, or choose Solar → <em>Visit Against Existing AMC</em> inside the Package flow.
+          </p>
         </div>
       ) : (
         <form id="new-booking-wizard-form" onSubmit={handleSubmit} className="space-y-3.5 text-sm">

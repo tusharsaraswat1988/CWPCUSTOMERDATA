@@ -438,13 +438,19 @@ export default function OperationsPage() {
     );
     const dccMissed = activeDccSource.filter((r) => classifyDccStatus(r).code === 'missed');
     const dccUnavailable = activeDccSource.filter((r) => classifyDccStatus(r).code === 'car_not_available');
+    const dccSkipped = activeDccSource.filter((r) => classifyDccStatus(r).code === 'customer_skipped');
 
-    const totalScheduled = dccForSelectedDate.filter((r) => classifyDccStatus(r).code !== 'cancelled').length + dayJobs.length;
-    const totalCompleted = dccForSelectedDate.filter((r) => classifyDccStatus(r).code === 'completed').length + dayJobsDone;
-    const totalPending = dccForSelectedDate.filter((r) => classifyDccStatus(r).code === 'auto_generated').length + dayJobsPending;
+    const dayDccActive = dccForSelectedDate.filter((r) => classifyDccStatus(r).code !== 'cancelled').length;
+    const dayDccCompleted = dccForSelectedDate.filter((r) => classifyDccStatus(r).code === 'completed').length;
+    const dayDccPending = dccForSelectedDate.filter((r) => classifyDccStatus(r).code === 'auto_generated').length;
+
+    const totalScheduled = dayDccActive + dayJobs.length;
+    const totalCompleted = dayDccCompleted + dayJobsDone;
+    const totalPending = dayDccPending + dayJobsPending;
     const attentionCount =
       dccMissed.length +
       dccUnavailable.length +
+      dccSkipped.length +
       allOverdue.length +
       allUnassignedJobs.length +
       allAwaitingVerify.length +
@@ -454,6 +460,10 @@ export default function OperationsPage() {
       dccCounts,
       dccMissed,
       dccUnavailable,
+      dccSkipped,
+      dayDccPending,
+      dayJobsPending,
+      activeDccTotal: activeDccSource.filter((r) => classifyDccStatus(r).code !== 'cancelled').length,
       allAwaitingVerify,
       allOverdue,
       allUnassignedJobs,
@@ -625,13 +635,13 @@ export default function OperationsPage() {
   return (
     <div className="space-y-3">
       {/* Compact Daily Operations Toolbar */}
-      <div className="rounded-xl border border-slate-200 bg-white px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+      <div className="rounded-md border border-slate-200 bg-white px-3 py-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
-          <Button size="sm" variant="secondary" icon="chevron_left" onClick={() => setSelectedDate((d) => shiftIstDate(d, -1))} />
+          <Button size="sm" variant="secondary" icon="chevron_left" aria-label="Previous day" onClick={() => setSelectedDate((d) => shiftIstDate(d, -1))} />
           <Button size="sm" variant={selectedDate === todayIst ? 'primary' : 'secondary'} onClick={() => setSelectedDate(todayIst)}>
             Today
           </Button>
-          <Button size="sm" variant="secondary" icon="chevron_right" onClick={() => setSelectedDate((d) => shiftIstDate(d, 1))} />
+          <Button size="sm" variant="secondary" icon="chevron_right" aria-label="Next day" onClick={() => setSelectedDate((d) => shiftIstDate(d, 1))} />
           <DatePicker
             aria-label="Operational date (IST)"
             value={selectedDate}
@@ -640,35 +650,23 @@ export default function OperationsPage() {
             className="min-w-[165px]"
             onChange={(val) => val && setSelectedDate(val)}
           />
-          <Button
-            size="sm"
-            variant="ghost"
-            icon="refresh"
-            loading={dccQuery.isFetching || jobsQuery.isFetching}
-            onClick={() => {
-              dccQuery.refetch();
-              jobsQuery.refetch();
-            }}
-          >
-            Refresh
-          </Button>
           <PersistenceStatusPill
             persistenceMode={dccPersistence === 'unavailable' || jobsPersistence === 'unavailable' ? 'unavailable' : dccPersistence}
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Link href="/routes">
-            <Button size="sm" variant="ghost" icon="alt_route">
-              Route Planning
-            </Button>
-          </Link>
-          <Link href="/bookings">
-            <Button size="sm" variant="secondary" icon="event_note">
-              Bookings
-            </Button>
-          </Link>
-        </div>
+        <Button
+          size="sm"
+          variant="secondary"
+          icon="refresh"
+          loading={dccQuery.isFetching || jobsQuery.isFetching}
+          onClick={() => {
+            dccQuery.refetch();
+            jobsQuery.refetch();
+          }}
+        >
+          Refresh
+        </Button>
       </div>
 
       {/* Slim Clickable KPI Strip (selected-date scope!) */}
@@ -706,7 +704,7 @@ export default function OperationsPage() {
             id: 'pending',
             label: 'Pending',
             value: stats.totalPending,
-            hint: 'Yet to finish',
+            hint: stats.dayJobsPending > 0 ? `${stats.dayDccPending} DCC · ${stats.dayJobsPending} other` : 'Yet to finish',
             icon: 'pending_actions',
             tone: stats.totalPending > 0 ? 'warning' : 'neutral',
             active: activeTab === 'dcc' && dccStatusFilter === 'auto_generated',
@@ -720,7 +718,7 @@ export default function OperationsPage() {
             id: 'attention',
             label: 'Attention Required',
             value: stats.attentionCount,
-            hint: `${stats.dccMissed.length} missed · ${stats.dccUnavailable.length} unavailable`,
+            hint: `${stats.dccMissed.length} missed · ${stats.dccUnavailable.length} unavailable${stats.dccSkipped.length > 0 ? ` · ${stats.dccSkipped.length} skipped` : ''}`,
             icon: 'warning_amber',
             tone: stats.attentionCount > 0 ? 'danger' : 'success',
             active: activeTab === 'attention',
@@ -758,7 +756,7 @@ export default function OperationsPage() {
         }}
         ariaLabel="Operations sections"
         tabs={[
-          { id: 'dcc', label: 'Daily Cleaning (DCC)', icon: 'cleaning_services', badge: filteredDcc.length },
+          { id: 'dcc', label: 'Daily Cleaning (DCC)', icon: 'cleaning_services', badge: stats.activeDccTotal },
           { id: 'jobs', label: 'Other Services', icon: 'build_circle', badge: filteredJobs.length },
           { id: 'attention', label: 'Attention Required', icon: 'warning_amber', badge: stats.attentionCount },
         ]}
@@ -767,62 +765,22 @@ export default function OperationsPage() {
       {/* TAB 1: DAILY CLEANING (DCC) */}
       {activeTab === 'dcc' ? (
         <div className="space-y-3">
-          {/* Compact Clickable DCC Status Pills (strictly distinct!) */}
-          <div className="flex flex-wrap items-center gap-2">
-            {[
-              { code: 'all', label: 'Scheduled', count: activeDccSource.filter((r) => classifyDccStatus(r).code !== 'cancelled').length, tone: 'bg-slate-100 text-slate-800 border-slate-200' },
-              { code: 'completed', label: 'Completed', count: stats.dccCounts.completed, tone: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
-              { code: 'auto_generated', label: 'Pending', count: stats.dccCounts.auto_generated, tone: 'bg-amber-50 text-amber-800 border-amber-200' },
-              { code: 'missed', label: 'Company Missed', count: stats.dccCounts.missed, tone: 'bg-rose-50 text-rose-800 border-rose-200' },
-              { code: 'car_not_available', label: 'Customer Unavailable', count: stats.dccCounts.car_not_available, tone: 'bg-amber-100 text-amber-950 border-amber-300' },
-            ].map((pill) => {
-              const active = dccStatusFilter === pill.code;
-              return (
-                <button
-                  key={pill.code}
-                  type="button"
-                  onClick={() => setDccStatusFilter(pill.code)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border cursor-pointer transition ${pill.tone} ${
-                    active ? 'ring-2 ring-blue-500/40' : 'opacity-90 hover:opacity-100'
-                  }`}
-                >
-                  <span>{pill.label}</span>
-                  <span className="tabular-nums font-bold">{pill.count}</span>
-                </button>
-              );
-            })}
-            <div className="ml-auto inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px]">
-              <button
-                type="button"
-                onClick={() => setDccWindowMode('day')}
-                className={`px-2 py-0.5 rounded-md font-medium cursor-pointer ${dccWindowMode === 'day' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'}`}
-              >
-                Selected Day
-              </button>
-              <button
-                type="button"
-                onClick={() => setDccWindowMode('range')}
-                className={`px-2 py-0.5 rounded-md font-medium cursor-pointer ${dccWindowMode === 'range' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'}`}
-              >
-                Last 14 Days
-              </button>
-            </div>
-          </div>
-
-          {/* Filters */}
-          <div className="rounded-xl border border-slate-200 bg-white p-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+          {/* Single authoritative compact filter bar */}
+          <div className="rounded-md border border-slate-200 bg-white px-3 py-2.5 flex flex-wrap items-end gap-2.5">
             <Input
               label="Search"
               placeholder="Vehicle, customer, route…"
               leadingIcon="search"
               value={dccSearch}
               onChange={(e) => setDccSearch(e.target.value)}
+              className="flex-1 min-w-[200px]"
             />
             <Select
               label="Route"
               value={dccRouteFilter}
               options={[{ value: 'all', label: 'All Routes' }, ...routes.map((r) => ({ value: r.id, label: r.name }))]}
               onChange={(e) => setDccRouteFilter(e.target.value)}
+              className="w-44"
             />
             <Select
               label="Staff"
@@ -832,12 +790,13 @@ export default function OperationsPage() {
                 ...staffList.filter(isStaffActive).map((s) => ({ value: s.id, label: s.name || s.staff_name || 'Staff' })),
               ]}
               onChange={(e) => setDccStaffFilter(e.target.value)}
+              className="w-44"
             />
             <Select
               label="Status"
               value={dccStatusFilter}
               options={[
-                { value: 'all', label: 'All Distinct Statuses' },
+                { value: 'all', label: 'All Statuses' },
                 { value: 'auto_generated', label: 'Pending Cleaning' },
                 { value: 'completed', label: 'Completed' },
                 { value: 'car_not_available', label: 'Customer Unavailable' },
@@ -846,7 +805,26 @@ export default function OperationsPage() {
                 { value: 'cancelled', label: 'Cancelled' },
               ]}
               onChange={(e) => setDccStatusFilter(e.target.value)}
+              className="w-44"
             />
+            <div className="inline-flex h-[34px] items-center rounded-md border border-slate-300 bg-slate-50 p-0.5 text-xs shrink-0" role="group" aria-label="DCC date window">
+              <button
+                type="button"
+                aria-pressed={dccWindowMode === 'day'}
+                onClick={() => setDccWindowMode('day')}
+                className={`h-full px-2.5 rounded font-medium cursor-pointer whitespace-nowrap ${dccWindowMode === 'day' ? 'bg-white text-slate-900 border border-slate-200' : 'text-slate-600 hover:text-slate-900'}`}
+              >
+                Selected Day
+              </button>
+              <button
+                type="button"
+                aria-pressed={dccWindowMode === 'range'}
+                onClick={() => setDccWindowMode('range')}
+                className={`h-full px-2.5 rounded font-medium cursor-pointer whitespace-nowrap ${dccWindowMode === 'range' ? 'bg-white text-slate-900 border border-slate-200' : 'text-slate-600 hover:text-slate-900'}`}
+              >
+                Last 14 Days
+              </button>
+            </div>
           </div>
 
           {/* Main DCC Table */}
@@ -858,8 +836,8 @@ export default function OperationsPage() {
                   label: 'Vehicle',
                   render: (r) => (
                     <div>
-                      <p className="font-semibold text-slate-900">{r.registration_no || '—'}</p>
-                      <p className="text-[11px] text-slate-500">{formatIstDateDisplay(r.job_date, { compact: true })}</p>
+                      <p className="font-semibold text-slate-900 whitespace-nowrap">{r.registration_no || '—'}</p>
+                      <p className="text-[11px] text-slate-500 whitespace-nowrap">{formatIstDateDisplay(r.job_date, { compact: true })}</p>
                     </div>
                   ),
                 },
@@ -875,12 +853,12 @@ export default function OperationsPage() {
                 },
                 {
                   key: 'staff',
-                  label: 'Assigned / Actual Staff',
+                  label: 'Assigned Staff',
                   render: (r) => (
-                    <div className="text-xs">
+                    <div className="text-xs whitespace-nowrap">
                       <p className="font-medium text-slate-800">{r.staff_name || r.assigned_staff_code || 'Unassigned'}</p>
                       {r.actual_staff_name && r.actual_staff_name !== r.staff_name ? (
-                        <p className="text-[11px] text-sky-700 font-medium">Cover: {r.actual_staff_name}</p>
+                        <p className="text-[11px] text-slate-500">Cover: {r.actual_staff_name}</p>
                       ) : null}
                     </div>
                   ),
@@ -895,23 +873,15 @@ export default function OperationsPage() {
                 },
                 {
                   key: 'proof',
-                  label: 'Proof & GPS',
+                  label: 'Proof / GPS',
                   render: (r) => (
-                    <div className="flex items-center gap-2 text-[11px]">
-                      {r.photo_url ? (
-                        <img
-                          src={r.photo_url}
-                          alt="Cleaning proof"
-                          className="w-8 h-8 rounded-md object-cover border border-slate-200 shrink-0"
-                          loading="lazy"
-                        />
-                      ) : null}
-                      <div>
-                        <p className="text-slate-700">{r.photo_url ? 'Photo' : 'No photo'}</p>
-                        <p className={r.gps_verified === true ? 'text-emerald-700 font-medium' : r.gps_verified === false ? 'text-amber-700' : 'text-slate-400'}>
-                          {r.gps_verified === true ? 'GPS Verified' : r.gps_verified === false ? 'Outside Radius' : 'No GPS'}
-                        </p>
-                      </div>
+                    <div className="text-[11px] leading-snug whitespace-nowrap">
+                      <p className={r.photo_url ? 'text-slate-800 font-medium' : 'text-slate-400'}>
+                        {r.photo_url ? 'Photo available' : 'Photo missing'}
+                      </p>
+                      <p className={r.gps_verified === true ? 'text-emerald-700' : r.gps_verified === false ? 'text-amber-700' : 'text-slate-400'}>
+                        {r.gps_verified === true ? 'GPS available' : r.gps_verified === false ? 'GPS outside radius' : 'GPS missing'}
+                      </p>
                     </div>
                   ),
                 },
@@ -922,6 +892,25 @@ export default function OperationsPage() {
                     <span className="text-[11px] text-slate-600 tabular-nums whitespace-nowrap">
                       {r.completed_at ? formatIstDateTime(r.completed_at, { includeSeconds: false }) : '—'}
                     </span>
+                  ),
+                },
+                {
+                  key: 'action',
+                  label: 'Action',
+                  render: (r) => (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedDcc(r);
+                        const code = classifyDccStatus(r).code;
+                        setDccVerifyStatus(code === 'customer_skipped' ? 'car_not_available' : code);
+                        setDccVerifyNote(r.notes || '');
+                      }}
+                    >
+                      Details
+                    </Button>
                   ),
                 },
               ]}
@@ -940,88 +929,19 @@ export default function OperationsPage() {
             />
           </Card>
 
-          {/* Multiple-Day Missed Cleaning Watchlist ("Customers Requiring Attention") */}
-          {repeatedMissedWatchlist.length > 0 ? (
-            <Card
-              title={`Customers Requiring Attention (${repeatedMissedWatchlist.length})`}
-              subtitle="Vehicles with 2+ consecutive applicable missed cleaning days (holidays, closures, and weekly offs excluded)."
-              padding="p-0"
-            >
-              <DataTable
-                columns={[
-                  {
-                    key: 'customer',
-                    label: 'Customer & Vehicle',
-                    render: (w) => (
-                      <div>
-                        <p className="font-semibold text-slate-900">{w.customer_name || '—'}</p>
-                        <p className="text-[11px] text-slate-500">{w.registration_no || '—'}</p>
-                      </div>
-                    ),
-                  },
-                  {
-                    key: 'route',
-                    label: 'Route / Staff',
-                    render: (w) => (
-                      <div className="text-xs">
-                        <p className="font-medium text-slate-800">{w.route_name || 'No route'}</p>
-                        <p className="text-[11px] text-slate-500">{w.staff_name || 'Unassigned'}</p>
-                      </div>
-                    ),
-                  },
-                  {
-                    key: 'lastDone',
-                    label: 'Last Completed',
-                    render: (w) => <span className="text-xs text-slate-700">{w.last_completed_date ? formatIstDateDisplay(w.last_completed_date, { compact: true }) : 'None in 14d'}</span>,
-                  },
-                  {
-                    key: 'streak',
-                    label: 'Consecutive Days',
-                    render: (w) => (
-                      <StatusBadge
-                        label={`${w.consecutive_days} days · ${w.streak_kind === 'missed' ? 'Company Missed' : 'Customer Unavailable'}`}
-                        tone={w.streak_kind === 'missed' ? 'danger' : 'warning'}
-                        dot
-                      />
-                    ),
-                  },
-                  {
-                    key: 'action',
-                    label: 'Recommended Action',
-                    render: (w) => (
-                      <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-                        <Button size="xs" variant="secondary" onClick={() => setSelectedDcc(w.latest_record)}>
-                          Inspect
-                        </Button>
-                        <Link href="/routes">
-                          <Button size="xs" variant="ghost" icon="alt_route">
-                            Route Plan
-                          </Button>
-                        </Link>
-                      </div>
-                    ),
-                  },
-                ]}
-                rows={repeatedMissedWatchlist}
-                keyField="id"
-                onRowClick={(w) => setSelectedDcc(w.latest_record)}
-              />
-            </Card>
-          ) : null}
-
           {/* Read-Only Daily Route Progress Strip (links to authoritative /routes) */}
-          <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 space-y-2">
+          <div className="rounded-md border border-slate-200 bg-white px-3.5 py-2.5 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs">
-                <AppIcon name="alt_route" size={16} className="text-slate-500" />
-                <span className="font-semibold text-slate-800">Daily Route Progress (Read-Only)</span>
+                <span className="font-semibold text-slate-800">Daily Route Progress</span>
+                <span className="text-slate-500">Read-only</span>
                 {unassignedCount > 0 ? (
-                  <StatusBadge label={`${unassignedCount} Unassigned DCC Vehicle${unassignedCount === 1 ? '' : 's'}`} tone="warning" dot />
+                  <StatusBadge label={`${unassignedCount} unassigned vehicle${unassignedCount === 1 ? '' : 's'}`} tone="warning" dot />
                 ) : null}
               </div>
               <Link href="/routes">
                 <Button size="xs" variant="secondary" icon="open_in_new">
-                  Manage Routes &amp; Cover in Route Planning →
+                  Manage Routes &amp; Cover
                 </Button>
               </Link>
             </div>
@@ -1035,9 +955,9 @@ export default function OperationsPage() {
                       setDccRouteFilter(rp.id);
                       setDccWindowMode('day');
                     }}
-                    className="rounded-lg border border-slate-200 bg-slate-50 hover:border-blue-400 px-2.5 py-1.5 text-left text-[11px] cursor-pointer"
+                    className="rounded border border-slate-200 bg-slate-50 hover:border-slate-400 px-2.5 py-1 text-left text-[11px] cursor-pointer"
                   >
-                    <p className="font-semibold text-slate-900">{rp.name}</p>
+                    <p className="font-medium text-slate-900">{rp.name}</p>
                     <p className="text-slate-500 tabular-nums">
                       {rp.staffName} · <span className="text-emerald-700 font-medium">{rp.completed}</span>/{rp.total} done
                       {rp.missed > 0 ? <span className="text-rose-700 font-medium"> · {rp.missed} missed</span> : null}
@@ -1053,7 +973,7 @@ export default function OperationsPage() {
       {/* TAB 2: OTHER SERVICES (Non-DCC Jobs Exclusively) */}
       {activeTab === 'jobs' ? (
         <div className="space-y-3">
-          <div className="rounded-xl border border-slate-200 bg-white p-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-end">
+          <div className="rounded-md border border-slate-200 bg-white px-3 py-2.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-end">
             <Input
               label="Search"
               placeholder="Customer, phone, reg, staff…"
@@ -1261,7 +1181,7 @@ export default function OperationsPage() {
           ) : null}
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-            <Card title={`Company Missed DCC (${stats.dccMissed.length})`} subtitle="Company responsibility requiring follow-up." padding="p-0">
+            <Card title={`Company Missed (${stats.dccMissed.length})`} subtitle="Company responsibility requiring follow-up." padding="p-0">
               <DataTable
                 columns={[
                   { key: 'veh', label: 'Vehicle / Customer', render: (r) => <div><p className="font-semibold text-slate-900">{r.registration_no || '—'}</p><p className="text-[11px] text-slate-500">{r.customer_name}</p></div> },
@@ -1274,7 +1194,7 @@ export default function OperationsPage() {
               />
             </Card>
 
-            <Card title={`Customer Unavailable DCC (${stats.dccUnavailable.length})`} subtitle="Car not present — kept strictly separate from company missed." padding="p-0">
+            <Card title={`Customer Unavailable (${stats.dccUnavailable.length})`} subtitle="Car not present — separate from company missed." padding="p-0">
               <DataTable
                 columns={[
                   { key: 'veh', label: 'Vehicle / Customer', render: (r) => <div><p className="font-semibold text-slate-900">{r.registration_no || '—'}</p><p className="text-[11px] text-slate-500">{r.customer_name}</p></div> },
@@ -1287,6 +1207,21 @@ export default function OperationsPage() {
               />
             </Card>
           </div>
+
+          {stats.dccSkipped.length > 0 ? (
+            <Card title={`Customer Skipped (${stats.dccSkipped.length})`} subtitle="Customer declined service — separate from missed and unavailable." padding="p-0">
+              <DataTable
+                columns={[
+                  { key: 'veh', label: 'Vehicle / Customer', render: (r) => <div><p className="font-semibold text-slate-900">{r.registration_no || '—'}</p><p className="text-[11px] text-slate-500">{r.customer_name}</p></div> },
+                  { key: 'date', label: 'Date / Note', render: (r) => <div className="text-[11px]"><p>{formatIstDateDisplay(r.job_date, { compact: true })}</p><p className="text-slate-500 truncate max-w-[220px]">{r.notes || 'Customer skipped'}</p></div> },
+                ]}
+                rows={stats.dccSkipped}
+                loading={dccQuery.isLoading}
+                onRowClick={(r) => setSelectedDcc(r)}
+                emptyTitle="Zero customer-skipped records"
+              />
+            </Card>
+          ) : null}
 
           {repeatedMissedWatchlist.length > 0 ? (
             <Card title={`Repeated Missed Service Watchlist (${repeatedMissedWatchlist.length})`} subtitle="2+ consecutive applicable days without completed service." padding="p-0">
@@ -1495,7 +1430,7 @@ export default function OperationsPage() {
                 ) : null}
               </div>
               {canManageBookings && !['verified', 'cancelled'].includes(selectedJob.status) ? (
-                <Button size="sm" variant="danger" onClick={() => { setCancelModalJob(selectedJob); setCancelReason(''); }}>
+                <Button size="sm" variant="dangerOutline" onClick={() => { setCancelModalJob(selectedJob); setCancelReason(''); }}>
                   Cancel Job
                 </Button>
               ) : null}

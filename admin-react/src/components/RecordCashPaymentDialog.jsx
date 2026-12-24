@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, DatePicker, Dialog, Input, Select, Textarea, useToast } from './ui';
+import { Link } from 'wouter';
+import { AppIcon, Button, DatePicker, Dialog, Input, Select, Textarea, useToast } from './ui';
 import { restRequest, formatCurrency, formatIstDate } from '../lib/apiClient';
 import { useAuth } from '../lib/authContext';
 
@@ -13,6 +14,7 @@ function makeIdempotencyKey(customerId, bookingId) {
 
 /**
  * Authorized payment recording dialog using canonical POST /api/v1/finance/payments.
+ * Requires an active Finance receiving account before enabling submission.
  * Never mutates booking payment status directly in the frontend.
  */
 export function RecordCashPaymentDialog({
@@ -60,6 +62,9 @@ export function RecordCashPaymentDialog({
     return Array.isArray(raw) ? raw.filter((a) => a.isActive !== false && a.is_active !== false) : [];
   }, [accountsQuery.data]);
 
+  const noAccountsConfigured =
+    canRecord && !accountsQuery.isLoading && !accountsQuery.isError && receivingAccounts.length === 0;
+
   useEffect(() => {
     if (!open) return;
     setError('');
@@ -95,7 +100,7 @@ export function RecordCashPaymentDialog({
       }),
     onSuccess: (res) => {
       toast.success(
-        `Payment recorded (${res?.payment?.receipt_number || 'receipt generated'}). Pending finance verification per policy.`
+        `Payment recorded (${res?.payment?.receipt_number || 'receipt generated'}). Pending finance verification.`
       );
       queryClient.invalidateQueries({ queryKey: ['customer-finance-summary', customerId] });
       queryClient.invalidateQueries({ queryKey: ['bookings'] });
@@ -114,6 +119,10 @@ export function RecordCashPaymentDialog({
     e.preventDefault();
     if (!canRecord) {
       setError('Your role does not have permission to record payments.');
+      return;
+    }
+    if (receivingAccounts.length === 0) {
+      setError('Configure an active receiving account in Finance before recording payments.');
       return;
     }
     const amt = Number(form.amount);
@@ -146,36 +155,68 @@ export function RecordCashPaymentDialog({
       title="Record Payment"
       subtitle={
         customerName
-          ? `${customerName}${suggestedAmount > 0 ? ` · Suggested due ${formatCurrency(suggestedAmount)}` : ''}`
+          ? `${customerName}${suggestedAmount > 0 ? ` · Outstanding ${formatCurrency(suggestedAmount)}` : ''}`
           : 'Creates an audited receipt entry in Finance'
       }
       size="sm"
       footer={
         <>
           <Button variant="secondary" onClick={onClose} disabled={recordMutation.isPending}>
-            Cancel
+            {noAccountsConfigured ? 'Close' : 'Cancel'}
           </Button>
-          <Button
-            type="submit"
-            form="record-payment-form"
-            variant="primary"
-            icon="payments"
-            loading={recordMutation.isPending}
-            disabled={!canRecord || receivingAccounts.length === 0}
-          >
-            Record Payment
-          </Button>
+          {noAccountsConfigured ? (
+            <Link href="/finance" onClick={() => onClose?.()}>
+              <Button variant="primary" icon="open_in_new">
+                Open Finance Settings
+              </Button>
+            </Link>
+          ) : (
+            <Button
+              type="submit"
+              form="record-payment-form"
+              variant="primary"
+              loading={recordMutation.isPending}
+              disabled={!canRecord || accountsQuery.isLoading || accountsQuery.isError || receivingAccounts.length === 0}
+            >
+              Record Payment
+            </Button>
+          )}
         </>
       }
     >
       {!canRecord ? (
-        <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-          Your role does not have permission to record payments (`finance.payment.record`).
+        <div className="rounded-md border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
+          Your role does not have permission to record payments (<code>finance.payment.record</code>).
+        </div>
+      ) : accountsQuery.isLoading ? (
+        <p className="py-4 text-xs text-slate-500">Checking configured receiving accounts…</p>
+      ) : accountsQuery.isError ? (
+        <div className="space-y-2 rounded-md border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
+          <p className="font-medium">Unable to load Finance receiving accounts.</p>
+          <p className="text-rose-700">{accountsQuery.error?.message || 'Please retry before recording a payment.'}</p>
+          <Button size="xs" variant="secondary" onClick={() => accountsQuery.refetch()}>
+            Retry
+          </Button>
+        </div>
+      ) : noAccountsConfigured ? (
+        <div className="space-y-2 rounded-md border border-slate-200 bg-slate-50 p-4 text-xs text-slate-700">
+          <div className="flex items-start gap-2.5">
+            <AppIcon name="account_balance" size={18} className="text-slate-500 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="font-semibold text-slate-900">No active receiving accounts configured</p>
+              <p className="text-slate-600 leading-relaxed">
+                A payment cannot be recorded until at least one active Cash, UPI, or Bank receiving account is configured in <strong>Finance</strong>.
+              </p>
+              <p className="text-[11px] text-slate-500">
+                No payment has been saved and the booking settlement status remains unchanged.
+              </p>
+            </div>
+          </div>
         </div>
       ) : (
         <form id="record-payment-form" onSubmit={handleSubmit} className="space-y-3">
           {error ? (
-            <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800">
+            <div role="alert" className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800">
               {error}
             </div>
           ) : null}
@@ -209,14 +250,7 @@ export function RecordCashPaymentDialog({
             required
             value={form.receivingAccountId}
             options={[
-              {
-                value: '',
-                label: accountsQuery.isLoading
-                  ? 'Loading accounts…'
-                  : receivingAccounts.length === 0
-                    ? 'No active receiving accounts configured'
-                    : 'Select receiving account…',
-              },
+              { value: '', label: 'Select receiving account…' },
               ...receivingAccounts.map((a) => ({
                 value: a.id,
                 label: `${a.name} (${String(a.accountType || a.account_type || 'account').toUpperCase()})`,
@@ -248,8 +282,8 @@ export function RecordCashPaymentDialog({
             onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))}
           />
 
-          <p className="text-[11px] text-slate-500 rounded-lg bg-slate-50 border border-slate-200 px-2.5 py-2">
-            Payments are saved to the Finance ledger as <strong>Pending Verification</strong> and audited with an automatic receipt number. Invoices and bookings are settled only through Finance verification and allocation.
+          <p className="text-[11px] text-slate-500 border-t border-slate-200 pt-2">
+            Saved to the Finance ledger as <strong>Pending Verification</strong> with an automatic receipt number. Bookings are settled only through Finance verification and allocation.
           </p>
         </form>
       )}

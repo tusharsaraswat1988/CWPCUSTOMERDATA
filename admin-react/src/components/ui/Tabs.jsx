@@ -30,7 +30,7 @@ export function Tabs({ tabs, activeId, onChange, ariaLabel = 'Sections' }) {
     <div
       role="tablist"
       aria-label={ariaLabel}
-      className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl border border-slate-200/80 overflow-x-auto max-w-full"
+      className="flex items-center gap-1 border-b border-slate-200 overflow-x-auto max-w-full"
     >
       {tabs.map((tab, idx) => {
         const selected = tab.id === activeId;
@@ -46,18 +46,18 @@ export function Tabs({ tabs, activeId, onChange, ariaLabel = 'Sections' }) {
             tabIndex={selected ? 0 : -1}
             onKeyDown={(e) => handleKeyDown(e, idx)}
             onClick={() => onChange(tab.id)}
-            className={`relative inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-600 ${
+            className={`relative inline-flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium whitespace-nowrap shrink-0 border-b-2 -mb-px transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-600 ${
               selected
-                ? 'bg-white text-slate-900 shadow-xs border-b-2 border-blue-600'
-                : 'text-slate-600 hover:text-slate-900 border-b-2 border-transparent'
+                ? 'border-blue-600 text-slate-900'
+                : 'border-transparent text-slate-500 hover:text-slate-900 hover:border-slate-300'
             }`}
           >
-            {tab.icon && <AppIcon name={tab.icon} size={17} />}
+            {tab.icon && <AppIcon name={tab.icon} size={16} />}
             <span>{tab.label}</span>
             {tab.badge !== undefined && tab.badge !== null && (
               <span
-                className={`px-1.5 py-0.5 text-[11px] rounded-full ${
-                  selected ? 'bg-blue-50 text-blue-700' : 'bg-slate-200/80 text-slate-600'
+                className={`px-1.5 py-0.5 text-[11px] rounded tabular-nums ${
+                  selected ? 'bg-slate-100 text-slate-900 font-semibold' : 'text-slate-500'
                 }`}
               >
                 {tab.badge}

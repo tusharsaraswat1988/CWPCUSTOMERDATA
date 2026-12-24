@@ -34,8 +34,15 @@ function normalizeStatusText(raw) {
 }
 
 /**
- * Reusable Customer 360° Business Context Panel embedded in Bookings & Operations drawers.
- * Reuses existing CRM, Catalogue Entitlements, and Finance APIs without duplicating data stores.
+ * Reusable Customer Context Panel embedded in Bookings & Operations drawers.
+ * Hierarchy:
+ *   1. Customer & Contact
+ *   2. Vehicle / Assets
+ *   3. Active Packages & Services
+ *   4. Package Progress (entitlements)
+ *   5. Staff Assignment
+ *   6. Payment Summary (reconciled across issued invoices + unbilled bookings)
+ *   7. Service History (collapsible)
  */
 export function CustomerContextPanel({
   customerId,
@@ -111,7 +118,6 @@ export function CustomerContextPanel({
     [allBookings]
   );
 
-  // Merge active entitlement status by booking/contract
   const entitlementByBookingId = useMemo(() => {
     const m = new Map();
     for (const c of consumables) {
@@ -123,7 +129,12 @@ export function CustomerContextPanel({
     return m;
   }, [consumables]);
 
-  // Assignment alert evaluation
+  const activeContractEntitlements = useMemo(
+    () => entitlements.filter((e) => e.status === 'active'),
+    [entitlements]
+  );
+
+  // Assignment state
   const assignmentAlert = useMemo(() => {
     if (activeJob) {
       if (['completed', 'verified', 'cancelled'].includes(String(activeJob.status || '').toLowerCase())) {
@@ -131,32 +142,28 @@ export function CustomerContextPanel({
       }
       if (activeJob.assigned_staff_id) {
         return {
-          tone: 'success',
-          icon: 'check_circle',
-          label: `Staff Assigned: ${activeJob.assigned_staff_name || 'Assigned'}`,
+          tone: 'ok',
+          label: activeJob.assigned_staff_name || 'Assigned',
           actionType: null,
         };
       }
       return {
-        tone: 'warning',
-        icon: 'assignment_late',
-        label: 'Assignment Required — no staff assigned to this service visit',
+        tone: 'warn',
+        label: 'No staff assigned to this service visit',
         actionType: canAssignWork ? 'assign_job' : null,
       };
     }
     if (activeDcc) {
       if (activeDcc.assigned_staff_id || activeDcc.staff_name) {
         return {
-          tone: 'success',
-          icon: 'check_circle',
-          label: `Staff Assigned: ${activeDcc.staff_name || 'Assigned'}${activeDcc.route_name ? ` (${activeDcc.route_name})` : ''}`,
+          tone: 'ok',
+          label: `${activeDcc.staff_name || 'Assigned'}${activeDcc.route_name ? ` (${activeDcc.route_name})` : ''}`,
           actionType: null,
         };
       }
       return {
-        tone: 'warning',
-        icon: 'alt_route',
-        label: 'Route Not Assigned — assign this vehicle in Route Planning',
+        tone: 'warn',
+        label: 'No permanent route assigned for this DCC vehicle',
         actionType: 'route_planning',
       };
     }
@@ -169,18 +176,16 @@ export function CustomerContextPanel({
       if (isDcc) {
         if (activeBooking.route_id && activeBooking.assigned_dcc_staff_name) {
           return {
-            tone: 'success',
-            icon: 'check_circle',
-            label: `Staff Assigned: ${activeBooking.assigned_dcc_staff_name} (${activeBooking.route_name})`,
+            tone: 'ok',
+            label: `${activeBooking.assigned_dcc_staff_name} (${activeBooking.route_name})`,
             actionType: null,
           };
         }
         return {
-          tone: 'warning',
-          icon: 'alt_route',
+          tone: 'warn',
           label: activeBooking.route_id
             ? `Route "${activeBooking.route_name}" has no primary cleaner assigned`
-            : 'Route Not Assigned — map this DCC vehicle in Route Planning',
+            : 'DCC vehicle is not mapped to a route yet',
           actionType: 'route_planning',
         };
       }
@@ -188,13 +193,49 @@ export function CustomerContextPanel({
     return null;
   }, [activeBooking, activeJob, activeDcc, canAssignWork]);
 
+  // Reconciled Payment Summary: combines issued billing_documents with unbilled
+  // non-cancelled bookings (deduplicated by booking_id) so drawer figures never
+  // contradict the Bookings KPI/table when no invoice has been issued yet.
   const financeSummary = financeQuery.data || null;
-  const bookingDue = activeBooking
-    ? Math.max(0, Number(activeBooking.total_amount || 0) - Number(activeBooking.paid_amount || 0))
-    : 0;
-  const suggestedDue = Number(financeSummary?.totalOutstanding || 0) > 0
-    ? Number(financeSummary.totalOutstanding)
-    : bookingDue;
+  const reconciledPayment = useMemo(() => {
+    const invoices = Array.isArray(financeSummary?.invoices) ? financeSummary.invoices : [];
+    const invoicedBookingIds = new Set(
+      invoices
+        .filter((i) => i.booking_id && String(i.document_status || i.status || '').toLowerCase() !== 'cancelled')
+        .map((i) => String(i.booking_id))
+    );
+
+    // Build booking list from profile, falling back to activeBooking if profile is still loading
+    const candidateBookings = allBookings.length > 0 ? allBookings : (activeBooking ? [activeBooking] : []);
+    const unbilledBookings = candidateBookings.filter((b) => {
+      if (String(b.status || '').toLowerCase() === 'cancelled') return false;
+      if (invoicedBookingIds.has(String(b.id))) return false;
+      return Number(b.total_amount || 0) > 0 || Number(b.paid_amount || 0) > 0;
+    });
+
+    const unbilledTotal = unbilledBookings.reduce((s, b) => s + Number(b.total_amount || 0), 0);
+    const unbilledPaid = unbilledBookings.reduce((s, b) => s + Number(b.paid_amount || 0), 0);
+    const unbilledDue = unbilledBookings.reduce(
+      (s, b) => s + Math.max(0, Number(b.total_amount || 0) - Number(b.paid_amount || 0)),
+      0
+    );
+
+    const invoicedTotal = Number(financeSummary?.totalInvoiced || 0);
+    const invoicedOutstanding = Number(financeSummary?.totalOutstanding || 0);
+    const confirmedReceived = Number(financeSummary?.confirmedPaymentsTotal || 0);
+    const pendingVerification = Number(financeSummary?.pendingPaymentsTotal || 0);
+
+    return {
+      totalPayable: Math.round((invoicedTotal + unbilledTotal + Number.EPSILON) * 100) / 100,
+      received: confirmedReceived,
+      pendingVerification,
+      unbilledBookingPaid: confirmedReceived === 0 && unbilledPaid > 0 ? unbilledPaid : 0,
+      outstanding: Math.round((invoicedOutstanding + unbilledDue + Number.EPSILON) * 100) / 100,
+      unbilledCount: unbilledBookings.length,
+      unbilledDue: Math.round((unbilledDue + Number.EPSILON) * 100) / 100,
+      invoicedCount: invoices.filter((i) => String(i.document_status || i.status || '').toLowerCase() !== 'cancelled').length,
+    };
+  }, [financeSummary, allBookings, activeBooking]);
 
   const missedOrUnavailableJobs = useMemo(
     () => allJobs.filter((j) => ['missed', 'car_not_available', 'failed', 'cancelled'].includes(String(j.status || '').toLowerCase())),
@@ -204,13 +245,13 @@ export function CustomerContextPanel({
   if (!customerId) return null;
 
   return (
-    <div className="space-y-3 text-xs">
-      {/* Identity & Contact Strip */}
-      <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
+    <div className="divide-y divide-slate-200 text-xs">
+      {/* 1. Customer & Contact */}
+      <section className="py-3 first:pt-0 space-y-2">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <p className="text-sm font-bold text-slate-900">
+              <p className="text-sm font-semibold text-slate-900">
                 {customer?.name || customerNameFallback || 'Customer'}
               </p>
               {customer ? (
@@ -224,14 +265,14 @@ export function CustomerContextPanel({
                 <span className="text-[11px] font-mono text-slate-500">{customer.customer_code}</span>
               ) : null}
             </div>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-600 mt-1">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-slate-600 mt-1">
               <span className="inline-flex items-center gap-1 font-medium text-slate-800">
-                <AppIcon name="call" size={13} />
+                <AppIcon name="call" size={13} className="text-slate-400" />
                 {customer?.phone || customerPhoneFallback || '—'}
               </span>
               {customer?.email ? (
                 <span className="inline-flex items-center gap-1">
-                  <AppIcon name="mail" size={13} />
+                  <AppIcon name="mail" size={13} className="text-slate-400" />
                   {customer.email}
                 </span>
               ) : null}
@@ -247,22 +288,21 @@ export function CustomerContextPanel({
           ) : null}
         </div>
 
-        {/* Service Address */}
         {primaryAddress ? (
-          <div className="text-slate-600 flex items-start gap-1.5 pt-1 border-t border-slate-100">
+          <div className="text-slate-600 flex items-start gap-1.5">
             <AppIcon name="location_on" size={14} className="text-slate-400 shrink-0 mt-0.5" />
             <div className="min-w-0 flex-1">
-              <span className="font-semibold text-slate-800">{primaryAddress.label || 'Primary'}: </span>
+              <span className="font-medium text-slate-800">{primaryAddress.label || 'Primary'}: </span>
               <span>{primaryAddress.address_text || primaryAddress.locality || '—'}</span>
               {additionalAddresses.length > 0 ? (
                 <details className="mt-1">
-                  <summary className="cursor-pointer text-[11px] font-medium text-sky-700 hover:text-sky-800">
-                    +{additionalAddresses.length} additional location{additionalAddresses.length > 1 ? 's' : ''}
+                  <summary className="cursor-pointer text-[11px] font-medium text-slate-600 hover:text-slate-900">
+                    +{additionalAddresses.length} more location{additionalAddresses.length > 1 ? 's' : ''}
                   </summary>
-                  <ul className="mt-1 space-y-1 pl-1">
+                  <ul className="mt-1 space-y-0.5 pl-1">
                     {additionalAddresses.map((addr) => (
                       <li key={addr.id} className="text-[11px] text-slate-600">
-                        <strong>{addr.label || 'Location'}:</strong> {addr.address_text || addr.locality || '—'}
+                        <strong className="text-slate-800">{addr.label || 'Location'}:</strong> {addr.address_text || addr.locality || '—'}
                       </li>
                     ))}
                   </ul>
@@ -272,9 +312,8 @@ export function CustomerContextPanel({
           </div>
         ) : null}
 
-        {/* Quick Actions */}
-        {(canManageBookings || canRecordPayment) && !compact ? (
-          <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-100">
+        {(canManageBookings || (canRecordPayment && !canViewFinance)) && !compact ? (
+          <div className="flex flex-wrap gap-1.5 pt-1">
             {canManageBookings && onNewPackage ? (
               <Button size="xs" variant="secondary" icon="inventory_2" onClick={() => onNewPackage(customerId)}>
                 New Package
@@ -287,95 +326,66 @@ export function CustomerContextPanel({
             ) : null}
             {canRecordPayment && !canViewFinance ? (
               <Button size="xs" variant="primary" icon="payments" onClick={() => setPaymentDialogOpen(true)}>
-                Record Cash Payment
+                Record Payment
               </Button>
             ) : null}
           </div>
         ) : null}
-      </div>
+      </section>
 
-      {/* Assignment Alert */}
-      {assignmentAlert ? (
-        <div
-          className={`rounded-xl border px-3 py-2 flex flex-wrap items-center justify-between gap-2 ${
-            assignmentAlert.tone === 'success'
-              ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
-              : 'border-amber-200 bg-amber-50 text-amber-950'
-          }`}
-        >
-          <span className="inline-flex items-center gap-1.5 font-medium">
-            <AppIcon name={assignmentAlert.icon} size={15} />
-            {assignmentAlert.label}
-          </span>
-          {assignmentAlert.actionType === 'assign_job' && onAssignStaff ? (
-            <Button size="xs" variant="primary" onClick={() => onAssignStaff(activeJob)}>
-              Assign Staff
-            </Button>
-          ) : null}
-          {assignmentAlert.actionType === 'route_planning' ? (
-            <Link href="/routes">
-              <Button size="xs" variant="secondary" icon="alt_route">
-                Route Planning
-              </Button>
-            </Link>
-          ) : null}
-        </div>
-      ) : null}
-
-      {/* Registered Assets */}
+      {/* 2. Vehicle / Assets */}
       {canReadCustomers && (vehicles.length > 0 || solars.length > 0) ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
+        <section className="py-3 space-y-1.5">
           <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
             Assets ({vehicles.length} vehicle{vehicles.length === 1 ? '' : 's'}
             {solars.length > 0 ? ` · ${solars.length} solar` : ''})
           </p>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="space-y-1">
             {vehicles.map((v) => {
               const loc = addressById.get(String(v.location_id));
               return (
-                <div key={v.id} className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5">
-                  <div className="font-semibold text-slate-900">
-                    {v.registration_no}{' '}
-                    <span className="font-normal text-slate-500">
-                      ({v.seater_type === '5_plus_seater' ? '5+ Seater' : '5 Seater'})
-                    </span>
+                <div key={v.id} className="flex flex-wrap items-baseline justify-between gap-2 text-slate-700">
+                  <div>
+                    <span className="font-semibold text-slate-900">{v.registration_no}</span>{' '}
+                    <span className="text-slate-500">({v.seater_type === '5_plus_seater' ? '5+ Seater' : '5 Seater'})</span>
                   </div>
-                  <div className="text-[11px] text-slate-500">
+                  <span className="text-[11px] text-slate-500">
                     {[v.car_model, v.car_color, loc?.label].filter(Boolean).join(' · ') || 'Registered vehicle'}
-                  </div>
+                  </span>
                 </div>
               );
             })}
             {solars.map((s) => {
               const loc = addressById.get(String(s.location_id));
               return (
-                <div key={s.id} className="rounded-lg border border-amber-200 bg-amber-50/50 px-2.5 py-1.5">
-                  <div className="font-semibold text-slate-900">
+                <div key={s.id} className="flex flex-wrap items-baseline justify-between gap-2 text-slate-700">
+                  <span className="font-semibold text-slate-900">
                     Solar: {s.panel_count} panels{s.kw_load ? ` (${s.kw_load} kW)` : ''}
-                  </div>
-                  <div className="text-[11px] text-slate-500">
+                  </span>
+                  <span className="text-[11px] text-slate-500">
                     {[s.site_label, loc?.label].filter(Boolean).join(' · ') || 'Rooftop installation'}
-                  </div>
+                  </span>
                 </div>
               );
             })}
           </div>
-        </div>
+        </section>
       ) : null}
 
-      {/* Current Packages & Entitlements */}
+      {/* 3 & 4. Active Packages & Package Progress */}
       {canReadCustomers ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
+        <section className="py-3 space-y-2">
           <div className="flex items-center justify-between gap-2">
             <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-              Active Packages &amp; Services ({activeBookings.length})
+              Active Packages &amp; Progress ({activeBookings.length})
             </p>
             {profileQuery.isLoading ? <span className="text-[11px] text-slate-400">Loading…</span> : null}
           </div>
-          {activeBookings.length === 0 && entitlements.filter((e) => e.status === 'active').length === 0 ? (
-            <p className="text-slate-500">No active packages currently running for this customer.</p>
+
+          {activeBookings.length === 0 && activeContractEntitlements.length === 0 ? (
+            <p className="text-slate-500">No active packages currently running.</p>
           ) : (
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               {activeBookings.map((b) => {
                 const isDcc =
                   b.resolved_category === 'dcc' ||
@@ -388,7 +398,7 @@ export function CustomerContextPanel({
                 const consList = entitlementByBookingId.get(String(b.id)) || [];
                 const st = normalizeStatusText(b.status);
                 return (
-                  <div key={b.id} className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 space-y-1">
+                  <div key={b.id} className="space-y-0.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-slate-900">
                         {b.package_name || b.service_name || 'Service Plan'}
@@ -396,30 +406,28 @@ export function CustomerContextPanel({
                       <StatusBadge label={st.label} tone={st.tone} />
                     </div>
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-600 tabular-nums">
-                      <span>Start: {safeDate(b.start_date)}</span>
-                      <span>Expires: {b.end_date ? safeDate(b.end_date) : 'Open'}</span>
-                      <span>Value: {formatCurrency(b.total_amount || 0)}</span>
+                      <span>{safeDate(b.start_date)} – {b.end_date ? safeDate(b.end_date) : 'Open'}</span>
+                      <span>{formatCurrency(b.total_amount || 0)}</span>
                       {!isDcc && total > 0 ? (
-                        <span className="font-medium text-slate-800">
-                          {done} completed · {rem} remaining / {total}
-                        </span>
+                        <span className="text-slate-800 font-medium">{done} done · {rem} remaining / {total}</span>
                       ) : (
-                        <span className="font-medium text-sky-700">Recurring daily schedule</span>
+                        <span className="text-slate-600">Recurring daily schedule</span>
                       )}
                     </div>
                     {consList.length > 0 ? (
-                      <div className="flex flex-wrap gap-1.5 pt-1">
+                      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-600 tabular-nums pt-0.5">
                         {consList.map((c) => {
+                          const cIsDcc = c.service_category === 'dcc' || c.cadence_mode === 'dcc_recurring';
+                          if (cIsDcc) {
+                            return <span key={c.id}>{c.service_name}: recurring daily</span>;
+                          }
                           const cTotal = Number(c.total_qty || 0);
                           const cDone = Number(c.consumed_qty || 0);
                           const cRes = Number(c.reserved_qty || 0);
                           const cRem = Math.max(0, cTotal - cDone - cRes);
                           return (
-                            <span
-                              key={c.id}
-                              className="inline-flex items-center gap-1 rounded-md bg-white border border-slate-200 px-1.5 py-0.5 text-[10px] text-slate-700 tabular-nums"
-                            >
-                              {c.service_name}: <strong>{cDone}</strong> done · <strong>{cRem}</strong> left
+                            <span key={c.id}>
+                              {c.service_name}: <strong className="text-slate-800">{cDone}</strong> done · <strong className="text-slate-800">{cRem}</strong> left
                               {cRes > 0 ? ` (${cRes} booked)` : ''}
                             </span>
                           );
@@ -429,44 +437,60 @@ export function CustomerContextPanel({
                   </div>
                 );
               })}
+
+              {activeContractEntitlements.length > 0 ? (
+                <div className="pt-1.5 border-t border-slate-100 space-y-1">
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                    Contract Entitlement Balances
+                  </p>
+                  <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-700 tabular-nums">
+                    {activeContractEntitlements.slice(0, 6).map((e) => (
+                      <span key={e.id}>
+                        {e.service_name || e.entitlement_kind}: <strong>{e.consumed_qty ?? 0}</strong> done · <strong>{e.remaining_qty ?? 0}</strong> left
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
             </div>
           )}
-
-          {/* Entitlement accounts summary (for DCC cycle / Solar AMC accuracy) */}
-          {entitlements.filter((e) => e.status === 'active').length > 0 ? (
-            <div className="pt-1 border-t border-slate-100 space-y-1">
-              <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                Contract Entitlement Balances
-              </p>
-              <div className="flex flex-wrap gap-1.5">
-                {entitlements
-                  .filter((e) => e.status === 'active')
-                  .slice(0, 6)
-                  .map((e) => (
-                    <span
-                      key={e.id}
-                      className="inline-flex items-center gap-1 rounded-md bg-sky-50 border border-sky-200 px-2 py-0.5 text-[11px] text-sky-900 tabular-nums"
-                    >
-                      {e.service_name || e.entitlement_kind}: <strong>{e.consumed_qty ?? 0}</strong> done ·{' '}
-                      <strong>{e.remaining_qty ?? 0}</strong> left
-                    </span>
-                  ))}
-              </div>
-            </div>
-          ) : null}
-        </div>
+        </section>
       ) : null}
 
-      {/* Payment Summary & Cash Collection */}
+      {/* 5. Staff Assignment */}
+      {assignmentAlert ? (
+        <section className="py-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Staff Assignment</p>
+            <p className={`mt-0.5 font-medium ${assignmentAlert.tone === 'warn' ? 'text-amber-800' : 'text-slate-900'}`}>
+              {assignmentAlert.label}
+            </p>
+          </div>
+          {assignmentAlert.actionType === 'assign_job' && onAssignStaff ? (
+            <Button size="xs" variant="primary" onClick={() => onAssignStaff(activeJob)}>
+              Assign Staff
+            </Button>
+          ) : null}
+          {assignmentAlert.actionType === 'route_planning' ? (
+            <Link href="/routes">
+              <Button size="xs" variant="secondary">
+                Route Planning
+              </Button>
+            </Link>
+          ) : null}
+        </section>
+      ) : null}
+
+      {/* 6. Payment Summary (Reconciled across invoices + unbilled bookings) */}
       {canViewFinance ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
+        <section className="py-3 space-y-2">
           <div className="flex items-center justify-between gap-2">
             <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
               Payment Summary
             </p>
             {canRecordPayment ? (
-              <Button size="xs" variant="primary" icon="payments" onClick={() => setPaymentDialogOpen(true)}>
-                Record Cash Payment
+              <Button size="xs" variant="secondary" icon="payments" onClick={() => setPaymentDialogOpen(true)}>
+                Record Payment
               </Button>
             ) : null}
           </div>
@@ -474,43 +498,54 @@ export function CustomerContextPanel({
           {financeQuery.isLoading ? (
             <p className="text-slate-500">Loading payment ledger…</p>
           ) : financeQuery.isError ? (
-            <p className="text-rose-600">Unable to load payment summary.</p>
+            <p className="text-rose-700 font-medium">
+              Unable to load payment summary from Finance. Refresh to retry.
+            </p>
           ) : (
             <>
-              <div className="grid grid-cols-3 gap-2 tabular-nums">
-                <div className="rounded-lg bg-slate-50 border border-slate-200 px-2.5 py-1.5">
+              <div className="grid grid-cols-3 border border-slate-200 rounded-md divide-x divide-slate-200 bg-white tabular-nums">
+                <div className="px-2.5 py-2">
                   <p className="text-[10px] text-slate-500">Total Payable</p>
-                  <p className="font-bold text-slate-900">{formatCurrency(financeSummary?.totalInvoiced || 0)}</p>
+                  <p className="text-[13px] font-semibold text-slate-900">{formatCurrency(reconciledPayment.totalPayable)}</p>
                 </div>
-                <div className="rounded-lg bg-emerald-50/70 border border-emerald-200 px-2.5 py-1.5">
-                  <p className="text-[10px] text-emerald-700">Received</p>
-                  <p className="font-bold text-emerald-800">{formatCurrency(financeSummary?.confirmedPaymentsTotal || 0)}</p>
-                  {Number(financeSummary?.pendingPaymentsTotal || 0) > 0 ? (
+                <div className="px-2.5 py-2">
+                  <p className="text-[10px] text-slate-500">Received</p>
+                  <p className="text-[13px] font-semibold text-emerald-700">{formatCurrency(reconciledPayment.received)}</p>
+                  {reconciledPayment.pendingVerification > 0 ? (
                     <p className="text-[10px] text-amber-700">
-                      +{formatCurrency(financeSummary.pendingPaymentsTotal)} pending
+                      +{formatCurrency(reconciledPayment.pendingVerification)} pending verify
                     </p>
                   ) : null}
                 </div>
-                <div className={`rounded-lg border px-2.5 py-1.5 ${Number(financeSummary?.totalOutstanding || 0) > 0 ? 'bg-rose-50/70 border-rose-200' : 'bg-slate-50 border-slate-200'}`}>
-                  <p className="text-[10px] text-slate-600">Outstanding</p>
-                  <p className={`font-bold ${Number(financeSummary?.totalOutstanding || 0) > 0 ? 'text-rose-700' : 'text-slate-800'}`}>
-                    {formatCurrency(financeSummary?.totalOutstanding || 0)}
+                <div className="px-2.5 py-2">
+                  <p className="text-[10px] text-slate-500">Outstanding</p>
+                  <p className={`text-[13px] font-semibold ${reconciledPayment.outstanding > 0 ? 'text-rose-700' : 'text-slate-900'}`}>
+                    {formatCurrency(reconciledPayment.outstanding)}
                   </p>
                 </div>
               </div>
 
+              {reconciledPayment.unbilledCount > 0 ? (
+                <p className="text-[11px] text-slate-500 tabular-nums">
+                  Includes {formatCurrency(reconciledPayment.unbilledDue)} across {reconciledPayment.unbilledCount} unbilled booking{reconciledPayment.unbilledCount === 1 ? '' : 's'} (no invoice issued yet).
+                  {reconciledPayment.unbilledBookingPaid > 0
+                    ? ` Booking records show ${formatCurrency(reconciledPayment.unbilledBookingPaid)} paid pending ledger reconciliation.`
+                    : ''}
+                </p>
+              ) : null}
+
               {(financeSummary?.payments || []).length > 0 ? (
-                <details className="pt-1">
-                  <summary className="cursor-pointer text-[11px] font-medium text-sky-700 hover:text-sky-800">
+                <details>
+                  <summary className="cursor-pointer text-[11px] font-medium text-slate-600 hover:text-slate-900">
                     Payment history ({financeSummary.payments.length})
                   </summary>
-                  <div className="mt-1.5 space-y-1 max-h-40 overflow-y-auto pr-1">
+                  <div className="mt-1.5 divide-y divide-slate-100 max-h-40 overflow-y-auto pr-1">
                     {financeSummary.payments.slice(0, 12).map((p) => {
                       const pst = normalizeStatusText(p.verification_status);
                       return (
-                        <div key={p.id} className="flex items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 px-2 py-1.5">
+                        <div key={p.id} className="flex items-center justify-between gap-2 py-1.5">
                           <div className="min-w-0">
-                            <span className="font-semibold text-slate-800 tabular-nums">{formatCurrency(p.amount)}</span>
+                            <span className="font-medium text-slate-900 tabular-nums">{formatCurrency(p.amount)}</span>
                             <span className="text-slate-500"> · {String(p.payment_mode || '').toUpperCase()} · {safeDate(p.payment_date || p.recorded_at)}</span>
                             {p.reference_no || p.receipt_number ? (
                               <span className="block text-[10px] font-mono text-slate-400">
@@ -527,63 +562,65 @@ export function CustomerContextPanel({
               ) : null}
             </>
           )}
-        </div>
+        </section>
       ) : null}
 
-      {/* Expandable Historical Information */}
+      {/* 7. Service History (Expandable) */}
       {canReadCustomers && (historicalBookings.length > 0 || allJobs.length > 0 || contracts.length > 0) ? (
-        <details className="rounded-xl border border-slate-200 bg-white px-3 py-2">
-          <summary className="cursor-pointer text-[11px] font-semibold uppercase tracking-wide text-slate-600 select-none">
-            History — Past Packages ({historicalBookings.length}) · Service Jobs ({allJobs.length})
-            {missedOrUnavailableJobs.length > 0 ? ` · Exceptions (${missedOrUnavailableJobs.length})` : ''}
-          </summary>
-          <div className="mt-2.5 space-y-2.5">
-            {historicalBookings.length > 0 ? (
-              <div>
-                <p className="text-[10px] font-semibold text-slate-500 mb-1">Previous / Expired Packages</p>
-                <div className="space-y-1 max-h-36 overflow-y-auto pr-1">
-                  {historicalBookings.slice(0, 10).map((b) => {
-                    const st = normalizeStatusText(b.status);
-                    return (
-                      <div key={b.id} className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2 py-1.5 border border-slate-100">
-                        <div className="min-w-0">
-                          <p className="font-medium text-slate-800 truncate">{b.package_name || b.service_name || 'Booking'}</p>
-                          <p className="text-[10px] text-slate-500">
-                            {safeDate(b.start_date)} → {b.end_date ? safeDate(b.end_date) : 'Open'} · {formatCurrency(b.total_amount || 0)}
-                          </p>
+        <section className="py-3">
+          <details>
+            <summary className="cursor-pointer text-[11px] font-semibold uppercase tracking-wide text-slate-600 hover:text-slate-900 select-none">
+              Service History — Past Packages ({historicalBookings.length}) · Jobs ({allJobs.length})
+              {missedOrUnavailableJobs.length > 0 ? ` · Exceptions (${missedOrUnavailableJobs.length})` : ''}
+            </summary>
+            <div className="mt-2.5 space-y-2.5">
+              {historicalBookings.length > 0 ? (
+                <div>
+                  <p className="text-[10px] font-semibold text-slate-500 mb-1">Previous / Expired Packages</p>
+                  <div className="divide-y divide-slate-100 max-h-36 overflow-y-auto pr-1">
+                    {historicalBookings.slice(0, 10).map((b) => {
+                      const st = normalizeStatusText(b.status);
+                      return (
+                        <div key={b.id} className="flex items-center justify-between gap-2 py-1.5">
+                          <div className="min-w-0">
+                            <p className="font-medium text-slate-800 truncate">{b.package_name || b.service_name || 'Booking'}</p>
+                            <p className="text-[10px] text-slate-500">
+                              {safeDate(b.start_date)} – {b.end_date ? safeDate(b.end_date) : 'Open'} · {formatCurrency(b.total_amount || 0)}
+                            </p>
+                          </div>
+                          <StatusBadge label={st.label} tone={st.tone} />
                         </div>
-                        <StatusBadge label={st.label} tone={st.tone} />
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
-            ) : null}
+              ) : null}
 
-            {allJobs.length > 0 ? (
-              <div>
-                <p className="text-[10px] font-semibold text-slate-500 mb-1">Service Execution History</p>
-                <div className="space-y-1 max-h-40 overflow-y-auto pr-1">
-                  {allJobs.slice(0, 12).map((j) => {
-                    const st = normalizeStatusText(j.status);
-                    return (
-                      <div key={j.id} className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2 py-1.5 border border-slate-100">
-                        <div className="min-w-0">
-                          <p className="font-medium text-slate-800 truncate">{j.service_name || j.service_category}</p>
-                          <p className="text-[10px] text-slate-500">
-                            {extractIstDate(j.scheduled_date) ? safeDate(j.scheduled_date) : '—'} ·{' '}
-                            {j.assigned_staff_name || 'Unassigned'}
-                          </p>
+              {allJobs.length > 0 ? (
+                <div>
+                  <p className="text-[10px] font-semibold text-slate-500 mb-1">Service Execution History</p>
+                  <div className="divide-y divide-slate-100 max-h-40 overflow-y-auto pr-1">
+                    {allJobs.slice(0, 12).map((j) => {
+                      const st = normalizeStatusText(j.status);
+                      return (
+                        <div key={j.id} className="flex items-center justify-between gap-2 py-1.5">
+                          <div className="min-w-0">
+                            <p className="font-medium text-slate-800 truncate">{j.service_name || j.service_category}</p>
+                            <p className="text-[10px] text-slate-500">
+                              {extractIstDate(j.scheduled_date) ? safeDate(j.scheduled_date) : '—'} ·{' '}
+                              {j.assigned_staff_name || 'Unassigned'}
+                            </p>
+                          </div>
+                          <StatusBadge label={st.label} tone={st.tone} />
                         </div>
-                        <StatusBadge label={st.label} tone={st.tone} />
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
-            ) : null}
-          </div>
-        </details>
+              ) : null}
+            </div>
+          </details>
+        </section>
       ) : null}
 
       <RecordCashPaymentDialog
@@ -593,7 +630,7 @@ export function CustomerContextPanel({
         customerName={customer?.name || customerNameFallback}
         bookingId={activeBooking?.id || null}
         businessUnitId={customer?.business_unit_id || activeBooking?.business_unit_id || null}
-        suggestedAmount={suggestedDue}
+        suggestedAmount={reconciledPayment.outstanding}
         onSuccess={onPaymentRecorded}
       />
     </div>

@@ -236,29 +236,29 @@ export function StaffCalendarView({
 
   return (
     <div className="space-y-3">
-      {/* Compact Toolbar */}
-      <div className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+      {/* Compact Aligned Calendar Toolbar */}
+      <div className="rounded-md border border-slate-200 bg-white px-2.5 py-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
-          <Button size="sm" variant="secondary" icon="chevron_left" onClick={() => onChangeDate(shiftIstDate(calendarDate, -1))} />
+          <Button size="sm" variant="secondary" icon="chevron_left" aria-label="Previous day" onClick={() => onChangeDate(shiftIstDate(calendarDate, -1))} />
           <Button size="sm" variant="secondary" onClick={() => onChangeDate(formatIstDate())}>Today</Button>
-          <Button size="sm" variant="secondary" icon="chevron_right" onClick={() => onChangeDate(shiftIstDate(calendarDate, 1))} />
+          <Button size="sm" variant="secondary" icon="chevron_right" aria-label="Next day" onClick={() => onChangeDate(shiftIstDate(calendarDate, 1))} />
           <DatePicker
             aria-label="Calendar date (IST)"
             value={calendarDate}
             clearable={false}
             compact
-            className="min-w-[165px]"
+            className="min-w-[148px]"
             onChange={(val) => val && onChangeDate(val)}
           />
           <StatusBadge
-            label={dayState.isOpen ? `${fmtMin(dayState.openMin)}–${fmtMin(dayState.closeMin)} IST` : `Closed: ${dayState.reason}`}
+            label={dayState.isOpen ? `${fmtMin(dayState.openMin)}–${fmtMin(dayState.closeMin)} IST` : `Slots closed: ${dayState.reason}`}
             tone={dayState.isOpen ? 'info' : 'neutral'}
             dot
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5" role="group" aria-label="Calendar view mode">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="inline-flex h-8 items-center rounded-md border border-slate-300 bg-slate-50 p-0.5" role="group" aria-label="Calendar view mode">
             {[
               { id: 'day', label: 'Day' },
               { id: 'week', label: 'Week' },
@@ -269,8 +269,8 @@ export function StaffCalendarView({
                 type="button"
                 aria-pressed={viewMode === m.id}
                 onClick={() => setViewMode(m.id)}
-                className={`px-2.5 py-1 text-xs font-medium rounded-md transition cursor-pointer ${
-                  viewMode === m.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                className={`h-full px-2 text-xs font-medium rounded transition cursor-pointer ${
+                  viewMode === m.id ? 'bg-white text-slate-900 border border-slate-200' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 {m.label}
@@ -287,7 +287,7 @@ export function StaffCalendarView({
               { value: 'solar', label: 'Solar Cleaning' },
             ]}
             onChange={(e) => setServiceFilter(e.target.value)}
-            className="w-36"
+            className="w-[116px]"
           />
           <Select
             aria-label="Filter by staff"
@@ -300,7 +300,7 @@ export function StaffCalendarView({
               })),
             ]}
             onChange={(e) => setStaffFilter(e.target.value)}
-            className="w-40"
+            className="w-[120px]"
           />
           <Select
             aria-label="Filter by job status"
@@ -315,7 +315,7 @@ export function StaffCalendarView({
               { value: 'cancelled', label: 'Cancelled' },
             ]}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="w-36"
+            className="w-[140px]"
           />
         </div>
       </div>
@@ -355,7 +355,7 @@ export function StaffCalendarView({
 
       {/* DAY VIEW — Staff Time-Occupancy Timeline */}
       {viewMode === 'day' ? (
-        <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+        <div className="rounded-md border border-slate-200 bg-white overflow-hidden">
           {activeStaff.length === 0 ? (
             <div className="py-10 text-center text-sm text-slate-500">
               No active staff match the current service/staff filter.
@@ -393,8 +393,8 @@ export function StaffCalendarView({
                     {/* Visual Interval Timeline + Exact Ranges */}
                     <div className="flex-1 min-w-0 space-y-1.5">
                       {!dayState.isOpen ? (
-                        <div className="rounded-lg bg-slate-100 border border-slate-200 px-3 py-2 text-xs text-slate-600">
-                          Closed — {dayState.reason}
+                        <div className="rounded bg-slate-100 px-3 py-1.5 text-xs text-slate-600">
+                          One-time appointment slots closed — {dayState.reason}
                         </div>
                       ) : onLeave ? (
                         <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-800 font-medium">
@@ -600,17 +600,16 @@ export function StaffCalendarView({
       ) : null}
 
       {/* Compact Read-Only Recurring DCC Route Responsibility Strip */}
-      <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-2 flex-wrap text-indigo-950">
-          <AppIcon name="alt_route" size={16} />
-          <strong>Recurring DCC Routes ({routes.length} active):</strong>
-          <span className="text-indigo-800">
-            Managed by route assignment rather than hourly slots.
+      <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-2 flex-wrap text-slate-700">
+          <strong className="text-slate-900">Recurring DCC Routes ({routes.length} active):</strong>
+          <span className="text-slate-600">
+            Managed by route assignment in Operations &amp; Route Planning, separate from hourly appointment closures.
           </span>
         </div>
         <Link href="/routes">
           <Button size="xs" variant="secondary" icon="open_in_new">
-            Open Route Planning
+            Route Planning
           </Button>
         </Link>
       </div>
