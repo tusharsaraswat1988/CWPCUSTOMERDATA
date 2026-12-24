@@ -43,7 +43,7 @@ import {
 import {
   QuickAddVehicleModal,
   QuickLogServiceModal,
-  QuickUpdatePlanModal,
+
 } from './CustomerQuickModals';
 
 function fmtDate(val) {
@@ -106,7 +106,7 @@ export function CustomerDetailPanel({
   // Modals
   const [vehModal, setVehModal] = useState({ open: false, editing: null });
   const [logModalOpen, setLogModalOpen] = useState(false);
-  const [planModalOpen, setPlanModalOpen] = useState(false);
+
   const [locModal, setLocModal] = useState({
     open: false,
     editing: null,
@@ -210,8 +210,8 @@ export function CustomerDetailPanel({
           const rows = Array.isArray(res?.logs) ? res.logs : (Array.isArray(res) ? res : []);
           setAuditData({ loaded: true, loading: false, logs: rows, error: '' });
         })
-        .catch(() => {
-          setAuditData({ loaded: true, loading: false, logs: [], error: '' });
+        .catch((err) => {
+          setAuditData({ loaded: true, loading: false, logs: [], error: err.message || 'Unable to load audit history.' });
         });
     }
   }, [
@@ -279,10 +279,10 @@ export function CustomerDetailPanel({
   const hasAddress = addresses.length > 0;
   const totalAssets = vehicles.length + solars.length;
   const hasAsset = totalAssets > 0;
-  const hasActivePlan = activeBookings.length > 0 || activeContracts.length > 0;
+
   const canShowAssignJob = canBook && hasAddress && hasAsset;
   const canShowLogService = (canBook || canWrite) && openServiceJobs.length > 0;
-  const canShowPlanAction = (canBook || canViewContracts) && hasAddress && hasAsset;
+  const canShowPlanAction = canBook && !!onAssignJob && hasAddress && hasAsset;
   const hasSetupGap = !hasAddress || !hasAsset;
   const activeCategories = useMemo(() => {
     const set = new Set();
@@ -388,6 +388,14 @@ export function CustomerDetailPanel({
   }, [serviceJobs, bookings, auditData.logs]);
 
   const groupedPackages = groupEntitlementsByPackage(entitlementData.entitlements);
+  const purchaseSections = [
+    { key: 'dcc', title: 'Daily cleaning subscriptions', matches: (ea) => getEntitlementKindMeta(ea).key === 'dcc_daily' },
+    { key: 'wash', title: 'Car wash packages & credits', matches: (ea) => getEntitlementKindMeta(ea).key === 'wash_credit' },
+    { key: 'detail', title: 'Detailing & add-on services', matches: (ea) => ['detailing_visit','addon_credit'].includes(getEntitlementKindMeta(ea).key) },
+    { key: 'solar', title: 'Solar cleaning visits', matches: (ea) => getEntitlementKindMeta(ea).key === 'solar_visit' },
+    { key: 'other', title: 'Other purchased services', matches: (ea) => !['dcc_daily','wash_credit','detailing_visit','addon_credit','solar_visit'].includes(getEntitlementKindMeta(ea).key) },
+  ].map((section) => ({ ...section, purchases: groupedPackages.flatMap((pkg) => { const items = pkg.items.filter(section.matches); return items.length ? [{...pkg, items, key: section.key + '-' + pkg.key}] : []; }) })).filter((section) => section.purchases.length);
+
   const overdueVisits = openServiceJobs.filter(j => j.scheduled_date && safeIsoDay(j.scheduled_date) < todayIst && String(j.status).toLowerCase() !== 'in_progress');
   const unassignedVisits = openServiceJobs.filter(j => !j.assigned_staff_id && !j.assigned_staff_name && !j.staff_name && ['pending','requested','booked','scheduled'].includes(String(j.status).toLowerCase()));
   const expiringBookings = activeBookings.filter(b => b.end_date && safeIsoDay(b.end_date) >= todayIst && (Date.parse(safeIsoDay(b.end_date)) - Date.parse(todayIst)) / 86400000 <= 7);
@@ -396,7 +404,7 @@ export function CustomerDetailPanel({
     { id: 'overview', label: 'Overview', icon: 'person' },
     { id: 'assets', label: 'Assets', icon: 'directions_car', badge: totalAssets || null },
     { id: 'locations', label: 'Locations', icon: 'location_on', badge: addresses.length || null },
-    { id: 'plans', label: 'Plans', icon: 'loyalty', badge: groupedPackages.length || activeContracts.length || null },
+    { id: 'plans', label: 'Service purchases', icon: 'loyalty', badge: groupedPackages.length || null },
     { id: 'history', label: 'Bookings & visits', icon: 'history', badge: (bookings.length + serviceJobs.length) || null },
     ...(canViewFinance ? [{ id: 'financial', label: 'Financials', icon: 'account_balance_wallet' }] : []),
     { id: 'audit', label: 'Audit', icon: 'fact_check' },
@@ -550,7 +558,7 @@ export function CustomerDetailPanel({
       const res = await restRequest(`/api/v1/catalogue/entitlements/${encodeURIComponent(account.id)}/ledger`);
       setLedgerModal((p) => ({ ...p, loading: false, entries: res?.ledger || [] }));
     } catch (err) {
-      setLedgerModal((p) => ({ ...p, loading: false, error: err.message || 'Failed to load ledger.' }));
+      setLedgerModal((p) => ({ ...p, loading: false, error: err.message || 'Unable to load service usage history.' }));
     }
   };
 
@@ -733,10 +741,10 @@ export function CustomerDetailPanel({
                   size="sm"
                   variant="secondary"
                   icon="loyalty"
-                  onClick={() => setPlanModalOpen(true)}
+                  onClick={() => onAssignJob(customerSummary || customer, 'package')}
                   className="justify-center text-xs px-2.5 whitespace-nowrap"
                 >
-                  {hasActivePlan ? 'Update Plan' : 'Add Plan'}
+                  Add package
                 </Button>
               ) : null}
             </div>
@@ -766,12 +774,12 @@ export function CustomerDetailPanel({
                 <section aria-label="Management overview" className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <div className="cwp-surface rounded-lg border border-slate-200 bg-white p-4 space-y-2"><div className="flex items-center justify-between gap-2"><h3 className="text-sm font-semibold">Next service</h3><Button size="sm" variant="ghost" onClick={() => setActiveTab('history')}>Bookings & visits</Button></div>{nextScheduledJob ? <><p className="text-lg font-semibold text-slate-900">{nextScheduledJob.service_name_snapshot || nextScheduledJob.service_name || nextScheduledJob.service_type || 'Service visit'}</p><p className="text-sm text-slate-700">{fmtDate(nextScheduledJob.scheduled_date)} {nextScheduledJob.scheduled_time || ''}</p><p className="text-xs text-slate-600">Staff: {nextScheduledJob.assigned_staff_name || nextScheduledJob.staff_name || (nextScheduledJob.assigned_staff_id ? 'Assigned' : 'Not recorded')}</p></> : <p className="text-sm text-slate-600">No upcoming dated visit recorded.</p>}</div>
                   <div className="cwp-surface rounded-lg border border-slate-200 bg-white p-4 space-y-2"><h3 className="text-sm font-semibold">Attention required</h3><button type="button" className="w-full flex justify-between text-sm text-left py-1 hover:underline" onClick={() => setActiveTab('history')}><span>Open visits before today</span><strong className={overdueVisits.length ? 'text-rose-700' : 'text-slate-700'}>{overdueVisits.length}</strong></button><button type="button" className="w-full flex justify-between text-sm text-left py-1 hover:underline" onClick={() => setActiveTab('history')}><span>Visits without recorded assignee</span><strong className={unassignedVisits.length ? 'text-amber-700' : 'text-slate-700'}>{unassignedVisits.length}</strong></button><button type="button" className="w-full flex justify-between text-sm text-left py-1 hover:underline" onClick={() => setActiveTab('plans')}><span>Active bookings ending within 7 days</span><strong>{expiringBookings.length}</strong></button>{hasSetupGap && <p className="text-xs text-amber-800">Customer setup incomplete: {!hasAddress ? 'service location required' : 'asset required'}.</p>}</div>
-                  <div className="cwp-surface rounded-lg border border-slate-200 bg-white p-4 space-y-2"><div className="flex items-center justify-between"><h3 className="text-sm font-semibold">Active commitments</h3><Button size="sm" variant="ghost" onClick={() => setActiveTab('plans')}>View plans</Button></div>{activeBookings.length + activeContracts.length === 0 ? <p className="text-xs text-slate-600">No active bookings or contracts recorded.</p> : <ul className="space-y-2">{activeBookings.slice(0,4).map(b => <li key={'b'+b.id} className="flex justify-between gap-2 text-sm"><span>{b.package_name || b.service_type || 'Booking'}</span><span className="text-xs text-slate-600">{b.end_date ? fmtDate(b.end_date) : 'Active'}</span></li>)}{activeContracts.slice(0,4).map(c => <li key={'c'+c.id} className="text-sm">{c.contract_number || c.contract_type || 'Active contract'}</li>)}</ul>}</div>
+                  <div className="cwp-surface rounded-lg border border-slate-200 bg-white p-4 space-y-2"><div className="flex items-center justify-between"><h3 className="text-sm font-semibold">Active bookings & contracts</h3><Button size="sm" variant="ghost" onClick={() => setActiveTab('plans')}>Service purchases</Button></div>{activeBookings.length + activeContracts.length === 0 ? <p className="text-xs text-slate-600">No active bookings or contracts recorded.</p> : <ul className="space-y-2">{activeBookings.slice(0,4).map(b => <li key={'b'+b.id} className="flex justify-between gap-2 text-sm"><span>{b.package_name || b.service_type || 'Booking'}</span><span className="text-xs text-slate-600">{b.end_date ? fmtDate(b.end_date) : 'Active'}</span></li>)}{activeContracts.slice(0,4).map(c => <li key={'c'+c.id} className="text-sm">{c.contract_number || c.contract_type || 'Active contract'}</li>)}</ul>}</div>
                   {canViewFinance && <div className="cwp-surface rounded-lg border border-slate-200 bg-white p-4 space-y-2"><div className="flex items-center justify-between"><h3 className="text-sm font-semibold">Financial position</h3><Button size="sm" variant="ghost" onClick={() => setActiveTab('financial')}>Financials</Button></div>{financeData.loading ? <p className="text-xs">Loading balance...</p> : financeData.error || financeData.summary?.totalOutstanding == null ? <p className="text-xs text-slate-600">Balance unavailable</p> : <><p className="text-xs text-slate-600">Outstanding</p><p className="text-xl font-semibold tabular-nums">{fmtMoney(financeData.summary.totalOutstanding)}</p></>}</div>}
                 </section>
                 {/* Customer summary: one destination per entity */}
                 <section aria-label="Customer records" className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  {[{label:'Vehicles',count:vehicles.length,tab:'assets'},{label:'Solar installations',count:solars.length,tab:'assets'},{label:'Active bookings & contracts',count:activeBookings.length + activeContracts.length,tab:'plans'},{label:'Locations',count:addresses.length,tab:'locations'}].map(item => (
+                  {[{label:'Vehicles',count:vehicles.length,tab:'assets'},{label:'Solar installations',count:solars.length,tab:'assets'},{label:'Service purchases',count:groupedPackages.length,tab:'plans'},{label:'Locations',count:addresses.length,tab:'locations'}].map(item => (
                     <button key={item.label} type="button" onClick={() => setActiveTab(item.tab)} className="cwp-metric-link rounded-lg border border-slate-200 bg-white px-3 py-3 text-left hover:border-blue-400 focus-visible:outline-2 focus-visible:outline-blue-600">
                       <span className="block text-xs font-medium text-slate-600">{item.label}</span>
                       <span className="flex items-center justify-between gap-2"><strong className="text-xl font-semibold tabular-nums text-slate-900">{item.count}</strong><AppIcon name="chevron_right" size={16} /></span>
@@ -1079,6 +1087,7 @@ export function CustomerDetailPanel({
                               Vehicles here: {linkedVehicles.map((v) => v.registration_no).join(', ')}
                             </p>
                           )}
+                          {solars.some((solar) => String(solar.location_id) === String(loc.id)) && <p className="text-xs text-blue-700">Solar installations here: {solars.filter((solar) => String(solar.location_id) === String(loc.id)).length}</p>}
                           {(loc.gate_entry_instructions || loc.parking_details) && (
                             <p className="text-[11px] text-slate-500">
                               {[
@@ -1098,26 +1107,34 @@ export function CustomerDetailPanel({
             {activeTab === 'plans' && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-xs font-semibold text-slate-800">Active Plans &amp; Credits</h3>
+                  <h3 className="text-xs font-semibold text-slate-800">Service purchases &amp; subscriptions</h3>
                   {canShowPlanAction ? (
-                    <Button size="sm" variant="primary" icon="add_card" onClick={() => setPlanModalOpen(true)}>
-                      {hasActivePlan ? 'Update Plan' : 'Add Plan'}
+                    <Button size="sm" variant="primary" icon="add_card" onClick={() => onAssignJob(customerSummary || customer, 'package')}>
+                      Add package
                     </Button>
                   ) : null}
                 </div>
                 {entitlementData.loading ? (
-                  <p className="text-xs text-slate-500">Loading plans...</p>
+                  <p className="text-xs text-slate-500">Loading service purchases...</p>
+                ) : entitlementData.error ? (
+                  <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">Unable to load service purchases. <Button size="sm" variant="secondary" onClick={refreshEntitlements}>Retry</Button></div>
                 ) : groupedPackages.length === 0 && activeContracts.length === 0 ? (
                   <p className="text-xs text-slate-500 rounded-lg border border-dashed border-slate-200 p-3">
-                    No packages or active contracts issued for this customer.
+                    No service purchases or active contracts recorded. Add a package to get started.
                   </p>
                 ) : (
                   <div className="space-y-3">
-                    {groupedPackages.map((pkg) => (
+                    {purchaseSections.map((section) => (
+                      <section key={section.key} aria-label={section.title} className="space-y-2">
+                        <h4 className="text-sm font-semibold text-slate-800">{section.title} ({section.purchases.length})</h4>
+                        {section.purchases.map((pkg) => (
                       <div key={pkg.key} className="rounded-lg border border-slate-200 overflow-hidden bg-white">
                         <div className="bg-slate-50 border-b border-slate-200 px-3 py-2 flex items-center justify-between gap-2">
-                          <span className="text-xs font-bold text-slate-900 truncate">{pkg.packageName}</span>
-                          <StatusBadge label={pkg.overallStatus} tone={statusToneFor(pkg.overallStatus)} />
+                          <div className="min-w-0">
+  <p className="text-sm font-semibold text-slate-900">{pkg.packageName}</p>
+  <p className="text-xs text-slate-600">{[pkg.vehicleRegistrationNo && 'Vehicle: ' + pkg.vehicleRegistrationNo, pkg.purchasedAt && 'Purchased: ' + fmtDate(pkg.purchasedAt), pkg.validTo && 'Valid until: ' + fmtDate(pkg.validTo)].filter(Boolean).join(' | ') || 'Purchase details unavailable'}</p>
+</div>
+                          <StatusBadge label={formatActivityLabel(pkg.overallStatus)} tone={statusToneFor(pkg.overallStatus)} />
                         </div>
                         <div className="divide-y divide-slate-100">
                           {pkg.items.map((ea) => {
@@ -1129,9 +1146,9 @@ export function CustomerDetailPanel({
                             return (
                               <div key={ea.id} className="px-3 py-2.5 flex items-center justify-between gap-2 text-xs">
                                 <div className="min-w-0">
-                                  <p className="font-semibold text-slate-900 truncate">{meta.headLabel}</p>
+                                  <p className="font-medium text-slate-900">{meta.headLabel === pkg.packageName ? (meta.key === 'dcc_daily' ? 'Daily cleaning' : meta.key === 'solar_visit' ? 'Solar cleaning visits' : 'Included services') : meta.headLabel}</p>
                                   <p className="text-[11px] text-slate-600 tabular-nums">
-                                    {Number(ea.consumed_qty || 0)} / {Number(ea.purchased_qty || 0)} used · {remaining} left
+                                    {meta.key === 'dcc_daily' ? 'Recurring cleaning schedule (not prepaid wash credits)' : 'Purchased: ' + (ea.purchased_qty ?? 'Not recorded') + ' ? Used: ' + (ea.consumed_qty ?? 'Not recorded') + ' ? Available: ' + (ea.remaining_qty ?? 'Not recorded')}
                                   </p>
                                 </div>
                                 <div className="flex items-center gap-1.5 shrink-0">
@@ -1141,7 +1158,7 @@ export function CustomerDetailPanel({
                                     </Button>
                                   )}
                                   <Button size="sm" variant="ghost" onClick={() => openEntitlementLedger(ea)}>
-                                    Ledger
+                                    Usage history
                                   </Button>
                                 </div>
                               </div>
@@ -1149,7 +1166,11 @@ export function CustomerDetailPanel({
                           })}
                         </div>
                       </div>
+                        ))}
+                      </section>
                     ))}
+                    {canViewContracts && contractData.error && <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Contracts could not be refreshed. Showing available customer data.</div>}
+                    {canViewContracts && activeContracts.length > 0 && <section aria-label="Active service contracts" className="space-y-2"><h4 className="text-sm font-semibold text-slate-800">Active service contracts ({activeContracts.length})</h4>{activeContracts.map((contract) => <div key={contract.id} className="cwp-surface rounded-lg border border-slate-200 bg-white p-3 flex flex-wrap justify-between gap-3"><div className="space-y-1"><p className="font-semibold text-sm text-slate-900">{contract.package_name || contract.plan_name || contract.contract_type || 'Service contract'}</p><p className="text-xs text-slate-600">{[contract.contract_number && 'Contract: ' + contract.contract_number, contract.start_date && 'From: ' + fmtDate(contract.start_date), contract.end_date && 'Until: ' + fmtDate(contract.end_date)].filter(Boolean).join(' | ') || 'Contract dates not recorded'}</p></div><StatusBadge label="Active" tone="success" /></div>)}</section>}
                   </div>
                 )}
               </div>
@@ -1158,7 +1179,7 @@ export function CustomerDetailPanel({
             {activeTab === 'history' && (
               <div className="space-y-4 text-xs">
                 <section className="space-y-2">
-                  <h3 className="font-semibold text-slate-800">Bookings ({bookings.length})</h3>
+                  <h3 className="text-sm font-semibold text-slate-800">Customer bookings ({bookings.length})</h3>
                   {bookings.length === 0 ? (
                     <p className="text-slate-500">No bookings recorded.</p>
                   ) : (
@@ -1179,7 +1200,7 @@ export function CustomerDetailPanel({
                   )}
                 </section>
                 <section className="space-y-2">
-                  <h3 className="font-semibold text-slate-800">Service Visits ({serviceJobs.length})</h3>
+                  <h3 className="text-sm font-semibold text-slate-800">Service appointments & job history ({serviceJobs.length})</h3>
                   {serviceJobs.length === 0 ? (
                     <p className="text-slate-500">No service visits logged.</p>
                   ) : (
@@ -1216,15 +1237,15 @@ export function CustomerDetailPanel({
                     <div className="grid grid-cols-2 gap-2">
                       <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-2.5">
                         <p className="text-[10px] font-medium text-emerald-800">Confirmed Payments</p>
-                        <p className="text-base font-bold text-emerald-900 tabular-nums">{fmtMoney(financeData.summary?.confirmedPaymentsTotal)}</p>
+                        <p className="text-base font-bold text-emerald-900 tabular-nums">{financeData.summary?.confirmedPaymentsTotal == null ? 'Unavailable' : fmtMoney(financeData.summary.confirmedPaymentsTotal)}</p>
                       </div>
                       <div className="rounded-lg border border-rose-200 bg-rose-50/50 p-2.5">
                         <p className="text-[10px] font-medium text-rose-800">Outstanding</p>
-                        <p className="text-base font-bold text-rose-900 tabular-nums">{fmtMoney(financeData.summary?.totalOutstanding)}</p>
+                        <p className="text-base font-bold text-rose-900 tabular-nums">{financeData.summary?.totalOutstanding == null ? 'Unavailable' : fmtMoney(financeData.summary.totalOutstanding)}</p>
                       </div>
                     </div>
-                    <Button size="sm" variant="secondary" icon="account_balance_wallet" onClick={() => navigate('/finance')}>
-                      Open Finance Console
+                    <Button size="sm" variant="secondary" icon="account_balance_wallet" onClick={() => navigate('/finance?tab=billing&search=' + encodeURIComponent(customer.name || customer.customerName || customer.phone || ''))}>
+                      Open finance records
                     </Button>
                   </>
                 )}
@@ -1235,8 +1256,10 @@ export function CustomerDetailPanel({
               <div className="space-y-2 text-xs">
                 {auditData.loading ? (
                   <p className="text-slate-500">Loading audit events...</p>
+                ) : auditData.error ? (
+                  <div role="alert" className="text-sm text-rose-700">{auditData.error} <Button size="sm" variant="secondary" onClick={() => setAuditData((p) => ({...p, loaded: false}))}>Retry</Button></div>
                 ) : auditData.logs.length === 0 ? (
-                  <p className="text-slate-500">No audit events recorded.</p>
+                  <p className="text-slate-500">No customer account changes recorded.</p>
                 ) : (
                   auditData.logs.map((log, idx) => (
                     <div key={log.id || idx} className="rounded-lg border border-slate-200 p-2.5">
@@ -1285,17 +1308,7 @@ export function CustomerDetailPanel({
         }}
       />
 
-      <QuickUpdatePlanModal
-        open={planModalOpen}
-        customer={customer}
-        bookings={bookings}
-        contracts={contracts}
-        onClose={() => setPlanModalOpen(false)}
-        onStartNewPackage={() => onAssignJob?.(customerSummary || customer, 'package')}
-        onOpenContracts={canViewContracts ? () => setActiveTab('plans') : null}
-      />
-
-      {/* Location Modal */}
+{/* Location Modal */}
       <Dialog
         open={locModal.open}
         onClose={() => !locModal.saving && setLocModal((p) => ({ ...p, open: false }))}
@@ -1432,14 +1445,14 @@ export function CustomerDetailPanel({
       <Dialog
         open={ledgerModal.open}
         onClose={() => setLedgerModal({ open: false, account: null, loading: false, entries: [], error: '' })}
-        title="Entitlement Ledger"
+        title="Service usage history"
         size="lg"
         footer={<Button variant="secondary" onClick={() => setLedgerModal({ open: false, account: null, loading: false, entries: [], error: '' })}>Close</Button>}
       >
         {ledgerModal.loading ? (
-          <p className="text-xs text-slate-500">Loading ledger events...</p>
-        ) : ledgerModal.entries.length === 0 ? (
-          <p className="text-xs text-slate-500">No ledger events recorded.</p>
+          <p className="text-xs text-slate-500">Loading service activity...</p>
+        ) : ledgerModal.error ? (<p role="alert" className="text-sm text-red-700">{ledgerModal.error}</p>) : ledgerModal.entries.length === 0 ? (
+          <p className="text-xs text-slate-500">No service activity recorded.</p>
         ) : (
           <div className="space-y-2 text-xs">
             {ledgerModal.entries.map((entry) => (

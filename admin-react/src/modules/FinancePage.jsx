@@ -119,7 +119,7 @@ export default function FinancePage() {
   const [businessUnitId, setBusinessUnitId] = useState('all');
   const [verificationFilter, setVerificationFilter] = useState('all');
   const [search, setSearch] = useState(urlParams.search || '');
-  const [invoiceSearch, setInvoiceSearch] = useState('');
+  const [invoiceSearch, setInvoiceSearch] = useState(urlParams.search || '');
 
   useEffect(() => {
     if (urlParams.tab === 'record') {
@@ -130,6 +130,7 @@ export default function FinancePage() {
     if (urlParams.tab) setActiveTab(normalizeTab(urlParams.tab));
     if (urlParams.search !== undefined) {
       setSearch(urlParams.search);
+      if (urlParams.tab === 'billing') setInvoiceSearch(urlParams.search);
     }
   }, [urlParams.tab, urlParams.search, setLocation]);
   const [selectedPaymentId, setSelectedPaymentId] = useState(null);
