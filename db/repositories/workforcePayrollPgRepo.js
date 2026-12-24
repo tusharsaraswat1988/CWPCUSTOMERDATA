@@ -16,6 +16,7 @@ const crypto = require('crypto');
 const defaultDb = require('../index');
 const { withTransaction, createPersistenceUnavailableError } = require('./catalogueEntitlementsPgRepo');
 const { classifyAttendanceDay, resolveDefaultPolicy } = require('../../services/attendanceDayClassifier');
+const workforceScheduleResolver = require('../../services/workforceScheduleResolver');
 const operationalCalendarService = require('../../services/operationalCalendarService');
 
 function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
@@ -1014,8 +1015,8 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
 
       // Load active staff strictly scoped to the BU (exclude business_unit_id IS NULL)
       const staffRes = await client.query(
-        `SELECT s.id, s.staff_code, s.name, s.business_unit_id, s.city_id, s.employment_status, s.is_active,
-                s.shift_start_time, s.shift_end_time, s.weekly_off, s.joining_date, s.exit_date,
+        `SELECT s.id, s.staff_code, s.name, s.business_unit_id, s.city_id, s.zone_id,
+                s.employment_status, s.is_active, s.joining_date, s.exit_date,
                 s.salary_amount,
                 s.designation_id, d.role_key AS designation_role_key, sd.id AS staff_desig_id
          FROM public.staff s
@@ -1064,30 +1065,15 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
         }
         if (!cfg) continue;
 
-        const [logsRes, woRes, woSubRes, leaveRes, trainRes, ovrRes, advRes, fuelRes] = await Promise.all([
+        const [logsRes, shiftAssignments, woRange, leaveRes, trainRes, closureRes, ovrRes, advRes, fuelRes] = await Promise.all([
           client.query(
             `SELECT attendance_date, checkin_at AS check_in_at, checkout_at AS check_out_at, status, verification_status
              FROM public.staff_attendance_logs
              WHERE staff_id = $1 AND attendance_date >= $2::date AND attendance_date <= $3::date`,
             [st.id, startStr, endStr]
           ),
-          client.query(
-            `SELECT w.weekly_off_days, w.effective_from, w.effective_to,
-                    sd.start_time AS shift_start_time, sd.end_time AS shift_end_time
-             FROM public.staff_weekly_off_schedules w
-             LEFT JOIN public.shift_definitions sd ON sd.id = w.shift_id
-             WHERE w.staff_id = $1 AND w.effective_from <= $2::date AND (w.effective_to IS NULL OR w.effective_to >= $3::date)
-             ORDER BY w.effective_from DESC`,
-            [st.id, endStr, startStr]
-          ).catch(() => ({ rows: [] })),
-          client.query(
-            `SELECT original_off_date, substitute_off_date
-             FROM public.staff_weekly_off_substitutions
-             WHERE staff_id = $1
-               AND ((original_off_date >= $2::date AND original_off_date <= $3::date)
-                 OR (substitute_off_date >= $2::date AND substitute_off_date <= $3::date))`,
-            [st.id, startStr, endStr]
-          ).catch(() => ({ rows: [] })),
+          workforceScheduleResolver.loadShiftAssignmentsForRange(client, st.id, startStr, endStr).catch(() => []),
+          workforceScheduleResolver.loadWeeklyOffForRange(client, st.id, startStr, endStr),
           client.query(
             `SELECT lr.start_date, lr.end_date, COALESCE(lt.is_paid, FALSE) AS is_paid
              FROM public.leave_requests lr
@@ -1102,6 +1088,16 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
              WHERE ta.staff_id = $1 AND ta.attendance_status = 'attended'
                AND ts.training_date >= $2::date AND ts.training_date <= $3::date`,
             [st.id, startStr, endStr]
+          ).catch(() => ({ rows: [] })),
+          client.query(
+            `SELECT start_date, end_date, closure_name, is_special_working_day
+             FROM public.operational_closures
+             WHERE status = 'active'
+               AND start_date <= $2::date AND end_date >= $1::date
+               AND (business_unit_id IS NULL OR business_unit_id = $3::uuid)
+               AND (city_id IS NULL OR city_id = $4::uuid)
+               AND (zone_id IS NULL OR zone_id = $5::uuid)`,
+            [startStr, endStr, st.business_unit_id || null, st.city_id || null, st.zone_id || null]
           ).catch(() => ({ rows: [] })),
           client.query(
             `SELECT attendance_date, day_status, reason
@@ -1131,16 +1127,6 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
           if (!logsByDate.has(d)) logsByDate.set(d, []);
           logsByDate.get(d).push(l);
         }
-        const weeklyOffDays = new Set(
-          woRes.rows.flatMap((w) => (Array.isArray(w.weekly_off_days) ? w.weekly_off_days.map(Number) : []))
-        );
-        if (weeklyOffDays.size === 0 && st.weekly_off) {
-          const dayNames = { sunday: 0, sun: 0, monday: 1, mon: 1, tuesday: 2, tue: 2, wednesday: 3, wed: 3, thursday: 4, thu: 4, friday: 5, fri: 5, saturday: 6, sat: 6 };
-          const mapped = dayNames[String(st.weekly_off).trim().toLowerCase()];
-          if (mapped !== undefined) weeklyOffDays.add(mapped);
-        }
-        const substitutedOutDates = new Set(woSubRes.rows.map((s) => toYmd(s.original_off_date)));
-        const substitutedInDates = new Set(woSubRes.rows.map((s) => toYmd(s.substitute_off_date)));
         const trainingByDate = new Map(trainRes.rows.map((t) => [toYmd(t.training_date), t]));
         const overridesByDate = new Map(ovrRes.rows.map((o) => [toYmd(o.attendance_date), o]));
 
@@ -1161,35 +1147,30 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
           if (exitYmd && dStr > exitYmd) continue;
           eligibleDays += 1;
 
-          const dow = new Date(`${dStr}T00:00:00Z`).getUTCDay();
-          const isWeeklyOff = substitutedInDates.has(dStr)
-            ? true
-            : substitutedOutDates.has(dStr)
-              ? false
-              : weeklyOffDays.has(dow);
+          const woInfo = workforceScheduleResolver.resolveWeeklyOffOnDate(woRange.schedules, woRange.substitutions, dStr);
+          const isWeeklyOff = woInfo.isWeeklyOff;
           if (!isWeeklyOff) workingDayBasisCount += 1;
           const approvedLeave = leaveRes.rows.find(
             (lv) => dStr >= toYmd(lv.start_date) && dStr <= toYmd(lv.end_date)
           ) || null;
           const trainingDay = trainingByDate.get(dStr) || null;
-          const effectiveSchedule = woRes.rows.find((w) => {
-            const ef = w.effective_from ? toYmd(w.effective_from) : null;
-            const et = w.effective_to ? toYmd(w.effective_to) : null;
-            return (!ef || ef <= dStr) && (!et || et >= dStr);
-          }) || null;
-          const resolvedShiftStart = (effectiveSchedule && effectiveSchedule.shift_start_time)
-            ? String(effectiveSchedule.shift_start_time).slice(0, 5)
-            : st.shift_start_time;
-          const resolvedShiftEnd = (effectiveSchedule && effectiveSchedule.shift_end_time)
-            ? String(effectiveSchedule.shift_end_time).slice(0, 5)
-            : st.shift_end_time;
+          const activeClosure = (closureRes.rows || []).find(
+            (c) => !c.is_special_working_day && dStr >= toYmd(c.start_date) && dStr <= toYmd(c.end_date)
+          ) || null;
+          const activeShift = workforceScheduleResolver.pickShiftForDate(shiftAssignments, dStr);
           const cls = classifyAttendanceDay({
             dateStr: dStr,
             punches: logsByDate.get(dStr) || [],
-            shiftStart: resolvedShiftStart,
-            shiftEnd: resolvedShiftEnd,
+            shiftStart: activeShift ? activeShift.startTime : null,
+            shiftEnd: activeShift ? activeShift.endTime : null,
+            isOvernight: Boolean(activeShift?.isOvernight),
+            breakMinutes: activeShift ? activeShift.breakDurationMinutes : 0,
+            graceLateMinutes: activeShift ? activeShift.graceLateMinutes : 0,
+            earlyDepartureMinutes: activeShift ? activeShift.earlyDepartureMinutes : 0,
             policy,
             isWeeklyOff,
+            isHoliday: Boolean(activeClosure),
+            holidayName: activeClosure ? activeClosure.closure_name : null,
             approvedLeave,
             trainingDay,
             adminOverride: overridesByDate.get(dStr) || null,

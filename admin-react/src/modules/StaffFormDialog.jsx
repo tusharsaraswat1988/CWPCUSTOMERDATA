@@ -14,17 +14,6 @@ import {
 } from '../components/ui';
 import { KycFileDropBox } from './StaffKycPanel';
 
-const WEEKLY_OFF_OPTIONS = [
-  { value: '', label: 'No fixed weekly off' },
-  { value: 'Sunday', label: 'Sunday' },
-  { value: 'Monday', label: 'Monday' },
-  { value: 'Tuesday', label: 'Tuesday' },
-  { value: 'Wednesday', label: 'Wednesday' },
-  { value: 'Thursday', label: 'Thursday' },
-  { value: 'Friday', label: 'Friday' },
-  { value: 'Saturday', label: 'Saturday' },
-];
-
 const EMPLOYMENT_TYPE_OPTIONS = [
   { value: 'full_time', label: 'Full Time' },
   { value: 'part_time', label: 'Part Time' },
@@ -67,9 +56,6 @@ function buildInitialForm(staff) {
       reportsToId: '',
       teamName: '',
       employmentType: 'full_time',
-      weeklyOff: '',
-      shiftStartTime: '',
-      shiftEndTime: '',
       salary: '',
       aadharNumber: '',
       panNumber: '',
@@ -105,9 +91,6 @@ function buildInitialForm(staff) {
     reportsToId: staff.reportsToId || '',
     teamName: staff.teamName || '',
     employmentType: staff.employmentType || 'full_time',
-    weeklyOff: staff.weeklyOff || '',
-    shiftStartTime: staff.shiftStartTime || '',
-    shiftEndTime: staff.shiftEndTime || '',
     salary: staff.salary !== undefined && staff.salary !== null && staff.salary !== '' ? String(staff.salary) : '',
     aadharNumber: '',
     panNumber: '',
@@ -297,9 +280,6 @@ export default function StaffFormDialog({
         businessUnitId: form.businessUnitId || null,
         cityId: form.cityId || null,
         zoneId: form.zoneId || null,
-        weeklyOff: form.weeklyOff || null,
-        shiftStartTime: form.shiftStartTime || null,
-        shiftEndTime: form.shiftEndTime || null,
         salary_amount: form.salary.trim() === '' ? null : Number(form.salary),
         can_dcc: isSupervisor ? false : Boolean(form.can_dcc),
         can_car_wash: isSupervisor ? false : Boolean(form.can_car_wash),
@@ -652,24 +632,6 @@ export default function StaffFormDialog({
                 options={EMPLOYMENT_TYPE_OPTIONS}
                 onChange={(e) => updateField('employmentType', e.target.value)}
               />
-              <Select
-                label="Weekly Off"
-                value={form.weeklyOff}
-                options={WEEKLY_OFF_OPTIONS}
-                onChange={(e) => updateField('weeklyOff', e.target.value)}
-              />
-              <Input
-                label="Shift Start (IST)"
-                type="time"
-                value={form.shiftStartTime}
-                onChange={(e) => updateField('shiftStartTime', e.target.value)}
-              />
-              <Input
-                label="Shift End (IST)"
-                type="time"
-                value={form.shiftEndTime}
-                onChange={(e) => updateField('shiftEndTime', e.target.value)}
-              />
               <Input
                 label="Current Monthly Salary (₹)"
                 type="number"
@@ -680,6 +642,9 @@ export default function StaffFormDialog({
                 error={errors.salary}
                 onChange={(e) => updateField('salary', e.target.value)}
               />
+            </div>
+            <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-900">
+              <strong>Shifts &amp; Weekly Offs:</strong> Effective-dated shifts (permanent &amp; temporary) and weekly-off schedules are managed from <strong>Staff Profile</strong> or <strong>Workforce → Shifts &amp; Schedule</strong>.
             </div>
 
             <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 space-y-3">
@@ -779,7 +744,7 @@ export default function StaffFormDialog({
               <div><span className="text-slate-500">Business Unit:</span> <strong className="text-slate-900">{buLabel}</strong></div>
               <div><span className="text-slate-500">City / Zone:</span> <strong className="text-slate-900">{cityLabel} / {zoneLabel}</strong></div>
               <div><span className="text-slate-500">Supervisor:</span> <strong className="text-slate-900">{supLabel}</strong></div>
-              <div><span className="text-slate-500">Employment:</span> <strong className="text-slate-900">{form.employmentType} · {form.weeklyOff || 'No weekly off'}</strong></div>
+              <div><span className="text-slate-500">Employment:</span> <strong className="text-slate-900">{form.employmentType}</strong></div>
               <div><span className="text-slate-500">Current Salary:</span> <strong className="text-slate-900">{form.salary.trim() ? `₹${Number(form.salary).toLocaleString('en-IN')}/mo` : 'Not set'}</strong></div>
               <div className="sm:col-span-2">
                 <span className="text-slate-500">Capabilities:</span>{' '}

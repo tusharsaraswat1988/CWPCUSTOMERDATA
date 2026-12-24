@@ -46,31 +46,24 @@ function formatMinutesHHMM(totalMinutes) {
   return `${hh}:${mm}`;
 }
 
-function parseWeeklyOffDays(schedule = null, staff = null) {
+function parseWeeklyOffDays(schedule = null) {
   if (schedule && Array.isArray(schedule.weekly_off_days) && schedule.weekly_off_days.length > 0) {
     return schedule.weekly_off_days.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6);
   }
   if (schedule && Array.isArray(schedule.weeklyOffDays) && schedule.weeklyOffDays.length > 0) {
     return schedule.weeklyOffDays.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6);
   }
-  const raw = (staff && (staff.weekly_off || staff.weeklyOff)) || '';
-  if (!raw) return [];
-  const days = [];
-  for (const part of String(raw).split(',')) {
-    const idx = DAY_NAME_TO_DOW[part.trim().toLowerCase()];
-    if (idx !== undefined) days.push(idx);
-  }
-  return days;
+  return [];
 }
 
 /**
  * Resolves shift start/end in minutes relative to shift operational date.
  * Handles cross-midnight shifts (e.g. 22:00 -> 06:00 => endMin = 1800).
- * Never invents missing start/end times.
+ * Never invents missing start/end times or falls back to legacy staff columns.
  */
-function resolveShiftWindow(schedule = null, staff = null) {
-  const rawStart = schedule?.start_time || schedule?.startTime || staff?.shift_start_time || staff?.shiftStartTime || null;
-  const rawEnd = schedule?.end_time || schedule?.endTime || staff?.shift_end_time || staff?.shiftEndTime || null;
+function resolveShiftWindow(schedule = null) {
+  const rawStart = schedule?.start_time || schedule?.startTime || null;
+  const rawEnd = schedule?.end_time || schedule?.endTime || null;
   if (!rawStart || !rawEnd) {
     return { configured: false, reason: 'shift_unconfigured' };
   }

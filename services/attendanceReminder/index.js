@@ -12,6 +12,7 @@ const defaultStaffPushService = require('../staffPushService');
 const defaultRealtimeEventService = require('../realtimeEventService');
 const defaultJobRunnerService = require('../jobRunnerService');
 const operationalCalendarService = require('../operationalCalendarService');
+const workforceScheduleResolver = require('../workforceScheduleResolver');
 const staffAttendanceRepo = require('../../db/repositories/staffAttendanceRepo');
 const { createInMemoryReminderStore } = require('./attendanceReminderState');
 const engine = require('./attendanceReminderEngine');
@@ -24,8 +25,7 @@ function createPgReminderDataProvider({ db = defaultDb } = {}) {
     if (!clean) return null;
     const res = await db.query(
       `SELECT id, staff_code, name, is_active, status, employment_status,
-              business_unit_id, city_id, zone_id,
-              weekly_off, shift_start_time, shift_end_time
+              business_unit_id, city_id, zone_id
        FROM public.staff
        WHERE id::text = $1 OR UPPER(staff_code) = UPPER($1)
        LIMIT 1`,
@@ -43,33 +43,16 @@ function createPgReminderDataProvider({ db = defaultDb } = {}) {
 
     const opDate = operationalDate || operationalCalendarService.formatIstDate(now instanceof Date ? now : new Date(now));
 
-    const [attendance, schedRes, leaveRes, subRes, closuresRes, opCfgRes] = await Promise.all([
+    const [attendance, resolvedShift, woRange, leaveRes, closuresRes, opCfgRes] = await Promise.all([
       staffAttendanceRepo.getTodayStatus(staff.id, opDate).catch(() => null),
-      db.query(
-        `SELECT w.shift_id, w.weekly_off_days, s.start_time, s.end_time,
-                s.grace_late_minutes, s.early_departure_minutes, s.half_day_hours, s.full_day_hours
-         FROM public.staff_weekly_off_schedules w
-         LEFT JOIN public.shift_definitions s ON s.id = w.shift_id
-         WHERE w.staff_id = $1::uuid
-           AND w.effective_from <= $2::date
-           AND (w.effective_to IS NULL OR w.effective_to >= $2::date)
-         ORDER BY w.effective_from DESC
-         LIMIT 1`,
-        [staff.id, opDate]
-      ).catch(() => ({ rows: [] })),
+      workforceScheduleResolver.resolveEffectiveShiftAssignment(db, staff.id, opDate).catch(() => null),
+      workforceScheduleResolver.loadWeeklyOffForRange(db, staff.id, opDate, opDate).catch(() => ({ schedules: [], substitutions: [] })),
       db.query(
         `SELECT id, leave_type_code, status
          FROM public.leave_requests
          WHERE staff_id = $1::uuid AND status = 'approved'
            AND start_date <= $2::date AND end_date >= $2::date
          LIMIT 1`,
-        [staff.id, opDate]
-      ).catch(() => ({ rows: [] })),
-      db.query(
-        `SELECT original_off_date, substitute_off_date
-         FROM public.staff_weekly_off_substitutions
-         WHERE staff_id = $1::uuid
-           AND (original_off_date = $2::date OR substitute_off_date = $2::date)`,
         [staff.id, opDate]
       ).catch(() => ({ rows: [] })),
       db.query(
@@ -90,16 +73,25 @@ function createPgReminderDataProvider({ db = defaultDb } = {}) {
       ).catch(() => ({ rows: [] })),
     ]);
 
-    const schedRow = schedRes.rows[0] || null;
-    const schedule = schedRow
-      ? { ...schedRow, source: schedRow.start_time && schedRow.end_time ? 'shift_definition' : 'unconfigured' }
-      : null;
+    const woToday = workforceScheduleResolver.resolveWeeklyOffOnDate(woRange.schedules, woRange.substitutions, opDate);
+    const schedule = resolvedShift
+      ? {
+          shift_id: resolvedShift.shiftId,
+          start_time: resolvedShift.startTime,
+          end_time: resolvedShift.endTime,
+          grace_late_minutes: resolvedShift.graceLateMinutes,
+          early_departure_minutes: resolvedShift.earlyDepartureMinutes,
+          half_day_hours: resolvedShift.halfDayHours,
+          full_day_hours: resolvedShift.fullDayHours,
+          is_overnight: resolvedShift.isOvernight,
+          weekly_off_days: woToday.schedule ? woToday.schedule.weeklyOffDays : [],
+          source: 'shift_assignment',
+        }
+      : (woToday.schedule ? { weekly_off_days: woToday.schedule.weeklyOffDays, source: 'unconfigured' } : null);
 
-    const subRows = subRes.rows || [];
-    const formatDate = (v) => (v instanceof Date ? operationalCalendarService.formatIstDate(v) : String(v || '').slice(0, 10));
     const weeklyOffSubstitution = {
-      isOriginalOffSubstituted: subRows.some((r) => formatDate(r.original_off_date) === opDate),
-      isSubstituteOff: subRows.some((r) => formatDate(r.substitute_off_date) === opDate),
+      isOriginalOffSubstituted: woToday.isSubstitutedToWorkingDay,
+      isSubstituteOff: woToday.isSubstitutedToWeeklyOff,
     };
 
     return {

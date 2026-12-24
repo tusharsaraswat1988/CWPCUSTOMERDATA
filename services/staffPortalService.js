@@ -351,6 +351,23 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
     }
   }
 
+  const workforceScheduleResolver = require('./workforceScheduleResolver');
+  const db = require('../db');
+  const todayIst = getIstTodayDateString();
+  let authShift = null;
+  let authWo = null;
+  try {
+    if (db && typeof db.isConfigured === 'function' && db.isConfigured()) {
+      authShift = await workforceScheduleResolver.resolveEffectiveShiftAssignment(db, staff.id, todayIst);
+      const woData = await workforceScheduleResolver.loadWeeklyOffForRange(db, staff.id, todayIst, todayIst);
+      authWo = workforceScheduleResolver.resolveWeeklyOffOnDate(woData.schedules, woData.substitutions, todayIst);
+    }
+  } catch (_) {}
+
+  const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const activeWoDays = authWo?.schedule?.weeklyOffDays || [];
+  const weeklyOffLabel = activeWoDays.map((d) => DAY_NAMES[Number(d)]).filter(Boolean).join(', ');
+
   const responsePayload = {
     staffId: staff.staff_code,
     staffName: staff.name,
@@ -360,9 +377,16 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
     photoUrl: staff.photo_url || '',
     email: staff.email || '',
     dateOfJoining: staff.date_of_joining ? (staff.date_of_joining.toISOString ? staff.date_of_joining.toISOString().split('T')[0] : String(staff.date_of_joining).split('T')[0]) : '',
-    weeklyOff: staff.weekly_off || '',
-    shiftStartTime: staff.shift_start_time ? String(staff.shift_start_time).slice(0, 5) : '',
-    shiftEndTime: staff.shift_end_time ? String(staff.shift_end_time).slice(0, 5) : '',
+    shiftConfigured: Boolean(authShift),
+    shiftStatus: authShift ? 'CONFIGURED' : 'SHIFT_NOT_CONFIGURED',
+    shiftName: authShift ? authShift.shiftName : null,
+    shiftAssignmentType: authShift ? authShift.assignmentType : null,
+    shiftStartTime: authShift ? authShift.startTime : '',
+    shiftEndTime: authShift ? authShift.endTime : '',
+    isOvernightShift: Boolean(authShift?.isOvernight),
+    weeklyOff: weeklyOffLabel,
+    weeklyOffDays: activeWoDays,
+    isWeeklyOffToday: Boolean(authWo?.isWeeklyOff),
     // Salary amounts are strictly excluded from the staff app (D-18)
     aadharNumber: mediaSecurityService.maskTail(staff.aadhar_number || '', 4),
     panNumber: mediaSecurityService.maskTail(staff.pan_number || '', 4),

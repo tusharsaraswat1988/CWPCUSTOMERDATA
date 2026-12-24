@@ -17,7 +17,7 @@ export default function WorkforceRosterTrainingTab({ staffList = [] }) {
   });
   const businessUnits = buQuery.data?.businessUnits || buQuery.data?.items || [];
 
-  const [rosterForm, setRosterForm] = useState({ staffId: '', day: '0', effectiveFrom: '' });
+  const [rosterForm, setRosterForm] = useState({ staffId: '', day: '0', effectiveFrom: '', reason: '' });
   const [subForm, setSubForm] = useState({ staffId: '', originalOffDate: '', substituteOffDate: '', reason: '' });
   const [trainForm, setTrainForm] = useState({
     businessUnitId: '',
@@ -47,6 +47,7 @@ export default function WorkforceRosterTrainingTab({ staffList = [] }) {
           staffId: rosterForm.staffId,
           weeklyOffDays: [Number(rosterForm.day)],
           effectiveFrom: rosterForm.effectiveFrom,
+          reason: rosterForm.reason || null,
         },
       }),
     onSuccess: () => {
@@ -137,6 +138,14 @@ export default function WorkforceRosterTrainingTab({ staffList = [] }) {
             aria-label="Roster Effective From"
             value={rosterForm.effectiveFrom}
             onChange={(e) => setRosterForm((f) => ({ ...f, effectiveFrom: e.target.value }))}
+            className="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+          />
+          <input
+            type="text"
+            aria-label="Weekly Off Reason"
+            placeholder="Reason (optional)"
+            value={rosterForm.reason}
+            onChange={(e) => setRosterForm((f) => ({ ...f, reason: e.target.value }))}
             className="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
           />
           <Button

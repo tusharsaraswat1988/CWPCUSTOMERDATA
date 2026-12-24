@@ -1068,8 +1068,9 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
   if (method === 'GET' && subPath === '/shifts') {
     const businessUnitId = query && query.get('businessUnitId');
     const cityId = query && query.get('cityId');
+    const includeInactive = query && query.get('includeInactive') === 'true';
     if (usePg) {
-      const shifts = await wfPg.listShifts({ scope, businessUnitId, cityId });
+      const shifts = await wfPg.listShifts({ scope, businessUnitId, cityId, includeInactive });
       return sendSuccess(res, { shifts, persistenceMode: 'postgresql' });
     }
     return sendSuccess(res, { shifts: [] });
@@ -1078,11 +1079,56 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
   if (method === 'POST' && subPath === '/shifts') {
     const body = await readJsonBody(req);
     if (usePg) {
-      const shift = await wfPg.createShift({ ...body, scope });
+      const shift = await wfPg.createShift({ ...body, actor: actorName, scope });
       return sendSuccess(res, { shift, persistenceMode: 'postgresql' }, 201);
     }
     const shift = att.createShift({ ...body, scope });
     return sendSuccess(res, { shift }, 201);
+  }
+
+  if ((method === 'PATCH' || method === 'PUT') && subPath.startsWith('/shifts/')) {
+    const shiftId = decodeURIComponent(subPath.slice('/shifts/'.length));
+    const body = await readJsonBody(req);
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const shift = await wfPg.updateShift({ ...body, shiftId, actor: actorName, scope });
+    return sendSuccess(res, { shift, persistenceMode: 'postgresql' });
+  }
+
+  if (method === 'GET' && subPath === '/shift-assignments') {
+    orgScopeService.assertPermission(scope, 'workforce.staff.read');
+    if (!usePg) return sendSuccess(res, { assignments: [] });
+    const assignments = await wfPg.listStaffShiftAssignments({
+      staffId: query && query.get('staffId'),
+      businessUnitId: query && query.get('businessUnitId'),
+      includeInactive: query && query.get('includeInactive') === 'true',
+      scope,
+    });
+    return sendSuccess(res, { assignments, persistenceMode: 'postgresql' });
+  }
+
+  if (method === 'POST' && subPath === '/shift-assignments') {
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const assignment = await wfPg.assignStaffShift({ ...body, actor: actorName, scope });
+    return sendSuccess(res, { assignment, persistenceMode: 'postgresql' }, 201);
+  }
+
+  if (method === 'POST' && subPath.startsWith('/shift-assignments/') && subPath.endsWith('/deactivate')) {
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const assignmentId = decodeURIComponent(subPath.slice('/shift-assignments/'.length, -'/deactivate'.length));
+    const body = await readJsonBody(req);
+    const assignment = await wfPg.deactivateShiftAssignment({ assignmentId, reason: body.reason, actor: actorName, scope });
+    return sendSuccess(res, { assignment, persistenceMode: 'postgresql' });
+  }
+
+  if (method === 'GET' && subPath === '/shift-assignments/audit') {
+    orgScopeService.assertPermission(scope, 'workforce.staff.read');
+    if (!usePg) return sendSuccess(res, { events: [] });
+    const events = await wfPg.listShiftAssignmentAudit({
+      staffId: query && query.get('staffId'),
+      scope,
+    });
+    return sendSuccess(res, { events, persistenceMode: 'postgresql' });
   }
 
   if (method === 'POST' && subPath === '/attendance/override') {
@@ -1315,18 +1361,25 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
 
     const ins = await db.query(
       `INSERT INTO public.staff_weekly_off_schedules (
-         staff_id, shift_id, weekly_off_days, effective_from, effective_to, created_by
-       ) VALUES ($1, $2, $3::int[], $4::date, $5::date, $6)
+         staff_id, shift_id, weekly_off_days, effective_from, effective_to, reason, created_by
+       ) VALUES ($1, NULL, $2::int[], $3::date, $4::date, $5, $6)
        RETURNING *`,
       [
         body.staffId,
-        body.shiftId || null,
         body.weeklyOffDays.map(Number),
         String(body.effectiveFrom).slice(0, 10),
         body.effectiveTo ? String(body.effectiveTo).slice(0, 10) : null,
+        body.reason ? String(body.reason).trim() : null,
         actorName
       ]
     );
+    try {
+      await db.query(
+        `INSERT INTO public.audit_logs (entity_type, entity_id, action, changed_by, after_state)
+         VALUES ('staff_weekly_off', $1, 'create', $2, $3::jsonb)`,
+        [ins.rows[0].id, actorName, JSON.stringify(ins.rows[0])]
+      );
+    } catch (_) {}
     return sendSuccess(res, { schedule: ins.rows[0] }, 201);
   }
 

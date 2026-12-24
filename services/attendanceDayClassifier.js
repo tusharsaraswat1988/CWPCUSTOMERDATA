@@ -74,8 +74,14 @@ function classifyAttendanceDay({
   punches = [],
   shiftStart = null,
   shiftEnd = null,
+  isOvernight = false,
+  breakMinutes = 0,
+  graceLateMinutes = 0,
+  earlyDepartureMinutes = 0,
   policy = {},
   isWeeklyOff = false,
+  isHoliday = false,
+  holidayName = null,
   approvedLeave = null,
   trainingDay = null,
   adminOverride = null,
@@ -83,8 +89,12 @@ function classifyAttendanceDay({
   const cfg = resolveDefaultPolicy(policy);
 
   const shiftStartMin = parseTimeToMinutes(shiftStart);
-  const shiftEndMin = parseTimeToMinutes(shiftEnd);
+  const rawShiftEndMin = parseTimeToMinutes(shiftEnd);
+  const shiftEndMin = (shiftStartMin !== null && rawShiftEndMin !== null && rawShiftEndMin <= shiftStartMin && isOvernight)
+    ? rawShiftEndMin + 1440
+    : rawShiftEndMin;
   const hasValidShift = shiftStartMin !== null && shiftEndMin !== null && shiftEndMin > shiftStartMin;
+  const breakMins = Math.max(0, Number(breakMinutes || 0));
 
   // 1. Admin Override (legacy staff_attendance_day_overrides) takes precedence ONLY when shift is configured (OD-ATT-02)
   if (adminOverride && ['full', 'half', 'absent'].includes(adminOverride.day_status || adminOverride.dayStatus)) {
@@ -128,6 +138,32 @@ function classifyAttendanceDay({
       workedMinutes: 0,
       scheduledMinutes: 0,
       shortfallMinutes: 0,
+      overtimeMinutes: 0,
+      lateMinutes: 0,
+      earlyDepartureMinutes: 0,
+      isLate: false,
+      isEarlyDeparture: false,
+      flaggedForAdmin: false,
+      overridden: false,
+    };
+  }
+
+  // 2b. Holiday / operational closure
+  if (isHoliday) {
+    return {
+      dateStr,
+      dayStatus: 'holiday',
+      holidayName: holidayName || null,
+      payableFraction: cfg.weeklyOffPaid ? 1.0 : 0.0,
+      rawWorkedMinutes: 0,
+      workedMinutes: 0,
+      scheduledMinutes: 0,
+      shortfallMinutes: 0,
+      overtimeMinutes: 0,
+      lateMinutes: 0,
+      earlyDepartureMinutes: 0,
+      isLate: false,
+      isEarlyDeparture: false,
       flaggedForAdmin: false,
       overridden: false,
     };
@@ -218,7 +254,10 @@ function classifyAttendanceDay({
       }
     }
     const ci = toIstMinutesOnDate(p.check_in_at || p.checkInAt || p.in, dateStr);
-    const co = toIstMinutesOnDate(p.check_out_at || p.checkOutAt || p.out, dateStr);
+    let co = toIstMinutesOnDate(p.check_out_at || p.checkOutAt || p.out, dateStr);
+    if (co !== null && isOvernight && shiftStartMin !== null && co < shiftStartMin && typeof (p.check_out_at || p.checkOutAt || p.out) === 'string' && /^\d{1,2}:\d{2}/.test(String(p.check_out_at || p.checkOutAt || p.out).trim())) {
+      co += 1440;
+    }
     if (ci !== null) ins.push(ci);
     if (co !== null) outs.push(co);
   }
@@ -324,10 +363,16 @@ function classifyAttendanceDay({
 
   const clippedIn = Math.max(firstIn, shiftStartMin);
   const clippedOut = Math.min(lastOut, shiftEndMin);
-  const rawWorkedMinutes = Math.max(0, clippedOut - clippedIn);
+  const actualSpanMinutes = Math.max(0, lastOut - firstIn);
+  const rawWorkedMinutes = Math.max(0, (clippedOut - clippedIn) - breakMins);
   const workedMinutes = roundToBlocks(rawWorkedMinutes, cfg.blockMinutes, cfg.roundingMode);
-  const scheduledMinutes = shiftEndMin - shiftStartMin;
+  const scheduledMinutes = Math.max(1, (shiftEndMin - shiftStartMin) - breakMins);
   const shortfallMinutes = Math.max(0, scheduledMinutes - workedMinutes);
+  const overtimeMinutes = Math.max(0, (actualSpanMinutes - breakMins) - scheduledMinutes);
+  const lateThreshold = shiftStartMin + Math.max(0, Number(graceLateMinutes || 0));
+  const lateMinutes = firstIn > lateThreshold ? (firstIn - shiftStartMin) : 0;
+  const earlyDepThreshold = shiftEndMin - Math.max(0, Number(earlyDepartureMinutes || 0));
+  const earlyDepMins = lastOut < earlyDepThreshold ? (shiftEndMin - lastOut) : 0;
 
   if (cfg.hourlyProration) {
     const frac = round4(Math.min(1, workedMinutes / scheduledMinutes));
@@ -337,9 +382,16 @@ function classifyAttendanceDay({
       dayStatus: st,
       payableFraction: frac,
       rawWorkedMinutes,
+      actualSpanMinutes,
+      breakDeductedMinutes: breakMins,
       workedMinutes,
       scheduledMinutes,
       shortfallMinutes,
+      overtimeMinutes,
+      lateMinutes,
+      earlyDepartureMinutes: earlyDepMins,
+      isLate: lateMinutes > 0,
+      isEarlyDeparture: earlyDepMins > 0,
       flaggedForAdmin: false,
       overridden: false,
     };
@@ -363,9 +415,16 @@ function classifyAttendanceDay({
     dayStatus,
     payableFraction,
     rawWorkedMinutes,
+    actualSpanMinutes,
+    breakDeductedMinutes: breakMins,
     workedMinutes,
     scheduledMinutes,
     shortfallMinutes,
+    overtimeMinutes,
+    lateMinutes,
+    earlyDepartureMinutes: earlyDepMins,
+    isLate: lateMinutes > 0,
+    isEarlyDeparture: earlyDepMins > 0,
     flaggedForAdmin: false,
     overridden: false,
   };

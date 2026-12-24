@@ -43,8 +43,6 @@ function normalizeStaffRow(row) {
     emergency_contact_name: row.emergency_contact_name || null,
     emergency_contact_phone: row.emergency_contact_phone || null,
     emergency_contact_relation: row.emergency_contact_relation || null,
-    shift_start_time: row.shift_start_time ? String(row.shift_start_time).slice(0, 5) : null,
-    shift_end_time: row.shift_end_time ? String(row.shift_end_time).slice(0, 5) : null,
     capabilities: {
       dcc: Boolean(row.can_dcc),
       car_wash: Boolean(row.can_car_wash),
@@ -150,8 +148,6 @@ async function createStaff({
   status,
   isActive,
   photoUrl = null,
-  weeklyOff = null,
-  weekly_off = null,
   salaryAmount = null,
   salary = null,
   joiningDate = null,
@@ -180,10 +176,6 @@ async function createStaff({
   emergency_contact_phone,
   emergencyContactRelation = null,
   emergency_contact_relation,
-  shiftStartTime = null,
-  shift_start_time,
-  shiftEndTime = null,
-  shift_end_time,
   aadharNumber = undefined,
   aadhar_number,
   panNumber = undefined,
@@ -208,7 +200,6 @@ async function createStaff({
     ? Number(salaryAmount)
     : (salary !== undefined && salary !== null && salary !== '' ? Number(salary) : null);
   const effJoining = joiningDate || dateOfJoining || null;
-  const effWeeklyOff = weeklyOff !== undefined ? weeklyOff : weekly_off;
   const effDocs = (documents && typeof documents === 'object') ? documents : {};
   const effDesignationId = String((designation_id !== undefined ? designation_id : designationId) || 'cleaner').trim().toLowerCase() || 'cleaner';
   const effReportsToId = (reports_to_id !== undefined ? reports_to_id : reportsToId) || null;
@@ -228,10 +219,6 @@ async function createStaff({
   const effEmgPhone = rawEmgPhone ? String(rawEmgPhone).trim() : null;
   const rawEmgRel = emergency_contact_relation !== undefined ? emergency_contact_relation : emergencyContactRelation;
   const effEmgRel = rawEmgRel ? String(rawEmgRel).trim() : null;
-  const rawShiftStart = shift_start_time !== undefined ? shift_start_time : shiftStartTime;
-  const effShiftStart = rawShiftStart ? String(rawShiftStart).trim().slice(0, 5) : null;
-  const rawShiftEnd = shift_end_time !== undefined ? shift_end_time : shiftEndTime;
-  const effShiftEnd = rawShiftEnd ? String(rawShiftEnd).trim().slice(0, 5) : null;
   const rawAadhar = aadhar_number !== undefined ? aadhar_number : aadharNumber;
   const effAadhar = rawAadhar ? String(rawAadhar).trim() : null;
   const rawPan = pan_number !== undefined ? pan_number : panNumber;
@@ -242,12 +229,12 @@ async function createStaff({
   const res = await runner.query(
     `INSERT INTO public.staff (
        staff_code, name, phone, can_dcc, can_car_wash, can_solar, can_detailing,
-       status, is_active, photo_url, weekly_off, salary_amount, joining_date, address, documents,
+       status, is_active, photo_url, salary_amount, joining_date, address, documents,
        designation_id, reports_to_id, team_name,
        business_unit_id, city_id, zone_id, employment_type, employment_status,
        emergency_contact_name, emergency_contact_phone, emergency_contact_relation,
-       shift_start_time, shift_end_time, aadhar_number, pan_number, driving_license_number
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27::time, $28::time, $29, $30, $31)
+       aadhar_number, pan_number, driving_license_number
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
      RETURNING *`,
     [
       code,
@@ -260,7 +247,6 @@ async function createStaff({
       effStatus,
       effStatus === 'Active',
       photoUrl ? String(photoUrl).trim() : null,
-      effWeeklyOff ? String(effWeeklyOff).trim() : null,
       effSalary,
       effJoining,
       address ? String(address).trim() : null,
@@ -276,8 +262,6 @@ async function createStaff({
       effEmgName,
       effEmgPhone,
       effEmgRel,
-      effShiftStart,
-      effShiftEnd,
       effAadhar,
       effPan,
       effDl
@@ -306,8 +290,6 @@ async function updateStaff(id, updateData = {}, client = null) {
     status,
     isActive,
     photoUrl,
-    weeklyOff,
-    weekly_off,
     salaryAmount,
     salary,
     joiningDate,
@@ -327,10 +309,6 @@ async function updateStaff(id, updateData = {}, client = null) {
     city_id,
     zoneId,
     zone_id,
-    shiftStartTime,
-    shift_start_time,
-    shiftEndTime,
-    shift_end_time,
     employmentType,
     employment_type,
     employmentStatus,
@@ -387,11 +365,6 @@ async function updateStaff(id, updateData = {}, client = null) {
   if (photoUrl !== undefined) {
     params.push(photoUrl ? String(photoUrl).trim() : null);
     updates.push(`photo_url = $${params.length}`);
-  }
-  const effWeeklyOff = weeklyOff !== undefined ? weeklyOff : weekly_off;
-  if (effWeeklyOff !== undefined) {
-    params.push(effWeeklyOff ? String(effWeeklyOff).trim() : null);
-    updates.push(`weekly_off = $${params.length}`);
   }
   const effSalary = salaryAmount !== undefined ? salaryAmount : salary;
   if (effSalary !== undefined) {
@@ -466,16 +439,6 @@ async function updateStaff(id, updateData = {}, client = null) {
   if (effEmgRel !== undefined) {
     params.push(effEmgRel ? String(effEmgRel).trim() : null);
     updates.push(`emergency_contact_relation = $${params.length}`);
-  }
-  const effShiftStart = shift_start_time !== undefined ? shift_start_time : shiftStartTime;
-  if (effShiftStart !== undefined) {
-    params.push(effShiftStart ? String(effShiftStart).trim().slice(0, 5) : null);
-    updates.push(`shift_start_time = $${params.length}::time`);
-  }
-  const effShiftEnd = shift_end_time !== undefined ? shift_end_time : shiftEndTime;
-  if (effShiftEnd !== undefined) {
-    params.push(effShiftEnd ? String(effShiftEnd).trim().slice(0, 5) : null);
-    updates.push(`shift_end_time = $${params.length}::time`);
   }
   const effAadhar = aadhar_number !== undefined ? aadhar_number : aadharNumber;
   if (effAadhar !== undefined) {

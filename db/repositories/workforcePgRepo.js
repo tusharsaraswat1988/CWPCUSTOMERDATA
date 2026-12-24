@@ -17,6 +17,7 @@
 const defaultDb = require('../index');
 const orgScopeService = require('../../services/orgScopeService');
 const operationalCalendarService = require('../../services/operationalCalendarService');
+const workforceScheduleResolver = require('../../services/workforceScheduleResolver');
 const mediaSecurityService = require('../../services/mediaSecurityService');
 const staffAttendanceRepo = require('./staffAttendanceRepo');
 const { createGeofencePgRepo } = require('./geofencePgRepo');
@@ -565,9 +566,6 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
         reportsToName: supervisor ? supervisor.name : '',
         reportsToCode: supervisor ? supervisor.staff_code : '',
         dateOfJoining: base.joiningDate || '',
-        weeklyOff: r.weekly_off || '',
-        shiftStartTime: r.shift_start_time ? String(r.shift_start_time).slice(0, 5) : '',
-        shiftEndTime: r.shift_end_time ? String(r.shift_end_time).slice(0, 5) : '',
         address: r.address || '',
         businessUnitName: r.business_unit_id ? (buNameById.get(String(r.business_unit_id)) || '') : '',
         cityName: r.city_id ? (cityNameById.get(String(r.city_id)) || '') : '',
@@ -936,40 +934,26 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
 
   // --- Objective B: Attendance, Shifts, Training & Leave ---
 
-  async function resolveShiftForStaff(staffId, dateStr, runner, staffRow = null) {
-    const schedRes = await runner.query(
-      `SELECT w.shift_id, w.weekly_off_days, s.start_time, s.end_time,
-              s.grace_late_minutes, s.early_departure_minutes, s.half_day_hours, s.full_day_hours
-       FROM public.staff_weekly_off_schedules w
-       LEFT JOIN public.shift_definitions s ON s.id = w.shift_id
-       WHERE w.staff_id = $1::uuid
-         AND w.effective_from <= $2::date
-         AND (w.effective_to IS NULL OR w.effective_to >= $2::date)
-       ORDER BY w.effective_from DESC
-       LIMIT 1`,
-      [staffId, dateStr]
-    );
-    const row = schedRes.rows[0] || null;
-    if (row && row.start_time && row.end_time) {
-      return { ...row, source: 'shift_definition' };
-    }
-    if (staffRow && staffRow.shift_start_time && staffRow.shift_end_time) {
-      return {
-        shift_id: row?.shift_id || null,
-        weekly_off_days: row?.weekly_off_days || null,
-        start_time: staffRow.shift_start_time,
-        end_time: staffRow.shift_end_time,
-        grace_late_minutes: 0,
-        early_departure_minutes: 0,
-        half_day_hours: null,
-        full_day_hours: null,
-        source: 'staff_profile',
-      };
-    }
-    return row ? { ...row, source: 'unconfigured' } : null;
+  async function resolveShiftForStaff(staffId, dateStr, runner) {
+    const resolved = await workforceScheduleResolver.resolveEffectiveShiftAssignment(runner, staffId, dateStr);
+    if (!resolved) return null;
+    return {
+      shift_id: resolved.shiftId,
+      assignment_id: resolved.assignmentId,
+      assignment_type: resolved.assignmentType,
+      start_time: resolved.startTime,
+      end_time: resolved.endTime,
+      break_duration_minutes: resolved.breakDurationMinutes,
+      grace_late_minutes: resolved.graceLateMinutes,
+      early_departure_minutes: resolved.earlyDepartureMinutes,
+      half_day_hours: resolved.halfDayHours,
+      full_day_hours: resolved.fullDayHours,
+      is_overnight: resolved.isOvernight,
+      source: 'shift_assignment',
+    };
   }
 
-  async function detectCalendarConflictForPunch(staffId, staffRow, attendanceDate, sched, existingRow, runner) {
+  async function detectCalendarConflictForPunch(staffId, _staffRow, attendanceDate, _sched, existingRow, runner) {
     const conflicts = [];
     if (existingRow && (existingRow.status === 'on_leave' || existingRow.status === 'weekly_off')) {
       conflicts.push(existingRow.status);
@@ -985,30 +969,9 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       conflicts.push(`approved_leave:${lvRes.rows[0].leave_type_code}`);
     }
 
-    const dow = operationalCalendarService.getDayOfWeekIst(attendanceDate);
-    const subRes = await runner.query(
-      `SELECT original_off_date, substitute_off_date
-       FROM public.staff_weekly_off_substitutions
-       WHERE staff_id = $1::uuid
-         AND (original_off_date = $2::date OR substitute_off_date = $2::date)`,
-      [staffId, attendanceDate]
-    ).catch(() => ({ rows: [] }));
-    const subOut = subRes.rows.some((r) => formatPgDateOnly(r.original_off_date) === attendanceDate);
-    const subIn = subRes.rows.some((r) => formatPgDateOnly(r.substitute_off_date) === attendanceDate);
-
-    let isWeeklyOff = false;
-    if (subIn) {
-      isWeeklyOff = true;
-    } else if (!subOut) {
-      if (sched && Array.isArray(sched.weekly_off_days) && sched.weekly_off_days.length > 0) {
-        isWeeklyOff = sched.weekly_off_days.map(Number).includes(dow);
-      } else if (staffRow && staffRow.weekly_off) {
-        const dayNames = { sunday: 0, sun: 0, monday: 1, mon: 1, tuesday: 2, tue: 2, wednesday: 3, wed: 3, thursday: 4, thu: 4, friday: 5, fri: 5, saturday: 6, sat: 6 };
-        const mapped = dayNames[String(staffRow.weekly_off).trim().toLowerCase()];
-        if (mapped !== undefined && mapped === dow) isWeeklyOff = true;
-      }
-    }
-    if (isWeeklyOff && !conflicts.includes('weekly_off')) {
+    const woRange = await workforceScheduleResolver.loadWeeklyOffForRange(runner, staffId, attendanceDate, attendanceDate);
+    const woInfo = workforceScheduleResolver.resolveWeeklyOffOnDate(woRange.schedules, woRange.substitutions, attendanceDate);
+    if (woInfo.isWeeklyOff && !conflicts.includes('weekly_off')) {
       conflicts.push('weekly_off');
     }
     return conflicts;
@@ -1318,22 +1281,43 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       let overtimeMinutes = 0;
       let status = existing.status;
 
-      const shift = existing.shift_id
+      let shift = existing.shift_id
         ? (await client.query(`SELECT * FROM public.shift_definitions WHERE id = $1::uuid LIMIT 1`, [existing.shift_id])).rows[0]
-        : (staffRow.shift_start_time && staffRow.shift_end_time
-            ? { start_time: staffRow.shift_start_time, end_time: staffRow.shift_end_time, early_departure_minutes: 0, full_day_hours: 8, half_day_hours: 4 }
-            : null);
+        : null;
+      if (!shift) {
+        const resolved = await workforceScheduleResolver.resolveEffectiveShiftAssignment(client, staff.id, attendanceDate);
+        if (resolved) {
+          shift = {
+            start_time: resolved.startTime,
+            end_time: resolved.endTime,
+            early_departure_minutes: resolved.earlyDepartureMinutes,
+            half_day_hours: resolved.halfDayHours,
+            full_day_hours: resolved.fullDayHours,
+            is_overnight: resolved.isOvernight,
+            break_duration_minutes: resolved.breakDurationMinutes,
+          };
+        }
+      }
       if (shift) {
-        const endMins = operationalCalendarService.parseTimeMinutes(String(shift.end_time).slice(0, 5));
-        const outMins = toIstMinutes(checkoutAt);
+        const startMins = operationalCalendarService.parseTimeMinutes(String(shift.start_time).slice(0, 5));
+        let endMins = operationalCalendarService.parseTimeMinutes(String(shift.end_time).slice(0, 5));
+        if (shift.is_overnight && startMins !== null && endMins !== null && endMins <= startMins) {
+          endMins += 1440;
+        }
+        let outMins = toIstMinutes(checkoutAt);
+        if (shift.is_overnight && startMins !== null && outMins !== null && outMins < startMins) {
+          outMins += 1440;
+        }
         if (endMins !== null && outMins !== null && endMins - outMins > Number(shift.early_departure_minutes || 0)) {
           earlyDepartureMinutes = endMins - outMins;
           isEarlyDeparture = true;
         }
-        if (workedHours > Number(shift.full_day_hours || 8)) {
-          overtimeMinutes = Math.round((workedHours - Number(shift.full_day_hours || 8)) * 60);
+        const breakHrs = Number(shift.break_duration_minutes || 0) / 60;
+        const netWorkedHours = Math.max(0, workedHours - breakHrs);
+        if (netWorkedHours > Number(shift.full_day_hours || 8)) {
+          overtimeMinutes = Math.round((netWorkedHours - Number(shift.full_day_hours || 8)) * 60);
         }
-        if (workedHours < Number(shift.half_day_hours || 4)) {
+        if (netWorkedHours < Number(shift.half_day_hours || 4)) {
           status = 'half_day';
         }
       }
@@ -1467,14 +1451,18 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
     return res.rows.map(normalizeAttendanceRow);
   }
 
-  async function listShifts({ scope = null, businessUnitId = null, cityId = null } = {}, client = null) {
+  async function listShifts({ scope = null, businessUnitId = null, cityId = null, includeInactive = false } = {}, client = null) {
     const runner = client || db;
     await assertReady(runner);
     if (scope) {
-      orgScopeService.assertAnyPermission(scope, ['ops.attendance.manage', 'workforce.staff.read']);
+      try {
+        orgScopeService.assertPermission(scope, 'ops.attendance.manage');
+      } catch (_) {
+        orgScopeService.assertPermission(scope, 'workforce.staff.read');
+      }
     }
     const params = [];
-    const where = ['1=1'];
+    const where = includeInactive ? ['1=1'] : ['s.is_active = TRUE'];
     if (businessUnitId) {
       params.push(businessUnitId);
       where.push(`s.business_unit_id = $${params.length}::uuid`);
@@ -1518,12 +1506,16 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       name: r.name,
       startTime: String(r.start_time || '').slice(0, 5),
       endTime: String(r.end_time || '').slice(0, 5),
+      breakDurationMinutes: Number(r.break_duration_minutes || 0),
       graceLateMinutes: Number(r.grace_late_minutes || 0),
       earlyDepartureMinutes: Number(r.early_departure_minutes || 0),
       halfDayHours: Number(r.half_day_hours || 4),
       fullDayHours: Number(r.full_day_hours || 8),
+      isOvernight: Boolean(r.is_overnight),
       timezone: r.timezone || operationalCalendarService.DEFAULT_TIMEZONE,
       isActive: Boolean(r.is_active),
+      updatedAt: r.updated_at || null,
+      updatedBy: r.updated_by || null,
       createdAt: r.created_at || null
     }));
   }
@@ -1535,11 +1527,14 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
     name,
     startTime = '06:00',
     endTime = '14:00',
+    breakDurationMinutes = 0,
     graceLateMinutes = 15,
     earlyDepartureMinutes = 15,
     halfDayHours = 4,
     fullDayHours = 8,
+    isOvernight = false,
     timezone = operationalCalendarService.DEFAULT_TIMEZONE,
+    actor = 'admin',
     scope = null
   }, client = null) {
     const runner = client || db;
@@ -1555,13 +1550,16 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
     const res = await runner.query(
       `INSERT INTO public.shift_definitions (
          business_unit_id, city_id, code, name, start_time, end_time,
-         grace_late_minutes, early_departure_minutes, half_day_hours, full_day_hours, timezone
-       ) VALUES ($1::uuid, $2::uuid, $3, $4, $5::time, $6::time, $7, $8, $9, $10, $11)
+         break_duration_minutes, grace_late_minutes, early_departure_minutes,
+         half_day_hours, full_day_hours, is_overnight, timezone, updated_by
+       ) VALUES ($1::uuid, $2::uuid, $3, $4, $5::time, $6::time, $7, $8, $9, $10, $11, $12, $13, $14)
        RETURNING *`,
       [
         businessUnitId, cityId || null, cleanCode, String(name || cleanCode).trim(),
-        startTime, endTime, Number(graceLateMinutes || 0), Number(earlyDepartureMinutes || 0),
-        Number(halfDayHours || 4), Number(fullDayHours || 8), timezone
+        startTime, endTime, Number(breakDurationMinutes || 0),
+        Number(graceLateMinutes || 0), Number(earlyDepartureMinutes || 0),
+        Number(halfDayHours || 4), Number(fullDayHours || 8), Boolean(isOvernight),
+        timezone, actor
       ]
     );
     const r = res.rows[0];
@@ -1573,13 +1571,307 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       name: r.name,
       startTime: String(r.start_time).slice(0, 5),
       endTime: String(r.end_time).slice(0, 5),
+      breakDurationMinutes: Number(r.break_duration_minutes || 0),
       graceLateMinutes: Number(r.grace_late_minutes),
       earlyDepartureMinutes: Number(r.early_departure_minutes),
       halfDayHours: Number(r.half_day_hours),
       fullDayHours: Number(r.full_day_hours),
+      isOvernight: Boolean(r.is_overnight),
       timezone: r.timezone,
       isActive: Boolean(r.is_active)
     };
+  }
+
+  async function updateShift({
+    shiftId,
+    name,
+    startTime,
+    endTime,
+    breakDurationMinutes,
+    graceLateMinutes,
+    earlyDepartureMinutes,
+    halfDayHours,
+    fullDayHours,
+    isOvernight,
+    isActive,
+    actor = 'admin',
+    scope = null,
+  }, client = null) {
+    const runner = client || db;
+    await assertReady(runner);
+    const curRes = await runner.query(`SELECT * FROM public.shift_definitions WHERE id = $1::uuid LIMIT 1`, [shiftId]);
+    const cur = curRes.rows[0];
+    if (!cur) throw createWorkforceError('Shift definition not found', 404, 'SHIFT_NOT_FOUND');
+    if (scope) {
+      orgScopeService.assertPermission(scope, 'ops.attendance.manage');
+      orgScopeService.assertBusinessUnitAccess(scope, cur.business_unit_id);
+      if (cur.city_id) orgScopeService.assertCityAccess(scope, cur.city_id, cur.business_unit_id);
+    }
+    const upd = await runner.query(
+      `UPDATE public.shift_definitions
+       SET name = COALESCE($2, name),
+           start_time = COALESCE($3::time, start_time),
+           end_time = COALESCE($4::time, end_time),
+           break_duration_minutes = COALESCE($5, break_duration_minutes),
+           grace_late_minutes = COALESCE($6, grace_late_minutes),
+           early_departure_minutes = COALESCE($7, early_departure_minutes),
+           half_day_hours = COALESCE($8, half_day_hours),
+           full_day_hours = COALESCE($9, full_day_hours),
+           is_overnight = COALESCE($10, is_overnight),
+           is_active = COALESCE($11, is_active),
+           updated_at = CURRENT_TIMESTAMP,
+           updated_by = $12
+       WHERE id = $1::uuid
+       RETURNING *`,
+      [
+        shiftId,
+        name !== undefined ? String(name).trim() : null,
+        startTime !== undefined ? startTime : null,
+        endTime !== undefined ? endTime : null,
+        breakDurationMinutes !== undefined ? Number(breakDurationMinutes) : null,
+        graceLateMinutes !== undefined ? Number(graceLateMinutes) : null,
+        earlyDepartureMinutes !== undefined ? Number(earlyDepartureMinutes) : null,
+        halfDayHours !== undefined ? Number(halfDayHours) : null,
+        fullDayHours !== undefined ? Number(fullDayHours) : null,
+        isOvernight !== undefined ? Boolean(isOvernight) : null,
+        isActive !== undefined ? Boolean(isActive) : null,
+        actor,
+      ]
+    );
+    const r = upd.rows[0];
+    return {
+      id: r.id,
+      businessUnitId: r.business_unit_id,
+      cityId: r.city_id,
+      code: r.code,
+      name: r.name,
+      startTime: String(r.start_time).slice(0, 5),
+      endTime: String(r.end_time).slice(0, 5),
+      breakDurationMinutes: Number(r.break_duration_minutes || 0),
+      graceLateMinutes: Number(r.grace_late_minutes),
+      earlyDepartureMinutes: Number(r.early_departure_minutes),
+      halfDayHours: Number(r.half_day_hours),
+      fullDayHours: Number(r.full_day_hours),
+      isOvernight: Boolean(r.is_overnight),
+      timezone: r.timezone,
+      isActive: Boolean(r.is_active),
+    };
+  }
+
+  async function listStaffShiftAssignments({ staffId = null, businessUnitId = null, includeInactive = false, scope = null } = {}, client = null) {
+    const runner = client || db;
+    await assertReady(runner);
+    const params = [];
+    const where = [];
+    if (!includeInactive) where.push('a.is_active = TRUE');
+    if (staffId) {
+      const st = await fetchStaffByIdOrCode(staffId, runner);
+      if (!st) return [];
+      params.push(st.id);
+      where.push(`a.staff_id = $${params.length}::uuid`);
+    }
+    if (businessUnitId) {
+      params.push(businessUnitId);
+      where.push(`s.business_unit_id = $${params.length}::uuid`);
+    }
+    if (scope && !scope.isSuperadmin) {
+      const buIds = Array.from(scope.businessUnitIds || []);
+      if (buIds.length === 0) return [];
+      params.push(buIds);
+      where.push(`s.business_unit_id = ANY($${params.length}::uuid[])`);
+      if (scope.role === 'city_manager') {
+        const cityIds = Array.from(scope.cityIds || []);
+        if (cityIds.length === 0) return [];
+        params.push(cityIds);
+        where.push(`s.city_id = ANY($${params.length}::uuid[])`);
+      }
+      if (scope.role === 'supervisor') {
+        const zoneIds = Array.from(scope.zoneIds || []);
+        if (zoneIds.length === 0) return [];
+        params.push(zoneIds);
+        where.push(`s.zone_id = ANY($${params.length}::uuid[])`);
+      }
+    }
+    const res = await runner.query(
+      `SELECT a.*, s.name AS staff_name, s.staff_code, s.business_unit_id,
+              sd.code AS shift_code, sd.name AS shift_name, sd.start_time, sd.end_time,
+              sd.break_duration_minutes, sd.is_overnight, sd.grace_late_minutes, sd.early_departure_minutes
+       FROM public.staff_shift_assignments a
+       JOIN public.staff s ON s.id = a.staff_id
+       JOIN public.shift_definitions sd ON sd.id = a.shift_id
+       ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+       ORDER BY a.is_active DESC, a.effective_from DESC, a.created_at DESC
+       LIMIT 300`,
+      params
+    );
+    return res.rows.map((r) => ({
+      id: r.id,
+      staffId: r.staff_id,
+      staffCode: r.staff_code,
+      staffName: r.staff_name,
+      shiftId: r.shift_id,
+      shiftCode: r.shift_code,
+      shiftName: r.shift_name,
+      startTime: String(r.start_time).slice(0, 5),
+      endTime: String(r.end_time).slice(0, 5),
+      breakDurationMinutes: Number(r.break_duration_minutes || 0),
+      isOvernight: Boolean(r.is_overnight),
+      assignmentType: r.assignment_type,
+      effectiveFrom: formatPgDateOnly(r.effective_from),
+      effectiveTo: formatPgDateOnly(r.effective_to),
+      reason: r.reason || null,
+      isActive: Boolean(r.is_active),
+      createdBy: r.created_by,
+      createdAt: r.created_at,
+    }));
+  }
+
+  async function assignStaffShift({
+    staffId,
+    shiftId,
+    assignmentType = 'permanent',
+    effectiveFrom,
+    effectiveTo = null,
+    reason = null,
+    actor = 'admin',
+    scope = null,
+  }) {
+    return withTransaction(db, async (client) => {
+      await assertReady(client);
+      const stRow = await fetchStaffByIdOrCode(staffId, client);
+      if (!stRow) throw createWorkforceError('Staff member not found', 404, 'STAFF_NOT_FOUND');
+      const staff = normalizeStaffRow(stRow);
+      if (scope) {
+        orgScopeService.assertPermission(scope, 'ops.attendance.manage');
+        if (staff.businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, staff.businessUnitId);
+        if (scope.role === 'city_manager' && staff.cityId) orgScopeService.assertCityAccess(scope, staff.cityId, staff.businessUnitId);
+      }
+      if (!['permanent', 'temporary'].includes(assignmentType)) {
+        throw createWorkforceError('assignmentType must be permanent or temporary', 400, 'VALIDATION_ERROR');
+      }
+      if (!effectiveFrom || !/^\d{4}-\d{2}-\d{2}$/.test(String(effectiveFrom).slice(0, 10))) {
+        throw createWorkforceError('Valid effectiveFrom (YYYY-MM-DD) is required', 400, 'VALIDATION_ERROR');
+      }
+      const effFrom = String(effectiveFrom).slice(0, 10);
+      const effTo = effectiveTo ? String(effectiveTo).slice(0, 10) : null;
+      if (effTo && effTo < effFrom) {
+        throw createWorkforceError('effectiveTo must be on or after effectiveFrom', 400, 'VALIDATION_ERROR');
+      }
+      if (assignmentType === 'temporary' && !effTo) {
+        throw createWorkforceError('Temporary shift assignments require an effectiveTo date', 400, 'VALIDATION_ERROR');
+      }
+      const shiftRes = await client.query(`SELECT * FROM public.shift_definitions WHERE id = $1::uuid AND is_active = TRUE LIMIT 1`, [shiftId]);
+      if (!shiftRes.rows[0]) throw createWorkforceError('Active shift definition not found', 404, 'SHIFT_NOT_FOUND');
+
+      // Check overlapping active assignments of same type
+      const overlapRes = await client.query(
+        `SELECT * FROM public.staff_shift_assignments
+         WHERE staff_id = $1::uuid
+           AND is_active = TRUE
+           AND assignment_type = $2
+           AND ($4::date IS NULL OR effective_from <= $4::date)
+           AND (effective_to IS NULL OR effective_to >= $3::date)`,
+        [staff.id, assignmentType, effFrom, effTo]
+      );
+      for (const ov of overlapRes.rows) {
+        const ovFrom = formatPgDateOnly(ov.effective_from);
+        if (assignmentType === 'permanent' && !ov.effective_to && ovFrom < effFrom) {
+          const dayBefore = operationalCalendarService.addDaysIst(effFrom, -1);
+          await client.query(
+            `UPDATE public.staff_shift_assignments SET effective_to = $2::date, updated_at = CURRENT_TIMESTAMP WHERE id = $1::uuid`,
+            [ov.id, dayBefore]
+          );
+          await client.query(
+            `INSERT INTO public.staff_shift_assignment_audit (
+               assignment_id, staff_id, shift_id, action, assignment_type, effective_from, effective_to, reason, actor, before_state, after_state
+             ) VALUES ($1::uuid, $2::uuid, $3::uuid, 'superseded', $4, $5::date, $6::date, $7, $8, $9::jsonb, $10::jsonb)`,
+            [ov.id, staff.id, ov.shift_id, ov.assignment_type, ovFrom, dayBefore, reason || 'Superseded by newer permanent shift', actor, JSON.stringify(ov), JSON.stringify({ ...ov, effective_to: dayBefore })]
+          );
+        } else {
+          throw createWorkforceError(
+            `Overlapping ${assignmentType} shift assignment already exists (${ovFrom} → ${formatPgDateOnly(ov.effective_to) || 'Open'})`,
+            409,
+            'SHIFT_ASSIGNMENT_CONFLICT'
+          );
+        }
+      }
+
+      const ins = await client.query(
+        `INSERT INTO public.staff_shift_assignments (
+           staff_id, shift_id, assignment_type, effective_from, effective_to, reason, is_active, created_by
+         ) VALUES ($1::uuid, $2::uuid, $3, $4::date, $5::date, $6, TRUE, $7)
+         RETURNING *`,
+        [staff.id, shiftId, assignmentType, effFrom, effTo, reason || null, actor]
+      );
+      const created = ins.rows[0];
+      await client.query(
+        `INSERT INTO public.staff_shift_assignment_audit (
+           assignment_id, staff_id, shift_id, action, assignment_type, effective_from, effective_to, reason, actor, after_state
+         ) VALUES ($1::uuid, $2::uuid, $3::uuid, 'created', $4, $5::date, $6::date, $7, $8, $9::jsonb)`,
+        [created.id, staff.id, shiftId, assignmentType, effFrom, effTo, reason || null, actor, JSON.stringify(created)]
+      );
+      return created;
+    });
+  }
+
+  async function deactivateShiftAssignment({ assignmentId, reason = 'Deactivated by admin', actor = 'admin', scope = null }) {
+    return withTransaction(db, async (client) => {
+      await assertReady(client);
+      const curRes = await client.query(
+        `SELECT a.*, s.business_unit_id, s.city_id
+         FROM public.staff_shift_assignments a
+         JOIN public.staff s ON s.id = a.staff_id
+         WHERE a.id = $1::uuid LIMIT 1`,
+        [assignmentId]
+      );
+      const cur = curRes.rows[0];
+      if (!cur) throw createWorkforceError('Shift assignment not found', 404, 'NOT_FOUND');
+      if (scope) {
+        orgScopeService.assertPermission(scope, 'ops.attendance.manage');
+        if (cur.business_unit_id) orgScopeService.assertBusinessUnitAccess(scope, cur.business_unit_id);
+      }
+      const upd = await client.query(
+        `UPDATE public.staff_shift_assignments SET is_active = FALSE, updated_at = CURRENT_TIMESTAMP WHERE id = $1::uuid RETURNING *`,
+        [assignmentId]
+      );
+      await client.query(
+        `INSERT INTO public.staff_shift_assignment_audit (
+           assignment_id, staff_id, shift_id, action, assignment_type, effective_from, effective_to, reason, actor, before_state, after_state
+         ) VALUES ($1::uuid, $2::uuid, $3::uuid, 'deactivated', $4, $5::date, $6::date, $7, $8, $9::jsonb, $10::jsonb)`,
+        [cur.id, cur.staff_id, cur.shift_id, cur.assignment_type, cur.effective_from, cur.effective_to, reason, actor, JSON.stringify(cur), JSON.stringify(upd.rows[0])]
+      );
+      return upd.rows[0];
+    });
+  }
+
+  async function listShiftAssignmentAudit({ staffId = null, scope = null } = {}, client = null) {
+    const runner = client || db;
+    await assertReady(runner);
+    const params = [];
+    const where = [];
+    if (staffId) {
+      const st = await fetchStaffByIdOrCode(staffId, runner);
+      if (!st) return [];
+      params.push(st.id);
+      where.push(`au.staff_id = $${params.length}::uuid`);
+    }
+    if (scope && !scope.isSuperadmin) {
+      const buIds = Array.from(scope.businessUnitIds || []);
+      if (buIds.length === 0) return [];
+      params.push(buIds);
+      where.push(`s.business_unit_id = ANY($${params.length}::uuid[])`);
+    }
+    const res = await runner.query(
+      `SELECT au.*, s.staff_code, s.name AS staff_name, sd.code AS shift_code, sd.name AS shift_name
+       FROM public.staff_shift_assignment_audit au
+       JOIN public.staff s ON s.id = au.staff_id
+       JOIN public.shift_definitions sd ON sd.id = au.shift_id
+       ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+       ORDER BY au.created_at DESC
+       LIMIT 200`,
+      params
+    );
+    return res.rows;
   }
 
   async function verifyAttendance({ staffId, attendanceDate, decision = 'verified', reason = null, actor = 'supervisor', scope = null }) {
@@ -2399,7 +2691,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
     const startStr = `${targetMonth}-01`;
     const endStr = `${targetMonth}-${String(daysInMonth).padStart(2, '0')}`;
 
-    const [logsRes, woRes, woSubRes, leaveRes, trainRes, closureRes, ovrRes] = await Promise.all([
+    const [logsRes, shiftAssignments, woRange, leaveRes, trainRes, closureRes, ovrRes] = await Promise.all([
       runner.query(
         `SELECT l.*, sd.name AS shift_name, sd.start_time AS shift_start_time, sd.end_time AS shift_end_time
          FROM public.staff_attendance_logs l
@@ -2407,25 +2699,8 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
          WHERE l.staff_id = $1::uuid AND l.attendance_date >= $2::date AND l.attendance_date <= $3::date`,
         [staff.id, startStr, endStr]
       ),
-      runner.query(
-        `SELECT w.*, sd.name AS shift_name, sd.start_time AS shift_start_time, sd.end_time AS shift_end_time,
-                sd.grace_late_minutes, sd.early_departure_minutes
-         FROM public.staff_weekly_off_schedules w
-         LEFT JOIN public.shift_definitions sd ON sd.id = w.shift_id
-         WHERE w.staff_id = $1::uuid
-           AND w.effective_from <= $2::date
-           AND (w.effective_to IS NULL OR w.effective_to >= $3::date)
-         ORDER BY w.effective_from DESC`,
-        [staff.id, endStr, startStr]
-      ).catch(() => ({ rows: [] })),
-      runner.query(
-        `SELECT original_off_date, substitute_off_date, reason, authorized_by
-         FROM public.staff_weekly_off_substitutions
-         WHERE staff_id = $1::uuid
-           AND ((original_off_date >= $2::date AND original_off_date <= $3::date)
-             OR (substitute_off_date >= $2::date AND substitute_off_date <= $3::date))`,
-        [staff.id, startStr, endStr]
-      ).catch(() => ({ rows: [] })),
+      workforceScheduleResolver.loadShiftAssignmentsForRange(runner, staff.id, startStr, endStr).catch(() => []),
+      workforceScheduleResolver.loadWeeklyOffForRange(runner, staff.id, startStr, endStr),
       runner.query(
         `SELECT lr.id, lr.start_date, lr.end_date, lr.leave_type_code, lr.reason, COALESCE(lt.is_paid, FALSE) AS is_paid
          FROM public.leave_requests lr
@@ -2464,19 +2739,8 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
     for (const row of logsRes.rows) {
       logByDate.set(formatPgDateOnly(row.attendance_date), row);
     }
-    const subOutMap = new Map();
-    const subInMap = new Map();
-    for (const s of woSubRes.rows) {
-      const orig = formatPgDateOnly(s.original_off_date);
-      const sub = formatPgDateOnly(s.substitute_off_date);
-      subOutMap.set(orig, { substituteOffDate: sub, reason: s.reason, authorizedBy: s.authorized_by });
-      subInMap.set(sub, { originalOffDate: orig, reason: s.reason, authorizedBy: s.authorized_by });
-    }
     const trainingByDate = new Map(trainRes.rows.map((t) => [formatPgDateOnly(t.training_date), t]));
     const overrideByDate = new Map(ovrRes.rows.map((o) => [formatPgDateOnly(o.attendance_date), o]));
-
-    const dayNames = { sunday: 0, sun: 0, monday: 1, mon: 1, tuesday: 2, tue: 2, wednesday: 3, wed: 3, thursday: 4, thu: 4, friday: 5, fri: 5, saturday: 6, sat: 6 };
-    const fallbackDow = staffRow.weekly_off ? dayNames[String(staffRow.weekly_off).trim().toLowerCase()] : undefined;
 
     const summary = {
       month: targetMonth,
@@ -2511,35 +2775,16 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       const dateStr = `${targetMonth}-${String(d).padStart(2, '0')}`;
       const isFuture = dateStr > todayIst;
       const dow = operationalCalendarService.getDayOfWeekIst(dateStr);
-      const sched = woRes.rows.find((w) => {
-        const ef = formatPgDateOnly(w.effective_from);
-        const et = w.effective_to ? formatPgDateOnly(w.effective_to) : null;
-        return (!ef || ef <= dateStr) && (!et || et >= dateStr);
-      }) || null;
+      const activeShift = workforceScheduleResolver.pickShiftForDate(shiftAssignments, dateStr);
+      const shiftStart = activeShift ? activeShift.startTime : null;
+      const shiftEnd = activeShift ? activeShift.endTime : null;
+      const shiftSource = activeShift ? 'shift_assignment' : 'unconfigured';
+      const isOvernightShift = Boolean(activeShift?.isOvernight);
 
-      const shiftStart = (sched && sched.shift_start_time)
-        ? String(sched.shift_start_time).slice(0, 5)
-        : (staffRow.shift_start_time ? String(staffRow.shift_start_time).slice(0, 5) : null);
-      const shiftEnd = (sched && sched.shift_end_time)
-        ? String(sched.shift_end_time).slice(0, 5)
-        : (staffRow.shift_end_time ? String(staffRow.shift_end_time).slice(0, 5) : null);
-      const shiftSource = (sched && sched.shift_start_time && sched.shift_end_time)
-        ? 'shift_definition'
-        : (staffRow.shift_start_time && staffRow.shift_end_time ? 'staff_profile_fallback' : 'unconfigured');
-
-      const sMin = parseTimeToMinutes(shiftStart);
-      const eMin = parseTimeToMinutes(shiftEnd);
-      const isUnsupportedOvernight = sMin !== null && eMin !== null && eMin <= sMin;
-
-      const subOut = subOutMap.get(dateStr) || null;
-      const subIn = subInMap.get(dateStr) || null;
-      let isRecurringOff = false;
-      if (sched && Array.isArray(sched.weekly_off_days) && sched.weekly_off_days.length > 0) {
-        isRecurringOff = sched.weekly_off_days.map(Number).includes(dow);
-      } else if (fallbackDow !== undefined && fallbackDow === dow) {
-        isRecurringOff = true;
-      }
-      const isWeeklyOff = subIn ? true : (subOut ? false : isRecurringOff);
+      const woInfo = workforceScheduleResolver.resolveWeeklyOffOnDate(woRange.schedules, woRange.substitutions, dateStr);
+      const isWeeklyOff = woInfo.isWeeklyOff;
+      const subOut = woInfo.isSubstitutedToWorkingDay ? woInfo.substitution : null;
+      const subIn = woInfo.isSubstitutedToWeeklyOff ? woInfo.substitution : null;
       if (subIn || subOut) summary.weeklyOffSubstitutions += 1;
 
       const approvedLeave = leaveRes.rows.find(
@@ -2607,8 +2852,12 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
         const cls = classifyAttendanceDay({
           dateStr,
           punches,
-          shiftStart: isUnsupportedOvernight ? null : shiftStart,
-          shiftEnd: isUnsupportedOvernight ? null : shiftEnd,
+          shiftStart,
+          shiftEnd,
+          isOvernight: isOvernightShift,
+          breakMinutes: activeShift ? activeShift.breakDurationMinutes : 0,
+          graceLateMinutes: activeShift ? activeShift.graceLateMinutes : 0,
+          earlyDepartureMinutes: activeShift ? activeShift.earlyDepartureMinutes : 0,
           isWeeklyOff: false,
           approvedLeave: null,
           trainingDay: null,
@@ -2620,12 +2869,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
           summary.payrollEligibleHoursTotal = Math.round((summary.payrollEligibleHoursTotal + cls.workedMinutes / 60) * 100) / 100;
         }
 
-        if (isUnsupportedOvernight) {
-          category = 'unsupported_overnight';
-          colorTone = 'orange';
-          label = 'Overnight Shift (Unsupported)';
-          summary.unsupportedOvernightDays += 1;
-        } else if (cls.dayStatus === 'rejected') {
+        if (cls.dayStatus === 'rejected') {
           category = 'rejected';
           colorTone = 'red';
           label = 'Rejected';
@@ -2692,11 +2936,12 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
         colorTone,
         label,
         payrollStatus,
-        shiftName: sched?.shift_name || null,
+        shiftName: activeShift?.shiftName || null,
+        shiftAssignmentType: activeShift?.assignmentType || null,
         shiftStart,
         shiftEnd,
         shiftSource,
-        isUnsupportedOvernight,
+        isOvernight: isOvernightShift,
         isSubstitutedToWorkingDay: Boolean(subOut),
         isSubstitutedToWeeklyOff: Boolean(subIn),
         substitution: subOut || subIn || null,
@@ -2761,6 +3006,11 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
     getStaffMonthlyAttendanceReport,
     listShifts,
     createShift,
+    updateShift,
+    listStaffShiftAssignments,
+    assignStaffShift,
+    deactivateShiftAssignment,
+    listShiftAssignmentAudit,
     verifyAttendance,
     overrideAttendance,
     revertAttendanceOverride,

@@ -65,6 +65,69 @@ export function maskPhoneNumber(phone) {
   return `•••••${digits.slice(-4)}`;
 }
 
+const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+function StaffScheduleSummaryCard({ staffId }) {
+  const assignQuery = useQuery({
+    queryKey: ['staff-profile-shift-assign', staffId],
+    queryFn: () => restRequest(`/api/v1/workforce/shift-assignments?staffId=${encodeURIComponent(staffId)}`),
+    enabled: Boolean(staffId),
+    staleTime: 30_000,
+  });
+  const woQuery = useQuery({
+    queryKey: ['staff-profile-weekly-off', staffId],
+    queryFn: () => restRequest(`/api/v1/workforce/weekly-off-roster?staffId=${encodeURIComponent(staffId)}`),
+    enabled: Boolean(staffId),
+    staleTime: 30_000,
+  });
+
+  const assignments = assignQuery.data?.assignments || [];
+  const todayIst = formatIstDate();
+  const activeAssign =
+    assignments.find((a) => a.isActive && a.assignmentType === 'temporary' && a.effectiveFrom <= todayIst && (!a.effectiveTo || a.effectiveTo >= todayIst)) ||
+    assignments.find((a) => a.isActive && a.effectiveFrom <= todayIst && (!a.effectiveTo || a.effectiveTo >= todayIst)) ||
+    assignments[0] ||
+    null;
+
+  const roster = woQuery.data?.roster || [];
+  const activeWo = roster.find((w) => !w.effective_to || String(w.effective_to).slice(0, 10) >= todayIst) || roster[0] || null;
+  const woLabel = activeWo && Array.isArray(activeWo.weekly_off_days) && activeWo.weekly_off_days.length > 0
+    ? activeWo.weekly_off_days.map((d) => WEEKDAY_NAMES[Number(d)] || d).join(', ')
+    : 'Not configured';
+
+  return (
+    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 col-span-2 space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <div className="text-[11px] text-slate-500 uppercase font-semibold">Authoritative Shift &amp; Weekly Off</div>
+        <StatusBadge
+          label={activeAssign ? (activeAssign.assignmentType === 'temporary' ? 'Temporary Shift' : 'Shift Assigned') : 'SHIFT_NOT_CONFIGURED'}
+          tone={activeAssign ? (activeAssign.assignmentType === 'temporary' ? 'warning' : 'success') : 'danger'}
+        />
+      </div>
+      {assignQuery.isLoading || woQuery.isLoading ? (
+        <div className="text-xs text-slate-500">Loading schedule...</div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+          <div>
+            <span className="text-slate-500">Assigned Shift:</span>{' '}
+            {activeAssign ? (
+              <strong className="text-slate-900">
+                {activeAssign.shiftName} ({activeAssign.startTime}–{activeAssign.endTime} IST) · from {formatIstDateDisplay(activeAssign.effectiveFrom, { compact: true })}
+              </strong>
+            ) : (
+              <strong className="text-rose-700">Not assigned — configure in Workforce → Shifts &amp; Schedule</strong>
+            )}
+          </div>
+          <div>
+            <span className="text-slate-500">Weekly Off Schedule:</span>{' '}
+            <strong className="text-slate-900">{woLabel}</strong>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /**
  * Strips any sensitive fields defensively before rendering staff details.
  * PIN hashes, tokens, secrets, and raw KYC numbers are never displayed.
@@ -112,9 +175,6 @@ export function maskSensitiveStaffView(staff = {}) {
     routeName: staff.routeName || staff.assignedRoute || '',
     dateOfJoining: staff.dateOfJoining || '',
     salary: staff.salary !== undefined && staff.salary !== null && staff.salary !== '' ? Number(staff.salary) : null,
-    weeklyOff: staff.weeklyOff || '',
-    shiftStartTime: staff.shiftStartTime || staff.shift_start_time || '',
-    shiftEndTime: staff.shiftEndTime || staff.shift_end_time || '',
     address: staff.address || '',
     employmentType: staff.employmentType || 'full_time',
     employmentStatus: staff.employmentStatus || (isStaffActive(staff) ? 'active' : 'inactive'),
@@ -1280,14 +1340,10 @@ export default function StaffPage() {
                   </div>
                   </div>
                   <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                    <div className="text-[11px] text-slate-500 uppercase font-semibold">Employment / Weekly Off / Shift</div>
-                    <div className="mt-1 text-slate-800">
-                      {selectedStaff.employmentType} · {selectedStaff.weeklyOff || 'None'}
-                      {selectedStaff.shiftStartTime && selectedStaff.shiftEndTime
-                        ? ` · ${selectedStaff.shiftStartTime}–${selectedStaff.shiftEndTime} IST`
-                        : ' · Shift not configured'}
-                    </div>
+                    <div className="text-[11px] text-slate-500 uppercase font-semibold">Employment Type</div>
+                    <div className="mt-1 text-slate-800">{selectedStaff.employmentType}</div>
                   </div>
+                  <StaffScheduleSummaryCard staffId={selectedStaff.dbId || selectedStaff.id} />
                   {canViewPayroll ? (
                     <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 col-span-2">
                       <div className="text-[11px] text-slate-500 uppercase font-semibold">Current Monthly Salary</div>

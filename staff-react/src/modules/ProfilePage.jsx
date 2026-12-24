@@ -99,14 +99,14 @@ export default function ProfilePage() {
               {staff?.weeklyOff ? localizeWeekday(staff.weeklyOff, lang) : t('prof.asScheduled')}
             </dd>
           </div>
-          {(staff?.shiftStartTime || staff?.shiftEndTime) && (
-            <div>
-              <dt className="text-slate-500">{t('prof.shiftTime')}</dt>
-              <dd className="font-semibold text-slate-900 mt-0.5">
-                {staff.shiftStartTime || '—'} – {staff.shiftEndTime || '—'}
-              </dd>
-            </div>
-          )}
+          <div>
+            <dt className="text-slate-500">{t('prof.shiftTime')}</dt>
+            <dd className="font-semibold text-slate-900 mt-0.5">
+              {staff?.shiftStartTime && staff?.shiftEndTime
+                ? `${staff.shiftName ? `${staff.shiftName} · ` : ''}${staff.shiftStartTime} – ${staff.shiftEndTime}`
+                : t('prof.asScheduled')}
+            </dd>
+          </div>
           {staff?.reportsToName && (
             <div>
               <dt className="text-slate-500">{t('prof.supervisor')}</dt>
