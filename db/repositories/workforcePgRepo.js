@@ -1761,6 +1761,9 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       }
       const shiftRes = await client.query(`SELECT * FROM public.shift_definitions WHERE id = $1::uuid AND is_active = TRUE LIMIT 1`, [shiftId]);
       if (!shiftRes.rows[0]) throw createWorkforceError('Active shift definition not found', 404, 'SHIFT_NOT_FOUND');
+      if (staff.businessUnitId) {
+        await client.query(`SELECT id FROM public.business_units WHERE id = $1::uuid FOR SHARE`, [String(staff.businessUnitId)]);
+      }
 
       // Check overlapping active assignments of same type
       const overlapRes = await client.query(
@@ -1897,6 +1900,9 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       );
       const existing = existingRes.rows[0];
       if (!existing) throw createWorkforceError('Attendance record not found', 404, 'ATTENDANCE_NOT_FOUND');
+      if (existing.business_unit_id) {
+        await client.query(`SELECT id FROM public.business_units WHERE id = $1::uuid FOR SHARE`, [String(existing.business_unit_id)]);
+      }
 
       const dbVerificationStatus = decision === 'verified' ? 'verified' : 'rejected';
       const cleanReason = reason ? String(reason).trim() : null;
@@ -1948,6 +1954,9 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       }
       if (!reason || !String(reason).trim()) {
         throw createWorkforceError('Reason is required for admin attendance override', 400, 'OVERRIDE_REASON_REQUIRED');
+      }
+      if (staff.businessUnitId) {
+        await client.query(`SELECT id FROM public.business_units WHERE id = $1::uuid FOR SHARE`, [String(staff.businessUnitId)]);
       }
 
       const existingRes = await client.query(
@@ -2388,6 +2397,9 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       }
       if (!['approved', 'rejected'].includes(decision)) {
         throw createWorkforceError('Decision must be approved or rejected', 400, 'INVALID_DECISION');
+      }
+      if (staff.businessUnitId) {
+        await client.query(`SELECT id FROM public.business_units WHERE id = $1::uuid FOR SHARE`, [String(staff.businessUnitId)]);
       }
 
       const updRes = await client.query(

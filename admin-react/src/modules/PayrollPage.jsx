@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useLocation } from 'wouter';
 import {
   restRequest,
   formatCurrency,
@@ -40,6 +41,7 @@ export default function PayrollPage() {
   const { hasPermission } = useAuth();
   const queryClient = useQueryClient();
   const toast = useToast();
+  const [, navigate] = useLocation();
 
   const canViewPayroll = hasPermission('workforce.payroll.view');
   const canManageComp = hasPermission('workforce.compensation.manage');
@@ -1116,6 +1118,78 @@ export default function PayrollPage() {
         subtitle={selectedRun ? `Status: ${selectedRun.status || 'draft'}` : ''}
       >
         <div className="space-y-5">
+          {(() => {
+            const detail = runDetailQuery.data?.run || {};
+            const exceptions = detail.configurationExceptions || [];
+            const unresolved = exceptions.filter((ex) => ex.resolutionStatus !== 'resolved');
+            const showConfigBlock = exceptions.length > 0 || detail.isStale;
+            if (!showConfigBlock) return null;
+            const runStatus = String(detail.status || '').toLowerCase();
+            const canRecalc = canCalculate && ['draft', 'calculated', 'pending_approval', 'approved'].includes(runStatus);
+            return (
+              <div className="p-3.5 rounded-xl border border-amber-200 bg-amber-50/70 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-amber-950">Configuration Required</div>
+                  {canRecalc && detail.isStale ? (
+                    <Button
+                      size="xs"
+                      variant="primary"
+                      loading={runActionMutation.isPending}
+                      onClick={() => runActionMutation.mutate({ runId: detail.id, action: 'calculate' })}
+                    >
+                      Recalculate Payroll
+                    </Button>
+                  ) : null}
+                </div>
+                {unresolved.length > 0 ? (
+                  <p className="text-xs text-amber-900">
+                    Payroll cannot be approved until staff configuration issues are resolved.
+                  </p>
+                ) : detail.isStale ? (
+                  <p className="text-xs text-amber-900">
+                    Please recalculate this payroll before approval.
+                  </p>
+                ) : null}
+                <div className="space-y-1.5">
+                  {exceptions.map((ex) => (
+                    <div
+                      key={ex.staffId}
+                      className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg bg-white border border-amber-200/80 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium text-slate-900">
+                          {ex.staffName} — {ex.reason}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          Affected dates: {(ex.affectedDates || []).slice(0, 5).join(', ')}
+                          {(ex.affectedDates || []).length > 5 ? ` (+${ex.affectedDates.length - 5} more)` : ''}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <StatusBadge
+                          label={ex.resolutionStatus === 'resolved' ? 'Resolved' : 'Action Needed'}
+                          tone={ex.resolutionStatus === 'resolved' ? 'success' : 'warning'}
+                        />
+                        {ex.resolutionStatus !== 'resolved' ? (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            onClick={() => {
+                              setSelectedRunId(null);
+                              navigate('/security?tab=workforce_config');
+                            }}
+                          >
+                            Configure Shift
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
+
           <div>
             <h4 className="text-xs font-semibold uppercase text-slate-500 mb-2">Month-End Per-Staff Payroll Summary</h4>
             {runDetailQuery.isLoading ? (

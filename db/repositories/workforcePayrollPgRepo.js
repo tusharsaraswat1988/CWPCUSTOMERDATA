@@ -586,6 +586,192 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
     return r.rows.map(normalizeRunRow);
   }
 
+  async function evaluateRunConfigurationAndStalenessPg(runner, runRow) {
+    if (!runRow || ['finalized', 'partially_settled', 'settled', 'reversed'].includes(runRow.status)) {
+      return { configurationExceptions: [], isStale: false, attendanceFingerprint: null };
+    }
+    const toYmd = (val) => {
+      if (!val) return null;
+      if (val instanceof Date) return operationalCalendarService.formatIstDate(val);
+      return String(val).slice(0, 10);
+    };
+    const startStr = toYmd(runRow.start_date);
+    const endStr = toYmd(runRow.end_date);
+    if (!startStr || !endStr) {
+      return { configurationExceptions: [], isStale: false, attendanceFingerprint: null };
+    }
+    const storedPolicy = (runRow.attendance_policy_json && typeof runRow.attendance_policy_json === 'object')
+      ? runRow.attendance_policy_json
+      : {};
+    const policy = resolveDefaultPolicy(storedPolicy);
+    const allDates = listDatesInRange(startStr, endStr);
+    const staffRes = await runner.query(
+      `SELECT s.id, s.staff_code, s.name, s.business_unit_id, s.city_id, s.zone_id,
+              s.joining_date, s.exit_date, s.salary_amount,
+              s.designation_id, d.role_key AS designation_role_key, sd.id AS staff_desig_id
+       FROM public.staff s
+       LEFT JOIN public.designations d
+         ON d.id::text = s.designation_id::text OR LOWER(d.code) = LOWER(s.designation_id::text)
+       LEFT JOIN public.staff_designations sd
+         ON LOWER(sd.id) = LOWER(s.designation_id::text)
+       WHERE s.deleted_at IS NULL
+         AND COALESCE(s.is_active, TRUE) = TRUE
+         AND s.business_unit_id = $1
+       ORDER BY s.staff_code ASC`,
+      [runRow.business_unit_id]
+    );
+    const liveExceptions = [];
+    const fingerprintRows = [];
+    for (const st of staffRes.rows) {
+      const desig = st.designation_role_key || st.staff_desig_id || st.designation_id || 'cleaner';
+      let cfg = await resolveEffectiveCompensationConfigPg({
+        businessUnitId: runRow.business_unit_id,
+        cityId: st.city_id || runRow.city_id,
+        staffId: st.id,
+        designationCode: desig,
+        asOfDate: endStr
+      }, runner);
+      const profileSalary = Number(st.salary_amount || 0);
+      if (!cfg && profileSalary > 0) {
+        cfg = { id: null, modelType: 'fixed_monthly', baseAmount: profileSalary };
+      }
+      if (!cfg) continue;
+
+      const [logsRes, shiftAssignments, woRange, leaveRes, trainRes, closureRes, ovrRes] = await Promise.all([
+        runner.query(
+          `SELECT attendance_date, checkin_at AS check_in_at, checkout_at AS check_out_at, status, verification_status
+           FROM public.staff_attendance_logs
+           WHERE staff_id = $1 AND attendance_date >= $2::date AND attendance_date <= $3::date`,
+          [st.id, startStr, endStr]
+        ),
+        workforceScheduleResolver.loadShiftAssignmentsForRange(runner, st.id, startStr, endStr).catch(() => []),
+        workforceScheduleResolver.loadWeeklyOffForRange(runner, st.id, startStr, endStr),
+        runner.query(
+          `SELECT lr.start_date, lr.end_date, COALESCE(lt.is_paid, FALSE) AS is_paid
+           FROM public.leave_requests lr
+           LEFT JOIN public.leave_types lt ON lt.code = lr.leave_type_code
+           WHERE lr.staff_id = $1 AND lr.status = 'approved' AND lr.start_date <= $3::date AND lr.end_date >= $2::date`,
+          [st.id, startStr, endStr]
+        ).catch(() => ({ rows: [] })),
+        runner.query(
+          `SELECT ts.training_date, ts.pay_treatment, ts.stipend_amount
+           FROM public.training_attendance ta
+           JOIN public.training_sessions ts ON ts.id = ta.training_session_id
+           WHERE ta.staff_id = $1 AND ta.attendance_status = 'attended'
+             AND ts.training_date >= $2::date AND ts.training_date <= $3::date`,
+          [st.id, startStr, endStr]
+        ).catch(() => ({ rows: [] })),
+        runner.query(
+          `SELECT start_date, end_date, closure_name, is_special_working_day
+           FROM public.operational_closures
+           WHERE status = 'active'
+             AND start_date <= $2::date AND end_date >= $1::date
+             AND (business_unit_id IS NULL OR business_unit_id = $3::uuid)
+             AND (city_id IS NULL OR city_id = $4::uuid)
+             AND (zone_id IS NULL OR zone_id = $5::uuid)`,
+          [startStr, endStr, st.business_unit_id || null, st.city_id || null, st.zone_id || null]
+        ).catch(() => ({ rows: [] })),
+        runner.query(
+          `SELECT attendance_date, day_status, reason
+           FROM public.staff_attendance_day_overrides
+           WHERE staff_id = $1 AND attendance_date >= $2::date AND attendance_date <= $3::date`,
+          [st.id, startStr, endStr]
+        ).catch(() => ({ rows: [] })),
+      ]);
+
+      const logsByDate = new Map();
+      for (const l of logsRes.rows) {
+        const d = toYmd(l.attendance_date);
+        if (!logsByDate.has(d)) logsByDate.set(d, []);
+        logsByDate.get(d).push(l);
+      }
+      const trainingByDate = new Map(trainRes.rows.map((t) => [toYmd(t.training_date), t]));
+      const overridesByDate = new Map(ovrRes.rows.map((o) => [toYmd(o.attendance_date), o]));
+      const joiningYmd = st.joining_date ? toYmd(st.joining_date) : null;
+      const exitYmd = st.exit_date ? toYmd(st.exit_date) : null;
+
+      const shiftNotConfiguredDates = [];
+      let payableSum = 0;
+      for (const dStr of allDates) {
+        if (joiningYmd && dStr < joiningYmd) continue;
+        if (exitYmd && dStr > exitYmd) continue;
+        const woInfo = workforceScheduleResolver.resolveWeeklyOffOnDate(woRange.schedules, woRange.substitutions, dStr);
+        const approvedLeave = leaveRes.rows.find((lv) => dStr >= toYmd(lv.start_date) && dStr <= toYmd(lv.end_date)) || null;
+        const trainingDay = trainingByDate.get(dStr) || null;
+        const activeClosure = (closureRes.rows || []).find((c) => !c.is_special_working_day && dStr >= toYmd(c.start_date) && dStr <= toYmd(c.end_date)) || null;
+        const activeShift = workforceScheduleResolver.pickShiftForDate(shiftAssignments, dStr);
+        const cls = classifyAttendanceDay({
+          dateStr: dStr,
+          punches: logsByDate.get(dStr) || [],
+          shiftStart: activeShift ? activeShift.startTime : null,
+          shiftEnd: activeShift ? activeShift.endTime : null,
+          isOvernight: Boolean(activeShift?.isOvernight),
+          breakMinutes: activeShift ? activeShift.breakDurationMinutes : 0,
+          graceLateMinutes: activeShift ? activeShift.graceLateMinutes : 0,
+          earlyDepartureMinutes: activeShift ? activeShift.earlyDepartureMinutes : 0,
+          policy,
+          isWeeklyOff: woInfo.isWeeklyOff,
+          isHoliday: Boolean(activeClosure),
+          holidayName: activeClosure ? activeClosure.closure_name : null,
+          approvedLeave,
+          trainingDay,
+          adminOverride: overridesByDate.get(dStr) || null,
+        });
+        payableSum += cls.payableFraction;
+        if (cls.dayStatus === 'shift not configured') {
+          shiftNotConfiguredDates.push(dStr);
+        }
+      }
+      if (shiftNotConfiguredDates.length > 0) {
+        liveExceptions.push({
+          staffId: st.id,
+          staffCode: st.staff_code,
+          staffName: st.name,
+          code: 'SHIFT_NOT_CONFIGURED',
+          reason: `Shift timings not configured for ${shiftNotConfiguredDates.length} working day(s)`,
+          affectedDates: shiftNotConfiguredDates,
+          affectedDaysCount: shiftNotConfiguredDates.length,
+          resolutionStatus: 'unresolved',
+        });
+      }
+      fingerprintRows.push({
+        staffId: st.id,
+        payableSum: Math.round((payableSum + Number.EPSILON) * 10000) / 10000,
+        shiftNotConfiguredDates,
+      });
+    }
+
+    const liveFingerprint = crypto
+      .createHash('sha256')
+      .update(JSON.stringify({ startStr, endStr, fingerprintRows }))
+      .digest('hex');
+
+    const storedExceptions = Array.isArray(storedPolicy.configurationExceptions) ? storedPolicy.configurationExceptions : [];
+    const storedFingerprint = storedPolicy.attendanceFingerprint || null;
+    const isStale = Boolean(
+      ['calculated', 'pending_approval', 'approved'].includes(runRow.status) &&
+      (!storedFingerprint || storedFingerprint !== liveFingerprint)
+    );
+
+    const liveByStaff = new Map(liveExceptions.map((ex) => [String(ex.staffId), ex]));
+    const mergedExceptions = liveExceptions.slice();
+    for (const oldEx of storedExceptions) {
+      if (!liveByStaff.has(String(oldEx.staffId))) {
+        mergedExceptions.push({
+          ...oldEx,
+          resolutionStatus: 'resolved',
+        });
+      }
+    }
+
+    return {
+      configurationExceptions: mergedExceptions,
+      unresolvedExceptions: liveExceptions,
+      isStale,
+      attendanceFingerprint: liveFingerprint,
+    };
+  }
+
   async function getPayrollRunSummaryPg(payrollRunId, client = null) {
     const runner = client || db;
     await assertReady(runner);
@@ -664,11 +850,16 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
       return { ...entry, netPayable, settlementStatus };
     });
 
+    const liveEval = await evaluateRunConfigurationAndStalenessPg(runner, r.rows[0]);
+
     return {
       ...normalizeRunRow(r.rows[0]),
       items: itemsRes.rows,
       settlements: setRes.rows,
       staffSummary,
+      configurationExceptions: liveEval.configurationExceptions,
+      isStale: liveEval.isStale,
+      canApprove: !liveEval.isStale && (liveEval.unresolvedExceptions || []).length === 0,
     };
   }
 
@@ -970,12 +1161,15 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
         err.statusCode = 404;
         throw err;
       }
-      if (['pending_approval', 'approved', 'finalized', 'partially_settled', 'settled', 'reversed'].includes(run.status)) {
+      if (['finalized', 'partially_settled', 'settled', 'reversed'].includes(run.status)) {
         const err = new Error(`Payroll run '${run.status}' is immutable and cannot be recalculated`);
         err.code = 'PAYROLL_IMMUTABLE';
         err.statusCode = 409;
         throw err;
       }
+
+      // Per-BU row lock serializes calculation against concurrent workforce config changes
+      await client.query(`SELECT id FROM public.business_units WHERE id = $1::uuid FOR UPDATE`, [String(run.business_unit_id)]);
 
       const toYmd = (val) => {
         if (!val) return null;
@@ -1035,6 +1229,8 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
       let totalDeductions = 0;
       let totalNetPayable = 0;
       const sourceInputs = [];
+      const configurationExceptions = [];
+      const fingerprintRows = [];
       const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 
       for (const st of staffRes.rows) {
@@ -1138,6 +1334,7 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
         let incompleteDays = 0;
         let unverifiedDays = 0;
         let shiftNotConfiguredDays = 0;
+        const shiftNotConfiguredDates = [];
         let absentOrHalfShortfall = 0;
         let workingDayBasisCount = 0;
         let trainingStipendTotal = 0;
@@ -1181,17 +1378,42 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
           }
           if (cls.dayStatus === 'incomplete') incompleteDays += 1;
           if (cls.dayStatus === 'unverified') unverifiedDays += 1;
-          if (cls.dayStatus === 'shift not configured') shiftNotConfiguredDays += 1;
-          if (cls.payableFraction < 1.0 && !isWeeklyOff && cls.dayStatus !== 'training_stipend') {
+          if (cls.dayStatus === 'shift not configured') {
+            shiftNotConfiguredDays += 1;
+            shiftNotConfiguredDates.push(dStr);
+          }
+          // Missing shift is a configuration exception, NEVER an absence deduction
+          if (
+            cls.payableFraction < 1.0 &&
+            !isWeeklyOff &&
+            cls.dayStatus !== 'training_stipend' &&
+            cls.dayStatus !== 'shift not configured'
+          ) {
             absentOrHalfShortfall += (1.0 - cls.payableFraction);
           }
         }
         if (eligibleDays === 0) continue;
+        fingerprintRows.push({
+          staffId: st.id,
+          payableSum: Math.round((payableDays + Number.EPSILON) * 10000) / 10000,
+          shiftNotConfiguredDates,
+        });
         if (unverifiedDays > 0) {
           warnings.push(`Staff ${st.staff_code || st.id} has ${unverifiedDays} day(s) with unverified attendance (excluded from payable days)`);
         }
         if (shiftNotConfiguredDays > 0) {
           warnings.push(`Staff ${st.staff_code || st.id} has ${shiftNotConfiguredDays} day(s) with 'shift not configured' (no auto-deduction, flagged for admin)`);
+          configurationExceptions.push({
+            staffId: st.id,
+            staffCode: st.staff_code,
+            staffName: st.name,
+            code: 'SHIFT_NOT_CONFIGURED',
+            reason: `Shift timings not configured for ${shiftNotConfiguredDays} working day(s)`,
+            affectedDates: shiftNotConfiguredDates,
+            affectedDaysCount: shiftNotConfiguredDays,
+            modelType: cfg.modelType,
+            resolutionStatus: 'unresolved',
+          });
         }
 
         let baseGross = 0;
@@ -1492,10 +1714,21 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
         });
       }
 
+      const attendanceFingerprint = crypto
+        .createHash('sha256')
+        .update(JSON.stringify({ startStr, endStr, fingerprintRows }))
+        .digest('hex');
+
       const sourceHash = crypto
         .createHash('sha256')
-        .update(JSON.stringify({ payrollRunId, startStr, endStr, policy, sourceInputs }))
+        .update(JSON.stringify({ payrollRunId, startStr, endStr, policy, sourceInputs, configurationExceptions }))
         .digest('hex');
+
+      const policySnapshot = {
+        ...policy,
+        configurationExceptions,
+        attendanceFingerprint,
+      };
 
       const upd = await client.query(
         `UPDATE public.payroll_runs
@@ -1509,7 +1742,7 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
              updated_at = CURRENT_TIMESTAMP
          WHERE id = $1
          RETURNING *`,
-        [payrollRunId, totalGross, totalDeductions, totalNetPayable, JSON.stringify(policy), sourceHash]
+        [payrollRunId, totalGross, totalDeductions, totalNetPayable, JSON.stringify(policySnapshot), sourceHash]
       );
       await client.query(
         `INSERT INTO public.payroll_audit_events (payroll_run_id, action, before_state, after_state, actor, reason)
@@ -1517,7 +1750,7 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
         [
           payrollRunId,
           JSON.stringify({ status: run.status }),
-          JSON.stringify({ status: 'calculated', totalGross, totalDeductions, totalNetPayable, warnings }),
+          JSON.stringify({ status: 'calculated', totalGross, totalDeductions, totalNetPayable, warnings, configurationExceptions }),
           actor,
           'Payroll calculated in PostgreSQL'
         ]
@@ -1525,6 +1758,7 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
       return {
         ...normalizeRunRow(upd.rows[0]),
         warnings,
+        configurationExceptions,
         excludedNullBuCount,
       };
     });
@@ -1568,11 +1802,28 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
       }
       let extraSet = '';
       const params = [payrollRunId, rule.to];
+      if (action === 'approve' || action === 'finalize') {
+        await client.query(`SELECT id FROM public.business_units WHERE id = $1::uuid FOR UPDATE`, [String(run.business_unit_id)]);
+        const liveEval = await evaluateRunConfigurationAndStalenessPg(client, run);
+        if ((liveEval.unresolvedExceptions || []).length > 0) {
+          const err = new Error('Payroll cannot be approved or finalized until staff configuration issues are resolved.');
+          err.code = 'SHIFT_NOT_CONFIGURED_EXCEPTION';
+          err.statusCode = 409;
+          err.details = { exceptions: liveEval.unresolvedExceptions };
+          throw err;
+        }
+        if (liveEval.isStale) {
+          const err = new Error('Please recalculate this payroll before approval.');
+          err.code = 'STALE_PAYROLL_CALCULATION';
+          err.statusCode = 409;
+          throw err;
+        }
+      }
       if (action === 'approve') {
         params.push(actor);
         extraSet = `, approved_by = $${params.length}, approved_at = CURRENT_TIMESTAMP`;
       } else if (action === 'finalize') {
-        // OD-ATT-02 safeguard: block finalization if any active payroll item has unresolved shift-not-configured days
+        // Legacy item-level safeguard retained as defense-in-depth alongside centralized liveEval above
         const unconfShiftRes = await client.query(
           `SELECT COUNT(*)::int AS cnt
            FROM public.payroll_items
