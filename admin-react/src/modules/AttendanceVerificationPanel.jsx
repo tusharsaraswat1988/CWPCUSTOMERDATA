@@ -179,7 +179,7 @@ function PunchCell({ punch, type, record, onOpenPhoto, onInspect }) {
             className="w-full h-full object-cover group-hover:scale-105 transition-transform"
           />
           <span className="absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/35 flex items-center justify-center transition-colors">
-            <AppIcon name="zoom_in" size="sm" className="text-white opacity-0 group-hover:opacity-100 transition-opacity" />
+            <AppIcon name="visibility" size={16} className="text-white opacity-0 group-hover:opacity-100 transition-opacity" />
           </span>
         </button>
       ) : (
@@ -192,7 +192,7 @@ function PunchCell({ punch, type, record, onOpenPhoto, onInspect }) {
           className="w-10 h-10 rounded-lg border border-dashed border-slate-200 bg-slate-50 flex items-center justify-center text-slate-300 shrink-0 hover:border-slate-300"
           title="No photo captured"
         >
-          <AppIcon name="no_photography" size="sm" />
+          <AppIcon name="visibility_off" size={16} />
         </button>
       )}
 
@@ -234,7 +234,7 @@ function PunchCell({ punch, type, record, onOpenPhoto, onInspect }) {
               className="inline-flex items-center gap-0.5 text-[11px] font-medium text-sky-700 hover:text-sky-900 hover:underline whitespace-nowrap"
               title={`Open ${isCheckOut ? 'check-out' : 'check-in'} GPS pin in Google Maps`}
             >
-              <AppIcon name="location_on" size="xs" />
+              <AppIcon name="location_on" size={13} />
               Map
             </a>
           ) : null}
@@ -274,7 +274,7 @@ function PunchDetailCard({ title, icon, punch, type, record, onOpenPhoto }) {
     <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-3">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
-          <AppIcon name={icon} size="sm" className={isCheckOut ? 'text-indigo-600' : 'text-emerald-600'} />
+          <AppIcon name={icon} size={15} className={isCheckOut ? 'text-indigo-600' : 'text-emerald-600'} />
           <span className="text-xs font-semibold text-slate-900 uppercase tracking-wide">{title}</span>
         </div>
         <StatusBadge label={punch.at ? gf.label : 'Pending'} tone={punch.at ? gf.tone : 'neutral'} dot />
@@ -292,13 +292,13 @@ function PunchDetailCard({ title, icon, punch, type, record, onOpenPhoto }) {
             className="w-full h-full object-cover"
           />
           <span className="absolute bottom-2 right-2 px-2 py-1 rounded-md bg-slate-900/75 text-white text-[11px] font-medium flex items-center gap-1 opacity-90 group-hover:opacity-100">
-            <AppIcon name="open_in_full" size="xs" />
+            <AppIcon name="open_in_new" size={13} />
             Enlarge
           </span>
         </button>
       ) : (
         <div className="w-full aspect-[4/3] rounded-lg border border-dashed border-slate-200 bg-slate-50 flex flex-col items-center justify-center text-slate-400 gap-1">
-          <AppIcon name={punch.at ? 'no_photography' : 'schedule'} size="md" />
+          <AppIcon name={punch.at ? 'visibility_off' : 'schedule'} size={22} />
           <span className="text-xs">{punch.at ? 'No photo attached' : isCheckOut ? 'No check-out yet' : 'No check-in yet'}</span>
         </div>
       )}
@@ -335,7 +335,7 @@ function PunchDetailCard({ title, icon, punch, type, record, onOpenPhoto }) {
                 className="inline-flex items-center gap-1 font-mono text-sky-700 hover:text-sky-900 hover:underline"
               >
                 {punch.lat.toFixed(5)}, {punch.lng.toFixed(5)}
-                <AppIcon name="open_in_new" size="xs" />
+                <AppIcon name="open_in_new" size={12} />
               </a>
             ) : (
               <span className="text-slate-400">Unavailable</span>
@@ -538,7 +538,7 @@ export function AttendanceVerificationPanel({
                   isConfigException ? 'text-amber-700' : 'text-slate-500'
                 }`}
               >
-                {isConfigException ? <AppIcon name="info" size="xs" className="shrink-0 mt-0.5" /> : null}
+                {isConfigException ? <AppIcon name="info" size={13} className="shrink-0 mt-0.5" /> : null}
                 <span>{r.adminNote}</span>
               </div>
             ) : null}
@@ -735,7 +735,7 @@ export function AttendanceVerificationPanel({
 
             {activeInspect.adminNote ? (
               <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-900 flex items-start gap-2">
-                <AppIcon name="info" size="sm" className="text-amber-700 shrink-0 mt-0.5" />
+                <AppIcon name="info" size={15} className="text-amber-700 shrink-0 mt-0.5" />
                 <div>
                   <span className="font-semibold">Note / Exception: </span>
                   {activeInspect.adminNote}
@@ -747,7 +747,7 @@ export function AttendanceVerificationPanel({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <PunchDetailCard
                 title="Check-In Evidence"
-                icon="login"
+                icon="check_circle"
                 punch={activeInspect.checkin}
                 type="checkin"
                 record={activeInspect}
@@ -968,7 +968,7 @@ export function AttendanceVerificationPanel({
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1 font-medium text-sky-700 hover:text-sky-900 hover:underline"
                 >
-                  <AppIcon name="location_on" size="xs" />
+                  <AppIcon name="location_on" size={13} />
                   Open in Google Maps
                 </a>
               ) : null}
