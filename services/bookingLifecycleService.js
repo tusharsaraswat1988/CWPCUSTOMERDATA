@@ -595,7 +595,291 @@ async function updateBooking(bookingId, payload = {}, { actor = 'admin', scope =
   return { success: true, booking: updated };
 }
 
+/**
+ * Atomic One-Time Service Booking Creation
+ *
+ * Creates inside ONE database transaction:
+ *   1. Server-authoritative public.bookings row (status='active', payment_status='unpaid')
+ *   2. public.booking_consumables + public.purchase_snapshots + public.entitlement_accounts
+ *   3. Unified scheduling policy validation (calendar, closures, slot capacity, staff cap, leave, overlap)
+ *   4. Confirmed public.slot_reservations row (when scheduledTime is provided)
+ *   5. Linked public.service_jobs row (linked to booking_id, consumable_id, slot_reservation_id)
+ *   6. Audit log & entitlement reservation events
+ *
+ * Any failure rolls back the entire transaction — zero orphan bookings.
+ */
+async function createAtomicOneTimeBooking(payload = {}, { actor = 'admin', scope = null, idempotencyKey = null, deps = {} } = {}) {
+  const database = deps.db || db;
+  const r = deps.repos || repos;
+  const rtSvc = deps.realtimeEventService || realtimeEventService;
+  const schedulingPolicyService = deps.schedulingPolicyService || require('./schedulingPolicyService');
+  const { createCatalogueEntitlementsPgRepo } = require('../db/repositories/catalogueEntitlementsPgRepo');
+
+  if (!database.isConfigured()) {
+    throw createHttpError('Database not configured', 503, 'PG_REQUIRED');
+  }
+
+  const customerId = payload.customerId || payload.customer_id;
+  const serviceId = payload.serviceId || payload.service_id;
+  const vehicleId = payload.vehicleId || payload.vehicle_id || null;
+  const locationId = payload.locationId || payload.location_id || null;
+  const scheduledDate = String(payload.scheduledDate || payload.startDate || '').trim().slice(0, 10)
+    || r.routes.getTodayIstDate();
+  const scheduledTime = payload.scheduledTime ? String(payload.scheduledTime).trim().slice(0, 5) : null;
+  const rawStaffId = payload.staffId || payload.assignedStaffId || null;
+
+  if (!customerId || !serviceId) {
+    throw createHttpError('customerId and serviceId are required.', 400, 'VALIDATION_ERROR');
+  }
+
+  const cust = await r.customers.findById(customerId);
+  if (!cust) throw createHttpError('Customer not found', 404, 'NOT_FOUND');
+  assertRecordScope(scope, cust);
+
+  const svc = await r.catalog.findServiceById(serviceId);
+  if (!svc) throw createHttpError('Service not found', 404, 'NOT_FOUND');
+  if (String(svc.category || '').toLowerCase() === 'dcc') {
+    throw createHttpError('DCC is a recurring plan; use Package creation instead.', 400, 'VALIDATION_ERROR');
+  }
+  const rawCat = String(svc.category || '').toLowerCase();
+  const serviceCategory = rawCat === 'solar' || rawCat === 'solar_cleaning'
+    ? 'solar'
+    : rawCat.includes('detail')
+      ? 'detailing'
+      : 'car_wash';
+
+  let asset = null;
+  let effLocId = locationId;
+  if (serviceCategory === 'solar') {
+    const solarId = payload.solarId || payload.solar_id || null;
+    asset = solarId ? await r.solarInstallations.findById(solarId) : null;
+    if (!asset || String(asset.customer_id) !== String(cust.id)) {
+      throw createHttpError('Valid solarId belonging to customer is required', 400, 'VALIDATION_ERROR');
+    }
+    effLocId = effLocId || asset.location_id;
+  } else {
+    asset = vehicleId ? await r.vehicles.findById(vehicleId) : null;
+    if (!asset || String(asset.customer_id) !== String(cust.id)) {
+      throw createHttpError('Valid vehicleId belonging to customer is required', 400, 'VALIDATION_ERROR');
+    }
+    if (!['5_seater', '5_plus_seater'].includes(asset.seater_type)) {
+      throw createHttpError('Vehicle must have confirmed 5_seater or 5_plus_seater', 400, 'VALIDATION_ERROR');
+    }
+    effLocId = effLocId || asset.location_id;
+  }
+
+  if (!effLocId) throw createHttpError('Valid locationId is required', 400, 'VALIDATION_ERROR');
+  const locObj = await r.serviceLocations.findById(effLocId);
+  if (!locObj || String(locObj.customer_id) !== String(cust.id)) {
+    throw createHttpError('locationId does not belong to customer', 400, 'VALIDATION_ERROR');
+  }
+
+  // Server-authoritative base price
+  let baseAmount = 0;
+  if (serviceCategory === 'solar') {
+    const quote = await r.catalog.calculateSolarQuote({ panelCount: asset.panel_count, isAmc: false, visitCount: 1 });
+    baseAmount = quote ? Number(quote.totalAmount || 0) : 0;
+  } else {
+    baseAmount = asset.seater_type === '5_plus_seater'
+      ? Number(svc.price_5_plus_seater ?? svc.price_5_seater ?? 800)
+      : Number(svc.price_5_seater ?? 500);
+  }
+
+  const validityDays = Math.max(1, Number(payload.validityDays || 30));
+  const endDate = new Date(Date.parse(`${scheduledDate}T00:00:00Z`) + validityDays * 86400000).toISOString().slice(0, 10);
+  const effBuId = cust.business_unit_id || null;
+  const effCityId = locObj.city_id || cust.city_id || null;
+  const effZoneId = locObj.zone_id || cust.zone_id || null;
+
+  const result = await database.withTransaction(async (client) => {
+    // 1. Validate & lock schedule BEFORE inserting any rows
+    const policyRes = await schedulingPolicyService.validateAndLockSchedule(client, {
+      businessUnitId: effBuId,
+      cityId: effCityId,
+      zoneId: effZoneId,
+      serviceId: svc.id,
+      serviceCategory,
+      scheduledDate,
+      scheduledTime,
+      staffId: rawStaffId || null,
+      checkCalendar: true,
+      checkSlotCapacity: Boolean(scheduledTime),
+      checkLeave: Boolean(rawStaffId),
+      checkOverlap: Boolean(rawStaffId && scheduledTime),
+      allowMissingDuration: !scheduledTime,
+    });
+
+    const resolvedStaffId = policyRes.staffRow ? policyRes.staffRow.id : null;
+
+    // 2. Create canonical booking (always unpaid)
+    const booking = await r.bookings.createBooking({
+      customerId: cust.id,
+      packageId: null,
+      serviceId: svc.id,
+      assetType: serviceCategory === 'solar' ? 'solar' : 'vehicle',
+      vehicleId: serviceCategory === 'solar' ? null : asset.id,
+      solarId: serviceCategory === 'solar' ? asset.id : null,
+      locationId: effLocId,
+      businessUnitId: effBuId,
+      frequency: 'one_time',
+      startDate: scheduledDate,
+      endDate,
+      totalAmount: baseAmount,
+      paymentStatus: 'unpaid',
+      totalCount: 1,
+      remainingCount: 1,
+      status: 'active',
+      notes: payload.notes || null,
+      actor,
+      idempotencyKey: payload.idempotencyKey || idempotencyKey || null,
+      pricingSnapshot: {
+        source: 'atomic_one_time_booking',
+        baseAmount,
+        totalAmount: baseAmount,
+        serviceId: svc.id,
+      },
+    }, [], client);
+
+    if (booking.idempotentReplay) {
+      return { success: true, booking, idempotentReplay: true };
+    }
+
+    // 3. Reserve slot atomically when timed
+    let slotReservation = null;
+    if (policyRes.timeHhmm) {
+      slotReservation = await schedulingPolicyService.createConfirmedSlotReservation(client, {
+        businessUnitId: effBuId,
+        cityId: effCityId,
+        zoneId: effZoneId,
+        bookingId: booking.id,
+        serviceId: svc.id,
+        scheduledDate: policyRes.dateYmd,
+        scheduledTime: policyRes.timeHhmm,
+        durationMinutes: policyRes.durationMinutes,
+        bufferBeforeMinutes: policyRes.bufferBeforeMinutes,
+        bufferAfterMinutes: policyRes.bufferAfterMinutes,
+        idempotencyKey: idempotencyKey ? `slot:${idempotencyKey}` : null,
+      });
+    }
+
+    // 4. Fetch the provisioned booking_consumables row
+    const bcRes = await client.query(
+      `SELECT id FROM public.booking_consumables WHERE booking_id = $1 AND service_id = $2 LIMIT 1`,
+      [booking.id, svc.id]
+    );
+    const consumableId = bcRes.rows[0]?.id || null;
+
+    // 5. Create linked service_jobs appointment
+    const initialJobStatus = resolvedStaffId ? 'assigned' : 'scheduled';
+    const jobRes = await client.query(
+      `INSERT INTO public.service_jobs (
+         booking_id, customer_id, service_id, service_name_snapshot, service_category,
+         asset_type, vehicle_id, solar_id, location_id, assigned_staff_id,
+         status, scheduled_date, scheduled_time, duration_minutes,
+         consumable_id, slot_reservation_id, notes
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::date, $13::time, $14, $15, $16, $17)
+       RETURNING *`,
+      [
+        booking.id,
+        cust.id,
+        svc.id,
+        svc.name || null,
+        serviceCategory,
+        serviceCategory === 'solar' ? 'solar' : 'vehicle',
+        serviceCategory === 'solar' ? null : asset.id,
+        serviceCategory === 'solar' ? asset.id : null,
+        effLocId,
+        resolvedStaffId,
+        initialJobStatus,
+        policyRes.dateYmd,
+        policyRes.timeHhmm,
+        policyRes.durationMinutes,
+        consumableId,
+        slotReservation ? slotReservation.id : null,
+        payload.notes ? String(payload.notes).trim() : null,
+      ]
+    );
+    const job = jobRes.rows[0];
+
+    // 6. Reserve entitlement counts atomically in both tables
+    await client.query(
+      `UPDATE public.bookings SET remaining_count = GREATEST(0, remaining_count - 1), updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+      [booking.id]
+    );
+    if (consumableId) {
+      await client.query(
+        `UPDATE public.booking_consumables SET reserved_qty = reserved_qty + 1, updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+        [consumableId]
+      );
+      await client.query(
+        `INSERT INTO public.entitlement_visit_events (booking_id, consumable_id, service_job_id, slot_reservation_id, event_type, actor, metadata)
+         VALUES ($1, $2, $3, $4, 'reserved', $5, $6::jsonb)`,
+        [booking.id, consumableId, job.id, slotReservation ? slotReservation.id : null, actor, JSON.stringify({ scheduledDate: policyRes.dateYmd, scheduledTime: policyRes.timeHhmm })]
+      );
+    }
+    await createCatalogueEntitlementsPgRepo({ db }).syncBookingEntitlementEvent({
+      bookingId: booking.id,
+      serviceId: svc.id,
+      eventType: 'reserve',
+      quantity: 1,
+      workOccurrenceId: job.id,
+      idempotencyKey: `reserve:onetime:${job.id}`,
+      actor,
+      reason: 'Atomic one-time booking reserved entitlement',
+      client,
+    });
+
+    if (r.auditLogs && typeof r.auditLogs.logChange === 'function') {
+      await r.auditLogs.logChange({
+        entityType: 'booking',
+        entityId: booking.id,
+        action: 'ATOMIC_ONE_TIME_BOOKING_CREATED',
+        changedBy: actor,
+        afterState: {
+          customerId: cust.id,
+          serviceId: svc.id,
+          serviceJobId: job.id,
+          slotReservationId: slotReservation ? slotReservation.id : null,
+          scheduledDate: policyRes.dateYmd,
+          scheduledTime: policyRes.timeHhmm,
+          assignedStaffId: resolvedStaffId,
+          totalAmount: baseAmount,
+        },
+      }, client);
+    }
+
+    return { success: true, booking, job, slotReservation, idempotentReplay: false };
+  });
+
+  if (!result.idempotentReplay) {
+    rtSvc.emitAdminNotification({
+      category: 'new_booking',
+      severity: 'info',
+      title: 'New one-time booking created',
+      message: `${svc.name || serviceCategory} booked for ${cust.name || cust.customer_code || ''} on ${scheduledDate}.`,
+      businessUnitId: effBuId,
+      targetRoles: ['superadmin', 'business_unit_admin', 'city_manager', 'supervisor'],
+      dedupeKey: `new_booking:${result.booking.id}`,
+      entityType: 'booking',
+      entityId: result.booking.id,
+    });
+    rtSvc.broadcastAdminRealtimeEvent('SPECIAL_JOB_CHANGED', { action: 'created', jobId: result.job?.id });
+    if (result.job?.assigned_staff_id && typeof rtSvc.emitStaffNewBookingNotification === 'function') {
+      rtSvc.emitStaffNewBookingNotification({
+        staffId: result.job.assigned_staff_id,
+        jobId: result.job.id,
+        serviceCategory,
+        customerName: cust.name,
+        scheduledDate: result.job.scheduled_date,
+      });
+    }
+  }
+
+  return result;
+}
+
 module.exports = {
   createBooking,
+  createAtomicOneTimeBooking,
   updateBooking
 };

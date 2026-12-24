@@ -987,6 +987,29 @@ function createSolarContractLifecycleService({ db = defaultDb } = {}) {
       }
 
       const visitNum = Number(occStats.max_num) + 1;
+      const schedulingPolicyService = require('./schedulingPolicyService');
+      let effStaffId = assignedStaffId || null;
+      let effTime = scheduledTime ? String(scheduledTime).slice(0, 5) : null;
+      if (effTime || effStaffId) {
+        const policyRes = await schedulingPolicyService.validateAndLockSchedule(client, {
+          businessUnitId: c.business_unit_id || null,
+          cityId: c.city_id || null,
+          zoneId: c.zone_id || null,
+          serviceId: c.service_id || null,
+          serviceCategory: 'solar',
+          scheduledDate: targetDate,
+          scheduledTime: effTime,
+          staffId: effStaffId,
+          checkCalendar: true,
+          checkSlotCapacity: Boolean(effTime),
+          checkLeave: Boolean(effStaffId),
+          checkOverlap: Boolean(effStaffId && effTime),
+          allowMissingDuration: true,
+        });
+        effStaffId = policyRes.staffRow ? policyRes.staffRow.id : effStaffId;
+        effTime = policyRes.timeHhmm || effTime;
+      }
+
       const vIns = (await client.query(
         `INSERT INTO public.work_occurrences (
            booking_id, contract_id, contract_visit_number, customer_id,
@@ -1009,9 +1032,9 @@ function createSolarContractLifecycleService({ db = defaultDb } = {}) {
           c.city_id || null,
           c.zone_id || null,
           targetDate,
-          scheduledTime || null,
-          assignedStaffId || null,
-          assignedStaffId ? 'assigned' : 'unassigned',
+          effTime || null,
+          effStaffId,
+          effStaffId ? 'assigned' : 'unassigned',
           notes ? String(notes).trim() : null
         ]
       )).rows[0];

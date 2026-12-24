@@ -10,6 +10,8 @@
 
 const operationalCalendarService = require('./operationalCalendarService');
 const slotCapacityService = require('./slotCapacityService');
+const schedulingPolicyService = require('./schedulingPolicyService');
+const { createCatalogueEntitlementsPgRepo } = require('../db/repositories/catalogueEntitlementsPgRepo');
 
 function toDateStr(val) {
   if (!val) return null;
@@ -248,43 +250,38 @@ async function scheduleServiceVisit(db, {
       throw err;
     }
 
-    // Serialize slot capacity check for resolved scope and date
-    await client.query(
-      `SELECT pg_advisory_xact_lock(hashtext($1))`,
-      [`slot:${bc.business_unit_id || ''}:${bc.city_id || ''}:${bc.zone_id || ''}:${scheduledDate}`]
-    );
-
-    const avail = await resolveScopedSlotAvailability(client, {
+    // Unified scheduling policy: area + staff advisory locks, calendar, closures, slot capacity,
+    // staff active/capability, approved leave & cross-table overlap (service_jobs + work_occurrences)
+    const policyRes = await schedulingPolicyService.validateAndLockSchedule(client, {
       businessUnitId: bc.business_unit_id || null,
       cityId: bc.city_id || null,
       zoneId: bc.zone_id || null,
-      dateStr: scheduledDate,
+      serviceId: bc.service_id,
+      serviceCategory: bc.service_category,
+      scheduledDate,
+      scheduledTime,
       durationMinutes: bc.duration_minutes,
-      bufferBeforeMinutes: bc.buffer_before_minutes || 0,
-      bufferAfterMinutes: bc.buffer_after_minutes || 0,
+      staffId: staffId || null,
+      checkCalendar: true,
+      checkSlotCapacity: true,
+      checkLeave: true,
+      checkOverlap: true,
     });
-    const hhmm = String(scheduledTime || '').slice(0, 5);
-    const slot = (avail.slots || []).find((s) => s.time === hhmm);
-    if (!avail.isOpen || !slot || !slot.available) {
-      const err = new Error(`Selected slot ${hhmm} on ${scheduledDate} is not available`);
-      err.statusCode = 409;
-      err.code = 'SLOT_UNAVAILABLE';
-      throw err;
-    }
+    const resolvedStaffId = policyRes.staffRow ? policyRes.staffRow.id : null;
 
-    const slotRes = await client.query(
-      `INSERT INTO public.slot_reservations (
-         business_unit_id, city_id, zone_id, booking_id, slot_date, slot_time, duration_minutes,
-         service_id, buffer_before_minutes, buffer_after_minutes,
-         status, expires_at, confirmed_at
-       ) VALUES ($1, $2, $3, $4, $5::date, $6::time, $7, $8, $9, $10, 'confirmed', CURRENT_TIMESTAMP + interval '365 days', CURRENT_TIMESTAMP)
-       RETURNING *`,
-      [
-        bc.business_unit_id || null, bc.city_id || null, bc.zone_id || null, bookingId,
-        scheduledDate, scheduledTime, bc.duration_minutes,
-        bc.service_id, bc.buffer_before_minutes || 0, bc.buffer_after_minutes || 0
-      ]
-    );
+    const slotResRow = await schedulingPolicyService.createConfirmedSlotReservation(client, {
+      businessUnitId: bc.business_unit_id || null,
+      cityId: bc.city_id || null,
+      zoneId: bc.zone_id || null,
+      bookingId,
+      serviceId: bc.service_id,
+      scheduledDate: policyRes.dateYmd,
+      scheduledTime: policyRes.timeHhmm,
+      durationMinutes: policyRes.durationMinutes,
+      bufferBeforeMinutes: policyRes.bufferBeforeMinutes,
+      bufferAfterMinutes: policyRes.bufferAfterMinutes,
+      idempotencyKey: idempotencyKey ? `slot:${idempotencyKey}` : null,
+    });
 
     await client.query(
       `UPDATE public.booking_consumables
@@ -293,7 +290,7 @@ async function scheduleServiceVisit(db, {
       [consumableId]
     );
 
-    const initialVisitStatus = staffId ? 'assigned' : 'scheduled';
+    const initialVisitStatus = resolvedStaffId ? 'assigned' : 'scheduled';
     const jobRes = await client.query(
       `INSERT INTO public.service_jobs (
          booking_id, customer_id, service_id, service_category, asset_type, vehicle_id, solar_id, location_id,
@@ -303,20 +300,33 @@ async function scheduleServiceVisit(db, {
        RETURNING *`,
       [
         bookingId, bc.customer_id, bc.service_id, bc.service_category, bc.asset_type, bc.vehicle_id || null, bc.solar_id || null, bc.location_id,
-        staffId || null, initialVisitStatus, scheduledDate, scheduledTime, bc.duration_minutes,
-        consumableId, slotRes.rows[0].id, notes || null, idempotencyKey || null
+        resolvedStaffId, initialVisitStatus, policyRes.dateYmd, policyRes.timeHhmm, policyRes.durationMinutes,
+        consumableId, slotResRow.id, notes || null, idempotencyKey || null
       ]
     );
+
+    // Mirror reservation to canonical entitlement_accounts / entitlement_ledger idempotently
+    await createCatalogueEntitlementsPgRepo({ db }).syncBookingEntitlementEvent({
+      bookingId,
+      serviceId: bc.service_id || null,
+      eventType: 'reserve',
+      quantity: 1,
+      workOccurrenceId: jobRes.rows[0].id,
+      idempotencyKey: `reserve:visit:${jobRes.rows[0].id}`,
+      actor,
+      reason: 'Entitlement service visit scheduled',
+      client,
+    });
 
     await client.query(
       `INSERT INTO public.entitlement_visit_events (
          booking_id, consumable_id, service_job_id, slot_reservation_id, event_type, actor, metadata
        ) VALUES ($1, $2, $3, $4, 'reserved', $5, $6::jsonb)`,
-      [bookingId, consumableId, jobRes.rows[0].id, slotRes.rows[0].id, actor, JSON.stringify({ scheduledDate, scheduledTime })]
+      [bookingId, consumableId, jobRes.rows[0].id, slotResRow.id, actor, JSON.stringify({ scheduledDate: policyRes.dateYmd, scheduledTime: policyRes.timeHhmm })]
     );
 
     await client.query('COMMIT');
-    return { idempotentReplay: false, visit: jobRes.rows[0], slotReservation: slotRes.rows[0] };
+    return { idempotentReplay: false, visit: jobRes.rows[0], slotReservation: slotResRow };
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;
@@ -394,6 +404,19 @@ async function completeServiceVisit(db, { serviceJobId, actor = 'admin' }) {
          WHERE id = $1`,
         [job.consumable_id, compDateStr]
       );
+      if (job.booking_id) {
+        await createCatalogueEntitlementsPgRepo({ db }).syncBookingEntitlementEvent({
+          bookingId: job.booking_id,
+          serviceId: job.service_id || null,
+          eventType: 'consume',
+          quantity: 1,
+          workOccurrenceId: job.id,
+          idempotencyKey: `consume:visit:${job.id}`,
+          actor,
+          reason: 'Entitlement service visit completed',
+          client,
+        });
+      }
       await client.query(
         `INSERT INTO public.entitlement_visit_events (booking_id, consumable_id, service_job_id, slot_reservation_id, event_type, actor)
          VALUES ($1, $2, $3, $4, 'consumed', $5)`,
@@ -448,6 +471,19 @@ async function cancelServiceVisit(db, { serviceJobId, reason = null, actor = 'ad
         `UPDATE public.booking_consumables SET reserved_qty = GREATEST(0, reserved_qty - 1), updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
         [job.consumable_id]
       );
+      if (job.booking_id) {
+        await createCatalogueEntitlementsPgRepo({ db }).syncBookingEntitlementEvent({
+          bookingId: job.booking_id,
+          serviceId: job.service_id || null,
+          eventType: 'release',
+          quantity: 1,
+          workOccurrenceId: job.id,
+          idempotencyKey: `release:visit:${job.id}`,
+          actor,
+          reason: reason || 'Entitlement service visit cancelled',
+          client,
+        });
+      }
       await client.query(
         `INSERT INTO public.entitlement_visit_events (booking_id, consumable_id, service_job_id, slot_reservation_id, event_type, actor, reason)
          VALUES ($1, $2, $3, $4, 'released', $5, $6)`,
@@ -498,28 +534,23 @@ async function rescheduleServiceVisit(db, { serviceJobId, newDate, newTime, acto
     const bufBefore = Number(job.buffer_before_minutes || 0);
     const bufAfter = Number(job.buffer_after_minutes || 0);
 
-    await client.query(
-      `SELECT pg_advisory_xact_lock(hashtext($1))`,
-      [`slot:${job.business_unit_id || ''}:${job.city_id || ''}:${job.zone_id || ''}:${newDate}`]
-    );
-    const avail = await resolveScopedSlotAvailability(client, {
+    await schedulingPolicyService.validateAndLockSchedule(client, {
       businessUnitId: job.business_unit_id || null,
       cityId: job.city_id || null,
       zoneId: job.zone_id || null,
-      dateStr: newDate,
+      serviceId: job.service_id,
+      serviceCategory: job.service_category,
+      scheduledDate: newDate,
+      scheduledTime: newTime,
       durationMinutes: dur,
-      bufferBeforeMinutes: bufBefore,
-      bufferAfterMinutes: bufAfter,
+      staffId: job.assigned_staff_id || null,
+      excludeJobId: job.id,
       excludeReservationId: job.slot_reservation_id || null,
+      checkCalendar: true,
+      checkSlotCapacity: true,
+      checkLeave: true,
+      checkOverlap: true,
     });
-    const hhmm = String(newTime || '').slice(0, 5);
-    const slot = (avail.slots || []).find((s) => s.time === hhmm);
-    if (!avail.isOpen || !slot || !slot.available) {
-      const err = new Error(`Selected reschedule slot ${hhmm} on ${newDate} is not available`);
-      err.statusCode = 409;
-      err.code = 'SLOT_UNAVAILABLE';
-      throw err;
-    }
 
     if (job.slot_reservation_id) {
       await client.query(`UPDATE public.slot_reservations SET status = 'released' WHERE id = $1`, [job.slot_reservation_id]);

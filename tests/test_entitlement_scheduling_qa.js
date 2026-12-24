@@ -115,30 +115,30 @@ async function run() {
       );
       consId = bc.rows[0].id;
 
-      // 1. Schedule Visit 1 -> reserves 1, consumed 0
+      // 1. Schedule Visit 1 -> reserves 1, consumed 0 (use Monday 2026-12-21; 2026-12-20 is Sunday weekly off)
       const sched1 = await entSvc.scheduleServiceVisit(db, {
         bookingId,
         consumableId: consId,
-        scheduledDate: '2026-12-20',
+        scheduledDate: '2026-12-21',
         scheduledTime: '09:00',
         idempotencyKey: `test-idem-${consId}-1`,
         actor: 'qa'
       });
       assert.strictEqual(sched1.visit.status, 'scheduled');
-      let sum = await entSvc.getBookingEntitlementSummary(db, bookingId, '2026-12-20');
+      let sum = await entSvc.getBookingEntitlementSummary(db, bookingId, '2026-12-21');
       assert.strictEqual(sum.entitlements[0].reserved_qty, 1);
       assert.strictEqual(sum.entitlements[0].consumed_qty, 0);
       assert.strictEqual(sum.entitlements[0].available_qty, 2);
 
       // 2. Start Visit 1 -> still reserved, not consumed
       await entSvc.startServiceVisit(db, { serviceJobId: sched1.visit.id, actor: 'qa' });
-      sum = await entSvc.getBookingEntitlementSummary(db, bookingId, '2026-12-20');
+      sum = await entSvc.getBookingEntitlementSummary(db, bookingId, '2026-12-21');
       assert.strictEqual(sum.entitlements[0].reserved_qty, 1);
       assert.strictEqual(sum.entitlements[0].consumed_qty, 0);
 
       // 3. Complete Visit 1 -> consumes 1, reserved 0
       await entSvc.completeServiceVisit(db, { serviceJobId: sched1.visit.id, actor: 'qa' });
-      sum = await entSvc.getBookingEntitlementSummary(db, bookingId, '2026-12-20');
+      sum = await entSvc.getBookingEntitlementSummary(db, bookingId, '2026-12-21');
       assert.strictEqual(sum.entitlements[0].reserved_qty, 0);
       assert.strictEqual(sum.entitlements[0].consumed_qty, 1);
       assert.strictEqual(sum.entitlements[0].available_qty, 2);

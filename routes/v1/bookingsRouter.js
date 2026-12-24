@@ -9,6 +9,7 @@ const entitlementEligibilityService = require('../../services/entitlementEligibi
 const entitlementHistoryService = require('../../services/entitlementHistoryService');
 const unifiedBookingService = require('../../services/unifiedBookingService');
 const entitlementService = require('../../services/entitlementService');
+const unifiedCalendarService = require('../../services/unifiedCalendarService');
 const defaultDb = require('../../db');
 const { createBookingCalendarPgRepo } = require('../../db/repositories/bookingCalendarPgRepo');
 
@@ -105,17 +106,69 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
         params.push(normCat === 'daily_car_cleaning' ? 'dcc' : normCat);
         where.push(`(${resolvedCategoryExpr}) = $${params.length}`);
       }
+      const typeFilter = query && query.get('type');
+      if (typeFilter === 'package') {
+        where.push(`(b.package_id IS NOT NULL OR b.frequency IN ('daily', 'alternate'))`);
+      } else if (typeFilter === 'one_time') {
+        where.push(`(b.package_id IS NULL AND COALESCE(b.frequency, 'one_time') NOT IN ('daily', 'alternate'))`);
+      }
+      const statusFilter = query && query.get('status');
+      if (statusFilter && statusFilter !== 'all') {
+        params.push(String(statusFilter).trim().toLowerCase());
+        where.push(`LOWER(COALESCE(b.status, '')) = $${params.length}`);
+      }
+      const paymentStatusFilter = query && query.get('paymentStatus');
+      if (paymentStatusFilter && paymentStatusFilter !== 'all') {
+        params.push(String(paymentStatusFilter).trim().toLowerCase());
+        where.push(`LOWER(COALESCE(b.payment_status, 'unpaid')) = $${params.length}`);
+      }
+      const searchFilter = query && query.get('search') ? String(query.get('search')).trim().toLowerCase() : '';
+      if (searchFilter) {
+        params.push(`%${searchFilter}%`);
+        const sIdx = params.length;
+        where.push(`(
+          LOWER(COALESCE(c.name, '')) LIKE $${sIdx} OR
+          COALESCE(c.phone, '') LIKE $${sIdx} OR
+          LOWER(COALESCE(c.customer_code, '')) LIKE $${sIdx} OR
+          LOWER(COALESCE(v.registration_no, '')) LIKE $${sIdx} OR
+          LOWER(COALESCE(p.name, svc.name, '')) LIKE $${sIdx}
+        )`);
+      }
+      const fromFilter = query && query.get('from');
+      if (fromFilter && /^\d{4}-\d{2}-\d{2}$/.test(fromFilter)) {
+        params.push(fromFilter);
+        where.push(`COALESCE(b.end_date, b.start_date) >= $${params.length}::date`);
+      }
+      const toFilter = query && query.get('to');
+      if (toFilter && /^\d{4}-\d{2}-\d{2}$/.test(toFilter)) {
+        params.push(toFilter);
+        where.push(`b.start_date <= $${params.length}::date`);
+      }
       const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
       const countRes = await db.query(
-        `SELECT COUNT(*)::int AS total_count
+        `SELECT COUNT(*)::int AS total_count,
+                COUNT(*) FILTER (WHERE LOWER(COALESCE(b.status, '')) = 'active')::int AS active_count,
+                COUNT(*) FILTER (WHERE b.package_id IS NOT NULL OR b.frequency IN ('daily', 'alternate'))::int AS package_count,
+                COUNT(*) FILTER (WHERE b.package_id IS NULL AND COALESCE(b.frequency, 'one_time') NOT IN ('daily', 'alternate'))::int AS one_time_count,
+                COUNT(*) FILTER (WHERE LOWER(COALESCE(b.status, '')) <> 'cancelled' AND LOWER(COALESCE(b.payment_status, 'unpaid')) IN ('unpaid', 'partial', 'legacy_unverified'))::int AS unpaid_count,
+                COALESCE(SUM(CASE WHEN LOWER(COALESCE(b.status, '')) <> 'cancelled' THEN GREATEST(0, COALESCE(b.total_amount, 0) - COALESCE(b.paid_amount, 0)) ELSE 0 END), 0)::numeric(12,2) AS total_due
          FROM public.bookings b
          LEFT JOIN public.customers c ON c.id = b.customer_id
          LEFT JOIN public.packages p ON b.package_id = p.id
          LEFT JOIN public.services svc ON b.service_id = svc.id
+         LEFT JOIN public.vehicles v ON b.vehicle_id = v.id
          ${whereSql}`,
         params
       );
       const totalCount = Number(countRes.rows[0]?.total_count || 0);
+      const summary = {
+        totalCount,
+        activeCount: Number(countRes.rows[0]?.active_count || 0),
+        packageCount: Number(countRes.rows[0]?.package_count || 0),
+        oneTimeCount: Number(countRes.rows[0]?.one_time_count || 0),
+        unpaidCount: Number(countRes.rows[0]?.unpaid_count || 0),
+        totalDue: Number(countRes.rows[0]?.total_due || 0),
+      };
       const r = await db.query(
         `SELECT b.*,
                 c.name AS customer_name, c.name_hi AS customer_name_hi, c.phone AS customer_phone, c.customer_code,
@@ -186,6 +239,7 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
       return sendSuccess(res, {
         bookings: r.rows,
         totalCount,
+        summary,
         pagination: { limit, offset, totalCount },
         persistenceMode: 'postgresql'
       });
@@ -282,6 +336,36 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     return sendSuccess(res, { history: [] });
   }
 
+  // GET /api/v1/bookings/calendar/events — Unified Calendar Projection (service_jobs + Solar AMC work_occurrences + DCC route summaries)
+  if (method === 'GET' && subPath === '/calendar/events') {
+    orgScopeService.assertPermission(scope, 'org.read');
+    if (!usePg) {
+      return sendSuccess(res, { fromDate: null, toDate: null, events: [], dccRouteSummaries: [], counts: { totalEvents: 0, appointments: 0, solarAmcVisits: 0, dccRoutes: 0 } });
+    }
+    const todayIst = operationalCalendarService.formatIstDate();
+    const fromDate = (query && (query.get('from') || query.get('date'))) || todayIst;
+    const toDate = (query && (query.get('to') || query.get('date'))) || fromDate;
+    const businessUnitId = (query && query.get('businessUnitId')) || null;
+    const cityId = (query && query.get('cityId')) || null;
+    const zoneId = (query && query.get('zoneId')) || null;
+    if (businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
+    if (cityId) orgScopeService.assertCityAccess(scope, cityId, businessUnitId || null);
+
+    const data = await unifiedCalendarService.getUnifiedCalendarEvents(db, {
+      fromDate,
+      toDate,
+      serviceCategory: (query && query.get('category')) || null,
+      staffId: (query && query.get('staffId')) || null,
+      status: (query && query.get('status')) || null,
+      businessUnitId,
+      cityId,
+      zoneId,
+      includeDccSummary: (query && query.get('includeDccSummary')) !== 'false',
+      scope,
+    });
+    return sendSuccess(res, { ...data, persistenceMode: 'postgresql' });
+  }
+
   // POST /api/v1/bookings/calendar/closures/preview
   if (method === 'POST' && subPath === '/calendar/closures/preview') {
     orgScopeService.assertPermission(scope, 'ops.bookings.manage');
@@ -292,21 +376,49 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
       return sendError(res, 'Valid startDate and endDate (>= startDate) are required', 400, 'INVALID_DATE_RANGE');
     }
     if (usePg) {
-      const r = await db.query(
-        `SELECT id, slot_date, slot_time, duration_minutes, status, booking_id
-         FROM public.slot_reservations
-         WHERE slot_date >= $1::date AND slot_date <= $2::date
-           AND status IN ('reserved', 'confirmed')
-         ORDER BY slot_date ASC, slot_time ASC`,
-        [startDate, endDate]
-      );
+      const [srRes, sjRes, woRes] = await Promise.all([
+        db.query(
+          `SELECT id, slot_date, slot_time, duration_minutes, status, booking_id
+           FROM public.slot_reservations
+           WHERE slot_date >= $1::date AND slot_date <= $2::date
+             AND status IN ('reserved', 'confirmed')
+           ORDER BY slot_date ASC, slot_time ASC`,
+          [startDate, endDate]
+        ),
+        db.query(
+          `SELECT id, scheduled_date, scheduled_time, status, service_category, booking_id
+           FROM public.service_jobs
+           WHERE deleted_at IS NULL
+             AND scheduled_date >= $1::date AND scheduled_date <= $2::date
+             AND status IN ('scheduled', 'assigned', 'enrolled', 'in_progress')
+           ORDER BY scheduled_date ASC, scheduled_time ASC NULLS LAST`,
+          [startDate, endDate]
+        ),
+        db.query(
+          `SELECT id, scheduled_date, scheduled_time, work_status, contract_id
+           FROM public.work_occurrences
+           WHERE contract_id IS NOT NULL
+             AND scheduled_date >= $1::date AND scheduled_date <= $2::date
+             AND work_status IN ('unassigned', 'assigned', 'rescheduled', 'in_progress')
+           ORDER BY scheduled_date ASC, scheduled_time ASC NULLS LAST`,
+          [startDate, endDate]
+        ),
+      ]);
+      const affectedCount = srRes.rows.length + sjRes.rows.length + woRes.rows.length;
       return sendSuccess(res, {
-        affectedCount: r.rows.length,
-        affectedReservations: r.rows,
-        requiresConfirmation: r.rows.length > 0
+        affectedCount,
+        affectedReservations: srRes.rows,
+        affectedServiceJobs: sjRes.rows,
+        affectedSolarVisits: woRes.rows,
+        counts: {
+          reservations: srRes.rows.length,
+          serviceJobs: sjRes.rows.length,
+          solarAmcVisits: woRes.rows.length,
+        },
+        requiresConfirmation: affectedCount > 0,
       });
     }
-    return sendSuccess(res, { affectedCount: 0, affectedReservations: [], requiresConfirmation: false });
+    return sendSuccess(res, { affectedCount: 0, affectedReservations: [], affectedServiceJobs: [], affectedSolarVisits: [], requiresConfirmation: false });
   }
 
   // POST /api/v1/bookings/calendar/config
@@ -1095,6 +1207,16 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     const result = await bookingLifecycleService.createBooking(body, { actor: actorName, scope, idempotencyKey });
     deps.invalidateLiveCustomersCache?.();
     return sendSuccess(res, result);
+  }
+
+  // POST /api/v1/bookings/create-one-time — Atomic booking + slot reservation + service_jobs + entitlement reserve
+  if (method === 'POST' && subPath === '/create-one-time') {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const idempotencyKey = (req && req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
+    const result = await bookingLifecycleService.createAtomicOneTimeBooking(body, { actor: actorName, scope, idempotencyKey });
+    deps.invalidateLiveCustomersCache?.();
+    return sendSuccess(res, result, 201);
   }
 
   const patchBookingMatch = subPath.match(/^\/([^/]+)$/);

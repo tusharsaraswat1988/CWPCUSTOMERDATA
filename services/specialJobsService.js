@@ -20,6 +20,7 @@ const bookingService = require('./bookingService');
 const staffCapabilityService = require('./staffCapabilityService');
 const mediaUploadService = require('./mediaUploadService');
 const realtimeEventService = require('./realtimeEventService');
+const schedulingPolicyService = require('./schedulingPolicyService');
 const { createCatalogueEntitlementsPgRepo } = require('../db/repositories/catalogueEntitlementsPgRepo');
 
 function createHttpError(message, statusCode = 400, code = 'VALIDATION_ERROR') {
@@ -175,45 +176,49 @@ async function assertNoStaffTimeOverlap(database, {
   scheduledDate,
   scheduledTime,
   durationMinutes = 60,
+  serviceId = null,
+  serviceCategory = null,
   excludeJobId = null,
+  excludeWorkOccurrenceId = null,
+  checkLeave = true,
 }) {
-  if (!staffId || !scheduledDate || !scheduledTime) return;
+  if (!staffId || !scheduledDate) return;
   if (!database || typeof database.isConfigured !== 'function' || !database.isConfigured() || typeof database.query !== 'function') return;
   const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(staffId));
   if (!isUuid) return;
-  const startMin = toMinutesFromTime(scheduledTime);
-  if (startMin === null) return;
   const dateYmd = toIstYmd(scheduledDate);
   if (!dateYmd) return;
-  const dur = Math.max(15, Number(durationMinutes) || 60);
-  const endMin = startMin + dur;
 
-  const existing = await database.query(
-    `SELECT j.id, j.scheduled_time, COALESCE(j.duration_minutes, s.duration_minutes, 60) AS dur_min,
-            c.name AS customer_name, COALESCE(s.name, j.service_category) AS service_label
-     FROM public.service_jobs j
-     LEFT JOIN public.services s ON s.id = j.service_id
-     LEFT JOIN public.customers c ON c.id = j.customer_id
-     WHERE j.assigned_staff_id = $1::uuid
-       AND j.scheduled_date = $2::date
-       AND j.scheduled_time IS NOT NULL
-       AND j.status IN ('scheduled', 'assigned', 'enrolled', 'in_progress')
-       AND ($3::uuid IS NULL OR j.id IS DISTINCT FROM $3::uuid)`,
-    [staffId, dateYmd, excludeJobId || null]
-  );
+  const runGuard = async (client) => {
+    const timing = await schedulingPolicyService.resolveServiceTiming(client, {
+      serviceId,
+      serviceCategory,
+      fallbackDuration: Number(durationMinutes) || 60,
+    });
+    await schedulingPolicyService.acquireSchedulingLocks(client, {
+      staffId,
+      scheduledDate: dateYmd,
+      lockArea: false,
+    });
+    await schedulingPolicyService.assertStaffEligibleAndAvailable(client, {
+      staffId,
+      serviceCategory: timing.category || serviceCategory,
+      scheduledDate: dateYmd,
+      scheduledTime: scheduledTime || null,
+      durationMinutes: Number(durationMinutes) || timing.effectiveDurationMinutes,
+      bufferBeforeMinutes: timing.bufferBeforeMinutes,
+      bufferAfterMinutes: timing.bufferAfterMinutes,
+      excludeJobId,
+      excludeWorkOccurrenceId,
+      checkLeave,
+      checkOverlap: Boolean(scheduledTime),
+    });
+  };
 
-  for (const row of existing.rows || []) {
-    const rStart = toMinutesFromTime(row.scheduled_time);
-    if (rStart === null) continue;
-    const rEnd = rStart + Math.max(15, Number(row.dur_min) || 60);
-    if (startMin < rEnd && endMin > rStart) {
-      const fmt = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
-      throw createHttpError(
-        `Staff member already has an overlapping booking (${row.service_label || 'Service'} for ${row.customer_name || 'customer'} from ${fmt(rStart)}–${fmt(rEnd)} IST).`,
-        409,
-        'STAFF_TIME_CONFLICT'
-      );
-    }
+  if (typeof database.withTransaction === 'function') {
+    await database.withTransaction(runGuard);
+  } else {
+    await runGuard(database);
   }
 }
 
@@ -600,15 +605,85 @@ async function rescheduleServiceJob(payload = {}, { actor = 'admin', scope = nul
   const effStaffId = payload.staffId !== undefined ? (payload.staffId || null) : (existingJob?.assigned_staff_id || null);
   const effDate = payload.scheduledDate || payload.date || existingJob?.scheduled_date || null;
   const effTime = payload.scheduledTime !== undefined ? (payload.scheduledTime || null) : (existingJob?.scheduled_time || null);
-  if (effStaffId && effDate && effTime) {
-    await assertNoStaffTimeOverlap(database, {
-      staffId: effStaffId,
-      scheduledDate: effDate,
-      scheduledTime: effTime,
-      durationMinutes: existingJob?.duration_minutes || payload.durationMinutes || 60,
-      excludeJobId: jobId,
+
+  // Full unified policy validation + slot_reservations sync when running on PostgreSQL
+  if (database?.isConfigured?.() && typeof database.withTransaction === 'function' && existingJob) {
+    const syncInfo = await database.withTransaction(async (client) => {
+      const locRes = existingJob.location_id
+        ? await client.query('SELECT city_id, zone_id FROM public.service_locations WHERE id = $1 LIMIT 1', [existingJob.location_id])
+        : { rows: [] };
+      const custRes = existingJob.customer_id
+        ? await client.query('SELECT business_unit_id, city_id, zone_id FROM public.customers WHERE id = $1 LIMIT 1', [existingJob.customer_id])
+        : { rows: [] };
+      const buId = custRes.rows[0]?.business_unit_id || null;
+      const cityId = locRes.rows[0]?.city_id || custRes.rows[0]?.city_id || null;
+      const zoneId = locRes.rows[0]?.zone_id || custRes.rows[0]?.zone_id || null;
+
+      const policyRes = await schedulingPolicyService.validateAndLockSchedule(client, {
+        businessUnitId: buId,
+        cityId,
+        zoneId,
+        serviceId: existingJob.service_id || null,
+        serviceCategory: existingJob.service_category || null,
+        scheduledDate: effDate,
+        scheduledTime: effTime ? String(effTime).slice(0, 5) : null,
+        durationMinutes: existingJob.duration_minutes || payload.durationMinutes || null,
+        staffId: effStaffId || null,
+        excludeJobId: jobId,
+        excludeReservationId: existingJob.slot_reservation_id || null,
+        checkCalendar: true,
+        checkSlotCapacity: Boolean(effTime),
+        checkLeave: Boolean(effStaffId),
+        checkOverlap: Boolean(effStaffId && effTime),
+        allowMissingDuration: true,
+      });
+
+      let newSlotResId = existingJob.slot_reservation_id || null;
+      if (existingJob.slot_reservation_id) {
+        await schedulingPolicyService.releaseSlotReservation(client, existingJob.slot_reservation_id);
+        newSlotResId = null;
+      }
+      if (policyRes.timeHhmm) {
+        const newSlot = await schedulingPolicyService.createConfirmedSlotReservation(client, {
+          businessUnitId: buId,
+          cityId,
+          zoneId,
+          bookingId: existingJob.booking_id || null,
+          serviceId: existingJob.service_id || null,
+          scheduledDate: policyRes.dateYmd,
+          scheduledTime: policyRes.timeHhmm,
+          durationMinutes: policyRes.durationMinutes,
+          bufferBeforeMinutes: policyRes.bufferBeforeMinutes,
+          bufferAfterMinutes: policyRes.bufferAfterMinutes,
+        });
+        newSlotResId = newSlot.id;
+      }
+
+      await client.query(
+        `UPDATE public.service_jobs
+         SET scheduled_time = $2::time,
+             duration_minutes = COALESCE($3, duration_minutes),
+             slot_reservation_id = $4,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1`,
+        [jobId, policyRes.timeHhmm || null, policyRes.durationMinutes || null, newSlotResId]
+      );
+      return { dateYmd: policyRes.dateYmd, timeHhmm: policyRes.timeHhmm, newSlotResId };
     });
+
+    const result = await bkgSvc.rescheduleJob({
+      jobId,
+      scheduledDate: syncInfo.dateYmd,
+      scheduledTime: syncInfo.timeHhmm,
+      staffId: payload.staffId !== undefined ? payload.staffId : undefined,
+      reason: payload.reason || payload.notes || null,
+      actor
+    });
+    const enrichedJob = enrichJobForApi(result.job);
+    rtSvc.broadcastAdminRealtimeEvent('SPECIAL_JOB_CHANGED', { action: 'rescheduled', jobId: enrichedJob?.id || jobId });
+    return { success: true, job: enrichedJob, message: result.message };
   }
+
   const result = await bkgSvc.rescheduleJob({
     jobId,
     scheduledDate: payload.scheduledDate || payload.date,
@@ -715,6 +790,14 @@ async function startSpecialJob(jobId, payload = {}, { actor = 'staff', isStaff =
   } catch (uErr) {
     const errStatus = uErr && uErr.statusCode === 400 ? 400 : 502;
     throw createHttpError('Photo upload failed: ' + uErr.message, errStatus, 'PHOTO_UPLOAD_FAILED');
+  }
+  const jobCatStart = String(existingJob.service_category || existingJob.service_category_id || '').trim().toLowerCase();
+  const isCarWashStart = jobCatStart === 'car_wash' || jobCatStart === 'car_washing';
+  if (isCarWashStart && beforePhotoUrls.length === 0 && Array.isArray(existingJob.before_photos) && existingJob.before_photos.length > 0) {
+    beforePhotoUrls = existingJob.before_photos.slice(0, 2);
+  }
+  if (isCarWashStart && beforePhotoUrls.length < 1) {
+    throw createHttpError('At least 1 before-service photo is required to start a car wash job.', 400, 'PHOTO_REQUIRED');
   }
 
   const startedAt = payload.startedAtDevice || new Date().toISOString();
@@ -839,8 +922,12 @@ async function completeSpecialJob(jobId, payload = {}, { actor = 'staff', isStaf
     const errStatus = uErr && uErr.statusCode === 400 ? 400 : 502;
     throw createHttpError('Photo upload failed: ' + uErr.message, errStatus, 'PHOTO_UPLOAD_FAILED');
   }
-  if (afterPhotoUrls.length === 0 && Array.isArray(existingJob.after_photos) && existingJob.after_photos.length > 0) {
-    afterPhotoUrls = existingJob.after_photos.slice(0, 2);
+  const existingAfterPhotos = Array.isArray(existingJob.after_photos) ? existingJob.after_photos.filter(Boolean) : [];
+  afterPhotoUrls = [...new Set([...existingAfterPhotos, ...afterPhotoUrls])].slice(0, 2);
+  const jobCatComplete = String(existingJob.service_category || existingJob.service_category_id || '').trim().toLowerCase();
+  const isCarWashComplete = jobCatComplete === 'car_wash' || jobCatComplete === 'car_washing';
+  if (isCarWashComplete && !isAdminManual && afterPhotoUrls.length < 2) {
+    throw createHttpError('Two after-service photos are required to complete a car wash job.', 400, 'PHOTO_REQUIRED');
   }
   if (afterPhotoUrls.length === 0 && !isAdminManual) {
     throw createHttpError('At least one after-photo is required to complete the job.', 400, 'PHOTO_REQUIRED');
