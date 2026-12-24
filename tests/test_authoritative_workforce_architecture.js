@@ -158,6 +158,52 @@ async function test(name, fn) {
     }
   });
 
+  await test('8. staffPortalService.getStaffData executes cleanly & respects IST midnight boundary', async () => {
+    const operationalCalendarService = require('../services/operationalCalendarService');
+    const repos = require('../db/repositories/index');
+    const db = require('../db/index');
+
+    // IST midnight boundary: 2026-12-24T18:35:00.000Z is 2026-12-25 00:05 IST
+    assert.strictEqual(operationalCalendarService.formatIstDate(new Date('2026-12-24T18:35:00.000Z')), '2026-12-25');
+    assert.strictEqual(operationalCalendarService.formatIstDate(new Date('2026-12-24T18:25:00.000Z')), '2026-12-24');
+
+    const origFindByCode = repos.staff.findByStaffCode;
+    const origFindDcc = repos.dccDailyJobs.findByStaffAndDate;
+    const origFindDispatched = repos.serviceJobs.findDispatchedForStaff;
+    const origDbIsConfigured = db.isConfigured;
+    const origDbQuery = db.query;
+
+    try {
+      repos.staff.findByStaffCode = async () => ({
+        id: '00000000-0000-0000-0000-000000000099',
+        staff_code: 'TST-CLN-99',
+        name: 'Test Staff',
+        phone: '9000000099',
+        is_active: true,
+        status: 'Active',
+        designation_id: 'cleaner',
+        can_dcc: true,
+      });
+      repos.dccDailyJobs.findByStaffAndDate = async () => [];
+      repos.serviceJobs.findDispatchedForStaff = async () => [];
+      db.isConfigured = () => false;
+      db.query = async () => ({ rows: [] });
+
+      const staffPortalService = require('../services/staffPortalService');
+      const data = await staffPortalService.getStaffData('TST-CLN-99', { todayDate: '2026-12-25' });
+      assert.strictEqual(data.staffId, 'TST-CLN-99');
+      assert.strictEqual(data.shiftStatus, 'SHIFT_NOT_CONFIGURED');
+      assert.strictEqual(data.shiftConfigured, false);
+      assert.strictEqual(data.serviceDate, '2026-12-25');
+    } finally {
+      repos.staff.findByStaffCode = origFindByCode;
+      repos.dccDailyJobs.findByStaffAndDate = origFindDcc;
+      repos.serviceJobs.findDispatchedForStaff = origFindDispatched;
+      db.isConfigured = origDbIsConfigured;
+      db.query = origDbQuery;
+    }
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   if (failed > 0) process.exit(1);
 })();

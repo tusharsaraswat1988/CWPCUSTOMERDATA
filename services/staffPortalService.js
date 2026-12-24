@@ -352,8 +352,9 @@ async function getStaffData(staffCodeOrId, { clientVersion = null, todayDate = n
   }
 
   const workforceScheduleResolver = require('./workforceScheduleResolver');
+  const operationalCalendarService = require('./operationalCalendarService');
   const db = require('../db');
-  const todayIst = getIstTodayDateString();
+  const todayIst = operationalCalendarService.formatIstDate();
   let authShift = null;
   let authWo = null;
   try {
