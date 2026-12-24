@@ -66,7 +66,6 @@ const LEGACY_REDIRECTS = {
   '/services': '/catalogue',
   '/enquiries': '/leads',
   '/workforce': '/staff',
-  '/settings': '/security',
 };
 
 function AuthenticatedWorkspace() {

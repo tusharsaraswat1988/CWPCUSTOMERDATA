@@ -79,7 +79,11 @@ export default function PricingPackagesPage() {
   const canManageCatalogue = hasPermission('ops.bookings.manage');
   const canPublishCatalogue = hasPermission('*') || ['superadmin', 'business_unit_admin'].includes(String(user?.role || '').toLowerCase());
 
-  const [activeTab, setActiveTab] = useState('packages');
+  const [activeTab, setActiveTab] = useState(() => {
+    const raw = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('tab') : '';
+    if (raw === 'solar' || raw === 'versions' || raw === 'packages') return raw;
+    return 'packages';
+  });
   const [search, setSearch] = useState('');
   const [pkgOpen, setPkgOpen] = useState(false);
   const [pkgFormError, setPkgFormError] = useState('');

@@ -76,7 +76,7 @@ export default function SolarWorkspacePage() {
 
   const contractsQuery = useQuery({
     queryKey: ['solarContracts'],
-    queryFn: () => restRequest('/api/v1/contracts?contractType=solar_amc'),
+    queryFn: () => restRequest('/api/v1/contracts?contractType=solar_amc&limit=500'),
     staleTime: 30_000,
   });
 
@@ -256,6 +256,15 @@ export default function SolarWorkspacePage() {
       )}
 
       {activeTab === 'amc_plans' && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700">
+            <span>
+              Published package versions, validity windows, and slab pricing are centrally governed in <strong>Pricing &amp; Packages</strong>. This view shows Solar AMC plans from that single catalogue.
+            </span>
+            <Link href="/pricing?tab=solar" className="font-semibold text-blue-700 hover:underline">
+              Open Canonical Pricing →
+            </Link>
+          </div>
         <Card
           title="Solar AMC Plans & Custom Plan Builder"
           subtitle="Define contract duration, default visit quantity (editable defaults, not fixed restrictions), visit frequency, and standard AMC discounts."
@@ -339,6 +348,7 @@ export default function SolarWorkspacePage() {
             emptyDescription="Create a Solar One-Time, 6-Month AMC, or 12-Month Annual AMC plan, then configure its panel slabs in Solar Rate Card."
           />
         </Card>
+        </div>
       )}
 
       {activeTab === 'contracts_visits' && (

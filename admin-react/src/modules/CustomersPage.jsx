@@ -13,6 +13,7 @@ import {
   useToast,
 } from '../components/ui';
 import { CompactKpiStrip } from '../components/CompactKpiStrip';
+import { DependencyErrorBanner } from '../components/OperationalStatePanel';
 import { NewBookingModal } from '../components/NewBookingModal';
 import { restRequest as getV1 } from '../lib/apiClient';
 import { formatIstDateDisplay } from '../lib/dateTime';
@@ -61,6 +62,8 @@ export default function CustomersPage() {
   const [packages, setPackages] = useState([]);
   const [services, setServices] = useState([]);
   const [staffList, setStaffList] = useState([]);
+  const [refErrors, setRefErrors] = useState({});
+  const [refReloadKey, setRefReloadKey] = useState(0);
 
   // Search & Filter states
   const [search, setSearch] = useState('');
@@ -125,25 +128,59 @@ export default function CustomersPage() {
     let cancelled = false;
     getV1('/api/v1/ops/routes')
       .then((res) => {
-        if (!cancelled) setRoutes(Array.isArray(res?.routes) ? res.routes.filter((r) => r.is_active !== false) : []);
+        if (!cancelled) {
+          setRoutes(Array.isArray(res?.routes) ? res.routes.filter((r) => r.is_active !== false) : []);
+          setRefErrors((prev) => ({ ...prev, routes: '' }));
+        }
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (!cancelled) setRefErrors((prev) => ({ ...prev, routes: err?.message || 'Unable to load routes filter' }));
+      });
     return () => { cancelled = true; };
-  }, [canRead]);
+  }, [canRead, refReloadKey]);
 
   // Lazy load catalogue + staff when Assign Job modal opens
   useEffect(() => {
     if (!bookingModal.open) return;
+    let cancelled = false;
     if (packages.length === 0) {
-      getV1('/api/v1/catalogue/packages').then((r) => setPackages(Array.isArray(r?.packages) ? r.packages : [])).catch(() => {});
+      getV1('/api/v1/catalogue/packages')
+        .then((r) => {
+          if (!cancelled) {
+            setPackages(Array.isArray(r?.packages) ? r.packages : []);
+            setRefErrors((prev) => ({ ...prev, packages: '' }));
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) setRefErrors((prev) => ({ ...prev, packages: err?.message || 'Unable to load packages' }));
+        });
     }
     if (services.length === 0) {
-      getV1('/api/v1/catalogue/services').then((r) => setServices(Array.isArray(r?.services) ? r.services : [])).catch(() => {});
+      getV1('/api/v1/catalogue/services')
+        .then((r) => {
+          if (!cancelled) {
+            setServices(Array.isArray(r?.services) ? r.services : []);
+            setRefErrors((prev) => ({ ...prev, services: '' }));
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) setRefErrors((prev) => ({ ...prev, services: err?.message || 'Unable to load services' }));
+        });
     }
     if (staffList.length === 0) {
-      getV1('/api/v1/workforce/staff').then((r) => setStaffList(Array.isArray(r?.staff) ? r.staff : [])).catch(() => {});
+      getV1('/api/v1/workforce/staff')
+        .then((r) => {
+          if (!cancelled) {
+            setStaffList(Array.isArray(r?.staff) ? r.staff : []);
+            setRefErrors((prev) => ({ ...prev, staff: '' }));
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) setRefErrors((prev) => ({ ...prev, staff: err?.message || 'Unable to load staff list' }));
+        });
     }
-  }, [bookingModal.open, packages.length, services.length, staffList.length]);
+    return () => { cancelled = true; };
+  }, [bookingModal.open, packages.length, services.length, staffList.length, refReloadKey]);
 
   // 250ms debounced search
   useEffect(() => {
@@ -567,6 +604,17 @@ export default function CustomersPage() {
 
       {/* Four Compact Clickable KPIs */}
       <CompactKpiStrip items={kpiItems} />
+
+      {Object.values(refErrors).some(Boolean) ? (
+        <DependencyErrorBanner
+          title="Some reference lists could not be loaded"
+          message={Object.entries(refErrors)
+            .filter(([, msg]) => Boolean(msg))
+            .map(([k, msg]) => `${k}: ${msg}`)
+            .join(' · ')}
+          onRetry={() => setRefReloadKey((k) => k + 1)}
+        />
+      ) : null}
 
       {/* Split-View Workstation (Directory ~60% | Contextual Detail Panel ~40% on desktop) */}
       <div className="grid grid-cols-1 gap-4 items-start">

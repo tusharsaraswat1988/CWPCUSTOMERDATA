@@ -24,7 +24,7 @@ export function isStaffActive(staff) {
 export function staffMatchesCategory(staff, category) {
   if (!isStaffActive(staff)) return false;
   const cat = String(category || '').toLowerCase();
-  if (cat === 'dcc') return staff.can_dcc !== false && Boolean(staff.can_dcc ?? true);
+  if (cat === 'dcc') return Boolean(staff.can_dcc);
   if (cat === 'car_wash') return Boolean(staff.can_car_wash ?? staff.can_wash ?? false);
   if (cat === 'solar') return Boolean(staff.can_solar ?? false);
   if (cat === 'detailing') return Boolean(staff.can_detailing ?? false);

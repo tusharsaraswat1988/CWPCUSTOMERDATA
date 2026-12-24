@@ -207,7 +207,7 @@ async function runUnitTests() {
     assert.strictEqual(def.advanceRecoveryMode, 'full_balance');
   });
 
-  await check('8c. NULL shift_start/end fails closed: "shift not configured", no deduction, flaggedForAdmin', () => {
+  await check('8c. NULL shift_start/end fails closed (OD-ATT-02): "shift not configured", payableFraction 0.0, flaggedForAdmin', () => {
     const res = classifyAttendanceDay({
       dateStr: '2026-12-10',
       shiftStart: null,
@@ -215,7 +215,9 @@ async function runUnitTests() {
       punches: [{ check_in_at: '2026-12-10T09:00:00+05:30', check_out_at: '2026-12-10T17:00:00+05:30' }],
     });
     assert.strictEqual(res.dayStatus, 'shift not configured');
-    assert.strictEqual(res.payableFraction, 1.0);
+    // Per approved OD-ATT-02 policy (verified in test_od_phc_04_and_od_att_02.js), missing shift fails closed (0.0)
+    // and payrollEngine excludes 'shift not configured' from automatic absence deductions.
+    assert.strictEqual(res.payableFraction, 0.0);
     assert.strictEqual(res.flaggedForAdmin, true);
 
     const resNoPunch = classifyAttendanceDay({
@@ -225,7 +227,7 @@ async function runUnitTests() {
       punches: [],
     });
     assert.strictEqual(resNoPunch.dayStatus, 'shift not configured');
-    assert.strictEqual(resNoPunch.payableFraction, 1.0);
+    assert.strictEqual(resNoPunch.payableFraction, 0.0);
     assert.strictEqual(resNoPunch.flaggedForAdmin, true);
   });
 }

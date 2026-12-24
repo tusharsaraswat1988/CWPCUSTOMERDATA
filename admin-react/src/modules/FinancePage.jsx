@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useLocation, useSearch } from 'wouter';
+import { Link, useLocation, useSearch } from 'wouter';
 import { parseDrillDownSearch } from '../lib/drillDown';
 import {
   restRequest,
@@ -27,9 +27,14 @@ import {
 } from '../components/ui';
 import {
   DatabaseUnavailableCard,
+  DependencyErrorBanner,
   NotIntegratedNotice,
   PersistenceStatusPill,
 } from '../components/OperationalStatePanel';
+import {
+  buildRecordPaymentPayload,
+  invalidatePaymentQueries,
+} from '../lib/paymentFormHelpers';
 import { CustomerSearchSelector } from '../components/CustomerSearchSelector';
 import { BillingDocumentsTab } from './billing/BillingDocumentsTab';
 import { CustomerCreditsAndRefundsTab } from './billing/CustomerCreditsAndRefundsTab';
@@ -111,8 +116,10 @@ export default function FinancePage() {
   const urlParams = useMemo(() => parseDrillDownSearch(wouterSearch), [wouterSearch]);
 
   const normalizeTab = (t) => {
-    if (!t || t === 'record') return 'ledger';
-    if (t === 'invoices') return 'billing';
+    if (!t || t === 'bills' || t === 'documents' || t === 'invoices') return 'documents';
+    if (t === 'billing') return 'documents';
+    if (t === 'record') return 'ledger';
+    if (t === 'settings' || t === 'accounts_report') return 'documents';
     return t;
   };
 
@@ -126,6 +133,14 @@ export default function FinancePage() {
     if (urlParams.tab === 'record') {
       const qs = urlParams.search ? `?search=${encodeURIComponent(urlParams.search)}` : '';
       setLocation(`/record-payment${qs}`, { replace: true });
+      return;
+    }
+    if (urlParams.tab === 'settings') {
+      setLocation('/settings?section=billing', { replace: true });
+      return;
+    }
+    if (urlParams.tab === 'accounts_report') {
+      setLocation('/settings?section=payments', { replace: true });
       return;
     }
     if (urlParams.tab) setActiveTab(normalizeTab(urlParams.tab));
@@ -210,10 +225,11 @@ export default function FinancePage() {
   const [writeOffTarget, setWriteOffTarget] = useState(null);
   const [writeOffForm, setWriteOffForm] = useState({ amount: '', reason: '' });
   const [billContractOpen, setBillContractOpen] = useState(false);
+  const [billContractSearch, setBillContractSearch] = useState('');
   const [billContractForm, setBillContractForm] = useState({
     contractId: '',
-    billingTrigger: 'advance',
-    docType: 'advance_receipt',
+    billingTrigger: 'periodic_contract',
+    docType: 'standard_service_bill',
     amount: '',
   });
   const [refundOpen, setRefundOpen] = useState(false);
@@ -255,7 +271,7 @@ export default function FinancePage() {
   // --- Staff list & Staff Custody summary (2-stage handover / advance) ---
   const staffListQuery = useQuery({
     queryKey: ['admin-finance-staff-list'],
-    queryFn: () => restRequest('/api/v1/workforce/staff').catch(() => ({ staff: [] })),
+    queryFn: () => restRequest('/api/v1/workforce/staff'),
     staleTime: 60_000,
   });
   const staffOptions = useMemo(() => {
@@ -278,7 +294,7 @@ export default function FinancePage() {
     queryFn: () =>
       restRequest(
         `/api/v1/finance/staff-custody${businessUnitId !== 'all' ? `?businessUnitId=${encodeURIComponent(businessUnitId)}` : ''}`
-      ).catch(() => ({ summary: [], totalHeldAmount: 0, totalHeldCount: 0 })),
+      ),
   });
   const staffCustodySummary = useMemo(() => staffCustodyQuery.data?.summary || [], [staffCustodyQuery.data]);
 
@@ -460,41 +476,52 @@ export default function FinancePage() {
     [dueItems]
   );
 
+  // --- Contracts lookup for Bill Contract dialog (no raw UUID entry) ---
+  const billableContractsQuery = useQuery({
+    queryKey: ['admin-finance-billable-contracts', businessUnitId, billContractSearch],
+    queryFn: () => {
+      const qs = new URLSearchParams();
+      qs.set('limit', '100');
+      if (businessUnitId !== 'all') qs.set('businessUnitId', businessUnitId);
+      if (billContractSearch.trim()) qs.set('search', billContractSearch.trim());
+      return restRequest(`/api/v1/contracts?${qs.toString()}`);
+    },
+    enabled: Boolean(billContractOpen),
+    staleTime: 30_000,
+  });
+  const billableContractOptions = useMemo(() => {
+    const list = billableContractsQuery.data?.contracts || [];
+    return [
+      { value: '', label: list.length ? 'Select a contract...' : 'No matching contracts found' },
+      ...list.map((c) => {
+        const cust = c.customer_name || c.customerName || 'Customer';
+        const num = c.contract_number || c.contractNumber || String(c.id).slice(0, 8);
+        const type = String(c.contract_type || '').toUpperCase();
+        const status = String(c.status || '').replace(/_/g, ' ');
+        return {
+          value: c.id,
+          label: `${num} · ${cust}${type ? ` (${type})` : ''}${status ? ` [${status}]` : ''}`,
+        };
+      }),
+    ];
+  }, [billableContractsQuery.data]);
+
   // --- Mutations ---
   const [recordIdempKey, setRecordIdempKey] = useState(() => `fin-pay-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
 
   const recordPaymentMutation = useMutation({
-    mutationFn: () => {
-      const amt = Number(recordForm.amount);
-      const isStaff = receivedBy === 'staff' && Boolean(recordForm.collectedByStaffId);
-      const allocations = recordForm.bookingId && amt > 0
-        ? [{ bookingId: recordForm.bookingId, amount: amt }]
-        : [];
-      const refVal = recordForm.referenceNumber.trim() || null;
-      const effectiveMode = isStaff
-        ? (recordForm.staffCollectionChannel === 'staff_account' ? 'upi' : 'cash')
-        : recordForm.paymentMode;
-      return restRequest('/api/v1/finance/payments', {
+    mutationFn: () =>
+      restRequest('/api/v1/finance/payments', {
         method: 'POST',
-        body: {
-          customerId: recordForm.customerId.trim(),
-          bookingId: recordForm.bookingId || undefined,
-          businessUnitId: recordForm.businessUnitId || (businessUnitId !== 'all' ? businessUnitId : ''),
-          amount: amt,
-          paymentDate: recordForm.paymentDate || extractIstDate(new Date()),
-          paymentMode: effectiveMode,
-          receivingAccountId: isStaff ? null : (recordForm.receivingAccountId || null),
-          collectedByStaffId: isStaff ? recordForm.collectedByStaffId : null,
-          staffCollectionChannel: isStaff ? recordForm.staffCollectionChannel : null,
-          confirmImmediately: !isStaff && canVerifyPayment,
-          referenceNo: refVal,
-          referenceNumber: refVal,
-          notes: recordForm.notes.trim() || null,
+        body: buildRecordPaymentPayload({
+          form: recordForm,
+          receivedBy,
+          defaultBusinessUnitId: businessUnitId !== 'all' ? businessUnitId : '',
+          paymentDateFallback: extractIstDate(new Date()),
           idempotencyKey: recordIdempKey,
-          allocations,
-        },
-      });
-    },
+          confirmImmediately: canVerifyPayment,
+        }),
+      }),
     onSuccess: (res) => {
       const isStaff = receivedBy === 'staff' && Boolean(recordForm.collectedByStaffId);
       const isConfirmed = String(res?.payment?.verification_status || '').toLowerCase() === 'confirmed';
@@ -521,17 +548,7 @@ export default function FinancePage() {
         referenceNumber: '',
         notes: '',
       });
-      queryClient.invalidateQueries({ queryKey: ['admin-finance-payments'] });
-      queryClient.invalidateQueries({ queryKey: ['admin-finance-staff-custody'] });
-      queryClient.invalidateQueries({ queryKey: ['admin-finance-bootstrap'] });
-      queryClient.invalidateQueries({ queryKey: ['admin-finance-customer-dues'] });
-      queryClient.invalidateQueries({ queryKey: ['admin-finance-subledger'] });
-      queryClient.invalidateQueries({ queryKey: ['admin-finance-receivables'] });
-      queryClient.invalidateQueries({ queryKey: ['admin-finance-reconcile'] });
-      queryClient.invalidateQueries({ queryKey: ['admin-finance-audit-logs'] });
-      queryClient.invalidateQueries({ queryKey: ['customer-finance-summary'] });
-      queryClient.invalidateQueries({ queryKey: ['customer-profile'] });
-      queryClient.invalidateQueries({ queryKey: ['bookings'] });
+      invalidatePaymentQueries(queryClient);
     },
     onError: (err) => toast.error(err.message || 'Failed to record payment.'),
   });
@@ -751,7 +768,8 @@ export default function FinancePage() {
     onSuccess: () => {
       toast.success('Contract billed successfully.');
       setBillContractOpen(false);
-      setBillContractForm({ contractId: '', billingTrigger: 'advance', docType: 'advance_receipt', amount: '' });
+      setBillContractSearch('');
+      setBillContractForm({ contractId: '', billingTrigger: 'periodic_contract', docType: 'standard_service_bill', amount: '' });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-invoices'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-reconcile'] });
     },
@@ -886,31 +904,43 @@ export default function FinancePage() {
     },
     {
       key: 'verification',
-      label: 'Verification Status',
+      label: 'Payment Status',
       render: (p) => {
         const vs = p.verification_status || p.verificationStatus || p.status || 'unknown';
-        const isHeld = p.custody_status === 'held_by_staff' && vs === 'pending_verification';
-        const isConverted = p.custody_status === 'converted_to_advance';
+        return <StatusBadge label={vs.replace(/_/g, ' ')} tone={paymentVerificationTone(vs)} dot />;
+      },
+    },
+    {
+      key: 'custody',
+      label: 'Cash Custody',
+      render: (p) => {
+        const vs = p.verification_status || p.verificationStatus || p.status || 'unknown';
         const staffName = p.collected_by_staff_name || p.collected_by_staff_code || 'Staff';
-        return (
-          <div className="space-y-1">
-            <StatusBadge label={vs.replace(/_/g, ' ')} tone={paymentVerificationTone(vs)} dot />
-            {isHeld ? (
-              <div className="text-[11px] font-medium text-amber-800">
-                Held by {staffName}
-                {p.staff_collection_channel === 'staff_account' ? ' (UPI/Acct)' : ' (Cash)'}
-              </div>
-            ) : isConverted ? (
-              <div className="text-[11px] font-medium text-indigo-700">
-                Converted to Advance ({staffName})
-              </div>
-            ) : p.custody_status === 'handed_over' ? (
-              <div className="text-[11px] font-medium text-emerald-700">
-                Handed over by {staffName}
-              </div>
-            ) : null}
-          </div>
-        );
+        if (p.custody_status === 'held_by_staff' && vs === 'pending_verification') {
+          return (
+            <div className="text-[11px] font-medium text-amber-800">
+              <StatusBadge label="Held by Staff" tone="warning" dot />
+              <div className="mt-0.5">{staffName}{p.staff_collection_channel === 'staff_account' ? ' · UPI/Acct' : ' · Cash'}</div>
+            </div>
+          );
+        }
+        if (p.custody_status === 'converted_to_advance') {
+          return (
+            <div className="text-[11px] font-medium text-indigo-700">
+              <StatusBadge label="Staff Advance" tone="info" />
+              <div className="mt-0.5">{staffName}</div>
+            </div>
+          );
+        }
+        if (p.custody_status === 'handed_over') {
+          return (
+            <div className="text-[11px] font-medium text-emerald-700">
+              <StatusBadge label="Handed Over" tone="success" />
+              <div className="mt-0.5">{staffName}</div>
+            </div>
+          );
+        }
+        return <span className="text-[11px] text-slate-500">Direct / Office</span>;
       },
     },
     {
@@ -955,9 +985,6 @@ export default function FinancePage() {
     },
   ];
 
-  if (bootstrapQuery.isError && bootstrapQuery.error?.status === 503) {
-    return <DatabaseUnavailableCard title="Finance & Billing Unavailable" onRetry={() => bootstrapQuery.refetch()} />;
-  }
 
   const filteredInvoices = useMemo(() => {
     const NON_BILL_DOC_TYPES = new Set([
@@ -1034,21 +1061,52 @@ export default function FinancePage() {
   const activeAllocations = detailQuery.data?.allocations || [];
   const activeEvents = detailQuery.data?.events || [];
 
+  if (bootstrapQuery.isError) return <DatabaseUnavailableCard title="Finance & Billing Unavailable" onRetry={() => bootstrapQuery.refetch()} />;
   return (
     <div className="space-y-5">
+      {(staffListQuery.isError || staffCustodyQuery.isError) ? (
+        <DependencyErrorBanner
+          title="Staff or collection custody data unavailable"
+          message={[
+            staffListQuery.isError ? `Staff list: ${staffListQuery.error?.message || 'Unavailable'}` : null,
+            staffCustodyQuery.isError ? `Staff custody: ${staffCustodyQuery.error?.message || 'Unavailable'}` : null,
+          ].filter(Boolean).join(' · ') + ' — Totals cannot be verified.'}
+          lastUpdatedAt={Math.max(staffListQuery.dataUpdatedAt || 0, staffCustodyQuery.dataUpdatedAt || 0) || null}
+          onRetry={() => {
+            if (staffListQuery.isError) staffListQuery.refetch();
+            if (staffCustodyQuery.isError) staffCustodyQuery.refetch();
+          }}
+        />
+      ) : null}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <PersistenceStatusPill persistenceMode={persistenceMode} />
           <StatusBadge label="Manual Payments Only" tone="info" dot />
+          <Link href="/settings?section=billing" className="text-xs font-medium text-slate-600 hover:text-slate-900 underline">
+            Billing &amp; Accounts Settings
+          </Link>
         </div>
-        <Select
-          value={businessUnitId}
-          onChange={(e) => setBusinessUnitId(e.target.value)}
-          options={[
-            { value: 'all', label: 'All Authorized BUs' },
-            ...businessUnits.map((bu) => ({ value: bu.id, label: bu.name || bu.code || bu.id })),
-          ]}
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          <Select
+            aria-label="Filter by Business Unit"
+            value={businessUnitId}
+            onChange={(e) => setBusinessUnitId(e.target.value)}
+            options={[
+              { value: 'all', label: 'All Authorized BUs' },
+              ...businessUnits.map((bu) => ({ value: bu.id, label: bu.name || bu.code || bu.id })),
+            ]}
+          />
+          {canRecordPayment ? (
+            <Button
+              variant="primary"
+              size="sm"
+              icon="payments"
+              onClick={() => setLocation('/record-payment')}
+            >
+              Receive Payment
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       {/* KPI Strip — Confirmed strictly separated from Pending Verification */}
@@ -1094,13 +1152,10 @@ export default function FinancePage() {
         activeId={activeTab}
         onChange={setActiveTab}
         tabs={[
+          { id: 'documents', label: 'Bills' },
           { id: 'ledger', label: 'Payments', badge: payments.length },
           { id: 'verification', label: 'Verify Queue', badge: pendingQueue.length || null },
-          { id: 'billing', label: 'Bills & Contracts' },
-          { id: 'documents', label: 'Documents' },
           { id: 'credits', label: 'Credits & Refunds' },
-          { id: 'accounts_report', label: 'Accounts' },
-          { id: 'settings', label: 'Settings' },
           { id: 'audit', label: 'Reconciliation' },
         ]}
       />
@@ -1308,7 +1363,17 @@ export default function FinancePage() {
       ) : null}
 
       {activeTab === 'documents' ? (
-        <BillingDocumentsTab businessUnitId={businessUnitId} businessUnits={businessUnits} />
+        <div className="space-y-4">
+          {canRecordPayment ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-700">
+              <span>Unified bill register across contracts, bookings, and manual bills. Open any row to view, send, print, adjust, credit, write off, or cancel.</span>
+              <Button variant="tonal" size="sm" icon="receipt_long" onClick={() => setBillContractOpen(true)}>
+                Bill Contract
+              </Button>
+            </div>
+          ) : null}
+          <BillingDocumentsTab businessUnitId={businessUnitId} businessUnits={businessUnits} />
+        </div>
       ) : null}
 
       {activeTab === 'credits' ? (
@@ -1324,7 +1389,15 @@ export default function FinancePage() {
       ) : null}
 
       {activeTab === 'settings' ? (
-        <BillingSettingsTab businessUnitId={businessUnitId} businessUnits={businessUnits} />
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700">
+            <span>Billing settings and numbering series are also organized inside <strong>CWP Settings → Billing &amp; Accounts</strong>.</span>
+            <Link href="/settings?section=billing" className="font-semibold text-blue-700 hover:underline">
+              Open CWP Settings →
+            </Link>
+          </div>
+          <BillingSettingsTab businessUnitId={businessUnitId} businessUnits={businessUnits} />
+        </div>
       ) : null}
 
       {activeTab === 'billing' ? (
@@ -2040,19 +2113,35 @@ export default function FinancePage() {
       >
         <div className="space-y-3">
           <Input
-            label="Contract ID"
-            required
-            placeholder="Contract UUID or ID"
-            value={billContractForm.contractId}
-            onChange={(e) => setBillContractForm((f) => ({ ...f, contractId: e.target.value }))}
+            label="Search Contract"
+            leadingIcon="search"
+            placeholder="Filter by customer name, phone, or contract #..."
+            value={billContractSearch}
+            onChange={(e) => setBillContractSearch(e.target.value)}
           />
+          {billableContractsQuery.isError ? (
+            <DependencyErrorBanner
+              title="Contracts could not be loaded"
+              message={billableContractsQuery.error?.message || 'Unable to load authorized contracts.'}
+              onRetry={() => billableContractsQuery.refetch()}
+            />
+          ) : (
+            <Select
+              label="Contract *"
+              required
+              disabled={billableContractsQuery.isLoading}
+              value={billContractForm.contractId}
+              onChange={(e) => setBillContractForm((f) => ({ ...f, contractId: e.target.value }))}
+              options={billableContractOptions}
+            />
+          )}
           <Select
             label="Billing Trigger"
             value={billContractForm.billingTrigger}
             onChange={(e) => setBillContractForm((f) => ({ ...f, billingTrigger: e.target.value }))}
             options={[
-              { value: 'advance', label: 'Advance (Default)' },
-              { value: 'periodic_contract', label: 'Periodic Contract' },
+              { value: 'periodic_contract', label: 'Periodic Contract Bill (Default)' },
+              { value: 'advance', label: 'Advance Billing' },
             ]}
           />
           <Select
@@ -2060,8 +2149,9 @@ export default function FinancePage() {
             value={billContractForm.docType}
             onChange={(e) => setBillContractForm((f) => ({ ...f, docType: e.target.value }))}
             options={[
-              { value: 'advance_receipt', label: 'Advance Receipt' },
+              { value: 'standard_service_bill', label: 'Standard Service Bill (Default)' },
               { value: 'tax_invoice', label: 'Tax Invoice (Requires GST Setup)' },
+              { value: 'advance_receipt', label: 'Advance Receipt' },
             ]}
           />
           <Input

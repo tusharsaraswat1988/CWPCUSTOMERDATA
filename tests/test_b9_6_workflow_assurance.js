@@ -201,8 +201,8 @@ async function testPayrollAndWorkforceScopeIsolation() {
         trainQuerySql = sql;
         return { rows: [] };
       }
-      if (/SELECT business_unit_id FROM public\.training_sessions/i.test(sql)) {
-        return { rows: [{ business_unit_id: BU_B }] };
+      if (/SELECT business_unit_id(?:,\s*city_id)? FROM public\.training_sessions/i.test(sql)) {
+        return { rows: [{ business_unit_id: BU_B, city_id: null }] };
       }
       return { rows: [] };
     },

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useLocation } from 'wouter';
 import {
   AppIcon,
   Button,
@@ -59,10 +60,12 @@ export function BillingDocumentsTab({ businessUnitId = 'all', businessUnits = []
   const { hasPermission } = useAuth();
   const queryClient = useQueryClient();
   const toast = useToast();
+  const [, setLocation] = useLocation();
 
   const canEditDraft = hasPermission('finance.bill.draft.edit');
   const canIssueStandard = hasPermission('finance.bill.standard.issue');
   const canIssueStatutory = hasPermission('finance.invoice.statutory.issue');
+  const canRecordPayment = hasPermission('finance.payment.record');
   const canCancelDoc = hasPermission('finance.invoice.cancel');
 
   const [docTypeFilter, setDocTypeFilter] = useState('all');
@@ -99,6 +102,32 @@ export function BillingDocumentsTab({ businessUnitId = 'all', businessUnits = []
   const [adjDialog, setAdjDialog] = useState({ open: false, kind: 'commercial_adjustment_note', direction: 'credit', reason: '', itemName: '', unitPrice: '' });
   const [cancelDialog, setCancelDialog] = useState({ open: false, reason: '' });
   const [writeOffDialog, setWriteOffDialog] = useState({ open: false, amount: '', reason: '' });
+  const [sendDialog, setSendDialog] = useState({ open: false, language: 'en' });
+
+  const sendDocMutation = useMutation({
+    mutationFn: ({ docId, language }) =>
+      restRequest(`/api/v1/finance/documents/${encodeURIComponent(docId)}/send`, {
+        method: 'POST',
+        body: {
+          language,
+          idempotencyKey: `ui-send-${docId}-${language}-${Date.now()}`,
+        },
+      }),
+    onSuccess: (res) => {
+      if (res?.suppressed) {
+        toast.warning(`Delivery skipped: ${res.reason || 'communication engine disabled or suppressed'}.`);
+      } else {
+        const count = Array.isArray(res?.messages) ? res.messages.length : 0;
+        toast.success(
+          count > 0
+            ? `Document queued for delivery across ${count} channel${count > 1 ? 's' : ''}.`
+            : 'Document send recorded.'
+        );
+      }
+      setSendDialog({ open: false, language: 'en' });
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to send document.'),
+  });
 
   const docsQuery = useQuery({
     queryKey: ['admin-billing-documents', businessUnitId, docTypeFilter, docStatusFilter, settleFilter, search],
@@ -919,6 +948,26 @@ export function BillingDocumentsTab({ businessUnitId = 'all', businessUnits = []
                   ]}
                   className="w-24"
                 />
+                {activeDoc.document_status === 'issued' && Number(activeDoc.outstanding_balance || 0) > 0 && canRecordPayment ? (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    icon="payments"
+                    onClick={() => {
+                      const qs = new URLSearchParams();
+                      if (activeDoc.customer_id) qs.set('customerId', String(activeDoc.customer_id));
+                      if (activeDoc.customer_name) qs.set('customerName', String(activeDoc.customer_name));
+                      if (activeDoc.customer_phone) qs.set('customerPhone', String(activeDoc.customer_phone));
+                      if (activeDoc.business_unit_id) qs.set('buId', String(activeDoc.business_unit_id));
+                      if (activeDoc.booking_id) qs.set('bookingId', String(activeDoc.booking_id));
+                      qs.set('amount', String(activeDoc.outstanding_balance));
+                      if (activeDoc.document_number) qs.set('invoiceNumber', String(activeDoc.document_number));
+                      setLocation(`/record-payment?${qs.toString()}`);
+                    }}
+                  >
+                    Receive Payment
+                  </Button>
+                ) : null}
                 <Button
                   size="sm"
                   variant="secondary"
@@ -927,6 +976,16 @@ export function BillingDocumentsTab({ businessUnitId = 'all', businessUnits = []
                 >
                   Preview / Print
                 </Button>
+                {activeDoc.document_status === 'issued' && (canIssueStandard || canIssueStatutory) ? (
+                  <Button
+                    size="sm"
+                    variant="tonal"
+                    icon="send"
+                    onClick={() => setSendDialog({ open: true, language: 'en' })}
+                  >
+                    Send
+                  </Button>
+                ) : null}
                 <a
                   href={`/api/v1/finance/documents/${encodeURIComponent(activeDoc.id)}/render?format=pdf&paper=${paperSize}`}
                   target="_blank"
@@ -1307,6 +1366,48 @@ export function BillingDocumentsTab({ businessUnitId = 'all', businessUnits = []
             value={writeOffDialog.reason}
             onChange={(e) => setWriteOffDialog((p) => ({ ...p, reason: e.target.value }))}
           />
+        </div>
+      </Dialog>
+
+      {/* Authorized Send Document Dialog */}
+      <Dialog
+        open={sendDialog.open}
+        onClose={() => setSendDialog({ open: false, language: 'en' })}
+        title="Send Issued Document"
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setSendDialog({ open: false, language: 'en' })}>Cancel</Button>
+            <Button
+              variant="primary"
+              icon="send"
+              loading={sendDocMutation.isPending}
+              disabled={!activeDoc || activeDoc.document_status !== 'issued'}
+              onClick={() => sendDocMutation.mutate({ docId: activeDoc.id, language: sendDialog.language })}
+            >
+              Send Now
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-1">
+            <div><span className="text-slate-500">Document:</span> <strong>{activeDoc?.document_number || activeDoc?.id}</strong></div>
+            <div><span className="text-slate-500">Customer:</span> <strong>{activeDoc?.customer_name || '—'}</strong></div>
+            <div><span className="text-slate-500">Total:</span> <strong>{formatCurrency(activeDoc?.total_amount)}</strong></div>
+          </div>
+          <Select
+            label="Message Language"
+            value={sendDialog.language}
+            onChange={(e) => setSendDialog((p) => ({ ...p, language: e.target.value }))}
+            options={[
+              { value: 'en', label: 'English' },
+              { value: 'hi', label: 'Hindi (हिन्दी)' },
+            ]}
+          />
+          <p className="text-[11px] text-slate-600">
+            Dispatches through the CWP Communication Engine honoring channel routing, consent rules, and audit logging. No unrestricted public PDF link is created.
+          </p>
         </div>
       </Dialog>
     </div>

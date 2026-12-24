@@ -301,7 +301,7 @@ async function testWorkstreamBAttendanceIdempotency() {
       clientMutationId: 'mut-in-1',
       idempotencyStore: idempStore,
       uploadPhotoFn: uploadFn,
-      deps: { geofenceRepo: mockGeofenceRepo },
+      deps: { geofenceRepo: mockGeofenceRepo, useWorkforcePgRepo: false },
     });
     assert.strictEqual(resIn1.idempotentReplay, false);
     assert.strictEqual(uploadCount, 1);
@@ -315,7 +315,7 @@ async function testWorkstreamBAttendanceIdempotency() {
       clientMutationId: 'mut-in-1',
       idempotencyStore: idempStore,
       uploadPhotoFn: uploadFn,
-      deps: { geofenceRepo: mockGeofenceRepo },
+      deps: { geofenceRepo: mockGeofenceRepo, useWorkforcePgRepo: false },
     });
     assert.strictEqual(resIn2.idempotentReplay, true);
     assert.strictEqual(uploadCount, 1, 'Replay must NOT re-upload photo');
@@ -331,7 +331,7 @@ async function testWorkstreamBAttendanceIdempotency() {
           clientMutationId: 'mut-in-2-different',
           idempotencyStore: idempStore,
           uploadPhotoFn: uploadFn,
-          deps: { geofenceRepo: mockGeofenceRepo },
+          deps: { geofenceRepo: mockGeofenceRepo, useWorkforcePgRepo: false },
         }),
       (err) => err && err.code === 'DUPLICATE_ATTENDANCE' && err.statusCode === 409
     );
@@ -344,7 +344,7 @@ async function testWorkstreamBAttendanceIdempotency() {
       clientMutationId: 'mut-out-1',
       idempotencyStore: idempStore,
       uploadPhotoFn: uploadFn,
-      deps: { geofenceRepo: mockGeofenceRepo },
+      deps: { geofenceRepo: mockGeofenceRepo, useWorkforcePgRepo: false },
     });
     assert.strictEqual(resOut1.idempotentReplay, false);
     assert.strictEqual(uploadCount, 2);
@@ -358,7 +358,7 @@ async function testWorkstreamBAttendanceIdempotency() {
       clientMutationId: 'mut-out-1',
       idempotencyStore: idempStore,
       uploadPhotoFn: uploadFn,
-      deps: { geofenceRepo: mockGeofenceRepo },
+      deps: { geofenceRepo: mockGeofenceRepo, useWorkforcePgRepo: false },
     });
     assert.strictEqual(resOut2.idempotentReplay, true);
     assert.strictEqual(resOut2.record.checkout_at, resOut1.record.checkout_at);
@@ -375,7 +375,7 @@ async function testWorkstreamBAttendanceIdempotency() {
           clientMutationId: 'mut-out-1',
           idempotencyStore: idempStore,
           uploadPhotoFn: uploadFn,
-          deps: { geofenceRepo: mockGeofenceRepo },
+          deps: { geofenceRepo: mockGeofenceRepo, useWorkforcePgRepo: false },
         }),
       (err) => err && err.code === 'IDEMPOTENCY_CONFLICT' && err.statusCode === 409
     );

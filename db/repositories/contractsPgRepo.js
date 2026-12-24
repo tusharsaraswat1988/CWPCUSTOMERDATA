@@ -830,16 +830,44 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
     return res.rows[0];
   }
 
-  async function listContracts({ businessUnitId = null, cityId = null, customerId = null, status = null, contractType = null } = {}, client = null) {
-    const runner = client || db;
-    await assertReady(runner);
+  function buildContractListWhere({ businessUnitId = null, businessUnitIds = null, cityId = null, cityIds = null, customerId = null, status = null, contractType = null, search = null } = {}) {
     const params = [];
     const where = [];
-    if (businessUnitId) { params.push(businessUnitId); where.push(`c.business_unit_id = $${params.length}`); }
-    if (cityId) { params.push(cityId); where.push(`c.city_id = $${params.length}`); }
+    if (businessUnitId) {
+      params.push(businessUnitId);
+      where.push(`c.business_unit_id = $${params.length}`);
+    } else if (Array.isArray(businessUnitIds) && businessUnitIds.length > 0) {
+      params.push(businessUnitIds);
+      where.push(`c.business_unit_id = ANY($${params.length}::uuid[])`);
+    }
+    if (cityId) {
+      params.push(cityId);
+      where.push(`c.city_id = $${params.length}`);
+    } else if (Array.isArray(cityIds) && cityIds.length > 0) {
+      params.push(cityIds);
+      where.push(`c.city_id = ANY($${params.length}::uuid[])`);
+    }
     if (customerId) { params.push(customerId); where.push(`c.customer_id = $${params.length}`); }
     if (status) { params.push(status); where.push(`c.status = $${params.length}`); }
     if (contractType) { params.push(contractType); where.push(`c.contract_type = $${params.length}`); }
+    if (search && String(search).trim()) {
+      params.push(`%${String(search).trim()}%`);
+      const idx = params.length;
+      where.push(`(c.contract_number ILIKE $${idx} OR cust.name ILIKE $${idx} OR cust.phone ILIKE $${idx} OR pkg.name ILIKE $${idx})`);
+    }
+    return { params, whereClause: where.length ? `WHERE ${where.join(' AND ')}` : '' };
+  }
+
+  async function listContracts({ businessUnitId = null, businessUnitIds = null, cityId = null, cityIds = null, customerId = null, status = null, contractType = null, search = null, limit = 500, offset = 0 } = {}, client = null) {
+    const runner = client || db;
+    await assertReady(runner);
+    const boundedLimit = Math.min(Math.max(Number(limit) || 100, 1), 500);
+    const boundedOffset = Math.max(Number(offset) || 0, 0);
+    const { params, whereClause } = buildContractListWhere({ businessUnitId, businessUnitIds, cityId, cityIds, customerId, status, contractType, search });
+    params.push(boundedLimit);
+    const limitIdx = params.length;
+    params.push(boundedOffset);
+    const offsetIdx = params.length;
     const sql = `
       SELECT c.*,
              cust.name AS customer_name,
@@ -889,11 +917,42 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
         ORDER BY cycle_number DESC, created_at DESC
         LIMIT 1
       ) rr ON TRUE
-      ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
-      ORDER BY c.created_at DESC
+      ${whereClause}
+      ORDER BY c.created_at DESC, c.id DESC
+      LIMIT $${limitIdx} OFFSET $${offsetIdx}
     `;
     const res = await runner.query(sql, params);
     return res.rows;
+  }
+
+  async function listContractsPaginated({ page = 1, limit = 100, ...filters } = {}, client = null) {
+    const runner = client || db;
+    await assertReady(runner);
+    const boundedLimit = Math.min(Math.max(Number(limit) || 100, 1), 500);
+    const boundedPage = Math.max(Number(page) || 1, 1);
+    const offset = (boundedPage - 1) * boundedLimit;
+    const { params, whereClause } = buildContractListWhere(filters);
+    const countSql = `
+      SELECT COUNT(*)::int AS total
+      FROM public.contracts c
+      LEFT JOIN public.customers cust ON cust.id = c.customer_id
+      LEFT JOIN public.packages pkg ON pkg.id = c.package_id
+      ${whereClause}
+    `;
+    const [countRes, rows] = await Promise.all([
+      runner.query(countSql, params),
+      listContracts({ ...filters, limit: boundedLimit, offset }, runner),
+    ]);
+    const total = Number(countRes.rows[0]?.total || 0);
+    const totalPages = Math.max(1, Math.ceil(total / boundedLimit));
+    return {
+      rows,
+      total,
+      page: boundedPage,
+      limit: boundedLimit,
+      totalPages,
+      hasMore: boundedPage < totalPages,
+    };
   }
 
   return {
@@ -912,6 +971,7 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
     recordSolarInspectionWithAudit,
     reconcileContractEntitlements,
     listContracts,
+    listContractsPaginated,
   };
 }
 

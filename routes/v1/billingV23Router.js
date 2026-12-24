@@ -20,6 +20,7 @@ const operationalCalendarService = require('../../services/operationalCalendarSe
 const { createBillingSeriesService, normalizeIsoDateOnly, isStatutoryDocType } = require('../../services/billingSeriesService');
 const { createBillingEngineService } = require('../../services/billingEngineService');
 const { createCreditAndRefundService } = require('../../services/creditAndRefundService');
+const { createCommunicationEngineService } = require('../../services/communications/communicationEngineService');
 const { renderDocumentHtml, renderDocumentPdfBuffer } = require('../../services/documentRenderService');
 const { validateGstinFormat, GST_STATE_CODES } = require('../../services/gstinLookupService');
 const { requireIdempotencyKey, runWithDbIdempotency } = require('../../services/idempotencyPgHelper');
@@ -550,6 +551,112 @@ async function handleBillingV23Route({ method, subPath, query, req, res, authCon
     });
     res.end(html);
     return true;
+  }
+
+  // POST /api/v1/finance/documents/:id/send (Authorized contextual bill delivery via Communication Engine)
+  const docSendMatch = subPath.match(/^\/documents\/([^/]+)\/send$/);
+  if (method === 'POST' && docSendMatch) {
+    orgScopeService.assertPermission(scope, 'finance.ar.view');
+    const canIssueAny =
+      orgScopeService.evaluatePermission(scope, 'finance.bill.standard.issue').allowed ||
+      orgScopeService.evaluatePermission(scope, 'finance.invoice.statutory.issue').allowed;
+    if (!canIssueAny) {
+      return sendError(res, 'Forbidden: Issuing permission is required to send billing documents', 403, 'ROLE_PERMISSION_DENIED');
+    }
+    const docId = decodeURIComponent(docSendMatch[1]);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const docRes = await db.query(
+      `SELECT bd.*, c.name AS customer_name, c.phone AS customer_phone, c.email AS customer_email
+       FROM public.billing_documents bd
+       JOIN public.customers c ON c.id = bd.customer_id
+       WHERE bd.id = $1 LIMIT 1`,
+      [docId]
+    );
+    const doc = docRes.rows[0];
+    if (!doc) return sendError(res, 'Document not found', 404, 'DOCUMENT_NOT_FOUND');
+    assertDocScopeAccess(scope, doc);
+
+    if (doc.document_status !== 'issued') {
+      return sendError(
+        res,
+        `Only issued documents can be sent to customers (current status: ${doc.document_status})`,
+        400,
+        'DOCUMENT_NOT_ISSUED'
+      );
+    }
+
+    if (!doc.customer_phone && !doc.customer_email) {
+      return sendError(
+        res,
+        'Customer has no phone number or email on file for bill delivery',
+        400,
+        'RECIPIENT_CONTACT_MISSING'
+      );
+    }
+
+    const language = body.language === 'hi' ? 'hi' : 'en';
+    const messageType = doc.doc_type === 'payment_receipt' ? 'payment.received' : 'invoice.issued';
+    const idempotencyKey =
+      (req.headers && req.headers['idempotency-key']) ||
+      body.idempotencyKey ||
+      `bill-send:${doc.id}:${language}:${Date.now()}`;
+
+    const commEngine = createCommunicationEngineService({ db });
+    const dispatch = await commEngine.enqueueDispatch({
+      messageType,
+      recipient: {
+        partyType: 'customer',
+        customerId: doc.customer_id,
+        name: doc.customer_name || 'Customer',
+        phone: doc.customer_phone || null,
+        email: doc.customer_email || null,
+      },
+      variables: {
+        customerName: doc.customer_name || 'Customer',
+        invoiceNo: doc.document_number || doc.id,
+        receiptNo: doc.document_number || doc.id,
+        amount: String(doc.total_amount ?? 0),
+        dueDate: doc.due_date ? normalizeIsoDateOnly(doc.due_date) : '',
+      },
+      language,
+      businessUnitId: doc.business_unit_id || null,
+      cityId: doc.city_id || null,
+      linkedEntityType: 'billing_document',
+      linkedEntityId: doc.id,
+      idempotencyKey,
+      metadata: {
+        source: 'finance_document_toolbar',
+        docType: doc.doc_type,
+        documentNumber: doc.document_number,
+        requestedBy: actorName,
+      },
+      actor: actorName,
+    });
+
+    if (repos?.auditLogs?.logChange) {
+      await repos.auditLogs.logChange({
+        entityType: 'billing_document',
+        entityId: doc.id,
+        action: 'DOCUMENT_SEND_REQUESTED',
+        changedBy: actorName,
+        afterState: {
+          messageType,
+          language,
+          suppressed: Boolean(dispatch?.suppressed),
+          reason: dispatch?.reason || null,
+          dispatchGroupId: dispatch?.dispatchGroupId || null,
+          messageCount: Array.isArray(dispatch?.messages) ? dispatch.messages.length : 0,
+        },
+      }).catch(() => null);
+    }
+
+    return sendSuccess(res, {
+      sent: !dispatch?.suppressed,
+      suppressed: Boolean(dispatch?.suppressed),
+      reason: dispatch?.reason || null,
+      dispatchGroupId: dispatch?.dispatchGroupId || null,
+      messages: Array.isArray(dispatch?.messages) ? dispatch.messages : [],
+    }, dispatch?.suppressed ? 200 : 202);
   }
 
   const docDetailMatch = subPath.match(/^\/documents\/([^/]+)$/);

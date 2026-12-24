@@ -179,7 +179,7 @@ export default function ContractsPage() {
 
   const v1ContractsQuery = useQuery({
     queryKey: ['v1-contracts'],
-    queryFn: () => restRequest('/api/v1/contracts'),
+    queryFn: () => restRequest('/api/v1/contracts?limit=500'),
     retry: false,
   });
 

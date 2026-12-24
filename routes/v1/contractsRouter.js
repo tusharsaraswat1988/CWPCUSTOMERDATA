@@ -249,25 +249,39 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
           orgScopeService.assertCityAccess(scope, customer.city_id, customer.business_unit_id || null);
         }
       }
-      const items = await contractsPg.listContracts({
-        businessUnitId: (!scope.isSuperadmin && scope.businessUnitIds?.size === 1) ? Array.from(scope.businessUnitIds)[0] : null,
-        cityId: cityId || ((!scope.isSuperadmin && scope.cityIds?.size === 1 && !scope.businessUnitIds?.size) ? Array.from(scope.cityIds)[0] : null),
+      const requestedBuId = query && query.get('businessUnitId');
+      if (requestedBuId) orgScopeService.assertBusinessUnitAccess(scope, requestedBuId);
+      const search = query && query.get('search');
+      const page = Math.max(Number(query && query.get('page')) || 1, 1);
+      const limit = Math.min(Math.max(Number(query && query.get('limit')) || 100, 1), 500);
+      const scopedBuIds = !scope.isSuperadmin && scope.businessUnitIds?.size > 0
+        ? Array.from(scope.businessUnitIds)
+        : null;
+      const scopedCityIds = !scope.isSuperadmin && scope.cityIds?.size > 0
+        ? Array.from(scope.cityIds)
+        : null;
+      const result = await contractsPg.listContractsPaginated({
+        businessUnitId: requestedBuId || (scopedBuIds && scopedBuIds.length === 1 ? scopedBuIds[0] : null),
+        businessUnitIds: !requestedBuId && scopedBuIds && scopedBuIds.length > 1 ? scopedBuIds : null,
+        cityId: cityId || (!requestedBuId && scopedCityIds && scopedCityIds.length === 1 && !scopedBuIds ? scopedCityIds[0] : null),
+        cityIds: !cityId && scopedCityIds && (scopedCityIds.length > 1 || Boolean(scopedBuIds)) ? scopedCityIds : null,
         customerId,
         status,
-        contractType
+        contractType,
+        search,
+        page,
+        limit
       });
-      const scopedItems = scope.isSuperadmin
-        ? items
-        : items.filter((c) => {
-            if (scope.businessUnitIds && scope.businessUnitIds.size > 0 && c.business_unit_id && !scope.businessUnitIds.has(String(c.business_unit_id))) {
-              return false;
-            }
-            if (scope.cityIds && scope.cityIds.size > 0 && c.city_id && !scope.cityIds.has(String(c.city_id))) {
-              return false;
-            }
-            return true;
-          });
-      return sendSuccess(res, { contracts: scopedItems });
+      return sendSuccess(res, {
+        contracts: result.rows,
+        pagination: {
+          page: result.page,
+          limit: result.limit,
+          total: result.total,
+          totalPages: result.totalPages,
+          hasMore: result.hasMore,
+        },
+      });
     }
     const items = contracts.listContracts({ scope, status, contractType, customerId, cityId });
     return sendSuccess(res, { contracts: items });
@@ -871,7 +885,12 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
         return sendError(res, 'Client-supplied pricing or payment fields are rejected; contract pricing is server-authoritative', 400, 'CLIENT_PRICE_REJECTED');
       }
       if (!body.customerId) return sendError(res, 'customerId is required', 400, 'VALIDATION_ERROR');
-      const buId = body.businessUnitId || (await db.query('SELECT id FROM public.business_units WHERE is_active = TRUE LIMIT 1')).rows[0]?.id || null;
+      let buId = body.businessUnitId;
+      if (!buId) {
+        const candidates = (await db.query('SELECT id FROM public.business_units WHERE is_active = TRUE ORDER BY id LIMIT 2')).rows;
+        if (candidates.length !== 1) return sendError(res, 'Select a business unit explicitly', 400, 'BUSINESS_UNIT_REQUIRED');
+        buId = candidates[0].id;
+      }
       if (buId) {
         orgScopeService.assertBusinessUnitAccess(scope, buId);
       } else if (!scope.isSuperadmin) {

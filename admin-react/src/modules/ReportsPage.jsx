@@ -181,10 +181,18 @@ export const REPORT_DEFINITIONS = [
     supportsDateRange: false,
     rowLimitNote: 'Server-scoped DCC contracts',
     fetchRows: async ({ cityId }) => {
-      const sp = new URLSearchParams({ contractType: 'dcc' });
-      if (cityId) sp.set('cityId', cityId);
-      const res = await restRequest(`/api/v1/contracts?${sp.toString()}`);
-      return Array.isArray(res?.contracts) ? res.contracts : [];
+      const rows = [];
+      let page = 1;
+      for (;;) {
+        const sp = new URLSearchParams({ contractType: 'dcc', page: String(page), limit: '500' });
+        if (cityId) sp.set('cityId', cityId);
+        const res = await restRequest(`/api/v1/contracts?${sp.toString()}`);
+        const batch = Array.isArray(res?.contracts) ? res.contracts : [];
+        rows.push(...batch);
+        if (!res?.pagination?.hasMore || batch.length === 0 || page >= 20) break;
+        page += 1;
+      }
+      return rows;
     },
     columns: [
       { key: 'contract_number', label: 'Contract #', accessor: (r) => r.contract_number || r.id?.slice(0, 8) },
@@ -206,10 +214,18 @@ export const REPORT_DEFINITIONS = [
     supportsDateRange: false,
     rowLimitNote: 'Server-scoped Solar AMC contracts',
     fetchRows: async ({ cityId }) => {
-      const sp = new URLSearchParams({ contractType: 'solar_amc' });
-      if (cityId) sp.set('cityId', cityId);
-      const res = await restRequest(`/api/v1/contracts?${sp.toString()}`);
-      return Array.isArray(res?.contracts) ? res.contracts : [];
+      const rows = [];
+      let page = 1;
+      for (;;) {
+        const sp = new URLSearchParams({ contractType: 'solar_amc', page: String(page), limit: '500' });
+        if (cityId) sp.set('cityId', cityId);
+        const res = await restRequest(`/api/v1/contracts?${sp.toString()}`);
+        const batch = Array.isArray(res?.contracts) ? res.contracts : [];
+        rows.push(...batch);
+        if (!res?.pagination?.hasMore || batch.length === 0 || page >= 20) break;
+        page += 1;
+      }
+      return rows;
     },
     columns: [
       { key: 'contract_number', label: 'Contract #', accessor: (r) => r.contract_number || r.id?.slice(0, 8) },

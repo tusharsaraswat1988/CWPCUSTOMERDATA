@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useLocation } from 'wouter';
+import { Link, useLocation } from 'wouter';
 import {
   restRequest,
   formatCurrency,
@@ -17,6 +17,7 @@ import {
   Drawer,
   Input,
   KpiCard,
+  LoadingState,
   Select,
   StatusBadge,
   Tabs,
@@ -51,7 +52,16 @@ export default function PayrollPage() {
   const canSettle = hasPermission('workforce.payroll.settle');
   const canReverse = hasPermission('workforce.payroll.reverse');
 
-  const [activeTab, setActiveTab] = useState('overview');
+  const initialPayrollTab = (() => {
+    const raw = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('tab') : '';
+    if (raw === 'rules' || raw === 'compensation') return 'compensation';
+    if (raw === 'advances' || raw === 'claims') return 'advances';
+    if (raw === 'permissions') return 'permissions';
+    return 'runs';
+  })();
+  const [activeTab, setActiveTab] = useState(initialPayrollTab);
+  const [selectedMonth, setSelectedMonth] = useState(() => getCurrentIstMonthKey());
+  const [selectedBuFilter, setSelectedBuFilter] = useState('all');
   const [selectedRunId, setSelectedRunId] = useState(null);
   const [newRunOpen, setNewRunOpen] = useState(false);
   const [runPeriodCode, setRunPeriodCode] = useState(() => `PAY-${getCurrentIstMonthKey()}`);
@@ -107,20 +117,20 @@ export default function PayrollPage() {
   const businessUnits = useMemo(() => buQuery.data?.businessUnits || [], [buQuery.data]);
   const staffQuery = useQuery({
     queryKey: ['payroll-staff-lookup'],
-    queryFn: () => restRequest('/api/v1/workforce/staff').catch(() => ({ staff: [] })),
+    queryFn: () => restRequest('/api/v1/workforce/staff'),
     enabled: canViewPayroll,
     staleTime: 120_000,
   });
   const staffList = useMemo(() => staffQuery.data?.staff || [], [staffQuery.data]);
   const attendancePolicyQuery = useQuery({
     queryKey: ['payrollAttendancePolicy'],
-    queryFn: () => restRequest('/api/v1/payroll/attendance-policy').catch(() => ({ policy: {} })),
+    queryFn: () => restRequest('/api/v1/payroll/attendance-policy'),
     enabled: canViewPayroll,
     staleTime: 60_000,
   });
   const fuelPolicyOverviewQuery = useQuery({
     queryKey: ['payrollFuelClaims'],
-    queryFn: () => restRequest('/api/v1/payroll/fuel-claims').catch(() => ({ claims: [], d10PolicyConfigured: false })),
+    queryFn: () => restRequest('/api/v1/payroll/fuel-claims'),
     enabled: canViewPayroll,
     staleTime: 60_000,
   });
@@ -285,6 +295,29 @@ export default function PayrollPage() {
     };
   }, [rules, fuelPolicyOverviewQuery.data, attendancePolicyQuery.data]);
 
+  const monthRuns = useMemo(
+    () =>
+      runs.filter((r) => {
+        const period = String(r.period_code || r.periodCode || r.period_start || '');
+        const buMatch = selectedBuFilter === 'all' || String(r.business_unit_id || '') === selectedBuFilter;
+        return buMatch && (!selectedMonth || period.includes(selectedMonth));
+      }),
+    [runs, selectedMonth, selectedBuFilter]
+  );
+  const eligibleStaffCount = useMemo(
+    () =>
+      staffList.filter(
+        (s) =>
+          (s.is_active !== false && String(s.status || '').toLowerCase() !== 'inactive') &&
+          (selectedBuFilter === 'all' || String(s.businessUnitId || s.business_unit_id || '') === selectedBuFilter)
+      ).length,
+    [staffList, selectedBuFilter]
+  );
+  const pendingFuelClaimsCount = useMemo(
+    () => (fuelPolicyOverviewQuery.data?.claims || []).filter((c) => c.status === 'pending').length,
+    [fuelPolicyOverviewQuery.data]
+  );
+
   if (!canViewPayroll) {
     return (
       <Card title="Payroll Access Restricted" subtitle="Permission Required">
@@ -295,52 +328,133 @@ export default function PayrollPage() {
     );
   }
 
+  const requiredInputs = [
+    { key: 'businessUnits', label: 'Business Units', query: buQuery },
+    { key: 'staff', label: 'Staff Roster', query: staffQuery },
+    { key: 'attendancePolicy', label: 'Attendance Policy', query: attendancePolicyQuery },
+    { key: 'fuelPolicy', label: 'Fuel Claims & Policy', query: fuelPolicyOverviewQuery },
+    { key: 'compensationRules', label: 'Compensation Rules', query: rulesQuery },
+  ];
+  const erroredInputs = requiredInputs.filter((item) => item.query.isError);
+  const pendingInputs = requiredInputs.filter((item) => item.query.isPending);
+  if (pendingInputs.length > 0 && erroredInputs.length === 0) {
+    return (
+      <LoadingState
+        rows={6}
+        label="Loading monthly salary inputs, staff roster, and policy configuration..."
+      />
+    );
+  }
+  if (erroredInputs.length > 0) {
+    return (
+      <Card
+        title="Salary inputs unavailable"
+        subtitle="Processing blocked until required dependencies can be verified"
+        actions={
+          <Button
+            size="sm"
+            variant="secondary"
+            icon="refresh"
+            onClick={() => erroredInputs.forEach((item) => item.query.refetch())}
+          >
+            Retry inputs
+          </Button>
+        }
+      >
+        <div role="alert" className="space-y-3 text-sm text-rose-900 bg-rose-50 border border-rose-200 rounded-xl p-4">
+          <p className="font-semibold">
+            Monthly salary calculations and approvals are blocked because the following inputs failed to load:
+          </p>
+          <ul className="list-disc pl-5 text-xs space-y-1">
+            {erroredInputs.map((item) => (
+              <li key={item.key}>
+                <strong>{item.label}:</strong> {item.query.error?.message || 'Unavailable or access denied'}
+              </li>
+            ))}
+          </ul>
+          <p className="text-xs text-rose-800">
+            CWP never substitutes zero staff or default policies when a dependency fails.
+          </p>
+        </div>
+      </Card>
+    );
+  }
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* Operational Salary Month & BU Control Strip */}
+      <div className="flex flex-wrap items-end justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4">
+        <div className="flex flex-wrap items-end gap-3">
+          <div>
+            <label htmlFor="salary-month-picker" className="block text-[11px] font-semibold text-slate-600 mb-1">
+              Salary Month
+            </label>
+            <input
+              id="salary-month-picker"
+              type="month"
+              value={selectedMonth}
+              onChange={(e) => {
+                const m = e.target.value;
+                setSelectedMonth(m);
+                if (m) {
+                  setRunPeriodCode(`PAY-${m}`);
+                  setRunStartDate(`${m}-01`);
+                }
+              }}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-900"
+            />
+          </div>
+          <div className="w-56">
+            <Select
+              label="Business Unit"
+              value={selectedBuFilter}
+              onChange={(e) => setSelectedBuFilter(e.target.value)}
+              options={[
+                { value: 'all', label: 'All Authorized BUs' },
+                ...businessUnits.map((bu) => ({ value: String(bu.id), label: bu.name || bu.code || bu.id })),
+              ]}
+            />
+          </div>
+        </div>
         <div className="flex flex-wrap items-center gap-2">
-          <PersistenceStatusPill
-            persistenceMode={rulesQuery.data?.persistenceMode === 'postgresql' || runsQuery.data?.persistenceMode === 'postgresql' ? 'postgresql' : 'pending'}
-          />
           <StatusBadge
-            label={`${policySummary.hasActiveTrainingRule ? 'Training Pay Active' : 'Training Pay Pending'} · ${policySummary.hasFuelPolicy ? 'Fuel Policy Active' : 'Fuel Policy Pending'}`}
-            tone={policySummary.hasFuelPolicy ? 'info' : 'warning'}
+            label={policySummary.hasFuelPolicy ? 'Fuel Policy Active' : 'Fuel Policy Pending (D-10)'}
+            tone={policySummary.hasFuelPolicy ? 'success' : 'warning'}
             dot
           />
+          <Link href="/settings?section=salary" className="text-xs font-semibold text-blue-700 hover:underline">
+            Salary Policies →
+          </Link>
         </div>
       </div>
 
-      <Card title="Payroll & Compensation Overview" subtitle="Manage salary rules, training day pay, advances, and payroll settlement runs">
-        <p className="text-xs text-slate-700 leading-relaxed">
-          Compensation structures, payroll runs, approvals, finalization, and settlement history are managed below.{' '}
-          {policySummary.hasActiveTrainingRule
-            ? 'Training day pay rules are active.'
-            : 'No paid training day rules are currently configured.'}{' '}
-          {policySummary.hasFuelPolicy
-            ? 'Per-km fuel policy is configured.'
-            : 'Kilometre fuel rates remain pending D-10 owner policy setup.'}{' '}
-          {policySummary.hasIncentivePolicy
-            ? 'Incentive rules are active.'
-            : 'Incentive tier formulas remain pending owner approval.'}
-        </p>
-      </Card>
-
+      {/* Live Monthly Readiness Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <KpiCard label="Compensation Rules" value={rulesQuery.isError ? '—' : rules.length} hint="Fixed monthly & per-job" icon="payments" />
-        <KpiCard label="Payroll Runs" value={runsQuery.isError ? '—' : runs.length} hint="Calculated & settled periods" icon="event_note" />
         <KpiCard
-          label="Fuel Allowance Policy"
-          value={policySummary.hasFuelPolicy ? 'Configured' : 'Pending Setup'}
-          hint={policySummary.hasFuelPolicy ? 'Per-km rate rule active' : 'Awaiting per-km rate policy'}
-          icon="local_gas_station"
-          tone={policySummary.hasFuelPolicy ? 'success' : 'warning'}
+          label="Eligible Staff"
+          value={eligibleStaffCount}
+          hint={selectedBuFilter === 'all' ? 'Active across authorized BUs' : 'Active in selected BU'}
+          icon="groups"
         />
         <KpiCard
-          label="Proration & Incentives"
-          value={policySummary.hasIncentivePolicy ? 'Configured' : policySummary.hasHourlyProration ? 'Proration Only' : 'Pending Setup'}
-          hint={policySummary.hasIncentivePolicy ? 'Proration & incentives active' : policySummary.hasHourlyProration ? 'Hourly proration active; incentives pending' : 'Awaiting policy configuration'}
-          icon="calculate"
-          tone={policySummary.hasIncentivePolicy ? 'success' : 'warning'}
+          label="Runs This Month"
+          value={monthRuns.length}
+          hint={`${runs.length} total run(s) across all months`}
+          icon="event_note"
+          tone={monthRuns.length > 0 ? 'info' : 'neutral'}
+        />
+        <KpiCard
+          label="Pending Fuel Claims"
+          value={pendingFuelClaimsCount}
+          hint={policySummary.hasFuelPolicy ? 'Rate policy active' : 'Awaiting D-10 rate setup'}
+          icon="local_gas_station"
+          tone={pendingFuelClaimsCount > 0 ? 'warning' : 'neutral'}
+        />
+        <KpiCard
+          label="Active Salary Rules"
+          value={rules.length}
+          hint={policySummary.hasActiveTrainingRule ? 'Training pay configured' : 'Training pay pending'}
+          icon="payments"
+          tone={rules.length > 0 ? 'success' : 'warning'}
         />
       </div>
 
@@ -348,11 +462,9 @@ export default function PayrollPage() {
         activeId={activeTab}
         onChange={setActiveTab}
         tabs={[
-          { id: 'overview', label: 'Overview' },
-          { id: 'compensation', label: 'Compensation', badge: rules.length || null },
-          { id: 'runs', label: 'Payroll Runs', badge: runs.length || null },
-          { id: 'advances', label: 'Advances & Policy' },
-          { id: 'permissions', label: 'Access Matrix' },
+          { id: 'runs', label: 'Monthly Processing', badge: runs.length || null },
+          { id: 'advances', label: 'Advances & Fuel Claims', badge: pendingFuelClaimsCount || null },
+          { id: 'compensation', label: 'Salary Rules', badge: rules.length || null },
         ]}
       />
 

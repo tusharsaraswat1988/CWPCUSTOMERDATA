@@ -15,3 +15,7 @@ scratch
 .*_profile*
 local_data.json
 data/job_applications.json
+
+# Restricted historical exports (store outside repository)
+data/brd_export*.json
+data/legacy_raw_backup*.json

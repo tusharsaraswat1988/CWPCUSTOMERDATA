@@ -27,7 +27,7 @@ const defaultDb = require('../../db');
 function resolveV1PgGuardMode() {
   const raw = String(process.env.CWP_V1_PG_GUARD || '').trim().toLowerCase();
   if (raw === 'off' || raw === 'warn' || raw === 'strict') return raw;
-  return process.env.NODE_ENV === 'production' ? 'warn' : 'off';
+  return process.env.NODE_ENV === 'production' ? 'strict' : 'off';
 }
 
 async function handleApiV1Request(req, res, parsedUrl, { resolveAuthContext, verifyCsrf, deps = {} } = {}) {

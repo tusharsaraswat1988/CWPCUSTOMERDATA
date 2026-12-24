@@ -385,11 +385,13 @@ async function main() {
     assert(!bookingsSrc.includes("if (caps.length === 0) return true"), 'BookingsPage.jsx must not treat empty caps as true');
     assert(!bookingsSrc.includes("return ['daily_car_cleaning', 'dcc', 'car_washing'"), 'BookingsPage.jsx must not grant all capabilities as fallback');
     assert(!bookingsSrc.includes('/api/see/'), 'BookingsPage.jsx must not call removed /api/see/* endpoints');
-    assert(bookingsSrc.includes('staff.can_dcc !== false'), 'BookingsPage.jsx must check DCC capability eligibility');
+    assert(bookingsSrc.includes('staffMatchesCategory'), 'BookingsPage.jsx must check DCC capability eligibility via shared staffMatchesCategory helper');
+    const filtersSrc = fs.readFileSync(path.join(__dirname, '../admin-react/src/lib/staffFilters.js'), 'utf8');
+    assert(filtersSrc.includes('Boolean(staff.can_dcc)'), 'staffFilters.js must enforce fail-closed DCC capability check');
 
     const routesSrc = fs.readFileSync(path.join(__dirname, '../admin-react/src/modules/RoutesPage.jsx'), 'utf8');
     assert(!routesSrc.includes('/api/see/'), 'RoutesPage.jsx must not call removed /api/see/* endpoints');
-    assert(routesSrc.includes('staff.can_dcc !== false'), 'RoutesPage.jsx must check DCC capability eligibility');
+    assert(routesSrc.includes('staff.can_dcc !== false') || routesSrc.includes('staffMatchesCategory'), 'RoutesPage.jsx must check DCC capability eligibility');
   });
 
   // 7. HTTP Authorization & Update Booking Contract Tests

@@ -35,6 +35,11 @@ import { StaffKycDocumentsTab } from './StaffKycPanel';
 import WorkforceRosterTrainingTab from './WorkforceRosterTrainingTab';
 import { AttendanceVerificationPanel, attendanceTone } from './AttendanceVerificationPanel';
 import { MonthlyAttendanceReportPanel } from './MonthlyAttendanceReportPanel';
+import {
+  StaffCollectionsHeldPanel,
+  StaffPerformancePanel,
+  StaffSalaryAndAdvancesPanel,
+} from './Staff360Panels';
 
 function normalizeCapabilities(staff) {
   const raw = staff?.capabilities || staff?.serviceCapabilities || staff?.skills || [];
@@ -204,6 +209,7 @@ export default function StaffPage() {
   const canVerifyAttendance = canVerifyOnly || canOverrideAttendance;
   const canApproveLeave = hasPermission('workforce.leave.approve');
   const canViewPayroll = hasPermission('workforce.payroll.view');
+  const canViewFinance = hasPermission('finance.ar.view');
 
   const todayIst = formatIstDate();
   const initialStaffSearch = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
@@ -1286,10 +1292,13 @@ export default function StaffPage() {
               activeId={detailTab}
               onChange={setDetailTab}
               tabs={[
-                { id: 'overview', label: 'Overview & Role' },
-                { id: 'assignment', label: 'Assignment & History' },
-                { id: 'documents', label: 'Documents' },
-                { id: 'audit', label: 'Audit History' },
+                { id: 'overview', label: 'Overview' },
+                { id: 'assignment', label: 'Work' },
+                { id: 'performance', label: 'Performance' },
+                ...(canViewPayroll ? [{ id: 'salary', label: 'Salary' }] : []),
+                ...(canViewFinance ? [{ id: 'collections', label: 'Collections' }] : []),
+                { id: 'documents', label: 'KYC' },
+                { id: 'audit', label: 'Audit' },
               ]}
             />
 
@@ -1474,6 +1483,18 @@ export default function StaffPage() {
                   )}
                 </div>
               </div>
+            ) : null}
+
+            {detailTab === 'performance' ? (
+              <StaffPerformancePanel staff={selectedStaff} />
+            ) : null}
+
+            {detailTab === 'salary' && canViewPayroll ? (
+              <StaffSalaryAndAdvancesPanel staff={selectedStaff} canViewPayroll={canViewPayroll} canApprove={hasPermission('workforce.payroll.approve')} />
+            ) : null}
+
+            {detailTab === 'collections' && canViewFinance ? (
+              <StaffCollectionsHeldPanel staff={selectedStaff} canViewFinance={canViewFinance} />
             ) : null}
 
             {detailTab === 'documents' ? (

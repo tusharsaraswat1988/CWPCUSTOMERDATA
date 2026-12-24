@@ -11,6 +11,11 @@ import {
   useToast,
 } from '../components/ui';
 import { CustomerSearchSelector } from '../components/CustomerSearchSelector';
+import { DependencyErrorBanner } from '../components/OperationalStatePanel';
+import {
+  buildRecordPaymentPayload,
+  invalidatePaymentQueries,
+} from '../lib/paymentFormHelpers';
 import {
   restRequest,
   formatCurrency,
@@ -156,7 +161,7 @@ export default function RecordPaymentPage() {
   // --- Staff list for Field Staff custody ---
   const staffListQuery = useQuery({
     queryKey: ['admin-finance-staff-list'],
-    queryFn: () => restRequest('/api/v1/workforce/staff').catch(() => ({ staff: [] })),
+    queryFn: () => restRequest('/api/v1/workforce/staff'),
     staleTime: 60_000,
   });
   const staffOptions = useMemo(() => {
@@ -219,45 +224,23 @@ export default function RecordPaymentPage() {
   const staffCustodyQuery = useQuery({
     queryKey: ['admin-finance-staff-custody', 'all'],
     queryFn: () =>
-      restRequest('/api/v1/finance/staff-custody').catch(() => ({
-        summary: [],
-        totalHeldAmount: 0,
-        totalHeldCount: 0,
-      })),
+      restRequest('/api/v1/finance/staff-custody'),
   });
   const staffCustodySummary = useMemo(() => staffCustodyQuery.data?.summary || [], [staffCustodyQuery.data]);
 
   // --- Submit mutation ---
   const recordPaymentMutation = useMutation({
-    mutationFn: () => {
-      const amt = Number(form.amount);
-      const isStaff = receivedBy === 'staff' && Boolean(form.collectedByStaffId);
-      const allocations = form.bookingId && amt > 0 ? [{ bookingId: form.bookingId, amount: amt }] : [];
-      const refVal = form.referenceNumber.trim() || null;
-      const effectiveMode = isStaff
-        ? (form.staffCollectionChannel === 'staff_account' ? 'upi' : 'cash')
-        : form.paymentMode;
-      return restRequest('/api/v1/finance/payments', {
+    mutationFn: () =>
+      restRequest('/api/v1/finance/payments', {
         method: 'POST',
-        body: {
-          customerId: form.customerId.trim(),
-          bookingId: form.bookingId || undefined,
-          businessUnitId: form.businessUnitId || '',
-          amount: amt,
-          paymentDate: form.paymentDate || extractIstDate(new Date()),
-          paymentMode: effectiveMode,
-          receivingAccountId: isStaff ? null : (form.receivingAccountId || null),
-          collectedByStaffId: isStaff ? form.collectedByStaffId : null,
-          staffCollectionChannel: isStaff ? form.staffCollectionChannel : null,
-          confirmImmediately: !isStaff && canVerifyPayment,
-          referenceNo: refVal,
-          referenceNumber: refVal,
-          notes: form.notes.trim() || null,
+        body: buildRecordPaymentPayload({
+          form,
+          receivedBy,
+          paymentDateFallback: extractIstDate(new Date()),
           idempotencyKey: recordIdempKey,
-          allocations,
-        },
-      });
-    },
+          confirmImmediately: canVerifyPayment,
+        }),
+      }),
     onSuccess: (res) => {
       const pay = res?.payment || {};
       const isStaff = receivedBy === 'staff' && Boolean(form.collectedByStaffId);
@@ -293,18 +276,7 @@ export default function RecordPaymentPage() {
         referenceNumber: '',
         notes: '',
       });
-      queryClient.invalidateQueries({ queryKey: ['admin-finance-payments'] });
-      queryClient.invalidateQueries({ queryKey: ['admin-finance-payments-recent'] });
-      queryClient.invalidateQueries({ queryKey: ['admin-finance-staff-custody'] });
-      queryClient.invalidateQueries({ queryKey: ['admin-finance-bootstrap'] });
-      queryClient.invalidateQueries({ queryKey: ['admin-finance-customer-dues'] });
-      queryClient.invalidateQueries({ queryKey: ['admin-finance-subledger'] });
-      queryClient.invalidateQueries({ queryKey: ['admin-finance-receivables'] });
-      queryClient.invalidateQueries({ queryKey: ['admin-finance-reconcile'] });
-      queryClient.invalidateQueries({ queryKey: ['admin-finance-audit-logs'] });
-      queryClient.invalidateQueries({ queryKey: ['customer-finance-summary'] });
-      queryClient.invalidateQueries({ queryKey: ['customer-profile'] });
-      queryClient.invalidateQueries({ queryKey: ['bookings'] });
+      invalidatePaymentQueries(queryClient);
     },
     onError: (err) => toast.error(err?.message || 'Failed to record payment.'),
   });
@@ -323,6 +295,14 @@ export default function RecordPaymentPage() {
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
       {/* Main Focused Cashier Form */}
       <div className="lg:col-span-8 space-y-4">
+        {staffListQuery.isError ? (
+          <DependencyErrorBanner
+            title="Staff list could not be loaded"
+            message={staffListQuery.error?.message || 'Field staff collection is disabled until staff records load.'}
+            lastUpdatedAt={staffListQuery.dataUpdatedAt || null}
+            onRetry={() => staffListQuery.refetch()}
+          />
+        ) : null}
         {lastRecorded ? (
           <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-emerald-950">
             <div>
@@ -626,7 +606,8 @@ export default function RecordPaymentPage() {
                 variant="primary"
                 loading={recordPaymentMutation.isPending}
                 disabled={
-                  recordPaymentMutation.isPending ||
+                  recordPaymentMutation.isPending || bootstrapQuery.isError || bootstrapQuery.isPending ||
+                  (receivedBy === 'staff' && !staffListQuery.isSuccess) ||
                   !form.customerId.trim() ||
                   !form.amount ||
                   Number(form.amount) <= 0 ||
@@ -645,7 +626,7 @@ export default function RecordPaymentPage() {
                 {receivedBy === 'staff'
                   ? 'Saved under Staff Pending Handover until confirmed in Verify Queue.'
                   : canVerifyPayment
-                  ? 'Auto-confirmed immediately with receipt, ledger entry, and linked due update.'
+                  ? 'Auto-confirmed immediately with receipt and ledger entry.'
                   : 'Saved to Verify Queue until confirmed by Finance.'}
               </span>
             </div>
@@ -664,7 +645,16 @@ export default function RecordPaymentPage() {
             </Link>
           }
         >
-          {staffCustodySummary.length === 0 ? (
+          {staffCustodyQuery.isPending ? (
+            <div className="text-xs text-slate-500">Loading staff handover summary...</div>
+          ) : staffCustodyQuery.isError ? (
+            <DependencyErrorBanner
+              title="Staff handover data unavailable"
+              message={staffCustodyQuery.error?.message || 'Unable to verify pending staff cash handovers.'}
+              lastUpdatedAt={staffCustodyQuery.dataUpdatedAt || null}
+              onRetry={() => staffCustodyQuery.refetch()}
+            />
+          ) : staffCustodySummary.length === 0 ? (
             <div className="text-xs text-slate-500">No pending staff cash handovers right now.</div>
           ) : (
             <div className="space-y-2">

@@ -211,7 +211,9 @@ async function runTests() {
       'System Administration'
     ]);
 
-    const canonicalAll = new Set(Object.keys(orgScopeService.D17_ROLE_PERMISSIONS.superadmin));
+    const canonicalAll = new Set(
+      Object.values(orgScopeService.D17_ROLE_PERMISSIONS || {}).flatMap((m) => Object.keys(m || {}))
+    );
     const seenIds = new Set();
     const seenPaths = new Set();
 
@@ -246,28 +248,27 @@ async function runTests() {
     const { ROUTE_REGISTRY } = parseRouteRegistryFromSource();
     const visibleFor = (role) => ROUTE_REGISTRY.filter((r) => hasRoutePerm(role, r.permission)).map((r) => r.id);
 
-    // Route Registry includes 16 routes: 'communications' (/communications) is visible to
-    // Superadmin, BU Admin, and City Manager; 'routes' (/routes) and 'solar' (/solar) are dedicated modules.
+    // Route Registry includes 19 canonical routes (including /tracking, /record-payment, and /settings).
     assert.deepStrictEqual(visibleFor('superadmin'), [
-      'dashboard', 'customers', 'communications', 'leads', 'bookings', 'operations', 'routes', 'staff',
-      'contracts', 'solar', 'catalogue', 'pricing', 'finance', 'payroll', 'reports', 'security'
+      'dashboard', 'customers', 'communications', 'leads', 'bookings', 'operations', 'routes', 'staff', 'tracking',
+      'contracts', 'solar', 'catalogue', 'pricing', 'record-payment', 'finance', 'payroll', 'reports', 'settings', 'security'
     ]);
     assert.deepStrictEqual(visibleFor('business_unit_admin'), [
-      'dashboard', 'customers', 'communications', 'leads', 'bookings', 'operations', 'routes', 'staff',
-      'contracts', 'solar', 'catalogue', 'pricing', 'payroll', 'reports'
+      'dashboard', 'customers', 'communications', 'leads', 'bookings', 'operations', 'routes', 'staff', 'tracking',
+      'contracts', 'solar', 'catalogue', 'pricing', 'payroll', 'reports', 'settings'
     ]);
     assert.deepStrictEqual(visibleFor('city_manager'), [
-      'dashboard', 'customers', 'communications', 'leads', 'bookings', 'operations', 'routes', 'staff',
-      'contracts', 'solar', 'catalogue', 'pricing', 'payroll', 'reports'
+      'dashboard', 'customers', 'communications', 'leads', 'bookings', 'operations', 'routes', 'staff', 'tracking',
+      'contracts', 'solar', 'catalogue', 'pricing', 'payroll', 'reports', 'settings'
     ]);
     assert.deepStrictEqual(visibleFor('finance_admin'), [
-      'dashboard', 'customers', 'contracts', 'finance', 'payroll', 'reports'
+      'dashboard', 'customers', 'contracts', 'record-payment', 'finance', 'payroll', 'reports', 'settings'
     ]);
     assert.deepStrictEqual(visibleFor('supervisor'), [
-      'dashboard', 'leads', 'operations', 'routes', 'staff', 'contracts', 'reports'
+      'dashboard', 'leads', 'operations', 'routes', 'staff', 'tracking', 'contracts', 'reports'
     ]);
     assert.deepStrictEqual(visibleFor('team_lead'), [
-      'dashboard', 'leads', 'operations', 'routes', 'staff', 'contracts', 'reports'
+      'dashboard', 'leads', 'operations', 'routes', 'staff', 'tracking', 'contracts', 'reports'
     ]);
     assert.deepStrictEqual(visibleFor('cleaner'), []);
     assert.deepStrictEqual(visibleFor('field_staff'), []);

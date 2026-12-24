@@ -94,7 +94,7 @@ export default function SolarContractsVisitsTab({ canManageContracts = false }) 
   });
   const contractsQuery = useQuery({
     queryKey: ['solarContracts'],
-    queryFn: () => restRequest('/api/v1/contracts?contractType=solar_amc'),
+    queryFn: () => restRequest('/api/v1/contracts?contractType=solar_amc&limit=500'),
   });
   const visitsQuery = useQuery({
     queryKey: ['solarVisits'],

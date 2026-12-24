@@ -1225,13 +1225,55 @@
     legalModal?.classList.remove('open');
   };
 
-  // Handle Quick-Book Form Submission
+  // Handle Quick-Book Form Submission (ENG-05: explicit outcome, inline feedback, no silent loss)
+  let leadSubmitting = false;
+  function showBookingStatus(message, tone = 'error', whatsappUrl = '') {
+    if (!bookingForm) return;
+    let statusBox = bookingForm.querySelector('.cwp-booking-status');
+    if (!statusBox) {
+      statusBox = document.createElement('div');
+      statusBox.className = 'cwp-booking-status';
+      statusBox.style.cssText = 'margin-top:12px;padding:10px 12px;border-radius:8px;font-size:13px;line-height:1.45;';
+      bookingForm.appendChild(statusBox);
+    }
+    statusBox.setAttribute('role', tone === 'error' ? 'alert' : 'status');
+    statusBox.setAttribute('aria-live', tone === 'error' ? 'assertive' : 'polite');
+    if (tone === 'success') {
+      statusBox.style.background = '#ecfdf5';
+      statusBox.style.border = '1px solid #6ee7b7';
+      statusBox.style.color = '#065f46';
+    } else {
+      statusBox.style.background = '#fef2f2';
+      statusBox.style.border = '1px solid #fca5a5';
+      statusBox.style.color = '#991b1b';
+    }
+    statusBox.textContent = message;
+    if (whatsappUrl) {
+      const linkWrap = document.createElement('div');
+      linkWrap.style.marginTop = '8px';
+      const link = document.createElement('a');
+      link.href = whatsappUrl;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = tone === 'success'
+        ? 'Continue on WhatsApp (optional)'
+        : 'Fallback: Send enquiry via WhatsApp';
+      link.style.cssText = 'font-weight:600;text-decoration:underline;color:inherit;';
+      linkWrap.appendChild(link);
+      statusBox.appendChild(linkWrap);
+    }
+  }
+
   bookingForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const submitBtn = bookingForm.querySelector('button[type="submit"]');
-    const originalText = submitBtn.textContent;
-    submitBtn.textContent = 'Booking...';
-    submitBtn.disabled = true;
+    if (leadSubmitting || submitBtn?.disabled) return;
+    leadSubmitting = true;
+    const originalText = submitBtn ? submitBtn.textContent : 'Book Now';
+    if (submitBtn) {
+      submitBtn.textContent = 'Submitting...';
+      submitBtn.disabled = true;
+    }
 
     const name = document.getElementById('modalName').value.trim();
     const phone = document.getElementById('modalPhone').value.trim();
@@ -1242,15 +1284,21 @@
 
     const cleanPhone = phone.replace(/\D/g, '').slice(-10);
     if (!name || cleanPhone.length < 10) {
-      alert('Please enter your Name and a valid 10-digit Mobile Number.');
-      submitBtn.textContent = originalText;
-      submitBtn.disabled = false;
+      showBookingStatus('Please enter your Name and a valid 10-digit Mobile Number.', 'error');
+      leadSubmitting = false;
+      if (submitBtn) {
+        submitBtn.textContent = originalText;
+        submitBtn.disabled = false;
+      }
       return;
     }
 
-    // Save lead to database
+    const msg = encodeURIComponent(`Hi CWP Detailers! I want to book ${service} (${plan}).\nName: ${name}\nMobile: ${cleanPhone}\nVehicle / Panels: ${vehicle || 'N/A'}\nLocality: ${locality || 'Varanasi'}\nPlease confirm my slot!`);
+    const whatsappUrl = `https://wa.me/917054007733?text=${msg}`;
+
+    // Save lead to database; preserve form values on any failure
     try {
-      await fetch('/api/leads', {
+      const response = await fetch('/api/leads', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1262,17 +1310,43 @@
           notes: `Website Booking: ${plan} (${locality})`
         })
       });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || result.success !== true) {
+        const msgText = response.status === 429
+          ? 'Too many requests. Please wait a moment and try again. Your details are retained.'
+          : (result?.error || 'Your enquiry could not be confirmed. Your details are retained. Please retry.');
+        showBookingStatus(msgText, 'error', whatsappUrl);
+        leadSubmitting = false;
+        if (submitBtn) {
+          submitBtn.textContent = originalText;
+          submitBtn.disabled = false;
+        }
+        return;
+      }
     } catch (err) {
-      console.warn('Lead capture network warning:', err);
+      showBookingStatus(
+        'Network error: your enquiry could not be confirmed. Your details are retained. Please retry or use the WhatsApp fallback below.',
+        'error',
+        whatsappUrl
+      );
+      leadSubmitting = false;
+      if (submitBtn) {
+        submitBtn.textContent = originalText;
+        submitBtn.disabled = false;
+      }
+      return;
     }
 
-    // Open WhatsApp with pre-filled message
-    const msg = encodeURIComponent(`Hi CWP Detailers! I want to book ${service} (${plan}).\nName: ${name}\nMobile: ${cleanPhone}\nVehicle / Panels: ${vehicle || 'N/A'}\nLocality: ${locality || 'Varanasi'}\nPlease confirm my slot!`);
-    window.open(`https://wa.me/917054007733?text=${msg}`, '_blank');
-
-    window.closeBookingModal();
-    submitBtn.textContent = originalText;
-    submitBtn.disabled = false;
+    showBookingStatus(
+      'Your enquiry has been received. Your booking slot is not yet confirmed — our team will contact you shortly.',
+      'success',
+      whatsappUrl
+    );
+    leadSubmitting = false;
+    if (submitBtn) {
+      submitBtn.textContent = originalText;
+      submitBtn.disabled = false;
+    }
     bookingForm.reset();
   });
 

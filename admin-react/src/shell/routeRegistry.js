@@ -44,6 +44,7 @@ export const StaffTrackingPage = lazyWithRetry(() => import('../modules/StaffTra
 export const FinancePage = lazyWithRetry(() => import('../modules/FinancePage'));
 export const RecordPaymentPage = lazyWithRetry(() => import('../modules/RecordPaymentPage'));
 export const PayrollPage = lazyWithRetry(() => import('../modules/PayrollPage'));
+export const CwpSettingsPage = lazyWithRetry(() => import('../modules/CwpSettingsPage'));
 export const SecuritySettingsPage = lazyWithRetry(() => import('../modules/SecuritySettingsPage'));
 
 const PRELOAD_PATH_ALIASES = {
@@ -53,7 +54,6 @@ const PRELOAD_PATH_ALIASES = {
   '/services': '/catalogue',
   '/enquiries': '/leads',
   '/workforce': '/staff',
-  '/settings': '/security',
 };
 
 export function preloadRouteModule(pathname) {
@@ -254,8 +254,8 @@ export const ROUTE_REGISTRY = [
     id: 'payroll',
     path: '/payroll',
     group: 'Finance & Reporting',
-    title: 'Payroll',
-    subtitle: 'Compensation rules, payroll runs & salary settlement',
+    title: 'Monthly Salaries',
+    subtitle: 'Prepare, calculate, review, approve, and settle monthly staff salaries',
     icon: 'engineering',
     permission: 'workforce.payroll.view',
     component: PayrollPage,
@@ -276,6 +276,24 @@ export const ROUTE_REGISTRY = [
       'workforce.payroll.view',
     ],
     component: ReportsPage,
+  },
+  {
+    id: 'settings',
+    path: '/settings',
+    group: 'System Administration',
+    title: 'CWP Settings',
+    subtitle: 'Business, calendar, staff, billing, catalogue & communication configuration',
+    icon: 'settings',
+    permission: [
+      'admin.users.manage',
+      'org.bu.manage',
+      'org.city.manage',
+      'org.zone.manage',
+      'ops.attendance.manage',
+      'finance.gst.policy.manage',
+      'finance.ar.view',
+    ],
+    component: CwpSettingsPage,
   },
   {
     id: 'security',

@@ -3215,8 +3215,6 @@ async function saveStaffMember({
         emergencyContactName: effEmgName !== undefined ? effEmgName : null,
         emergencyContactPhone: effEmgPhone !== undefined ? effEmgPhone : null,
         emergencyContactRelation: effEmgRel !== undefined ? effEmgRel : null,
-        shiftStartTime: effShiftStart !== undefined ? effShiftStart : null,
-        shiftEndTime: effShiftEnd !== undefined ? effShiftEnd : null,
         aadharNumber: effAadhar !== undefined ? effAadhar : null,
         panNumber: effPan !== undefined ? effPan : null,
         drivingLicenseNumber: effDl !== undefined ? effDl : null
