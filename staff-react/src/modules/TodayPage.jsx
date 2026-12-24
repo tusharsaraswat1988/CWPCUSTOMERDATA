@@ -26,6 +26,17 @@ export default function TodayPage() {
     retry: false,
   });
 
+  // Strict D-18 compliant operational reminder: pending customer cash to hand over to office (no salary/advance data).
+  const pendingHandoversQuery = useQuery({
+    queryKey: ['staff-pending-handovers', staff?.staffId],
+    enabled: Boolean(staff?.staffId),
+    queryFn: () => restStaffRequest('/api/v1/workforce/me/pending-handovers').catch(() => ({ items: [], count: 0, totalPendingAmount: 0 })),
+    staleTime: 30_000,
+    retry: false,
+  });
+  const pendingHandoverItems = pendingHandoversQuery.data?.items || [];
+  const pendingHandoverTotal = Number(pendingHandoversQuery.data?.totalPendingAmount || 0);
+
   const canSolar = (staff?.serviceCapabilities || []).some((c) =>
     ['solar', 'solar_cleaning', 'solar_panel_cleaning'].includes(String(c).toLowerCase())
   );
@@ -238,6 +249,44 @@ export default function TodayPage() {
           )}
         </div>
       </Card>
+
+      {pendingHandoverItems.length > 0 && (
+        <Card
+          title={lang === 'hi' ? 'ऑफिस में जमा करने वाला कैश' : 'Cash to Hand Over to Office'}
+          subtitle={
+            lang === 'hi'
+              ? `${pendingHandoverItems.length} पेमेंट बाकी · कुल ₹${pendingHandoverTotal.toLocaleString('en-IN')}`
+              : `${pendingHandoverItems.length} payment(s) pending · Total ₹${pendingHandoverTotal.toLocaleString('en-IN')}`
+          }
+          actions={<StatusBadge label={lang === 'hi' ? 'बाकी' : 'Pending'} tone="warning" />}
+        >
+          <div className="space-y-2">
+            {pendingHandoverItems.map((item) => (
+              <div
+                key={item.id}
+                className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="font-semibold text-slate-900 truncate">{item.customer_name || 'Customer'}</div>
+                  <div className="text-[11px] text-slate-600">
+                    {item.receipt_number} · {item.staff_collection_channel === 'staff_account'
+                      ? (lang === 'hi' ? 'आपके अकाउंट में' : 'Staff UPI/Acct')
+                      : (lang === 'hi' ? 'कैश' : 'Cash')}
+                  </div>
+                </div>
+                <div className="font-bold text-amber-900 tabular-nums shrink-0">
+                  ₹{Number(item.amount || 0).toLocaleString('en-IN')}
+                </div>
+              </div>
+            ))}
+          </div>
+          <p className="mt-2 text-[11px] text-slate-500">
+            {lang === 'hi'
+              ? 'ऑफिस में पैसे जमा करने के बाद मैनेजर इसे कन्फर्म करेंगे।'
+              : 'Your manager will confirm once this amount is handed over to the office.'}
+          </p>
+        </Card>
+      )}
 
       {/* Pending Operational Assignments */}
       {pendingAssignments.length > 0 && (

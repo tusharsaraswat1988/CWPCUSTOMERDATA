@@ -132,6 +132,7 @@ export default function FinancePage() {
 
   // Manual payment form state (no payment gateway)
   const [selectedRecordCustomer, setSelectedRecordCustomer] = useState(null);
+  const [receivedBy, setReceivedBy] = useState('office'); // 'office' | 'staff'
   const [recordForm, setRecordForm] = useState({
     customerId: '',
     bookingId: '',
@@ -140,10 +141,17 @@ export default function FinancePage() {
     paymentDate: extractIstDate(new Date()),
     paymentMode: 'upi',
     receivingAccountId: '',
+    collectedByStaffId: '',
+    staffCollectionChannel: 'cash',
     referenceNumber: '',
     notes: '',
   });
   const [verifyNote, setVerifyNote] = useState('');
+  const [verifyStaffFilter, setVerifyStaffFilter] = useState('all');
+  const [handoverTarget, setHandoverTarget] = useState(null);
+  const [handoverAccountId, setHandoverAccountId] = useState('');
+  const [convertAdvTarget, setConvertAdvTarget] = useState(null);
+  const [convertAdvForm, setConvertAdvForm] = useState({ recoveryPerPeriod: '', reason: '' });
   const [allocBookingId, setAllocBookingId] = useState('');
   const [allocInvoiceId, setAllocInvoiceId] = useState('');
   const [allocAmount, setAllocAmount] = useState('');
@@ -202,6 +210,36 @@ export default function FinancePage() {
         `/api/v1/finance/bootstrap${businessUnitId !== 'all' ? `?businessUnitId=${encodeURIComponent(businessUnitId)}` : ''}`
       ),
   });
+
+  // --- Staff list & Staff Custody summary (2-stage handover / advance) ---
+  const staffListQuery = useQuery({
+    queryKey: ['admin-finance-staff-list'],
+    queryFn: () => restRequest('/api/v1/workforce/staff').catch(() => ({ staff: [] })),
+    staleTime: 60_000,
+  });
+  const staffOptions = useMemo(() => {
+    const list = staffListQuery.data?.staff || [];
+    return [
+      { value: '', label: 'Select staff member...' },
+      ...list.map((s) => {
+        const name = s.fullName || s.name || s.staffName || 'Staff Member';
+        const code = s.staffCode || s.staff_code || '';
+        return {
+          value: s.dbId || s.id,
+          label: code ? `${name} (${code})` : name,
+        };
+      }),
+    ];
+  }, [staffListQuery.data]);
+
+  const staffCustodyQuery = useQuery({
+    queryKey: ['admin-finance-staff-custody', businessUnitId],
+    queryFn: () =>
+      restRequest(
+        `/api/v1/finance/staff-custody${businessUnitId !== 'all' ? `?businessUnitId=${encodeURIComponent(businessUnitId)}` : ''}`
+      ).catch(() => ({ summary: [], totalHeldAmount: 0, totalHeldCount: 0 })),
+  });
+  const staffCustodySummary = useMemo(() => staffCustodyQuery.data?.summary || [], [staffCustodyQuery.data]);
 
   const persistenceMode = bootstrapQuery.data?.persistenceMode || (bootstrapQuery.isError ? 'unavailable' : 'postgresql');
   const businessUnits = useMemo(() => bootstrapQuery.data?.businessUnits || [], [bootstrapQuery.data]);
@@ -387,10 +425,14 @@ export default function FinancePage() {
   const recordPaymentMutation = useMutation({
     mutationFn: () => {
       const amt = Number(recordForm.amount);
+      const isStaff = receivedBy === 'staff' && Boolean(recordForm.collectedByStaffId);
       const allocations = recordForm.bookingId && amt > 0
         ? [{ bookingId: recordForm.bookingId, amount: amt }]
         : [];
       const refVal = recordForm.referenceNumber.trim() || null;
+      const effectiveMode = isStaff
+        ? (recordForm.staffCollectionChannel === 'staff_account' ? 'upi' : 'cash')
+        : recordForm.paymentMode;
       return restRequest('/api/v1/finance/payments', {
         method: 'POST',
         body: {
@@ -398,8 +440,10 @@ export default function FinancePage() {
           businessUnitId: recordForm.businessUnitId || (businessUnitId !== 'all' ? businessUnitId : ''),
           amount: amt,
           paymentDate: recordForm.paymentDate || extractIstDate(new Date()),
-          paymentMode: recordForm.paymentMode,
-          receivingAccountId: recordForm.receivingAccountId || null,
+          paymentMode: effectiveMode,
+          receivingAccountId: isStaff ? null : (recordForm.receivingAccountId || null),
+          collectedByStaffId: isStaff ? recordForm.collectedByStaffId : null,
+          staffCollectionChannel: isStaff ? recordForm.staffCollectionChannel : null,
           referenceNo: refVal,
           referenceNumber: refVal,
           notes: recordForm.notes.trim() || null,
@@ -409,9 +453,14 @@ export default function FinancePage() {
       });
     },
     onSuccess: () => {
-      toast.success('Manual payment recorded.');
+      toast.success(
+        receivedBy === 'staff' && recordForm.collectedByStaffId
+          ? 'Payment recorded under Staff Pending Handover.'
+          : 'Manual payment recorded.'
+      );
       setRecordIdempKey(`fin-pay-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
       setSelectedRecordCustomer(null);
+      setReceivedBy('office');
       setRecordForm({
         customerId: '',
         bookingId: '',
@@ -420,10 +469,13 @@ export default function FinancePage() {
         paymentDate: extractIstDate(new Date()),
         paymentMode: 'upi',
         receivingAccountId: '',
+        collectedByStaffId: '',
+        staffCollectionChannel: 'cash',
         referenceNumber: '',
         notes: '',
       });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-payments'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-staff-custody'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-bootstrap'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-customer-dues'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-subledger'] });
@@ -435,20 +487,28 @@ export default function FinancePage() {
   });
 
   const verifyMutation = useMutation({
-    mutationFn: ({ paymentId, decision, note }) =>
+    mutationFn: ({ paymentId, decision, note, receivingAccountId }) =>
       restRequest(`/api/v1/finance/payments/${encodeURIComponent(paymentId)}/verify`, {
         method: 'POST',
         body: {
           decision,
           note,
           reason: note || undefined,
+          ...(receivingAccountId ? { receivingAccountId } : {}),
           idempotencyKey: `fin-verify-${paymentId}-${decision}-${Date.now()}`,
         },
       }),
     onSuccess: (_res, vars) => {
-      toast.success(`Payment ${vars.decision === 'confirm' ? 'confirmed' : 'rejected'}.`);
+      toast.success(
+        vars.decision === 'confirm'
+          ? (vars.receivingAccountId ? 'Staff handover confirmed.' : 'Payment confirmed.')
+          : 'Payment rejected.'
+      );
       setVerifyNote('');
+      setHandoverTarget(null);
+      setHandoverAccountId('');
       queryClient.invalidateQueries({ queryKey: ['admin-finance-payments'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-staff-custody'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-bootstrap'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-subledger'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-receivables'] });
@@ -462,6 +522,30 @@ export default function FinancePage() {
       }
     },
     onError: (err) => toast.error(err.message || 'Payment verification failed.'),
+  });
+
+  const convertToAdvanceMutation = useMutation({
+    mutationFn: ({ paymentId, recoveryPerPeriod, reason }) =>
+      restRequest(`/api/v1/finance/payments/${encodeURIComponent(paymentId)}/convert-to-advance`, {
+        method: 'POST',
+        body: {
+          recoveryPerPeriod: recoveryPerPeriod === '' ? 0 : Number(recoveryPerPeriod),
+          reason: reason.trim(),
+        },
+      }),
+    onSuccess: () => {
+      toast.success('Converted to staff salary advance and confirmed customer payment.');
+      setConvertAdvTarget(null);
+      setConvertAdvForm({ recoveryPerPeriod: '', reason: '' });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-payments'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-staff-custody'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-bootstrap'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-subledger'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-receivables'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-reconcile'] });
+      queryClient.invalidateQueries({ queryKey: ['v1-payroll-advances'] });
+    },
+    onError: (err) => toast.error(err.message || 'Failed to convert to staff advance.'),
   });
 
   const reversePaymentMutation = useMutation({
@@ -746,7 +830,28 @@ export default function FinancePage() {
       label: 'Verification Status',
       render: (p) => {
         const vs = p.verification_status || p.verificationStatus || p.status || 'unknown';
-        return <StatusBadge label={vs} tone={paymentVerificationTone(vs)} dot />;
+        const isHeld = p.custody_status === 'held_by_staff' && vs === 'pending_verification';
+        const isConverted = p.custody_status === 'converted_to_advance';
+        const staffName = p.collected_by_staff_name || p.collected_by_staff_code || 'Staff';
+        return (
+          <div className="space-y-1">
+            <StatusBadge label={vs.replace(/_/g, ' ')} tone={paymentVerificationTone(vs)} dot />
+            {isHeld ? (
+              <div className="text-[11px] font-medium text-amber-800">
+                Held by {staffName}
+                {p.staff_collection_channel === 'staff_account' ? ' (UPI/Acct)' : ' (Cash)'}
+              </div>
+            ) : isConverted ? (
+              <div className="text-[11px] font-medium text-indigo-700">
+                Converted to Advance ({staffName})
+              </div>
+            ) : p.custody_status === 'handed_over' ? (
+              <div className="text-[11px] font-medium text-emerald-700">
+                Handed over by {staffName}
+              </div>
+            ) : null}
+          </div>
+        );
       },
     },
     {
@@ -978,11 +1083,48 @@ export default function FinancePage() {
       {activeTab === 'verification' ? (
         <Card
           title="Payment Verification Queue"
-          subtitle="Review staff-collected and unverified manual payments. Confirming unlocks allocation; rejecting excludes them from receivables."
+          subtitle="Review staff-collected cash and unverified payments. Confirm handover once money reaches office/bank, or convert to a staff salary advance."
         >
+          {staffCustodySummary.length > 0 ? (
+            <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50/70 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-amber-950">
+                  Cash / UPI Held by Staff ({staffCustodyQuery.data?.totalHeldCount || 0} pending · {formatCurrency(staffCustodyQuery.data?.totalHeldAmount || 0)})
+                </span>
+                {verifyStaffFilter !== 'all' ? (
+                  <button
+                    type="button"
+                    onClick={() => setVerifyStaffFilter('all')}
+                    className="text-blue-700 hover:underline font-medium"
+                  >
+                    Show All Pending
+                  </button>
+                ) : null}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {staffCustodySummary.map((s) => {
+                  const active = verifyStaffFilter === String(s.staff_id);
+                  return (
+                    <button
+                      key={s.staff_id}
+                      type="button"
+                      onClick={() => setVerifyStaffFilter(active ? 'all' : String(s.staff_id))}
+                      className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                        active
+                          ? 'border-amber-600 bg-amber-600 text-white'
+                          : 'border-amber-300 bg-white text-amber-950 hover:bg-amber-100'
+                      }`}
+                    >
+                      {s.staff_name}: <span className="tabular-nums font-semibold">{formatCurrency(s.total_amount)}</span> ({s.payment_count})
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
           <div className="mb-3">
             <Input
-              label="Verification Note (applied on confirm/reject)"
+              label="Verification Note (applied on direct confirm/reject)"
               placeholder="e.g. Verified in bank statement / Cash handed over..."
               value={verifyNote}
               onChange={(e) => setVerifyNote(e.target.value)}
@@ -994,8 +1136,46 @@ export default function FinancePage() {
               {
                 key: 'decision',
                 label: 'Decision',
-                render: (p) =>
-                  canRecordPayment ? (
+                render: (p) => {
+                  if (!canRecordPayment) return <span className="text-xs text-slate-400">Restricted</span>;
+                  const isHeldByStaff = p.custody_status === 'held_by_staff' && Boolean(p.collected_by_staff_id);
+                  if (isHeldByStaff) {
+                    return (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          disabled={verifyMutation.isPending}
+                          onClick={() => {
+                            setHandoverTarget(p);
+                            setHandoverAccountId(p.receiving_account_id || '');
+                          }}
+                        >
+                          Confirm Handover
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="tonal"
+                          disabled={convertToAdvanceMutation.isPending}
+                          onClick={() => {
+                            setConvertAdvTarget(p);
+                            setConvertAdvForm({ recoveryPerPeriod: '', reason: '' });
+                          }}
+                        >
+                          Convert to Advance
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={verifyMutation.isPending}
+                          onClick={() => verifyMutation.mutate({ paymentId: p.id, decision: 'reject', note: verifyNote })}
+                        >
+                          Reject
+                        </Button>
+                      </div>
+                    );
+                  }
+                  return (
                     <div className="flex items-center gap-2">
                       <Button
                         size="sm"
@@ -1013,12 +1193,15 @@ export default function FinancePage() {
                         Reject
                       </Button>
                     </div>
-                  ) : (
-                    <span className="text-xs text-slate-400">Restricted</span>
-                  ),
+                  );
+                },
               },
             ]}
-            rows={pendingQueue}
+            rows={
+              verifyStaffFilter === 'all'
+                ? pendingQueue
+                : pendingQueue.filter((p) => String(p.collected_by_staff_id || '') === verifyStaffFilter)
+            }
             loading={paymentsQuery.isLoading}
             emptyTitle="Verification queue is clear — no pending payments."
             keyField="id"
@@ -1147,67 +1330,123 @@ export default function FinancePage() {
                 value={recordForm.amount}
                 onChange={(e) => setRecordForm({ ...recordForm, amount: e.target.value })}
               />
-              <Select
-                label="Payment Mode"
-                value={recordForm.paymentMode}
-                onChange={(e) => setRecordForm({ ...recordForm, paymentMode: e.target.value })}
-                options={[
-                  { value: 'cash', label: 'Cash' },
-                  { value: 'upi', label: 'UPI' },
-                  { value: 'bank_transfer', label: 'Bank Transfer / NEFT / IMPS' },
-                  { value: 'netbanking', label: 'Netbanking' },
-                ]}
-              />
-              {recordForm.paymentMode === 'cash' ? (
-                recordFormCashAccounts.length > 0 ? (
+              <div className="md:col-span-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold text-slate-700 mr-1">Received By:</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReceivedBy('office');
+                      setRecordForm((p) => ({ ...p, collectedByStaffId: '', staffCollectionChannel: 'cash' }));
+                    }}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                      receivedBy === 'office'
+                        ? 'border-blue-600 bg-blue-600 text-white'
+                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    Office / Direct
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReceivedBy('staff')}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                      receivedBy === 'staff'
+                        ? 'border-amber-600 bg-amber-600 text-white'
+                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    Field Staff (Cash / Staff Acct)
+                  </button>
+                </div>
+              </div>
+              {receivedBy === 'staff' ? (
+                <>
                   <Select
-                    label="Cash Drawer / Handover"
-                    value={recordForm.receivingAccountId}
-                    onChange={(e) => setRecordForm({ ...recordForm, receivingAccountId: e.target.value })}
-                    options={recordFormCashAccounts.map((a) => {
-                      const defaultTag = a.is_default || a.isDefault ? ' · Default' : '';
-                      return {
-                        value: a.id,
-                        label: `${a.name} (Cash${defaultTag})`,
-                      };
-                    })}
+                    label="Staff Member *"
+                    value={recordForm.collectedByStaffId}
+                    onChange={(e) => setRecordForm({ ...recordForm, collectedByStaffId: e.target.value })}
+                    options={staffOptions}
                   />
-                ) : (
-                  <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2.5 text-xs text-emerald-900 self-end">
-                    <div>
-                      <div className="font-semibold">Cash in Hand (auto-assigned)</div>
-                      <div className="text-[11px] text-emerald-800 mt-0.5">
-                        No bank or UPI account needed for cash payments. A Cash in Hand ledger will be linked automatically.
-                      </div>
-                    </div>
+                  <Select
+                    label="How Staff Received It"
+                    value={recordForm.staffCollectionChannel}
+                    onChange={(e) => setRecordForm({ ...recordForm, staffCollectionChannel: e.target.value })}
+                    options={[
+                      { value: 'cash', label: 'Cash with Staff' },
+                      { value: 'staff_account', label: 'Staff Personal UPI / Bank Account' },
+                    ]}
+                  />
+                  <div className="md:col-span-2 rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 text-xs text-amber-950">
+                    This payment will stay under <strong>Pending Handover</strong> for the selected staff member (and appear on their Staff App).
+                    Office Cash/Bank updates only after you <strong>Confirm Handover</strong> or <strong>Convert to Salary Advance</strong> in the Verify Queue.
                   </div>
-                )
+                </>
               ) : (
-                <Select
-                  label="Receiving Account *"
-                  value={recordForm.receivingAccountId}
-                  onChange={(e) => setRecordForm({ ...recordForm, receivingAccountId: e.target.value })}
-                  options={[
-                    ...(recordFormMatchingAccounts.length === 0
-                      ? [{ value: '', label: 'No active receiving accounts for selected BU' }]
-                      : []),
-                    ...recordFormMatchingAccounts.map((a) => {
-                      const typeTag = String(a.account_type || a.accountType || 'acct').toUpperCase();
-                      const defaultTag = a.is_default || a.isDefault ? ' · Default' : '';
-                      const buTag = !recordForm.businessUnitId && (a.business_unit_name || a.businessUnitName)
-                        ? ` · ${a.business_unit_name || a.businessUnitName}`
-                        : '';
-                      return {
-                        value: a.id,
-                        label: `${a.name} (${typeTag}${defaultTag}${buTag})`,
-                      };
-                    }),
-                  ]}
-                />
+                <>
+                  <Select
+                    label="Payment Mode"
+                    value={recordForm.paymentMode}
+                    onChange={(e) => setRecordForm({ ...recordForm, paymentMode: e.target.value })}
+                    options={[
+                      { value: 'cash', label: 'Cash' },
+                      { value: 'upi', label: 'UPI' },
+                      { value: 'bank_transfer', label: 'Bank Transfer / NEFT / IMPS' },
+                      { value: 'netbanking', label: 'Netbanking' },
+                    ]}
+                  />
+                  {recordForm.paymentMode === 'cash' ? (
+                    recordFormCashAccounts.length > 0 ? (
+                      <Select
+                        label="Cash Drawer / Handover"
+                        value={recordForm.receivingAccountId}
+                        onChange={(e) => setRecordForm({ ...recordForm, receivingAccountId: e.target.value })}
+                        options={recordFormCashAccounts.map((a) => {
+                          const defaultTag = a.is_default || a.isDefault ? ' · Default' : '';
+                          return {
+                            value: a.id,
+                            label: `${a.name} (Cash${defaultTag})`,
+                          };
+                        })}
+                      />
+                    ) : (
+                      <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2.5 text-xs text-emerald-900 self-end">
+                        <div>
+                          <div className="font-semibold">Cash in Hand (auto-assigned)</div>
+                          <div className="text-[11px] text-emerald-800 mt-0.5">
+                            No bank or UPI account needed for cash payments. A Cash in Hand ledger will be linked automatically.
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  ) : (
+                    <Select
+                      label="Receiving Account *"
+                      value={recordForm.receivingAccountId}
+                      onChange={(e) => setRecordForm({ ...recordForm, receivingAccountId: e.target.value })}
+                      options={[
+                        ...(recordFormMatchingAccounts.length === 0
+                          ? [{ value: '', label: 'No active receiving accounts for selected BU' }]
+                          : []),
+                        ...recordFormMatchingAccounts.map((a) => {
+                          const typeTag = String(a.account_type || a.accountType || 'acct').toUpperCase();
+                          const defaultTag = a.is_default || a.isDefault ? ' · Default' : '';
+                          const buTag = !recordForm.businessUnitId && (a.business_unit_name || a.businessUnitName)
+                            ? ` · ${a.business_unit_name || a.businessUnitName}`
+                            : '';
+                          return {
+                            value: a.id,
+                            label: `${a.name} (${typeTag}${defaultTag}${buTag})`,
+                          };
+                        }),
+                      ]}
+                    />
+                  )}
+                </>
               )}
               <Input
-                label={recordForm.paymentMode === 'cash' ? 'Receipt / Handover Note (Optional)' : 'Reference / UTR No.'}
-                placeholder={recordForm.paymentMode === 'cash' ? 'e.g. Received by Ajay at studio' : 'e.g. 432198765432'}
+                label={receivedBy === 'staff' || recordForm.paymentMode === 'cash' ? 'Receipt / Handover Note (Optional)' : 'Reference / UTR No.'}
+                placeholder={receivedBy === 'staff' || recordForm.paymentMode === 'cash' ? 'e.g. Received at customer site' : 'e.g. 432198765432'}
                 value={recordForm.referenceNumber}
                 onChange={(e) => setRecordForm({ ...recordForm, referenceNumber: e.target.value })}
               />
@@ -1224,11 +1463,12 @@ export default function FinancePage() {
                     recordPaymentMutation.isPending
                     || !recordForm.customerId.trim()
                     || !recordForm.amount
-                    || (recordForm.paymentMode !== 'cash' && !recordForm.receivingAccountId)
+                    || (receivedBy === 'staff' && !recordForm.collectedByStaffId)
+                    || (receivedBy === 'office' && recordForm.paymentMode !== 'cash' && !recordForm.receivingAccountId)
                   }
                   onClick={() => recordPaymentMutation.mutate()}
                 >
-                  {recordPaymentMutation.isPending ? 'Recording...' : 'Record Payment'}
+                  {recordPaymentMutation.isPending ? 'Recording...' : receivedBy === 'staff' ? 'Record as Staff Custody' : 'Record Payment'}
                 </Button>
                 <span className="text-[11px] text-slate-500">
                   Saved to Verification Queue until confirmed by Finance.
@@ -2053,6 +2293,128 @@ export default function FinancePage() {
           onChange={(e) => setProcessPayoutRef(e.target.value)}
           placeholder="e.g. UTR123456789"
         />
+      </Dialog>
+
+      {/* Confirm Staff Handover Dialog */}
+      <Dialog
+        open={Boolean(handoverTarget)}
+        onClose={() => setHandoverTarget(null)}
+        title={`Confirm Handover — ${handoverTarget?.receipt_number || ''}`}
+        subtitle={
+          handoverTarget
+            ? `${formatCurrency(handoverTarget.amount)} collected by ${handoverTarget.collected_by_staff_name || 'Staff'}`
+            : ''
+        }
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setHandoverTarget(null)}>Cancel</Button>
+            <Button
+              variant="primary"
+              loading={verifyMutation.isPending}
+              onClick={() =>
+                verifyMutation.mutate({
+                  paymentId: handoverTarget.id,
+                  decision: 'confirm',
+                  note: verifyNote || `Handover received from ${handoverTarget.collected_by_staff_name || 'staff'}`,
+                  receivingAccountId: handoverAccountId || undefined,
+                })
+              }
+            >
+              Confirm Handover
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-950">
+            Confirming marks this payment as <strong>Confirmed</strong> and adds it to the selected Office Cash or Bank/UPI account.
+          </div>
+          <Select
+            label="Received Into Account"
+            value={handoverAccountId}
+            onChange={(e) => setHandoverAccountId(e.target.value)}
+            options={[
+              { value: '', label: 'Keep Default (Cash in Hand)' },
+              ...receivingAccounts
+                .filter((a) => {
+                  if (a.is_active === false || a.isActive === false) return false;
+                  if (handoverTarget?.business_unit_id) {
+                    return String(a.business_unit_id || a.businessUnitId) === String(handoverTarget.business_unit_id);
+                  }
+                  return true;
+                })
+                .map((a) => ({
+                  value: a.id,
+                  label: `${a.name} (${String(a.account_type || a.accountType || '').toUpperCase()})`,
+                })),
+            ]}
+          />
+          <Input
+            label="Handover Note (optional)"
+            placeholder="e.g. Received cash from Gaurav at office"
+            value={verifyNote}
+            onChange={(e) => setVerifyNote(e.target.value)}
+          />
+        </div>
+      </Dialog>
+
+      {/* Convert Customer Cash to Staff Salary Advance Dialog */}
+      <Dialog
+        open={Boolean(convertAdvTarget)}
+        onClose={() => setConvertAdvTarget(null)}
+        title={`Convert to Staff Advance — ${convertAdvTarget?.receipt_number || ''}`}
+        subtitle={
+          convertAdvTarget
+            ? `${formatCurrency(convertAdvTarget.amount)} held by ${convertAdvTarget.collected_by_staff_name || 'Staff'}`
+            : ''
+        }
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setConvertAdvTarget(null)}>Cancel</Button>
+            <Button
+              variant="primary"
+              loading={convertToAdvanceMutation.isPending}
+              disabled={!convertAdvForm.reason.trim()}
+              onClick={() =>
+                convertToAdvanceMutation.mutate({
+                  paymentId: convertAdvTarget.id,
+                  recoveryPerPeriod: convertAdvForm.recoveryPerPeriod,
+                  reason: convertAdvForm.reason,
+                })
+              }
+            >
+              Convert to Advance
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-amber-950">
+            This will atomically:
+            <ul className="mt-1 list-disc list-inside space-y-0.5 text-amber-900">
+              <li>Confirm <strong>{convertAdvTarget?.customer_name || 'customer'}</strong>&rsquo;s payment ({formatCurrency(convertAdvTarget?.amount || 0)})</li>
+              <li>Create a linked <strong>Staff Advance</strong> in Payroll to deduct from {convertAdvTarget?.collected_by_staff_name || 'staff'}&rsquo;s salary</li>
+            </ul>
+          </div>
+          <Input
+            label="Recovery per Payroll Period (₹, 0 = full balance)"
+            type="number"
+            min="0"
+            step="1"
+            value={convertAdvForm.recoveryPerPeriod}
+            onChange={(e) => setConvertAdvForm((f) => ({ ...f, recoveryPerPeriod: e.target.value }))}
+            placeholder="0"
+          />
+          <Textarea
+            label="Reason (required for audit)"
+            required
+            value={convertAdvForm.reason}
+            onChange={(e) => setConvertAdvForm((f) => ({ ...f, reason: e.target.value }))}
+            placeholder="e.g. Staff kept cash — adjust in next salary"
+          />
+        </div>
       </Dialog>
     </div>
   );

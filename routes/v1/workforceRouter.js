@@ -304,6 +304,52 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     });
   }
 
+  if (subPath === '/me/pending-handovers' && method === 'GET') {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    const staffId = scope.staffId || authContext.actor.staffId;
+    const staffCode = authContext.actor.staffCode || null;
+    if (!staffId && !staffCode) {
+      return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    }
+    if (!usePg) {
+      return sendSuccess(res, { items: [], count: 0, totalPendingAmount: 0 });
+    }
+    // Strict D-18 isolation: operational handover tracking ONLY (zero salary, advance, or payroll fields).
+    let resolvedStaffUuid = null;
+    if (staffId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(staffId))) {
+      resolvedStaffUuid = String(staffId);
+    } else {
+      const lookupCode = staffCode || staffId;
+      const sRes = await db.query(
+        `SELECT id FROM public.staff WHERE LOWER(staff_code) = LOWER($1) LIMIT 1`,
+        [String(lookupCode)]
+      );
+      resolvedStaffUuid = sRes.rows[0]?.id || null;
+    }
+    if (!resolvedStaffUuid) {
+      return sendSuccess(res, { items: [], count: 0, totalPendingAmount: 0 });
+    }
+    const r = await db.query(
+      `SELECT p.id, p.receipt_number, p.amount, p.payment_date, p.staff_collection_channel,
+              p.payment_mode, c.name AS customer_name
+       FROM public.payments p
+       LEFT JOIN public.customers c ON c.id = p.customer_id
+       WHERE p.collected_by_staff_id = $1
+         AND p.custody_status = 'held_by_staff'
+         AND p.verification_status = 'pending_verification'
+       ORDER BY p.payment_date DESC, p.recorded_at DESC`,
+      [resolvedStaffUuid]
+    );
+    const totalPendingAmount = Math.round(
+      r.rows.reduce((sum, row) => sum + Number(row.amount || 0), 0) * 100
+    ) / 100;
+    return sendSuccess(res, {
+      items: r.rows,
+      count: r.rows.length,
+      totalPendingAmount,
+    });
+  }
+
   if (subPath === '/me/today' && method === 'GET') {
     orgScopeService.assertPermission(scope, 'ops.attendance.self');
     const staffId = scope.staffId || authContext.actor.staffId;

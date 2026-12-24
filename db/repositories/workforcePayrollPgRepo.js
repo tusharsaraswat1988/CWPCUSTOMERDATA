@@ -711,9 +711,13 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
       where.push(`sa.status = $${params.length}`);
     }
     const res = await runner.query(
-      `SELECT sa.*, s.name AS staff_name, s.staff_code
+      `SELECT sa.*, s.name AS staff_name, s.staff_code,
+              p_src.receipt_number AS source_receipt_number,
+              c_src.name AS source_customer_name
        FROM public.staff_advances sa
        JOIN public.staff s ON s.id = sa.staff_id
+       LEFT JOIN public.payments p_src ON p_src.id = sa.source_payment_id
+       LEFT JOIN public.customers c_src ON c_src.id = p_src.customer_id
        WHERE ${where.join(' AND ')}
        ORDER BY sa.issued_date DESC, sa.created_at DESC`,
       params

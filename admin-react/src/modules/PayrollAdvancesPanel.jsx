@@ -171,7 +171,23 @@ export default function PayrollAdvancesPanel({ canApprove = false, canManageComp
           rows={advances}
           emptyTitle="No staff advances recorded"
           columns={[
-            { key: 'staff', label: 'Staff', render: (r) => `${r.staff_name || '—'} (${r.staff_code || ''})` },
+            {
+              key: 'staff',
+              label: 'Staff',
+              render: (r) => (
+                <div>
+                  <div className="font-medium text-slate-900">
+                    {r.staff_name || '—'} {r.staff_code ? `(${r.staff_code})` : ''}
+                  </div>
+                  {r.source_type === 'customer_collection' ? (
+                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-amber-800">
+                      <StatusBadge label={`Customer Cash${r.source_receipt_number ? ` · ${r.source_receipt_number}` : ''}`} tone="warning" />
+                      {r.source_customer_name ? <span>{r.source_customer_name}</span> : null}
+                    </div>
+                  ) : null}
+                </div>
+              ),
+            },
             { key: 'amount', label: 'Issued', render: (r) => formatCurrency(r.amount) },
             { key: 'remaining', label: 'Remaining', render: (r) => formatCurrency(r.remaining_balance) },
             { key: 'rec', label: 'Recovery / Period', render: (r) => (Number(r.recovery_per_period) > 0 ? formatCurrency(r.recovery_per_period) : 'Full balance') },
@@ -286,7 +302,23 @@ export default function PayrollAdvancesPanel({ canApprove = false, canManageComp
           rows={overrides}
           emptyTitle="No attendance overrides recorded"
           columns={[
-            { key: 'staff', label: 'Staff', render: (r) => `${r.staff_name || '—'} (${r.staff_code || ''})` },
+            {
+              key: 'staff',
+              label: 'Staff',
+              render: (r) => (
+                <div>
+                  <div className="font-medium text-slate-900">
+                    {r.staff_name || '—'} {r.staff_code ? `(${r.staff_code})` : ''}
+                  </div>
+                  {r.source_type === 'customer_collection' ? (
+                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-amber-800">
+                      <StatusBadge label={`Customer Cash${r.source_receipt_number ? ` · ${r.source_receipt_number}` : ''}`} tone="warning" />
+                      {r.source_customer_name ? <span>{r.source_customer_name}</span> : null}
+                    </div>
+                  ) : null}
+                </div>
+              ),
+            },
             { key: 'date', label: 'Date', render: (r) => formatIstDateDisplay(r.attendance_date, { compact: true }) },
             { key: 'status', label: 'Override Status', render: (r) => <StatusBadge label={r.day_status || 'full'} tone={statusToneFor(r.day_status)} /> },
             { key: 'reason', label: 'Reason', render: (r) => r.reason || '—' },

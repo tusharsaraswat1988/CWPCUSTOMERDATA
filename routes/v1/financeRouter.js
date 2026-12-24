@@ -860,8 +860,18 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
       const offset = Math.max(0, Number((query && query.get('offset')) || 0));
       params.push(limit, offset);
       const r = await db.query(
-        `SELECT vpe.*, vpe.effective_receiving_account_name AS receiving_account_name
+        `SELECT vpe.*, vpe.effective_receiving_account_name AS receiving_account_name,
+                p_cust.collected_by_staff_id,
+                p_cust.custody_status,
+                p_cust.staff_collection_channel,
+                p_cust.handed_over_at,
+                p_cust.handed_over_by,
+                p_cust.linked_advance_id,
+                st.name AS collected_by_staff_name,
+                st.staff_code AS collected_by_staff_code
          FROM public.v_payments_effective vpe
+         LEFT JOIN public.payments p_cust ON p_cust.id = vpe.id
+         LEFT JOIN public.staff st ON st.id = p_cust.collected_by_staff_id
          WHERE ${conds.join(' AND ')}
          ORDER BY vpe.effective_payment_date DESC, vpe.recorded_at DESC
          LIMIT $${params.length - 1} OFFSET $${params.length}`,
@@ -971,7 +981,15 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
       if (requestedMode && !allowedModes.includes(requestedMode)) {
         return sendError(res, `Invalid paymentMode '${requestedMode}' (expected cash, upi, netbanking, or bank_transfer)`, 400, 'VALIDATION_ERROR');
       }
-      if (!body.receivingAccountId && requestedMode !== 'cash') {
+      const collectedByStaffId = body.collectedByStaffId ? String(body.collectedByStaffId).trim() : null;
+      const rawChannel = body.staffCollectionChannel ? String(body.staffCollectionChannel).toLowerCase().trim() : null;
+      const staffCollectionChannel = collectedByStaffId
+        ? (rawChannel === 'staff_account' ? 'staff_account' : 'cash')
+        : null;
+      const effectiveModeForValidation = collectedByStaffId && staffCollectionChannel === 'cash'
+        ? 'cash'
+        : requestedMode;
+      if (!body.receivingAccountId && effectiveModeForValidation !== 'cash' && !collectedByStaffId) {
         return sendError(res, 'Please select a receiving account for non-cash payments.', 400, 'VALIDATION_ERROR');
       }
       const pgIdempKey = toUuidIdempotencyKey(idempotencyKey);
@@ -1005,20 +1023,31 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
             throw err;
           }
         }
-        let buId = body.businessUnitId || (ra && ra.business_unit_id) || null;
+        let staffRow = null;
+        if (collectedByStaffId) {
+          const stRes = await client.query('SELECT id, name, staff_code, business_unit_id FROM public.staff WHERE id = $1 LIMIT 1', [collectedByStaffId]);
+          staffRow = stRes.rows[0];
+          if (!staffRow) {
+            const err = new Error('Selected staff member not found');
+            err.statusCode = 404;
+            err.code = 'STAFF_NOT_FOUND';
+            throw err;
+          }
+        }
+        let buId = body.businessUnitId || (ra && ra.business_unit_id) || (staffRow && staffRow.business_unit_id) || null;
         if (!buId && body.customerId) {
           const custBuRes = await client.query('SELECT business_unit_id FROM public.customers WHERE id = $1 LIMIT 1', [body.customerId]);
           buId = custBuRes.rows[0]?.business_unit_id || null;
         }
         if (!buId) {
-          const err = new Error('Please select a Business Unit for this cash payment.');
+          const err = new Error('Please select a Business Unit for this payment.');
           err.statusCode = 400;
           err.code = 'VALIDATION_ERROR';
           throw err;
         }
         orgScopeService.assertBusinessUnitAccess(scope, buId);
 
-        if (!ra && requestedMode === 'cash') {
+        if (!ra && (requestedMode === 'cash' || collectedByStaffId)) {
           const cashRes = await client.query(
             `SELECT * FROM public.receiving_accounts
              WHERE business_unit_id = $1 AND account_type = 'cash' AND is_active = TRUE
@@ -1053,14 +1082,18 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
             ? await paymentsRepo.allocateDocumentNumber({ businessUnitId: buId, docType: 'receipt', paymentDate: pDate }, client)
             : `RCPT-${Date.now()}`
         );
-        const initialStatus = body.confirmImmediately === true ? 'confirmed' : 'pending_verification';
+        const custodyStatus = collectedByStaffId ? 'held_by_staff' : 'direct';
+        const initialStatus = collectedByStaffId
+          ? 'pending_verification'
+          : (body.confirmImmediately === true ? 'confirmed' : 'pending_verification');
 
         const payRes = await client.query(
           `INSERT INTO public.payments (
              business_unit_id, receipt_number, customer_id, booking_id, currency_code,
              amount, payment_mode, receiving_account_id, payment_date, reference_no,
-             verification_status, recorded_by, notes, idempotency_key
-           ) VALUES ($1, $2, $3, $4, 'INR', $5, $6, $7, $8::date, $9, $10, $11, $12, $13)
+             verification_status, collected_by_staff_id, custody_status, staff_collection_channel,
+             recorded_by, notes, idempotency_key
+           ) VALUES ($1, $2, $3, $4, 'INR', $5, $6, $7, $8::date, $9, $10, $11, $12, $13, $14, $15, $16)
            RETURNING *`,
           [
             buId,
@@ -1073,6 +1106,9 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
             pDate,
             body.referenceNo || body.referenceNumber || null,
             initialStatus,
+            collectedByStaffId,
+            custodyStatus,
+            staffCollectionChannel,
             actorName,
             body.notes || null,
             pgIdempKey
@@ -1116,6 +1152,153 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     return sendSuccess(res, resData, 201);
   }
 
+  // GET /api/v1/finance/staff-custody — summary of customer payments currently held by field staff
+  if (method === 'GET' && subPath === '/staff-custody') {
+    orgScopeService.assertPermission(scope, 'finance.ar.view');
+    const businessUnitId = query && query.get('businessUnitId');
+    if (businessUnitId && businessUnitId !== 'all') orgScopeService.assertBusinessUnitAccess(scope, businessUnitId);
+    if (!usePg) return sendSuccess(res, { summary: [], totalHeldAmount: 0, totalHeldCount: 0 });
+    const conds = [`p.custody_status = 'held_by_staff'`, `p.verification_status = 'pending_verification'`, `p.collected_by_staff_id IS NOT NULL`];
+    const params = [];
+    if (businessUnitId && businessUnitId !== 'all') {
+      params.push(businessUnitId);
+      conds.push(`p.business_unit_id = $${params.length}`);
+    } else if (!scope.isSuperadmin && scope.businessUnitIds?.size > 0) {
+      params.push(Array.from(scope.businessUnitIds));
+      conds.push(`p.business_unit_id = ANY($${params.length}::uuid[])`);
+    }
+    const r = await db.query(
+      `SELECT p.collected_by_staff_id AS staff_id,
+              COALESCE(st.name, 'Unknown Staff') AS staff_name,
+              COALESCE(st.staff_code, '') AS staff_code,
+              COUNT(*)::int AS payment_count,
+              COALESCE(SUM(p.amount), 0)::numeric(12,2) AS total_amount,
+              MIN(p.payment_date) AS oldest_payment_date
+       FROM public.payments p
+       LEFT JOIN public.staff st ON st.id = p.collected_by_staff_id
+       WHERE ${conds.join(' AND ')}
+       GROUP BY p.collected_by_staff_id, st.name, st.staff_code
+       ORDER BY total_amount DESC, staff_name ASC`,
+      params
+    );
+    const totalHeldAmount = Math.round(r.rows.reduce((s, row) => s + Number(row.total_amount || 0), 0) * 100) / 100;
+    const totalHeldCount = r.rows.reduce((s, row) => s + Number(row.payment_count || 0), 0);
+    return sendSuccess(res, { summary: r.rows, totalHeldAmount, totalHeldCount });
+  }
+
+  // POST /api/v1/finance/payments/:id/convert-to-advance
+  // Atomic 2-stage settlement: confirms the customer payment AND creates a linked salary advance in public.staff_advances.
+  const convertAdvMatch = subPath.match(/^\/payments\/([^/]+)\/convert-to-advance$/);
+  if (method === 'POST' && convertAdvMatch) {
+    orgScopeService.assertPermission(scope, 'finance.payment.verify');
+    const paymentId = decodeURIComponent(convertAdvMatch[1]);
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const recoveryPerPeriod = Number(body.recoveryPerPeriod || 0);
+    const reason = String(body.reason || '').trim();
+    if (!Number.isFinite(recoveryPerPeriod) || recoveryPerPeriod < 0) {
+      return sendError(res, 'recoveryPerPeriod must be >= 0', 400, 'VALIDATION_ERROR');
+    }
+    if (!reason) {
+      return sendError(res, 'Reason is required to convert customer cash to a staff advance', 400, 'REASON_REQUIRED');
+    }
+    const paymentsRepo = deps.paymentsRepo || require('../../db/repositories').payments;
+    const crSvc = deps.creditAndRefundService || createCreditAndRefundService({ db });
+
+    const result = await db.withTransaction(async (client) => {
+      const pRes = await client.query('SELECT * FROM public.payments WHERE id = $1 FOR UPDATE', [paymentId]);
+      const payment = pRes.rows[0];
+      if (!payment) {
+        const err = new Error('Payment not found');
+        err.statusCode = 404;
+        err.code = 'NOT_FOUND';
+        throw err;
+      }
+      orgScopeService.assertBusinessUnitAccess(scope, payment.business_unit_id);
+      if (!payment.collected_by_staff_id || payment.custody_status !== 'held_by_staff') {
+        const err = new Error('Only payments currently held by a staff member can be converted to a staff advance.');
+        err.statusCode = 409;
+        err.code = 'INVALID_CUSTODY_STATE';
+        throw err;
+      }
+      if (payment.linked_advance_id) {
+        const err = new Error('This payment has already been converted to a staff advance.');
+        err.statusCode = 409;
+        err.code = 'ALREADY_CONVERTED';
+        throw err;
+      }
+      const amt = Math.round(Number(payment.amount) * 100) / 100;
+      const issuedDate = payment.payment_date instanceof Date
+        ? `${payment.payment_date.getFullYear()}-${String(payment.payment_date.getMonth() + 1).padStart(2, '0')}-${String(payment.payment_date.getDate()).padStart(2, '0')}`
+        : (/^\d{4}-\d{2}-\d{2}/.test(String(payment.payment_date || ''))
+            ? String(payment.payment_date).slice(0, 10)
+            : new Date().toISOString().slice(0, 10));
+      const sourceNote = `${payment.receipt_number}: ${reason}`;
+      const advRes = await client.query(
+        `INSERT INTO public.staff_advances (
+           staff_id, business_unit_id, amount, remaining_balance, recovery_per_period,
+           issued_date, status, approved_by, source_type, source_payment_id, source_note
+         ) VALUES ($1, $2, $3, $3, $4, $5::date, 'active', $6, 'customer_collection', $7, $8)
+         RETURNING *`,
+        [
+          payment.collected_by_staff_id,
+          payment.business_unit_id,
+          amt,
+          Math.round(recoveryPerPeriod * 100) / 100,
+          issuedDate,
+          actorName,
+          payment.id,
+          sourceNote,
+        ]
+      );
+      const advance = advRes.rows[0];
+      const updPay = await client.query(
+        `UPDATE public.payments
+         SET verification_status = 'confirmed',
+             custody_status = 'converted_to_advance',
+             linked_advance_id = $1,
+             handed_over_at = NOW(),
+             handed_over_by = $2
+         WHERE id = $3
+         RETURNING *`,
+        [advance.id, actorName, payment.id]
+      );
+      const updatedPay = updPay.rows[0];
+
+      await paymentsRepo.insertVerificationEvent({
+        paymentId: payment.id,
+        eventType: 'confirmed_by_admin',
+        previousStatus: payment.verification_status,
+        newStatus: 'confirmed',
+        reason: `Converted to staff advance #${String(advance.id).slice(0, 8)} — ${reason}`,
+        actor: actorName,
+      }, client);
+
+      await client.query(
+        `INSERT INTO public.audit_logs (entity_type, entity_id, action, changed_by, before_state, after_state)
+         VALUES ('staff_advance', $1, 'v1.payroll.advance_created_from_payment', $2, NULL, $3::jsonb)`,
+        [String(advance.id), actorName, JSON.stringify(advance)]
+      );
+
+      await financePg.appendLedgerEntry({
+        transactionRef: `PAY-ADV-${payment.id.slice(0, 8)}-${Date.now()}`,
+        businessUnitId: payment.business_unit_id,
+        customerId: payment.customer_id,
+        sourceDocumentType: 'payment',
+        sourceDocumentId: payment.id,
+        entryType: 'manual_payment',
+        direction: 'credit',
+        amount: amt,
+        effectiveDate: issuedDate,
+        actor: actorName,
+        idempotencyKey: `pay-adv-${payment.id}`,
+      }, client);
+
+      const receiptDocument = !deps.db ? await crSvc.projectPaymentReceipt(client, updatedPay, actorName) : null;
+      return { payment: updatedPay, advance, receiptDocument };
+    });
+    return sendSuccess(res, result, 200);
+  }
+
   // POST /api/v1/finance/payments/:id/verify
   const verifyMatch = subPath.match(/^\/payments\/([^/]+)\/verify$/);
   if (method === 'POST' && verifyMatch) {
@@ -1156,10 +1339,38 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
             }
             return { payment, idempotentReplay: true };
           }
-          const upd = await client.query(
-            `UPDATE public.payments SET verification_status = $1 WHERE id = $2 RETURNING *`,
-            [targetStatus, paymentId]
-          );
+          let nextReceivingAccountId = payment.receiving_account_id;
+          if (targetStatus === 'confirmed' && body.receivingAccountId) {
+            const raCheck = await client.query(
+              'SELECT id, business_unit_id, is_active FROM public.receiving_accounts WHERE id = $1 LIMIT 1',
+              [body.receivingAccountId]
+            );
+            const raRow = raCheck.rows[0];
+            if (!raRow || !raRow.is_active || String(raRow.business_unit_id) !== String(payment.business_unit_id)) {
+              const err = new Error('Selected handover receiving account is invalid or inactive for this Business Unit.');
+              err.statusCode = 400;
+              err.code = 'INVALID_RECEIVING_ACCOUNT';
+              throw err;
+            }
+            nextReceivingAccountId = raRow.id;
+          }
+          const isHandover = targetStatus === 'confirmed' && payment.custody_status === 'held_by_staff';
+          const upd = isHandover
+            ? await client.query(
+                `UPDATE public.payments
+                 SET verification_status = $1,
+                     receiving_account_id = $2,
+                     custody_status = 'handed_over',
+                     handed_over_at = NOW(),
+                     handed_over_by = $3
+                 WHERE id = $4
+                 RETURNING *`,
+                [targetStatus, nextReceivingAccountId, actorName, paymentId]
+              )
+            : await client.query(
+                `UPDATE public.payments SET verification_status = $1, receiving_account_id = $2 WHERE id = $3 RETURNING *`,
+                [targetStatus, nextReceivingAccountId, paymentId]
+              );
           const updatedPay = upd.rows[0];
           let receiptDocument = null;
 
