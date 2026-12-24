@@ -16,7 +16,7 @@ export function StatusBadge({ label, tone = 'neutral', dot = false, className = 
         padding: 'var(--cwp-d-badge-py) var(--cwp-d-badge-px)',
         fontSize: 'var(--cwp-d-badge-font)',
       }}
-      className={`inline-flex items-center gap-1 rounded font-medium whitespace-nowrap leading-tight ${TONES[tone] || TONES.neutral} ${className}`}
+      className={`cwp-status inline-flex items-center gap-1 rounded font-medium whitespace-nowrap leading-tight ${TONES[tone] || TONES.neutral} ${className}`}
     >
       {dot && <span className="w-1.5 h-1.5 rounded-full bg-current shrink-0" aria-hidden="true" />}
       {label}

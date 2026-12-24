@@ -38,7 +38,7 @@ if (!host.includes('ep-weathered-frost-bi6gwflo')) {
   console.error('ABORT: Host does not match approved DB-DEV branch ep-weathered-frost-bi6gwflo');
   process.exit(1);
 }
-if (/ep-round-glitter|ep-gentle-flower|ep-wild-wave|ep-mute-breeze|ep-royal-moon/.test(host)) {
+if (/ep-still-block|ep-quiet-fire|ep-round-glitter|ep-rough-king|ep-gentle-flower|ep-wild-wave|ep-mute-breeze|ep-royal-moon/.test(host)) {
   console.error('ABORT: Forbidden host');
   process.exit(1);
 }

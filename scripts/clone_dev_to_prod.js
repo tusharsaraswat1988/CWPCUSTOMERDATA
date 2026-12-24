@@ -10,16 +10,12 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const DEV_URL = 'postgresql://neondb_owner:npg_C6ypRrEz5vjN@ep-wild-wave-b3b9l7xf.c-4.ap-southeast-1.aws.neon.tech/cwp_customer_db?sslmode=require&channel_binding=require';
-const PROD_URL = 'postgresql://neondb_owner:npg_uIVJGzdgT84w@ep-gentle-flower-aoym4u09.c-2.ap-southeast-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require';
-
 async function cloneDatabase() {
-  if (process.env.CONFIRM_PROD_OVERWRITE !== 'YES_I_UNDERSTAND_THIS_WIPES_PROD') {
-    throw new Error(
-      '[SAFETY ABORT] clone_dev_to_prod.js truncates and overwrites the production database. ' +
-      'Set CONFIRM_PROD_OVERWRITE=YES_I_UNDERSTAND_THIS_WIPES_PROD to run intentionally.'
-    );
-  }
+  throw new Error(
+    '[RETIRED / FAIL-CLOSED] scripts/clone_dev_to_prod.js targeted retired hosts (ep-wild-wave -> ep-gentle-flower) ' +
+    'with hardcoded credentials and is permanently disabled. Use Neon branching/snapshots instead.'
+  );
+}
   console.log('========================================================================');
   console.log('🚀 CWP DATA APP - DATABASE CLONING (DEV -> PROD)');
   console.log('Timestamp:', new Date().toISOString());

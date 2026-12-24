@@ -14,7 +14,7 @@ const VALUE_TONE_MAP = {
 export function CompactKpiStrip({ items = [], columnsClass = 'grid-cols-2 lg:grid-cols-4' }) {
   return (
     <div
-      className={`grid ${columnsClass} rounded-md border border-slate-200 bg-white overflow-hidden divide-y sm:divide-y-0 lg:divide-x divide-slate-200`}
+      className={`cwp-kpi-strip grid ${columnsClass} rounded-md border border-slate-200 bg-white overflow-hidden divide-y sm:divide-y-0 lg:divide-x divide-slate-200`}
       role="group"
       aria-label="Key operational metrics"
     >

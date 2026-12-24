@@ -66,7 +66,8 @@ export function Button({
       disabled={isDisabled}
       aria-busy={loading || undefined}
       style={{ ...sizeStyle, ...style }}
-      className={`inline-flex items-center justify-center rounded-md gap-1.5 whitespace-nowrap font-medium border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 ${VARIANTS[variant] || VARIANTS.primary} ${className}`}
+      data-cwp-variant={variant}
+      className={`cwp-action inline-flex items-center justify-center rounded-md gap-1.5 whitespace-nowrap font-medium border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 ${VARIANTS[variant] || VARIANTS.primary} ${className}`}
       {...rest}
     >
       {loading ? (

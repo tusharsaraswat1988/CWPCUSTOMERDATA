@@ -5,12 +5,12 @@ export function Card({ title, subtitle, actions, children, className = '', paddi
   return (
     <section
       style={{ borderRadius: 'var(--cwp-d-card-radius)' }}
-      className={`bg-white border border-slate-200 ${className}`}
+      className={`cwp-surface bg-white border border-slate-200 ${className}`}
     >
       {(title || actions) && (
         <header
           style={{ padding: 'var(--cwp-d-card-head-py) var(--cwp-d-card-head-px)' }}
-          className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200"
+          className="cwp-section-header flex flex-wrap items-center justify-between gap-2 border-b border-slate-200"
         >
           <div>
             {title && (
@@ -51,7 +51,7 @@ export function KpiCard({ label, value, hint, icon, tone = 'blue' }) {
         padding: 'var(--cwp-d-kpi-py) var(--cwp-d-kpi-px)',
         borderRadius: 'var(--cwp-d-card-radius)',
       }}
-      className="bg-white border border-slate-200 flex items-start justify-between gap-2"
+      className="cwp-surface bg-white border border-slate-200 flex items-start justify-between gap-2"
     >
       <div className="min-w-0 flex-1">
         <p style={{ fontSize: 'var(--cwp-d-kpi-label)' }} className="font-medium text-slate-500 leading-tight truncate">

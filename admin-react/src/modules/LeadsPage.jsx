@@ -1,8 +1,10 @@
 import React, { useMemo, useState } from 'react';
+import { useLocation } from 'wouter';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { restRequest } from '../lib/apiClient';
 import { useAuth } from '../lib/authContext';
 import { CustomerSearchSelector } from '../components/CustomerSearchSelector';
+import { CompactKpiStrip } from '../components/CompactKpiStrip';
 import {
   CustomerAddressForm,
   createEmptyAddressDraft,
@@ -154,11 +156,13 @@ function hasAddressDraftContent(draft) {
 }
 
 export default function LeadsPage() {
+  const [, navigate] = useLocation();
   const queryClient = useQueryClient();
   const toast = useToast();
   const { hasPermission } = useAuth();
   const canWriteLeads = hasPermission('crm.leads.write');
   const canConvertLeads = hasPermission('crm.leads.convert');
+  const canReadCustomers = hasPermission('crm.customers.read');
 
   const [search, setSearch] = useState('');
   const [stageFilter, setStageFilter] = useState('all');
@@ -319,12 +323,16 @@ export default function LeadsPage() {
         method: 'POST',
         body: payload,
       }),
-    onSuccess: () => {
+    onSuccess: (result, variables) => {
       toast.success('Lead converted to customer!');
       setConvertTarget(null);
       setConvertErrors({});
       queryClient.invalidateQueries({ queryKey: ['leads'] });
       queryClient.invalidateQueries({ queryKey: ['customers'] });
+      const customerId = result?.customer?.id;
+      if (variables.openCustomer && canReadCustomers && customerId) {
+        navigate(`/customers?customerId=${encodeURIComponent(customerId)}&tab=overview`);
+      }
     },
     onError: (err) => toast.error(err.message || 'Could not convert lead.'),
   });
@@ -394,7 +402,7 @@ export default function LeadsPage() {
       ...(convertForm.notes.trim() ? { notes: convertForm.notes.trim() } : {}),
     };
 
-    convertMutation.mutate({ leadId: convertTarget.id, payload });
+    convertMutation.mutate({ leadId: convertTarget.id, payload, openCustomer: e.nativeEvent?.submitter?.value === 'open_customer' });
   }
 
   function openCreate() {
@@ -618,9 +626,12 @@ export default function LeadsPage() {
 
   return (
     <div className="space-y-4">
+      {!leadsQuery.isLoading && !leadsQuery.isError && (
+        <CompactKpiStrip columnsClass="grid-cols-2 sm:grid-cols-4 lg:grid-cols-7" items={['all', ...STAGES].map((stage) => ({ id: stage, label: stage === 'all' ? 'All leads' : STAGE_LABELS[stage] || stage, value: stage === 'all' ? leads.length : leads.filter((l) => { const s = String(l.stage || l.leadStatus || 'new').toLowerCase(); return (s === 'open' ? 'new' : s) === stage; }).length, active: stageFilter === stage, onClick: () => setStageFilter(stage) }))} />
+      )}
       <Card
         padding="p-0"
-        title="CRM Leads Pipeline"
+        title="Lead directory"
         subtitle="Track inquiries, update stages, log follow-ups, and convert leads to customers"
         actions={
           canWriteLeads ? (
@@ -935,12 +946,17 @@ export default function LeadsPage() {
             <Button
               type="submit"
               form="convert-lead-form"
-              variant="primary"
+              variant={canReadCustomers ? 'secondary' : 'primary'}
               icon="check_circle"
               loading={convertMutation.isPending}
             >
-              Confirm & Convert to Customer
+              Convert customer
             </Button>
+            {canReadCustomers && (
+              <Button type="submit" form="convert-lead-form" value="open_customer" variant="primary" icon="arrow_forward" loading={convertMutation.isPending}>
+                Convert &amp; open customer
+              </Button>
+            )}
           </>
         }
       >

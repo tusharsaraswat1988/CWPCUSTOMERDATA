@@ -5,10 +5,14 @@ import { useAuth } from '../lib/authContext';
 import { useDensity } from '../lib/densityContext';
 import { restRequest, formatIstDateTime } from '../lib/apiClient';
 import { NAV_GROUPS, ROUTE_REGISTRY, preloadRouteModule } from './routeRegistry';
+import { WorkspaceNav, WORKSPACE_GROUPS } from '../components/ui/WorkspaceNav';
 import { Button, Dialog, Drawer, Input, StatusBadge, useToast, AppIcon } from '../components/ui';
 
 export function AdminShell({ activeRoute, children }) {
   const { user, logout, hasPermission } = useAuth();
+  const workspaceGroup = Object.keys(WORKSPACE_GROUPS).find((key) => WORKSPACE_GROUPS[key].some((item) => item.id === activeRoute?.id)) || null;
+  const workspaceTitle = workspaceGroup === 'crm' ? 'Customers & CRM' : workspaceGroup === 'catalogue' ? 'Service Catalogue' : null;
+  const isServiceWorkspace = Boolean(workspaceGroup || activeRoute?.id === 'bookings');
   const { density, setDensity, presets: densityPresets } = useDensity();
   const [, navigate] = useLocation();
   const queryClient = useQueryClient();
@@ -258,16 +262,24 @@ export function AdminShell({ activeRoute, children }) {
   const visibleRoutesByGroup = useMemo(() => {
     const map = {};
     for (const grp of NAV_GROUPS) map[grp] = [];
+    const emitted = new Set();
     for (const r of ROUTE_REGISTRY) {
       if (!hasPermission(r.permission)) continue;
+      const key = Object.keys(WORKSPACE_GROUPS).find((k) => WORKSPACE_GROUPS[k].some((item) => item.id === r.id));
       if (!map[r.group]) map[r.group] = [];
-      map[r.group].push(r);
+      if (!key) { map[r.group].push(r); continue; }
+      if (emitted.has(key)) continue;
+      const members = WORKSPACE_GROUPS[key].map((item) => ROUTE_REGISTRY.find((route) => route.id === item.id)).filter((route) => route && hasPermission(route.permission));
+      const primary = members[0];
+      if (!primary) continue;
+      emitted.add(key);
+      map[r.group].push({ ...primary, id: `workspace-${key}`, title: key === 'crm' ? 'Customers & CRM' : 'Service Catalogue', memberIds: members.map((route) => route.id) });
     }
     return map;
   }, [hasPermission]);
 
   return (
-    <div className="min-h-dvh flex bg-[#F5F7FB] text-slate-900">
+    <div className="cwp-admin-shell min-h-dvh flex bg-[#F5F7FB] text-slate-900">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-4 focus:py-2 focus:rounded-xl focus:bg-[#0E141B] focus:text-white focus:text-xs focus:font-semibold"
@@ -346,7 +358,7 @@ export function AdminShell({ activeRoute, children }) {
                 )}
                 <div className="space-y-0.5">
                   {items.map((item) => {
-                    const isActive = activeRoute?.id === item.id;
+                    const isActive = item.memberIds ? item.memberIds.includes(activeRoute?.id) : activeRoute?.id === item.id;
                     return (
                       <Link
                         key={item.id}
@@ -571,7 +583,7 @@ export function AdminShell({ activeRoute, children }) {
         </header>
 
         {/* Page Header + Body */}
-        <main id="main-content" className="cwp-main-content flex-1 w-full max-w-none">
+        <main id="main-content" className={`cwp-main-content flex-1 w-full max-w-none ${isServiceWorkspace ? 'cwp-service-workspace' : ''}`}>
           {activeRoute && (
             <div
               style={{ marginBottom: 'var(--cwp-d-page-head-mb)' }}
@@ -582,13 +594,13 @@ export function AdminShell({ activeRoute, children }) {
                   style={{ fontSize: 'var(--cwp-d-page-title)' }}
                   className="font-bold text-slate-900 tracking-tight leading-tight"
                 >
-                  {activeRoute.title}
+                  {workspaceTitle || activeRoute.title}
                 </h1>
                 <p
                   style={{ fontSize: 'var(--cwp-d-page-subtitle)' }}
                   className="text-slate-500 mt-0.5 leading-tight"
                 >
-                  {activeRoute.subtitle}
+                  {workspaceGroup === 'crm' ? 'Manage enquiries, customers, assets and service relationships.' : workspaceGroup === 'catalogue' ? 'Manage services, add-ons, packages and solar offerings.' : activeRoute.subtitle}
                 </p>
               </div>
               {activeRoute.id === 'not-found' ? (
@@ -596,6 +608,7 @@ export function AdminShell({ activeRoute, children }) {
               ) : null}
             </div>
           )}
+          {workspaceGroup && <WorkspaceNav group={workspaceGroup} activeId={activeRoute.id} canAccess={(id) => { const route = ROUTE_REGISTRY.find((r) => r.id === id); return Boolean(route && hasPermission(route.permission)); }} />}
           {children}
         </main>
       </div>

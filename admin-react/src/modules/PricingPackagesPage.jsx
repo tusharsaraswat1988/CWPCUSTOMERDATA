@@ -821,7 +821,8 @@ export default function PricingPackagesPage() {
       <Dialog
         open={pkgOpen}
         onClose={() => setPkgOpen(false)}
-        title={pkgForm.id ? 'Edit Package' : 'New Package'}
+        title={pkgForm.id ? 'Edit service package' : 'Create service package'}
+        subtitle="Define the offer, included services, pricing and availability."
         size="lg"
         footer={
           <>
@@ -925,6 +926,7 @@ export default function PricingPackagesPage() {
               {pkgFormError}
             </div>
           )}
+          <section aria-label="Package basics" className="space-y-3"><h3 className="text-sm font-semibold text-slate-900">1. Package details</h3><p className="text-xs text-slate-600">Name and validity determine how the offering is presented and how long it lasts.</p>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Input
               label="Package Name"
@@ -994,6 +996,8 @@ export default function PricingPackagesPage() {
                 })}
               </div>
             </div>
+          </div></section>
+          <section aria-label="Pricing and availability" className="space-y-3"><h3 className="text-sm font-semibold text-slate-900">2. Pricing & availability</h3><div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {hasCarServiceInForm ? (
               <>
                 <Input
@@ -1019,7 +1023,7 @@ export default function PricingPackagesPage() {
               </div>
             )}
             <Select
-              label="Lifecycle Status"
+              label="Availability"
               value={pkgForm.status}
               onChange={(e) => setPkgForm((s) => ({ ...s, status: e.target.value }))}
               options={[
@@ -1030,10 +1034,11 @@ export default function PricingPackagesPage() {
             />
           </div>
 
+          </section>
           <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
             <div className="flex items-center justify-between">
               <div>
-                <h4 className="text-sm font-semibold text-slate-900">Included Services, Quantity & Frequency</h4>
+                <h4 className="text-sm font-semibold text-slate-900">3. Included services</h4>
                 <p className="text-xs text-slate-500">Configure each service&apos;s visits/credits and cadence independently of package validity.</p>
               </div>
               <Button
@@ -1086,7 +1091,7 @@ export default function PricingPackagesPage() {
                 const freqOptions = frequencyOptionsForCategory(svcCat);
                 const serviceOptions = [
                   { value: '', label: 'Select service...' },
-                  ...activeServices.map((svc) => ({ value: svc.id, label: `${svc.name} (${svc.category})` })),
+                  ...activeServices.map((svc) => ({ value: svc.id, label: `${svc.name} (${svc.category})`, disabled: pkgForm.items.some((other, i) => i !== idx && String(other.service_id) === String(svc.id)) })),
                 ];
                 if (item.service_id && !activeServices.some((s) => String(s.id) === String(item.service_id))) {
                   const inactiveSvc = serviceById.get(String(item.service_id));
@@ -1262,11 +1267,13 @@ export default function PricingPackagesPage() {
             );
           })()}
 
+          <section aria-label="Package review" className="space-y-3 rounded-lg border border-slate-200 p-3"><h3 className="text-sm font-semibold text-slate-900">4. Review customer offering</h3><p className="text-xs text-slate-600">{pkgForm.name || 'Untitled package'} · {pkgForm.validityDays || '—'} days · {pkgForm.status}</p><ul className="divide-y divide-slate-100">{pkgForm.items.filter((item) => item.service_id).map((item, i) => <li key={i} className="flex justify-between gap-2 py-2 text-xs"><strong>{serviceById.get(String(item.service_id))?.name || 'Service'}</strong><span>{frequencyLabel(item.frequency)} · {item.quantity || '—'} quantity</span></li>)}</ul>{hasCarServiceInForm && <p className="text-xs text-slate-700">5-seater: {pkgForm.price5Seater === '' ? 'Not set' : formatCurrency(Number(pkgForm.price5Seater))} · 5+ seater: {pkgForm.price5PlusSeater === '' ? 'Not set' : formatCurrency(Number(pkgForm.price5PlusSeater))}</p>}
           <Textarea
             label="Description"
             value={pkgForm.description}
             onChange={(e) => setPkgForm((s) => ({ ...s, description: e.target.value }))}
           />
+          </section>
         </form>
       </Dialog>
 

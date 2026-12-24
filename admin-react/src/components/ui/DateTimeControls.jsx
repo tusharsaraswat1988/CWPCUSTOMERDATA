@@ -366,7 +366,7 @@ export function DatePicker({
           aria-invalid={error ? 'true' : undefined}
           aria-label={ariaLabel || label || placeholder}
           onClick={() => !disabled && setOpen((o) => !o)}
-          className={`${TRIGGER_BASE} ${error ? 'border-rose-500' : ''}`}
+          className={`cwp-field ${TRIGGER_BASE} ${error ? 'border-rose-500' : ''}`}
         >
           <span className="flex items-center gap-2 min-w-0 truncate">
             <AppIcon name="calendar_today" size={18} className="text-slate-400" />
@@ -573,7 +573,7 @@ export function TimePicker({
           aria-invalid={error ? 'true' : undefined}
           aria-label={ariaLabel || label || placeholder}
           onClick={() => !disabled && setOpen((o) => !o)}
-          className={`${TRIGGER_BASE} ${error ? 'border-rose-500' : ''}`}
+          className={`cwp-field ${TRIGGER_BASE} ${error ? 'border-rose-500' : ''}`}
         >
           <span className="flex items-center gap-2 min-w-0 truncate">
             <AppIcon name="schedule" size={18} className="text-slate-400" />
@@ -944,7 +944,7 @@ export function DateRangePicker({
           aria-haspopup="dialog"
           aria-expanded={open}
           onClick={() => !disabled && setOpen((o) => !o)}
-          className={`${TRIGGER_BASE} ${error ? 'border-rose-500' : ''}`}
+          className={`cwp-field ${TRIGGER_BASE} ${error ? 'border-rose-500' : ''}`}
         >
           <span className="flex items-center gap-2 min-w-0 truncate">
             <AppIcon name="date_range" size={18} className="text-slate-400" />

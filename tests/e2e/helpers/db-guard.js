@@ -16,14 +16,19 @@
 
 const { URL } = require('url');
 
-// Production identifiers that must NEVER be used in tests.
+// Production & protected identifiers that must NEVER be used in tests.
+const VERIFIED_DB_DEV_CANONICAL_HOST = 'ep-weathered-frost-bi6gwflo.c-5.ap-southeast-1.aws.neon.tech';
+
 const PRODUCTION_HOSTNAMES = [
-  'ep-round-glitter-bias6ik4', // Live Production Neon hostname (NO-TOUCH)
-  'ep-round-glitter-bias6ik4-pooler',
-  'ep-gentle-flower-aoym4u09', // Frozen DB-A Neon hostname
-  'ep-gentle-flower-aoym4u09-pooler',
-  'ep-wild-wave-b3b9l7xf',    // Stale DB-C Neon hostname
-  'ep-wild-wave-b3b9l7xf-pooler',
+  'ep-still-block-bifdmum1',   // Active Production Neon hostname (CWP MINOR APP NEW PROD — NO-TOUCH)
+  'ep-quiet-fire-bitwk7kr',    // Production Backup Neon hostname (NO-TOUCH)
+  'ep-round-glitter-bias6ik4', // Legacy Production DB-B Neon hostname (NO-TOUCH)
+  'ep-rough-king-bijvp846',    // Legacy Production Backup Neon hostname (NO-TOUCH)
+  'ep-gentle-flower-aoym4u09', // Archived DB-A Neon hostname (NO-TOUCH)
+  'ep-wild-wave-b3b9l7xf',     // Stale DB-C Neon hostname (NO-TOUCH)
+  'ep-mute-breeze-bi93y919',   // Retired Legacy Dev hostname
+  'ep-royal-moon-bipdfo5t',    // Retired Legacy Dev hostname
+  'cwpdetailers.in',           // Production domain
   'cwpdata.up.railway.app',    // Production Railway domain
 ];
 
@@ -31,6 +36,10 @@ const PRODUCTION_DATABASE_NAMES = [
   'cwp_customer_db',          // Production database name
   'neondb',                   // Default Neon production database
 ];
+
+function normalizeNeonHost(hostname) {
+  return String(hostname || '').trim().toLowerCase().replace(/-pooler\./, '.');
+}
 
 /**
  * Checks whether a database URL points to production infrastructure.
@@ -50,15 +59,26 @@ function isProductionDatabaseUrl(databaseUrl) {
     return true;
   }
 
-  const hostname = (parsed.hostname || '').toLowerCase();
+  const rawHostname = (parsed.hostname || '').toLowerCase();
+  const hostname = normalizeNeonHost(rawHostname);
   const pathname = parsed.pathname || '';
   const databaseName = pathname.replace(/^\//, '').toLowerCase();
 
-  // Check hostnames
+  // Check hostnames (exact, Neon subdomain prefix, or domain suffix)
   for (const prodHost of PRODUCTION_HOSTNAMES) {
-    if (hostname === prodHost || hostname.endsWith('.' + prodHost)) {
+    if (
+      hostname === prodHost ||
+      hostname.startsWith(prodHost + '.') ||
+      hostname.endsWith('.' + prodHost)
+    ) {
       return true;
     }
+  }
+
+  // Verified DB-DEV uses database name 'neondb'; only flag 'neondb' as production
+  // if the host is NOT verified DB-DEV.
+  if (hostname === VERIFIED_DB_DEV_CANONICAL_HOST && databaseName === 'neondb') {
+    return false;
   }
 
   // Check database names
@@ -141,6 +161,21 @@ function validateTestDatabaseIsolation() {
     );
   }
 
+  // Rule: Fail closed on unknown Neon endpoints (must be verified DB-DEV or local Postgres).
+  try {
+    const parsedTest = new URL(testDbUrl.trim());
+    const normalizedHost = normalizeNeonHost(parsedTest.hostname);
+    if (normalizedHost.endsWith('.neon.tech') && normalizedHost !== VERIFIED_DB_DEV_CANONICAL_HOST) {
+      throw new Error(
+        `[DB-GUARD] TEST_DATABASE_URL points to unverified Neon host '${parsedTest.hostname}'. ` +
+        `Only verified DB-DEV (${VERIFIED_DB_DEV_CANONICAL_HOST}) is permitted.`
+      );
+    }
+  } catch (err) {
+    if (err.message.startsWith('[DB-GUARD]')) throw err;
+    throw new Error(`[DB-GUARD] TEST_DATABASE_URL is malformed: ${err.message}`);
+  }
+
   return {
     mode: 'database',
     databaseUrl: testDbUrl.trim(),
@@ -150,4 +185,5 @@ function validateTestDatabaseIsolation() {
 module.exports = {
   validateTestDatabaseIsolation,
   isProductionDatabaseUrl,
+  normalizeNeonHost,
 };

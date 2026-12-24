@@ -52,15 +52,18 @@ function parseArgs(argv) {
 
 function assertAllowedHost(dbUrl, allowProduction) {
   if (!dbUrl) throw new Error('DATABASE_URL is missing in environment');
-  const host = new URL(dbUrl).hostname;
+  const host = new URL(dbUrl).hostname.toLowerCase().replace(/-pooler\./, '.');
   console.log(`Target DB Host: ${host}`);
-  if (host.includes('ep-mute-breeze')) {
-    throw new Error(`BLOCKED: Old dev host (${host}) is forbidden for this task`);
+  if (/ep-mute-breeze|ep-royal-moon|ep-gentle-flower|ep-wild-wave|ep-quiet-fire|ep-rough-king/.test(host)) {
+    throw new Error(`BLOCKED: Protected/retired/backup host (${host}) is forbidden for this task`);
   }
-  if (host.includes('ep-weathered-frost-bi6gwflo')) {
+  if (host === 'ep-weathered-frost-bi6gwflo.c-5.ap-southeast-1.aws.neon.tech') {
     return { env: 'rehearsal', host };
   }
-  if (host.includes('ep-round-glitter-bias6ik4')) {
+  if (
+    host === 'ep-still-block-bifdmum1.c-5.ap-southeast-1.aws.neon.tech' ||
+    host === 'ep-round-glitter-bias6ik4.c-5.ap-southeast-1.aws.neon.tech'
+  ) {
     if (allowProduction !== 'RUN ON PRODUCTION') {
       throw new Error(`BLOCKED: Production host (${host}) requires explicit "RUN ON PRODUCTION"`);
     }

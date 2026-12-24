@@ -90,7 +90,7 @@ export function Dialog({ open, onClose, title, subtitle, size = 'md', children, 
   );
 }
 
-export function Drawer({ open, onClose, title, subtitle, children, footer, widthClass = 'max-w-2xl' }) {
+export function Drawer({ open, onClose, title, subtitle, children, footer, widthClass = 'max-w-2xl', fullContent = false }) {
   const ref = useRef(null);
   const titleId = useId();
 
@@ -155,8 +155,8 @@ export function Drawer({ open, onClose, title, subtitle, children, footer, width
         </button>
       </div>
       <div
-        style={{ padding: 'var(--cwp-d-drawer-body-py) var(--cwp-d-drawer-body-px)' }}
-        className="flex-1 overflow-y-auto overscroll-contain"
+        style={fullContent ? undefined : { padding: 'var(--cwp-d-drawer-body-py) var(--cwp-d-drawer-body-px)' }}
+        className={fullContent ? 'flex-1 min-h-0 overflow-hidden' : 'flex-1 min-h-0 overflow-y-auto overscroll-contain'}
       >
         {children}
       </div>

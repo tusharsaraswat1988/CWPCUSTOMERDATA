@@ -108,6 +108,7 @@ export function DataTable({
               key={rowKey}
               data-selected={isSelected ? 'true' : undefined}
               onClick={onRowClick ? () => onRowClick(row) : undefined}
+              data-interactive={onRowClick ? 'true' : undefined}
               className={`cwp-mobile-card flex flex-col transition-colors ${
                 isSelected
                   ? 'bg-blue-50/80 ring-1 ring-inset ring-blue-200'
@@ -162,7 +163,7 @@ export function DataTable({
         aria-label={ariaLabel}
         className="hidden md:block overflow-x-auto focus-visible:outline-2 focus-visible:outline-blue-600 focus-visible:outline-offset-2 rounded-md"
       >
-        <table aria-label={ariaLabel} style={{ fontSize: 'var(--cwp-d-table-font)' }} className="w-full text-left border-collapse">
+        <table aria-label={ariaLabel} style={{ fontSize: 'var(--cwp-d-table-font)' }} className="cwp-data-table w-full text-left border-collapse">
           <thead>
             <tr
               style={{ fontSize: 'var(--cwp-d-th-font)' }}
@@ -207,6 +208,7 @@ export function DataTable({
                   key={rowKey}
                   data-selected={isSelected ? 'true' : undefined}
                   aria-selected={isSelected ? 'true' : undefined}
+                  data-interactive={onRowClick ? 'true' : undefined}
                   onClick={onRowClick ? () => onRowClick(row) : undefined}
                   className={
                     isSelected

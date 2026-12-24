@@ -25,7 +25,7 @@ function FieldShell({ id, label, required, error, hint, children, className = ''
 }
 
 const CONTROL_BASE =
-  'w-full rounded-md border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-600/20 disabled:bg-slate-100 disabled:text-slate-500 transition-colors';
+  'cwp-field w-full rounded-md border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-600/20 disabled:bg-slate-100 disabled:text-slate-500 transition-colors';
 
 const CONTROL_STYLE = {
   padding: 'var(--cwp-d-input-py) var(--cwp-d-input-px)',
@@ -44,7 +44,7 @@ export const Input = React.forwardRef(function Input(
     <FieldShell id={id} label={label} required={required} error={error} hint={hint} className={className}>
       <div className="relative flex items-center">
         {leadingIcon && (
-          <AppIcon name={leadingIcon} size={15} className="text-slate-400 absolute left-2 pointer-events-none" />
+          <AppIcon name={leadingIcon} size={15} className="text-slate-600 absolute left-2 pointer-events-none" />
         )}
         <input
           ref={ref}
@@ -78,7 +78,7 @@ export function Select({ label, error, hint, required, options = [], children, c
       >
         {children ||
           options.map((opt) => (
-            <option key={opt.value} value={opt.value}>
+            <option key={opt.value} value={opt.value} disabled={Boolean(opt.disabled)}>
               {opt.label}
             </option>
           ))}

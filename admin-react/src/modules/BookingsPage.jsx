@@ -177,6 +177,7 @@ export default function BookingsPage() {
   const canViewContracts = hasPermission('ops.contracts.read') || canManageBookings;
   const canViewFinance = hasPermission('finance.ar.view');
   const canAssignWork = hasPermission('workforce.operations.assign') || canManageBookings;
+  const canManageRoutes = hasPermission('ops.routes.manage');
   const canManageCalendar = hasPermission('org.zone.manage') || canManageBookings;
   const canReadWorkforce = hasPermission('workforce.staff.read') || canManageBookings;
 
@@ -212,6 +213,8 @@ export default function BookingsPage() {
     staffId: '',
   });
   const [selectedBooking, setSelectedBooking] = useState(null);
+  const [routeTarget, setRouteTarget] = useState(null);
+  const [routeChoice, setRouteChoice] = useState('');
   const [selectedSolarEvent, setSelectedSolarEvent] = useState(null);
   const [historyModalTarget, setHistoryModalTarget] = useState(null);
   const [editModalBooking, setEditModalBooking] = useState(null);
@@ -319,10 +322,16 @@ export default function BookingsPage() {
   const routesQuery = useQuery({
     queryKey: ['routes', 'bookings-calendar'],
     queryFn: () => restRequest('/api/v1/ops/routes?activeOnly=true'),
-    enabled: activeTab === 'calendar',
+    enabled: activeTab === 'calendar' || Boolean(routeTarget && canManageRoutes),
     staleTime: 60_000,
   });
 
+  const routeAssignMutation = useMutation({
+    mutationFn: ({routeId, vehicleId, bookingId}) => restRequest(`/api/v1/ops/routes/${encodeURIComponent(routeId)}/stops`, {method: 'POST', body: {vehicleId, bookingId}}),
+    onSuccess: () => { toast.success('Vehicle assigned to route.'); setRouteTarget(null); setSelectedBooking(null); for (const key of ['routes', 'bookings', 'unassigned-dcc-vehicles', 'dcc-overview', 'unified-calendar-events']) queryClient.invalidateQueries({queryKey: [key]}); },
+    onError: (err) => toast.error(err?.message || 'Unable to assign route.'),
+  });
+  const openRouteAssignment = (booking) => {setRouteChoice(''); setRouteTarget(booking);};
   const staffQuery = useQuery({
     queryKey: ['staff-list', 'active'],
     queryFn: () => restRequest('/api/v1/workforce/staff?status=active'),
@@ -959,11 +968,7 @@ export default function BookingsPage() {
       render: (b) => {
         if (getBookingCategory(b) === 'dcc' && !b.route_id && b.status === 'active') {
           return (
-            <Link href="/routes" onClick={(e) => e.stopPropagation()}>
-              <Button size="xs" variant="secondary" icon="alt_route">
-                Route
-              </Button>
-            </Link>
+            canManageRoutes && b.vehicle_id ? <Button size="xs" variant="secondary" icon="alt_route" onClick={(e) => {e.stopPropagation(); openRouteAssignment(b);}}>Assign route</Button> : <Link href="/routes" onClick={(e) => e.stopPropagation()}>View routes</Link>
           );
         }
         return (
@@ -1059,7 +1064,7 @@ export default function BookingsPage() {
                 size="sm"
                 variant="primary"
                 icon="add"
-                onClick={() => setNewBookingState({ open: true, flow: 'one_time', customerId: '', date: '', time: '', staffId: '' })}
+                onClick={() => setNewBookingState({ open: true, flow: '', customerId: '', date: '', time: '', staffId: '' })}
               >
                 New Booking
               </Button>
@@ -1536,7 +1541,9 @@ export default function BookingsPage() {
                     ? `${selectedBooking.route_name} (${selectedBooking.assigned_dcc_staff_name || 'No cleaner'})`
                     : selectedBooking.assigned_dcc_staff_name || (getBookingCategory(selectedBooking) === 'dcc' ? 'Unassigned (Route Planning)' : 'Assigned per visit')}
                 </p>
-                {getBookingCategory(selectedBooking) === 'dcc' && !selectedBooking.route_id ? (
+                {getBookingCategory(selectedBooking) === 'dcc' && !selectedBooking.route_id && canManageRoutes && selectedBooking.vehicle_id && selectedBooking.status === 'active' ? (
+                  <Button size="xs" variant="secondary" icon="alt_route" onClick={() => openRouteAssignment(selectedBooking)}>Assign route</Button>
+                ) : getBookingCategory(selectedBooking) === 'dcc' && !selectedBooking.route_id ? (
                   <Link href="/routes" className="text-sky-700 hover:underline text-[11px]">
                     Open Route Planning →
                   </Link>
@@ -1776,11 +1783,14 @@ export default function BookingsPage() {
         </div>
       </Dialog>
 
+      <Dialog open={Boolean(routeTarget)} onClose={() => !routeAssignMutation.isPending && setRouteTarget(null)} title="Assign recurring DCC route" subtitle={routeTarget?.customer_name || ''} size="md" footer={<><Button variant="secondary" onClick={() => setRouteTarget(null)} disabled={routeAssignMutation.isPending}>Cancel</Button><Button disabled={!routeChoice || !routeTarget?.vehicle_id || routesQuery.isError || routesQuery.isFetching} loading={routeAssignMutation.isPending} onClick={() => routeAssignMutation.mutate({routeId: routeChoice, vehicleId: routeTarget.vehicle_id, bookingId: routeTarget.id})}>Assign route</Button></>}>
+        <div className="space-y-3"><p className="text-sm text-slate-700">Vehicle: <strong>{routeTarget?.registration_no || 'Selected vehicle'}</strong></p><p className="text-xs text-slate-600">Choose the permanent cleaning route. The server checks the vehicle and route scope before saving.</p>{routesQuery.isError ? <Button variant="secondary" onClick={() => routesQuery.refetch()}>Retry loading routes</Button> : <Select label="Active route" value={routeChoice} onChange={(e) => setRouteChoice(e.target.value)} options={[{value: '', label: routesQuery.isFetching ? 'Loading routes...' : 'Select route'}, ...routes.map((r) => ({value: r.id, label: `${r.name || r.route_name || 'Route'}${r.staff_name ? ' - '+r.staff_name : ' - Unassigned staff'}`}))]} />}</div>
+      </Dialog>
       {/* Cancel & Settle Booking Modal */}
       <Dialog
         open={Boolean(cancelBookingTarget)}
         onClose={() => setCancelBookingTarget(null)}
-        title="Cancel & Settle"
+        title={cancelBookingTarget && getBookingType(cancelBookingTarget) === 'package' ? 'Cancel service plan' : 'Cancel booking'}
         subtitle={cancelBookingTarget ? `${cancelBookingTarget.customer_name}` : ''}
         footer={
           <>
@@ -1788,6 +1798,7 @@ export default function BookingsPage() {
             <Button
               variant="danger"
               loading={cancelBookingMutation.isPending}
+              disabled={!cancelPreviewQuery.data || cancelPreviewQuery.isFetching || cancelPreviewQuery.isError || !cancelForm.reason.trim()}
               onClick={() => {
                 if (!cancelForm.reason.trim()) return toast.error('Cancellation reason is required.');
                 cancelBookingMutation.mutate({
@@ -1808,6 +1819,8 @@ export default function BookingsPage() {
           <div className="rounded-md border border-rose-200 bg-rose-50/70 px-3 py-2 text-rose-900">
             Cancelling stops future scheduled work. Financial settlements, refunds, and waivers are finalized in Finance.
           </div>
+          {cancelPreviewQuery.isFetching && <p role="status" className="text-slate-600">Checking cancellation impact...</p>}
+          {cancelPreviewQuery.isError && <div role="alert" className="space-y-2 text-rose-700">Unable to verify cancellation impact. No cancellation has been submitted.<br /><Button size="sm" variant="secondary" onClick={() => cancelPreviewQuery.refetch()}>Retry preview</Button></div>}
           {cancelPreviewQuery.data ? (
             <div className="px-3 py-2 rounded-md bg-slate-50 border border-slate-200 tabular-nums">
               Total: <strong>{formatCurrency(cancelPreviewQuery.data.totalAmount)}</strong> · Paid:{' '}
@@ -1940,7 +1953,7 @@ export default function BookingsPage() {
       <Dialog
         open={Boolean(assignJobTarget)}
         onClose={() => setAssignJobTarget(null)}
-        title="Assign Staff"
+        title={assignJobTarget?.assigned_staff_id ? 'Reassign staff' : 'Assign staff'}
         subtitle={assignJobTarget ? `${assignJobTarget.customer_name} · ${assignJobTarget.service_name || assignJobTarget.service_category}` : ''}
         size="sm"
         footer={
@@ -1949,18 +1962,22 @@ export default function BookingsPage() {
             <Button
               variant="primary"
               loading={assignJobMutation.isPending}
+              disabled={!assignStaffId || String(assignStaffId) === String(assignJobTarget?.assigned_staff_id || '')}
               onClick={() => {
                 if (!assignStaffId) return toast.error('Select a capable staff member.');
                 assignJobMutation.mutate({ jobId: assignJobTarget.id, staffId: assignStaffId });
               }}
             >
-              Confirm Staff
+              {assignJobTarget?.assigned_staff_id ? 'Confirm reassignment' : 'Assign staff'}
             </Button>
           </>
         }
       >
+        <div className="space-y-3">
+        {assignJobTarget?.assigned_staff_id && <p className="rounded-md bg-slate-50 border border-slate-200 p-3 text-sm">Current assignee: <strong>{staffList.find((s) => String(s.id) === String(assignJobTarget.assigned_staff_id))?.name || assignJobTarget.assigned_staff_name || 'Assigned staff'}</strong></p>}
+        <p className="text-xs text-slate-600">Choose a staff member qualified for this service. The server validates the assignment before saving.</p>
         <Select
-          label="Eligible Active Staff"
+          label="Eligible staff"
           value={assignStaffId}
           options={[
             { value: '', label: 'Select staff…' },
@@ -1970,6 +1987,7 @@ export default function BookingsPage() {
           ]}
           onChange={(e) => setAssignStaffId(e.target.value)}
         />
+        </div>
       </Dialog>
 
       {/* Reschedule Visit Modal (Unified Policy enforced server-side) */}

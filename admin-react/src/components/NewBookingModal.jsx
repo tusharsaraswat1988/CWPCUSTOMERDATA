@@ -113,6 +113,7 @@ export function NewBookingModal({
   existingBookings = [],
   leaveRequests = [],
   onOpenExistingBooking = null,
+  onBooked = null,
 }) {
   const { hasPermission } = useAuth();
   const [, navigate] = useLocation();
@@ -121,6 +122,7 @@ export function NewBookingModal({
   const canReadCustomers = hasPermission('crm.customers.read');
 
   const [flow, setFlow] = useState(initialFlow || '');
+  const [step, setStep] = useState(0);
   const [customerSearch, setCustomerSearch] = useState('');
   const [debouncedCustomerSearch, setDebouncedCustomerSearch] = useState('');
   const [selectedCustomerSnapshot, setSelectedCustomerSnapshot] = useState(null);
@@ -164,6 +166,7 @@ export function NewBookingModal({
   useEffect(() => {
     if (!open) return;
     setFlow(initialFlow || '');
+    setStep(0);
     setCustomerSearch('');
     setDebouncedCustomerSearch('');
     setSelectedCustomerSnapshot(null);
@@ -267,14 +270,15 @@ export function NewBookingModal({
   // Duplicate active package detection for selected customer + vehicle
   const activeMatchingBookings = useMemo(() => {
     if (!form.customerId) return [];
-    return existingBookings.filter((b) => {
+    const candidates = [...existingBookings, ...(profile?.bookings || [])];
+    return candidates.filter((b, index) => candidates.findIndex((row) => String(row.id) === String(b.id)) === index).filter((b) => {
       if (String(b.customer_id) !== String(form.customerId)) return false;
       if (String(b.status || '').toLowerCase() !== 'active') return false;
       if (form.assetType === 'vehicle' && form.vehicleId && String(b.vehicle_id) !== String(form.vehicleId)) return false;
       if (form.assetType === 'solar' && form.solarId && String(b.solar_id) !== String(form.solarId)) return false;
       return true;
     });
-  }, [existingBookings, form.customerId, form.assetType, form.vehicleId, form.solarId]);
+  }, [existingBookings, profile, form.customerId, form.assetType, form.vehicleId, form.solarId]);
 
   const vehiclePackages = useMemo(
     () =>
@@ -424,6 +428,7 @@ export function NewBookingModal({
       toast.success('Package booking created successfully.');
       queryClient.invalidateQueries({ queryKey: ['bookings'] });
       queryClient.invalidateQueries({ queryKey: ['unassigned-dcc-vehicles'] });
+      onBooked?.();
       onClose?.();
     },
     onError: (err) => {
@@ -452,12 +457,13 @@ export function NewBookingModal({
       });
     },
     onSuccess: () => {
-      toast.success('One-time service booked & scheduled atomically.');
+      toast.success('One-time service booked successfully.');
       queryClient.invalidateQueries({ queryKey: ['bookings'] });
       queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
       queryClient.invalidateQueries({ queryKey: ['unified-calendar-events'] });
       queryClient.invalidateQueries({ queryKey: ['embedded-slots'] });
       queryClient.invalidateQueries({ queryKey: ['booking-slots'] });
+      onBooked?.();
       onClose?.();
     },
     onError: (err) => {
@@ -520,6 +526,7 @@ export function NewBookingModal({
       queryClient.invalidateQueries({ queryKey: ['bookings'] });
       queryClient.invalidateQueries({ queryKey: ['solarContracts'] });
       queryClient.invalidateQueries({ queryKey: ['solarVisits'] });
+      onBooked?.();
       onClose?.();
     },
     onError: (err) => {
@@ -536,6 +543,9 @@ export function NewBookingModal({
 
   const handleSubmit = (e) => {
     e.preventDefault();
+    if (step !== 2 || isBusy) return;
+    const problem = selectionError() || scheduleError();
+    if (problem) return setError(problem);
     setError('');
     if (!form.customerId) return setError('Please select a customer.');
     if (!form.locationId) return setError('Please select a service location.');
@@ -609,6 +619,48 @@ export function NewBookingModal({
     (c) => ['active', 'visits_due'].includes(c.status) && Number(c.remaining_visits ?? c.planned_visits ?? 1) > 0
   );
 
+  const selectedAsset = form.assetType === 'solar' ? solars.find((s) => String(s.id) === String(form.solarId)) : selectedVehicle;
+  const selectedAddress = addresses.find((a) => String(a.id) === String(form.locationId));
+  const selectedSolarOffering = publishedSolarOptions.find((p) => p.value === form.solarPlanTarget);
+  const selectedContract = activeSolarContracts.find((c) => String(c.id) === String(form.solarContractId));
+  const selectionError = () => {
+    if (!form.customerId) return 'Select a customer.';
+    if (profileQuery.isLoading || !profile) return 'Customer details are unavailable. Load the customer profile before continuing.';
+    if (!selectedAsset) return form.assetType === 'solar' ? 'Select a solar installation.' : 'Select a vehicle.';
+    if (!selectedAddress) return 'Select a service address.';
+    return '';
+  };
+  const scheduleError = () => {
+    if (!form.startDate) return 'Select a start or appointment date.';
+    if (form.assetType === 'solar') {
+      if (form.solarBookingMode === 'existing_amc') return selectedContract ? '' : 'Select an active Solar AMC contract.';
+      if (!selectedSolarOffering) return 'Select a published solar offering.';
+      if (!(Number(form.solarVisitsCount) >= 1 && Number.isInteger(Number(form.solarVisitsCount)))) return 'Enter a valid visit quantity.';
+      if (form.solarFrequency === 'custom' && !form.solarCustomDates.trim()) return 'Enter the custom visit dates.';
+      return '';
+    }
+    if (flow === 'package') return selectedPackage ? '' : 'Select a package.';
+    if (!selectedService) return 'Select a service.';
+    if (!form.scheduledTime) return 'Select an available appointment time.';
+    if (form.assignedStaffId && !eligibleOneTimeStaff.some(({ staff, onLeave, conflict }) => String(staff.id) === String(form.assignedStaffId) && !onLeave && !conflict)) return 'Choose an available staff member or leave the visit unassigned.';
+    return '';
+  };
+  const advance = () => {
+    const problem = selectionError() || (step === 1 ? scheduleError() : '');
+    setError(problem);
+    if (!problem) setStep((s) => Math.min(2, s + 1));
+  };
+  const reviewRows = [
+    ['Customer', profile?.customer?.name || profile?.customer?.customerName || selectedCustomerSnapshot?.name || 'Selected customer'],
+    ['Asset', selectedAsset?.registration_no || selectedAsset?.site_label || (selectedAsset ? 'Solar installation' : '')],
+    ['Service address', selectedAddress?.address_text || selectedAddress?.label],
+    ['Offering', form.assetType === 'solar' ? (form.solarBookingMode === 'existing_amc' ? selectedContract?.contract_number || 'Existing AMC visit' : selectedSolarOffering?.label) : selectedPackage?.name || selectedService?.name],
+    ['Date (IST)', form.startDate],
+    ['Appointment time', flow === 'one_time' ? form.scheduledTime : null],
+    ['Staff', form.assetType !== 'solar' ? (staffList.find((s) => String(s.id) === String(flow === 'package' ? form.assignedDccStaffId : form.assignedStaffId))?.name || 'Assign later') : null],
+    ['Catalogue estimate', form.assetType === 'solar' ? (solarQuotePreview ? formatCurrency(solarQuotePreview.totalAmount) : null) : (flow === 'package' ? packagePriceDisplay : servicePriceDisplay) != null ? formatCurrency(flow === 'package' ? packagePriceDisplay : servicePriceDisplay) : null],
+  ];
+
   return (
     <Dialog
       open={open}
@@ -631,14 +683,14 @@ export function NewBookingModal({
       footer={
         flow ? (
           <div className="flex items-center justify-between w-full gap-2">
-            <Button variant="ghost" icon="arrow_back" onClick={() => setFlow('')} disabled={isBusy}>
-              Change Type
+            <Button variant="ghost" icon="arrow_back" onClick={() => { setError(''); if (step > 0) setStep((s) => s - 1); else setFlow(''); }} disabled={isBusy}>
+              {step > 0 ? 'Back' : 'Change booking type'}
             </Button>
             <div className="flex items-center gap-2">
               <Button variant="secondary" onClick={onClose} disabled={isBusy}>
                 Cancel
               </Button>
-              <Button
+              {step < 2 ? <Button onClick={advance} icon="arrow_forward">Continue</Button> : <Button
                 type="submit"
                 form="new-booking-wizard-form"
                 variant="primary"
@@ -651,7 +703,7 @@ export function NewBookingModal({
                   : flow === 'package'
                     ? 'Create Package Booking'
                     : 'Confirm One-Time Booking'}
-              </Button>
+              </Button>}
             </div>
           </div>
         ) : (
@@ -675,7 +727,7 @@ export function NewBookingModal({
                 <span className="text-[13px] font-semibold">New Package / Subscription</span>
               </div>
               <p className="text-xs text-slate-600 leading-relaxed">
-                Sell a recurring DCC plan, monthly wash combo, or Solar AMC contract with catalogue validity and entitlements.
+                Sell a new recurring cleaning plan, wash-credit package or Solar AMC. Do not use this option for a visit already included in a plan.
               </p>
             </button>
 
@@ -692,7 +744,7 @@ export function NewBookingModal({
                 <span className="text-[13px] font-semibold">One-Time Service Booking</span>
               </div>
               <p className="text-xs text-slate-600 leading-relaxed">
-                Book a single Car Wash, Foam Wash, or Detailing visit with date, real slot availability, and eligible staff.
+                Book a separate paid appointment with a service, date, available time and optional staff assignment.
               </p>
             </button>
           </div>
@@ -783,13 +835,19 @@ export function NewBookingModal({
           })()}
         </div>
       ) : (
-        <form id="new-booking-wizard-form" onSubmit={handleSubmit} className="space-y-3.5 text-sm">
+        <form id="new-booking-wizard-form" onSubmit={handleSubmit} noValidate className="space-y-3.5 text-sm">
+          <ol aria-label="Booking progress" className="grid grid-cols-3 gap-2 mb-4">
+            {['Customer & asset', 'Service & schedule', 'Review & confirm'].map((label, index) => <li key={label} aria-current={index === step ? 'step' : undefined} className={`border-t-4 pt-2 text-xs font-semibold ${index <= step ? 'border-blue-600 text-slate-900' : 'border-slate-200 text-slate-500'}`}><span className="block text-[11px] font-normal">Step {index + 1}</span>{label}</li>)}
+          </ol>
           {error ? (
             <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800">
               {error}
             </div>
           ) : null}
 
+          {step === 0 && <div className="space-y-4">
+          <h3 className="font-semibold text-base text-slate-900">Who and where?</h3>
+          <p className="text-xs text-slate-600">Choose the customer, serviceable asset and address. These details stay with this booking.</p>
           {/* 1. Customer Selection */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Input
@@ -814,7 +872,8 @@ export function NewBookingModal({
                 const nextId = e.target.value;
                 const picked = customers.find((c) => String(c.id) === String(nextId)) || null;
                 setSelectedCustomerSnapshot(picked);
-                setForm((f) => ({ ...f, customerId: nextId, vehicleId: '', solarId: '', locationId: '' }));
+                setSolarQuotePreview(null);
+                setForm((f) => ({ ...f, customerId: nextId, vehicleId: '', solarId: '', locationId: '', solarContractId: '', scheduledTime: '', assignedStaffId: '', assignedDccStaffId: '' }));
               }}
             />
           </div>
@@ -875,7 +934,7 @@ export function NewBookingModal({
                   ]}
                   onChange={(e) => {
                     const veh = vehicles.find((v) => String(v.id) === String(e.target.value));
-                    setForm((f) => ({ ...f, vehicleId: e.target.value, locationId: f.locationId || veh?.location_id || '' }));
+                    setForm((f) => ({ ...f, vehicleId: e.target.value, locationId: veh?.location_id || f.locationId || '' }));
                   }}
                 />
               ) : (
@@ -894,7 +953,7 @@ export function NewBookingModal({
                     onChange={(e) => {
                       const sol = solars.find((s) => String(s.id) === String(e.target.value));
                       setSolarQuotePreview(null);
-                      setForm((f) => ({ ...f, solarId: e.target.value, locationId: f.locationId || sol?.location_id || '' }));
+                      setForm((f) => ({ ...f, solarId: e.target.value, locationId: sol?.location_id || f.locationId || '' }));
                     }}
                   />
                   {!addingSolarSite ? (
@@ -955,6 +1014,11 @@ export function NewBookingModal({
             </div>
           ) : null}
 
+          {form.customerId && profileQuery.isError && <div role="alert" className="text-sm text-rose-700">Unable to load customer assets. <Button size="sm" variant="secondary" onClick={() => profileQuery.refetch()}>Retry</Button></div>}
+          </div>}
+          {step === 1 && <div className="space-y-4">
+          <h3 className="font-semibold text-base text-slate-900">What service and when?</h3>
+          <p className="text-xs text-slate-600">Select the offering, timing and assignment. Review the catalogue price before continuing.</p>
           {/* Duplicate Active Plan Warning */}
           {activeMatchingBookings.length > 0 && !(form.assetType === 'solar' && form.solarBookingMode === 'existing_amc') ? (
             <div className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950 space-y-1">
@@ -1226,6 +1290,11 @@ export function NewBookingModal({
             </div>
           ) : null}
 
+          </div>}
+          {step === 2 && <div className="space-y-4">
+          <h3 className="font-semibold text-base text-slate-900">Review your booking</h3>
+          <dl className="rounded-lg border border-slate-200 divide-y divide-slate-200 bg-white">{reviewRows.filter(([,value]) => value != null && value !== '').map(([label,value]) => <div key={label} className="grid grid-cols-[minmax(100px,1fr)_2fr] gap-3 px-3 py-2.5"><dt className="text-xs text-slate-600">{label}</dt><dd className="text-sm font-medium text-slate-900 break-words">{value}</dd></div>)}</dl>
+          <p className="text-xs text-slate-600">{form.assetType === 'solar' && form.solarBookingMode === 'existing_amc' ? 'This schedules a visit against the selected AMC, not a new purchase.' : 'The server validates final pricing, availability and applicable service rules when you confirm.'}</p>
           <Textarea
             label="Notes / Instructions (Optional)"
             rows={2}
@@ -1233,6 +1302,7 @@ export function NewBookingModal({
             value={form.notes}
             onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))}
           />
+          </div>}
         </form>
       )}
     </Dialog>

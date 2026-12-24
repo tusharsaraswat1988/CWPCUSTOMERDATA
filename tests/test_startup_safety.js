@@ -383,6 +383,33 @@ function run() {
     assert.strictEqual(misleadingPolicy.dbTarget.classification, 'UNKNOWN');
 
     console.log('PASS: Canonical host normalization, strict equality, conflict, naming-token & DB_ENVIRONMENT hardening');
+
+    // Active Production (ep-still-block-bifdmum1) & Backup endpoints:
+    // Preserved on Railway production runtime, hard-blocked in local/dev runtime
+    for (const host of [
+      'ep-still-block-bifdmum1-pooler.c-5.ap-southeast-1.aws.neon.tech',
+      'ep-still-block-bifdmum1.c-5.ap-southeast-1.aws.neon.tech',
+      'ep-quiet-fire-bitwk7kr.c-5.ap-southeast-1.aws.neon.tech',
+      'ep-rough-king-bijvp846.c-5.ap-southeast-1.aws.neon.tech'
+    ]) {
+      const cfg = resolveDatabaseConfig(`postgresql://u:p@${host}/neondb?sslmode=require`);
+      const localPolicy = startupSafety.evaluateMigrationPolicy({
+        env: { NODE_ENV: 'development', AUTO_MIGRATE: 'true' },
+        dbConfig: cfg,
+        source: 'cli_migrate'
+      });
+      assert.strictEqual(localPolicy.allowed, false, `Local CLI must block ${host}`);
+      assert.strictEqual(localPolicy.mode, 'BLOCKED_PRODUCTION_TARGET');
+
+      const prodCliPolicy = startupSafety.evaluateMigrationPolicy({
+        env: { NODE_ENV: 'production', RAILWAY_ENVIRONMENT: 'production' },
+        dbConfig: cfg,
+        source: 'cli_migrate'
+      });
+      assert.strictEqual(prodCliPolicy.allowed, true, `Railway prod CLI must preserve ${host}`);
+      assert.strictEqual(prodCliPolicy.mode, 'PRODUCTION_CLI');
+    }
+    console.log('PASS: Active Production (ep-still-block-bifdmum1) & backup hosts protected locally and preserved on Railway');
   }
 }
 
