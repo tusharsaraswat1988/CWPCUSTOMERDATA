@@ -6,71 +6,89 @@ import {
   Button,
   Card,
   DataTable,
-  Dialog,
+  Drawer,
   Input,
-  KpiCard,
   Select,
   StatusBadge,
-  statusToneFor,
   useToast,
 } from '../components/ui';
+import { CompactKpiStrip } from '../components/CompactKpiStrip';
+import { NewBookingModal } from '../components/NewBookingModal';
 import { restRequest as getV1 } from '../lib/apiClient';
-import { useBusinessUnitsQuery, useCitiesQuery } from '../lib/referenceQueries';
 import { formatIstDateDisplay } from '../lib/dateTime';
 import { useAuth } from '../lib/authContext';
+import {
+  formatAreaSubtitle,
+  formatDisplayCustomerCode,
+  formatIndianPhone,
+  getCustomerStatusMeta,
+  getTelHref,
+  getWhatsAppHref,
+} from '../lib/customerDisplay';
 import { CustomerArchiveDialog } from './CustomerArchiveDialog';
 import { CustomerFormDialog } from './CustomerFormDialog';
-import { CustomerProfileDrawer } from './CustomerProfileDrawer';
+import { CustomerDetailPanel } from './CustomerDetailPanel';
 
 function fmtShortDate(val) {
   return formatIstDateDisplay(val, { compact: true });
 }
 
+function getPrimaryVehicleSummary(c) {
+  const list = Array.isArray(c.vehicles) ? c.vehicles : [];
+  if (list.length === 0) return { primary: '', model: '', extra: 0 };
+  const first = list[0];
+  const reg = String(first.registration_no || first.registrationNo || '').trim() || 'Plate Pending';
+  const model = String(first.car_model || first.carModel || first.car_make || '').trim();
+  return { primary: reg, model, extra: Math.max(0, list.length - 1) };
+}
+
 export default function CustomersPage() {
   const toast = useToast();
-  const { user, hasPermission } = useAuth();
+  const { hasPermission } = useAuth();
 
   const canRead = hasPermission('crm.customers.read');
   const canWrite = hasPermission('crm.customers.write');
   const canDeleteAsset = hasPermission('crm.asset.delete');
   const canViewFinance = hasPermission('finance.ar.view');
   const canViewContracts = hasPermission('ops.contracts.read');
+  const canBook = hasPermission('ops.bookings.manage');
 
   const [customers, setCustomers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const buQuery = useBusinessUnitsQuery({ enabled: canRead });
-  const citiesQuery = useCitiesQuery({ enabled: canRead });
-  const businessUnits = useMemo(
-    () => (Array.isArray(buQuery.data?.businessUnits) ? buQuery.data.businessUnits : (Array.isArray(buQuery.data?.items) ? buQuery.data.items : [])),
-    [buQuery.data]
-  );
-  const cities = useMemo(
-    () => (Array.isArray(citiesQuery.data?.cities) ? citiesQuery.data.cities : (Array.isArray(citiesQuery.data?.items) ? citiesQuery.data.items : [])),
-    [citiesQuery.data]
-  );
+  // Reference data for filters and Assign Job modal
+  const [routes, setRoutes] = useState([]);
+  const [packages, setPackages] = useState([]);
+  const [services, setServices] = useState([]);
+  const [staffList, setStaffList] = useState([]);
 
   // Search & Filter states
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
-  const [buFilter, setBuFilter] = useState('');
-  const [cityFilter, setCityFilter] = useState('');
-  const [relationshipFilter, setRelationshipFilter] = useState('all');
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [routeFilter, setRouteFilter] = useState('');
+  const [staffAssignmentFilter, setStaffAssignmentFilter] = useState('all');
+  const [seaterFilter, setSeaterFilter] = useState('all');
+  const [showSecondaryFilters, setShowSecondaryFilters] = useState(false);
+
+  // Sorting & Pagination
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(50);
+  const [pageSize, setPageSize] = useState(25);
   const [sortBy, setSortBy] = useState('created_at');
   const [sortDir, setSortDir] = useState('desc');
-  const [pagination, setPagination] = useState({ page: 1, limit: 50, total: 0, totalPages: 0, hasNext: false, hasPrev: false });
+  const [pagination, setPagination] = useState({ page: 1, limit: 25, total: 0, totalPages: 0, hasNext: false, hasPrev: false });
   const [summary, setSummary] = useState(null);
 
-  // Modals / Drawers
+  // Selection & Modals
+  const [selectedCustomer, setSelectedCustomer] = useState(null);
+  const [panelInitialTab, setPanelInitialTab] = useState('overview');
   const [formDialog, setFormDialog] = useState({ open: false, mode: 'create', customer: null });
-  const [profileCustomer, setProfileCustomer] = useState(null);
-  const [profileInitialTab, setProfileInitialTab] = useState('overview');
   const [archiveDialog, setArchiveDialog] = useState({ open: false, customer: null, mode: 'toggle' });
+  const [bookingModal, setBookingModal] = useState({ open: false, customerId: '', flow: '' });
 
+  // Deep link support (?customerId=...&tab=...)
   const wouterSearch = useSearch();
   const urlParams = useMemo(() => parseDrillDownSearch(wouterSearch), [wouterSearch]);
   const handledDeepLinkRef = useRef('');
@@ -86,33 +104,60 @@ export default function CustomersPage() {
     if (handledDeepLinkRef.current === sig) return;
     handledDeepLinkRef.current = sig;
 
-    setProfileInitialTab(targetTab);
+    setPanelInitialTab(targetTab);
     const localMatch = customers.find((c) => String(c.id) === String(targetId));
     if (localMatch) {
-      setProfileCustomer(localMatch);
+      setSelectedCustomer(localMatch);
       return;
     }
     getV1(`/api/v1/crm/customers/${encodeURIComponent(targetId)}/profile`)
       .then((res) => {
         if (res?.profile?.customer) {
-          setProfileCustomer(res.profile.customer);
+          setSelectedCustomer(res.profile.customer);
         }
       })
       .catch(() => {});
   }, [urlParams.customerId, urlParams.tab, canRead, customers]);
 
+  // Load routes once for filter dropdown
+  useEffect(() => {
+    if (!canRead) return;
+    let cancelled = false;
+    getV1('/api/v1/ops/routes')
+      .then((res) => {
+        if (!cancelled) setRoutes(Array.isArray(res?.routes) ? res.routes.filter((r) => r.is_active !== false) : []);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [canRead]);
+
+  // Lazy load catalogue + staff when Assign Job modal opens
+  useEffect(() => {
+    if (!bookingModal.open) return;
+    if (packages.length === 0) {
+      getV1('/api/v1/catalogue/packages').then((r) => setPackages(Array.isArray(r?.packages) ? r.packages : [])).catch(() => {});
+    }
+    if (services.length === 0) {
+      getV1('/api/v1/catalogue/services').then((r) => setServices(Array.isArray(r?.services) ? r.services : [])).catch(() => {});
+    }
+    if (staffList.length === 0) {
+      getV1('/api/v1/workforce/staff').then((r) => setStaffList(Array.isArray(r?.staff) ? r.staff : [])).catch(() => {});
+    }
+  }, [bookingModal.open, packages.length, services.length, staffList.length]);
+
+  // 250ms debounced search
   useEffect(() => {
     const t = setTimeout(() => {
       setDebouncedSearch(search.trim());
-    }, 300);
+    }, 250);
     return () => clearTimeout(t);
   }, [search]);
 
   useEffect(() => {
     setPage(1);
-  }, [debouncedSearch, statusFilter, buFilter, cityFilter, relationshipFilter, pageSize, sortBy, sortDir]);
+  }, [debouncedSearch, statusFilter, categoryFilter, routeFilter, staffAssignmentFilter, seaterFilter, pageSize, sortBy, sortDir]);
 
-  const loadDirectory = useCallback(async (forceRefresh = false) => {
+  const loadDirectory = useCallback(async () => {
     if (!canRead) {
       setLoading(false);
       return [];
@@ -127,21 +172,26 @@ export default function CustomersPage() {
       sp.set('sortDir', sortDir);
       if (debouncedSearch) sp.set('search', debouncedSearch);
       if (statusFilter !== 'all') sp.set('status', statusFilter);
-      if (buFilter) sp.set('businessUnitId', buFilter);
-      if (cityFilter) sp.set('cityId', cityFilter);
-      if (relationshipFilter !== 'all') sp.set('relationship', relationshipFilter);
+      if (categoryFilter !== 'all') sp.set('serviceCategory', categoryFilter);
+      if (routeFilter) sp.set('routeId', routeFilter);
+      if (staffAssignmentFilter !== 'all') sp.set('staffAssignment', staffAssignmentFilter);
+      if (seaterFilter !== 'all') sp.set('seaterType', seaterFilter);
 
       const data = await getV1(`/api/v1/crm/customers?${sp.toString()}`);
       const list = Array.isArray(data) ? data : (Array.isArray(data?.customers) ? data.customers : null);
-      if (!list) {
-        throw new Error(data?.error || 'Failed to load customers.');
-      }
+      if (!list) throw new Error(data?.error || 'Failed to load customers.');
+
       setCustomers(list);
-      if (data?.pagination) {
-        setPagination(data.pagination);
-      } else {
-        setPagination({ page, limit: pageSize, total: list.length, totalPages: 1, hasNext: false, hasPrev: page > 1 });
-      }
+      setPagination(
+        data?.pagination || {
+          page,
+          limit: pageSize,
+          total: list.length,
+          totalPages: 1,
+          hasNext: false,
+          hasPrev: page > 1,
+        }
+      );
       setSummary(data?.summary || null);
       return list;
     } catch (err) {
@@ -150,51 +200,95 @@ export default function CustomersPage() {
     } finally {
       setLoading(false);
     }
-  }, [canRead, page, pageSize, sortBy, sortDir, debouncedSearch, statusFilter, buFilter, cityFilter, relationshipFilter]);
+  }, [canRead, page, pageSize, sortBy, sortDir, debouncedSearch, statusFilter, categoryFilter, routeFilter, staffAssignmentFilter, seaterFilter]);
 
   useEffect(() => {
     loadDirectory();
   }, [loadDirectory]);
 
-  const filteredCustomers = customers;
-
-  // Sync profileCustomer summary object whenever customers list reloads
+  // Keep selected customer summary synced when directory refreshes
   useEffect(() => {
-    if (!profileCustomer?.id) return;
-    const latest = customers.find((c) => String(c.id) === String(profileCustomer.id));
-    if (latest && latest !== profileCustomer) {
-      setProfileCustomer(latest);
+    if (!selectedCustomer?.id) return;
+    const latest = customers.find((c) => String(c.id) === String(selectedCustomer.id));
+    if (latest && latest !== selectedCustomer) {
+      setSelectedCustomer(latest);
     }
-  }, [customers, profileCustomer]);
+  }, [customers, selectedCustomer]);
 
-  const kpis = useMemo(() => {
-    if (summary) {
-      return {
-        total: Number(summary.total || 0),
-        activeCount: Number(summary.activeCount || 0),
-        totalAssets: Number(summary.totalAssets || 0),
-        activeContracts: Number(summary.activeContracts || 0),
-      };
-    }
-    const total = customers.length;
-    const activeCount = customers.filter((c) => c.isActive !== false && String(c.status || '').toLowerCase() !== 'inactive').length;
-    const totalAssets = customers.reduce((sum, c) => {
-      const count = c.assetCount ?? ((c.vehicleCount || 0) + (c.solarCount || 0));
-      return sum + Number(count || 0);
-    }, 0);
-    const activeContracts = customers.filter((c) => Number(c.activeContractsCount || 0) > 0).length;
-    return { total, activeCount, totalAssets, activeContracts };
-  }, [customers, summary]);
+  const kpiItems = useMemo(() => {
+    const total = Number(summary?.total ?? pagination.total ?? 0);
+    const activeCount = Number(summary?.activeCount ?? 0);
+    const inactiveCount = Number(summary?.inactiveCount ?? 0);
+    const upcomingServiceCount = Number(summary?.upcomingServiceCount ?? 0);
+    return [
+      {
+        id: 'total',
+        label: 'Total Customers',
+        value: total,
+        active: statusFilter === 'all',
+        onClick: () => setStatusFilter('all'),
+      },
+      {
+        id: 'active',
+        label: 'Active Accounts',
+        value: activeCount,
+        tone: 'success',
+        active: statusFilter === 'active',
+        onClick: () => setStatusFilter((prev) => (prev === 'active' ? 'all' : 'active')),
+      },
+      {
+        id: 'inactive',
+        label: 'Inactive / Suspended',
+        value: inactiveCount,
+        tone: inactiveCount > 0 ? 'warning' : 'neutral',
+        active: statusFilter === 'inactive',
+        onClick: () => setStatusFilter((prev) => (prev === 'inactive' ? 'all' : 'inactive')),
+      },
+      {
+        id: 'upcoming',
+        label: 'Upcoming Service',
+        value: upcomingServiceCount,
+        tone: 'info',
+        active: statusFilter === 'upcoming_service',
+        onClick: () => setStatusFilter((prev) => (prev === 'upcoming_service' ? 'all' : 'upcoming_service')),
+      },
+    ];
+  }, [summary, pagination.total, statusFilter]);
+
+  const hasActiveFilters = Boolean(
+    search.trim() ||
+      statusFilter !== 'all' ||
+      categoryFilter !== 'all' ||
+      routeFilter ||
+      staffAssignmentFilter !== 'all' ||
+      seaterFilter !== 'all'
+  );
+
+  const resetFilters = () => {
+    setSearch('');
+    setDebouncedSearch('');
+    setStatusFilter('all');
+    setCategoryFilter('all');
+    setRouteFilter('');
+    setStaffAssignmentFilter('all');
+    setSeaterFilter('all');
+    setPage(1);
+  };
+
+  const handleSortChange = (colKey, nextDir) => {
+    const map = { name: 'name', phone: 'phone', status: 'status' };
+    const backendKey = map[colKey] || 'created_at';
+    setSortBy(backendKey);
+    setSortDir(nextDir);
+  };
 
   const handleSavedCustomer = async (savedId, { mode, customerName }) => {
     setFormDialog({ open: false, mode: 'create', customer: null });
     toast.success(mode === 'edit' ? `Updated ${customerName}` : `Created customer ${customerName}`);
-    const freshList = await loadDirectory(true);
+    const freshList = await loadDirectory();
     if (savedId) {
-      const match = Array.isArray(freshList)
-        ? freshList.find((c) => String(c.id) === String(savedId))
-        : null;
-      setProfileCustomer(match || { id: savedId, customerName });
+      const match = Array.isArray(freshList) ? freshList.find((c) => String(c.id) === String(savedId)) : null;
+      setSelectedCustomer(match || { id: savedId, customerName });
     }
   };
 
@@ -207,139 +301,230 @@ export default function CustomersPage() {
           ? 'Customer reactivated'
           : 'Customer deactivated'
     );
-    await loadDirectory(true);
+    await loadDirectory();
   };
 
+  const openAssignJob = (cust, flow = '') => {
+    setBookingModal({ open: true, customerId: cust?.id || '', flow });
+  };
+
+  const closeDetailPanel = () => {
+    setSelectedCustomer(null);
+    setPanelInitialTab('overview');
+    if (urlParams.customerId) updateCurrentQueryParams({ customerId: '', tab: '' });
+  };
+
+  // Approved 8-column compact Customer Directory table
   const columns = [
     {
       key: 'name',
       label: 'Customer',
-      sortValue: (c) => String(c.customerName || c.name || '').toLowerCase(),
-      render: (c) => (
-        <div className="min-w-0 max-w-[200px]">
-          <div className="font-semibold text-slate-900 truncate">{c.customerName || c.name}</div>
-          <div className="text-[11px] text-slate-500 font-mono truncate">
-            {c.customerCode || c.id?.slice(0, 8)}
-            {c.nameHi ? ` · ${c.nameHi}` : ''}
-          </div>
-        </div>
-      ),
-    },
-    {
-      key: 'phone',
-      label: 'Mobile',
-      sortValue: (c) => String(c.customerNumber || c.phone || ''),
-      render: (c) => (
-        <span className="text-slate-800 font-medium whitespace-nowrap">{c.customerNumber || c.phone || '—'}</span>
-      ),
-    },
-    {
-      key: 'location',
-      label: 'City / Location',
-      headerClassName: 'hidden md:table-cell',
-      cellClassName: 'hidden md:table-cell',
-      sortValue: (c) => String(c.cityName || c.address || '').toLowerCase(),
-      render: (c) => (
-        <div className="max-w-[180px]">
-          <div className="text-xs font-medium text-slate-800 truncate">
-            {c.cityName || c.businessUnitName || 'Default'}
-          </div>
-          <div className="text-[11px] text-slate-500 truncate">{c.address || 'No primary address'}</div>
-        </div>
-      ),
-    },
-    {
-      key: 'assets',
-      label: 'Assets',
-      sortValue: (c) => Number(c.assetCount ?? ((c.vehicleCount || 0) + (c.solarCount || 0))),
+      sortable: true,
       render: (c) => {
-        const v = Number(c.vehicleCount ?? (Array.isArray(c.vehicles) ? c.vehicles.length : 0));
-        const s = Number(c.solarCount ?? (Array.isArray(c.solarInstallations) ? c.solarInstallations.length : 0));
-        if (v === 0 && s === 0) return <span className="text-xs text-slate-400">None</span>;
+        const displayCode = formatDisplayCustomerCode(c.customerCode, c.customerNumber || c.phone);
+        const area = formatAreaSubtitle(c);
         return (
-          <div className="text-xs text-slate-700 whitespace-nowrap">
-            {v > 0 && <div>{v} {v === 1 ? 'Vehicle' : 'Vehicles'}</div>}
-            {s > 0 && <div>{s} Solar</div>}
+          <div className="min-w-0 max-w-[190px]">
+            <div className="font-semibold text-slate-900 truncate flex items-center gap-1.5">
+              <span className="truncate">{c.customerName || c.name}</span>
+              {displayCode && (
+                <span className="text-[10px] font-mono text-slate-400 shrink-0">{displayCode}</span>
+              )}
+            </div>
+            <div className="text-[11px] text-slate-500 truncate">{area}</div>
           </div>
         );
       },
     },
     {
-      key: 'contracts',
-      label: 'Contracts',
-      headerClassName: 'hidden lg:table-cell',
-      cellClassName: 'hidden lg:table-cell',
-      sortValue: (c) => Number(c.activeContractsCount || 0),
+      key: 'phone',
+      label: 'Phone',
+      sortable: true,
       render: (c) => {
-        const activeContracts = Number(c.activeContractsCount || 0);
-        const activeBookings = Number(c.activeBookingsCount || 0);
-        if (activeContracts > 0) {
-          return <StatusBadge label={`${activeContracts} Contract${activeContracts > 1 ? 's' : ''}`} tone="info" />;
+        const raw = c.customerNumber || c.phone || '';
+        const href = getTelHref(raw);
+        if (!href) return <span className="text-xs text-slate-400">—</span>;
+        return (
+          <a
+            href={href}
+            onClick={(e) => e.stopPropagation()}
+            className="text-xs font-medium text-blue-700 hover:underline whitespace-nowrap tabular-nums"
+          >
+            {formatIndianPhone(raw)}
+          </a>
+        );
+      },
+    },
+    {
+      key: 'vehicle',
+      label: 'Vehicle(s)',
+      headerClassName: 'hidden sm:table-cell',
+      cellClassName: 'hidden sm:table-cell',
+      render: (c) => {
+        const v = getPrimaryVehicleSummary(c);
+        if (!v.primary) {
+          const solarCount = Number(c.solarCount || 0);
+          return solarCount > 0 ? (
+            <span className="text-xs text-amber-800 whitespace-nowrap">{solarCount} Solar</span>
+          ) : (
+            <span className="text-xs text-slate-400">None</span>
+          );
         }
-        if (activeBookings > 0) {
-          return <StatusBadge label={`${activeBookings} Booking${activeBookings > 1 ? 's' : ''}`} tone="neutral" />;
+        return (
+          <div className="min-w-0 max-w-[150px]">
+            <div className="flex items-center gap-1">
+              <span className="text-xs font-mono font-semibold text-slate-800 truncate">{v.primary}</span>
+              {v.extra > 0 && (
+                <span className="text-[10px] font-semibold bg-slate-100 text-slate-700 rounded px-1 py-0.5 shrink-0">
+                  +{v.extra}
+                </span>
+              )}
+            </div>
+            {v.model && <div className="text-[11px] text-slate-500 truncate">{v.model}</div>}
+          </div>
+        );
+      },
+    },
+    {
+      key: 'plan',
+      label: 'Plan / Package',
+      headerClassName: 'hidden md:table-cell',
+      cellClassName: 'hidden md:table-cell',
+      render: (c) => {
+        const hasActivePlan = Boolean(
+          (Number(c.activeBookingsCount || 0) > 0 || Number(c.activeContractsCount || 0) > 0) &&
+            c.packageName &&
+            c.serviceStatus !== 'stopped' &&
+            c.serviceStatus !== 'cancelled'
+        );
+        if (hasActivePlan) {
+          return <span className="text-xs font-medium text-slate-800 truncate block max-w-[140px]">{c.packageName}</span>;
         }
-        return <span className="text-xs text-slate-400">Profile Only</span>;
+        if (Number(c.activeContractsCount || 0) > 0) {
+          return <StatusBadge label={`${c.activeContractsCount} Active Contract${c.activeContractsCount > 1 ? 's' : ''}`} tone="info" />;
+        }
+        return <span className="text-xs text-slate-400">No active plan</span>;
+      },
+    },
+    {
+      key: 'route',
+      label: 'Route',
+      headerClassName: 'hidden xl:table-cell',
+      cellClassName: 'hidden xl:table-cell',
+      render: (c) => (
+        <span className="text-xs text-slate-600 truncate block max-w-[120px]">
+          {c.routeName || c.locality || '—'}
+        </span>
+      ),
+    },
+    {
+      key: 'nextService',
+      label: 'Next Service',
+      headerClassName: 'hidden xl:table-cell',
+      cellClassName: 'hidden xl:table-cell',
+      render: (c) => {
+        if (c.nextServiceDate) {
+          return (
+            <span className="text-xs font-medium text-slate-800 whitespace-nowrap">
+              {fmtShortDate(c.nextServiceDate)}
+              {c.nextServiceTime ? ` · ${c.nextServiceTime}` : ''}
+            </span>
+          );
+        }
+        if (Number(c.activeBookingsCount || 0) > 0) {
+          return <span className="text-xs text-slate-500 whitespace-nowrap">On-Demand</span>;
+        }
+        return <span className="text-xs text-slate-400 whitespace-nowrap">Not Scheduled</span>;
       },
     },
     {
       key: 'status',
       label: 'Status',
-      sortValue: (c) => (c.isActive !== false && String(c.status || '').toLowerCase() !== 'inactive' ? 'active' : 'inactive'),
+      sortable: true,
       render: (c) => {
-        const active = c.isActive !== false && String(c.status || '').toLowerCase() !== 'inactive';
-        return <StatusBadge label={active ? 'Active' : 'Inactive'} tone={active ? 'success' : 'danger'} dot />;
+        const st = getCustomerStatusMeta(c);
+        return <StatusBadge label={st.label} tone={st.tone} dot />;
       },
-    },
-    {
-      key: 'lastServiceDate',
-      label: 'Last Service',
-      headerClassName: 'hidden xl:table-cell',
-      cellClassName: 'hidden xl:table-cell',
-      sortValue: (c) => String(c.lastServiceDate || ''),
-      render: (c) => <span className="text-xs text-slate-600 whitespace-nowrap">{fmtShortDate(c.lastServiceDate)}</span>,
     },
     {
       key: 'actions',
       label: 'Actions',
-      render: (c) => (
-        <div className="flex items-center gap-1 whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-          <Button
-            size="sm"
-            variant="ghost"
-            icon="visibility"
-            aria-label={`View profile for ${c.customerName || c.name}`}
-            onClick={() => setProfileCustomer(c)}
-          >
-            View
-          </Button>
-          {canWrite && (
-            <Button
-              size="sm"
-              variant="secondary"
-              icon="edit"
-              aria-label={`Edit ${c.customerName || c.name}`}
-              onClick={() => setFormDialog({ open: true, mode: 'edit', customer: c })}
+      render: (c) => {
+        const raw = c.customerNumber || c.phone || '';
+        const telHref = getTelHref(raw);
+        const waHref = getWhatsAppHref(raw);
+        return (
+          <div className="flex items-center gap-0.5 whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              title="View details"
+              aria-label={`View ${c.customerName || c.name}`}
+              onClick={() => { setPanelInitialTab('overview'); setSelectedCustomer(c); }}
+              className="h-7 w-7 rounded inline-flex items-center justify-center text-slate-600 hover:bg-slate-100 hover:text-blue-700 cursor-pointer"
             >
-              Edit
-            </Button>
-          )}
-        </div>
-      ),
+              <AppIcon name="visibility" size={16} />
+            </button>
+            {canWrite && (
+              <button
+                type="button"
+                title="Edit customer"
+                aria-label={`Edit ${c.customerName || c.name}`}
+                onClick={() => setFormDialog({ open: true, mode: 'edit', customer: c })}
+                className="h-7 w-7 rounded inline-flex items-center justify-center text-slate-600 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+              >
+                <AppIcon name="edit" size={16} />
+              </button>
+            )}
+            {telHref && (
+              <a
+                href={telHref}
+                title="Call customer"
+                aria-label={`Call ${c.customerName || c.name}`}
+                className="h-7 w-7 rounded inline-flex items-center justify-center text-slate-600 hover:bg-blue-50 hover:text-blue-700"
+              >
+                <AppIcon name="call" size={15} />
+              </a>
+            )}
+            {waHref && (
+              <a
+                href={waHref}
+                target="_blank"
+                rel="noreferrer"
+                title="WhatsApp customer"
+                aria-label={`WhatsApp ${c.customerName || c.name}`}
+                className="h-7 w-7 rounded inline-flex items-center justify-center text-slate-600 hover:bg-emerald-50 hover:text-emerald-700"
+              >
+                <AppIcon name="chat" size={15} />
+              </a>
+            )}
+            {canBook && (
+              <button
+                type="button"
+                title="Assign job"
+                aria-label={`Assign job for ${c.customerName || c.name}`}
+                onClick={() => openAssignJob(c)}
+                className="h-7 w-7 rounded inline-flex items-center justify-center text-slate-600 hover:bg-blue-50 hover:text-blue-700 cursor-pointer"
+              >
+                <AppIcon name="event_available" size={16} />
+              </button>
+            )}
+          </div>
+        );
+      },
     },
   ];
 
+  const startRow = pagination.total === 0 ? 0 : (pagination.page - 1) * pagination.limit + 1;
+  const endRow = Math.min(pagination.total, pagination.page * pagination.limit);
+
   if (!canRead) {
     return (
-      <Card
-        title="Customer Directory"
-        subtitle="Permission Required"
-      >
+      <Card title="Customers" subtitle="Permission Required">
         <div className="py-10 text-center space-y-2">
           <AppIcon name="lock" size={36} className="text-amber-500 mx-auto" />
           <h3 className="text-base font-semibold text-slate-900">Access Restricted</h3>
           <p className="text-sm text-slate-600 max-w-md mx-auto">
-            Your current role does not include Customer Directory access. Use Bookings or Operations instead.
+            Your current role does not include Customer Directory access.
           </p>
         </div>
       </Card>
@@ -347,201 +532,281 @@ export default function CustomersPage() {
   }
 
   return (
-    <div className="space-y-5">
-      {/* Action Bar */}
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        <Button
-          variant="secondary"
-          icon="refresh"
-          onClick={() => loadDirectory(true)}
-          loading={loading}
-        >
-          Refresh
-        </Button>
-        {canWrite && (
-          <Button
-            variant="primary"
-            icon="person_add"
-            onClick={() => setFormDialog({ open: true, mode: 'create', customer: null })}
-          >
-            Add Customer
-          </Button>
-        )}
-      </div>
-
-      {/* KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <KpiCard label="Total Customers" value={kpis.total} icon="groups" tone="blue" />
-        <KpiCard label="Active Profiles" value={kpis.activeCount} icon="verified_user" tone="emerald" />
-        <KpiCard label="Registered Assets" value={kpis.totalAssets} icon="directions_car" tone="cyan" hint="Vehicles & Solar sites" />
-        <KpiCard label="Customers with Contracts" value={kpis.activeContracts} icon="assignment" tone="amber" />
-      </div>
-
-      {/* Directory Filters */}
-      <Card padding="p-4">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-          <Input
-            label="Search Directory"
-            leadingIcon="search"
-            placeholder="Name, phone, ID, or vehicle reg..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="lg:col-span-2"
-          />
-          <Select
-            label="Customer Status"
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-          >
-            <option value="all">All Statuses</option>
-            <option value="active">Active Only</option>
-            <option value="inactive">Inactive / Archived</option>
-          </Select>
-          <Select
-            label="Business Unit"
-            value={buFilter}
-            onChange={(e) => {
-              setBuFilter(e.target.value);
-              setCityFilter('');
-            }}
-          >
-            <option value="">All Authorized BUs</option>
-            {businessUnits.map((bu) => (
-              <option key={bu.id} value={bu.id}>{bu.name}</option>
-            ))}
-          </Select>
-          <Select
-            label="City / Relationship"
-            value={cityFilter ? `city:${cityFilter}` : `rel:${relationshipFilter}`}
-            onChange={(e) => {
-              const v = e.target.value;
-              if (v.startsWith('city:')) {
-                setCityFilter(v.slice(5));
-                setRelationshipFilter('all');
-              } else {
-                setCityFilter('');
-                setRelationshipFilter(v.slice(4));
-              }
-            }}
-          >
-            <optgroup label="Service Relationship">
-              <option value="rel:all">All Relationships</option>
-              <option value="rel:with_contracts">With Active Contracts</option>
-              <option value="rel:with_vehicles">With Registered Vehicles</option>
-              <option value="rel:with_solar">With Solar Installations</option>
-              <option value="rel:no_active_services">Profile Only (No Active Service)</option>
-            </optgroup>
-            {cities.length > 0 && (
-              <optgroup label="Filter by City">
-                {cities
-                  .filter((c) => !buFilter || String(c.business_unit_id) === String(buFilter))
-                  .map((c) => (
-                    <option key={c.id} value={`city:${c.id}`}>City: {c.name}</option>
-                  ))}
-              </optgroup>
-            )}
-          </Select>
-        </div>
-      </Card>
-
-      {/* Customer Directory Table */}
-      <Card padding="p-0">
-        <DataTable
-          columns={columns}
-          rows={filteredCustomers}
-          keyField="id"
-          loading={loading}
-          error={error}
-          onRetry={() => loadDirectory(true)}
-          hidePagination
-          emptyTitle="No matching customers"
-          emptyDescription="Try clearing filters or click Add Customer to register a new profile."
-          onRowClick={(row) => setProfileCustomer(row)}
-          ariaLabel="Customer Directory"
-        />
-      </Card>
-
-      {/* Server-side Pagination Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-600">
-        <div className="flex items-center gap-3">
-          <span>
-            Showing page <strong className="text-slate-900">{pagination.page}</strong> of{' '}
-            <strong className="text-slate-900">{Math.max(1, pagination.totalPages || 1)}</strong> ·{' '}
-            <strong className="text-slate-900">{pagination.total}</strong> total customer(s)
-          </span>
-          <select
-            aria-label="Customers per page"
-            value={pageSize}
-            onChange={(e) => setPageSize(Number(e.target.value))}
-            className="h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs text-slate-800"
-          >
-            <option value={25}>25 / page</option>
-            <option value={50}>50 / page</option>
-            <option value={100}>100 / page</option>
-          </select>
-          <select
-            aria-label="Sort customers"
-            value={`${sortBy}:${sortDir}`}
-            onChange={(e) => {
-              const [sb, sd] = e.target.value.split(':');
-              setSortBy(sb);
-              setSortDir(sd);
-            }}
-            className="h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs text-slate-800"
-          >
-            <option value="created_at:desc">Newest First</option>
-            <option value="created_at:asc">Oldest First</option>
-            <option value="name:asc">Name (A–Z)</option>
-            <option value="name:desc">Name (Z–A)</option>
-            <option value="customer_code:asc">Customer ID (Asc)</option>
-          </select>
+    <div className="space-y-3">
+      {/* Compact Workstation Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900 tracking-tight">Customers</h1>
+          <p className="text-xs text-slate-500">
+            Manage customer profiles, vehicles, service locations, and schedules ·{' '}
+            <span className="font-semibold text-slate-700 tabular-nums">{pagination.total}</span> customer(s)
+          </p>
         </div>
         <div className="flex items-center gap-2">
           <Button
             variant="secondary"
             size="sm"
-            disabled={loading || !pagination.hasPrev}
-            onClick={() => setPage((p) => Math.max(1, p - 1))}
+            icon="refresh"
+            onClick={() => loadDirectory()}
+            loading={loading}
           >
-            Previous
+            Refresh
           </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={loading || !pagination.hasNext}
-            onClick={() => setPage((p) => p + 1)}
-          >
-            Next
-          </Button>
+          {canWrite && (
+            <Button
+              variant="primary"
+              size="sm"
+              icon="person_add"
+              onClick={() => setFormDialog({ open: true, mode: 'create', customer: null })}
+            >
+              Add Customer
+            </Button>
+          )}
         </div>
       </div>
 
-      {/* Add / Edit Customer Form */}
+      {/* Four Compact Clickable KPIs */}
+      <CompactKpiStrip items={kpiItems} />
+
+      {/* Split-View Workstation (Directory ~62% | Contextual Detail Panel ~38% on desktop) */}
+      <div className={`grid grid-cols-1 gap-4 items-start ${selectedCustomer ? 'lg:grid-cols-12' : ''}`}>
+        {/* Left: Customer Directory */}
+        <div className={`space-y-3 min-w-0 ${selectedCustomer ? 'lg:col-span-7 xl:col-span-8' : ''}`}>
+          {/* Filter Bar */}
+          <Card padding="p-3">
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-2.5">
+                <Input
+                  label="Search"
+                  leadingIcon="search"
+                  placeholder="Name, phone, vehicle, route, address..."
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  className="sm:col-span-2"
+                />
+                <Select
+                  label="Status"
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                >
+                  <option value="all">All Statuses</option>
+                  <option value="active">Active</option>
+                  <option value="inactive">Inactive / Suspended</option>
+                  <option value="upcoming_service">Upcoming Service</option>
+                </Select>
+                <Select
+                  label="Service Category"
+                  value={categoryFilter}
+                  onChange={(e) => setCategoryFilter(e.target.value)}
+                >
+                  <option value="all">All Categories</option>
+                  <option value="dcc">Daily Car Cleaning</option>
+                  <option value="car_wash">Car Washing</option>
+                  <option value="detailing">Detailing</option>
+                  <option value="solar">Solar Panel Cleaning</option>
+                </Select>
+                <Select
+                  label="Route"
+                  value={routeFilter}
+                  onChange={(e) => setRouteFilter(e.target.value)}
+                >
+                  <option value="">All Routes</option>
+                  {routes.map((r) => (
+                    <option key={r.id} value={r.id}>{r.name}</option>
+                  ))}
+                </Select>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowSecondaryFilters((v) => !v)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                  >
+                    <AppIcon name={showSecondaryFilters ? 'expand_less' : 'tune'} size={15} />
+                    <span>{showSecondaryFilters ? 'Hide Extra Filters' : 'More Filters'}</span>
+                  </button>
+                  {hasActiveFilters && (
+                    <button
+                      type="button"
+                      onClick={resetFilters}
+                      className="text-[11px] font-medium text-blue-700 hover:underline cursor-pointer"
+                    >
+                      Reset Filters
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 text-[11px] text-slate-600">
+                  <select
+                    aria-label="Sort customers"
+                    value={`${sortBy}:${sortDir}`}
+                    onChange={(e) => {
+                      const [sb, sd] = e.target.value.split(':');
+                      setSortBy(sb);
+                      setSortDir(sd);
+                    }}
+                    className="h-7 rounded border border-slate-300 bg-white px-2 text-[11px] text-slate-800"
+                  >
+                    <option value="created_at:desc">Newest First</option>
+                    <option value="name:asc">Name (A–Z)</option>
+                    <option value="name:desc">Name (Z–A)</option>
+                    <option value="phone:asc">Phone (Asc)</option>
+                    <option value="status:desc">Active First</option>
+                    <option value="status:asc">Inactive First</option>
+                  </select>
+                </div>
+              </div>
+
+              {showSecondaryFilters && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-slate-100">
+                  <Select
+                    label="Staff Assignment"
+                    value={staffAssignmentFilter}
+                    onChange={(e) => setStaffAssignmentFilter(e.target.value)}
+                  >
+                    <option value="all">All Customers</option>
+                    <option value="assigned">Assigned Staff</option>
+                    <option value="unassigned">Unassigned</option>
+                  </Select>
+                  <Select
+                    label="Vehicle Seater Type"
+                    value={seaterFilter}
+                    onChange={(e) => setSeaterFilter(e.target.value)}
+                  >
+                    <option value="all">All Seater Types</option>
+                    <option value="5_seater">5 Seater (Hatchback / Sedan)</option>
+                    <option value="5_plus_seater">5+ Seater (SUV / MUV)</option>
+                  </Select>
+                </div>
+              )}
+            </div>
+          </Card>
+
+          {/* Directory Table */}
+          <Card padding="p-0">
+            <DataTable
+              columns={columns}
+              rows={customers}
+              keyField="id"
+              selectedRowKey={selectedCustomer?.id || null}
+              loading={loading}
+              error={error}
+              onRetry={() => loadDirectory()}
+              hidePagination
+              externalSortKey={sortBy}
+              externalSortDir={sortDir}
+              onSortChange={handleSortChange}
+              emptyTitle="No matching customers"
+              emptyDescription="Try clearing filters or click Add Customer to register a new profile."
+              onRowClick={(row) => {
+                setPanelInitialTab('overview');
+                setSelectedCustomer(row);
+              }}
+              ariaLabel="Customer Directory"
+            />
+          </Card>
+
+          {/* Truthful Range Pagination */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs text-slate-600">
+            <div className="flex items-center gap-3">
+              <span className="tabular-nums">
+                Showing <strong className="text-slate-900">{startRow}–{endRow}</strong> of{' '}
+                <strong className="text-slate-900">{pagination.total}</strong>
+              </span>
+              <select
+                aria-label="Rows per page"
+                value={pageSize}
+                onChange={(e) => setPageSize(Number(e.target.value))}
+                className="h-7 rounded border border-slate-300 bg-white px-2 text-xs text-slate-800"
+              >
+                <option value={25}>25 / page</option>
+                <option value={50}>50 / page</option>
+                <option value={100}>100 / page</option>
+              </select>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={loading || !pagination.hasPrev}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                Previous
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={loading || !pagination.hasNext}
+                onClick={() => setPage((p) => p + 1)}
+              >
+                Next
+              </Button>
+            </div>
+          </div>
+        </div>
+
+        {/* Right: Persistent Contextual Customer Detail Panel (Desktop) */}
+        {selectedCustomer && (
+          <aside
+            aria-label="Customer Detail Panel"
+            className="hidden lg:block lg:col-span-5 xl:col-span-4 lg:sticky lg:top-4 lg:h-[calc(100vh-8rem)]"
+          >
+            <CustomerDetailPanel
+              customerSummary={selectedCustomer}
+              initialTab={panelInitialTab}
+              canWrite={canWrite}
+              canDeleteAsset={canDeleteAsset}
+              canViewFinance={canViewFinance}
+              canViewContracts={canViewContracts}
+              canBook={canBook}
+              onClose={closeDetailPanel}
+              onEditCustomer={(cust) => setFormDialog({ open: true, mode: 'edit', customer: cust })}
+              onArchiveCustomer={(cust) => setArchiveDialog({ open: true, customer: cust, mode: 'toggle' })}
+              onAssignJob={openAssignJob}
+              onProfileMutated={() => loadDirectory()}
+            />
+          </aside>
+        )}
+      </div>
+
+      {/* Mobile / Tablet Responsive Drawer Overlay */}
+      <div className="lg:hidden">
+        <Drawer
+          open={Boolean(selectedCustomer)}
+          onClose={closeDetailPanel}
+          title={selectedCustomer?.customerName || selectedCustomer?.name || 'Customer Details'}
+          widthClass="max-w-lg"
+        >
+          {selectedCustomer && (
+            <div className="h-[calc(100vh-8rem)] -m-4">
+              <CustomerDetailPanel
+                customerSummary={selectedCustomer}
+                initialTab={panelInitialTab}
+                canWrite={canWrite}
+                canDeleteAsset={canDeleteAsset}
+                canViewFinance={canViewFinance}
+                canViewContracts={canViewContracts}
+                canBook={canBook}
+                onClose={closeDetailPanel}
+                onEditCustomer={(cust) => setFormDialog({ open: true, mode: 'edit', customer: cust })}
+                onArchiveCustomer={(cust) => setArchiveDialog({ open: true, customer: cust, mode: 'toggle' })}
+                onAssignJob={openAssignJob}
+                onProfileMutated={() => loadDirectory()}
+              />
+            </div>
+          )}
+        </Drawer>
+      </div>
+
+      {/* Add Customer 5-Step Wizard / Edit Customer 4-Tab Form */}
       <CustomerFormDialog
         open={formDialog.open}
         mode={formDialog.mode}
         initialCustomer={formDialog.customer}
         onClose={() => setFormDialog({ open: false, mode: 'create', customer: null })}
         onSaved={handleSavedCustomer}
-      />
-
-      {/* Customer 360 Profile Drawer */}
-      <CustomerProfileDrawer
-        open={Boolean(profileCustomer)}
-        customerSummary={profileCustomer}
-        initialTab={profileInitialTab}
-        canWrite={canWrite}
-        canDeleteAsset={canDeleteAsset}
-        canViewFinance={canViewFinance}
-        canViewContracts={canViewContracts}
-        onClose={() => {
-          setProfileCustomer(null);
-          setProfileInitialTab('overview');
-          if (urlParams.customerId) updateCurrentQueryParams({ customerId: '', tab: '' });
-        }}
-        onEditCustomer={(cust) => setFormDialog({ open: true, mode: 'edit', customer: cust })}
-        onArchiveCustomer={(cust) => setArchiveDialog({ open: true, customer: cust, mode: 'toggle' })}
-        onProfileMutated={() => loadDirectory(true)}
       />
 
       {/* Lifecycle / Deactivate / Archive Dialog */}
@@ -552,6 +817,17 @@ export default function CustomersPage() {
         canArchive={canDeleteAsset}
         onClose={() => setArchiveDialog({ open: false, customer: null, mode: 'toggle' })}
         onCompleted={handleLifecycleCompleted}
+      />
+
+      {/* Assign Job / Package Modal (reuses canonical NewBookingModal) */}
+      <NewBookingModal
+        open={bookingModal.open}
+        onClose={() => setBookingModal({ open: false, customerId: '', flow: '' })}
+        initialFlow={bookingModal.flow}
+        initialCustomerId={bookingModal.customerId}
+        packages={packages}
+        services={services}
+        staffList={staffList}
       />
     </div>
   );

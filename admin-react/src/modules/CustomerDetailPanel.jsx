@@ -1,0 +1,1383 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useLocation } from 'wouter';
+import {
+  AppIcon,
+  Button,
+  Card,
+  Dialog,
+  StatusBadge,
+  Tabs,
+  Textarea,
+  statusToneFor,
+  useToast,
+} from '../components/ui';
+import { restRequest } from '../lib/apiClient';
+import { formatIstDateDisplay, formatIstDateTimeCompact } from '../lib/dateTime';
+import {
+  formatActivityLabel,
+  formatDisplayCustomerCode,
+  formatIndianPhone,
+  formatTruthfulLocationHeading,
+  getCustomerStatusMeta,
+  getTelHref,
+  getWhatsAppHref,
+  normalizeServiceOutcome,
+} from '../lib/customerDisplay';
+import { CustomerGstPanel } from '../components/CustomerGstPanel';
+import {
+  EntitlementAssignDialog,
+  getEntitlementKindMeta,
+  getTodayIstYmd,
+  groupEntitlementsByPackage,
+  toIstYmd,
+} from '../components/EntitlementAssignDialog';
+import {
+  CustomerAddressForm,
+  createEmptyAddressDraft,
+  draftToLocationPayload,
+  formatStructuredAddressLines,
+  locationRecordToDraft,
+  validateAddressDraft,
+} from '../components/CustomerAddressForm';
+import {
+  QuickAddVehicleModal,
+  QuickLogServiceModal,
+  QuickUpdatePlanModal,
+} from './CustomerQuickModals';
+
+function fmtDate(val) {
+  return formatIstDateDisplay(val);
+}
+
+function fmtDateTime(val) {
+  return formatIstDateTimeCompact(val);
+}
+
+function fmtMoney(val) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return '₹0';
+  return `₹${num.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+}
+
+function safeIsoDay(val) {
+  if (!val) return '';
+  return String(val).slice(0, 10);
+}
+
+/**
+ * Contextual Customer Detail Panel:
+ * - On desktop: persistent right-side split-view panel (~38% width)
+ * - On mobile/tablet: responsive full-height drawer overlay
+ * Displays ONLY authoritative backend data — zero fabricated metrics or schedules.
+ */
+export function CustomerDetailPanel({
+  customerSummary,
+  initialTab = 'overview',
+  canWrite = false,
+  canDeleteAsset = false,
+  canViewFinance = false,
+  canViewContracts = false,
+  canBook = false,
+  onClose,
+  onEditCustomer,
+  onArchiveCustomer,
+  onAssignJob,
+  onProfileMutated,
+}) {
+  const [, navigate] = useLocation();
+  const toast = useToast();
+
+  const customerId = customerSummary?.id || null;
+  const [activeTab, setActiveTab] = useState(initialTab || 'overview');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [profile, setProfile] = useState(null);
+  const [expandedVehicleId, setExpandedVehicleId] = useState(null);
+
+  // Lazy secondary data states
+  const [entitlementData, setEntitlementData] = useState({ loaded: false, loading: false, entitlements: [], consumables: [], error: '' });
+  const [contractData, setContractData] = useState({ loaded: false, loading: false, contracts: [], error: '' });
+  const [financeData, setFinanceData] = useState({ loaded: false, loading: false, summary: null, error: '' });
+  const [auditData, setAuditData] = useState({ loaded: false, loading: false, logs: [], error: '' });
+
+  // Modals
+  const [vehModal, setVehModal] = useState({ open: false, editing: null });
+  const [logModalOpen, setLogModalOpen] = useState(false);
+  const [planModalOpen, setPlanModalOpen] = useState(false);
+  const [locModal, setLocModal] = useState({
+    open: false,
+    editing: null,
+    draft: createEmptyAddressDraft(),
+    showErrors: false,
+    saving: false,
+    error: '',
+  });
+  const [solarModal, setSolarModal] = useState({ open: false, editing: null, locationId: '', panelCount: '', kwLoad: '', notes: '', saving: false, error: '' });
+  const [deleteConfirm, setDeleteConfirm] = useState({ open: false, kind: '', item: null, deleting: false, error: '' });
+  const [assignEntModal, setAssignEntModal] = useState({ open: false, account: null });
+  const [ledgerModal, setLedgerModal] = useState({ open: false, account: null, loading: false, entries: [], error: '' });
+
+  const loadProfile = useCallback(async () => {
+    if (!customerId) return;
+    setLoading(true);
+    setError('');
+    try {
+      const res = await restRequest(`/api/v1/crm/customers/${encodeURIComponent(customerId)}/profile`);
+      if (!res || res.success === false || !res.profile) {
+        throw new Error(res?.error || 'Failed to load customer profile.');
+      }
+      setProfile(res.profile);
+    } catch (err) {
+      setError(err.message || 'Failed to load customer profile.');
+    } finally {
+      setLoading(false);
+    }
+  }, [customerId]);
+
+  useEffect(() => {
+    if (!customerId) {
+      setProfile(null);
+      return;
+    }
+    setActiveTab(initialTab || 'overview');
+    setExpandedVehicleId(null);
+    setEntitlementData({ loaded: false, loading: false, entitlements: [], consumables: [], error: '' });
+    setContractData({ loaded: false, loading: false, contracts: [], error: '' });
+    setFinanceData({ loaded: false, loading: false, summary: null, error: '' });
+    setAuditData({ loaded: false, loading: false, logs: [], error: '' });
+    loadProfile();
+  }, [customerId, initialTab, loadProfile]);
+
+  const refreshEntitlements = useCallback(async () => {
+    if (!customerId) return;
+    setEntitlementData((prev) => ({ ...prev, loading: true, error: '' }));
+    try {
+      const res = await restRequest(`/api/v1/catalogue/entitlements/customer/${encodeURIComponent(customerId)}`);
+      setEntitlementData({
+        loaded: true,
+        loading: false,
+        entitlements: res?.entitlements || [],
+        consumables: res?.consumables || [],
+        error: '',
+      });
+    } catch (err) {
+      setEntitlementData({ loaded: true, loading: false, entitlements: [], consumables: [], error: err.message || 'Unable to load entitlements.' });
+    }
+  }, [customerId]);
+
+  // Lazy load secondary tabs + audit feed for overview Recent Activity
+  useEffect(() => {
+    if (!customerId) return;
+    if ((activeTab === 'plans' || activeTab === 'overview') && !entitlementData.loaded && !entitlementData.loading) {
+      refreshEntitlements();
+    }
+    if (activeTab === 'plans' && canViewContracts && !contractData.loaded && !contractData.loading) {
+      setContractData((prev) => ({ ...prev, loading: true, error: '' }));
+      restRequest(`/api/v1/contracts?customerId=${encodeURIComponent(customerId)}`)
+        .then((res) => {
+          setContractData({ loaded: true, loading: false, contracts: res?.contracts || [], error: '' });
+        })
+        .catch((err) => {
+          setContractData({ loaded: true, loading: false, contracts: profile?.contracts || [], error: err.message || 'Unable to load contracts.' });
+        });
+    }
+    if (activeTab === 'financial' && canViewFinance && !financeData.loaded && !financeData.loading) {
+      setFinanceData((prev) => ({ ...prev, loading: true, error: '' }));
+      restRequest(`/api/v1/finance/customer/${encodeURIComponent(customerId)}/summary`)
+        .then((res) => {
+          setFinanceData({ loaded: true, loading: false, summary: res || null, error: '' });
+        })
+        .catch((err) => {
+          setFinanceData({ loaded: true, loading: false, summary: null, error: err.message || 'Unable to load financial summary.' });
+        });
+    }
+    if ((activeTab === 'audit' || activeTab === 'overview') && !auditData.loaded && !auditData.loading) {
+      setAuditData((prev) => ({ ...prev, loading: true, error: '' }));
+      restRequest(`/api/v1/org/audit-logs?entityType=customer&entityId=${encodeURIComponent(customerId)}&limit=25`)
+        .then((res) => {
+          const rows = Array.isArray(res?.logs) ? res.logs : (Array.isArray(res) ? res : []);
+          setAuditData({ loaded: true, loading: false, logs: rows, error: '' });
+        })
+        .catch(() => {
+          setAuditData({ loaded: true, loading: false, logs: [], error: '' });
+        });
+    }
+  }, [
+    customerId,
+    activeTab,
+    canViewContracts,
+    canViewFinance,
+    entitlementData.loaded,
+    entitlementData.loading,
+    contractData.loaded,
+    contractData.loading,
+    financeData.loaded,
+    financeData.loading,
+    auditData.loaded,
+    auditData.loading,
+    profile?.contracts,
+    refreshEntitlements,
+  ]);
+
+  const customer = profile?.customer || customerSummary || {};
+  const addresses = useMemo(() => (Array.isArray(profile?.addresses) ? profile.addresses : []), [profile?.addresses]);
+  const vehicles = useMemo(() => (Array.isArray(profile?.vehicles) ? profile.vehicles : []), [profile?.vehicles]);
+  const solars = useMemo(() => (Array.isArray(profile?.solarInstallations) ? profile.solarInstallations : []), [profile?.solarInstallations]);
+  const bookings = useMemo(() => (Array.isArray(profile?.bookings) ? profile.bookings : []), [profile?.bookings]);
+  const serviceJobs = useMemo(() => (Array.isArray(profile?.serviceJobs) ? profile.serviceJobs : []), [profile?.serviceJobs]);
+  const contracts = contractData.loaded ? contractData.contracts : (Array.isArray(profile?.contracts) ? profile.contracts : []);
+
+  const primaryAddress = addresses.find((a) => a.is_primary) || addresses[0] || null;
+  const addressById = useMemo(() => {
+    const m = new Map();
+    for (const a of addresses) m.set(String(a.id), a);
+    return m;
+  }, [addresses]);
+
+  const statusMeta = getCustomerStatusMeta(customer);
+  const displayCode = formatDisplayCustomerCode(customer.customer_code || customer.customerCode, customer.phone || customer.customerNumber);
+  const phoneRaw = customer.phone || customer.customerNumber || '';
+  const telHref = getTelHref(phoneRaw);
+  const waHref = getWhatsAppHref(phoneRaw);
+  const locationHeading = formatTruthfulLocationHeading({
+    ...customerSummary,
+    ...customer,
+    locations: addresses,
+  });
+
+  const activeBookings = useMemo(
+    () => bookings.filter((b) => String(b.status || '').toLowerCase() === 'active'),
+    [bookings]
+  );
+  const activeContracts = useMemo(
+    () => contracts.filter((c) => String(c.status || '').toLowerCase() === 'active'),
+    [contracts]
+  );
+  const activeCategories = useMemo(() => {
+    const set = new Set();
+    if (customerSummary?.serviceCategory && customerSummary.serviceCategory !== 'None') {
+      set.add(customerSummary.serviceCategory);
+    }
+    for (const b of activeBookings) {
+      if (b.asset_type === 'solar') set.add('Solar Panel Cleaning');
+      else if (b.service_category === 'dcc' || b.frequency === 'daily') set.add('Daily Car Cleaning');
+      else if (b.service_category === 'detailing') set.add('Detailing');
+      else if (b.service_category === 'car_wash') set.add('Car Washing');
+    }
+    if (solars.length > 0) set.add('Solar Panel Cleaning');
+    return Array.from(set);
+  }, [customerSummary?.serviceCategory, activeBookings, solars.length]);
+
+  // Real next scheduled service (NEVER fabricated)
+  const todayIst = getTodayIstYmd();
+  const nextScheduledJob = useMemo(() => {
+    return serviceJobs
+      .filter(
+        (j) =>
+          ['pending', 'requested', 'booked', 'assigned', 'scheduled', 'enrolled', 'in_progress'].includes(
+            String(j.status || '').toLowerCase()
+          ) &&
+          j.scheduled_date &&
+          safeIsoDay(j.scheduled_date) >= todayIst
+      )
+      .sort((a, b) => safeIsoDay(a.scheduled_date).localeCompare(safeIsoDay(b.scheduled_date)))[0] || null;
+  }, [serviceJobs, todayIst]);
+
+  // Authoritative progress rows ONLY when backend provides real total & consumed/remaining
+  const authoritativeProgress = useMemo(() => {
+    const rows = [];
+    for (const ea of entitlementData.entitlements || []) {
+      const total = Number(ea.purchased_qty || 0);
+      const consumed = Number(ea.consumed_qty || 0);
+      if (total > 0 && String(ea.status || '').toLowerCase() === 'active') {
+        rows.push({
+          id: `ent-${ea.id}`,
+          label: ea.service_name || ea.package_name || 'Package Service',
+          completed: consumed,
+          expected: total,
+          remaining: Math.max(0, Number(ea.remaining_qty ?? (total - consumed))),
+          status: ea.status,
+        });
+      }
+    }
+    if (rows.length === 0) {
+      for (const b of activeBookings) {
+        const total = Number(b.total_count ?? 0);
+        if (total > 0) {
+          const rem = Number(b.remaining_count ?? 0);
+          rows.push({
+            id: `bk-${b.id}`,
+            label: b.package_name || b.service_type || 'Active Plan',
+            completed: Math.max(0, total - rem),
+            expected: total,
+            remaining: Math.max(0, rem),
+            status: b.status,
+          });
+        }
+      }
+    }
+    return rows;
+  }, [entitlementData.entitlements, activeBookings]);
+
+  // Recent Activity feed strictly from real backend sources (IST)
+  const recentActivity = useMemo(() => {
+    const items = [];
+    for (const j of serviceJobs.slice(0, 6)) {
+      const outcome = normalizeServiceOutcome(j.status);
+      items.push({
+        id: `job-${j.id}`,
+        ts: j.completed_at || j.verified_at || j.updated_at || j.scheduled_date || j.created_at,
+        label: `${outcome.label}: ${j.service_name_snapshot || j.service_name || j.service_type || 'Service Visit'}`,
+        meta: j.assigned_staff_name || j.staff_name || '',
+        tone: outcome.tone,
+      });
+    }
+    for (const b of bookings.slice(0, 4)) {
+      items.push({
+        id: `bk-${b.id}`,
+        ts: b.created_at || b.start_date,
+        label: `Booking: ${b.package_name || b.service_type || b.booking_mode || 'Service Booking'}`,
+        meta: b.registration_no ? `Vehicle ${b.registration_no}` : '',
+        tone: statusToneFor(b.status),
+      });
+    }
+    for (const log of (auditData.logs || []).slice(0, 6)) {
+      items.push({
+        id: `audit-${log.id}`,
+        ts: log.changed_at || log.created_at,
+        label: formatActivityLabel(log.action),
+        meta: log.changed_by || '',
+        tone: 'neutral',
+      });
+    }
+    return items
+      .filter((it) => it.ts)
+      .sort((a, b) => new Date(b.ts).getTime() - new Date(a.ts).getTime())
+      .slice(0, 10);
+  }, [serviceJobs, bookings, auditData.logs]);
+
+  const groupedPackages = groupEntitlementsByPackage(entitlementData.entitlements);
+
+  const tabs = [
+    { id: 'overview', label: 'Overview', icon: 'person' },
+    { id: 'locations', label: 'Locations', icon: 'location_on', badge: addresses.length || null },
+    { id: 'plans', label: 'Plans', icon: 'loyalty', badge: groupedPackages.length || activeContracts.length || null },
+    { id: 'history', label: 'History', icon: 'history', badge: (bookings.length + serviceJobs.length) || null },
+    ...(canViewFinance ? [{ id: 'financial', label: 'Financials', icon: 'account_balance_wallet' }] : []),
+    { id: 'audit', label: 'Audit', icon: 'fact_check' },
+  ];
+
+  // Location Save
+  const openAddLocation = () => setLocModal({
+    open: true,
+    editing: null,
+    draft: createEmptyAddressDraft({
+      identityPreset: addresses.length === 0 ? 'Home' : 'Office',
+      addressType: addresses.length === 0 ? 'house' : 'commercial',
+      isPrimary: addresses.length === 0,
+    }),
+    showErrors: false,
+    saving: false,
+    error: '',
+  });
+  const openEditLocation = (loc) => setLocModal({
+    open: true,
+    editing: loc,
+    draft: locationRecordToDraft(loc),
+    showErrors: false,
+    saving: false,
+    error: '',
+  });
+
+  const handleSaveLocation = async (e) => {
+    e.preventDefault();
+    if (locModal.saving) return;
+    const errs = validateAddressDraft(locModal.draft);
+    if (Object.keys(errs).length > 0) {
+      setLocModal((p) => ({ ...p, showErrors: true, error: Object.values(errs)[0] }));
+      return;
+    }
+    setLocModal((p) => ({ ...p, saving: true, error: '' }));
+    try {
+      const res = await restRequest('/api/v1/crm/locations', {
+        method: 'POST',
+        body: {
+          location: draftToLocationPayload(locModal.draft, {
+            id: locModal.editing?.id || undefined,
+            customerId,
+          }),
+        },
+      });
+      if (!res || res.success === false) throw new Error(res?.error || 'Failed to save location.');
+      toast.success(locModal.editing ? 'Location updated' : 'Location added');
+      setLocModal((p) => ({ ...p, open: false, saving: false }));
+      setAuditData((p) => ({ ...p, loaded: false }));
+      await loadProfile();
+      onProfileMutated?.();
+    } catch (err) {
+      setLocModal((p) => ({ ...p, saving: false, error: err.message || 'Failed to save location.' }));
+    }
+  };
+
+  const handleSetPrimaryLocation = async (loc) => {
+    try {
+      const res = await restRequest('/api/v1/crm/locations', {
+        method: 'POST',
+        body: { location: { id: loc.id, customerId, isPrimary: true } },
+      });
+      if (!res || res.success === false) throw new Error(res?.error || 'Failed to set primary location.');
+      toast.success(`${loc.label || 'Location'} set as primary`);
+      setAuditData((p) => ({ ...p, loaded: false }));
+      await loadProfile();
+      onProfileMutated?.();
+    } catch (err) {
+      toast.error(err.message || 'Could not set primary location.');
+    }
+  };
+
+  // Solar Save
+  const openAddSolar = () => {
+    const defaultLoc = primaryAddress?.id || '';
+    setSolarModal({ open: true, editing: null, locationId: defaultLoc, panelCount: '', kwLoad: '', notes: '', saving: false, error: '' });
+  };
+  const openEditSolar = (s) => setSolarModal({
+    open: true,
+    editing: s,
+    locationId: s.location_id || primaryAddress?.id || '',
+    panelCount: String(s.panel_count || ''),
+    kwLoad: s.kw_load !== null && s.kw_load !== undefined ? String(s.kw_load) : '',
+    notes: s.notes || '',
+    saving: false,
+    error: '',
+  });
+  const handleSaveSolar = async (e) => {
+    e.preventDefault();
+    const panels = parseInt(solarModal.panelCount, 10);
+    if (!solarModal.locationId) {
+      setSolarModal((p) => ({ ...p, error: 'Select a service location.' }));
+      return;
+    }
+    if (!Number.isInteger(panels) || panels <= 0) {
+      setSolarModal((p) => ({ ...p, error: 'Panel count must be a positive whole number.' }));
+      return;
+    }
+    setSolarModal((p) => ({ ...p, saving: true, error: '' }));
+    try {
+      const res = await restRequest('/api/v1/crm/solar-installations', {
+        method: 'POST',
+        body: {
+          solarInstallation: {
+            id: solarModal.editing?.id || undefined,
+            customerId,
+            locationId: solarModal.locationId,
+            panelCount: panels,
+            kwLoad: solarModal.kwLoad !== '' ? Number(solarModal.kwLoad) : null,
+            notes: solarModal.notes.trim() || null,
+          },
+        },
+      });
+      if (!res || res.success === false) throw new Error(res?.error || 'Failed to save solar site.');
+      toast.success(solarModal.editing ? 'Solar site updated' : 'Solar site added');
+      setSolarModal((p) => ({ ...p, open: false, saving: false }));
+      setAuditData((p) => ({ ...p, loaded: false }));
+      await loadProfile();
+      onProfileMutated?.();
+    } catch (err) {
+      setSolarModal((p) => ({ ...p, saving: false, error: err.message || 'Failed to save solar site.' }));
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    setDeleteConfirm((p) => ({ ...p, deleting: true, error: '' }));
+    try {
+      let res = null;
+      if (deleteConfirm.kind === 'vehicle') {
+        res = await restRequest(`/api/v1/crm/vehicles/${encodeURIComponent(deleteConfirm.item.id)}`, { method: 'DELETE' });
+      } else if (deleteConfirm.kind === 'location') {
+        res = await restRequest(`/api/v1/crm/locations/${encodeURIComponent(deleteConfirm.item.id)}`, { method: 'DELETE' });
+      } else if (deleteConfirm.kind === 'solar') {
+        res = await restRequest(`/api/v1/crm/solar-installations/${encodeURIComponent(deleteConfirm.item.id)}`, { method: 'DELETE' });
+      }
+      if (!res || res.success === false) throw new Error(res?.error || 'Removal blocked.');
+      toast.success('Record removed safely');
+      setDeleteConfirm({ open: false, kind: '', item: null, deleting: false, error: '' });
+      setAuditData((p) => ({ ...p, loaded: false }));
+      await loadProfile();
+      onProfileMutated?.();
+    } catch (err) {
+      setDeleteConfirm((p) => ({ ...p, deleting: false, error: err.message || 'Removal failed.' }));
+    }
+  };
+
+  const openEntitlementLedger = async (account) => {
+    setLedgerModal({ open: true, account, loading: true, entries: [], error: '' });
+    try {
+      const res = await restRequest(`/api/v1/catalogue/entitlements/${encodeURIComponent(account.id)}/ledger`);
+      setLedgerModal((p) => ({ ...p, loading: false, entries: res?.ledger || [] }));
+    } catch (err) {
+      setLedgerModal((p) => ({ ...p, loading: false, error: err.message || 'Failed to load ledger.' }));
+    }
+  };
+
+  if (!customerId) {
+    return (
+      <div className="h-full rounded-xl border border-dashed border-slate-300 bg-slate-50/70 flex flex-col items-center justify-center p-8 text-center">
+        <AppIcon name="person_search" size={36} className="text-slate-400 mb-2" />
+        <p className="text-sm font-semibold text-slate-800">Select a customer</p>
+        <p className="text-xs text-slate-500 mt-1 max-w-xs">
+          Click any row in the directory to inspect vehicles, service schedule, locations, and quick actions without leaving this view.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col h-full bg-white rounded-xl border border-slate-200 overflow-hidden shadow-xs">
+      {/* Section A: Customer Identity (Sticky Header) */}
+      <div className="border-b border-slate-200 bg-slate-50/60 px-4 py-3 space-y-2.5 shrink-0">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-bold text-slate-900 truncate">
+                {customer.name || customerSummary?.customerName || 'Customer'}
+              </h2>
+              <StatusBadge label={statusMeta.label} tone={statusMeta.tone} dot />
+              {displayCode && (
+                <span className="text-[11px] font-mono text-slate-500 bg-white border border-slate-200 rounded px-1.5 py-0.5">
+                  {displayCode}
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 mt-1">
+              {telHref ? (
+                <a href={telHref} className="inline-flex items-center gap-1 font-medium text-blue-700 hover:underline">
+                  <AppIcon name="call" size={14} />
+                  {formatIndianPhone(phoneRaw)}
+                </a>
+              ) : (
+                <span className="text-slate-500">No phone</span>
+              )}
+              {waHref && (
+                <a
+                  href={waHref}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 font-medium text-emerald-700 hover:underline"
+                >
+                  <AppIcon name="chat" size={14} />
+                  WhatsApp
+                </a>
+              )}
+              {customer.email && (
+                <span className="inline-flex items-center gap-1 truncate">
+                  <AppIcon name="mail" size={14} className="text-slate-400" />
+                  {customer.email}
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-500 mt-1 flex items-center gap-1 truncate">
+              <AppIcon name="location_on" size={13} className="text-slate-400 shrink-0" />
+              <span className="font-medium text-slate-700">{locationHeading}</span>
+              {(primaryAddress?.address_text || customerSummary?.address) && (
+                <span className="truncate">— {primaryAddress?.address_text || customerSummary?.address}</span>
+              )}
+            </p>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            {canWrite && (
+              <Button
+                size="sm"
+                variant="secondary"
+                icon="edit"
+                aria-label="Edit customer"
+                onClick={() => onEditCustomer?.(customerSummary || customer)}
+              >
+                Edit
+              </Button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close customer detail panel"
+              className="h-8 w-8 rounded-lg inline-flex items-center justify-center text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 cursor-pointer"
+            >
+              <AppIcon name="close" size={18} />
+            </button>
+          </div>
+        </div>
+
+        {/* Section G: Four Persistent Operational Quick Actions */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+          <Button
+            size="sm"
+            variant="primary"
+            icon="event_available"
+            disabled={!canBook}
+            onClick={() => onAssignJob?.(customerSummary || customer)}
+            className="justify-center text-xs px-2"
+          >
+            Assign Job
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            icon="task_alt"
+            disabled={!canBook && !canWrite}
+            onClick={() => setLogModalOpen(true)}
+            className="justify-center text-xs px-2"
+          >
+            Log Service
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            icon="directions_car"
+            disabled={!canWrite}
+            onClick={() => setVehModal({ open: true, editing: null })}
+            className="justify-center text-xs px-2"
+          >
+            Add Vehicle
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            icon="loyalty"
+            disabled={!canBook && !canViewContracts}
+            onClick={() => setPlanModalOpen(true)}
+            className="justify-center text-xs px-2"
+          >
+            Update Plan
+          </Button>
+        </div>
+      </div>
+
+      {/* Tabs */}
+      <div className="border-b border-slate-200 px-3 bg-white shrink-0 overflow-x-auto">
+        <Tabs tabs={tabs} activeId={activeTab} onChange={setActiveTab} ariaLabel="Customer detail tabs" />
+      </div>
+
+      {/* Body */}
+      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        {loading && !profile ? (
+          <div className="py-10 text-center text-xs text-slate-500">Loading customer details...</div>
+        ) : error && !profile ? (
+          <div role="alert" className="rounded-lg bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800 space-y-2">
+            <p>{error}</p>
+            <Button size="sm" variant="secondary" onClick={loadProfile}>Retry</Button>
+          </div>
+        ) : (
+          <>
+            {activeTab === 'overview' && (
+              <div className="space-y-4">
+                {/* Section B: Customer Summary */}
+                <section className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-2">
+                    <p className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Vehicles</p>
+                    <p className="text-base font-bold text-slate-900 tabular-nums">{vehicles.length}</p>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-2">
+                    <p className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Solar Assets</p>
+                    <p className="text-base font-bold text-slate-900 tabular-nums">{solars.length}</p>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-2">
+                    <p className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Active Plans</p>
+                    <p className="text-base font-bold text-slate-900 tabular-nums">{activeBookings.length + activeContracts.length}</p>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-2">
+                    <p className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Locations</p>
+                    <p className="text-base font-bold text-slate-900 tabular-nums">{addresses.length}</p>
+                  </div>
+                </section>
+
+                {activeCategories.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {activeCategories.map((cat) => (
+                      <StatusBadge key={cat} label={cat} tone="info" />
+                    ))}
+                    {customerSummary?.routeName && (
+                      <StatusBadge label={`Route: ${customerSummary.routeName}`} tone="neutral" />
+                    )}
+                  </div>
+                )}
+
+                {/* Section C: Vehicle Cards */}
+                <section className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                      Registered Vehicles ({vehicles.length})
+                    </h3>
+                    {canWrite && (
+                      <Button size="sm" variant="ghost" icon="add" onClick={() => setVehModal({ open: true, editing: null })}>
+                        Add Vehicle
+                      </Button>
+                    )}
+                  </div>
+                  {vehicles.length === 0 ? (
+                    <p className="text-xs text-slate-500 rounded-lg border border-dashed border-slate-200 px-3 py-2.5">
+                      No vehicles registered.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {vehicles.map((v, idx) => {
+                        const isPrimary = idx === 0 || Boolean(v.is_primary);
+                        const isExpanded = expandedVehicleId === v.id;
+                        const loc = addressById.get(String(v.location_id));
+                        return (
+                          <div key={v.id} className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+                            <div className="px-3 py-2.5 flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-xs font-bold font-mono text-slate-900">
+                                    {v.registration_no || 'Plate Pending'}
+                                  </span>
+                                  {isPrimary && <StatusBadge label="Primary" tone="success" />}
+                                  <StatusBadge
+                                    label={v.seater_type === '5_plus_seater' ? '5+ Seater' : '5 Seater'}
+                                    tone="info"
+                                  />
+                                </div>
+                                <p className="text-[11px] text-slate-600 truncate mt-0.5">
+                                  {[v.car_model, v.car_color].filter(Boolean).join(' · ') || 'Model not specified'}
+                                  {loc?.label ? ` · ${loc.label}` : ''}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  aria-expanded={isExpanded}
+                                  onClick={() => setExpandedVehicleId(isExpanded ? null : v.id)}
+                                  className="h-7 px-2 rounded text-[11px] font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
+                                >
+                                  {isExpanded ? 'Hide' : 'Details'}
+                                </button>
+                                {canWrite && (
+                                  <button
+                                    type="button"
+                                    aria-label={`Edit vehicle ${v.registration_no}`}
+                                    onClick={() => setVehModal({ open: true, editing: v })}
+                                    className="h-7 w-7 rounded inline-flex items-center justify-center text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                                  >
+                                    <AppIcon name="edit" size={15} />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            {isExpanded && (
+                              <div className="border-t border-slate-100 bg-slate-50/70 px-3 py-2 text-[11px] text-slate-600 space-y-1">
+                                <p>
+                                  <strong className="text-slate-700">Service Location:</strong>{' '}
+                                  {loc ? `${loc.label || 'Location'} — ${loc.address_text}` : (v.address_text || 'Not linked')}
+                                </p>
+                                {(loc?.parking_details || v.parking_details) && (
+                                  <p>
+                                    <strong className="text-slate-700">Parking:</strong> {loc?.parking_details || v.parking_details}
+                                  </p>
+                                )}
+                                {loc?.gate_entry_instructions && (
+                                  <p>
+                                    <strong className="text-slate-700">Access / Gate:</strong> {loc.gate_entry_instructions}
+                                  </p>
+                                )}
+                                {canDeleteAsset && (
+                                  <div className="pt-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => setDeleteConfirm({ open: true, kind: 'vehicle', item: v, deleting: false, error: '' })}
+                                      className="text-rose-700 hover:underline font-medium cursor-pointer"
+                                    >
+                                      Remove Vehicle
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+
+                {/* Section D: Solar Assets (Kept strictly separate from vehicles) */}
+                {(solars.length > 0 || canWrite) && (
+                  <section className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                        Solar Assets ({solars.length})
+                      </h3>
+                      {canWrite && (
+                        <Button size="sm" variant="ghost" icon="solar_power" onClick={openAddSolar} disabled={addresses.length === 0}>
+                          Add Solar Site
+                        </Button>
+                      )}
+                    </div>
+                    {solars.length === 0 ? null : (
+                      <div className="space-y-2">
+                        {solars.map((s) => (
+                          <div key={s.id} className="rounded-lg border border-amber-200/80 bg-amber-50/30 px-3 py-2.5 flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-xs font-bold text-slate-900">{s.panel_count} Panels</span>
+                                {s.kw_load && <StatusBadge label={`${s.kw_load} kW`} tone="warning" />}
+                                <StatusBadge label={s.is_active === false ? 'Inactive' : 'Active'} tone={s.is_active === false ? 'danger' : 'success'} />
+                              </div>
+                              <p className="text-[11px] text-slate-600 mt-0.5 truncate">
+                                {s.location_label || s.address_text || 'Location not specified'}
+                                {s.notes ? ` · ${s.notes}` : ''}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {canWrite && (
+                                <button
+                                  type="button"
+                                  aria-label="Edit solar site"
+                                  onClick={() => openEditSolar(s)}
+                                  className="h-7 w-7 rounded inline-flex items-center justify-center text-slate-500 hover:bg-amber-100 cursor-pointer"
+                                >
+                                  <AppIcon name="edit" size={15} />
+                                </button>
+                              )}
+                              {canDeleteAsset && (
+                                <button
+                                  type="button"
+                                  aria-label="Remove solar site"
+                                  onClick={() => setDeleteConfirm({ open: true, kind: 'solar', item: s, deleting: false, error: '' })}
+                                  className="h-7 w-7 rounded inline-flex items-center justify-center text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                >
+                                  <AppIcon name="delete" size={15} />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                )}
+
+                {/* Section E: Service Schedule & Authoritative Progress */}
+                <section className="rounded-lg border border-slate-200 bg-white p-3 space-y-2.5">
+                  <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    Service Schedule
+                  </h3>
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <div>
+                      <p className="text-slate-500 text-[11px]">Next Scheduled Service</p>
+                      <p className="font-semibold text-slate-900">
+                        {nextScheduledJob
+                          ? `${fmtDate(nextScheduledJob.scheduled_date)}${nextScheduledJob.scheduled_time ? ` · ${nextScheduledJob.scheduled_time}` : ''}`
+                          : activeBookings.length > 0
+                            ? 'On-Demand / Not Scheduled'
+                            : 'Not Scheduled'}
+                      </p>
+                    </div>
+                    {nextScheduledJob ? (
+                      <StatusBadge
+                        label={normalizeServiceOutcome(nextScheduledJob.status).label}
+                        tone={normalizeServiceOutcome(nextScheduledJob.status).tone}
+                      />
+                    ) : (
+                      <StatusBadge label={activeBookings.length > 0 ? 'Active Plan' : 'No Schedule'} tone={activeBookings.length > 0 ? 'info' : 'neutral'} />
+                    )}
+                  </div>
+
+                  {/* Authoritative progress ONLY when backend provides real expected/completed counts */}
+                  {authoritativeProgress.length > 0 && (
+                    <div className="space-y-2 pt-2 border-t border-slate-100">
+                      {authoritativeProgress.map((p) => {
+                        const pct = p.expected > 0 ? Math.min(100, Math.round((p.completed / p.expected) * 100)) : 0;
+                        return (
+                          <div key={p.id} className="space-y-1">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="font-medium text-slate-700 truncate">{p.label}</span>
+                              <span className="font-semibold text-slate-900 tabular-nums shrink-0">
+                                {p.completed} / {p.expected}
+                              </span>
+                            </div>
+                            <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                              <div className="h-full rounded-full bg-blue-600 transition-all" style={{ width: `${pct}%` }} />
+                            </div>
+                            <p className="text-[10px] text-slate-500 tabular-nums">
+                              {p.remaining} remaining
+                            </p>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+
+                {/* Section F: Recent Activity (Real backend events in Asia/Kolkata) */}
+                <section className="space-y-2">
+                  <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    Recent Activity
+                  </h3>
+                  {recentActivity.length === 0 ? (
+                    <p className="text-xs text-slate-500 rounded-lg border border-dashed border-slate-200 px-3 py-2.5">
+                      No operational activity recorded yet.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-100 rounded-lg border border-slate-200 bg-white">
+                      {recentActivity.map((act) => (
+                        <div key={act.id} className="px-3 py-2 flex items-start justify-between gap-2 text-xs">
+                          <div className="min-w-0">
+                            <p className="font-medium text-slate-800 truncate">{act.label}</p>
+                            <p className="text-[11px] text-slate-500 truncate">
+                              {fmtDateTime(act.ts)}
+                              {act.meta ? ` · ${act.meta}` : ''}
+                            </p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+
+                {/* Lifecycle + GST */}
+                <CustomerGstPanel customerId={customer.id} customerName={customer.name} onChanged={onProfileMutated} />
+
+                {canWrite && (
+                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-500">Account lifecycle</span>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      icon="inventory_2"
+                      onClick={() => onArchiveCustomer?.(customerSummary || customer)}
+                    >
+                      {statusMeta.key === 'active' ? 'Deactivate / Archive' : 'Reactivate / Lifecycle'}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeTab === 'locations' && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-semibold text-slate-800">Service Locations ({addresses.length})</h3>
+                  {canWrite && (
+                    <Button size="sm" icon="add_location_alt" onClick={openAddLocation}>
+                      Add Location
+                    </Button>
+                  )}
+                </div>
+                {addresses.length === 0 ? (
+                  <p className="text-xs text-slate-500">No service locations saved.</p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {addresses.map((loc) => {
+                      const lines = formatStructuredAddressLines(loc);
+                      const linkedVehicles = vehicles.filter((v) => String(v.location_id) === String(loc.id));
+                      return (
+                        <div key={loc.id} className="rounded-lg border border-slate-200 p-3 space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-xs font-bold text-slate-900">{lines.header || loc.label || 'Location'}</span>
+                              {loc.is_primary && <StatusBadge label="Primary" tone="success" dot />}
+                            </div>
+                            <div className="flex items-center gap-1">
+                              {canWrite && !loc.is_primary && (
+                                <Button size="sm" variant="ghost" onClick={() => handleSetPrimaryLocation(loc)}>
+                                  Set Primary
+                                </Button>
+                              )}
+                              {canWrite && (
+                                <Button size="sm" variant="secondary" icon="edit" onClick={() => openEditLocation(loc)}>
+                                  Edit
+                                </Button>
+                              )}
+                              {canDeleteAsset && !loc.is_primary && (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  icon="delete"
+                                  onClick={() => setDeleteConfirm({ open: true, kind: 'location', item: loc, deleting: false, error: '' })}
+                                />
+                              )}
+                            </div>
+                          </div>
+                          {lines.primaryLine && <p className="text-xs text-slate-800">{lines.primaryLine}</p>}
+                          {lines.areaLine && <p className="text-[11px] text-slate-600">{lines.areaLine}</p>}
+                          {linkedVehicles.length > 0 && (
+                            <p className="text-[11px] text-blue-700 font-medium">
+                              Vehicles here: {linkedVehicles.map((v) => v.registration_no).join(', ')}
+                            </p>
+                          )}
+                          {(loc.gate_entry_instructions || loc.parking_details) && (
+                            <p className="text-[11px] text-slate-500">
+                              {[
+                                loc.gate_entry_instructions ? `Entry: ${loc.gate_entry_instructions}` : null,
+                                loc.parking_details ? `Parking: ${loc.parking_details}` : null,
+                              ].filter(Boolean).join(' · ')}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeTab === 'plans' && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold text-slate-800">Active Plans &amp; Credits</h3>
+                  {canBook && (
+                    <Button size="sm" variant="primary" icon="add_card" onClick={() => setPlanModalOpen(true)}>
+                      Update Plan
+                    </Button>
+                  )}
+                </div>
+                {entitlementData.loading ? (
+                  <p className="text-xs text-slate-500">Loading plans...</p>
+                ) : groupedPackages.length === 0 && activeContracts.length === 0 ? (
+                  <p className="text-xs text-slate-500 rounded-lg border border-dashed border-slate-200 p-3">
+                    No packages or active contracts issued for this customer.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {groupedPackages.map((pkg) => (
+                      <div key={pkg.key} className="rounded-lg border border-slate-200 overflow-hidden bg-white">
+                        <div className="bg-slate-50 border-b border-slate-200 px-3 py-2 flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-slate-900 truncate">{pkg.packageName}</span>
+                          <StatusBadge label={pkg.overallStatus} tone={statusToneFor(pkg.overallStatus)} />
+                        </div>
+                        <div className="divide-y divide-slate-100">
+                          {pkg.items.map((ea) => {
+                            const meta = getEntitlementKindMeta(ea);
+                            const remaining = Number(ea.remaining_qty || 0);
+                            const validToYmd = toIstYmd(ea.valid_to || ea.valid_until);
+                            const isExpired = Boolean(validToYmd && todayIst > validToYmd);
+                            const canAssign = meta.isOneTimeConsumable && canBook && String(ea.status || '').toLowerCase() === 'active' && remaining > 0 && !isExpired;
+                            return (
+                              <div key={ea.id} className="px-3 py-2.5 flex items-center justify-between gap-2 text-xs">
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-slate-900 truncate">{meta.headLabel}</p>
+                                  <p className="text-[11px] text-slate-600 tabular-nums">
+                                    {Number(ea.consumed_qty || 0)} / {Number(ea.purchased_qty || 0)} used · {remaining} left
+                                  </p>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  {canAssign && (
+                                    <Button size="sm" variant="primary" onClick={() => setAssignEntModal({ open: true, account: ea })}>
+                                      Assign
+                                    </Button>
+                                  )}
+                                  <Button size="sm" variant="ghost" onClick={() => openEntitlementLedger(ea)}>
+                                    Ledger
+                                  </Button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeTab === 'history' && (
+              <div className="space-y-4 text-xs">
+                <section className="space-y-2">
+                  <h3 className="font-semibold text-slate-800">Bookings ({bookings.length})</h3>
+                  {bookings.length === 0 ? (
+                    <p className="text-slate-500">No bookings recorded.</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {bookings.map((b) => (
+                        <div key={b.id} className="rounded-lg border border-slate-200 p-2.5 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="font-semibold text-slate-900 truncate">{b.package_name || b.service_type || b.booking_mode || 'Booking'}</p>
+                            <p className="text-[11px] text-slate-500">
+                              {fmtDate(b.start_date || b.booking_date || b.created_at)}
+                              {b.registration_no ? ` · ${b.registration_no}` : ''}
+                            </p>
+                          </div>
+                          <StatusBadge label={b.status || 'active'} tone={statusToneFor(b.status)} />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+                <section className="space-y-2">
+                  <h3 className="font-semibold text-slate-800">Service Visits ({serviceJobs.length})</h3>
+                  {serviceJobs.length === 0 ? (
+                    <p className="text-slate-500">No service visits logged.</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {serviceJobs.map((j) => {
+                        const st = normalizeServiceOutcome(j.status);
+                        return (
+                          <div key={j.id} className="rounded-lg border border-slate-200 p-2.5 flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="font-semibold text-slate-900 truncate">{j.service_name_snapshot || j.service_name || j.service_type || 'Service Visit'}</p>
+                              <p className="text-[11px] text-slate-500">
+                                {fmtDate(j.scheduled_date || j.created_at)}
+                                {j.assigned_staff_name || j.staff_name ? ` · ${j.assigned_staff_name || j.staff_name}` : ''}
+                              </p>
+                            </div>
+                            <StatusBadge label={st.label} tone={st.tone} />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              </div>
+            )}
+
+            {activeTab === 'financial' && canViewFinance && (
+              <div className="space-y-3 text-xs">
+                {financeData.loading ? (
+                  <p className="text-slate-500">Loading financial summary...</p>
+                ) : financeData.error ? (
+                  <p className="text-rose-700">{financeData.error}</p>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-2.5">
+                        <p className="text-[10px] font-medium text-emerald-800">Confirmed Payments</p>
+                        <p className="text-base font-bold text-emerald-900 tabular-nums">{fmtMoney(financeData.summary?.confirmedPaymentsTotal)}</p>
+                      </div>
+                      <div className="rounded-lg border border-rose-200 bg-rose-50/50 p-2.5">
+                        <p className="text-[10px] font-medium text-rose-800">Outstanding</p>
+                        <p className="text-base font-bold text-rose-900 tabular-nums">{fmtMoney(financeData.summary?.totalOutstanding)}</p>
+                      </div>
+                    </div>
+                    <Button size="sm" variant="secondary" icon="account_balance_wallet" onClick={() => navigate('/finance')}>
+                      Open Finance Console
+                    </Button>
+                  </>
+                )}
+              </div>
+            )}
+
+            {activeTab === 'audit' && (
+              <div className="space-y-2 text-xs">
+                {auditData.loading ? (
+                  <p className="text-slate-500">Loading audit events...</p>
+                ) : auditData.logs.length === 0 ? (
+                  <p className="text-slate-500">No audit events recorded.</p>
+                ) : (
+                  auditData.logs.map((log, idx) => (
+                    <div key={log.id || idx} className="rounded-lg border border-slate-200 p-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-900">{formatActivityLabel(log.action)}</span>
+                        <span className="text-[11px] text-slate-500">{fmtDateTime(log.changed_at || log.created_at)}</span>
+                      </div>
+                      {log.changed_by && <p className="text-[11px] text-slate-500 mt-0.5">By: {log.changed_by}</p>}
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Quick Modals */}
+      <QuickAddVehicleModal
+        open={vehModal.open}
+        customer={customer}
+        addresses={addresses}
+        editingVehicle={vehModal.editing}
+        onClose={() => setVehModal({ open: false, editing: null })}
+        onSaved={async (_veh, wasEdit) => {
+          setVehModal({ open: false, editing: null });
+          toast.success(wasEdit ? 'Vehicle updated' : 'Vehicle registered');
+          setAuditData((p) => ({ ...p, loaded: false }));
+          await loadProfile();
+          onProfileMutated?.();
+        }}
+      />
+
+      <QuickLogServiceModal
+        open={logModalOpen}
+        customer={customer}
+        serviceJobs={serviceJobs}
+        onClose={() => setLogModalOpen(false)}
+        onAssignNewJob={() => onAssignJob?.(customerSummary || customer)}
+        onLogged={async () => {
+          setLogModalOpen(false);
+          toast.success('Service outcome recorded');
+          setAuditData((p) => ({ ...p, loaded: false }));
+          await loadProfile();
+          onProfileMutated?.();
+        }}
+      />
+
+      <QuickUpdatePlanModal
+        open={planModalOpen}
+        customer={customer}
+        bookings={bookings}
+        contracts={contracts}
+        onClose={() => setPlanModalOpen(false)}
+        onStartNewPackage={() => onAssignJob?.(customerSummary || customer, 'package')}
+        onOpenContracts={canViewContracts ? () => navigate('/contracts') : null}
+      />
+
+      {/* Location Modal */}
+      <Dialog
+        open={locModal.open}
+        onClose={() => !locModal.saving && setLocModal((p) => ({ ...p, open: false }))}
+        title={locModal.editing ? 'Edit Service Location' : 'Add Service Location'}
+        size="lg"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setLocModal((p) => ({ ...p, open: false }))} disabled={locModal.saving}>Cancel</Button>
+            <Button type="submit" form="panel-location-form" loading={locModal.saving}>Save Location</Button>
+          </>
+        }
+      >
+        <form id="panel-location-form" onSubmit={handleSaveLocation} className="space-y-3" noValidate>
+          {locModal.error && <p role="alert" className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-2.5">{locModal.error}</p>}
+          <CustomerAddressForm
+            value={locModal.draft}
+            onChange={(nextDraft) => setLocModal((p) => ({ ...p, draft: nextDraft }))}
+            errors={validateAddressDraft(locModal.draft)}
+            showErrors={locModal.showErrors}
+            disabled={locModal.saving}
+          />
+          <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer pt-1">
+            <input
+              type="checkbox"
+              checked={locModal.draft.isPrimary}
+              onChange={(e) => setLocModal((p) => ({ ...p, draft: { ...p.draft, isPrimary: e.target.checked } }))}
+            />
+            <span>Set as Primary Location</span>
+          </label>
+        </form>
+      </Dialog>
+
+      {/* Solar Modal */}
+      <Dialog
+        open={solarModal.open}
+        onClose={() => !solarModal.saving && setSolarModal((p) => ({ ...p, open: false }))}
+        title={solarModal.editing ? 'Edit Solar Installation' : 'Add Solar Installation'}
+        size="md"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setSolarModal((p) => ({ ...p, open: false }))} disabled={solarModal.saving}>Cancel</Button>
+            <Button type="submit" form="panel-solar-form" loading={solarModal.saving}>Save Solar Site</Button>
+          </>
+        }
+      >
+        <form id="panel-solar-form" onSubmit={handleSaveSolar} className="space-y-3">
+          {solarModal.error && <p role="alert" className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-2.5">{solarModal.error}</p>}
+          <div className="space-y-1">
+            <label className="block text-xs font-medium text-slate-700">Service Location</label>
+            <select
+              required
+              value={solarModal.locationId}
+              onChange={(e) => setSolarModal((p) => ({ ...p, locationId: e.target.value }))}
+              className="w-full h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900"
+            >
+              <option value="">Select Location</option>
+              {addresses.map((loc) => (
+                <option key={loc.id} value={loc.id}>
+                  {loc.label || 'Location'} — {loc.address_text}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label className="block text-xs font-medium text-slate-700">Panel Count</label>
+              <input
+                type="number"
+                min="1"
+                required
+                value={solarModal.panelCount}
+                onChange={(e) => setSolarModal((p) => ({ ...p, panelCount: e.target.value }))}
+                className="w-full h-9 rounded-lg border border-slate-300 px-2.5 text-xs text-slate-900"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="block text-xs font-medium text-slate-700">Capacity (kW)</label>
+              <input
+                type="number"
+                step="0.1"
+                min="0.1"
+                value={solarModal.kwLoad}
+                onChange={(e) => setSolarModal((p) => ({ ...p, kwLoad: e.target.value }))}
+                className="w-full h-9 rounded-lg border border-slate-300 px-2.5 text-xs text-slate-900"
+              />
+            </div>
+          </div>
+          <Textarea
+            label="Site Access / Notes (optional)"
+            rows={2}
+            value={solarModal.notes}
+            onChange={(e) => setSolarModal((p) => ({ ...p, notes: e.target.value }))}
+          />
+        </form>
+      </Dialog>
+
+      {/* Delete Confirm */}
+      <Dialog
+        open={deleteConfirm.open}
+        onClose={() => !deleteConfirm.deleting && setDeleteConfirm((p) => ({ ...p, open: false }))}
+        title="Confirm Removal"
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setDeleteConfirm((p) => ({ ...p, open: false }))} disabled={deleteConfirm.deleting}>Cancel</Button>
+            <Button variant="danger" loading={deleteConfirm.deleting} onClick={handleConfirmDelete}>Remove</Button>
+          </>
+        }
+      >
+        <div className="space-y-2 text-xs text-slate-700">
+          <p>Are you sure you want to remove this {deleteConfirm.kind}? Active bookings or linked contracts block unsafe removal.</p>
+          {deleteConfirm.error && <p role="alert" className="text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-2">{deleteConfirm.error}</p>}
+        </div>
+      </Dialog>
+
+      {/* Assign Entitlement */}
+      <EntitlementAssignDialog
+        open={assignEntModal.open}
+        customerId={customerId}
+        customerName={customer.name || customerSummary?.customerName || ''}
+        account={assignEntModal.account}
+        addresses={addresses}
+        vehicles={vehicles}
+        solars={solars}
+        onClose={() => setAssignEntModal({ open: false, account: null })}
+        onAssigned={async () => {
+          setAuditData((p) => ({ ...p, loaded: false }));
+          await Promise.all([refreshEntitlements(), loadProfile()]);
+          onProfileMutated?.();
+        }}
+      />
+
+      {/* Ledger Modal */}
+      <Dialog
+        open={ledgerModal.open}
+        onClose={() => setLedgerModal({ open: false, account: null, loading: false, entries: [], error: '' })}
+        title="Entitlement Ledger"
+        size="lg"
+        footer={<Button variant="secondary" onClick={() => setLedgerModal({ open: false, account: null, loading: false, entries: [], error: '' })}>Close</Button>}
+      >
+        {ledgerModal.loading ? (
+          <p className="text-xs text-slate-500">Loading ledger events...</p>
+        ) : ledgerModal.entries.length === 0 ? (
+          <p className="text-xs text-slate-500">No ledger events recorded.</p>
+        ) : (
+          <div className="space-y-2 text-xs">
+            {ledgerModal.entries.map((entry) => (
+              <div key={entry.id} className="rounded-lg border border-slate-200 p-2.5 flex items-center justify-between">
+                <div>
+                  <p className="font-semibold text-slate-900">{formatActivityLabel(entry.event_type)} ({entry.quantity})</p>
+                  <p className="text-slate-500">{entry.reason || entry.actor || 'System'} · {fmtDateTime(entry.created_at)}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Dialog>
+    </div>
+  );
+}

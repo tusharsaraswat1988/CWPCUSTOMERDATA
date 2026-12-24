@@ -7,6 +7,7 @@ export function DataTable({
   columns = [],
   rows = [],
   keyField = 'id',
+  selectedRowKey = null,
   loading = false,
   error = null,
   onRetry,
@@ -15,14 +16,21 @@ export function DataTable({
   pageSize = 20,
   hidePagination = false,
   onRowClick,
+  externalSortKey = null,
+  externalSortDir = null,
+  onSortChange = null,
   ariaLabel = 'Data table',
 }) {
-  const [sortKey, setSortKey] = useState(null);
-  const [sortDir, setSortDir] = useState('asc');
+  const [internalSortKey, setInternalSortKey] = useState(null);
+  const [internalSortDir, setInternalSortDir] = useState('asc');
   const [page, setPage] = useState(1);
 
+  const isExternalSort = typeof onSortChange === 'function';
+  const sortKey = isExternalSort ? externalSortKey : internalSortKey;
+  const sortDir = isExternalSort ? (externalSortDir || 'asc') : internalSortDir;
+
   const sortedRows = useMemo(() => {
-    if (!sortKey) return rows;
+    if (isExternalSort || !sortKey) return rows;
     const col = columns.find((c) => c.key === sortKey);
     const getVal = col?.sortValue || ((r) => r[sortKey]);
     return [...rows].sort((a, b) => {
@@ -38,7 +46,7 @@ export function DataTable({
         ? String(va).localeCompare(String(vb))
         : String(vb).localeCompare(String(va));
     });
-  }, [rows, columns, sortKey, sortDir]);
+  }, [rows, columns, sortKey, sortDir, isExternalSort]);
 
   const effectivePageSize = hidePagination ? Math.max(1, sortedRows.length) : pageSize;
   const totalPages = hidePagination ? 1 : Math.max(1, Math.ceil(sortedRows.length / effectivePageSize));
@@ -50,11 +58,16 @@ export function DataTable({
   }, [sortedRows, safePage, effectivePageSize, hidePagination]);
 
   function toggleSort(key) {
-    if (sortKey === key) {
-      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    if (isExternalSort) {
+      const nextDir = sortKey === key && sortDir === 'asc' ? 'desc' : 'asc';
+      onSortChange(key, nextDir);
+      return;
+    }
+    if (internalSortKey === key) {
+      setInternalSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
     } else {
-      setSortKey(key);
-      setSortDir('asc');
+      setInternalSortKey(key);
+      setInternalSortDir('asc');
     }
     setPage(1);
   }
@@ -112,19 +125,31 @@ export function DataTable({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {pageRows.map((row, idx) => (
-              <tr
-                key={typeof keyField === 'function' ? keyField(row, idx) : (row[keyField] ?? idx)}
-                onClick={onRowClick ? () => onRowClick(row) : undefined}
-                className={onRowClick ? 'hover:bg-slate-50 cursor-pointer transition-colors' : 'hover:bg-slate-50/60'}
-              >
-                {columns.map((col) => (
-                  <td key={col.key} className={`px-3 py-2 align-middle ${col.cellClassName || ''}`}>
-                    {col.render ? col.render(row) : (row[col.key] ?? '—')}
-                  </td>
-                ))}
-              </tr>
-            ))}
+            {pageRows.map((row, idx) => {
+              const rowKey = typeof keyField === 'function' ? keyField(row, idx) : (row[keyField] ?? idx);
+              const isSelected = selectedRowKey !== null && selectedRowKey !== undefined && String(rowKey) === String(selectedRowKey);
+              return (
+                <tr
+                  key={rowKey}
+                  data-selected={isSelected ? 'true' : undefined}
+                  aria-selected={isSelected ? 'true' : undefined}
+                  onClick={onRowClick ? () => onRowClick(row) : undefined}
+                  className={
+                    isSelected
+                      ? 'bg-blue-50/80 hover:bg-blue-50 cursor-pointer transition-colors ring-1 ring-inset ring-blue-200'
+                      : onRowClick
+                        ? 'hover:bg-slate-50 cursor-pointer transition-colors'
+                        : 'hover:bg-slate-50/60'
+                  }
+                >
+                  {columns.map((col) => (
+                    <td key={col.key} className={`px-3 py-2 align-middle ${col.cellClassName || ''}`}>
+                      {col.render ? col.render(row) : (row[col.key] ?? '—')}
+                    </td>
+                  ))}
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>

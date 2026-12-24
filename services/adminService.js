@@ -797,6 +797,34 @@ async function hydrateCustomerRows(customers, { category = null, staffId = null 
       solarCount: solars.length,
       activeBookingsCount: subs.filter(s => s.status === 'active').length,
       activeContractsCount: activeContractsByCust.get(String(c.id)) || 0,
+      routeId: activeSub?.route_id || null,
+      locality: primaryLoc?.locality || '',
+      nextServiceDate: (() => {
+        const todayIso = new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+        const upcoming = jobs
+          .filter(j => ['pending', 'requested', 'booked', 'assigned', 'scheduled', 'enrolled', 'in_progress'].includes(String(j.status || '').toLowerCase()) && j.scheduled_date)
+          .map(j => ({
+            dateStr: String(j.scheduled_date).slice(0, 10),
+            raw: j.scheduled_date,
+            time: j.scheduled_time || null,
+            status: j.status
+          }))
+          .filter(j => j.dateStr >= todayIso)
+          .sort((a, b) => a.dateStr.localeCompare(b.dateStr));
+        return upcoming[0]?.raw || null;
+      })(),
+      nextServiceTime: (() => {
+        const todayIso = new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+        const upcoming = jobs
+          .filter(j => ['pending', 'requested', 'booked', 'assigned', 'scheduled', 'enrolled', 'in_progress'].includes(String(j.status || '').toLowerCase()) && j.scheduled_date)
+          .map(j => ({
+            dateStr: String(j.scheduled_date).slice(0, 10),
+            time: j.scheduled_time || null
+          }))
+          .filter(j => j.dateStr >= todayIso)
+          .sort((a, b) => a.dateStr.localeCompare(b.dateStr));
+        return upcoming[0]?.time || null;
+      })(),
       lastServiceDate: (() => {
         const completedJob = jobs.find(j => ['completed', 'verified'].includes(String(j.status || '').toLowerCase()));
         const dt = completedJob ? (completedJob.verified_at || completedJob.completed_at || completedJob.scheduled_date || completedJob.created_at) : null;
@@ -841,6 +869,10 @@ async function listCustomersPaginated({
   businessUnitId = null,
   cityId = null,
   relationship = 'all',
+  serviceCategory = 'all',
+  routeId = null,
+  staffAssignment = 'all',
+  seaterType = 'all',
   sortBy = 'created_at',
   sortDir = 'desc',
   scope = null,
@@ -849,6 +881,7 @@ async function listCustomersPaginated({
   const safePage = Math.max(1, Number(page) || 1);
   const safeLimit = Math.min(200, Math.max(1, Number(limit) || 50));
   const offset = (safePage - 1) * safeLimit;
+  const todayIst = new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
   const conditions = ['c.deleted_at IS NULL', 'c.is_lead = FALSE'];
   const params = [];
@@ -865,7 +898,7 @@ async function listCustomersPaginated({
         return {
           customers: [],
           pagination: { page: safePage, limit: safeLimit, total: 0, totalPages: 0, hasNext: false, hasPrev: safePage > 1 },
-          summary: includeSummary ? { total: 0, activeCount: 0, totalAssets: 0, activeContracts: 0 } : undefined
+          summary: includeSummary ? { total: 0, activeCount: 0, inactiveCount: 0, upcomingServiceCount: 0, totalAssets: 0, activeContracts: 0 } : undefined
         };
       }
       params.push(cityList);
@@ -887,6 +920,14 @@ async function listCustomersPaginated({
     conditions.push('c.is_active = TRUE');
   } else if (normStatus === 'inactive') {
     conditions.push('c.is_active = FALSE');
+  } else if (normStatus === 'upcoming_service') {
+    params.push(todayIst);
+    conditions.push(`EXISTS (
+      SELECT 1 FROM public.service_jobs sj
+      WHERE sj.customer_id = c.id
+        AND sj.status IN ('pending', 'requested', 'booked', 'assigned', 'scheduled', 'enrolled', 'in_progress')
+        AND sj.scheduled_date >= $${params.length}::date
+    )`);
   }
 
   const normRel = String(relationship || 'all').toLowerCase();
@@ -901,6 +942,92 @@ async function listCustomersPaginated({
     conditions.push(`NOT EXISTS (SELECT 1 FROM public.bookings bk WHERE bk.customer_id = c.id AND bk.status = 'active')`);
   }
 
+  const normCat = String(serviceCategory || 'all').toLowerCase().trim();
+  if (normCat === 'dcc') {
+    conditions.push(`EXISTS (
+      SELECT 1 FROM public.bookings bk
+      LEFT JOIN public.services svc ON svc.id = bk.service_id
+      LEFT JOIN public.packages pk ON pk.id = bk.package_id
+      WHERE bk.customer_id = c.id AND bk.status = 'active'
+        AND bk.asset_type = 'vehicle'
+        AND (svc.category = 'dcc' OR pk.name ILIKE '%DCC%' OR pk.name ILIKE '%Daily Car Cleaning%' OR (bk.service_id IS NULL AND bk.package_id IS NULL AND bk.frequency IN ('daily', 'alternate')))
+    )`);
+  } else if (normCat === 'solar') {
+    conditions.push(`(
+      EXISTS (SELECT 1 FROM public.solar_installations si WHERE si.customer_id = c.id AND si.deleted_at IS NULL)
+      OR EXISTS (SELECT 1 FROM public.bookings bk WHERE bk.customer_id = c.id AND bk.status = 'active' AND bk.asset_type = 'solar')
+    )`);
+  } else if (normCat === 'car_wash' || normCat === 'detailing') {
+    params.push(normCat);
+    const catIdx = params.length;
+    conditions.push(`(
+      EXISTS (
+        SELECT 1 FROM public.bookings bk
+        LEFT JOIN public.services svc ON svc.id = bk.service_id
+        WHERE bk.customer_id = c.id AND bk.status = 'active' AND LOWER(COALESCE(svc.category, '')) = $${catIdx}
+      )
+      OR EXISTS (
+        SELECT 1 FROM public.service_jobs sj
+        WHERE sj.customer_id = c.id AND sj.status NOT IN ('cancelled') AND LOWER(COALESCE(sj.service_category, '')) = $${catIdx}
+      )
+    )`);
+  }
+
+  if (routeId) {
+    params.push(String(routeId));
+    const rIdx = params.length;
+    conditions.push(`EXISTS (
+      SELECT 1 FROM public.route_stops rs
+      JOIN public.routes r ON r.id = rs.route_id AND r.is_active = TRUE
+      WHERE rs.is_active = TRUE
+        AND r.id::text = $${rIdx}
+        AND (
+          rs.booking_id IN (SELECT bk.id FROM public.bookings bk WHERE bk.customer_id = c.id AND bk.status = 'active')
+          OR rs.vehicle_id IN (SELECT v.id FROM public.vehicles v WHERE v.customer_id = c.id AND v.deleted_at IS NULL)
+        )
+    )`);
+  }
+
+  const normStaff = String(staffAssignment || 'all').toLowerCase();
+  if (normStaff === 'assigned') {
+    conditions.push(`(
+      EXISTS (SELECT 1 FROM public.bookings bk WHERE bk.customer_id = c.id AND bk.status = 'active' AND bk.assigned_dcc_staff_id IS NOT NULL)
+      OR EXISTS (
+        SELECT 1 FROM public.route_stops rs
+        JOIN public.routes r ON r.id = rs.route_id AND r.is_active = TRUE
+        WHERE rs.is_active = TRUE AND r.staff_id IS NOT NULL
+          AND rs.vehicle_id IN (SELECT v.id FROM public.vehicles v WHERE v.customer_id = c.id AND v.deleted_at IS NULL)
+      )
+      OR EXISTS (
+        SELECT 1 FROM public.service_jobs sj
+        WHERE sj.customer_id = c.id AND sj.status IN ('pending', 'requested', 'booked', 'assigned', 'scheduled', 'in_progress') AND sj.assigned_staff_id IS NOT NULL
+      )
+    )`);
+  } else if (normStaff === 'unassigned') {
+    conditions.push(`NOT (
+      EXISTS (SELECT 1 FROM public.bookings bk WHERE bk.customer_id = c.id AND bk.status = 'active' AND bk.assigned_dcc_staff_id IS NOT NULL)
+      OR EXISTS (
+        SELECT 1 FROM public.route_stops rs
+        JOIN public.routes r ON r.id = rs.route_id AND r.is_active = TRUE
+        WHERE rs.is_active = TRUE AND r.staff_id IS NOT NULL
+          AND rs.vehicle_id IN (SELECT v.id FROM public.vehicles v WHERE v.customer_id = c.id AND v.deleted_at IS NULL)
+      )
+      OR EXISTS (
+        SELECT 1 FROM public.service_jobs sj
+        WHERE sj.customer_id = c.id AND sj.status IN ('pending', 'requested', 'booked', 'assigned', 'scheduled', 'in_progress') AND sj.assigned_staff_id IS NOT NULL
+      )
+    )`);
+  }
+
+  const normSeater = String(seaterType || 'all').toLowerCase();
+  if (normSeater === '5_seater' || normSeater === '5_plus_seater') {
+    params.push(normSeater);
+    conditions.push(`EXISTS (
+      SELECT 1 FROM public.vehicles v
+      WHERE v.customer_id = c.id AND v.deleted_at IS NULL AND v.seater_type = $${params.length}
+    )`);
+  }
+
   const cleanSearch = String(search || '').trim();
   if (cleanSearch) {
     params.push(`%${cleanSearch.toLowerCase()}%`);
@@ -908,6 +1035,7 @@ async function listCustomersPaginated({
     conditions.push(`(
       LOWER(COALESCE(c.name, '')) LIKE $${pIdx} OR
       COALESCE(c.phone, '') LIKE $${pIdx} OR
+      COALESCE(c.alt_phone, '') LIKE $${pIdx} OR
       LOWER(COALESCE(c.customer_code, '')) LIKE $${pIdx} OR
       LOWER(COALESCE(c.name_hi, '')) LIKE $${pIdx} OR
       LOWER(COALESCE(c.email, '')) LIKE $${pIdx} OR
@@ -915,7 +1043,26 @@ async function listCustomersPaginated({
       EXISTS (
         SELECT 1 FROM public.vehicles v
         WHERE v.customer_id = c.id AND v.deleted_at IS NULL
-          AND LOWER(COALESCE(v.registration_no, '')) LIKE $${pIdx}
+          AND (LOWER(COALESCE(v.registration_no, '')) LIKE $${pIdx} OR LOWER(COALESCE(v.car_model, '')) LIKE $${pIdx})
+      ) OR
+      EXISTS (
+        SELECT 1 FROM public.service_locations loc
+        WHERE loc.customer_id = c.id AND loc.deleted_at IS NULL
+          AND (LOWER(COALESCE(loc.address_text, '')) LIKE $${pIdx} OR LOWER(COALESCE(loc.locality, '')) LIKE $${pIdx})
+      ) OR
+      EXISTS (
+        SELECT 1 FROM public.bookings bk
+        LEFT JOIN public.staff st ON st.id = bk.assigned_dcc_staff_id
+        WHERE bk.customer_id = c.id AND bk.status = 'active'
+          AND LOWER(COALESCE(st.name, '')) LIKE $${pIdx}
+      ) OR
+      EXISTS (
+        SELECT 1 FROM public.route_stops rs
+        JOIN public.routes r ON r.id = rs.route_id AND r.is_active = TRUE
+        LEFT JOIN public.staff rst ON rst.id = r.staff_id
+        WHERE rs.is_active = TRUE
+          AND rs.vehicle_id IN (SELECT v.id FROM public.vehicles v WHERE v.customer_id = c.id AND v.deleted_at IS NULL)
+          AND (LOWER(COALESCE(r.name, '')) LIKE $${pIdx} OR LOWER(COALESCE(rst.name, '')) LIKE $${pIdx})
       )
     )`);
   }
@@ -925,6 +1072,8 @@ async function listCustomersPaginated({
     created_at: `c.created_at ${dir}, c.id DESC`,
     updated_at: `c.updated_at ${dir} NULLS LAST, c.id DESC`,
     name: `LOWER(COALESCE(c.name, '')) ${dir}, c.id DESC`,
+    phone: `COALESCE(c.phone, '') ${dir}, c.id DESC`,
+    status: `c.is_active ${dir}, LOWER(COALESCE(c.name, '')) ASC, c.id DESC`,
     customer_code: `LOWER(COALESCE(c.customer_code, '')) ${dir}, c.id DESC`
   };
   const orderBySql = orderMap[sortBy] || orderMap.created_at;
@@ -942,6 +1091,10 @@ async function listCustomersPaginated({
     LIMIT $${limitIdx} OFFSET $${offsetIdx}
   `;
 
+  // KPI strip counts use scope/BU/city filters so clicking a status KPI preserves truthful totals
+  const summaryParams = [...params, todayIst];
+  const todaySummaryIdx = summaryParams.length;
+
   const [dataRes, summaryRes] = await Promise.all([
     db.query(dataSql, queryParams),
     includeSummary
@@ -949,6 +1102,15 @@ async function listCustomersPaginated({
           `SELECT
              COUNT(*)::int AS total,
              COUNT(*) FILTER (WHERE c.is_active = TRUE)::int AS active_count,
+             COUNT(*) FILTER (WHERE c.is_active = FALSE)::int AS inactive_count,
+             COUNT(*) FILTER (
+               WHERE EXISTS (
+                 SELECT 1 FROM public.service_jobs sj
+                 WHERE sj.customer_id = c.id
+                   AND sj.status IN ('pending', 'requested', 'booked', 'assigned', 'scheduled', 'enrolled', 'in_progress')
+                   AND sj.scheduled_date >= $${todaySummaryIdx}::date
+               )
+             )::int AS upcoming_service_count,
              (
                COALESCE((SELECT COUNT(*)::int FROM public.vehicles v WHERE v.customer_id = ANY(ARRAY_AGG(c.id)) AND v.deleted_at IS NULL), 0) +
                COALESCE((SELECT COUNT(*)::int FROM public.solar_installations si WHERE si.customer_id = ANY(ARRAY_AGG(c.id)) AND si.deleted_at IS NULL), 0)
@@ -956,7 +1118,7 @@ async function listCustomersPaginated({
              COALESCE((SELECT COUNT(DISTINCT ct.customer_id)::int FROM public.contracts ct WHERE ct.customer_id = ANY(ARRAY_AGG(c.id)) AND ct.status = 'active'), 0)::int AS active_contracts
            FROM public.customers c
            ${whereClause}`,
-          params
+          summaryParams
         ).catch(() => null)
       : Promise.resolve(null)
   ]);
@@ -981,6 +1143,8 @@ async function listCustomersPaginated({
     ? {
         total: Number(summaryRes.rows[0].total || 0),
         activeCount: Number(summaryRes.rows[0].active_count || 0),
+        inactiveCount: Number(summaryRes.rows[0].inactive_count || 0),
+        upcomingServiceCount: Number(summaryRes.rows[0].upcoming_service_count || 0),
         totalAssets: Number(summaryRes.rows[0].total_assets || 0),
         activeContracts: Number(summaryRes.rows[0].active_contracts || 0)
       }

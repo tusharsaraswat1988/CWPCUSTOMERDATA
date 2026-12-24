@@ -270,7 +270,7 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
 
     const sortBy = (urlObj.searchParams.get('sortBy') || 'created_at').trim();
     const sortDir = (urlObj.searchParams.get('sortDir') || 'desc').trim().toLowerCase();
-    const allowedSortBy = new Set(['created_at', 'updated_at', 'name', 'customer_code']);
+    const allowedSortBy = new Set(['created_at', 'updated_at', 'name', 'phone', 'status', 'customer_code']);
     if (!allowedSortBy.has(sortBy)) {
       return sendError(res, 'Invalid sortBy parameter', 400, 'INVALID_SORT');
     }
@@ -281,6 +281,10 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
     const search = (urlObj.searchParams.get('search') || '').trim();
     const status = (urlObj.searchParams.get('status') || 'all').trim();
     const relationship = (urlObj.searchParams.get('relationship') || 'all').trim();
+    const serviceCategory = (urlObj.searchParams.get('serviceCategory') || 'all').trim();
+    const routeId = urlObj.searchParams.get('routeId') || null;
+    const staffAssignment = (urlObj.searchParams.get('staffAssignment') || 'all').trim();
+    const seaterType = (urlObj.searchParams.get('seaterType') || 'all').trim();
     const includeSummary = urlObj.searchParams.get('includeSummary') !== 'false';
 
     if (typeof adminService.listCustomersPaginated === 'function') {
@@ -292,6 +296,10 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
         businessUnitId: buFilter,
         cityId: cityFilter,
         relationship,
+        serviceCategory,
+        routeId,
+        staffAssignment,
+        seaterType,
         sortBy,
         sortDir,
         scope,

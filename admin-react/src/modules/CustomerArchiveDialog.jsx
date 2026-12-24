@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Button, Dialog, StatusBadge, Textarea } from '../components/ui';
 import { restRequest } from '../lib/apiClient';
+import { formatDisplayCustomerCode } from '../lib/customerDisplay';
 
 export function CustomerArchiveDialog({
   open,
@@ -74,7 +75,7 @@ export function CustomerArchiveDialog({
       open={open}
       onClose={() => !submitting && onClose()}
       title="Customer Lifecycle & Archive"
-      subtitle={`${customer.customerName || customer.name} (${customer.customerCode || customer.id})`}
+      subtitle={`${customer.customerName || customer.name}${formatDisplayCustomerCode(customer.customerCode, customer.customerNumber || customer.phone) ? ` (${formatDisplayCustomerCode(customer.customerCode, customer.customerNumber || customer.phone)})` : ''}`}
       size="md"
       footer={
         <>
