@@ -1022,8 +1022,12 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
             [st.id, startStr, endStr]
           ),
           client.query(
-            `SELECT weekly_off_days FROM public.staff_weekly_off_schedules
-             WHERE staff_id = $1 AND effective_from <= $2::date AND (effective_to IS NULL OR effective_to >= $3::date)`,
+            `SELECT w.weekly_off_days, w.effective_from, w.effective_to,
+                    sd.start_time AS shift_start_time, sd.end_time AS shift_end_time
+             FROM public.staff_weekly_off_schedules w
+             LEFT JOIN public.shift_definitions sd ON sd.id = w.shift_id
+             WHERE w.staff_id = $1 AND w.effective_from <= $2::date AND (w.effective_to IS NULL OR w.effective_to >= $3::date)
+             ORDER BY w.effective_from DESC`,
             [st.id, endStr, startStr]
           ).catch(() => ({ rows: [] })),
           client.query(
@@ -1118,11 +1122,22 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
             (lv) => dStr >= toYmd(lv.start_date) && dStr <= toYmd(lv.end_date)
           ) || null;
           const trainingDay = trainingByDate.get(dStr) || null;
+          const effectiveSchedule = woRes.rows.find((w) => {
+            const ef = w.effective_from ? toYmd(w.effective_from) : null;
+            const et = w.effective_to ? toYmd(w.effective_to) : null;
+            return (!ef || ef <= dStr) && (!et || et >= dStr);
+          }) || null;
+          const resolvedShiftStart = (effectiveSchedule && effectiveSchedule.shift_start_time)
+            ? String(effectiveSchedule.shift_start_time).slice(0, 5)
+            : st.shift_start_time;
+          const resolvedShiftEnd = (effectiveSchedule && effectiveSchedule.shift_end_time)
+            ? String(effectiveSchedule.shift_end_time).slice(0, 5)
+            : st.shift_end_time;
           const cls = classifyAttendanceDay({
             dateStr: dStr,
             punches: logsByDate.get(dStr) || [],
-            shiftStart: st.shift_start_time,
-            shiftEnd: st.shift_end_time,
+            shiftStart: resolvedShiftStart,
+            shiftEnd: resolvedShiftEnd,
             policy,
             isWeeklyOff,
             approvedLeave,

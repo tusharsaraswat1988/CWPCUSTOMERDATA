@@ -42,6 +42,7 @@ export const ContractsPage = lazyWithRetry(() => import('../modules/ContractsPag
 export const StaffPage = lazyWithRetry(() => import('../modules/StaffPage'));
 export const StaffTrackingPage = lazyWithRetry(() => import('../modules/StaffTrackingPage'));
 export const FinancePage = lazyWithRetry(() => import('../modules/FinancePage'));
+export const RecordPaymentPage = lazyWithRetry(() => import('../modules/RecordPaymentPage'));
 export const PayrollPage = lazyWithRetry(() => import('../modules/PayrollPage'));
 export const SecuritySettingsPage = lazyWithRetry(() => import('../modules/SecuritySettingsPage'));
 
@@ -224,11 +225,21 @@ export const ROUTE_REGISTRY = [
     component: PricingPackagesPage,
   },
   {
+    id: 'record-payment',
+    path: '/record-payment',
+    group: 'Finance & Reporting',
+    title: 'Record Payment',
+    subtitle: 'Fast cashier entry for Cash, UPI, Bank Transfer & Staff Collections',
+    icon: 'payments',
+    permission: 'finance.payment.record',
+    component: RecordPaymentPage,
+  },
+  {
     id: 'finance',
     path: '/finance',
     group: 'Finance & Reporting',
     title: 'Finance & Billing',
-    subtitle: 'Payments, verification queue, GST invoices, receivables & reconciliation',
+    subtitle: 'Verification queue, payments ledger, bills, documents & reconciliation',
     icon: 'receipt_long',
     permission: [
       'finance.ar.view',

@@ -281,16 +281,38 @@ export function StaffKycDocumentsTab({
                   ) : null}
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5 flex-wrap">
                   {hasFile ? (
-                    <a
-                      href={`/api/admin/staff-kyc/${encodeURIComponent(staffRef)}/${slot.key}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 font-medium hover:bg-slate-100"
-                    >
-                      View Private File
-                    </a>
+                    <>
+                      <a
+                        href={`/api/admin/staff-kyc/${encodeURIComponent(staffRef)}/${slot.key}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 font-medium hover:bg-slate-100"
+                      >
+                        View
+                      </a>
+                      <a
+                        href={`/api/admin/staff-kyc/${encodeURIComponent(staffRef)}/${slot.key}?download=1`}
+                        className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 font-medium hover:bg-slate-100"
+                      >
+                        Download
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const w = window.open(
+                            `/api/admin/staff-kyc/${encodeURIComponent(staffRef)}/${slot.key}`,
+                            '_blank',
+                            'noopener,noreferrer'
+                          );
+                          if (w) w.addEventListener('load', () => w.print(), { once: true });
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 font-medium hover:bg-slate-100 cursor-pointer"
+                      >
+                        Print
+                      </button>
+                    </>
                   ) : null}
                   {canManageStaff ? (
                     <Button

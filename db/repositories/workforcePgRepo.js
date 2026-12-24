@@ -2362,6 +2362,367 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
     return res.rows;
   }
 
+  async function getStaffMonthlyAttendanceReport({ staffId, month, scope = null } = {}, client = null) {
+    const runner = client || db;
+    await assertReady(runner);
+    const { classifyAttendanceDay, parseTimeToMinutes } = require('../../services/attendanceDayClassifier');
+    const staffRow = await fetchStaffByIdOrCode(staffId, runner);
+    if (!staffRow) throw createWorkforceError('Staff member not found', 404, 'STAFF_NOT_FOUND');
+    const staff = normalizeStaffRow(staffRow);
+    if (scope) {
+      if (scope.role === 'cleaner') {
+        if (String(scope.staffId || scope.actorId || '') !== String(staff.id) &&
+            String(scope.staffId || '').toUpperCase() !== String(staff.staffCode || '').toUpperCase()) {
+          throw createWorkforceError('Cleaners can only view their own attendance report', 403, 'SELF_SCOPE_DENIED');
+        }
+      } else {
+        orgScopeService.assertPermission(scope, 'workforce.staff.read');
+        if (staff.businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, staff.businessUnitId);
+        if (scope.role === 'city_manager' && staff.cityId) orgScopeService.assertCityAccess(scope, staff.cityId, staff.businessUnitId);
+        if (scope.role === 'supervisor' && staff.zoneId) orgScopeService.assertZoneAccess(scope, staff.zoneId, { targetCityId: staff.cityId || null, targetBusinessUnitId: staff.businessUnitId || null });
+      }
+    }
+
+    const todayIst = operationalCalendarService.formatIstDate();
+    const targetMonth = /^\d{4}-\d{2}$/.test(String(month || '')) ? String(month) : todayIst.slice(0, 7);
+    const [yr, mo] = targetMonth.split('-').map(Number);
+    const daysInMonth = new Date(Date.UTC(yr, mo, 0)).getUTCDate();
+    const startStr = `${targetMonth}-01`;
+    const endStr = `${targetMonth}-${String(daysInMonth).padStart(2, '0')}`;
+
+    const [logsRes, woRes, woSubRes, leaveRes, trainRes, closureRes, ovrRes] = await Promise.all([
+      runner.query(
+        `SELECT l.*, sd.name AS shift_name, sd.start_time AS shift_start_time, sd.end_time AS shift_end_time
+         FROM public.staff_attendance_logs l
+         LEFT JOIN public.shift_definitions sd ON sd.id = l.shift_id
+         WHERE l.staff_id = $1::uuid AND l.attendance_date >= $2::date AND l.attendance_date <= $3::date`,
+        [staff.id, startStr, endStr]
+      ),
+      runner.query(
+        `SELECT w.*, sd.name AS shift_name, sd.start_time AS shift_start_time, sd.end_time AS shift_end_time,
+                sd.grace_late_minutes, sd.early_departure_minutes
+         FROM public.staff_weekly_off_schedules w
+         LEFT JOIN public.shift_definitions sd ON sd.id = w.shift_id
+         WHERE w.staff_id = $1::uuid
+           AND w.effective_from <= $2::date
+           AND (w.effective_to IS NULL OR w.effective_to >= $3::date)
+         ORDER BY w.effective_from DESC`,
+        [staff.id, endStr, startStr]
+      ).catch(() => ({ rows: [] })),
+      runner.query(
+        `SELECT original_off_date, substitute_off_date, reason, authorized_by
+         FROM public.staff_weekly_off_substitutions
+         WHERE staff_id = $1::uuid
+           AND ((original_off_date >= $2::date AND original_off_date <= $3::date)
+             OR (substitute_off_date >= $2::date AND substitute_off_date <= $3::date))`,
+        [staff.id, startStr, endStr]
+      ).catch(() => ({ rows: [] })),
+      runner.query(
+        `SELECT lr.id, lr.start_date, lr.end_date, lr.leave_type_code, lr.reason, COALESCE(lt.is_paid, FALSE) AS is_paid
+         FROM public.leave_requests lr
+         LEFT JOIN public.leave_types lt ON lt.code = lr.leave_type_code
+         WHERE lr.staff_id = $1::uuid AND lr.status = 'approved'
+           AND lr.start_date <= $3::date AND lr.end_date >= $2::date`,
+        [staff.id, startStr, endStr]
+      ).catch(() => ({ rows: [] })),
+      runner.query(
+        `SELECT ts.training_date, ts.title, ts.pay_treatment, ta.attendance_status
+         FROM public.training_attendance ta
+         JOIN public.training_sessions ts ON ts.id = ta.training_session_id
+         WHERE ta.staff_id = $1::uuid AND ta.attendance_status = 'attended'
+           AND ts.training_date >= $2::date AND ts.training_date <= $3::date`,
+        [staff.id, startStr, endStr]
+      ).catch(() => ({ rows: [] })),
+      runner.query(
+        `SELECT start_date, end_date, closure_name, reason, closure_type, is_special_working_day, closure_policy
+         FROM public.operational_closures
+         WHERE status = 'active'
+           AND start_date <= $2::date AND end_date >= $1::date
+           AND (business_unit_id IS NULL OR business_unit_id = $3::uuid)
+           AND (city_id IS NULL OR city_id = $4::uuid)
+           AND (zone_id IS NULL OR zone_id = $5::uuid)`,
+        [startStr, endStr, staff.businessUnitId || null, staff.cityId || null, staff.zoneId || null]
+      ).catch(() => ({ rows: [] })),
+      runner.query(
+        `SELECT attendance_date, day_status, reason
+         FROM public.staff_attendance_day_overrides
+         WHERE staff_id = $1::uuid AND attendance_date >= $2::date AND attendance_date <= $3::date`,
+        [staff.id, startStr, endStr]
+      ).catch(() => ({ rows: [] })),
+    ]);
+
+    const logByDate = new Map();
+    for (const row of logsRes.rows) {
+      logByDate.set(formatPgDateOnly(row.attendance_date), row);
+    }
+    const subOutMap = new Map();
+    const subInMap = new Map();
+    for (const s of woSubRes.rows) {
+      const orig = formatPgDateOnly(s.original_off_date);
+      const sub = formatPgDateOnly(s.substitute_off_date);
+      subOutMap.set(orig, { substituteOffDate: sub, reason: s.reason, authorizedBy: s.authorized_by });
+      subInMap.set(sub, { originalOffDate: orig, reason: s.reason, authorizedBy: s.authorized_by });
+    }
+    const trainingByDate = new Map(trainRes.rows.map((t) => [formatPgDateOnly(t.training_date), t]));
+    const overrideByDate = new Map(ovrRes.rows.map((o) => [formatPgDateOnly(o.attendance_date), o]));
+
+    const dayNames = { sunday: 0, sun: 0, monday: 1, mon: 1, tuesday: 2, tue: 2, wednesday: 3, wed: 3, thursday: 4, thu: 4, friday: 5, fri: 5, saturday: 6, sat: 6 };
+    const fallbackDow = staffRow.weekly_off ? dayNames[String(staffRow.weekly_off).trim().toLowerCase()] : undefined;
+
+    const summary = {
+      month: targetMonth,
+      totalDays: daysInMonth,
+      present: 0,
+      absent: 0,
+      paidLeave: 0,
+      unpaidLeave: 0,
+      weeklyOff: 0,
+      weeklyOffSubstitutions: 0,
+      holiday: 0,
+      training: 0,
+      missingPunch: 0,
+      pendingVerification: 0,
+      rejected: 0,
+      remainingDays: 0,
+      lateCount: 0,
+      lateMinutesTotal: 0,
+      onTimeCheckIns: 0,
+      onTimeCheckOuts: 0,
+      earlyCheckOuts: 0,
+      earlyMinutesTotal: 0,
+      rawWorkedHoursTotal: 0,
+      payrollEligibleHoursTotal: 0,
+      informationalExtraMinutesTotal: 0,
+      shiftNotConfiguredDays: 0,
+      unsupportedOvernightDays: 0,
+    };
+
+    const days = [];
+    for (let d = 1; d <= daysInMonth; d++) {
+      const dateStr = `${targetMonth}-${String(d).padStart(2, '0')}`;
+      const isFuture = dateStr > todayIst;
+      const dow = operationalCalendarService.getDayOfWeekIst(dateStr);
+      const sched = woRes.rows.find((w) => {
+        const ef = formatPgDateOnly(w.effective_from);
+        const et = w.effective_to ? formatPgDateOnly(w.effective_to) : null;
+        return (!ef || ef <= dateStr) && (!et || et >= dateStr);
+      }) || null;
+
+      const shiftStart = (sched && sched.shift_start_time)
+        ? String(sched.shift_start_time).slice(0, 5)
+        : (staffRow.shift_start_time ? String(staffRow.shift_start_time).slice(0, 5) : null);
+      const shiftEnd = (sched && sched.shift_end_time)
+        ? String(sched.shift_end_time).slice(0, 5)
+        : (staffRow.shift_end_time ? String(staffRow.shift_end_time).slice(0, 5) : null);
+      const shiftSource = (sched && sched.shift_start_time && sched.shift_end_time)
+        ? 'shift_definition'
+        : (staffRow.shift_start_time && staffRow.shift_end_time ? 'staff_profile_fallback' : 'unconfigured');
+
+      const sMin = parseTimeToMinutes(shiftStart);
+      const eMin = parseTimeToMinutes(shiftEnd);
+      const isUnsupportedOvernight = sMin !== null && eMin !== null && eMin <= sMin;
+
+      const subOut = subOutMap.get(dateStr) || null;
+      const subIn = subInMap.get(dateStr) || null;
+      let isRecurringOff = false;
+      if (sched && Array.isArray(sched.weekly_off_days) && sched.weekly_off_days.length > 0) {
+        isRecurringOff = sched.weekly_off_days.map(Number).includes(dow);
+      } else if (fallbackDow !== undefined && fallbackDow === dow) {
+        isRecurringOff = true;
+      }
+      const isWeeklyOff = subIn ? true : (subOut ? false : isRecurringOff);
+      if (subIn || subOut) summary.weeklyOffSubstitutions += 1;
+
+      const approvedLeave = leaveRes.rows.find(
+        (lv) => dateStr >= formatPgDateOnly(lv.start_date) && dateStr <= formatPgDateOnly(lv.end_date)
+      ) || null;
+      const trainingDay = trainingByDate.get(dateStr) || null;
+      const closure = closureRes.rows.find((c) => {
+        const cs = formatPgDateOnly(c.start_date);
+        const ce = formatPgDateOnly(c.end_date) || cs;
+        return !c.is_special_working_day && (c.closure_type || 'full_day') === 'full_day' && dateStr >= cs && dateStr <= ce;
+      }) || null;
+
+      const rawLog = logByDate.get(dateStr) || null;
+      const punches = rawLog ? [{
+        check_in_at: rawLog.checkin_at,
+        check_out_at: rawLog.checkout_at,
+        status: rawLog.status,
+        verification_status: rawLog.verification_status,
+        admin_note: rawLog.admin_note,
+      }] : [];
+
+      let category = 'remaining';
+      let colorTone = 'neutral';
+      let label = 'Remaining';
+      let payrollStatus = null;
+      let payrollEligibleMinutes = null;
+      let rawWorkedHours = rawLog ? Number(rawLog.worked_hours || 0) : 0;
+      let informationalExtraMinutes = rawLog ? Number(rawLog.overtime_minutes || 0) : 0;
+
+      if (closure) {
+        category = 'holiday';
+        colorTone = 'slate';
+        label = closure.closure_name || closure.reason || 'Holiday / Closure';
+        summary.holiday += 1;
+      } else if (isWeeklyOff) {
+        category = 'weekly_off';
+        colorTone = 'slate';
+        label = subIn ? 'Weekly Off (Substituted)' : 'Weekly Off';
+        summary.weeklyOff += 1;
+      } else if (approvedLeave) {
+        const isPaid = Boolean(approvedLeave.is_paid);
+        category = isPaid ? 'paid_leave' : 'unpaid_leave';
+        colorTone = 'blue';
+        label = isPaid ? `Paid Leave (${approvedLeave.leave_type_code})` : `Unpaid Leave (${approvedLeave.leave_type_code})`;
+        if (isPaid) summary.paidLeave += 1;
+        else summary.unpaidLeave += 1;
+      } else if (trainingDay) {
+        category = 'training';
+        colorTone = 'blue';
+        label = trainingDay.title ? `Training: ${trainingDay.title}` : 'Training';
+        summary.training += 1;
+      } else if (isFuture && !rawLog) {
+        category = 'remaining';
+        colorTone = 'neutral';
+        label = 'Remaining';
+        summary.remainingDays += 1;
+      } else {
+        const cls = classifyAttendanceDay({
+          dateStr,
+          punches,
+          shiftStart: isUnsupportedOvernight ? null : shiftStart,
+          shiftEnd: isUnsupportedOvernight ? null : shiftEnd,
+          isWeeklyOff: false,
+          approvedLeave: null,
+          trainingDay: null,
+          adminOverride: overrideByDate.get(dateStr) || null,
+        });
+        payrollStatus = cls.dayStatus;
+        payrollEligibleMinutes = cls.workedMinutes;
+        if (typeof cls.workedMinutes === 'number' && cls.workedMinutes > 0) {
+          summary.payrollEligibleHoursTotal = Math.round((summary.payrollEligibleHoursTotal + cls.workedMinutes / 60) * 100) / 100;
+        }
+
+        if (isUnsupportedOvernight) {
+          category = 'unsupported_overnight';
+          colorTone = 'orange';
+          label = 'Overnight Shift (Unsupported)';
+          summary.unsupportedOvernightDays += 1;
+        } else if (cls.dayStatus === 'rejected') {
+          category = 'rejected';
+          colorTone = 'red';
+          label = 'Rejected';
+          summary.rejected += 1;
+        } else if (cls.dayStatus === 'incomplete') {
+          category = 'missing_punch';
+          colorTone = 'orange';
+          label = 'Missing Punch';
+          summary.missingPunch += 1;
+        } else if (cls.dayStatus === 'unverified') {
+          category = 'pending_verification';
+          colorTone = 'orange';
+          label = 'Pending Verification';
+          summary.pendingVerification += 1;
+        } else if (cls.dayStatus === 'shift not configured') {
+          category = 'shift_unconfigured';
+          colorTone = 'orange';
+          label = 'Shift Not Configured';
+          summary.shiftNotConfiguredDays += 1;
+        } else if (cls.dayStatus === 'absent' || !rawLog) {
+          category = 'absent';
+          colorTone = 'red';
+          label = 'Absent';
+          summary.absent += 1;
+        } else if (cls.dayStatus === 'half') {
+          category = 'present';
+          colorTone = 'orange';
+          label = 'Half Day';
+          summary.present += 1;
+        } else {
+          category = 'present';
+          colorTone = rawLog?.is_late || rawLog?.is_early_departure ? 'orange' : 'green';
+          label = rawLog?.is_late ? 'Present (Late)' : 'Present';
+          summary.present += 1;
+        }
+      }
+
+      if (rawLog) {
+        if (rawLog.checkin_at) {
+          if (rawLog.is_late) {
+            summary.lateCount += 1;
+            summary.lateMinutesTotal += Number(rawLog.late_minutes || 0);
+          } else {
+            summary.onTimeCheckIns += 1;
+          }
+        }
+        if (rawLog.checkout_at) {
+          if (rawLog.is_early_departure) {
+            summary.earlyCheckOuts += 1;
+            summary.earlyMinutesTotal += Number(rawLog.early_departure_minutes || 0);
+          } else {
+            summary.onTimeCheckOuts += 1;
+          }
+        }
+        summary.rawWorkedHoursTotal = Math.round((summary.rawWorkedHoursTotal + rawWorkedHours) * 100) / 100;
+        summary.informationalExtraMinutesTotal += informationalExtraMinutes;
+      }
+
+      days.push({
+        date: dateStr,
+        dayOfWeek: dow,
+        isFuture,
+        category,
+        colorTone,
+        label,
+        payrollStatus,
+        shiftName: sched?.shift_name || null,
+        shiftStart,
+        shiftEnd,
+        shiftSource,
+        isUnsupportedOvernight,
+        isSubstitutedToWorkingDay: Boolean(subOut),
+        isSubstitutedToWeeklyOff: Boolean(subIn),
+        substitution: subOut || subIn || null,
+        closurePolicy: closure?.closure_policy || null,
+        checkinAt: rawLog?.checkin_at || null,
+        checkoutAt: rawLog?.checkout_at || null,
+        checkinPhotoUrl: rawLog?.checkin_photo_url || null,
+        checkoutPhotoUrl: rawLog?.checkout_photo_url || null,
+        checkinGeofenceStatus: rawLog?.checkin_geofence_status || null,
+        checkoutGeofenceStatus: rawLog?.checkout_geofence_status || null,
+        lateMinutes: Number(rawLog?.late_minutes || 0),
+        isLate: Boolean(rawLog?.is_late),
+        earlyDepartureMinutes: Number(rawLog?.early_departure_minutes || 0),
+        isEarlyDeparture: Boolean(rawLog?.is_early_departure),
+        rawWorkedHours,
+        payrollEligibleMinutes,
+        informationalExtraMinutes,
+        verificationStatus: rawLog?.verification_status || null,
+        verifiedBy: rawLog?.verified_by || null,
+        verifiedAt: rawLog?.verified_at || null,
+        adminNote: rawLog?.admin_note || null,
+      });
+    }
+
+    return {
+      staff: {
+        id: staff.id,
+        staffCode: staff.staffCode,
+        fullName: staff.fullName,
+        designationCode: staff.designationCode,
+      },
+      month: targetMonth,
+      todayIst,
+      summary,
+      days,
+      notes: {
+        extraTimePolicy: 'Informational only (non-payable per OD-ATT-OT)',
+        holidayPayPolicy: 'Distinct holiday classification; no invented payable treatment (OD-ATT-HOLIDAY)',
+      },
+    };
+  }
+
   return {
     checkReadiness,
     assertReady,
@@ -2378,6 +2739,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
     checkIn,
     checkOut,
     listAttendance,
+    getStaffMonthlyAttendanceReport,
     listShifts,
     createShift,
     verifyAttendance,

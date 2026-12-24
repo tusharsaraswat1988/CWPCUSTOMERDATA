@@ -373,7 +373,9 @@ export default function StaffFormDialog({
       footer={
         <div className="w-full flex items-center justify-between gap-3">
           <div className="text-xs text-slate-500">
-            {dirty ? 'Unsaved changes' : 'All changes synced'}
+            {isEdit
+              ? (dirty ? 'Unsaved changes' : 'All changes saved')
+              : (dirty ? 'Draft — not yet created' : 'Fill required details to onboard')}
           </div>
           <div className="flex items-center gap-2">
             <Button variant="ghost" onClick={handleSafeClose} disabled={saveMutation.isPending}>
@@ -381,7 +383,7 @@ export default function StaffFormDialog({
             </Button>
             {!isEdit && section !== 'review' ? (
               <Button
-                variant="secondary"
+                variant="primary"
                 onClick={() => {
                   const idx = sectionTabs.findIndex((t) => t.id === section);
                   if (idx >= 0 && idx < sectionTabs.length - 1) {
@@ -391,14 +393,15 @@ export default function StaffFormDialog({
               >
                 Next Section
               </Button>
-            ) : null}
-            <Button
-              type="button"
-              loading={saveMutation.isPending}
-              onClick={handleSubmit}
-            >
-              {isEdit ? 'Save Changes' : 'Create Staff Member'}
-            </Button>
+            ) : (
+              <Button
+                type="button"
+                loading={saveMutation.isPending}
+                onClick={handleSubmit}
+              >
+                {isEdit ? 'Save Changes' : 'Create Staff Member'}
+              </Button>
+            )}
           </div>
         </div>
       }
@@ -661,10 +664,10 @@ export default function StaffFormDialog({
             <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 space-y-3">
               <div>
                 <div className="text-xs font-semibold uppercase tracking-wide text-slate-700">
-                  Private KYC Documents (Optional)
+                  Private KYC Documents (Optional — Not an Onboarding Blocker)
                 </div>
                 <div className="text-[11px] text-slate-500">
-                  Stored privately and never exposed via public URLs. Allowed formats: JPEG, PNG, WEBP, PDF (max 5 MB).
+                  You may skip this and upload documents later from Staff Profile → Documents. Stored privately (never public URLs). JPEG, PNG, WEBP, PDF (max 5 MB).
                 </div>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

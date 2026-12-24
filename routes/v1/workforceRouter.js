@@ -819,6 +819,24 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     orgScopeService.assertPermission(scope, 'staff.manage');
     const body = await readJsonBody(req, 25 * 1024 * 1024);
     const staffData = body.staffData || body;
+    if (usePg && !scope.isSuperadmin) {
+      const targetId = staffData.id || staffData.staffCode || null;
+      if (targetId) {
+        const stRes = await db.query(
+          'SELECT business_unit_id, city_id, zone_id FROM public.staff WHERE id::text = $1 OR UPPER(staff_code) = UPPER($1) LIMIT 1',
+          [String(targetId)]
+        );
+        const st = stRes.rows[0];
+        if (st) {
+          if (st.business_unit_id) orgScopeService.assertBusinessUnitAccess(scope, st.business_unit_id);
+          if (scope.role === 'city_manager' && st.city_id) orgScopeService.assertCityAccess(scope, st.city_id, st.business_unit_id || null);
+          if (scope.role === 'supervisor' && st.zone_id) orgScopeService.assertZoneAccess(scope, st.zone_id, { targetCityId: st.city_id || null, targetBusinessUnitId: st.business_unit_id || null });
+        }
+      }
+      if (staffData.businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, staffData.businessUnitId);
+      if (scope.role === 'city_manager' && staffData.cityId) orgScopeService.assertCityAccess(scope, staffData.cityId, staffData.businessUnitId || null);
+      if (scope.role === 'supervisor' && staffData.zoneId) orgScopeService.assertZoneAccess(scope, staffData.zoneId, { targetCityId: staffData.cityId || null, targetBusinessUnitId: staffData.businessUnitId || null });
+    }
     const adminService = deps.adminService || require('../../services/adminService');
     const result = await adminService.saveStaffMember(staffData, {
       adminId: scope.actorId || null,
@@ -874,6 +892,14 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
       return sendError(res, result?.error || 'Failed to unlock staff.', result?.statusCode || 400, 'UNLOCK_FAILED');
     }
     return sendSuccess(res, result);
+  }
+
+  if (method === 'GET' && subPath.startsWith('/staff/') && subPath.endsWith('/attendance-monthly')) {
+    const staffId = decodeURIComponent(subPath.slice('/staff/'.length, -'/attendance-monthly'.length));
+    const month = query ? query.get('month') : null;
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
+    const report = await wfPg.getStaffMonthlyAttendanceReport({ staffId, month, scope });
+    return sendSuccess(res, { ...report, persistenceMode: 'postgresql' });
   }
 
   if (method === 'GET' && subPath.startsWith('/staff/') && subPath.endsWith('/history')) {
@@ -1281,9 +1307,11 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     if (!body.staffId || !Array.isArray(body.weeklyOffDays) || !body.effectiveFrom) {
       return sendError(res, 'staffId, weeklyOffDays[], and effectiveFrom are required', 400, 'VALIDATION_ERROR');
     }
-    const stRes = await db.query(`SELECT id, business_unit_id FROM public.staff WHERE id = $1 LIMIT 1`, [body.staffId]);
+    const stRes = await db.query(`SELECT id, business_unit_id, city_id, zone_id FROM public.staff WHERE id = $1 LIMIT 1`, [body.staffId]);
     if (!stRes.rows[0]) return sendError(res, 'Staff not found', 404, 'NOT_FOUND');
     if (stRes.rows[0].business_unit_id) orgScopeService.assertBusinessUnitAccess(scope, stRes.rows[0].business_unit_id);
+    if (scope.role === 'city_manager') orgScopeService.assertCityAccess(scope, stRes.rows[0].city_id, stRes.rows[0].business_unit_id || null);
+    if (scope.role === 'supervisor') orgScopeService.assertZoneAccess(scope, stRes.rows[0].zone_id, { targetCityId: stRes.rows[0].city_id || null, targetBusinessUnitId: stRes.rows[0].business_unit_id || null });
 
     const ins = await db.query(
       `INSERT INTO public.staff_weekly_off_schedules (
@@ -1432,9 +1460,12 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     if (!body.staffId || !body.attendanceStatus) {
       return sendError(res, 'staffId and attendanceStatus are required', 400, 'VALIDATION_ERROR');
     }
-    const tsRes = await db.query('SELECT business_unit_id FROM public.training_sessions WHERE id = $1 LIMIT 1', [sessionId]);
+    const tsRes = await db.query('SELECT business_unit_id, city_id FROM public.training_sessions WHERE id = $1 LIMIT 1', [sessionId]);
     if (!tsRes.rows[0]) return sendError(res, 'Training session not found', 404, 'NOT_FOUND');
     orgScopeService.assertBusinessUnitAccess(scope, tsRes.rows[0].business_unit_id);
+    if (scope.role === 'city_manager' && tsRes.rows[0].city_id) {
+      orgScopeService.assertCityAccess(scope, tsRes.rows[0].city_id, tsRes.rows[0].business_unit_id);
+    }
     const ins = await db.query(
       `INSERT INTO public.training_attendance (
          training_session_id, staff_id, attendance_status, marked_by, marked_at

@@ -17,7 +17,7 @@ import {
   StatusBadge,
 } from '../components/ui';
 
-function attendanceTone(status) {
+export function attendanceTone(status) {
   const s = String(status || '').toLowerCase();
   if (s === 'present' || s === 'verified') return 'success';
   if (s === 'late' || s === 'half_day' || s === 'pending' || s === 'exception' || s === 'overridden') return 'warning';

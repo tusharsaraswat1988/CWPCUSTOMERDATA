@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useSearch } from 'wouter';
+import { useLocation, useSearch } from 'wouter';
 import { parseDrillDownSearch } from '../lib/drillDown';
 import {
   restRequest,
@@ -105,11 +105,12 @@ export default function FinancePage() {
   const canApproveRefund = hasPermission('finance.refund.approve');
   const canManageGst = hasPermission('finance.gst.policy.manage');
 
+  const [, setLocation] = useLocation();
   const wouterSearch = useSearch();
   const urlParams = useMemo(() => parseDrillDownSearch(wouterSearch), [wouterSearch]);
 
   const normalizeTab = (t) => {
-    if (!t) return 'ledger';
+    if (!t || t === 'record') return 'ledger';
     if (t === 'invoices') return 'billing';
     return t;
   };
@@ -119,15 +120,18 @@ export default function FinancePage() {
   const [verificationFilter, setVerificationFilter] = useState('all');
   const [search, setSearch] = useState(urlParams.search || '');
   const [invoiceSearch, setInvoiceSearch] = useState('');
-  const [recordSearchPrefill, setRecordSearchPrefill] = useState(urlParams.search || '');
 
   useEffect(() => {
+    if (urlParams.tab === 'record') {
+      const qs = urlParams.search ? `?search=${encodeURIComponent(urlParams.search)}` : '';
+      setLocation(`/record-payment${qs}`, { replace: true });
+      return;
+    }
     if (urlParams.tab) setActiveTab(normalizeTab(urlParams.tab));
     if (urlParams.search !== undefined) {
       setSearch(urlParams.search);
-      setRecordSearchPrefill(urlParams.search);
     }
-  }, [urlParams.tab, urlParams.search]);
+  }, [urlParams.tab, urlParams.search, setLocation]);
   const [selectedPaymentId, setSelectedPaymentId] = useState(null);
 
   // Manual payment form state (no payment gateway)
@@ -912,21 +916,16 @@ export default function FinancePage() {
   }, [invoicesQuery.data, invoiceSearch]);
 
   const openCollectPaymentForInvoice = (inv) => {
-    setSelectedRecordCustomer({
-      id: inv.customer_id,
-      name: inv.customer_name || 'Customer',
-      phone: inv.customer_phone || '',
-      business_unit_id: inv.business_unit_id || '',
-    });
-    setRecordForm((prev) => ({
-      ...prev,
-      customerId: inv.customer_id ? String(inv.customer_id) : '',
-      bookingId: inv.booking_id ? String(inv.booking_id) : '',
-      businessUnitId: inv.business_unit_id || prev.businessUnitId,
-      amount: Number(inv.outstanding_balance || 0) > 0 ? String(inv.outstanding_balance) : String(inv.total_amount || ''),
-      notes: inv.invoice_number ? `Payment against ${inv.invoice_number}` : prev.notes,
-    }));
-    setActiveTab('record');
+    const qs = new URLSearchParams();
+    if (inv.customer_id) qs.set('customerId', String(inv.customer_id));
+    if (inv.customer_name) qs.set('customerName', String(inv.customer_name));
+    if (inv.customer_phone) qs.set('customerPhone', String(inv.customer_phone));
+    if (inv.business_unit_id) qs.set('buId', String(inv.business_unit_id));
+    if (inv.booking_id) qs.set('bookingId', String(inv.booking_id));
+    const dueAmt = Number(inv.outstanding_balance || 0) > 0 ? inv.outstanding_balance : inv.total_amount;
+    if (dueAmt) qs.set('amount', String(dueAmt));
+    if (inv.invoice_number) qs.set('invoiceNumber', String(inv.invoice_number));
+    setLocation(`/record-payment?${qs.toString()}`);
   };
 
   const activePayment = detailQuery.data?.payment || null;
@@ -995,7 +994,6 @@ export default function FinancePage() {
         tabs={[
           { id: 'ledger', label: 'Payments', badge: payments.length },
           { id: 'verification', label: 'Verify Queue', badge: pendingQueue.length || null },
-          { id: 'record', label: 'Record Payment' },
           { id: 'billing', label: 'Bills & Contracts' },
           { id: 'documents', label: 'Documents' },
           { id: 'credits', label: 'Credits & Refunds' },
@@ -1057,9 +1055,7 @@ export default function FinancePage() {
                         size="sm"
                         variant="primary"
                         onClick={() => {
-                          setSelectedRecordCustomer(null);
-                          setRecordSearchPrefill(search.trim());
-                          setActiveTab('record');
+                          setLocation(`/record-payment?search=${encodeURIComponent(search.trim())}`);
                         }}
                       >
                         Record Payment
@@ -1206,276 +1202,6 @@ export default function FinancePage() {
             emptyTitle="Verification queue is clear — no pending payments."
             keyField="id"
           />
-        </Card>
-      ) : null}
-
-      {activeTab === 'record' ? (
-        <Card
-          title="Record Manual Payment"
-          subtitle="Record Cash, UPI, or Bank Transfer payments received from customers."
-        >
-          {!canRecordPayment ? (
-            <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-sm text-amber-900">
-              Restricted: Your role does not have permission to record payments.
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <CustomerSearchSelector
-                label="Customer"
-                initialQuery={recordSearchPrefill}
-                selectedCustomerId={recordForm.customerId}
-                selectedCustomer={selectedRecordCustomer}
-                businessUnitId={businessUnitId}
-                onSelect={(cust) => {
-                  setSelectedRecordCustomer(cust);
-                  setRecordForm((prev) => ({
-                    ...prev,
-                    customerId: cust ? String(cust.id) : '',
-                    bookingId: '',
-                    businessUnitId: cust ? (prev.businessUnitId || cust.business_unit_id || cust.businessUnitId || '') : prev.businessUnitId,
-                  }));
-                }}
-              />
-              <div className="md:col-span-2">
-                {recordForm.customerId ? (
-                  <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs">
-                    {selectedCustomerDuesQuery.isFetching ? (
-                      <span className="text-amber-800">Checking customer due amount...</span>
-                    ) : dueItems.length === 0 ? (
-                      <span className="text-emerald-700 font-medium">No pending due amount for this customer.</span>
-                    ) : (
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between">
-                          <span className="font-semibold text-amber-900">
-                            Total Pending Due: {formatCurrency(totalCustomerDue)} ({dueItems.length} item{dueItems.length > 1 ? 's' : ''})
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setRecordForm((prev) => ({
-                              ...prev,
-                              amount: String(totalCustomerDue),
-                              bookingId: dueItems.length === 1 ? dueItems[0].bookingId : '',
-                            }))}
-                            className="text-blue-700 hover:underline font-medium"
-                          >
-                            Use Total Due ({formatCurrency(totalCustomerDue)})
-                          </button>
-                        </div>
-                        <div className="space-y-1">
-                          {dueItems.map((item) => {
-                            const dueDate = formatIstDateDisplay(item.dueDate, { compact: true });
-                            const isSelectedBooking = item.bookingId && String(recordForm.bookingId) === String(item.bookingId);
-                            return (
-                              <div key={`${item.kind}-${item.id}`} className={`flex items-center justify-between gap-2 rounded-lg bg-white/80 border px-2.5 py-1.5 ${isSelectedBooking ? 'border-blue-500 ring-1 ring-blue-500' : 'border-amber-200/80'}`}>
-                                <div className="text-slate-700">
-                                  <span className="font-medium text-slate-900">{item.label}</span>
-                                  <span className="ml-2 text-slate-500">Due Date: {dueDate}</span>
-                                  {isSelectedBooking ? <span className="ml-2 text-blue-700 font-medium">· Will auto-settle on save</span> : null}
-                                </div>
-                                <div className="flex items-center gap-2">
-                                  <span className="font-semibold text-amber-900 tabular-nums">{formatCurrency(item.dueAmount)}</span>
-                                  <button
-                                    type="button"
-                                    onClick={() => setRecordForm((prev) => ({ ...prev, bookingId: item.bookingId || '', amount: String(item.dueAmount) }))}
-                                    className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-900 hover:bg-amber-200"
-                                  >
-                                    {item.bookingId ? 'Fill & Link' : 'Fill Amount'}
-                                  </button>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                ) : null}
-              </div>
-              <DatePicker
-                label="Payment Date (IST)"
-                value={recordForm.paymentDate}
-                clearable={false}
-                onChange={(val) => setRecordForm({ ...recordForm, paymentDate: val })}
-              />
-              <Select
-                label="Business Unit"
-                value={recordForm.businessUnitId}
-                onChange={(e) => {
-                  const nextBu = e.target.value;
-                  setRecordForm((prev) => {
-                    const stillValid = !prev.receivingAccountId || receivingAccounts.some(
-                      (a) =>
-                        String(a.id) === String(prev.receivingAccountId) &&
-                        a.is_active !== false &&
-                        a.isActive !== false &&
-                        (!nextBu || String(a.business_unit_id || a.businessUnitId) === String(nextBu))
-                    );
-                    return {
-                      ...prev,
-                      businessUnitId: nextBu,
-                      receivingAccountId: stillValid ? prev.receivingAccountId : '',
-                    };
-                  });
-                }}
-                options={[
-                  { value: '', label: 'Select Business Unit...' },
-                  ...businessUnits.map((bu) => ({ value: bu.id, label: bu.name || bu.code || bu.id })),
-                ]}
-              />
-              <Input
-                label="Amount (INR)"
-                type="number"
-                min="1"
-                step="0.01"
-                value={recordForm.amount}
-                onChange={(e) => setRecordForm({ ...recordForm, amount: e.target.value })}
-              />
-              <div className="md:col-span-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs font-semibold text-slate-700 mr-1">Received By:</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setReceivedBy('office');
-                      setRecordForm((p) => ({ ...p, collectedByStaffId: '', staffCollectionChannel: 'cash' }));
-                    }}
-                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
-                      receivedBy === 'office'
-                        ? 'border-blue-600 bg-blue-600 text-white'
-                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    Office / Direct
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setReceivedBy('staff')}
-                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
-                      receivedBy === 'staff'
-                        ? 'border-amber-600 bg-amber-600 text-white'
-                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    Field Staff (Cash / Staff Acct)
-                  </button>
-                </div>
-              </div>
-              {receivedBy === 'staff' ? (
-                <>
-                  <Select
-                    label="Staff Member *"
-                    value={recordForm.collectedByStaffId}
-                    onChange={(e) => setRecordForm({ ...recordForm, collectedByStaffId: e.target.value })}
-                    options={staffOptions}
-                  />
-                  <Select
-                    label="How Staff Received It"
-                    value={recordForm.staffCollectionChannel}
-                    onChange={(e) => setRecordForm({ ...recordForm, staffCollectionChannel: e.target.value })}
-                    options={[
-                      { value: 'cash', label: 'Cash with Staff' },
-                      { value: 'staff_account', label: 'Staff Personal UPI / Bank Account' },
-                    ]}
-                  />
-                  <div className="md:col-span-2 rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 text-xs text-amber-950">
-                    This payment will stay under <strong>Pending Handover</strong> for the selected staff member (and appear on their Staff App).
-                    Office Cash/Bank updates only after you <strong>Confirm Handover</strong> or <strong>Convert to Salary Advance</strong> in the Verify Queue.
-                  </div>
-                </>
-              ) : (
-                <>
-                  <Select
-                    label="Payment Mode"
-                    value={recordForm.paymentMode}
-                    onChange={(e) => setRecordForm({ ...recordForm, paymentMode: e.target.value })}
-                    options={[
-                      { value: 'cash', label: 'Cash' },
-                      { value: 'upi', label: 'UPI' },
-                      { value: 'bank_transfer', label: 'Bank Transfer / NEFT / IMPS' },
-                      { value: 'netbanking', label: 'Netbanking' },
-                    ]}
-                  />
-                  {recordForm.paymentMode === 'cash' ? (
-                    recordFormCashAccounts.length > 0 ? (
-                      <Select
-                        label="Cash Drawer / Handover"
-                        value={recordForm.receivingAccountId}
-                        onChange={(e) => setRecordForm({ ...recordForm, receivingAccountId: e.target.value })}
-                        options={recordFormCashAccounts.map((a) => {
-                          const defaultTag = a.is_default || a.isDefault ? ' · Default' : '';
-                          return {
-                            value: a.id,
-                            label: `${a.name} (Cash${defaultTag})`,
-                          };
-                        })}
-                      />
-                    ) : (
-                      <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2.5 text-xs text-emerald-900 self-end">
-                        <div>
-                          <div className="font-semibold">Cash in Hand (auto-assigned)</div>
-                          <div className="text-[11px] text-emerald-800 mt-0.5">
-                            No bank or UPI account needed for cash payments. A Cash in Hand ledger will be linked automatically.
-                          </div>
-                        </div>
-                      </div>
-                    )
-                  ) : (
-                    <Select
-                      label="Receiving Account *"
-                      value={recordForm.receivingAccountId}
-                      onChange={(e) => setRecordForm({ ...recordForm, receivingAccountId: e.target.value })}
-                      options={[
-                        ...(recordFormMatchingAccounts.length === 0
-                          ? [{ value: '', label: 'No active receiving accounts for selected BU' }]
-                          : []),
-                        ...recordFormMatchingAccounts.map((a) => {
-                          const typeTag = String(a.account_type || a.accountType || 'acct').toUpperCase();
-                          const defaultTag = a.is_default || a.isDefault ? ' · Default' : '';
-                          const buTag = !recordForm.businessUnitId && (a.business_unit_name || a.businessUnitName)
-                            ? ` · ${a.business_unit_name || a.businessUnitName}`
-                            : '';
-                          return {
-                            value: a.id,
-                            label: `${a.name} (${typeTag}${defaultTag}${buTag})`,
-                          };
-                        }),
-                      ]}
-                    />
-                  )}
-                </>
-              )}
-              <Input
-                label={receivedBy === 'staff' || recordForm.paymentMode === 'cash' ? 'Receipt / Handover Note (Optional)' : 'Reference / UTR No.'}
-                placeholder={receivedBy === 'staff' || recordForm.paymentMode === 'cash' ? 'e.g. Received at customer site' : 'e.g. 432198765432'}
-                value={recordForm.referenceNumber}
-                onChange={(e) => setRecordForm({ ...recordForm, referenceNumber: e.target.value })}
-              />
-              <div className="md:col-span-2">
-                <Input
-                  label="Notes"
-                  value={recordForm.notes}
-                  onChange={(e) => setRecordForm({ ...recordForm, notes: e.target.value })}
-                />
-              </div>
-              <div className="md:col-span-2 flex flex-wrap items-center gap-3">
-                <Button
-                  disabled={
-                    recordPaymentMutation.isPending
-                    || !recordForm.customerId.trim()
-                    || !recordForm.amount
-                    || (receivedBy === 'staff' && !recordForm.collectedByStaffId)
-                    || (receivedBy === 'office' && recordForm.paymentMode !== 'cash' && !recordForm.receivingAccountId)
-                  }
-                  onClick={() => recordPaymentMutation.mutate()}
-                >
-                  {recordPaymentMutation.isPending ? 'Recording...' : receivedBy === 'staff' ? 'Record as Staff Custody' : 'Record Payment'}
-                </Button>
-                <span className="text-[11px] text-slate-500">
-                  Saved to Verification Queue until confirmed by Finance.
-                </span>
-              </div>
-            </div>
-          )}
         </Card>
       ) : null}
 

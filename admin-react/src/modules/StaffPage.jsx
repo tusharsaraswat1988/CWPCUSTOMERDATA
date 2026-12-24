@@ -33,8 +33,8 @@ import { PhotoCropDialog } from '../components/PhotoCropDialog';
 import StaffFormDialog from './StaffFormDialog';
 import { StaffKycDocumentsTab } from './StaffKycPanel';
 import WorkforceRosterTrainingTab from './WorkforceRosterTrainingTab';
-import { WorkforceOpsPanel } from './WorkforceOpsPanel';
-import { AttendanceVerificationPanel } from './AttendanceVerificationPanel';
+import { AttendanceVerificationPanel, attendanceTone } from './AttendanceVerificationPanel';
+import { MonthlyAttendanceReportPanel } from './MonthlyAttendanceReportPanel';
 
 function normalizeCapabilities(staff) {
   const raw = staff?.capabilities || staff?.serviceCapabilities || staff?.skills || [];
@@ -180,6 +180,7 @@ export default function StaffPage() {
     endDate: todayIst,
     reason: '',
   });
+  const [attendanceSubView, setAttendanceSubView] = useState('daily');
   const [reviewLeaveTarget, setReviewLeaveTarget] = useState(null);
   const [reviewLeaveDecision, setReviewLeaveDecision] = useState('approved');
   const [reviewLeaveNote, setReviewLeaveNote] = useState('');
@@ -542,7 +543,7 @@ export default function StaffPage() {
         setSubmittedLeaves((prev) => [lr, ...prev.filter((x) => String(x.id) !== String(lr.id))]);
       }
       setLeaveModalOpen(false);
-      setLeaveForm({ staffId: '', leaveTypeCode: 'casual', startDate: todayIst, endDate: todayIst, reason: '' });
+      setLeaveForm({ staffId: '', leaveTypeCode: 'CL', startDate: todayIst, endDate: todayIst, reason: '' });
       queryClient.invalidateQueries({ queryKey: ['admin-workforce-leave-requests'] });
     },
     onError: (err) => toast.error(err.message || 'Failed to submit leave request.'),
@@ -891,36 +892,80 @@ export default function StaffPage() {
       ) : null}
 
       {activeTab === 'attendance' ? (
-        <AttendanceVerificationPanel
-          rows={attendanceRows}
-          staffRows={staffRows}
-          loading={attendanceQuery.isLoading}
-          error={attendanceQuery.isError ? attendanceQuery.error : null}
-          onRetry={() => attendanceQuery.refetch()}
-          attStartDate={attStartDate}
-          attEndDate={attEndDate}
-          onDateRangeChange={({ startDate, endDate }) => {
-            if (startDate) setAttStartDate(startDate);
-            if (endDate) setAttEndDate(endDate);
-          }}
-          attStaffId={attStaffId}
-          onStaffIdChange={setAttStaffId}
-          attGeofence={attGeofence}
-          onGeofenceChange={setAttGeofence}
-          canVerifyOnly={canVerifyOnly}
-          canOverrideAttendance={canOverrideAttendance}
-          verifyMutation={verifyAttendanceMutation}
-          overrideMutation={updateAttendanceMutation}
-          revertMutation={revertOverrideMutation}
-          toast={toast}
-        />
+        <div className="space-y-4">
+          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setAttendanceSubView('daily')}
+              className={`px-3 py-1.5 rounded-md font-medium cursor-pointer ${
+                attendanceSubView === 'daily' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Daily Verification
+            </button>
+            <button
+              type="button"
+              onClick={() => setAttendanceSubView('monthly')}
+              className={`px-3 py-1.5 rounded-md font-medium cursor-pointer ${
+                attendanceSubView === 'monthly' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Monthly Staff Report
+            </button>
+          </div>
+          {attendanceSubView === 'monthly' ? (
+            <MonthlyAttendanceReportPanel staffRows={staffRows} />
+          ) : (
+            <AttendanceVerificationPanel
+              rows={attendanceRows}
+              staffRows={staffRows}
+              loading={attendanceQuery.isLoading}
+              error={attendanceQuery.isError ? attendanceQuery.error : null}
+              onRetry={() => attendanceQuery.refetch()}
+              attStartDate={attStartDate}
+              attEndDate={attEndDate}
+              onDateRangeChange={({ startDate, endDate }) => {
+                if (startDate) setAttStartDate(startDate);
+                if (endDate) setAttEndDate(endDate);
+              }}
+              attStaffId={attStaffId}
+              onStaffIdChange={setAttStaffId}
+              attGeofence={attGeofence}
+              onGeofenceChange={setAttGeofence}
+              canVerifyOnly={canVerifyOnly}
+              canOverrideAttendance={canOverrideAttendance}
+              verifyMutation={verifyAttendanceMutation}
+              overrideMutation={updateAttendanceMutation}
+              revertMutation={revertOverrideMutation}
+              toast={toast}
+            />
+          )}
+        </div>
       ) : null}
 
       {activeTab === 'dispatch' ? (
-        <WorkforceOpsPanel
-          staffRows={staffRows}
-          routes={Array.isArray(routesQuery.data?.routes) ? routesQuery.data.routes : (Array.isArray(routesQuery.data) ? routesQuery.data : [])}
-        />
+        <Card
+          title="Work Dispatch Moved to Operations & Execution"
+          subtitle="Per D-STAFF-01, daily work assignments, allocation, and substitutions are owned exclusively by the authoritative Assignment module."
+          actions={
+            <div className="flex items-center gap-2">
+              <Link href="/operations">
+                <Button size="sm" variant="primary" icon="directions_car">
+                  Open Operations &amp; Execution
+                </Button>
+              </Link>
+              <Link href="/routes">
+                <Button size="sm" variant="secondary" icon="alt_route">
+                  Open Route Planning
+                </Button>
+              </Link>
+            </div>
+          }
+        >
+          <p className="text-xs text-slate-600">
+            Staff &amp; Workforce manages employee profiles, attendance, monthly reports, weekly-off schedules, leave approvals, and training attendance. To assign or reassign daily jobs, use <strong>Operations &amp; Execution</strong> or <strong>Route Planning</strong>.
+          </p>
+        </Card>
       ) : null}
 
       {activeTab === 'schedule' ? (
@@ -1376,13 +1421,18 @@ export default function StaffPage() {
                     if (!Array.isArray(logs) || logs.length === 0) {
                       return <div className="text-xs text-slate-500">No audit history recorded for this staff member.</div>;
                     }
-                    return logs.map((log, i) => (
-                      <div key={log.id || i} className="p-2.5 rounded-xl border border-slate-200 text-xs flex justify-between items-center">
-                        <div>
-                          <div className="font-semibold text-slate-900">{log.action || 'update'}</div>
-                          <div className="text-slate-500">By {log.changed_by || log.actor || 'admin'}</div>
+                    return logs.slice(0, 15).map((log, i) => (
+                      <div key={log.id || i} className="p-2.5 rounded-xl border border-slate-200 text-xs flex justify-between items-center gap-3">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="w-5 h-5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-semibold flex items-center justify-center shrink-0">
+                            {i + 1}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="font-semibold text-slate-900 truncate">{log.action || 'update'}</div>
+                            <div className="text-slate-500">By {log.changed_by || log.actor || 'admin'}</div>
+                          </div>
                         </div>
-                        <div className="text-slate-500 font-mono">{formatIstDateTime(log.created_at || log.timestamp)}</div>
+                        <div className="text-slate-500 font-mono whitespace-nowrap">{formatIstDateTime(log.created_at || log.timestamp)}</div>
                       </div>
                     ));
                   })()

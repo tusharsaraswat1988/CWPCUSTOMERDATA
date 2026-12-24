@@ -2111,6 +2111,13 @@ async function handleHttpRequest(req, res) {
         return res.end(JSON.stringify({ success: false, error: 'Staff member not found' }));
       }
 
+      const kycScope = orgScopeService.buildActorScope(kycAuth.adminSess || {});
+      try {
+        orgScopeService.assertPermission(kycScope, 'workforce.staff.kyc.read');
+      } catch (permErr) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ success: false, error: 'Forbidden: workforce.staff.kyc.read permission required' }));
+      }
       const role = String((kycAuth.adminSess && (kycAuth.adminSess.adminRole || kycAuth.adminSess.role)) || '').toLowerCase();
       if (isNeonConfigured() && role !== 'superadmin') {
         const buAllowed = await repos.payments.checkAdminBusinessUnitAccess(
@@ -2132,19 +2139,23 @@ async function handleHttpRequest(req, res) {
 
       const fileStream = await mediaSecurityService.fetchPrivateKycBytes(cloudinary, docMeta);
       const adminActor = (kycAuth.adminSess && (kycAuth.adminSess.adminUsername || kycAuth.adminSess.username || kycAuth.adminSess.adminId)) || 'admin';
+      const isDownload = parsedUrl.searchParams.get('download') === '1';
       if (isNeonConfigured() && repos.auditLogs && typeof repos.auditLogs.logChange === 'function') {
         repos.auditLogs.logChange({
           entityType: 'staff_kyc',
           entityId: staffRow.id,
-          action: 'kyc_document_viewed',
+          action: isDownload ? 'kyc_document_downloaded' : 'kyc_document_viewed',
           changedBy: adminActor,
           afterState: { docType: canonicalDocKey }
         }).catch(() => null);
       }
 
+      const ext = (fileStream.mimeType && fileStream.mimeType.split('/')[1]) || 'bin';
+      const safeCode = String(staffRow.staff_code || 'staff').replace(/[^a-zA-Z0-9_-]/g, '');
+      const disposition = isDownload ? `attachment; filename="${safeCode}-${canonicalDocKey}.${ext}"` : 'inline';
       res.writeHead(200, {
         'Content-Type': fileStream.mimeType,
-        'Content-Disposition': 'inline',
+        'Content-Disposition': disposition,
         'Cache-Control': 'no-store, private',
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'no-referrer'

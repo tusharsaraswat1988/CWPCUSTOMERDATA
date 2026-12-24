@@ -12,7 +12,7 @@ export default function WorkforceRosterTrainingTab({ staffList = [] }) {
 
   const buQuery = useQuery({
     queryKey: ['workforceOrgBUs'],
-    queryFn: () => restRequest('/api/v1/org/business-units').catch(() => ({ businessUnits: [] })),
+    queryFn: () => restRequest('/api/v1/org/business-units'),
     staleTime: 60_000,
   });
   const businessUnits = buQuery.data?.businessUnits || buQuery.data?.items || [];
@@ -23,22 +23,20 @@ export default function WorkforceRosterTrainingTab({ staffList = [] }) {
     businessUnitId: '',
     title: '',
     trainingDate: '',
-    payTreatment: 'paid_full',
-    stipendAmount: '0',
   });
   const [attFormBySession, setAttFormBySession] = useState({});
 
   const rosterQuery = useQuery({
     queryKey: ['weeklyOffRoster'],
-    queryFn: () => restRequest('/api/v1/workforce/weekly-off-roster').catch(() => ({ roster: [] })),
+    queryFn: () => restRequest('/api/v1/workforce/weekly-off-roster'),
   });
   const subsQuery = useQuery({
     queryKey: ['weeklyOffSubstitutions'],
-    queryFn: () => restRequest('/api/v1/workforce/weekly-off-substitutions').catch(() => ({ substitutions: [] })),
+    queryFn: () => restRequest('/api/v1/workforce/weekly-off-substitutions'),
   });
   const trainQuery = useQuery({
     queryKey: ['trainingSessionsV2'],
-    queryFn: () => restRequest('/api/v1/workforce/training-sessions-v2').catch(() => ({ sessions: [] })),
+    queryFn: () => restRequest('/api/v1/workforce/training-sessions-v2'),
   });
 
   const saveRosterMutation = useMutation({
@@ -76,12 +74,14 @@ export default function WorkforceRosterTrainingTab({ staffList = [] }) {
       restRequest('/api/v1/workforce/training-sessions-v2', {
         method: 'POST',
         body: {
-          ...trainForm,
-          stipendAmount: Number(trainForm.stipendAmount || 0),
+          businessUnitId: trainForm.businessUnitId,
+          title: trainForm.title,
+          trainingDate: trainForm.trainingDate,
         },
       }),
     onSuccess: () => {
       toast.success('Training session created.');
+      setTrainForm({ businessUnitId: trainForm.businessUnitId, title: '', trainingDate: '' });
       queryClient.invalidateQueries({ queryKey: ['trainingSessionsV2'] });
     },
     onError: (err) => toast.error(err.message || 'Failed to create training session.'),
@@ -149,6 +149,12 @@ export default function WorkforceRosterTrainingTab({ staffList = [] }) {
           </Button>
         </div>
         <div className="overflow-x-auto">
+          {rosterQuery.isError ? (
+            <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 flex items-center justify-between gap-2">
+              <span>Failed to load weekly-off roster: {rosterQuery.error?.message || 'Permission or server error'}</span>
+              <Button size="xs" variant="secondary" onClick={() => rosterQuery.refetch()}>Retry</Button>
+            </div>
+          ) : null}
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-slate-200 text-left text-xs text-slate-500">
@@ -220,6 +226,12 @@ export default function WorkforceRosterTrainingTab({ staffList = [] }) {
             Record Substitution
           </Button>
         </div>
+        {subsQuery.isError ? (
+          <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 flex items-center justify-between gap-2">
+            <span>Failed to load weekly-off substitutions: {subsQuery.error?.message || 'Permission or server error'}</span>
+            <Button size="xs" variant="secondary" onClick={() => subsQuery.refetch()}>Retry</Button>
+          </div>
+        ) : null}
         {subRows.length > 0 && (
           <div className="space-y-1 text-xs text-slate-600">
             {subRows.map((s) => (
@@ -234,9 +246,15 @@ export default function WorkforceRosterTrainingTab({ staffList = [] }) {
 
       <Card
         title="Training Sessions"
-        subtitle="Schedule training days and mark attendance. Training pay policies are configured in Payroll → Compensation."
+        subtitle="Schedule training days and mark attendance. Training pay policy (D-09) is owned exclusively in Payroll → Compensation."
       >
-        <div className="grid grid-cols-1 md:grid-cols-6 gap-3 mb-4">
+        {trainQuery.isError ? (
+          <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 flex items-center justify-between gap-2">
+            <span>Failed to load training sessions: {trainQuery.error?.message || 'Permission or server error'}</span>
+            <Button size="xs" variant="secondary" onClick={() => trainQuery.refetch()}>Retry</Button>
+          </div>
+        ) : null}
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4">
           <select
             aria-label="Training BU"
             value={trainForm.businessUnitId}
@@ -260,24 +278,6 @@ export default function WorkforceRosterTrainingTab({ staffList = [] }) {
             aria-label="Training Date"
             value={trainForm.trainingDate}
             onChange={(e) => setTrainForm((f) => ({ ...f, trainingDate: e.target.value }))}
-            className="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
-          />
-          <select
-            aria-label="Training Pay Treatment"
-            value={trainForm.payTreatment}
-            onChange={(e) => setTrainForm((f) => ({ ...f, payTreatment: e.target.value }))}
-            className="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
-          >
-            <option value="paid_full">Paid Full</option>
-            <option value="paid_half">Paid Half</option>
-            <option value="unpaid">Unpaid</option>
-            <option value="stipend">Fixed Stipend</option>
-          </select>
-          <input
-            type="number"
-            placeholder="Stipend ₹"
-            value={trainForm.stipendAmount}
-            onChange={(e) => setTrainForm((f) => ({ ...f, stipendAmount: e.target.value }))}
             className="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
           />
           <Button
