@@ -1,3 +1,4 @@
+import BrandLogo from '../lib/BrandLogo';
 import React, { useState } from 'react';
 import { Link, useLocation } from 'wouter';
 import { useStaffAuth } from '../lib/staffAuthContext';
@@ -52,7 +53,7 @@ export function StaffShell({ children }) {
       <header className="sticky top-0 z-20 bg-[#0E141B] text-white px-4 py-3 shadow-sm">
         <div className="max-w-lg mx-auto flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <img src="/cwp-logo.png" alt="CWP" className="w-8 h-8 rounded-lg object-contain shrink-0" />
+            <BrandLogo slot="headerLogo" alt="CWP" className="w-8 h-8 rounded-lg object-contain shrink-0" />
             <div className="min-w-0">
               <div className="text-sm font-bold truncate leading-tight">
                 {staff?.staffName || t('shell.fieldStaff')}

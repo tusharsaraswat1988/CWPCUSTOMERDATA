@@ -104,7 +104,15 @@ async function get(key, client = null) {
   return { key, value: typeof unwrapped === 'object' ? JSON.stringify(unwrapped) : String(unwrapped) };
 }
 
+async function compareAndSetBranding(key,value,expectedVersion,actor){
+ const result=await db.query(`INSERT INTO public.app_settings(key,value,updated_by,updated_at)
+ SELECT $1,$2::jsonb,$3,CURRENT_TIMESTAMP WHERE $4=0 OR EXISTS(SELECT 1 FROM public.app_settings WHERE key=$1)
+ ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_by=EXCLUDED.updated_by,updated_at=CURRENT_TIMESTAMP
+ WHERE COALESCE((public.app_settings.value->>'version')::integer,0)=$4 RETURNING key`,[key,JSON.stringify(value),actor,expectedVersion]);
+ return result.rowCount===1;
+}
 module.exports = {
+  compareAndSetBranding,
   getHomepageSettings,
   upsertHomepageSettings,
   getAppSetting,

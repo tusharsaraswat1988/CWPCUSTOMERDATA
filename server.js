@@ -1179,9 +1179,9 @@ async function handleHttpRequest(req, res) {
     if (fs.existsSync(adminManifestPath)) {
       res.writeHead(200, {
         'Content-Type': 'application/manifest+json; charset=utf-8',
-        'Cache-Control': 'public, max-age=3600'
+        'Cache-Control': 'no-cache'
       });
-      return fs.createReadStream(adminManifestPath).pipe(res);
+      return res.end(JSON.stringify(await require('./services/appBrandingService').manifest(JSON.parse(fs.readFileSync(adminManifestPath,'utf8')))));
     }
   }
 
@@ -1206,9 +1206,9 @@ async function handleHttpRequest(req, res) {
     if (fs.existsSync(reactStaffManifest)) {
       res.writeHead(200, {
         'Content-Type': 'application/manifest+json; charset=utf-8',
-        'Cache-Control': 'public, max-age=3600'
+        'Cache-Control': 'no-cache'
       });
-      return fs.createReadStream(reactStaffManifest).pipe(res);
+      return res.end(JSON.stringify(await require('./services/appBrandingService').manifest(JSON.parse(fs.readFileSync(reactStaffManifest,'utf8')))));
     }
   }
 
@@ -1248,9 +1248,9 @@ async function handleHttpRequest(req, res) {
     if (fs.existsSync(manifestPath)) {
       res.writeHead(200, {
         'Content-Type': 'application/manifest+json; charset=utf-8',
-        'Cache-Control': 'public, max-age=3600'
+        'Cache-Control': 'no-cache'
       });
-      return fs.createReadStream(manifestPath).pipe(res);
+      return res.end(JSON.stringify(await require('./services/appBrandingService').manifest(JSON.parse(fs.readFileSync(manifestPath,'utf8')))));
     }
   }
 

@@ -1,3 +1,4 @@
+import BrandLogo from '../lib/BrandLogo';
 import React, { useState } from 'react';
 import { useStaffAuth } from '../lib/staffAuthContext';
 import { useI18n } from '../lib/i18n';
@@ -66,7 +67,7 @@ export function StaffLoginGate() {
             </div>
           </div>
           <div className="flex items-center gap-3 mt-3">
-            <img src="/cwp-logo.png" alt="CWP Detailers" className="size-14 rounded-xl object-contain shrink-0"/>
+            <BrandLogo slot="loginLogo" alt="CWP Detailers" className="size-14 rounded-xl object-contain shrink-0"/>
             <div><h1 className="text-2xl font-bold leading-tight">{t('login.title')}</h1><p className="mt-1 text-sm text-slate-300">{t('login.brandLine')}</p></div>
           </div>
         </div>

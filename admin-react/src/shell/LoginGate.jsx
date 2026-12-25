@@ -1,3 +1,4 @@
+import BrandLogo from '../lib/BrandLogo';
 import React, { useState } from 'react';
 import { useAuth } from '../lib/authContext';
 import { Button, Input, AppIcon } from '../components/ui';
@@ -53,8 +54,7 @@ export function LoginGate() {
     <div className="min-h-dvh bg-[#0E141B] flex items-center justify-center p-4">
       <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-slate-200 p-7">
         <div className="text-center mb-6">
-          <img
-            src="/cwp-logo.png"
+          <BrandLogo slot="loginLogo"
             alt="CWP Detailers"
             className="w-14 h-14 mx-auto rounded-2xl object-contain bg-[#0E141B] p-1.5 mb-3"
           />

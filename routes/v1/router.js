@@ -91,6 +91,8 @@ async function handleApiV1Request(req, res, parsedUrl, { resolveAuthContext, ver
         authContext,
         deps
       });
+    } else if ((relPath === '/branding' || relPath === '/branding/history')) {
+      handled = await require('./brandingRouter').handleBrandingRoute({method,subPath:relPath.slice('/branding'.length)||'/',req,res,authContext,deps});
     } else if (relPath === '/org' || relPath.startsWith('/org/')) {
       handled = await handleOrgRoute({
         method,

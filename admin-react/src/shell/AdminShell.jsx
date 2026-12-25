@@ -1,3 +1,4 @@
+import BrandLogo from '../lib/BrandLogo';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation } from 'wouter';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -309,7 +310,7 @@ export function AdminShell({ activeRoute, children }) {
           className="px-3 flex items-center justify-between border-b border-white/10 shrink-0"
         >
           <div className="flex items-center gap-2 min-w-0">
-            <img src="/cwp-logo.png" alt="CWP" className="w-6 h-6 rounded-md object-contain shrink-0" />
+            <BrandLogo slot="headerLogo" alt="CWP" className="w-6 h-6 rounded-md object-contain shrink-0" />
             {!sidebarCollapsed && (
               <div className="min-w-0">
                 <div className="text-[12.5px] font-bold text-white truncate leading-tight">CWP Detailers</div>
@@ -470,8 +471,7 @@ export function AdminShell({ activeRoute, children }) {
             >
               <AppIcon name="menu" size={22} />
             </button>
-            <img
-              src="/cwp-logo.png"
+            <BrandLogo slot="headerLogo"
               alt="CWP"
               className="lg:hidden w-6 h-6 rounded-md object-contain shrink-0"
             />

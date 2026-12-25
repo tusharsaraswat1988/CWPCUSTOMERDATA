@@ -1,3 +1,4 @@
+import AppBrandingPanel from './AppBrandingPanel';
 import PayrollPage from "./PayrollPage";
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -13,6 +14,7 @@ import GeofenceConfigTab from './GeofenceConfigTab';
 import { CalendarSettingsPanel } from './CalendarSettingsPanel';
 
 const SETTINGS_GROUPS = [
+ {group:'Application',items:[{id:'branding',label:'App Branding',icon:'image',summary:'Application logos and icons',keywords:'logo icon branding',permission:['admin.users.manage']}]},
   {
     group: 'Organization & People',
     items: [
@@ -134,7 +136,8 @@ function SummaryRow({ label, value, tone = 'neutral', hint }) {
 }
 
 export default function CwpSettingsPage() {
-  const { hasPermission } = useAuth();
+  const { hasPermission, user } = useAuth();
+  const canSee = item => item.id === "branding" ? user?.isSuperadmin === true : hasPermission(item.permission);
   const queryClient = useQueryClient();
   const toast = useToast();
 
@@ -143,8 +146,8 @@ export default function CwpSettingsPage() {
   const [autoVerifyDraft, setAutoVerifyDraft] = useState('');
 
   const visibleItems = useMemo(
-    () => ALL_ITEMS.filter((item) => hasPermission(item.permission)),
-    [hasPermission]
+    () => ALL_ITEMS.filter(canSee),
+    [hasPermission,user]
   );
 
   const [activeSection, setActiveSection] = useState(() => {
@@ -165,7 +168,7 @@ export default function CwpSettingsPage() {
       ...g,
       items: g.items.filter(
         (item) =>
-          hasPermission(item.permission) &&
+          canSee(item) &&
           (!q || `${item.label} ${item.summary} ${item.keywords}`.toLowerCase().includes(q))
       ),
     })).filter((g) => g.items.length > 0);
@@ -371,6 +374,7 @@ export default function CwpSettingsPage() {
           ) : null}
 
           {/* 1. Business & Branches */}
+          {effectiveSection === 'branding' ? <AppBrandingPanel/> : null}
           {effectiveSection === 'business' ? (
             <Card
               title="Business & Branches"
