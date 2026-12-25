@@ -1,8 +1,8 @@
 'use strict';
 const {randomUUID}=require('node:crypto');
 const {readJsonBody}=require('./apiResponse');
-const {executeRead}=require('../../services/aiReadGateway');
-const tool={name:'customer_record_count',description:'Count all CRM customer and lead records in the authorized CWP business unit. Not a count of active paying customers.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}};
+const {executeRead,toolDefinitions,capabilityForTool}=require('../../services/aiReadGateway');
+
 let start=0,count=0;
 async function handleMcp(req,res,db,env=process.env,run=executeRead){
  res.setHeader('Cache-Control','no-store');
@@ -22,10 +22,10 @@ async function handleMcp(req,res,db,env=process.env,run=executeRead){
  if(q.id===undefined)return send(202);
  if(q.method==='initialize')return result({protocolVersion:['2025-03-26','2025-06-18','2025-11-25'].includes(q.params?.protocolVersion)?q.params.protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'cwp-business',version:'1.0.0'}});
  if(q.method==='ping')return result({});
- if(q.method==='tools/list')return result({tools:[tool]});
+ if(q.method==='tools/list')return result({tools:toolDefinitions()});
  if(q.method!=='tools/call')return error(-32601,'Method not found');
- if(q.params?.name!==tool.name||Object.keys(q.params?.arguments||{}).length)return error(-32602,'Invalid tool or arguments');
- try{const data=await run(db,{token:match[1],requestId:randomUUID(),capability:'crm.records.count'},env);return result({content:[{type:'text',text:JSON.stringify(data)}],isError:false});}
+ if(!capabilityForTool(q.params?.name)||!q.params?.arguments||typeof q.params.arguments!=='object'||Array.isArray(q.params.arguments)||Object.keys(q.params.arguments).length)return error(-32602,'Invalid tool or arguments');
+ try{const data=await run(db,{token:match[1],requestId:randomUUID(),capability:capabilityForTool(q.params.name)},env);return result({content:[{type:'text',text:JSON.stringify(data)}],isError:false});}
  catch{return result({content:[{type:'text',text:'CWP access denied or unavailable.'}],isError:true});}
 }
 module.exports={handleMcp};

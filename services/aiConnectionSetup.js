@@ -22,9 +22,9 @@ async function activate(db,ownerId,body,env=process.env){
   if(owner.rows.length!==1)throw Error('Owner unavailable');
   const proof=await q.query('INSERT INTO public.ai_owner_enrollment_proofs(proof_hash,owner_id) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING proof_hash',[c.proofHash,ownerId]);
   if(proof.rows.length!==1)throw Error('Authorization used');
-  const a=await q.query("UPDATE public.ai_agent_connections SET status='active',read_enabled=true,write_enabled=false,verified_owner_auth=true,permission_scopes='[\"crm.records.count\"]',updated_at=clock_timestamp() WHERE provider_code='openai_chatgpt' RETURNING id");
+  const a=await q.query("UPDATE public.ai_agent_connections SET status='active',read_enabled=true,write_enabled=false,verified_owner_auth=true,permission_scopes='[\"crm.records.count\",\"crm.leads.count\",\"ops.bookings.count\",\"ops.jobs.count\",\"ops.staff.count\"]',updated_at=clock_timestamp() WHERE provider_code='openai_chatgpt' RETURNING id");
   if(a.rows.length!==1)throw Error('Connection unavailable');
-  await q.query("UPDATE public.ai_capabilities SET lifecycle='available',execution_enabled=true,last_verified_at=clock_timestamp() WHERE capability_key='crm.records.count'");
+  await q.query("UPDATE public.ai_capabilities SET lifecycle='available',execution_enabled=true,last_verified_at=clock_timestamp() WHERE capability_key IN ('crm.records.count','crm.leads.count','ops.bookings.count','ops.jobs.count','ops.staff.count')");
   await q.query('UPDATE public.ai_agent_read_tokens SET revoked_at=clock_timestamp() WHERE agent_id=$1 AND revoked_at IS NULL',[a.rows[0].id]);
   const r=await q.query("INSERT INTO public.ai_agent_read_tokens(token_hash,agent_id,owner_id,business_unit_id,security_epoch,expires_at,independently_authorized) VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '15 minutes',TRUE) RETURNING expires_at",[createHash('sha256').update(token).digest('hex'),a.rows[0].id,ownerId,c.unitId,p.rows[0].security_epoch]);
   // Explicit independent proof grants only this short-lived aggregate read token. Epoch changes invalidate it.

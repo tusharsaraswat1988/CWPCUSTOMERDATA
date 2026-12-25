@@ -18,6 +18,13 @@ async function handleAiGovernanceRoute({ method, subPath, query, req, res, authC
       return sendSuccess(res,method==='GET'?await setup.readiness(deps.db||defaultDb,authContext.actor.adminId):await setup.activate(deps.db||defaultDb,authContext.actor.adminId,await readJsonBody(req,4096)));
     }catch{return sendError(res,'Connection setup denied or unavailable',403,'CONNECTION_SETUP_DENIED');}
   }
+  if(method==='POST'&&subPath==='/requirements/record'){
+    try{
+      if(!authContext.token)throw Error('Owner session required');
+      const body=await readJsonBody(req,2048);
+      return sendSuccess(res,await require('../../services/aiGapCapture').recordOwnerGap(deps.db||defaultDb,{ownerId:authContext.actor.adminId,businessUnitId:body.businessUnitId,capability:body.capability,description:body.description}));
+    }catch{return sendError(res,'Feature request could not be recorded',403,'GAP_RECORD_DENIED');}
+  }
   // Owner-only emergency write lock: never grants access or enables an agent.
   if (subPath === '/security' && method === 'GET' || subPath === '/security/lockdown' && method === 'POST') {
     const { createAiOwnerSecurityService } = require('../../services/aiOwnerSecurityService');

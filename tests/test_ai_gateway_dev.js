@@ -18,7 +18,7 @@ const {executeRead,revokeAgent}=require('../services/aiReadGateway');
  const agent=(await c.query("INSERT INTO public.ai_agent_connections(provider_code,display_name,status,read_enabled,verified_owner_auth,permission_scopes) VALUES($1,'Rollback-only QA','active',true,true,'[\"crm.records.count\"]') RETURNING id",['qa_'+randomUUID()])).rows[0];
  const epoch=(await c.query('UPDATE public.ai_owner_security_policy SET locked=false WHERE singleton=true RETURNING security_epoch')).rows[0].security_epoch;
  await c.query("UPDATE public.ai_capabilities SET lifecycle='available',execution_enabled=true,last_verified_at=now() WHERE capability_key='crm.records.count'");
- await c.query("INSERT INTO public.ai_agent_read_tokens(token_hash,agent_id,owner_id,business_unit_id,security_epoch,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '10 minutes')",[hash,agent.id,owner.id,unit.id,epoch]);
+ await c.query("INSERT INTO public.ai_agent_read_tokens(token_hash,agent_id,owner_id,business_unit_id,security_epoch,expires_at,independently_authorized) VALUES($1,$2,$3,$4,$5,now()+interval '10 minutes',TRUE)",[hash,agent.id,owner.id,unit.id,epoch]);
  const input={token,requestId:randomUUID(),capability:'crm.records.count'},env={AI_READ_GATEWAY_ENABLED:'true'};
  await assert.rejects(executeRead(db,input,{}));
  const http=require('node:http');
@@ -31,11 +31,23 @@ const {executeRead,revokeAgent}=require('../services/aiReadGateway');
   assert.equal((await rpc('initialize',{protocolVersion:'2025-06-18'})).protocolVersion,'2025-06-18');
   assert.equal((await rpc('tools/list')).tools[0].name,'customer_record_count');
   const actual=await rpc('tools/call',{name:'customer_record_count',arguments:{}});
-  assert.equal(actual.isError,false);
+  assert.equal(actual?.isError,false,'Customer tool error: '+JSON.stringify(actual));
   const expected=(await c.query('SELECT count(*)::integer AS n FROM public.customers WHERE business_unit_id=$1',[unit.id])).rows[0].n;
   assert.equal(JSON.parse(actual.content[0].text).recordCount,expected);
-  assert.equal((await rpc('tools/call',{name:'customer_record_count'},randomBytes(32).toString('base64url'))).isError,true);
-  console.log('PASS actual HTTP MCP to development PostgreSQL, exact scoped count and invalid token denial');
+  assert.equal((await rpc('tools/call',{name:'customer_record_count',arguments:{}},randomBytes(32).toString('base64url'))).isError,true);
+  for(const [toolName,sql] of [
+   ['lead_count','SELECT COUNT(*)::integer AS n FROM public.customers WHERE business_unit_id=$1 AND is_lead AND deleted_at IS NULL'],
+   ['booking_count','SELECT COUNT(*)::integer AS n FROM public.bookings WHERE business_unit_id=$1'],
+   ['cleaning_job_count','SELECT COUNT(*)::integer AS n FROM public.service_jobs j JOIN public.customers c ON c.id=j.customer_id WHERE c.business_unit_id=$1 AND j.deleted_at IS NULL'],
+   ['staff_count','SELECT COUNT(*)::integer AS n FROM public.staff WHERE business_unit_id=$1 AND deleted_at IS NULL AND is_active']
+  ]){
+   const key=require('../services/aiReadGateway').capabilityForTool(toolName);
+   await c.query('UPDATE public.ai_agent_connections SET permission_scopes=permission_scopes || to_jsonb($1::text) WHERE id=$2',[key,agent.id]);
+   const response=await rpc('tools/call',{name:toolName,arguments:{}});
+   assert.equal(response?.isError,false,toolName+' failed: '+JSON.stringify(response));
+   assert.equal(JSON.parse(response.content[0].text).recordCount,(await c.query(sql,[unit.id])).rows[0].n);
+  }
+  console.log('PASS actual HTTP MCP to development PostgreSQL, five independently verified scoped aggregate tools, invalid token denial');
  }finally{await new Promise(resolve=>server.close(resolve));}
  const result=await executeRead(db,input,env);
  assert.ok(Number.isInteger(result.recordCount));
