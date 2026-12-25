@@ -1605,6 +1605,34 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     return sendSuccess(res, resData);
   }
 
+  // Repair explicitly linked confirmed receipts only; never guess from amount or customer alone.
+  const reconcileLinkedMatch = subPath.match(/^\/payments\/([^/]+)\/reconcile-linked$/);
+  if (method === 'POST' && reconcileLinkedMatch) {
+    orgScopeService.assertPermission(scope, 'finance.payment.allocate');
+    if (!usePg) return sendError(res, 'Reconciliation requires the canonical database', 409, 'CANONICAL_DB_REQUIRED');
+    const paymentId = decodeURIComponent(reconcileLinkedMatch[1]);
+    const body = await readJsonBody(req);
+    const idempotencyKey = requireIdempotencyKey(req, body);
+    const crSvc = deps.creditAndRefundService || createCreditAndRefundService({ db });
+    const out = await db.withTransaction(async client => {
+      const payment = (await client.query('SELECT * FROM public.payments WHERE id = $1 FOR UPDATE', [paymentId])).rows[0];
+      if (!payment) throw Object.assign(new Error('Payment not found'), { statusCode: 404, code: 'NOT_FOUND' });
+      assertRecordBuAccess(scope, payment, 'Payment');
+      if (payment.verification_status !== 'confirmed' || !payment.booking_id) {
+        throw Object.assign(new Error('Only confirmed receipts with an original booking reference may be reconciled automatically.'), { statusCode: 409, code: 'MANUAL_REVIEW_REQUIRED' });
+      }
+      return runWithDbIdempotency(client, {
+        operation: 'reconcile_linked_payment', scopeId: paymentId, idempotencyKey,
+        payload: { paymentId }, statusCode: 200,
+        handler: async () => {
+          const allocations = await autoAllocateConfirmedPayment(client, { payment, crSvc, actorName, scope });
+          return { allocations, reconciled: allocations.length > 0, paymentId };
+        }
+      });
+    });
+    return sendSuccess(res, out.body, out.statusCode);
+  }
+
   // POST /api/v1/finance/payments/:id/allocate
   const allocMatch = subPath.match(/^\/payments\/([^/]+)\/allocate$/);
   if (method === 'POST' && allocMatch) {
@@ -1658,21 +1686,8 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
     const allocationId = decodeURIComponent(revAllocMatch[1]);
     const body = await readJsonBody(req);
     if (usePg) {
-      const resData = await financePg.reverseAllocationPg({
-        allocationId,
-        reason: body.reason,
-        actor: actorName,
-        assertScope: (payment) => {
-          if (payment.business_unit_id) {
-            orgScopeService.assertBusinessUnitAccess(scope, payment.business_unit_id);
-          } else if (!scope.isSuperadmin && scope.businessUnitIds && scope.businessUnitIds.size > 0) {
-            const e = new Error('Forbidden: Payment is outside assigned business unit scope');
-            e.statusCode = 403;
-            e.code = 'SCOPE_FORBIDDEN';
-            throw e;
-          }
-        },
-      });
+      const crSvc = deps.creditAndRefundService || createCreditAndRefundService({ db });
+      const resData = await db.withTransaction(client => crSvc.reverseAllocationV23(client, { allocationId, reason: body.reason, actor: actorName, scope }));
       return sendSuccess(res, { ...resData, persistenceMode: 'postgresql' });
     }
     const resData = receivables.reverseAllocation(allocationId, { reason: body.reason, actor: actorName, scope });

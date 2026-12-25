@@ -1356,7 +1356,7 @@ function createCreditAndRefundService({ db = defaultDb, repos = defaultRepos, po
    * Reverses an active payment allocation while preserving original payment & allocation rows
    * and leaving any excess customer credit untouched (fail-closed / manual reapplication unless policy configured).
    */
-  async function reverseAllocationV23(client, { allocationId, reason, actor = 'admin' }) {
+  async function reverseAllocationV23(client, { allocationId, reason, actor = 'admin', scope = null }) {
     const cleanReason = String(reason || '').trim();
     if (!cleanReason) throw makeCrError('Reversal reason is required', 400, 'REASON_REQUIRED');
 
@@ -1366,6 +1366,8 @@ function createCreditAndRefundService({ db = defaultDb, repos = defaultRepos, po
 
     const pRes = await client.query(`SELECT * FROM public.payments WHERE id = $1 FOR UPDATE`, [lookup.payment_id]);
     const payment = pRes.rows[0];
+    if (!payment) throw makeCrError('Payment not found', 404, 'NOT_FOUND');
+    if (scope && !scope.isSuperadmin) orgScopeService.assertBusinessUnitAccess(scope, payment.business_unit_id);
 
     const aRes = await client.query(`SELECT * FROM public.payment_allocations WHERE id = $1 FOR UPDATE`, [allocationId]);
     const alloc = aRes.rows[0];
@@ -1410,8 +1412,9 @@ function createCreditAndRefundService({ db = defaultDb, repos = defaultRepos, po
       }
     }
 
-    if (alloc.booking_id && repos?.payments?.recalculateBookingPaymentSummary) {
-      await repos.payments.recalculateBookingPaymentSummary(alloc.booking_id, client);
+    const affectedBookingId = alloc.booking_id || updatedDoc?.booking_id;
+    if (affectedBookingId && repos?.payments?.recalculateBookingPaymentSummary) {
+      await repos.payments.recalculateBookingPaymentSummary(affectedBookingId, client);
     }
 
     await client.query(

@@ -375,7 +375,8 @@ async function recalculateBookingPaymentSummary(bookingId, client) {
     `SELECT COALESCE(SUM(pa.allocated_amount), 0)::NUMERIC(12,2) AS paid
      FROM public.payment_allocations pa
      JOIN public.payments p ON pa.payment_id = p.id
-     WHERE pa.booking_id = $1 AND pa.status = 'active' AND p.verification_status = 'confirmed'`,
+     LEFT JOIN public.billing_documents bd ON bd.id = pa.invoice_id
+     WHERE COALESCE(pa.booking_id, bd.booking_id) = $1 AND pa.status = 'active' AND p.verification_status = 'confirmed'`,
     [bookingId]
   );
   const confirmedPaid = Number(allocRes.rows[0]?.paid || 0);

@@ -63,6 +63,13 @@ async function lockEntitiesOrdered(client, tableName, ids) {
 async function lockAndValidateAllocationTargets(client, { payment, items }) {
   // Hierarchy 2 (after caller has locked payments & payment_allocations):
   // contracts -> bookings -> invoices
+  // Resolve only authoritative direct booking links, before taking ordered target locks.
+  const documentIds = [...new Set(items.map(i => i.invoiceId).filter(Boolean))];
+  if (documentIds.length) {
+    const links = await client.query('SELECT id, booking_id FROM public.billing_documents WHERE id = ANY($1::uuid[])', [documentIds]);
+    const byId = new Map(links.rows.map(d => [String(d.id), d.booking_id]));
+    for (const item of items) if (item.invoiceId && !item.bookingId) item.bookingId = byId.get(String(item.invoiceId)) || null;
+  }
   const contractMap = await lockEntitiesOrdered(client, 'contracts', items.map((i) => i.contractId));
   const bookingMap = await lockEntitiesOrdered(client, 'bookings', items.map((i) => i.bookingId));
   const invoiceMap = await lockEntitiesOrdered(client, 'billing_documents', items.map((i) => i.invoiceId));
@@ -104,6 +111,7 @@ async function lockAndValidateAllocationTargets(client, { payment, items }) {
 
     if (item.invoiceId) {
       if (!inv) throw makeAllocErr('Invoice not found', 404, 'NOT_FOUND');
+      if (inv.booking_id && String(inv.booking_id) !== String(item.bookingId || '')) throw makeAllocErr('Invoice booking link changed; retry allocation', 409, 'ALLOCATION_TARGET_CONFLICT');
       if (String(inv.customer_id) !== String(payment.customer_id)) {
         throw makeAllocErr('Customer mismatch between payment and invoice', 409, 'CUSTOMER_MISMATCH');
       }
@@ -153,7 +161,9 @@ async function lockAndValidateAllocationTargets(client, { payment, items }) {
 async function lockAllocationTargetsForReversal(client, allocationsList = []) {
   const rows = Array.isArray(allocationsList) ? allocationsList : [allocationsList];
   const contractMap = await lockEntitiesOrdered(client, 'contracts', rows.map((r) => r && r.contract_id));
-  const bookingMap = await lockEntitiesOrdered(client, 'bookings', rows.map((r) => r && r.booking_id));
+  const docIds = [...new Set(rows.map(r => r?.invoice_id).filter(Boolean))];
+  const links = docIds.length ? await client.query('SELECT id, booking_id FROM public.billing_documents WHERE id = ANY($1::uuid[])', [docIds]) : { rows: [] };
+  const bookingMap = await lockEntitiesOrdered(client, 'bookings', [...rows.map(r => r?.booking_id), ...links.rows.map(d => d.booking_id)]);
   const invoiceMap = await lockEntitiesOrdered(client, 'billing_documents', rows.map((r) => r && r.invoice_id));
   return { contractMap, bookingMap, invoiceMap };
 }
