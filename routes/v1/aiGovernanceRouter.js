@@ -11,7 +11,17 @@ async function handleAiGovernanceRoute({ method, subPath, query, res, authContex
   if (authContext.actorType !== 'admin' || !scope.isSuperadmin) {
     return sendError(res, 'Only the authorized business owner can access AI governance', 403, 'FORBIDDEN');
   }
-  // No POST / PUT / PATCH / DELETE and no external agent token admission in Phase 1.
+  // Owner-only emergency write lock: never grants access or enables an agent.
+  if (subPath === '/security' && method === 'GET' || subPath === '/security/lockdown' && method === 'POST') {
+    const { createAiOwnerSecurityService } = require('../../services/aiOwnerSecurityService');
+    const security = createAiOwnerSecurityService(deps.db || defaultDb);
+    try {
+      return sendSuccess(res, method === 'POST' ? await security.lockdown() : await security.status());
+    } catch (err) {
+      return sendError(res, 'AI security state is unavailable; gateway remains locked', 503, 'AI_SECURITY_UNAVAILABLE');
+    }
+  }
+  // No other mutations permitted; no external agent token admission.
   if (method !== 'GET') return sendError(res, 'AI write access is disabled until independent owner verification is live', 405, 'AI_WRITES_LOCKED');
   const svc = deps.aiGovernanceService || createAiGovernanceService(deps.db || defaultDb);
   try {

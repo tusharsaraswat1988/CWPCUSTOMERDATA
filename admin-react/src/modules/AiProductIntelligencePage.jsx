@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { restRequest, formatIstDateTime } from '../lib/apiClient';
 
 const PANELS = [
@@ -32,6 +32,11 @@ export default function AiProductIntelligencePage() {
   const [expanded, setExpanded] = useState(null);
   const client = useQueryClient();
   const panel = useMemo(() => PANELS.find(x => x.id === active) || PANELS[0], [active]);
+  const security = useQuery({queryKey:['cwp-ai-governance','security'],queryFn:()=>restRequest('/api/v1/ai/security'),refetchInterval:60_000,retry:false});
+  const lockdown = useMutation({
+    mutationFn:()=>restRequest('/api/v1/ai/security/lockdown',{method:'POST',body:{}}),
+    onSuccess:()=>client.invalidateQueries({queryKey:['cwp-ai-governance']}),
+  });
   const overview = useQuery({queryKey:['cwp-ai-governance','overview'],queryFn:()=>restRequest('/api/v1/ai/overview'),refetchInterval:60_000,retry:false});
   const listing = useQuery({queryKey:['cwp-ai-governance',panel.id],queryFn:()=>restRequest('/api/v1/ai'+panel.path),refetchInterval:60_000,retry:false});
   const rows = Array.isArray(listing.data?.[panel.key]) ? listing.data[panel.key] : [];
@@ -45,6 +50,21 @@ export default function AiProductIntelligencePage() {
       </div>
       <button type="button" onClick={refresh} disabled={overview.isFetching || listing.isFetching} className="rounded-xl border border-cyan-300 bg-cyan-50 px-4 py-2.5 text-sm font-semibold text-cyan-950 shadow-sm hover:bg-cyan-100 disabled:opacity-60 dark:border-cyan-800 dark:bg-cyan-950 dark:text-cyan-100 dark:hover:bg-cyan-900">Refresh records</button>
     </header>
+    <section className={card + ' p-4 space-y-3'} aria-label="AI emergency protection">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="space-y-1">
+          <h2 className="font-semibold">AI Emergency Security</h2>
+          <p className={'text-sm ' + muted}>{security.isError ? 'Security status unavailable: treat AI access as locked.' : security.isLoading ? 'Checking cloud security status...' : security.data?.locked ? 'AI emergency lock is active.' : 'Emergency lock is not active. AI business writes remain disabled.'}</p>
+          <p className={'text-xs ' + muted}>Passkey enrollment and independent owner approval are not yet available.</p>
+        </div>
+        <button type="button" disabled={lockdown.isPending || security.isLoading || security.isError || security.data?.locked}
+          onClick={() => {if(window.confirm('Activate the emergency AI lock and invalidate any previously issued AI security challenges? This action cannot be unlocked from this screen.'))lockdown.mutate();}}
+          className="rounded-xl border border-rose-400 bg-rose-50 px-4 py-2.5 text-sm font-semibold text-rose-900 shadow-sm hover:bg-rose-100 disabled:opacity-50 dark:border-rose-700 dark:bg-rose-950 dark:text-rose-200">
+          {lockdown.isPending ? 'Locking...' : 'Emergency AI Lockdown'}
+        </button>
+      </div>
+      {lockdown.isError && <p role="alert" className="text-sm text-rose-700 dark:text-rose-300">Lockdown could not be confirmed. AI operations remain disabled by default.</p>}
+    </section>
     <section aria-label="AI security state" className="rounded-2xl border border-amber-300 bg-amber-50 p-4 dark:border-amber-700 dark:bg-amber-950/30">
       <p className="font-semibold text-amber-950 dark:text-amber-200">Protected setup: AI business changes are locked</p>
       <p className="mt-1 text-sm text-amber-900 dark:text-amber-300">No AI provider has permission to create jobs, edit customers or record payments through this gateway. Independent owner verification and audited approvals must be implemented before enabling writes.</p>

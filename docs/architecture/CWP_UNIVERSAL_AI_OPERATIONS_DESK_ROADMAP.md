@@ -134,3 +134,19 @@ The system must be usable by different authorized AI providers over time: ChatGP
 - Tests: `tests/test_ai_governance_phase1.js`
 
 These are Phase 1 foundations, not evidence of working external AI execution. Production deployment requires a reviewed migration and end-to-end checks.
+
+## Phase 2 progress — 25 December 2026
+
+The owner identified a major risk: another person could take an unlocked phone and use an already-open AI conversation to change CWP business records. Existing administrative login and trusted-device recognition are not a substitute for independent confirmation of individual AI business actions.
+
+**Implemented in development code:**
+
+- Database migration `097_ai_owner_security.sql` introduces a default-locked cloud security policy, security epoch, owner credential references, action-bound challenge records and single-use approval records. The migration is additive; it does not enroll an owner passkey, create approvals or unlock agents.
+- Security service exposes the locked state and one-way emergency lockdown that increments a security epoch. In later phases, any previously issued AI challenge or authorization must be checked against this epoch and become invalid after lockdown.
+- Owner-only API routes `GET /api/v1/ai/security` and `POST /api/v1/ai/security/lockdown` reuse the existing authenticated admin router and CSRF enforcement. There is no unlock endpoint.
+- Admin AI & Product Intelligence page shows cloud security state and a clearly labeled emergency lockdown action. The UI does not imply that passkeys or write approvals are already enabled.
+- Tests validate unauthorized staff/non-owner denial, owner lockdown, epoch increment, blocked unlock, default-locked schema and fail-closed behaviour.
+
+**Still unavailable:** Actual WebAuthn registration and signature verification, challenge-to-action verification, approval consumption, second-factor protection for owner lockdown, trusted-device revocation for AI sessions, agent scopes, production migrations and end-to-end production validation. All AI-initiated business writes remain blocked. Do not enable AI write operations before those safeguards exist.
+
+**Business acceptance scenario:** If the owner loses a phone, an existing AI conversation alone must not let someone record payments, cancel cleaning jobs or edit customers. Sensitive operations need fresh CWP owner verification tied to the precise action; even an authenticated owner session does not automatically authorize business writes.
