@@ -25,6 +25,12 @@ async function handleAiGovernanceRoute({ method, subPath, query, res, authContex
   if (method !== 'GET') return sendError(res, 'AI write access is disabled until independent owner verification is live', 405, 'AI_WRITES_LOCKED');
   const svc = deps.aiGovernanceService || createAiGovernanceService(deps.db || defaultDb);
   try {
+    if (subPath === '/security/history') {
+      const ownerId = authContext.actor.adminId;
+      if (typeof ownerId !== 'string' || !UUID.test(ownerId)) return sendError(res, 'Verified owner identity required', 403, 'OWNER_ID_REQUIRED');
+      const { securityHistory } = require('../../services/aiSecurityHistory');
+      return sendSuccess(res, await securityHistory(deps.db || defaultDb, ownerId, query?.get('limit')));
+    }
     if (subPath === '/security/credentials') {
       const ownerId = authContext.actor.adminId;
       if (typeof ownerId !== 'string' || !UUID.test(ownerId)) return sendError(res, 'Verified owner identity required', 403, 'OWNER_ID_REQUIRED');
