@@ -8,6 +8,7 @@ import { useStaffAuth } from '../lib/staffAuthContext';
 import { useI18n } from '../lib/i18n';
 import { useStaffNotifications } from '../lib/staffNotifications';
 import { usePwa } from '../lib/pwa';
+import { useTracking } from '../lib/trackingEngine';
 import { useSync } from '../lib/syncEngine';
 import { Button, Card, Input, StatusBadge, useToast } from '../components/ui';
 import { AttendanceAssistantPanel } from '../components/AttendanceAssistantPanel';
@@ -26,6 +27,7 @@ export default function ProfilePage() {
     requestNotificationPermission,
   } = usePwa();
   const { isOnline } = useSync();
+  const tracking = useTracking();
   const queryClient = useQueryClient();
   const toast = useToast();
 
@@ -108,6 +110,7 @@ export default function ProfilePage() {
             <button type="button" role="switch" aria-label={t('prof.newJobSound')} aria-checked={bookingSound} onClick={()=>setBookingSound(!bookingSound)} className="min-h-12 flex items-center gap-2"><span className="text-sm font-medium">{bookingSound?t('prof.remindersOn'):t('prof.soundOff')}</span><span className={'w-11 h-6 rounded-full p-0.5 '+(bookingSound?'bg-[#087C65]':'bg-slate-400')}><span className={'block size-5 rounded-full bg-white shadow-sm transition-transform '+(bookingSound?'translate-x-5':'')}/></span></button>
           </div>
           <AttendanceAssistantPanel />
+          <details className="py-2 text-sm"><summary className="min-h-12 flex items-center cursor-pointer font-medium">{t('prof.locationHelp')}</summary><p className="text-slate-600 text-sm mb-2">{t('prof.locationHelpText')}</p><p className="text-sm mb-2">{t('prof.lastLocation')}: {tracking.lastSentAt?formatStaffDateDisplay(tracking.lastSentAt,lang,{compact:true}):t('prof.notRecorded')}</p><Button size="sm" variant="secondary" icon="my_location" onClick={()=>tracking.sendHeartbeatNow()}>{t('prof.shareLocation')}</Button></details>
           {(canInstall || swUpdateAvailable) && <div className="flex flex-wrap gap-2 pt-3">{canInstall && <Button size="sm" variant="secondary" icon="install_mobile" onClick={promptInstall}>{t('prof.pwaInstall')}</Button>}{swUpdateAvailable && <Button size="sm" variant="action" icon="system_update" onClick={applySwUpdate}>{t('prof.pwaUpdateApp')}</Button>}</div>}
         </div>
       </Card>

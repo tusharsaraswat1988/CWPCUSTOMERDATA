@@ -8,8 +8,8 @@ import { captureSoftGps } from '../lib/geolocation';
 import { useStaffAuth } from '../lib/staffAuthContext';
 import { useI18n } from '../lib/i18n';
 import { useSync } from '../lib/syncEngine';
-import { useTracking } from '../lib/trackingEngine';
 import { Button, Card, Dialog, Input, PhotoCaptureField, Select, StatusBadge, useToast } from '../components/ui';
+import { getPunchAction, inclusiveLeaveDays } from '../lib/attendancePresentation.mjs';
 import { MonthlyAttendanceCalendar } from '../components/MonthlyAttendanceCalendar';
 import { AttendanceAssistantPanel } from '../components/AttendanceAssistantPanel';
 
@@ -17,14 +17,18 @@ export default function AttendancePage() {
   const { staff } = useStaffAuth();
   const { lang, t } = useI18n();
   const { executeOrQueue, queue, retryItem, confirmOutsidePunch, dismissFailedItem, syncing, isOnline } = useSync();
-  const tracking = useTracking();
+
   const queryClient = useQueryClient();
   const toast = useToast();
 
   /** @type {[import('../components/ui').PreparedPhoto | null, Function]} */
   const [photo, setPhoto] = useState(null);
+  const [punchDialog, setPunchDialog] = useState(null);
+  const leaveLock = useRef(false);
   const [photoProcessing, setPhotoProcessing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const punchLockRef = useRef(false);
+  const [confirmedPunch, setConfirmedPunch] = useState(null);
   const [gpsStatusMsg, setGpsStatusMsg] = useState('');
   const [formError, setFormError] = useState('');
   /** @type {{ current: { mode: string | null, mutationId: string | null } }} */
@@ -40,6 +44,7 @@ export default function AttendancePage() {
   const [leaveStartDate, setLeaveStartDate] = useState(() => getTodayIst());
   const [leaveEndDate, setLeaveEndDate] = useState(() => getTodayIst());
   const [leaveReason, setLeaveReason] = useState('');
+  const leaveDays = inclusiveLeaveDays(leaveStartDate, leaveEndDate);
   const [leaveSubmitting, setLeaveSubmitting] = useState(false);
   const [leaveError, setLeaveError] = useState('');
   /** @type {[any[], Function]} */
@@ -87,13 +92,18 @@ export default function AttendancePage() {
 
   const isCheckedIn = Boolean(record?.checkin_at || pendingCheckin);
   const isCheckedOut = Boolean(record?.checkout_at || pendingCheckout);
+  const awaitingConfirmation = Boolean(confirmedPunch && confirmedPunch.date === todayDate && !(confirmedPunch.mode === 'checkin' ? record?.checkin_at : record?.checkout_at));
+  const known = Boolean(attQuery.isSuccess && attQuery.data?.todayDate === getTodayIst() && Object.prototype.hasOwnProperty.call(attQuery.data, 'record'));
+  const punchAction = getPunchAction({known, checkedIn:isCheckedIn, checkedOut:isCheckedOut, pendingCheckin, pendingCheckout, failedPunch:Boolean(failedPunchItem), awaitingConfirmation});
+  useEffect(() => { if (confirmedPunch && (confirmedPunch.date !== todayDate || (confirmedPunch.mode === 'checkin' ? record?.checkin_at : record?.checkout_at))) setConfirmedPunch(null); }, [confirmedPunch, todayDate, record?.checkin_at, record?.checkout_at]);
 
   /**
    * @param {'checkin' | 'checkout'} mode
    * @param {{ confirmedOutsidePayload?: any }} [opts]
    */
   async function handlePunch(mode, opts = {}) {
-    if (submitting) return;
+    if (punchLockRef.current || submitting) return;
+    if (mode !== punchAction) { setFormError(t('att.punchStateChanged')); return; }
     setFormError('');
     if (mode === 'checkin' && isCheckedIn) {
       setFormError(t('att.alreadyCheckedIn'));
@@ -114,6 +124,7 @@ export default function AttendancePage() {
       }
     }
 
+    punchLockRef.current = true;
     setSubmitting(true);
     let currentPayload = opts.confirmedOutsidePayload || null;
     try {
@@ -165,9 +176,12 @@ export default function AttendancePage() {
       }
 
       setOutsidePrompt(null);
+      setPunchDialog(null);
       setPhoto(null);
       setFormError('');
       if (outcome.syncState === 'server_confirmed') {
+        setConfirmedPunch({mode, date: todayDate});
+        if(outcome.res?.record && outcome.res.todayDate===todayDate) queryClient.setQueryData(['staff-attendance',staff?.staffId],old=>({...old,...outcome.res}));
         toast.success(mode === 'checkin' ? t('att.checkinSaved') : t('att.checkoutSaved'));
         queryClient.invalidateQueries({ queryKey: ['staff-attendance'] });
         queryClient.invalidateQueries({ queryKey: ['staff-attendance-month'] });
@@ -186,8 +200,9 @@ export default function AttendancePage() {
         });
         return;
       }
-      setFormError(err?.message || t('att.punchFailed'));
+      setFormError(t('att.punchFailed'));
     } finally {
+      punchLockRef.current = false;
       setSubmitting(false);
     }
   }
@@ -195,9 +210,9 @@ export default function AttendancePage() {
   /** @param {React.FormEvent} e */
   async function handleLeaveSubmit(e) {
     e.preventDefault();
-    if (leaveSubmitting) return;
+    if (leaveLock.current || leaveSubmitting) return;
     setLeaveError('');
-    if (!leaveStartDate || !leaveEndDate || leaveEndDate < leaveStartDate) {
+    if (!leaveDays) {
       setLeaveError(t('att.leaveDateError'));
       return;
     }
@@ -205,6 +220,7 @@ export default function AttendancePage() {
       setLeaveError(t('att.leaveReasonError'));
       return;
     }
+    leaveLock.current = true;
     setLeaveSubmitting(true);
     try {
       const res = await restStaffRequest('/api/v1/workforce/leave-requests', {
@@ -228,6 +244,7 @@ export default function AttendancePage() {
     } catch (/** @type {any} */ err) {
       setLeaveError(err?.message || t('att.leaveFailed'));
     } finally {
+      leaveLock.current = false;
       setLeaveSubmitting(false);
     }
   }
@@ -250,13 +267,13 @@ export default function AttendancePage() {
                   : t('att.checkedIn')
                 : t('att.notCheckedIn')
             }
-            tone={isCheckedOut ? 'info' : isCheckedIn ? 'success' : 'warning'}
+            tone={isCheckedOut || isCheckedIn ? 'success' : 'warning'}
           />
         }
       >
         {attQuery.isError && (
           <div role="alert" className="mb-3 p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-2">
-            <span>{t('att.refreshError', { msg: attQuery.error?.message || t('shell.offline') })}</span>
+            <span>{t('att.refreshError', { msg: t('att.stateUnavailable') })}</span>
             <Button size="sm" variant="secondary" onClick={() => attQuery.refetch()}>
               {t('att.tryAgain')}
             </Button>
@@ -341,139 +358,27 @@ export default function AttendancePage() {
             </div>
           </div>
         )}
+        {punchAction && <div className="mt-3 space-y-2"><Button variant="success" size="lg" className="w-full" icon={punchAction==='checkin'?'login':'logout'} onClick={()=>{setPhoto(null);setFormError('');setPunchDialog(punchAction)}}>{t(punchAction==='checkin'?'att.dailyCheckin':'att.dailyCheckout')}</Button><p className="text-sm text-slate-600">{t(punchAction==='checkin'?'att.startDutyHint':'att.endDutyHint')}</p></div>}
+        {!punchAction && !isCheckedOut && !failedPunchItem && <div className="mt-3"><p role="status" className="text-sm text-slate-700">{pendingCheckin || pendingCheckout || awaitingConfirmation ? t('att.waitConfirmation') : t('att.stateUnavailable')}</p>{isOnline && !pendingCheckin && !pendingCheckout && <Button size="sm" variant="secondary" onClick={()=>attQuery.refetch()}>{t('att.tryAgain')}</Button>}</div>}
       </Card>
-
-      {(!isCheckedIn || !isCheckedOut) && (
-        <Card
-          title={!isCheckedIn ? t('att.dailyCheckin') : t('att.dailyCheckout')}
-          subtitle={t('att.selfieSubtitle')}
-        >
-          <div className="space-y-3">
-            {formError && (
-              <div role="alert" className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs font-medium text-rose-800">
-                <span className="material-symbols-outlined text-[18px] text-rose-600 shrink-0" aria-hidden="true">error</span>
-                <span>{formError}</span>
-              </div>
-            )}
-
-            <PhotoCaptureField
-              label={!isCheckedIn ? t('att.checkinSelfie') : t('att.checkoutSelfie')}
-              required
-              captureMode="user"
-              photo={photo}
-              onChange={(next) => {
-                setPhoto(next);
-                if (next) setFormError('');
-              }}
-              onProcessingChange={setPhotoProcessing}
-              emptyHint={t('att.selfieHint')}
-            />
-
-            <Button
-              variant={!isCheckedIn ? 'success' : 'primary'}
-              size="lg"
-              className="w-full"
-              loading={submitting}
-              disabled={photoProcessing}
-              onClick={() => handlePunch(!isCheckedIn ? 'checkin' : 'checkout')}
-            >
-              {!isCheckedIn
-                ? isOnline
-                  ? t('att.submitCheckin')
-                  : t('att.saveCheckinOffline')
-                : isOnline
-                ? t('att.submitCheckout')
-                : t('att.saveCheckoutOffline')}
-            </Button>
-          </div>
-        </Card>
-      )}
+      <Dialog open={Boolean(punchDialog && !outsidePrompt)} busy={submitting || photoProcessing} onClose={()=>{if(!submitting && !photoProcessing && !outsidePrompt){setPunchDialog(null);setPhoto(null);setFormError('')}}}
+        title={t(punchDialog==='checkin'?'att.dailyCheckin':'att.dailyCheckout')} subtitle={t('att.selfieSubtitle')} error={formError}
+        footer={<><Button variant="secondary" disabled={submitting||photoProcessing} onClick={()=>{setPunchDialog(null);setPhoto(null);setFormError('')}}>{t('att.cancel')}</Button><Button variant="success" loading={submitting} disabled={photoProcessing||!photo?.base64||punchDialog!==punchAction} onClick={()=>handlePunch(punchDialog)}>{t(punchDialog==='checkin'?(isOnline?'att.submitCheckin':'att.saveCheckinOffline'):(isOnline?'att.submitCheckout':'att.saveCheckoutOffline'))}</Button></>}>
+        <PhotoCaptureField label={t('att.takeSelfie')} required captureMode="user" photo={photo} onChange={next=>{setPhoto(next);if(next)setFormError('')}} onProcessingChange={setPhotoProcessing} emptyHint={t('att.selfieHint')}/>
+        <p className="mt-3 text-sm text-slate-600">{t('att.locationHint')}</p>
+      </Dialog>
 
       <div id="staff-attendance-calendar" className="scroll-mt-24"><MonthlyAttendanceCalendar /></div>
-
-      <details className="rounded-2xl border border-slate-200 bg-white p-3"><summary className="cursor-pointer min-h-12 flex items-center font-semibold text-sm">{lang === 'hi' ? "लोकेशन और मदद" : "Location & support"}</summary>      <Card
-        title={lang === 'hi' ? "लोकेशन की जानकारी" : "Location status"}
-        subtitle={tracking.backgroundNote}
-        actions={
-          <StatusBadge
-            label={
-              tracking.status === 'tracking' ? 'Foreground Active'
-              : tracking.status === 'permission_denied' ? 'Permission Denied'
-              : tracking.status === 'offline' ? 'Offline (Queued)'
-              : tracking.status === 'outside_hours' ? 'Outside Work Hours'
-              : tracking.status === 'unavailable' ? 'GPS Unavailable'
-              : 'Idle'
-            }
-            tone={
-              tracking.status === 'tracking' ? 'success'
-              : tracking.status === 'permission_denied' ? 'danger'
-              : tracking.status === 'offline' || tracking.status === 'unavailable' ? 'warning'
-              : 'neutral'
-            }
-          />
-        }
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-          <div className="space-y-0.5">
-            <div>
-              Last sent: <strong>{tracking.lastSentAt ? formatStaffTimeDisplay(tracking.lastSentAt, lang) : 'Not sent yet'}</strong>
-              {tracking.lastAccuracy != null ? ` · ±${Math.round(tracking.lastAccuracy)}m` : ''}
-            </div>
-            {tracking.queuedCount > 0 && (
-              <div className="text-amber-700 font-medium">
-                {tracking.queuedCount} location point(s) queued offline for sync
-              </div>
-            )}
-          </div>
-          <Button size="sm" variant="secondary" icon="my_location" onClick={() => tracking.sendHeartbeatNow()}>
-            Share Location Now
-          </Button>
-        </div>
-      </Card>
-
-</details>
 
       <div id="staff-leave-section" className="scroll-mt-24">
       <Card
         title={t('att.leaveRequestsTitle')}
         subtitle={t('att.leaveRequestsSub')}
-        actions={
-          !leaveFormOpen ? (
-            <Button
-              size="sm"
-              variant="secondary"
-              icon="event_busy"
-              onClick={() => {
-                setLeaveError('');
-                setLeaveFormOpen(true);
-              }}
-            >
-              {t('att.requestLeave')}
-            </Button>
-          ) : (
-            <Button
-              size="sm"
-              variant="ghost"
-              icon="close"
-              onClick={() => {
-                setLeaveFormOpen(false);
-                setLeaveError('');
-              }}
-            >
-              {t('att.cancel')}
-            </Button>
-          )
-        }
+        actions={<Button size="sm" variant="primary" icon="event_busy" onClick={()=>{setLeaveError('');setLeaveFormOpen(true)}}>{t('att.requestLeave')}</Button>}
       >
-        {leaveFormOpen && (
-          <form onSubmit={handleLeaveSubmit} className="space-y-3 mb-4 pb-4 border-b border-slate-100">
-            {leaveError && (
-              <div role="alert" className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs font-medium text-rose-800">
-                <span className="material-symbols-outlined text-[18px] text-rose-600 shrink-0" aria-hidden="true">error</span>
-                <span>{leaveError}</span>
-              </div>
-            )}
-
+        <Dialog open={leaveFormOpen} busy={leaveSubmitting} onClose={()=>{if(!leaveSubmitting){setLeaveFormOpen(false);setLeaveError('')}}} title={t('att.requestLeave')} error={leaveError}
+          footer={<><Button variant="secondary" disabled={leaveSubmitting} onClick={()=>{setLeaveFormOpen(false);setLeaveError('')}}>{t('att.cancel')}</Button><Button type="submit" form="staff-leave-form" variant="primary" loading={leaveSubmitting} disabled={!isOnline||!leaveReason.trim()||!leaveDays}>{isOnline?t('att.submitRequest'):t('att.onlineRequired')}</Button></>}>
+          <form id="staff-leave-form" onSubmit={handleLeaveSubmit} className="space-y-3">
             <Select
               label={t('att.leaveType')}
               value={leaveTypeCode}
@@ -491,7 +396,7 @@ export default function AttendancePage() {
                 required
                 compact
                 value={leaveStartDate}
-                onChange={(val) => setLeaveStartDate(val)}
+                onChange={(val) => {setLeaveStartDate(val);if(val>leaveEndDate)setLeaveEndDate(val)}}
               />
               <DatePicker
                 label={t('att.endDate')}
@@ -511,33 +416,10 @@ export default function AttendancePage() {
               onChange={(/** @type {any} */ e) => setLeaveReason(e.target.value)}
             />
 
-            <div className="flex gap-2">
-              <Button
-                type="button"
-                variant="ghost"
-                size="md"
-                className="flex-1"
-                onClick={() => {
-                  setLeaveFormOpen(false);
-                  setLeaveError('');
-                }}
-              >
-                {t('att.cancel')}
-              </Button>
-              <Button
-                type="submit"
-                variant="primary"
-                size="md"
-                icon="send"
-                className="flex-1"
-                loading={leaveSubmitting}
-                disabled={!isOnline}
-              >
-                {isOnline ? t('att.submitRequest') : t('att.onlineRequired')}
-              </Button>
-            </div>
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3"><div className="flex items-center justify-between gap-2"><span className="text-sm font-medium">{t('att.leaveDuration')}</span><strong aria-live="polite">{leaveDays || '—'} {leaveDays===1?t('att.oneDay'):t('att.days')}</strong></div><p className="mt-1 text-xs text-slate-600">{t('att.leaveDurationNote')}</p></div>
+            <p className="text-sm text-slate-600">{t('att.leaveRequestsSub')}</p>
           </form>
-        )}
+        </Dialog>
 
         {allLeaves.length === 0 ? (
           <p className="text-xs text-slate-500">{t('att.noLeaves')}</p>
@@ -557,7 +439,7 @@ export default function AttendancePage() {
                   )}
                 </div>
                 <StatusBadge
-                  label={lr.status || 'pending'}
+                  label={lr.status==='approved'?t('att.leaveApproved'):lr.status==='rejected'?t('att.leaveRejected'):lr.status==='pending'?t('att.leavePending'):t('att.leaveOtherStatus')}
                   tone={lr.status === 'approved' ? 'success' : lr.status === 'rejected' ? 'danger' : 'warning'}
                 />
               </div>
@@ -569,7 +451,7 @@ export default function AttendancePage() {
 
       <Dialog
         open={Boolean(outsidePrompt)}
-        onClose={() => !submitting && setOutsidePrompt(null)}
+        onClose={() => {if(!submitting){setOutsidePrompt(null);setPunchDialog(null);setPhoto(null)}}}
         title={t('att.outsideTitle')}
         subtitle={
           outsidePrompt?.mode === 'checkin'
@@ -583,7 +465,7 @@ export default function AttendancePage() {
               size="md"
               className="flex-1"
               disabled={submitting}
-              onClick={() => setOutsidePrompt(null)}
+              onClick={() => {setOutsidePrompt(null);setPunchDialog(null);setPhoto(null)}}
             >
               {t('att.cancel')}
             </Button>
