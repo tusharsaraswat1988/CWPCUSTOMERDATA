@@ -2406,6 +2406,9 @@ async function handleHttpRequest(req, res) {
   // =========================================================================
   // MODULAR /api/v1/* ROUTER (Phase 2 — Package A)
   // =========================================================================
+  if (pathname === '/api/v1/ai-gateway/mcp') {
+    return require('./routes/v1/aiMcpGateway').handleMcp(req,res,require('./db'));
+  }
   if (pathname === '/api/v1/ai-gateway/read') {
     return require('./routes/v1/aiExternalRead').handleExternalRead(req,res,require('./db'));
   }

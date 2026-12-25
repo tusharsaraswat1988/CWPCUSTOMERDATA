@@ -8,7 +8,7 @@ const {createAiCredentialInventory}=require('../services/aiCredentialInventory')
  await assert.rejects(svc.list('invalid'));
  assert.equal(calls,0);
  const result=await svc.list(owner);
- assert.deepEqual(result.credentials,[{registeredAt:'2026-12-25',revokedAt:null,status:'active'}]);
+ assert.deepEqual(result.credentials,[{reference:require('../services/aiSingleCredentialRevocation').reference('hidden'),registeredAt:'2026-12-25',revokedAt:null,status:'active'}]);
  assert.equal(result.enrollmentEnabled,false);
  assert.equal(result.revocationEnabled,false);
  console.log('PASS scoped credential inventory and metadata redaction');

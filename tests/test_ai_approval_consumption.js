@@ -10,7 +10,7 @@ const {actionDigest}=require('../services/aiApprovalPolicy');
  let used=false;
  const client={query:async(sql,params)=>{
  if(sql.startsWith('SELECT'))return {rows:[{locked:false,security_epoch:'7'}]};
- for(const condition of ['a.consumed_at IS NULL','a.expires_at>clock_timestamp()','k.revoked_at IS NULL','c.action_digest=$4','c.security_epoch=$5','u.is_active=TRUE'])assert.ok(sql.includes(condition));
+ for(const condition of ['a.consumed_at IS NULL','a.expires_at>clock_timestamp()','k.revoked_at IS NULL','c.action_digest=$4','c.security_epoch=$5','u.is_active=TRUE','o.approval_reference=a.id::text'])assert.ok(sql.includes(condition));
  assert.deepEqual(params.slice(0,3),['approval','owner','operation']);
  if(used||params[3]!==actionDigest(args.action))return {rows:[]};
  used=true;return {rows:[{id:'approval'}]};

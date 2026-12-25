@@ -21,6 +21,22 @@ const {executeRead,revokeAgent}=require('../services/aiReadGateway');
  await c.query("INSERT INTO public.ai_agent_read_tokens(token_hash,agent_id,owner_id,business_unit_id,security_epoch,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '10 minutes')",[hash,agent.id,owner.id,unit.id,epoch]);
  const input={token,requestId:randomUUID(),capability:'crm.records.count'},env={AI_READ_GATEWAY_ENABLED:'true'};
  await assert.rejects(executeRead(db,input,{}));
+ const http=require('node:http');
+ const {handleMcp}=require('../routes/v1/aiMcpGateway');
+ const server=http.createServer((req,res)=>handleMcp(req,res,db,env));
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ try{
+  const url='http://127.0.0.1:'+server.address().port;
+  const rpc=async(method,params={},bearer=token)=>{const response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+bearer},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});assert.equal(response.status,200);return (await response.json()).result;};
+  assert.equal((await rpc('initialize',{protocolVersion:'2025-06-18'})).protocolVersion,'2025-06-18');
+  assert.equal((await rpc('tools/list')).tools[0].name,'customer_record_count');
+  const actual=await rpc('tools/call',{name:'customer_record_count',arguments:{}});
+  assert.equal(actual.isError,false);
+  const expected=(await c.query('SELECT count(*)::integer AS n FROM public.customers WHERE business_unit_id=$1',[unit.id])).rows[0].n;
+  assert.equal(JSON.parse(actual.content[0].text).recordCount,expected);
+  assert.equal((await rpc('tools/call',{name:'customer_record_count'},randomBytes(32).toString('base64url'))).isError,true);
+  console.log('PASS actual HTTP MCP to development PostgreSQL, exact scoped count and invalid token denial');
+ }finally{await new Promise(resolve=>server.close(resolve));}
  const result=await executeRead(db,input,env);
  assert.ok(Number.isInteger(result.recordCount));
  await assert.rejects(executeRead(db,input,env),/Duplicate/);

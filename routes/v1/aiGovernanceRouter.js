@@ -11,6 +11,13 @@ async function handleAiGovernanceRoute({ method, subPath, query, req, res, authC
   if (authContext.actorType !== 'admin' || !scope.isSuperadmin) {
     return sendError(res, 'Only the authorized business owner can access AI governance', 403, 'FORBIDDEN');
   }
+  if(subPath==='/connections/chatgpt/setup'&&['GET','POST'].includes(method)){
+    try{
+      if(!authContext.token)throw Error('Owner session required');
+      const setup=require('../../services/aiConnectionSetup');
+      return sendSuccess(res,method==='GET'?await setup.readiness(deps.db||defaultDb,authContext.actor.adminId):await setup.activate(deps.db||defaultDb,authContext.actor.adminId,await readJsonBody(req,4096)));
+    }catch{return sendError(res,'Connection setup denied or unavailable',403,'CONNECTION_SETUP_DENIED');}
+  }
   // Owner-only emergency write lock: never grants access or enables an agent.
   if (subPath === '/security' && method === 'GET' || subPath === '/security/lockdown' && method === 'POST') {
     const { createAiOwnerSecurityService } = require('../../services/aiOwnerSecurityService');
@@ -26,6 +33,14 @@ async function handleAiGovernanceRoute({ method, subPath, query, req, res, authC
       const {enrollmentAction}=require('../../services/aiEnrollmentEndpoint');
       return sendSuccess(res,await enrollmentAction(deps.db||defaultDb,authContext,await readJsonBody(req,32768),subPath.endsWith('/start')?'start':'finish'));
     } catch { return sendError(res,'Passkey setup could not be authorized. Request a new independent authorization if needed.',403,'ENROLLMENT_DENIED'); }
+  }
+  if(method==='POST' && subPath==='/security/recovery/revoke-one'){
+    try{
+      const body=await readJsonBody(req,4096);
+      if(!authContext.token||body.confirm!==true)throw new Error('Confirmation required');
+      const {authorizeRecovery}=require('../../services/aiRecoveryAuthorization');
+      return sendSuccess(res,await require('../../services/aiSingleCredentialRevocation').revokeCredential(deps.db||defaultDb,authContext.actor.adminId,body.reference,(c,id)=>authorizeRecovery(c,id,body.proof)));
+    }catch{return sendError(res,'Revocation denied, unavailable, or last active passkey',403,'REVOCATION_DENIED');}
   }
   if(method==='POST' && subPath==='/security/recovery/revoke-all'){
     try {
