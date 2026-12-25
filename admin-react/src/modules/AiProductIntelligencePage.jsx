@@ -1,122 +1,62 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { restRequest, formatIstDateTime } from '../lib/apiClient';
 
-const PANELS = [
-  { id: 'activity', label: 'Activity & Recovery', key: 'activities', path: '/activity?limit=50' },
-  { id: 'requirements', label: 'Missing Features', key: 'requirements', path: '/requirements?limit=50' },
-  { id: 'agents', label: 'Connected Agents', key: 'agents', path: '/agents' },
-  { id: 'capabilities', label: 'Available Capabilities', key: 'capabilities', path: '/capabilities' },
+const sections = [
+  ['overview','Overview','Business control centre'],
+  ['activity','Activity & Recovery','Recorded business changes'],
+  ['approvals','Approvals','Owner authorization'],
+  ['requirements','Missing Features','Business improvement register'],
+  ['agents','Connected Agents','Provider access'],
+  ['capabilities','Capabilities','Verified functionality'],
+  ['security','Security','Owner protection'],
 ];
-const card = 'rounded-2xl border border-slate-200/80 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-900';
-const muted = 'text-slate-500 dark:text-slate-400';
-const tag = 'inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200';
-function DateStamp({ value }) {
-  return <span className="text-xs text-slate-500 dark:text-slate-400">{value ? formatIstDateTime(value) + ' IST' : 'Not recorded'}</span>;
+const lists = {activity:['activities','/activity?limit=100','status'],requirements:['requirements','/requirements?limit=100','status'],agents:['agents','/agents','status'],capabilities:['capabilities','/capabilities','lifecycle']};
+const card='rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-900';
+const muted='text-slate-600 dark:text-slate-400';
+const button='rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm font-medium hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-cyan-500 disabled:opacity-50 dark:border-slate-600 dark:bg-slate-800 dark:hover:bg-slate-700';
+const field='w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-600 dark:bg-slate-950';
+const human=v=>String(v??'Not recorded').replaceAll('_',' ').replace(/^./,x=>x.toUpperCase());
+const date=v=>v?formatIstDateTime(v):'Not recorded';
+function useLive(key,path,enabled=true){return useQuery({queryKey:['cwp-ai-governance',key],queryFn:()=>restRequest('/api/v1/ai'+path),enabled,retry:false,refetchInterval:60000});}
+function State({query,children}){return query.isPending?<div className={card+' p-5'} role="status">Loading live records...</div>:query.isError?<div className={card+' p-5 space-y-2'} role="alert"><p className="font-semibold">Live records unavailable</p><p className={'text-sm '+muted}>{query.error?.code==='AI_SCHEMA_PENDING'?'Database setup is pending.':'Unable to confirm the current cloud state.'}</p><button className={button} onClick={()=>query.refetch()}>Retry</button></div>:children;}
+function Detail({label,value}){return value!==null&&value!==undefined&&value!==''?<div className="min-w-0"><dt className={'text-xs font-medium '+muted}>{label}</dt><dd className="mt-1 whitespace-pre-wrap break-words text-sm">{value}</dd></div>:null;}
+function Events({id}){const q=useLive('events:'+id,'/activity/'+encodeURIComponent(id)+'/events');return <State query={q}><ol className="space-y-3 border-l-2 border-slate-300 pl-4 dark:border-slate-600">{(q.data?.events||[]).map(e=><li key={e.id}><p className="text-sm font-medium break-words">{e.business_description}</p><p className={'text-xs '+muted}>{human(e.event_kind)} · {date(e.recorded_at)}</p></li>)}</ol>{!q.data?.events?.length&&<p className={'text-sm '+muted}>No detailed events recorded.</p>}</State>;}
+function Records({section}){
+ const [key,path,statusKey]=lists[section];const q=useLive(section,path);
+ const [search,setSearch]=useState('');const [filter,setFilter]=useState('');const [expanded,setExpanded]=useState(null);
+ const rows=q.data?.[key]||[];const statuses=[...new Set(rows.map(r=>r[statusKey]).filter(Boolean))];
+ const shown=rows.filter(r=>(!filter||r[statusKey]===filter)&&Object.values(r).filter(v=>typeof v==='string').join(' ').toLowerCase().includes(search.trim().toLowerCase()));
+ return <State query={q}><div className={card+' p-3 space-y-3'}><div className="grid gap-2 sm:grid-cols-[1fr_12rem]"><input aria-label="Search loaded records" className={field} placeholder="Search loaded records" value={search} onChange={e=>setSearch(e.target.value)}/><select aria-label="Filter by status" className={field} value={filter} onChange={e=>setFilter(e.target.value)}><option value="">All statuses</option>{statuses.map(s=><option key={s} value={s}>{human(s)}</option>)}</select></div><p className={'text-xs '+muted}>{shown.length} of {rows.length} loaded records. Search applies to loaded records only.</p></div>
+ {!shown.length&&<div className={card+' p-8 text-center text-sm '+muted}>{rows.length?'No matching records.':'No records have been returned by the gateway yet.'}</div>}
+ {shown.map(r=>{const id=r.id||r.capability_key;const title=r.business_summary||r.business_title||r.display_name;return <article key={id} className={card+' p-4 space-y-3'}><div className="flex flex-wrap items-start justify-between gap-2"><h3 className="font-semibold min-w-0 break-words">{title}</h3><span className="rounded-md bg-slate-100 px-2 py-1 text-xs font-medium dark:bg-slate-800">{human(r[statusKey])}</span></div><p className={'text-xs break-words '+muted}>{[r.department,r.provider_name,r.business_unit,date(r.occurred_at||r.updated_at)].filter(Boolean).join(' · ')}</p>
+ <dl className="grid gap-3 sm:grid-cols-2">
+ {section==='activity'&&<><Detail label="Risk" value={human(r.risk_level)}/><Detail label="Authorized by" value={r.authorized_user}/><Detail label="Recovery" value="Not available until secure reversal rules are implemented."/></>}
+ {section==='requirements'&&<><Detail label="Priority" value={human(r.priority)}/><Detail label="Reported incidents" value={r.occurrence_count}/><Detail label="Business objective" value={r.business_objective}/><Detail label="Current limitation" value={r.current_limitation}/><Detail label="Expected outcome" value={r.expected_outcome}/><Detail label="Example" value={r.example_scenario}/><Detail label="Business impact" value={r.business_impact}/><Detail label="Temporary workaround" value={r.temporary_workaround}/><Detail label="First recorded" value={date(r.created_at)}/></>}
+ {section==='agents'&&<><Detail label="Provider" value={r.provider_code}/><Detail label="Read permission" value={r.read_enabled?'Enabled':'Disabled'}/><Detail label="Write permission" value={r.write_enabled?'Enabled':'Disabled'}/><Detail label="Owner verification" value={r.verified_owner_auth?'Verified':'Not verified'}/></>}
+ {section==='capabilities'&&<><Detail label="Business purpose" value={r.business_description}/><Detail label="Risk" value={human(r.risk_level)}/><Detail label="Execution" value={r.execution_enabled?'Enabled':'Locked'}/><Detail label="Last verified" value={date(r.last_verified_at)}/></>}
+ </dl>{section==='activity'&&<><button className={button} aria-expanded={expanded===id} onClick={()=>setExpanded(expanded===id?null:id)}>{expanded===id?'Hide history':'View activity history'}</button>{expanded===id&&<Events id={id}/>}</>}</article>})}</State>;
 }
-function Empty({ children }) {
-  return <div className={card + ' px-5 py-10 text-center text-sm ' + muted}>{children}</div>;
+function Security({query}){const client=useQueryClient();const [confirm,setConfirm]=useState(false);const lock=useMutation({mutationFn:()=>restRequest('/api/v1/ai/security/lockdown',{method:'POST',body:{}}),onSuccess:()=>{setConfirm(false);client.invalidateQueries({queryKey:['cwp-ai-governance']});}});return <><State query={query}><div className={card+' p-5 space-y-3'}><h3 className="font-semibold">Emergency protection</h3><p className="text-sm">{query.data?.locked?'Emergency lock is active.':'Emergency lock is not active; business writes remain disabled.'}</p><button className={button+' text-rose-700 dark:text-rose-300'} disabled={query.data?.locked!==false||lock.isPending} onClick={()=>setConfirm(true)}>Emergency AI lockdown</button>{confirm&&<div className="space-y-3 border-t pt-3 dark:border-slate-700"><p className="text-sm">Lock AI access. This screen cannot unlock it.</p><div className="flex flex-wrap gap-2"><button className={button} disabled={lock.isPending} onClick={()=>lock.mutate()}>{lock.isPending?'Locking...':'Confirm lockdown'}</button><button className={button} disabled={lock.isPending} onClick={()=>setConfirm(false)}>Cancel</button></div></div>}{lock.isError&&<p role="alert" className="text-sm text-rose-600">Lockdown could not be confirmed. Business writes remain disabled.</p>}</div></State><div className={card+' p-5 space-y-2'}><h3 className="font-semibold">Independent owner verification</h3><p className={'text-sm '+muted}>Passkeys, action approvals, credential revocation and secure recovery are not available yet. A logged-in AI account is not sufficient authorization.</p></div></>;}
+function CredentialInventory(){
+ const q=useLive('credentials','/security/credentials');
+ return <section className="space-y-3"><h3 className="font-semibold">Registered passkeys</h3><State query={q}><div className={card+' p-4 space-y-3'}>{!q.data?.credentials?.length&&<p className={'text-sm '+muted}>No registered credentials returned for your owner account.</p>}{(q.data?.credentials||[]).map((r,i)=><div key={i} className="border-b border-slate-200 pb-3 last:border-0 dark:border-slate-700"><dl className="grid gap-2 sm:grid-cols-3"><Detail label="Status" value={human(r.status)}/><Detail label="Registered" value={date(r.registeredAt)}/><Detail label="Revoked" value={r.revokedAt?date(r.revokedAt):'Not revoked'}/></dl></div>)}<p className={'text-xs '+muted}>Enrollment and individual revocation remain unavailable until independent identity verification is ready.</p></div></State></section>;
 }
-function Item({ title, subtitle, badge, when, children }) {
-  return <article className={card + ' p-4 space-y-3'}>
-    <div className="flex flex-wrap items-start justify-between gap-3">
-      <div className="min-w-0 flex-1 space-y-1"><h3 className="break-words font-semibold text-slate-900 dark:text-slate-100">{title}</h3>{subtitle && <p className={'text-sm ' + muted}>{subtitle}</p>}</div>
-      {badge && <span className={tag}>{badge.replaceAll('_', ' ')}</span>}
-    </div>
-    {children}
-    {when && <DateStamp value={when}/>}
-  </article>;
+function Approvals(){
+ const q=useLive('approvals','/approvals?limit=100');
+ return <><div className={card+' p-4'}><p className="font-semibold">Review only</p><p className={'text-sm '+muted}>Requests cannot be approved or executed until secure owner verification is enabled.</p></div><State query={q}>{!q.data?.approvals?.length&&<div className={card+' p-5 text-sm '+muted}>No pending approval requests returned.</div>}{(q.data?.approvals||[]).map(r=><article key={r.id} className={card+' p-4 space-y-3'}><h3 className="font-semibold break-words">{r.business_summary}</h3><dl className="grid gap-3 sm:grid-cols-2"><Detail label="Risk" value={human(r.risk_level)}/><Detail label="Requested at" value={date(r.occurred_at)}/><Detail label="Provider" value={r.provider_name}/><Detail label="Business unit" value={r.business_unit}/></dl></article>)}</State></>;
 }
-export default function AiProductIntelligencePage() {
-  const [active, setActive] = useState('activity');
-  const [expanded, setExpanded] = useState(null);
-  const client = useQueryClient();
-  const panel = useMemo(() => PANELS.find(x => x.id === active) || PANELS[0], [active]);
-  const security = useQuery({queryKey:['cwp-ai-governance','security'],queryFn:()=>restRequest('/api/v1/ai/security'),refetchInterval:60_000,retry:false});
-  const lockdown = useMutation({
-    mutationFn:()=>restRequest('/api/v1/ai/security/lockdown',{method:'POST',body:{}}),
-    onSuccess:()=>client.invalidateQueries({queryKey:['cwp-ai-governance']}),
-  });
-  const overview = useQuery({queryKey:['cwp-ai-governance','overview'],queryFn:()=>restRequest('/api/v1/ai/overview'),refetchInterval:60_000,retry:false});
-  const listing = useQuery({queryKey:['cwp-ai-governance',panel.id],queryFn:()=>restRequest('/api/v1/ai'+panel.path),refetchInterval:60_000,retry:false});
-  const rows = Array.isArray(listing.data?.[panel.key]) ? listing.data[panel.key] : [];
-  const refresh = () => client.invalidateQueries({queryKey:['cwp-ai-governance']});
-  const error = overview.error || listing.error;
-  return <div className="space-y-5 pb-12 text-slate-900 dark:text-slate-100">
-    <header className="flex flex-wrap items-start justify-between gap-3">
-      <div className="space-y-1">
-        <h1 className="text-xl sm:text-2xl font-bold tracking-tight">AI & Product Intelligence</h1>
-        <p className={'text-sm max-w-2xl ' + muted}>Business actions, missing features and agent access in one owner-controlled workspace.</p>
-      </div>
-      <button type="button" onClick={refresh} disabled={overview.isFetching || listing.isFetching} className="rounded-xl border border-cyan-300 bg-cyan-50 px-4 py-2.5 text-sm font-semibold text-cyan-950 shadow-sm hover:bg-cyan-100 disabled:opacity-60 dark:border-cyan-800 dark:bg-cyan-950 dark:text-cyan-100 dark:hover:bg-cyan-900">Refresh records</button>
-    </header>
-    <section className={card + ' p-4 space-y-3'} aria-label="AI emergency protection">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="space-y-1">
-          <h2 className="font-semibold">AI Emergency Security</h2>
-          <p className={'text-sm ' + muted}>{security.isError ? 'Security status unavailable: treat AI access as locked.' : security.isLoading ? 'Checking cloud security status...' : security.data?.locked ? 'AI emergency lock is active.' : 'Emergency lock is not active. AI business writes remain disabled.'}</p>
-          <p className={'text-xs ' + muted}>Passkey enrollment and independent owner approval are not yet available.</p>
-        </div>
-        <button type="button" disabled={lockdown.isPending || security.isLoading || security.isError || security.data?.locked}
-          onClick={() => {if(window.confirm('Activate the emergency AI lock and invalidate any previously issued AI security challenges? This action cannot be unlocked from this screen.'))lockdown.mutate();}}
-          className="rounded-xl border border-rose-400 bg-rose-50 px-4 py-2.5 text-sm font-semibold text-rose-900 shadow-sm hover:bg-rose-100 disabled:opacity-50 dark:border-rose-700 dark:bg-rose-950 dark:text-rose-200">
-          {lockdown.isPending ? 'Locking...' : 'Emergency AI Lockdown'}
-        </button>
-      </div>
-      {lockdown.isError && <p role="alert" className="text-sm text-rose-700 dark:text-rose-300">Lockdown could not be confirmed. AI operations remain disabled by default.</p>}
-    </section>
-    <section aria-label="AI security state" className="rounded-2xl border border-amber-300 bg-amber-50 p-4 dark:border-amber-700 dark:bg-amber-950/30">
-      <p className="font-semibold text-amber-950 dark:text-amber-200">Protected setup: AI business changes are locked</p>
-      <p className="mt-1 text-sm text-amber-900 dark:text-amber-300">No AI provider has permission to create jobs, edit customers or record payments through this gateway. Independent owner verification and audited approvals must be implemented before enabling writes.</p>
-    </section>
-    {error && <div role="alert" className="rounded-xl border border-rose-300 bg-rose-50 p-4 text-sm text-rose-900 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200">
-      {error.code === 'AI_SCHEMA_PENDING' ? 'AI foundation migration has not been applied to this database. No records are displayed.' : 'Live AI records could not be loaded. No demo data has been substituted.'}
-      <div className="mt-1 text-xs">{error.message}</div>
-    </div>}
-    {!error && <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-      {[
-        ['Active agents',overview.data?.agentCounts?.find(x=>x.status==='active')?.count ?? 0],
-        ['Available capabilities',overview.data?.capabilityCounts?.find(x=>x.lifecycle==='available')?.count ?? 0],
-        ['Pending approvals',overview.data?.operationCounts?.find(x=>x.status==='pending_approval')?.count ?? 0],
-        ['Open business gaps',(overview.data?.requirementCounts||[]).filter(x=>x.status!=='verified_resolved' && x.status!=='rejected').reduce((s,x)=>s+Number(x.count||0),0)]
-      ].map(([label,value])=><div key={label} className={card+' p-4'}><div className={'text-xs font-medium ' +muted}>{label}</div><div className="mt-2 text-2xl font-bold tabular-nums">{value}</div></div>)}
-    </div>}
-    <nav aria-label="AI governance sections" className="flex gap-2 overflow-x-auto pb-1">
-      {PANELS.map(x=><button type="button" key={x.id} onClick={()=>{setActive(x.id);setExpanded(null);}} aria-current={active===x.id?'page':undefined} className={'shrink-0 rounded-xl border px-3.5 py-2.5 text-sm font-semibold transition-colors '+(active===x.id?'border-cyan-400 bg-cyan-50 text-cyan-950 dark:border-cyan-600 dark:bg-cyan-950 dark:text-cyan-100':'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800')}>{x.label}</button>)}
-    </nav>
-    <section aria-label={panel.label} className="space-y-3">
-      {listing.isLoading ? <Empty>Loading live records...</Empty> : error ? null : rows.length===0 ? <Empty>
-        {active==='activity'?'No AI operations have been recorded yet. This does not include activity outside the new gateway.':active==='requirements'?'No business capability gaps have been captured yet.':active==='agents'?'No external AI agents have been connected or authorized.':'No AI capabilities have been verified and published yet.'}
-      </Empty> : rows.map((row,index)=>{
-        const key=row.id||row.capability_key||row.provider_code||index;
-        if(active==='activity')return <Item key={key} title={row.business_summary} subtitle={[row.provider_name||'Unspecified source',row.authorized_user?'Approved by '+row.authorized_user:null,row.business_unit].filter(Boolean).join(' · ')} badge={row.status} when={row.occurred_at}>
-          <div className={'text-xs '+muted}>Risk: {row.risk_level}. Recovery is not enabled until dependency checks, owner verification and reverse-action rules are live.</div>
-          <button type="button" onClick={()=>setExpanded(expanded===key?null:key)} aria-expanded={expanded===key} className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-semibold hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-800 dark:hover:bg-slate-700">{expanded===key?'Hide':'View'} activity details</button>
-          {expanded===key && <ActivityEvents operationId={row.id}/>}
-        </Item>;
-        if(active==='requirements')return <Item key={key} title={row.business_title} subtitle={row.department} badge={row.priority+' · '+row.status} when={row.updated_at}>
-          <p className="text-sm"><strong>Business objective:</strong> {row.business_objective}</p>
-          <p className="text-sm"><strong>Why it is missing:</strong> {row.current_limitation}</p>
-          <p className="text-sm"><strong>Expected result:</strong> {row.expected_outcome}</p>
-          {row.example_scenario && <p className="text-sm"><strong>Example:</strong> {row.example_scenario}</p>}
-          <p className={'text-xs '+muted}>Related incidents: {row.occurrence_count}</p>
-        </Item>;
-        if(active==='agents')return <Item key={key} title={row.display_name} subtitle={'Provider: '+row.provider_code} badge={row.status} when={row.updated_at}>
-          <p className={'text-sm '+muted}>Read access: {row.read_enabled?'Enabled':'Disabled'} · Write access: {row.write_enabled?'Enabled':'Disabled'} · Independent owner verification: {row.verified_owner_auth?'Verified':'Not verified'}</p>
-        </Item>;
-        return <Item key={key} title={row.business_title} subtitle={row.department+' · '+row.business_description} badge={row.lifecycle} when={row.last_verified_at}>
-          <p className={'text-xs '+muted}>Business impact risk: {row.risk_level}. Execution {row.execution_enabled?'enabled':'locked'}.</p>
-        </Item>;
-      })}
-    </section>
-    <p className={'text-xs '+muted}>Times shown in India Standard Time. This screen is read-only; no reversal or access-granting buttons are available until secure approval is implemented.</p>
-  </div>;
-}
-function ActivityEvents({operationId}) {
-  const query=useQuery({queryKey:['cwp-ai-governance','events',operationId],queryFn:()=>restRequest('/api/v1/ai/activity/'+encodeURIComponent(operationId)+'/events'),retry:false});
-  if(query.isLoading)return <p className="text-xs">Loading recorded actions...</p>;
-  if(query.isError)return <p role="alert" className="text-xs text-rose-700 dark:text-rose-300">Unable to load activity history.</p>;
-  const events=query.data?.events||[];
-  if(!events.length)return <p className="text-xs text-slate-500 dark:text-slate-400">No detailed events have been recorded.</p>;
-  return <ol className="space-y-2 border-l-2 border-slate-200 pl-3 dark:border-slate-700">{events.map(e=><li key={e.id}><p className="text-sm font-medium">{e.business_description}</p><p className="text-xs text-slate-500 dark:text-slate-400">{e.event_kind} · <DateStamp value={e.recorded_at}/></p></li>)}</ol>;
+export default function AiProductIntelligencePage(){
+ const [active,setActive]=useState('overview');const client=useQueryClient();const overview=useLive('overview','/overview');const security=useLive('security','/security');
+ const count=(key,field,value)=>overview.data?.[key]?.find(x=>x[field]===value)?.count??0;
+ const metrics=[['Active agents',count('agentCounts','status','active'),'agents'],['Available capabilities',count('capabilityCounts','lifecycle','available'),'capabilities'],['Pending approvals',count('operationCounts','status','pending_approval'),'approvals'],['Open business gaps',(overview.data?.requirementCounts||[]).filter(x=>!['verified_resolved','rejected'].includes(x.status)).reduce((s,x)=>s+Number(x.count),0),'requirements']];
+ return <div className="min-w-0 space-y-4 pb-12 text-slate-900 dark:text-slate-100"><header className="flex flex-wrap items-start justify-between gap-3"><div><h1 className="text-xl font-bold sm:text-2xl">AI & Product Intelligence</h1><p className={'mt-1 text-sm '+muted}>Owner control centre for AI operations and business improvements.</p></div><button className={button} onClick={()=>client.invalidateQueries({queryKey:['cwp-ai-governance']})}>Refresh records</button></header>
+ <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"><span><strong>Protected setup:</strong> AI business writes disabled. {security.isError?'Cloud security status unavailable.':security.data?.locked?'Emergency lock active.':''}</span><button className={button} onClick={()=>setActive('security')}>Security centre</button></div>
+ <div className="grid min-w-0 gap-4 lg:grid-cols-[220px_minmax(0,1fr)]"><nav aria-label="AI control centre sections" className={card+' grid grid-cols-2 gap-1 self-start p-2 sm:grid-cols-3 lg:grid-cols-1'}>{sections.map(([id,label,desc])=><button key={id} aria-current={active===id?'page':undefined} onClick={()=>setActive(id)} className={'min-w-0 rounded-lg px-3 py-2 text-left focus-visible:ring-2 focus-visible:ring-cyan-500 '+(active===id?'bg-cyan-100 text-cyan-950 dark:bg-cyan-950 dark:text-cyan-100':'hover:bg-slate-100 dark:hover:bg-slate-800')}><span className="block text-sm font-semibold">{label}</span><span className={'hidden text-xs lg:block '+muted}>{desc}</span></button>)}</nav>
+ <main className="min-w-0 space-y-3"><h2 className="text-lg font-semibold">{sections.find(x=>x[0]===active)[1]}</h2>
+ {active==='overview'&&<><State query={overview}><div className="grid grid-cols-2 gap-3 xl:grid-cols-4">{metrics.map(([label,value,target])=><button key={target} className={card+' p-4 text-left hover:border-cyan-500 focus-visible:ring-2 focus-visible:ring-cyan-500'} onClick={()=>setActive(target)}><span className={'block text-xs '+muted}>{label}</span><span className="mt-2 block text-2xl font-bold tabular-nums">{value}</span></button>)}</div></State><div className={card+' p-5 space-y-2'}><h3 className="font-semibold">Current operating mode</h3><p className={'text-sm '+muted}>Read-only governance foundation. External agent access, business writes and reversals are not enabled.</p></div></>}
+ {active==='security'&&<><Security query={security}/><CredentialInventory/></>}
+ {active==='approvals'&&<Approvals/>}
+ {lists[active]&&<Records key={active} section={active}/>}
+ <p className={'text-xs '+muted}>Dates and times are shown in India Standard Time.</p></main></div></div>;
 }

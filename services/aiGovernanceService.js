@@ -50,6 +50,16 @@ function createAiGovernanceService(db = defaultDb) {
         ORDER BY o.occurred_at DESC, o.id DESC LIMIT $1`, [boundedLimit(limit)]);
       return { activities: result.rows, limit: boundedLimit(limit) };
     },
+    async pendingApprovals(limit) {
+      const result = await db.query(`SELECT o.id, o.business_summary, o.risk_level, o.status, o.occurred_at,
+        a.display_name AS provider_name, b.name AS business_unit
+        FROM public.ai_operation_requests o
+        LEFT JOIN public.ai_agent_connections a ON a.id = o.agent_id
+        LEFT JOIN public.business_units b ON b.id = o.business_unit_id
+        WHERE o.status = 'pending_approval'
+        ORDER BY o.occurred_at DESC, o.id DESC LIMIT $1`, [boundedLimit(limit)]);
+      return { approvals: result.rows, approvalEnabled: false, limit: boundedLimit(limit) };
+    },
     async requirements(limit) {
       const result = await db.query(`SELECT g.id, g.business_title, g.department, g.business_objective,
         g.current_limitation, g.expected_outcome, g.example_scenario, g.business_impact,

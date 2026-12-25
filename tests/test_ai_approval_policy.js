@@ -1,0 +1,17 @@
+'use strict';
+const assert=require('node:assert/strict');
+const {actionDigest,newChallenge,challengeHash,equalDigest}=require('../services/aiApprovalPolicy');
+const a={operation:'payment',customer:'A',amount:500,unit:'X'};
+assert.equal(actionDigest(a),actionDigest({unit:'X',amount:500,customer:'A',operation:'payment'}));
+for(const change of [{amount:501},{customer:'B'},{unit:'Y'},{operation:'cancel'}]) assert.notEqual(actionDigest(a),actionDigest({...a,...change}));
+assert.throws(()=>actionDigest({amount:NaN}));
+assert.throws(()=>actionDigest({amount:undefined}));
+assert.throws(()=>actionDigest({text:'x'.repeat(65537)}));
+const c=newChallenge(),d=newChallenge();
+assert.notEqual(c.challenge,d.challenge);
+assert.equal(c.hash,challengeHash(c.challenge));
+assert.ok(equalDigest(c.hash,c.hash));
+assert.ok(!equalDigest(c.hash,d.hash));
+assert.ok(!equalDigest(c.hash,'bad'));
+assert.throws(()=>challengeHash('bad'));
+console.log('PASS action digest binding and random challenge primitives');
