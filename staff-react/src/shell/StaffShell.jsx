@@ -34,7 +34,7 @@ export function StaffShell({ children }) {
   } = useSync();
   const { swUpdateAvailable, applySwUpdate } = usePwa();
   const { activeReminder, dismissActiveReminder } = useAttendanceReminders();
-  const { latestBookingAlert, dismissBookingAlert } = useStaffNotifications();
+  const { latestBookingAlert, dismissBookingAlert, liveConnected } = useStaffNotifications();
   const [location, setLocation] = useLocation();
   const [syncSheetOpen, setSyncSheetOpen] = useState(false);
   const [logoutOpen, setLogoutOpen] = useState(false);
@@ -79,7 +79,7 @@ export function StaffShell({ children }) {
                     ? t('shell.needAttentionCount', { count: failedCount })
                     : pendingCount > 0
                     ? t('shell.pendingCount', { count: pendingCount })
-                    : t('shell.connected')
+                    : liveConnected ? t('shell.connected') : t('shell.reconnecting')
                 }
                 tone={
                   !isOnline
@@ -88,7 +88,7 @@ export function StaffShell({ children }) {
                     ? 'danger'
                     : pendingCount > 0
                     ? 'info'
-                    : 'cyan'
+                    : liveConnected ? 'cyan' : 'warning'
                 }
               />
             </button>
@@ -145,7 +145,7 @@ export function StaffShell({ children }) {
           <div className="max-w-lg mx-auto flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="font-bold truncate">
-                {t('shell.newBooking', { service: latestBookingAlert.serviceType || latestBookingAlert.serviceCategory })}
+                {latestBookingAlert.updateType ? t('shell.event.'+latestBookingAlert.updateType) : t('shell.newBooking', { service: latestBookingAlert.serviceType || latestBookingAlert.serviceCategory })}
               </div>
               <div className="text-[11px] text-emerald-900 truncate">
                 {[latestBookingAlert.customerName, latestBookingAlert.vehicle, latestBookingAlert.scheduledDate]
@@ -159,11 +159,11 @@ export function StaffShell({ children }) {
                 onClick={() => {
                   const jobId = latestBookingAlert.jobId;
                   dismissBookingAlert();
-                  setLocation(jobId ? `/jobs?tab=special&jobId=${encodeURIComponent(jobId)}` : '/jobs?tab=special');
+                  setLocation(['STAFF_SHIFT_CHANGED','STAFF_LEAVE_REVIEWED'].includes(latestBookingAlert.updateType) ? '/attendance' : latestBookingAlert.updateType ? '/jobs' : jobId ? `/jobs?tab=special&jobId=${encodeURIComponent(jobId)}` : '/jobs?tab=special');
                 }}
                 className="min-h-11 px-3 rounded-lg bg-emerald-700 text-white font-semibold cursor-pointer"
               >
-                {t('shell.viewJob')}
+                {t(latestBookingAlert.updateType?'shell.viewUpdate':'shell.viewJob')}
               </button>
               <button
                 type="button"

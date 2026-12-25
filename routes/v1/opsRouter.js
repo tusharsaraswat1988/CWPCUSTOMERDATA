@@ -58,6 +58,13 @@ async function handleOpsRoute({ method, subPath, query, req, res, authContext, d
   const adminService = deps.adminService || require('../../services/adminService');
   const repos = deps.repos || require('../../db/repositories');
   const db = deps.db || defaultDb;
+  const notifyRoute = async (routeId, extra = []) => {
+    try {
+      const route = await repos.routes.findById(routeId,{includeStops:false});
+      const ids = new Set([route?.staff_id,...extra].filter(Boolean));
+      for(const staffId of ids) (deps.realtimeEventService || require("../../services/realtimeEventService")).emitStaffEvent?.({staffId,type:"STAFF_ROUTE_CHANGED",data:{routeId}});
+    } catch(err) { console.warn("[Staff route event]",err.message); }
+  };
 
   // --- Routes ---
   if (method === 'GET' && subPath === '/routes') {
@@ -94,6 +101,7 @@ async function handleOpsRoute({ method, subPath, query, req, res, authContext, d
     await assertRouteInScope(scope, routeId, repos);
     const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
     const result = await routeService.updateRoute(routeId, body, actorName);
+    await notifyRoute(routeId);
     return sendSuccess(res, result);
   }
 
@@ -104,6 +112,7 @@ async function handleOpsRoute({ method, subPath, query, req, res, authContext, d
     await assertRouteInScope(scope, routeId, repos);
     const body = await readJsonBody(req);
     const result = await routeService.addStopToRoute({ ...body, routeId }, actorName);
+    await notifyRoute(routeId);
     return sendSuccess(res, result);
   }
 
@@ -114,6 +123,7 @@ async function handleOpsRoute({ method, subPath, query, req, res, authContext, d
     await assertRouteInScope(scope, routeId, repos);
     const stopId = decodeURIComponent(removeStopMatch[2]);
     const result = await routeService.removeStopFromRoute({ routeId, stopId }, actorName);
+    await notifyRoute(routeId);
     return sendSuccess(res, result);
   }
 
@@ -124,6 +134,7 @@ async function handleOpsRoute({ method, subPath, query, req, res, authContext, d
     await assertRouteInScope(scope, routeId, repos);
     const body = await readJsonBody(req);
     const result = await routeService.reorderRouteStops({ ...body, routeId }, actorName);
+    await notifyRoute(routeId);
     return sendSuccess(res, result);
   }
 
@@ -159,6 +170,7 @@ async function handleOpsRoute({ method, subPath, query, req, res, authContext, d
       ...body,
       assignedBy: actorName
     });
+    if(assignment) await notifyRoute(assignment.route_id,[assignment.original_staff_id,assignment.cover_staff_id]);
     return sendSuccess(res, { assignment }, 201);
   }
 
@@ -166,7 +178,8 @@ async function handleOpsRoute({ method, subPath, query, req, res, authContext, d
   if (method === 'POST' && endTempMatch) {
     orgScopeService.assertPermission(scope, 'workforce.operations.substitute');
     const id = decodeURIComponent(endTempMatch[1]);
-    const assignment = await repos.routes.endTempAssignment(id, actorName);
+    const assignment = await repos.routes.endTempAssignment(id);
+    if(assignment) await notifyRoute(assignment.route_id,[assignment.original_staff_id,assignment.cover_staff_id]);
     return sendSuccess(res, { assignment });
   }
 

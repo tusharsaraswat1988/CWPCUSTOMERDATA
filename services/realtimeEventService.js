@@ -15,9 +15,14 @@ const staffPushService = require('./staffPushService');
 const adminRealtimeClients = new Set();
 // Map<string, Set<import('http').ServerResponse>> keyed by staffCode or staffId
 const staffRealtimeClients = new Map();
+function staffKeys(staffId, staffCode) { return [staffId && "id:"+String(staffId), staffCode && "code:"+String(staffCode)].filter(Boolean); }
+function staffTargets(staffId, staffCode) {
+  const keys = staffId ? staffKeys(staffId,null) : staffKeys(null,staffCode);
+  return new Set(keys.flatMap(key=>Array.from(staffRealtimeClients.get(key)||[])));
+}
 
 function registerStaffClient(res, { staffId = null, staffCode = null } = {}) {
-  const keys = [staffId, staffCode].filter(Boolean).map((k) => String(k));
+  const keys = staffKeys(staffId, staffCode);
   for (const key of keys) {
     if (!staffRealtimeClients.has(key)) staffRealtimeClients.set(key, new Set());
     staffRealtimeClients.get(key).add(res);
@@ -84,16 +89,11 @@ async function emitStaffNewBookingNotification(details = {}) {
     });
     const sseMsg = `event: message\ndata: ${payloadStr}\n\n`;
 
-    const targets = new Set();
-    for (const key of [targetStaffId, targetStaffCode].filter(Boolean).map(String)) {
-      const set = staffRealtimeClients.get(key);
-      if (set) {
-        for (const clientRes of set) targets.add(clientRes);
-      }
-    }
+    const targets = staffTargets(targetStaffId, targetStaffCode);
     for (const clientRes of targets) {
       try {
-        clientRes.write(sseMsg);
+        if (clientRes.destroyed || clientRes.writableEnded) continue;
+      clientRes.write(sseMsg);
       } catch (_) {
         // Cleanup handled on close
       }
@@ -282,18 +282,18 @@ async function broadcastAuthoritativeSpecialJobEvent(action, details = {}) {
 function emitStaffEvent({ staffId = null, staffCode = null, type, data = {} } = {}) {
   if (!type || (!staffId && !staffCode)) return 0;
   const timestamp = data.timestamp || new Date().toISOString();
+  const messages = {STAFF_JOB_REMOVED:"Work assignment changed",STAFF_JOB_CANCELLED:"Work cancelled",STAFF_SHIFT_CHANGED:"Duty timing updated",STAFF_LEAVE_REVIEWED:"Leave request updated",STAFF_ROUTE_CHANGED:"Cleaning route updated"};
+  if(messages[type]) {
+    data = {...data,eventId:data.eventId || require("node:crypto").randomUUID()};
+    if(staffId) staffPushService.sendPushToStaff({staffId,payload:{title:"CWP Staff",body:messages[type],eventId:data.eventId,tag:data.eventId,url:["STAFF_SHIFT_CHANGED","STAFF_LEAVE_REVIEWED"].includes(type)?"/staff/attendance":"/staff/jobs"}}).catch(()=>{});
+  }
   const payloadStr = JSON.stringify({ type, data, timestamp });
   const sseMsg = `event: message\ndata: ${payloadStr}\n\n`;
-  const targets = new Set();
-  for (const key of [staffId, staffCode].filter(Boolean).map(String)) {
-    const set = staffRealtimeClients.get(key);
-    if (set) {
-      for (const clientRes of set) targets.add(clientRes);
-    }
-  }
+  const targets = staffTargets(staffId, staffCode);
   let written = 0;
   for (const clientRes of targets) {
     try {
+      if (clientRes.destroyed || clientRes.writableEnded) continue;
       clientRes.write(sseMsg);
       written += 1;
     } catch (_) {

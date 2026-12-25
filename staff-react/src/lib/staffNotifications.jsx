@@ -17,10 +17,13 @@ export function StaffNotificationProvider({ children }) {
   const queryClient = useQueryClient();
 
   const [latestBookingAlert, setLatestBookingAlert] = useState(null);
+  const [liveConnected,setLiveConnected] = useState(false);
   const [audioUnlocked, setAudioUnlocked] = useState(false);
 
   const seenEventIdsRef = useRef(new Set());
   const [bookingSound, setBookingSoundState] = useState(true);
+  const bookingSoundRef = useRef(bookingSound);
+  bookingSoundRef.current = bookingSound;
   const staffKey = staff?.staffId || '';
   const preferenceKey = 'cwp_staff_booking_sound_' + staffKey;
   const eventsKey = 'cwp_staff_seen_booking_events_' + staffKey;
@@ -111,8 +114,23 @@ export function StaffNotificationProvider({ children }) {
       return undefined;
     }
 
+    let disposed = false;
+    let lastRefresh = 0;
+    const refresh = (force = false) => {
+      if (disposed || (!force && Date.now() - lastRefresh < 5000)) return;
+      lastRefresh = Date.now();
+      for (const key of ['staff-data','staff-today-v1','staff-attendance','staff-attendance-month','staff-leave-requests','staffSolarVisits','staffSolarSiteSurveys','staff-history','staff-pending-handovers','staff-fuel-claims']) {
+        queryClient.invalidateQueries({queryKey:[key,staffKey]});
+      }
+    };
     const es = new EventSource('/api/v1/workforce/me/events', { withCredentials: true });
+    es.onopen = () => {setLiveConnected(true);refresh(true);};
+    es.onerror = () => setLiveConnected(false);
+    const onVisible = () => { if(document.visibilityState === "visible") refresh(); };
+    document.addEventListener("visibilitychange", onVisible);
+    const recoveryTimer = setInterval(() => { if(document.visibilityState === "visible") refresh(); }, 60000);
     es.onmessage = (ev) => {
+      if (disposed) return;
       if (!ev?.data) return;
       let parsed = null;
       try {
@@ -133,9 +151,15 @@ export function StaffNotificationProvider({ children }) {
         }
         return;
       }
+      if (['STAFF_JOB_REMOVED','STAFF_JOB_CANCELLED','STAFF_SHIFT_CHANGED','STAFF_LEAVE_REVIEWED','STAFF_ROUTE_CHANGED'].includes(parsed.type)) {
+        refresh(true);
+        if (parsed.type === 'STAFF_JOB_REMOVED' || parsed.type === 'STAFF_JOB_CANCELLED') setLatestBookingAlert(old=>old?.jobId===parsed.data?.jobId?null:old);
+        setLatestBookingAlert({ ...parsed.data, updateType:parsed.type });
+        return;
+      }
       if (parsed.type !== 'STAFF_NEW_BOOKING' || !parsed.data) return;
       const d = parsed.data;
-      if (isDccCategory(d.serviceCategory)) return;
+      if (isDccCategory(d.serviceCategory)) { refresh(); return; }
 
       const dedupeKey = String(d.eventId || (d.jobId ? `job_${d.jobId}` : ''));
       queryClient.invalidateQueries({ queryKey: ['staff-data'] });
@@ -155,16 +179,20 @@ export function StaffNotificationProvider({ children }) {
         try { localStorage.setItem(eventsKey, JSON.stringify([...seenEventIdsRef.current])); } catch {}
       }
       if (document.visibilityState === 'visible') {
-        if (bookingSound) playChime();
+        if (bookingSoundRef.current) playChime();
         vibrateNotification();
       }
       setLatestBookingAlert(d);
     };
 
     return () => {
+      disposed = true;
+      setLiveConnected(false);
+      clearInterval(recoveryTimer);
+      document.removeEventListener("visibilitychange", onVisible);
       es.close();
     };
-  }, [status, staff?.staffId, isOnline, playChime, queryClient, bookingSound, eventsKey]);
+  }, [status, staff?.staffId, isOnline, playChime, queryClient, staffKey, eventsKey]);
 
   const dismissBookingAlert = useCallback(() => {
     setLatestBookingAlert(null);
@@ -173,6 +201,7 @@ export function StaffNotificationProvider({ children }) {
   return (
     <StaffNotificationContext.Provider
       value={{
+        liveConnected,
         latestBookingAlert,
         dismissBookingAlert,
         audioUnlocked,

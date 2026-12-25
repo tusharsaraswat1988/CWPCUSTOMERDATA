@@ -575,6 +575,9 @@ async function reassignSpecialJob(payload = {}, { actor = 'admin', scope = null,
     action: isUnassign ? 'unassigned' : 'reassigned',
     jobId: result.job?.id || result.jobId || targetJobId
   });
+  if (existingJobForOverlap?.assigned_staff_id && (isUnassign || (result.job?.assigned_staff_id && String(result.job.assigned_staff_id)!==String(existingJobForOverlap.assigned_staff_id)))) {
+    rtSvc.emitStaffEvent?.({staffId:existingJobForOverlap.assigned_staff_id,type:'STAFF_JOB_REMOVED',data:{jobId:targetJobId}});
+  }
   if (!isUnassign && result.job && result.job.assigned_staff_id && typeof rtSvc.emitStaffNewBookingNotification === 'function') {
     rtSvc.emitStaffNewBookingNotification({
       staffId: result.job.assigned_staff_id,
@@ -1352,6 +1355,7 @@ async function cancelSpecialJob(jobId, payload = {}, { actor = 'staff', isStaff 
     }).catch(() => null);
   }
 
+  if (cancelledJob?.assigned_staff_id) rtSvc.emitStaffEvent?.({staffId:cancelledJob.assigned_staff_id,type:'STAFF_JOB_CANCELLED',data:{jobId}});
   await rtSvc.broadcastAuthoritativeSpecialJobEvent('cancelled', {
     jobId,
     status: 'cancelled',

@@ -40,7 +40,7 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
   if (subPath === '/me/events' && method === 'GET') {
     orgScopeService.assertPermission(scope, 'ops.attendance.self');
     const staffId = scope.staffId || authContext.actor.staffId || null;
-    const staffCode = authContext.actor.staffCode || scope.staffId || null;
+    const staffCode = authContext.actor.staffCode || null;
     if (!staffId && !staffCode) {
       return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
     }
@@ -62,10 +62,12 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
       }
     }, 25000);
     if (typeof keepAlive.unref === 'function') keepAlive.unref();
-    req.on('close', () => {
-      clearInterval(keepAlive);
-      unregister();
-    });
+    const cleanup = () => { clearInterval(keepAlive); unregister(); };
+    res.once('close', cleanup);
+    res.once('error', cleanup);
+    const maxLifetime = setTimeout(() => { cleanup(); res.end(); }, 15 * 60 * 1000);
+    if (typeof maxLifetime.unref === 'function') maxLifetime.unref();
+    res.once('close', () => clearTimeout(maxLifetime));
     return true;
   }
 
@@ -1127,6 +1129,7 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PERSISTENCE_UNAVAILABLE');
     const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
     const assignment = await wfPg.assignStaffShift({ ...body, actor: actorName, scope });
+    if (assignment?.staff_id) (deps.realtimeEventService || require('../../services/realtimeEventService')).emitStaffEvent?.({staffId:assignment.staff_id,type:'STAFF_SHIFT_CHANGED',data:{assignmentId:assignment.id}});
     return sendSuccess(res, { assignment, persistenceMode: 'postgresql' }, 201);
   }
 
@@ -1135,6 +1138,7 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     const assignmentId = decodeURIComponent(subPath.slice('/shift-assignments/'.length, -'/deactivate'.length));
     const body = await readJsonBody(req);
     const assignment = await wfPg.deactivateShiftAssignment({ assignmentId, reason: body.reason, actor: actorName, scope });
+    if (assignment?.staff_id) (deps.realtimeEventService || require('../../services/realtimeEventService')).emitStaffEvent?.({staffId:assignment.staff_id,type:'STAFF_SHIFT_CHANGED',data:{assignmentId:assignment.id}});
     return sendSuccess(res, { assignment, persistenceMode: 'postgresql' });
   }
 
@@ -1278,9 +1282,11 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     const body = await readJsonBody(req);
     if (usePg) {
       const leaveRequest = await wfPg.reviewLeave({ ...body, leaveRequestId, actor: actorName, scope });
+      if (leaveRequest?.staffId) (deps.realtimeEventService || require('../../services/realtimeEventService')).emitStaffEvent?.({staffId:leaveRequest.staffId,type:'STAFF_LEAVE_REVIEWED',data:{requestId:leaveRequest.id,status:leaveRequest.status}});
       return sendSuccess(res, { leaveRequest, persistenceMode: 'postgresql' });
     }
     const leaveRequest = att.reviewLeave({ ...body, leaveRequestId, actor: actorName, scope });
+      if (leaveRequest?.staffId) (deps.realtimeEventService || require('../../services/realtimeEventService')).emitStaffEvent?.({staffId:leaveRequest.staffId,type:'STAFF_LEAVE_REVIEWED',data:{requestId:leaveRequest.id,status:leaveRequest.status}});
     return sendSuccess(res, { leaveRequest });
   }
 

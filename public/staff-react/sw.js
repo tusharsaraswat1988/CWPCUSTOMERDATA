@@ -156,11 +156,12 @@ self.addEventListener('push', (event) => {
     icon: '/icons/icon-192x192.png',
     badge: '/icons/favicon-32x32.png',
     tag: typeof payload.tag === 'string' && payload.tag ? payload.tag : defaultTag,
-    renotify: true,
+    renotify: isAttendanceReminder,
     vibrate: [180, 90, 180, 90, 260],
     data: {
       url: safeUrl,
       jobId: payload.jobId || null,
+      eventId: payload.eventId || null,
       category: payload.category || null,
       reminderId: payload.reminderId || null,
       reminderType: payload.reminderType || null,
