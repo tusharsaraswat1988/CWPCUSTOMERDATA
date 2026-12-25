@@ -56,7 +56,7 @@ export function LoginGate() {
         <div className="text-center mb-6">
           <BrandLogo slot="loginLogo"
             alt="CWP Detailers"
-            className="w-14 h-14 mx-auto rounded-2xl object-contain bg-[#0E141B] p-1.5 mb-3"
+            className="w-14 h-14 mx-auto rounded-2xl object-contain p-1.5 mb-3"
           />
           <h1 className="text-xl font-bold text-slate-900 tracking-tight">CWP Admin Portal</h1>
           <p className="text-xs text-slate-500 mt-1">Sign in with your administrator credentials</p>

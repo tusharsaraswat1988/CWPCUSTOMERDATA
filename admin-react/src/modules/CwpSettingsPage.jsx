@@ -320,7 +320,8 @@ export default function CwpSettingsPage() {
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Categorized Settings Navigation */}
-        <nav aria-label="Settings categories" className="lg:col-span-3 space-y-4">
+        <div className="lg:hidden min-w-0"><label htmlFor="mobile-settings-section" className="block text-xs font-semibold text-slate-600 mb-1">Settings category</label><select id="mobile-settings-section" value={effectiveSection} onChange={e=>selectSection(e.target.value)} className="w-full min-h-11 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900">{filteredGroups.map(group=><optgroup key={group.group} label={group.group}>{group.items.map(item=><option key={item.id} value={item.id}>{item.label}</option>)}</optgroup>)}</select></div>
+        <nav aria-label="Settings categories" className="hidden lg:block lg:col-span-3 space-y-4">
           {filteredGroups.length === 0 ? (
             <div className="rounded-xl border border-slate-200 bg-white p-3 text-xs text-slate-500">
               No settings match &ldquo;{search.trim()}&rdquo;.

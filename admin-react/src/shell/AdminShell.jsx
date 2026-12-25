@@ -310,7 +310,7 @@ export function AdminShell({ activeRoute, children }) {
           className="px-3 flex items-center justify-between border-b border-white/10 shrink-0"
         >
           <div className="flex items-center gap-2 min-w-0">
-            <BrandLogo slot="headerLogo" alt="CWP" className="w-6 h-6 rounded-md object-contain shrink-0" />
+            <BrandLogo slot={sidebarCollapsed?"compactMark":"darkLogo"} alt="CWP" className="w-6 h-6 rounded-md object-contain shrink-0" />
             {!sidebarCollapsed && (
               <div className="min-w-0">
                 <div className="text-[12.5px] font-bold text-white truncate leading-tight">CWP Detailers</div>
