@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useStaffAuth } from '../lib/staffAuthContext';
 import { useI18n } from '../lib/i18n';
-import { Button, Input } from '../components/ui';
+import { Button } from '../components/ui';
 
 export function StaffLoginGate() {
   const { login, lockReason, inactiveNotice } = useStaffAuth();
@@ -34,6 +34,7 @@ export function StaffLoginGate() {
     setError('');
     const cleanPhone = String(phone || '').replace(/\D/g, '').slice(-10);
     const cleanPin = String(pin || '').trim();
+    if (navigator.onLine === false) { setError(t('login.networkHelp')); return; }
     if (!/^[6-9]\d{9}$/.test(cleanPhone)) {
       setError(t('login.invalidMobile'));
       return;
@@ -56,102 +57,44 @@ export function StaffLoginGate() {
   }
 
   return (
-    <div className="min-h-dvh bg-[#0E141B] flex flex-col justify-center p-4">
-      <div className="w-full max-w-sm mx-auto bg-white rounded-3xl p-6 shadow-2xl border border-slate-200">
-        <div className="flex justify-end mb-2">
-          <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-0.5 text-xs font-semibold">
-            <button
-              type="button"
-              onClick={() => setLang('en')}
-              aria-pressed={lang === 'en'}
-              className={`min-h-12 px-4 rounded-lg cursor-pointer ${lang === 'en' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-600'}`}
-            >
-              English
-            </button>
-            <button
-              type="button"
-              onClick={() => setLang('hi')}
-              aria-pressed={lang === 'hi'}
-              className={`min-h-12 px-4 rounded-lg cursor-pointer ${lang === 'hi' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-600'}`}
-            >
-              हिन्दी
-            </button>
+    <main className="min-h-dvh bg-white flex flex-col">
+      <header className="bg-[#0E141B] text-white px-5 pt-3 pb-7">
+        <div className="max-w-sm mx-auto">
+          <div className="flex justify-end">
+            <div className="inline-flex rounded-xl border border-slate-600 p-0.5 text-sm font-semibold">
+              {['en','hi'].map(l=><button key={l} type="button" disabled={submitting} onClick={()=>{setLang(l);setError('')}} aria-pressed={lang===l} className={'min-h-12 px-3 rounded-lg '+(lang===l?'bg-white text-[#0E141B]':'text-slate-200')}>{l==='en'?'English':'हिन्दी'}</button>)}
+            </div>
+          </div>
+          <div className="flex items-center gap-3 mt-3">
+            <img src="/cwp-logo.png" alt="CWP Detailers" className="size-14 rounded-xl object-contain shrink-0"/>
+            <div><h1 className="text-2xl font-bold leading-tight">{t('login.title')}</h1><p className="mt-1 text-sm text-slate-300">{t('login.brandLine')}</p></div>
           </div>
         </div>
-        <div className="text-center mb-5">
-          <img
-            src="/cwp-logo.png"
-            alt="CWP Detailers"
-            className="w-14 h-14 mx-auto rounded-2xl bg-[#0E141B] p-1.5 object-contain mb-3"
-          />
-          <h1 className="text-xl font-bold text-slate-900">{t('login.title')}</h1>
-          <p className="text-xs text-slate-500 mt-1">{t('login.subtitle')}</p>
-        </div>
-
-        {(inactiveNotice || lockReason || error) && (
-          <div
-            role="alert"
-            className={`mb-4 p-3 rounded-2xl border text-xs font-medium flex items-start gap-2 ${
-              inactiveNotice
-                ? 'bg-amber-50 border-amber-300 text-amber-900'
-                : 'bg-rose-50 border-rose-200 text-rose-800'
-            }`}
-          >
-            <span className="material-symbols-outlined text-[17px] shrink-0">
-              {inactiveNotice ? 'block' : 'error'}
-            </span>
-            <span>{error || (inactiveNotice ? t('login.inactiveNotice') : t('login.sessionEnded'))}</span>
-          </div>
-        )}
-
+      </header>
+      <section className="w-full max-w-sm mx-auto flex-1 px-5 py-6">
+        <h2 className="text-xl font-bold text-slate-900">{t('login.welcome')}</h2>
+        <p className="text-sm leading-relaxed text-slate-600 mt-1 mb-5">{t('login.subtitle')}</p>
+        {(inactiveNotice || lockReason || error) && <div role="alert" className="mb-4 p-3 rounded-xl border border-rose-200 bg-rose-50 text-sm text-rose-900">{error || (inactiveNotice?t('login.inactiveNotice'):t('login.sessionEnded'))}</div>}
         <form noValidate onSubmit={handleSubmit} className="space-y-4">
-          <Input
-            label={t('login.mobileLabel')}
-            type="tel"
-            inputMode="numeric"
-            placeholder={t('login.mobilePlaceholder')}
-            value={phone}
-            onChange={(e) => setPhone(e.target.value)}
-            required
-            autoComplete="tel"
-          />
-
-          <div className="relative">
-            <Input
-              label={t('login.pinLabel')}
-              type={showPin ? 'text' : 'password'}
-              inputMode="numeric"
-              placeholder={t('login.pinPlaceholder')}
-              value={pin}
-              onChange={(e) => setPin(e.target.value)}
-              required
-              autoComplete="current-password"
-            />
-            <button
-              type="button"
-              onClick={() => setShowPin((v) => !v)}
-              aria-label={showPin ? t('login.hidePin') : t('login.showPin')}
-              className="absolute right-1 bottom-0 min-w-11 min-h-11 inline-flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 cursor-pointer"
-            >
-              <span className="material-symbols-outlined text-[19px]">
-                {showPin ? 'visibility_off' : 'visibility'}
-              </span>
-            </button>
+          <div>
+            <label htmlFor="staff-mobile" className="block text-sm font-semibold text-slate-800 mb-1.5">{t('login.mobileLabel')}</label>
+            <div className="flex items-center min-h-12 bg-slate-50 border border-slate-300 rounded-xl focus-within:ring-2 focus-within:ring-sky-600">
+              <span className="pl-3 pr-3 text-sm font-semibold text-slate-700 border-r border-slate-300">+91</span>
+              <input id="staff-mobile" name="phone" type="tel" inputMode="numeric" autoComplete="tel-national" required disabled={submitting} value={phone} onChange={e=>{const digits=e.target.value.replace(/\D/g,'');setPhone(digits.length===12&&digits.startsWith('91')?digits.slice(2):digits.slice(0,10));setError('')}} placeholder={t('login.mobilePlaceholder')} className="min-w-0 w-full min-h-12 px-3 bg-transparent rounded-xl text-base outline-none"/>
+            </div>
           </div>
-
-          <p className="text-sm leading-relaxed text-slate-600">{t('login.helpPin')}</p>
-          <Button type="submit" variant="primary" size="lg" loading={submitting} className="w-full">
-            {submitting ? t('login.signingIn') : t('login.signIn')}
-          </Button>
+          <div>
+            <label htmlFor="staff-pin" className="block text-sm font-semibold text-slate-800 mb-1.5">{t('login.pinLabel')}</label>
+            <div className="flex items-center min-h-12 bg-slate-50 border border-slate-300 rounded-xl focus-within:ring-2 focus-within:ring-sky-600">
+              <input id="staff-pin" name="pin" type={showPin?'text':'password'} inputMode="numeric" autoComplete="current-password" required disabled={submitting} value={pin} onChange={e=>{setPin(e.target.value.replace(/\D/g,'').slice(0,6));setError('')}} placeholder={t('login.pinPlaceholder')} className="min-w-0 w-full min-h-12 px-3 bg-transparent rounded-xl text-base outline-none"/>
+              <button type="button" aria-label={showPin?t('login.hidePin'):t('login.showPin')} aria-pressed={showPin} onClick={()=>setShowPin(v=>!v)} className="size-12 shrink-0 flex items-center justify-center text-slate-600"><span className="material-symbols-outlined" aria-hidden="true">{showPin?'visibility_off':'visibility'}</span></button>
+            </div>
+          </div>
+          <Button type="submit" size="lg" variant="primary" loading={submitting} className="w-full" icon="login">{submitting?t('login.signingIn'):t('login.signIn')}</Button>
         </form>
-
-        <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-          <span>CWP Detailers &amp; Motors</span>
-          <a href="/" className="min-h-11 inline-flex items-center px-2 text-slate-600 font-medium hover:underline">
-            {t('login.publicWebsite')}
-          </a>
-        </div>
-      </div>
-    </div>
+        <div className="mt-5 text-center text-sm text-slate-600 leading-relaxed">{t('login.helpPin')}</div>
+      </section>
+      <footer className="text-center text-xs text-slate-500 px-5 pb-5 pt-3">CWP Detailers &amp; Motors</footer>
+    </main>
   );
 }

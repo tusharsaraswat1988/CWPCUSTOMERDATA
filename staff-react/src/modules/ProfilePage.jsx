@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { Link } from 'wouter';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { restStaffRequest, getTodayIst } from '../lib/apiClient';
 import { formatStaffDateDisplay, localizeWeekday } from '../lib/dateTime';
@@ -66,151 +67,48 @@ export default function ProfilePage() {
 
   return (
     <div className="space-y-4">
-      {/* Staff Identity & Operational Metadata (Admin-controlled photo, zero capabilities/payroll) */}
-      <Card
-        title={staff?.staffName || t('shell.fieldStaff')}
-        subtitle={`${t('prof.code')}: ${staff?.staffId || '—'} · ${staff?.designationName || t('shell.fieldCrew')}`}
-        actions={<StatusBadge label={t('prof.active')} tone="success" />}
-      >
-        <div className="flex items-center gap-3 mb-4 pb-3 border-b border-slate-100">
-          {staff?.photoUrl ? (
-            <img
-              src={staff.photoUrl}
-              alt={staff?.staffName || 'Staff'}
-              className="w-16 h-16 rounded-full object-cover border-2 border-slate-200 shrink-0"
-            />
-          ) : (
-            <div className="w-16 h-16 rounded-full bg-slate-100 border border-slate-200 flex items-center justify-center text-base font-bold text-slate-600 shrink-0">
-              {String(staff?.staffName || 'S').slice(0, 2).toUpperCase()}
-            </div>
-          )}
-          <div className="min-w-0">
-            <div className="text-sm font-semibold text-slate-900 truncate">{staff?.staffName}</div>
-            <div className="text-xs text-slate-500 font-mono">{staff?.staffId || '—'}</div>
-          </div>
+      <h1 className="text-lg font-bold text-slate-900">{t('nav.profile')}</h1>
+      <Card>
+        <div className="flex items-center gap-3 mb-3">
+          {staff?.photoUrl ? <img src={staff.photoUrl} alt="" className="size-14 rounded-full object-cover shrink-0"/> : <div className="size-14 rounded-full bg-slate-100 flex items-center justify-center font-bold shrink-0">{String(staff?.staffName || 'S').slice(0,2).toUpperCase()}</div>}
+          <div className="min-w-0"><h2 className="text-lg font-bold break-words">{staff?.staffName || t('shell.fieldStaff')}</h2><p className="text-sm text-slate-600">{staff?.designationName || t('shell.fieldCrew')} · {staff?.staffId || '—'}</p></div>
         </div>
-
-        <dl className="grid grid-cols-2 gap-3 text-xs">
-          <div>
-            <dt className="text-slate-500">{t('prof.registeredPhone')}</dt>
-            <dd className="font-semibold text-slate-900 mt-0.5">{staff?.staffPhone || '—'}</dd>
-          </div>
-          <div>
-            <dt className="text-slate-500">{t('prof.weeklyOff')}</dt>
-            <dd className="font-semibold text-slate-900 mt-0.5">
-              {staff?.weeklyOff ? localizeWeekday(staff.weeklyOff, lang) : t('prof.weeklyOffUnknown')}
-            </dd>
-          </div>
-          <div>
-            <dt className="text-slate-500">{t('prof.shiftTime')}</dt>
-            <dd className="font-semibold text-slate-900 mt-0.5">
-              {staff?.shiftStartTime && staff?.shiftEndTime
-                ? `${staff.shiftName ? `${staff.shiftName} · ` : ''}${staff.shiftStartTime} – ${staff.shiftEndTime}`
-                : t('prof.shiftMissing')}
-            </dd>
-          </div>
-          {staff?.reportsToName && (
-            <div>
-              <dt className="text-slate-500">{t('prof.supervisor')}</dt>
-              <dd className="font-semibold text-slate-900 mt-0.5">{staff.reportsToName}</dd>
-            </div>
-          )}
-          {(
-            <div>
-              <dt className="text-slate-500">{t('prof.joiningDate')}</dt>
-              <dd className="font-semibold text-slate-900 mt-0.5">
-                {staff?.dateOfJoining ? formatStaffDateDisplay(staff.dateOfJoining, lang, { compact: true }) : t('prof.notRecorded')}
-              </dd>
-            </div>
-          )}
-          {staff?.teamName && (
-            <div>
-              <dt className="text-slate-500">{t('prof.team')}</dt>
-              <dd className="font-semibold text-slate-900 mt-0.5">{staff.teamName}</dd>
-            </div>
-          )}
+        <dl className="space-y-2 border-t border-slate-100 pt-3 text-sm">
+          <div className="flex justify-between gap-3"><dt className="text-slate-600">{t('prof.registeredPhone')}</dt><dd className="font-semibold">{staff?.staffPhone || '—'}</dd></div>
+          <div className="flex justify-between gap-3"><dt className="text-slate-600">{t('prof.joiningDate')}</dt><dd className="font-semibold">{staff?.dateOfJoining ? formatStaffDateDisplay(staff.dateOfJoining, lang, {compact:true}) : t('prof.notRecorded')}</dd></div>
+          {staff?.teamName && <div className="flex justify-between gap-3"><dt className="text-slate-600">{t('prof.team')}</dt><dd className="font-semibold text-right">{staff.teamName}</dd></div>}
         </dl>
       </Card>
-
+      <Card title={t('prof.myDuty')}>
+        <dl className="space-y-3 text-sm">
+          <div className="flex justify-between gap-3"><dt className="text-slate-600">{t('prof.shiftTime')}</dt><dd className="font-semibold text-right">{staff?.shiftStartTime && staff?.shiftEndTime ? staff.shiftStartTime+' – '+staff.shiftEndTime : t('prof.notAssigned')}</dd></div>
+          <div className="flex justify-between gap-3"><dt className="text-slate-600">{t('prof.weeklyOff')}</dt><dd className="font-semibold text-right">{staff?.weeklyOff ? staff.weeklyOff.split(',').map(d=>localizeWeekday(d.trim(),lang)).join(', ') : t('prof.notAvailable')}</dd></div>
+          {staff?.reportsToName && <div className="flex justify-between gap-3"><dt className="text-slate-600">{t('prof.supervisor')}</dt><dd className="font-semibold text-right">{staff.reportsToName}</dd></div>}
+        </dl>
+        {(!staff?.shiftStartTime || !staff?.shiftEndTime || !staff?.weeklyOff) && <p className="mt-3 rounded-lg bg-amber-50 p-2 text-sm text-amber-900">{t('prof.dutyHelp')}</p>}
+      </Card>
+      <Card title={t('prof.myRecords')}>
+        <Link href="/attendance?section=calendar" className="min-h-12 flex items-center gap-2 text-sm font-semibold"><span className="material-symbols-outlined text-slate-600" aria-hidden="true">calendar_month</span>{t('prof.attendanceHistory')}<span className="ml-auto material-symbols-outlined text-slate-500" aria-hidden="true">chevron_right</span></Link>
+        <Link href="/attendance?section=leave" className="min-h-12 flex items-center gap-2 text-sm font-semibold border-t border-slate-100"><span className="material-symbols-outlined text-slate-600" aria-hidden="true">event_busy</span>{t('prof.myLeave')}<span className="ml-auto material-symbols-outlined text-slate-500" aria-hidden="true">chevron_right</span></Link>
+      </Card>
       {/* Settings & App (Language + Notifications + PWA) */}
-      <Card title={t('prof.settingsTitle')} subtitle={t('prof.settingsSub')}>
-        <div className="space-y-3 text-xs">
-          <div>
-            <div className="font-semibold text-slate-700 mb-1.5">{t('prof.languageLabel')}</div>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setLang('en')}
-                aria-pressed={lang === 'en'}
-                className={`min-h-11 px-3 py-2 rounded-xl font-semibold border cursor-pointer ${
-                  lang === 'en'
-                    ? 'bg-[#0E141B] text-[#05EAF5] border-[#0E141B]'
-                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                }`}
-              >
-                {t('prof.langEn')}
-              </button>
-              <button
-                type="button"
-                onClick={() => setLang('hi')}
-                aria-pressed={lang === 'hi'}
-                className={`min-h-11 px-3 py-2 rounded-xl font-semibold border cursor-pointer ${
-                  lang === 'hi'
-                    ? 'bg-[#0E141B] text-[#05EAF5] border-[#0E141B]'
-                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                }`}
-              >
-                {t('prof.langHi')}
-              </button>
-            </div>
+      <Card title={t('prof.settingsTitle')}>
+        <div className="divide-y divide-slate-100 text-sm">
+          <div className="flex items-center justify-between gap-2 min-h-12 py-2">
+            <span className="font-semibold">{t('prof.languageLabel')}</span>
+            <select aria-label={t('prof.languageLabel')} value={lang} onChange={e=>setLang(e.target.value)} className="min-h-12 rounded-xl bg-slate-50 border border-slate-300 px-2 text-sm font-medium"><option value="en">English</option><option value="hi">हिन्दी</option></select>
           </div>
-
-          <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
-            <div>
-              <div className="font-semibold text-slate-700">{t('prof.pwaNotifLabel')}</div>
-              <div className="text-[11px] text-slate-500">
-                {notificationPermission === 'granted'
-                  ? t('prof.pwaNotifGranted')
-                  : notificationPermission === 'denied'
-                  ? t('prof.pwaNotifDenied')
-                  : notificationPermission === 'unsupported'
-                  ? t('prof.pwaNotifUnsupported')
-                  : t('prof.pwaNotifDefault')}
-              </div>
-            </div>
-            {notificationPermission !== 'granted' && notificationPermission !== 'unsupported' && (
-              <Button size="sm" variant="secondary" onClick={() => requestNotificationPermission()}>
-                {notificationPermission === 'denied' ? t('today.retry') : t('prof.pwaEnableNotif')}
-              </Button>
-            )}
+          <div className="flex flex-wrap items-center justify-between gap-2 min-h-12 py-2">
+            <span className="font-semibold">{t('prof.pwaNotifLabel')}</span>
+            {notificationPermission==='granted' ? <StatusBadge tone="success" label={t('prof.remindersOn')}/> : notificationPermission==='denied'||notificationPermission==='unsupported' ? <StatusBadge tone="warning" label={t('prof.remindersAttention')}/> : <Button size="sm" variant="secondary" onClick={()=>requestNotificationPermission()}>{t('prof.pwaEnableNotif')}</Button>}
           </div>
-          {notificationPermission === 'denied' && (
-            <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-2">
-              {t('prof.pwaNotifBlockedHint')}
-            </p>
-          )}
-
-          <div className="flex flex-wrap gap-2">
-            {canInstall && (
-              <Button size="sm" variant="primary" icon="install_mobile" onClick={() => promptInstall()}>
-                {t('prof.pwaInstall')}
-              </Button>
-            )}
-            {isStandalone && (
-              <StatusBadge label={t('prof.pwaInstalled')} tone="success" />
-            )}
-            {swUpdateAvailable && (
-              <Button size="sm" variant="action" icon="system_update" onClick={applySwUpdate}>
-                {t('prof.pwaUpdateApp')}
-              </Button>
-            )}
-          </div>
-
-          <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 p-3">
-            <span className="font-semibold">{lang === 'hi' ? "नए काम की आवाज़" : 'New work sound'}</span>
-            <Button size="sm" variant={bookingSound ? 'primary' : 'secondary'} onClick={() => setBookingSound(!bookingSound)} aria-pressed={bookingSound}>{bookingSound ? (lang === 'hi' ? "चालू" : 'On') : (lang === 'hi' ? "बंद" : 'Off')}</Button>
+          {notificationPermission==='denied' && <p className="py-2 text-sm text-amber-900">{t('prof.pwaNotifBlockedHint')}</p>}
+          <div className="flex items-center justify-between gap-2 min-h-12 py-2">
+            <span className="font-semibold">{t('prof.newJobSound')}</span>
+            <button type="button" role="switch" aria-label={t('prof.newJobSound')} aria-checked={bookingSound} onClick={()=>setBookingSound(!bookingSound)} className="min-h-12 flex items-center gap-2"><span className="text-sm font-medium">{bookingSound?t('prof.remindersOn'):t('prof.soundOff')}</span><span className={'w-11 h-6 rounded-full p-0.5 '+(bookingSound?'bg-[#087C65]':'bg-slate-400')}><span className={'block size-5 rounded-full bg-white shadow-sm transition-transform '+(bookingSound?'translate-x-5':'')}/></span></button>
           </div>
           <AttendanceAssistantPanel />
+          {(canInstall || swUpdateAvailable) && <div className="flex flex-wrap gap-2 pt-3">{canInstall && <Button size="sm" variant="secondary" icon="install_mobile" onClick={promptInstall}>{t('prof.pwaInstall')}</Button>}{swUpdateAvailable && <Button size="sm" variant="action" icon="system_update" onClick={applySwUpdate}>{t('prof.pwaUpdateApp')}</Button>}</div>}
         </div>
       </Card>
 

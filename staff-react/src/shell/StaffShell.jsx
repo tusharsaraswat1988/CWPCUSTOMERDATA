@@ -5,6 +5,7 @@ import { useI18n } from '../lib/i18n';
 import { formatStaffTimeDisplay } from '../lib/dateTime';
 import { useSync } from '../lib/syncEngine';
 import { usePwa } from '../lib/pwa';
+import { useAttendanceReminders } from '../lib/attendanceReminders';
 import { useStaffNotifications } from '../lib/staffNotifications';
 import { Button, Dialog, StatusBadge } from '../components/ui';
 
@@ -32,6 +33,7 @@ export function StaffShell({ children }) {
     dismissFailedItem,
   } = useSync();
   const { swUpdateAvailable, applySwUpdate } = usePwa();
+  const { activeReminder, dismissActiveReminder } = useAttendanceReminders();
   const { latestBookingAlert, dismissBookingAlert } = useStaffNotifications();
   const [location, setLocation] = useLocation();
   const [syncSheetOpen, setSyncSheetOpen] = useState(false);
@@ -55,9 +57,7 @@ export function StaffShell({ children }) {
               <div className="text-sm font-bold truncate leading-tight">
                 {staff?.staffName || t('shell.fieldStaff')}
               </div>
-              <div className="text-[11px] text-slate-400 truncate">
-                {staff?.staffId || 'CWP'} · {staff?.designationName || t('shell.fieldCrew')}
-              </div>
+
             </div>
           </div>
 
@@ -92,19 +92,12 @@ export function StaffShell({ children }) {
                 }
               />
             </button>
-            <button
-              type="button"
-              onClick={() => setLogoutOpen(true)}
-              aria-label={t('shell.signOut')}
-              title={t('shell.signOut')}
-              className="min-w-11 min-h-11 inline-flex items-center justify-center rounded-xl text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
-            >
-              <span className="material-symbols-outlined text-[20px]">logout</span>
-            </button>
+
           </div>
         </div>
       </header>
 
+      {activeReminder && <div role="status" className="bg-sky-50 border-b border-sky-200 p-3 text-sm text-sky-950"><div className="max-w-lg mx-auto flex items-center gap-2"><span className="flex-1">{activeReminder.message}</span><Button size="sm" variant="secondary" onClick={()=>setLocation('/attendance')}>{t('nav.attendance')}</Button><button type="button" aria-label={t('ui.dismiss')} onClick={dismissActiveReminder} className="min-h-12 min-w-12"><span className="material-symbols-outlined">close</span></button></div></div>}
       {/* Offline / Queue Alert Banner */}
       {(!isOnline || pendingCount > 0 || failedCount > 0) && (
         <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-xs text-amber-950">
@@ -188,6 +181,7 @@ export function StaffShell({ children }) {
       {/* Main Content */}
       <main className="flex-1 w-full max-w-lg mx-auto px-3 sm:px-4 py-3 space-y-3">
         {children}
+        {location === '/profile' && <div className="rounded-2xl bg-white border border-slate-200 p-2"><button type="button" onClick={()=>setLogoutOpen(true)} className="w-full min-h-12 flex items-center gap-3 px-3 rounded-xl text-rose-700 font-semibold text-sm hover:bg-rose-50"><span className="material-symbols-outlined" aria-hidden="true">logout</span>{t('shell.signOut')}<span className="material-symbols-outlined ml-auto" aria-hidden="true">chevron_right</span></button></div>}
       </main>
 
       {/* Global Sync & Updates Drawer */}

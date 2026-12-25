@@ -372,8 +372,8 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '', activeOpe
                 {sv.address_text && <div><strong>Address:</strong> {sv.address_text}</div>}
                 {sv.google_maps_url && (
                   <div>
-                    <a href={sv.google_maps_url} target="_blank" rel="noopener noreferrer" className="min-h-11 inline-flex items-center text-sky-700 font-medium hover:underline">
-                      {t('solar.openMaps')}
+                    <a href={sv.google_maps_url} target="_blank" rel="noopener noreferrer" className="min-h-12 inline-flex gap-2 items-center rounded-xl border border-slate-300 bg-slate-50 px-3 text-slate-800 font-semibold">
+                      <span className="material-symbols-outlined" aria-hidden="true">directions</span>{t('solar.openMaps')}
                     </a>
                   </div>
                 )}
@@ -463,7 +463,7 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '', activeOpe
               subtitle={`${v.site_label || v.location_label || 'Solar Site'} · ${t('solar.visitNum', { num: v.contract_visit_number || 1 })}`}
               actions={<StatusBadge label={effectiveBadge.label} tone={effectiveBadge.tone} />}
             >
-              <div className="space-y-2 text-xs text-slate-700">
+              <div className="space-y-2 text-sm text-slate-700">
                 <div><strong>{t('solar.contract')}</strong> {v.contract_number || '—'} · <strong>{t('solar.visitNum', { num: v.contract_visit_number || 1 })}</strong></div>
                 <div><strong>{t('solar.scheduled')}</strong> {formatStaffDateDisplay(v.scheduled_date, lang, { compact: true })}</div>
                 <div>
@@ -481,7 +481,7 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '', activeOpe
                 <div><strong>{t('solar.instructionsLabel')}</strong> {t('solar.instructionsText', { count: panelCnt })}</div>
                 {isSyncFailed && (
                   <div role="alert" className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-900 space-y-2">
-                    <div className="font-medium">{t('jobs.updateSaveError', { msg: qItem.lastError || t('att.tryAgain') })}</div>
+                    <div className="font-medium">{t('jobs.updateSaveError', { msg: t('shell.syncErrorSimple') })}</div>
                     <div className="flex gap-2">
                       <Button size="sm" variant="secondary" onClick={() => retryItem(qItem.clientMutationId)}>
                         {t('att.tryAgain')}
@@ -497,7 +497,8 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '', activeOpe
                     {['assigned', 'rescheduled'].includes(v.work_status) && (
                       <Button
                         size="sm"
-                        variant="tonal"
+                        variant="action"
+                        className="w-full"
                         loading={startingVisitId === String(v.id)}
                         onClick={() => handleStartVisit(v)}
                       >
@@ -506,7 +507,8 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '', activeOpe
                     )}
                     <Button
                       size="sm"
-                      variant="primary"
+                      variant={v.work_status === 'in_progress' ? 'success' : 'secondary'}
+                      className={v.work_status === 'in_progress' ? 'w-full' : ''}
                       onClick={() => {
                         setCompleteTarget(v);
                         setProofPhoto(null);

@@ -18,14 +18,14 @@ export function AttendanceReminderProvider({ children }) {
   const { isOnline } = useSync();
   const queryClient = useQueryClient();
 
-  const [muted, setMuted] = useState(() => readVoiceMutedPreference());
-  const mutedRef = useRef(muted);
-  mutedRef.current = muted;
+  // Company attendance reminders remain enabled; device permission and volume remain user-controlled.
+  const muted = false;
+  useEffect(() => { saveVoiceMutedPreference(false); }, []);
 
   const assistantRef = useRef(null);
   if (!assistantRef.current) {
     assistantRef.current = createAttendanceVoiceAssistant({
-      getMuted: () => mutedRef.current,
+      getMuted: () => false,
     });
   }
 
@@ -245,14 +245,7 @@ export function AttendanceReminderProvider({ children }) {
     })();
   }, [status, isOnline, staff?.staffName, acknowledgeOnServer, announceReminder]);
 
-  const toggleMute = useCallback(() => {
-    setMuted((prev) => {
-      const next = !prev;
-      saveVoiceMutedPreference(next);
-      if (next) assistantRef.current.stop();
-      return next;
-    });
-  }, []);
+  const toggleMute = useCallback(() => {}, []);
 
   const testVoice = useCallback(async () => {
     const res = await assistantRef.current.testVoice(staff?.staffName || 'स्टाफ़');

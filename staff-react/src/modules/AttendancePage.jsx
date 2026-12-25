@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { restStaffRequest, getOrCreateDeviceId, getTodayIst } from '../lib/apiClient';
 import { createMutationId } from '../lib/offlineStore';
@@ -35,6 +35,7 @@ export default function AttendancePage() {
 
   // Staff Leave Request state (D-18: no salary/compensation exposure)
   const [leaveFormOpen, setLeaveFormOpen] = useState(false);
+  useEffect(() => { const section = new URLSearchParams(window.location.search).get('section'); if (section !== 'calendar' && section !== 'leave') return; const id = section === 'calendar' ? 'staff-attendance-calendar' : 'staff-leave-section'; const el = document.getElementById(id); if (el) el.scrollIntoView({block:'start'}); }, []);
   const [leaveTypeCode, setLeaveTypeCode] = useState('CL');
   const [leaveStartDate, setLeaveStartDate] = useState(() => getTodayIst());
   const [leaveEndDate, setLeaveEndDate] = useState(() => getTodayIst());
@@ -388,7 +389,7 @@ export default function AttendancePage() {
         </Card>
       )}
 
-      <MonthlyAttendanceCalendar />
+      <div id="staff-attendance-calendar" className="scroll-mt-24"><MonthlyAttendanceCalendar /></div>
 
       <details className="rounded-2xl border border-slate-200 bg-white p-3"><summary className="cursor-pointer min-h-12 flex items-center font-semibold text-sm">{lang === 'hi' ? "लोकेशन और मदद" : "Location & support"}</summary>      <Card
         title={lang === 'hi' ? "लोकेशन की जानकारी" : "Location status"}
@@ -432,6 +433,7 @@ export default function AttendancePage() {
 
 </details>
 
+      <div id="staff-leave-section" className="scroll-mt-24">
       <Card
         title={t('att.leaveRequestsTitle')}
         subtitle={t('att.leaveRequestsSub')}
@@ -563,6 +565,7 @@ export default function AttendancePage() {
           </div>
         )}
       </Card>
+      </div>
 
       <Dialog
         open={Boolean(outsidePrompt)}

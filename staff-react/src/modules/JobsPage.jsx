@@ -920,10 +920,10 @@ export default function JobsPage() {
     if (!items.length) return null;
     return (
       <div className="mt-2.5 p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
-        <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+        <div className="text-sm font-bold text-slate-800">
           {t('jobs.checklistTitle', { count: items.length })}
         </div>
-        <ul className="space-y-1 text-xs text-slate-700">
+        <ul className="space-y-2 text-sm text-slate-700">
           {items.map((item, idx) => {
             const label = typeof item === 'string' ? item : item?.label || item?.title || item?.name || `Step ${idx + 1}`;
             const done = typeof item === 'object' && item !== null ? Boolean(item.done || item.completed) : false;
@@ -1061,7 +1061,7 @@ export default function JobsPage() {
             <div className="h-16 rounded-xl bg-slate-100 animate-pulse" />
           ) : historyQuery.isError ? (
             <div role="alert" className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-2">
-              <span>{t('prof.historyError', { msg: historyQuery.error?.message || t('shell.offline') })}</span>
+              <span>{t('prof.historyError', { msg: t('today.loadHelp') })}</span>
               <Button size="sm" variant="secondary" onClick={() => historyQuery.refetch()}>
                 {t('att.tryAgain')}
               </Button>
@@ -1109,7 +1109,7 @@ export default function JobsPage() {
       ) : error && !roster ? (
         <Card title={t('today.unableToLoad')}>
           <div role="alert" className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-2">
-            <span>{t('jobs.loadError', { msg: error.message || t('shell.offline') })}</span>
+            <span>{t('jobs.loadError', { msg: t('today.loadHelp') })}</span>
             <Button size="sm" variant="secondary" onClick={() => refetch()}>
               {t('today.retry')}
             </Button>
@@ -1168,8 +1168,8 @@ export default function JobsPage() {
                         {t('jobs.stopNumber', { num: job.stopOrder ?? idx + 1 })}
                         {job.frequency ? ` · ${job.frequency}` : ''}
                       </div>
-                      <h3 className="text-base font-bold text-slate-900 truncate">{job.customerName}</h3>
-                      <div className="text-xs font-semibold text-blue-700 mt-0.5">
+                      <h3 className="text-lg font-bold text-slate-900 break-words">{job.customerName}</h3>
+                      <div className="text-sm font-semibold text-slate-700 mt-1">
                         {job.vehicle || 'Vehicle'}
                         {job.carMake ? ` · ${job.carMake}` : ''}
                         {job.carColor ? ` · ${job.carColor}` : ''}
@@ -1180,7 +1180,7 @@ export default function JobsPage() {
 
                   {renderStaffAddressBlock(job, t)}
                   {job.instructions && job.instructions !== job.parkingDetails && (
-                    <p className="text-xs text-slate-500 mt-1 bg-slate-50 p-2 rounded-xl border border-slate-100">
+                    <p className="text-sm leading-relaxed text-slate-700 mt-2 bg-amber-50 p-3 rounded-xl border border-amber-200">
                       {job.instructions}
                     </p>
                   )}
@@ -1195,7 +1195,7 @@ export default function JobsPage() {
                   {syncFailed && (
                     <div role="alert" className="mt-2.5 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-2">
                       <div className="font-semibold">
-                        {t('jobs.updateSaveError', { msg: queued.lastError || t('att.tryAgain') })}
+                        {t('jobs.updateSaveError', { msg: t('shell.syncErrorSimple') })}
                       </div>
                       <div className="flex gap-2">
                         <Button
@@ -1221,10 +1221,10 @@ export default function JobsPage() {
 
                   <div className="mt-3 flex flex-wrap gap-2">
                     <Button
-                      variant={isDone || syncWaiting || isStopped ? 'secondary' : 'primary'}
+                      variant={isDone || syncWaiting || isStopped ? 'secondary' : 'success'}
                       size="md"
                       icon="photo_camera"
-                      className="flex-1"
+                      className="w-full"
                       disabled={Boolean(syncWaiting || isDone || isStopped)}
                       onClick={() => openDccModal(job)}
                     >
@@ -1274,9 +1274,9 @@ export default function JobsPage() {
                       <a
                         href={telHref}
                         aria-label={t('jobs.callCustomer')}
-                        className="min-h-11 min-w-11 px-3.5 text-sm rounded-xl inline-flex items-center justify-center font-semibold border bg-white text-slate-800 hover:bg-slate-50 border-slate-300 shadow-xs"
+                        className="min-h-12 min-w-12 px-3 text-sm rounded-xl inline-flex items-center justify-center gap-1.5 font-semibold border bg-slate-50 text-slate-800 hover:bg-slate-100 border-slate-300"
                       >
-                        <span className="material-symbols-outlined text-[19px]" aria-hidden="true">call</span>
+                        <span className="material-symbols-outlined text-[19px]" aria-hidden="true">call</span>{t('jobs.callShort')}
                       </a>
                     )}
                     {(() => {
@@ -1287,9 +1287,9 @@ export default function JobsPage() {
                           target="_blank"
                           rel="noopener noreferrer"
                           aria-label={t('jobs.navigate')}
-                          className="min-h-11 min-w-11 px-3.5 text-sm rounded-xl inline-flex items-center justify-center font-semibold border bg-white text-slate-800 hover:bg-slate-50 border-slate-300 shadow-xs"
+                          className="min-h-12 min-w-12 px-3 text-sm rounded-xl inline-flex items-center justify-center gap-1.5 font-semibold border bg-slate-50 text-slate-800 hover:bg-slate-100 border-slate-300"
                         >
-                          <span className="material-symbols-outlined text-[19px]" aria-hidden="true">directions</span>
+                          <span className="material-symbols-outlined text-[19px]" aria-hidden="true">directions</span>{t('jobs.directionsShort')}
                         </a>
                       ) : null;
                     })()}
@@ -1320,12 +1320,12 @@ export default function JobsPage() {
               <Card>
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <div className="text-xs font-semibold uppercase text-slate-500">
+                    <div className="text-sm font-semibold text-blue-800">
                       {job.serviceType || 'Service'}
                       {job.scheduledDate ? ` · ${formatStaffDateDisplay(job.scheduledDate, lang, { compact: true })}` : ''}
                     </div>
-                    <h3 className="text-base font-bold text-slate-900">{job.customerName}</h3>
-                    <div className="text-xs text-slate-600 mt-0.5">
+                    <h3 className="text-lg font-bold text-slate-900 break-words">{job.customerName}</h3>
+                    <div className="text-sm text-slate-600 mt-1">
                       {job.panelCount ? `${job.panelCount} Solar Panels` : job.vehicle || '—'}
                       {job.carColor ? ` · ${job.carColor}` : ''}
                     </div>
@@ -1366,7 +1366,7 @@ export default function JobsPage() {
 
                 {renderStaffAddressBlock(job, t)}
                 {(job.specialInstructions || job.instructions) && (
-                  <p className="text-xs text-slate-500 mt-1 bg-slate-50 p-2 rounded-xl border border-slate-100">
+                  <p className="text-sm leading-relaxed text-slate-700 mt-2 bg-amber-50 p-3 rounded-xl border border-amber-200">
                     {job.specialInstructions || job.instructions}
                   </p>
                 )}
@@ -1406,7 +1406,7 @@ export default function JobsPage() {
                 {syncFailed && (
                   <div role="alert" className="mt-2.5 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-2">
                     <div className="font-semibold">
-                      {t('jobs.updateSaveError', { msg: queued.lastError || t('att.tryAgain') })}
+                      {t('jobs.updateSaveError', { msg: t('shell.syncErrorSimple') })}
                     </div>
                     <div className="flex gap-2">
                       <Button
@@ -1436,7 +1436,7 @@ export default function JobsPage() {
                       <Button
                         variant="action"
                         size="md"
-                        className="flex-1"
+                        className="w-full"
                         loading={busyJobId === jId}
                         disabled={!isOnline}
                         onClick={() => transitionSpecialJob(job, 'enrollSpecialJob', t('jobs.jobAcceptedToast'))}
@@ -1449,7 +1449,7 @@ export default function JobsPage() {
                         variant="action"
                         size="md"
                         icon="play_arrow"
-                        className="flex-1"
+                        className="w-full"
                         loading={busyJobId === jId}
                         onClick={() => openSpecialStartModal(job)}
                       >
@@ -1461,14 +1461,14 @@ export default function JobsPage() {
                         variant="success"
                         size="md"
                         icon="check_circle"
-                        className="flex-1"
+                        className="w-full"
                         onClick={() => openSpecialCompleteModal(job)}
                       >
                         {isCarWashJob(job) ? t('jobs.completeAfterWashBtn') : t('jobs.complete')}
                       </Button>
                     )}
                     <Button
-                      variant="danger"
+                      variant="secondary"
                       size="md"
                       icon="report_problem"
                       onClick={() => {
@@ -1484,9 +1484,9 @@ export default function JobsPage() {
                       <a
                         href={telHref}
                         aria-label={t('jobs.callCustomer')}
-                        className="min-h-11 min-w-11 px-3.5 text-sm rounded-xl inline-flex items-center justify-center font-semibold border bg-white text-slate-800 hover:bg-slate-50 border-slate-300 shadow-xs"
+                        className="min-h-12 min-w-12 px-3 text-sm rounded-xl inline-flex items-center justify-center gap-1.5 font-semibold border bg-slate-50 text-slate-800 hover:bg-slate-100 border-slate-300"
                       >
-                        <span className="material-symbols-outlined text-[19px]" aria-hidden="true">call</span>
+                        <span className="material-symbols-outlined text-[19px]" aria-hidden="true">call</span>{t('jobs.callShort')}
                       </a>
                     )}
                     {(() => {
@@ -1497,9 +1497,9 @@ export default function JobsPage() {
                           target="_blank"
                           rel="noopener noreferrer"
                           aria-label={t('jobs.navigate')}
-                          className="min-h-11 min-w-11 px-3.5 text-sm rounded-xl inline-flex items-center justify-center font-semibold border bg-white text-slate-800 hover:bg-slate-50 border-slate-300 shadow-xs"
+                          className="min-h-12 min-w-12 px-3 text-sm rounded-xl inline-flex items-center justify-center gap-1.5 font-semibold border bg-slate-50 text-slate-800 hover:bg-slate-100 border-slate-300"
                         >
-                          <span className="material-symbols-outlined text-[19px]" aria-hidden="true">directions</span>
+                          <span className="material-symbols-outlined text-[19px]" aria-hidden="true">directions</span>{t('jobs.directionsShort')}
                         </a>
                       ) : null;
                     })()}
@@ -1558,6 +1558,7 @@ export default function JobsPage() {
         }
       >
         <form id="dcc-proof-form" onSubmit={submitDccCompletion} className="space-y-4">
+          <p className="rounded-xl bg-sky-50 border border-sky-200 p-3 text-sm text-sky-950">{t('jobs.dccProofGuide')}</p>
           <PhotoCaptureField
             label={carNotPresent ? t('jobs.emptyParkingPhoto') : t('jobs.cleaningProofPhoto')}
             required
@@ -1631,6 +1632,7 @@ export default function JobsPage() {
         }
       >
         <form id="special-start-form" onSubmit={submitSpecialStart} className="space-y-4">
+          <p className="rounded-xl bg-sky-50 border border-sky-200 p-3 text-sm text-sky-950">{t('jobs.startGuide')}</p>
           <PhotoCaptureField
             label={isCarWashJob(specialStartTarget) ? t('jobs.beforePhotoRequiredLabel') : t('jobs.beforePhotoLabel')}
             required={isCarWashJob(specialStartTarget)}
