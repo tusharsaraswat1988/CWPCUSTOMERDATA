@@ -20,6 +20,7 @@ const { handleOpsRoute } = require('./opsRouter');
 const { handleReportsRoute } = require('./reportsRouter');
 const { handleCommunicationsRoute } = require('./communicationsRouter');
 const { handleTrackingRoute } = require('./trackingRouter');
+const { handleAiGovernanceRoute } = require('./aiGovernanceRouter');
 const logger = require('../../lib/logger');
 const requestContext = require('../../lib/requestContext');
 const defaultDb = require('../../db');
@@ -227,6 +228,16 @@ async function handleApiV1Request(req, res, parsedUrl, { resolveAuthContext, ver
       handled = await handleCommunicationsRoute({
         method,
         subPath: relPath.slice('/communications'.length) || '/',
+        query: parsedUrl.searchParams,
+        req,
+        res,
+        authContext,
+        deps
+      });
+    } else if (relPath === '/ai' || relPath.startsWith('/ai/')) {
+      handled = await handleAiGovernanceRoute({
+        method,
+        subPath: relPath.slice('/ai'.length) || '/',
         query: parsedUrl.searchParams,
         req,
         res,

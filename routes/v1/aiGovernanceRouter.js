@@ -1,0 +1,39 @@
+'use strict';
+const { sendSuccess, sendError } = require('./apiResponse');
+const orgScopeService = require('../../services/orgScopeService');
+const defaultDb = require('../../db');
+const { createAiGovernanceService } = require('../../services/aiGovernanceService');
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+async function handleAiGovernanceRoute({ method, subPath, query, res, authContext, deps = {} }) {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!authContext || !authContext.actor) return sendError(res, 'Authentication required', 401, 'UNAUTHORIZED');
+  const scope = authContext.scope || orgScopeService.buildActorScope(authContext.actor);
+  if (authContext.actorType !== 'admin' || !scope.isSuperadmin) {
+    return sendError(res, 'Only the authorized business owner can access AI governance', 403, 'FORBIDDEN');
+  }
+  // No POST / PUT / PATCH / DELETE and no external agent token admission in Phase 1.
+  if (method !== 'GET') return sendError(res, 'AI write access is disabled until independent owner verification is live', 405, 'AI_WRITES_LOCKED');
+  const svc = deps.aiGovernanceService || createAiGovernanceService(deps.db || defaultDb);
+  try {
+    if (subPath === '/overview') return sendSuccess(res, await svc.overview());
+    if (subPath === '/agents') return sendSuccess(res, await svc.agents());
+    if (subPath === '/capabilities') return sendSuccess(res, await svc.capabilities());
+    if (subPath === '/activity') return sendSuccess(res, await svc.activity(query?.get('limit')));
+    if (subPath === '/requirements') return sendSuccess(res, await svc.requirements(query?.get('limit')));
+    const m = subPath.match(/^\/activity\/([^/]+)\/events$/);
+    if (m) {
+      if (!UUID.test(m[1])) return sendError(res, 'Invalid activity ID', 400, 'INVALID_ACTIVITY_ID');
+      return sendSuccess(res, await svc.events(m[1]));
+    }
+    return false;
+  } catch (err) {
+    // Schema has not been deployed yet, or the database is temporarily unavailable.
+    // Never silently fall back to fictitious in-memory activity records.
+    if (err && err.code === '42P01') {
+      return sendError(res, 'AI governance schema has not been migrated', 503, 'AI_SCHEMA_PENDING');
+    }
+    console.error('[AI Governance] Read failed:', err && err.code ? err.code : 'UNKNOWN');
+    return sendError(res, 'AI governance data is temporarily unavailable', 503, 'AI_GOVERNANCE_UNAVAILABLE');
+  }
+}
+module.exports = { handleAiGovernanceRoute };

@@ -248,10 +248,10 @@ async function runTests() {
     const { ROUTE_REGISTRY } = parseRouteRegistryFromSource();
     const visibleFor = (role) => ROUTE_REGISTRY.filter((r) => hasRoutePerm(role, r.permission)).map((r) => r.id);
 
-    // Route Registry includes 19 canonical routes (including /tracking, /record-payment, and /settings).
+    // Route Registry includes 20 canonical routes (including owner-only /ai-intelligence).
     assert.deepStrictEqual(visibleFor('superadmin'), [
       'dashboard', 'customers', 'communications', 'leads', 'bookings', 'operations', 'routes', 'staff', 'tracking',
-      'contracts', 'solar', 'catalogue', 'pricing', 'record-payment', 'finance', 'payroll', 'reports', 'settings', 'security'
+      'contracts', 'solar', 'catalogue', 'pricing', 'record-payment', 'finance', 'payroll', 'reports', 'ai-intelligence', 'settings', 'security'
     ]);
     assert.deepStrictEqual(visibleFor('business_unit_admin'), [
       'dashboard', 'customers', 'communications', 'leads', 'bookings', 'operations', 'routes', 'staff', 'tracking',

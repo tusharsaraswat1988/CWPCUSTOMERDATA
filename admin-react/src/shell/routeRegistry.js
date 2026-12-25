@@ -46,6 +46,7 @@ export const RecordPaymentPage = lazyWithRetry(() => import('../modules/RecordPa
 export const PayrollPage = lazyWithRetry(() => import('../modules/PayrollPage'));
 export const CwpSettingsPage = lazyWithRetry(() => import('../modules/CwpSettingsPage'));
 export const SecuritySettingsPage = lazyWithRetry(() => import('../modules/SecuritySettingsPage'));
+export const AiProductIntelligencePage = lazyWithRetry(() => import('../modules/AiProductIntelligencePage'));
 
 const PRELOAD_PATH_ALIASES = {
   '/': '/dashboard',
@@ -276,6 +277,16 @@ export const ROUTE_REGISTRY = [
       'workforce.payroll.view',
     ],
     component: ReportsPage,
+  },
+  {
+    id: 'ai-intelligence',
+    path: '/ai-intelligence',
+    group: 'System Administration',
+    title: 'AI & Product Intelligence',
+    subtitle: 'AI activity, connected agents and missing business capabilities',
+    icon: 'smart_toy',
+    permission: 'admin.users.manage',
+    component: AiProductIntelligencePage,
   },
   {
     id: 'settings',
