@@ -10,7 +10,7 @@ const {completeEnrollment}=require('../services/aiEnrollmentPersistence');
  if(sql.startsWith('SELECT'))return {rows:[{security_epoch:3}]};
  assert.match(sql,/g.consumed_at IS NULL/);
  assert.match(sql,/g.expires_at>clock_timestamp/);
- assert.deepEqual(params,[grant.hash,ownerId,challenge.hash,'https://admin.example.com',3]);
+ assert.deepEqual(params,[grant.hash,ownerId,challenge.hash,'https://admin.example.com',3,undefined]);
  return {rows:[]};
  }})};
  await assert.rejects(completeEnrollment(db,{ownerId,grant:grant.challenge,challenge:challenge.challenge},'https://admin.example.com'),/grant unavailable/);

@@ -42,9 +42,20 @@ function SecurityHistory(){
  const q=useLive('security-history','/security/history?limit=100');
  return <section className="space-y-3"><h3 className="font-semibold">Security activity history</h3><State query={q}><div className={card+' p-4'}>{!q.data?.events?.length&&<p className={'text-sm '+muted}>No security events recorded for your account.</p>}<ol className="space-y-3">{(q.data?.events||[]).map(e=><li key={e.id} className="border-b border-slate-200 pb-3 last:border-0 dark:border-slate-700"><p className="text-sm font-medium break-words">{e.business_description}</p><p className={'text-xs '+muted}>{human(e.event_kind)} · {date(e.recorded_at)}</p></li>)}</ol></div></State></section>;
 }
+function PasskeySetup({enabled}){
+ const [proof,setProof]=useState('');const client=useQueryClient();
+ const setup=useMutation({mutationFn:async(value)=>{
+  const {startRegistration}=await import('@simplewebauthn/browser');
+  const start=await restRequest('/api/v1/ai/security/enrollment/start',{method:'POST',body:{proof:value}});
+  const response=await startRegistration({optionsJSON:start.options});
+  return restRequest('/api/v1/ai/security/enrollment/finish',{method:'POST',body:{grant:start.grant,challenge:start.challenge,response}});
+ },onSuccess:()=>client.invalidateQueries({queryKey:['cwp-ai-governance']})});
+ if(!enabled)return <p className={'text-sm '+muted}>Setup is closed. Independent owner authorization must be provisioned before registration.</p>;
+ return <div className="space-y-3 border-t pt-3 dark:border-slate-700"><h4 className="font-semibold">Register a passkey</h4><p className={'text-sm '+muted}>Enter your separately issued one-time authorization. Your device will request identity verification. AI execution remains locked.</p><label className="block text-sm">One-time authorization<input type="password" autoComplete="off" value={proof} onChange={e=>setProof(e.target.value)} className="mt-1 block w-full rounded-md border bg-transparent p-2 dark:border-slate-600"/></label><button className={button} disabled={setup.isPending||proof.length!==43} onClick={()=>{setup.mutate(proof);setProof('');}}>{setup.isPending?'Registering...':'Verify and register passkey'}</button>{setup.isError&&<p role="alert" className="text-sm text-rose-600">Registration was not completed. Request a new authorization before retrying.</p>}{setup.isSuccess&&<p role="status" className="text-sm">Passkey registered successfully.</p>}</div>;
+}
 function CredentialInventory(){
  const q=useLive('credentials','/security/credentials');
- return <section className="space-y-3"><h3 className="font-semibold">Registered passkeys</h3><State query={q}><div className={card+' p-4 space-y-3'}>{!q.data?.credentials?.length&&<p className={'text-sm '+muted}>No registered credentials returned for your owner account.</p>}{(q.data?.credentials||[]).map((r,i)=><div key={i} className="border-b border-slate-200 pb-3 last:border-0 dark:border-slate-700"><dl className="grid gap-2 sm:grid-cols-3"><Detail label="Status" value={human(r.status)}/><Detail label="Registered" value={date(r.registeredAt)}/><Detail label="Revoked" value={r.revokedAt?date(r.revokedAt):'Not revoked'}/></dl></div>)}<p className={'text-xs '+muted}>Registering or removing a passkey requires independent owner verification. These controls are not yet available.</p></div></State></section>;
+ return <section className="space-y-3"><h3 className="font-semibold">Registered passkeys</h3><State query={q}><div className={card+' p-4 space-y-3'}>{!q.data?.credentials?.length&&<p className={'text-sm '+muted}>No registered credentials returned for your owner account.</p>}{(q.data?.credentials||[]).map((r,i)=><div key={i} className="border-b border-slate-200 pb-3 last:border-0 dark:border-slate-700"><dl className="grid gap-2 sm:grid-cols-3"><Detail label="Status" value={human(r.status)}/><Detail label="Registered" value={date(r.registeredAt)}/><Detail label="Revoked" value={r.revokedAt?date(r.revokedAt):'Not revoked'}/></dl></div>)}<PasskeySetup enabled={q.data?.enrollmentEnabled===true}/><p className={'text-xs '+muted}>Removal and recovery require separate verification.</p></div></State></section>;
 }
 function Approvals(){
  const q=useLive('approvals','/approvals?limit=100');
