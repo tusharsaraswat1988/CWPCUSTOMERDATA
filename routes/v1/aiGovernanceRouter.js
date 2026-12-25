@@ -27,6 +27,40 @@ async function handleAiGovernanceRoute({ method, subPath, query, req, res, authC
       return sendSuccess(res,await enrollmentAction(deps.db||defaultDb,authContext,await readJsonBody(req,32768),subPath.endsWith('/start')?'start':'finish'));
     } catch { return sendError(res,'Passkey setup could not be authorized. Request a new independent authorization if needed.',403,'ENROLLMENT_DENIED'); }
   }
+  if(method==='POST' && subPath==='/security/recovery/revoke-all'){
+    try {
+      const {authorizeRecovery}=require('../../services/aiRecoveryAuthorization');
+      const {revokeAllOwnerCredentials}=require('../../services/aiCredentialRevocation');
+      const body=await readJsonBody(req,4096);
+      if(!authContext.token || body.confirm!==true) throw new Error('Confirmation required');
+      return sendSuccess(res,await revokeAllOwnerCredentials(deps.db||defaultDb,authContext.actor.adminId,(client,ownerId)=>authorizeRecovery(client,ownerId,body.proof)));
+    } catch {return sendError(res,'Recovery authorization denied or unavailable',403,'RECOVERY_DENIED');}
+  }
+  const revoke=subPath.match(/^\/agents\/([^/]+)\/revoke$/);
+  if(method==='POST'&&revoke&&UUID.test(revoke[1])){
+    try{
+      if(!authContext.token||(await readJsonBody(req,4096)).confirm!==true)throw new Error('Confirmation required');
+      return sendSuccess(res,await require('../../services/aiReadGateway').revokeAgent(deps.db||defaultDb,revoke[1],authContext.actor.adminId));
+    }catch{return sendError(res,'Connection revocation unavailable',403,'REVOCATION_DENIED');}
+  }
+  const lifecycle=subPath.match(/^\/approvals\/([^/]+)\/(reject|retry)$/);
+  if(method==='POST'&&lifecycle&&UUID.test(lifecycle[1])){
+    try{
+      if(!authContext.token)throw new Error('Owner session required');
+      const body=await readJsonBody(req,4096);
+      if(body.confirm!==true)throw new Error('Confirmation required');
+      const {rejectProposal,expireApproval}=require('../../services/aiApprovalLifecycle');
+      return sendSuccess(res,await (lifecycle[2]==='reject'?rejectProposal:expireApproval)(deps.db||defaultDb,authContext.actor.adminId,lifecycle[1]));
+    }catch{return sendError(res,'Approval request unavailable',403,'APPROVAL_UNAVAILABLE');}
+  }
+  const approvalPath=subPath.match(/^\/approvals\/([^/]+)\/(review|start|finish)$/);
+  if(approvalPath && UUID.test(approvalPath[1]) && ((method==='GET'&&approvalPath[2]==='review')||(method==='POST'&&approvalPath[2]!=='review'))){
+    try{
+      const {reviewProposal,approvalAction}=require('../../services/aiApprovalEndpoint');
+      const db=deps.db||defaultDb;
+      return sendSuccess(res,method==='GET'?await reviewProposal(db,authContext,approvalPath[1]):await approvalAction(db,authContext,approvalPath[1],approvalPath[2],await readJsonBody(req,32768)));
+    }catch{return sendError(res,'Validated approval is unavailable or authorization failed',403,'APPROVAL_UNAVAILABLE');}
+  }
   // No other mutations permitted; no external agent token admission.
   if (method !== 'GET') return sendError(res, 'AI write access is disabled until independent owner verification is live', 405, 'AI_WRITES_LOCKED');
   const svc = deps.aiGovernanceService || createAiGovernanceService(deps.db || defaultDb);
@@ -43,9 +77,11 @@ async function handleAiGovernanceRoute({ method, subPath, query, req, res, authC
       const { createAiCredentialInventory } = require('../../services/aiCredentialInventory');
       const inventory=await createAiCredentialInventory(deps.db || defaultDb).list(ownerId);
       const config=require('../../services/aiEnrollmentEndpoint').enrollmentConfig();
-      return sendSuccess(res,{...inventory,enrollmentEnabled:!!(config && config.ownerId===ownerId && authContext.token)});
+      const recovery=require('../../services/aiRecoveryAuthorization').recoveryConfig();
+      return sendSuccess(res,{...inventory,enrollmentEnabled:!!(config && config.ownerId===ownerId && authContext.token),revocationEnabled:!!(recovery && recovery.ownerId===ownerId && authContext.token)});
     }
     if (subPath === '/approvals') return sendSuccess(res, await svc.pendingApprovals(query?.get('limit')));
+    if (subPath === '/business-preview/customer-records') return sendSuccess(res,await require('../../services/aiBusinessRead').customerRecordSummary(deps.db||defaultDb));
     if (subPath === '/overview') return sendSuccess(res, await svc.overview());
     if (subPath === '/agents') return sendSuccess(res, await svc.agents());
     if (subPath === '/capabilities') return sendSuccess(res, await svc.capabilities());

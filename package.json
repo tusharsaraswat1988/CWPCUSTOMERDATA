@@ -18,11 +18,12 @@
         "typecheck:staff": "npx -y typescript -p staff-react/jsconfig.json --noEmit",
         "clean-port": "node scripts/clean-port.js",
         "test": "node tests/test_phase1_closure.js && node tests/test_connection_resolver.js && node tests/test_db_guard_security.js && node tests/test_startup_safety.js && node tests/test_phase1c_migration_safety.js && node tests/test_phase10_stage10_1_command_centre.js && node tests/test_phase10_4_integration_contracts.js && node tests/test_wp02_staff_me_today_auth.js && node tests/test_b9_6_workflow_assurance.js && node tests/test_b9_7_gap_closure.js && node tests/test_ai_governance_phase1.js && node tests/test_ai_owner_security_phase2.js",
-        "test:ai": "node tests/test_ai_governance_phase1.js && node tests/test_ai_owner_security_phase2.js && node tests/test_ai_approval_policy.js && node tests/test_ai_passkey_verifier.js && node tests/test_ai_credential_inventory.js && node tests/test_ai_approval_consumption.js && node tests/test_ai_passkey_enrollment.js && node tests/test_ai_enrollment_persistence.js && node tests/test_ai_credential_revocation.js",
+        "test:ai": "npm run test:ai:base && node tests/test_ai_enrollment_grant_issuer.js && node tests/test_ai_action_approval.js && node tests/test_ai_approval_endpoint.js && node tests/test_ai_business_read.js",
         "test:comm": "node tests/test_communication_center.js",
         "test:e2e": "ADMIN_PASSWORD='E2eTestAdmin@2026!' TEST_PORT=5999 NODE_ENV=test npx playwright test",
         "test:e2e:ui": "ADMIN_PASSWORD='E2eTestAdmin@2026!' TEST_PORT=5999 NODE_ENV=test npx playwright test --ui",
-        "test:e2e:install-browsers": "npx playwright install chromium"
+        "test:e2e:install-browsers": "npx playwright install chromium",
+        "test:ai:base": "node tests/test_ai_governance_phase1.js && node tests/test_ai_owner_security_phase2.js && node tests/test_ai_approval_policy.js && node tests/test_ai_passkey_verifier.js && node tests/test_ai_credential_inventory.js && node tests/test_ai_approval_consumption.js && node tests/test_ai_passkey_enrollment.js && node tests/test_ai_enrollment_persistence.js && node tests/test_ai_credential_revocation.js"
     },
     "keywords": [
         "cwp",

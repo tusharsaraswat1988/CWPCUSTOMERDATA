@@ -14,6 +14,7 @@ async function issueEnrollmentGrant(db,{ownerId,proof,sessionHash},config){
   if(policy.rows.length!==1) throw new Error('Security policy unavailable');
   const owner=await client.query("SELECT id FROM public.admin_users WHERE id=$1 AND is_active=TRUE AND role='superadmin' FOR UPDATE",[ownerId]);
   if(owner.rows.length!==1) throw new Error('Owner unavailable');
+  if (!(Date.parse(config.expiresAt)>Date.now())) throw new Error('Enrollment authorization expired');
   // A proof can issue only one grant, even across concurrent requests or restarts.
   const used=await client.query('INSERT INTO public.ai_owner_enrollment_proofs(proof_hash,owner_id) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING proof_hash',[config.proofHash,ownerId]);
   if(used.rows.length!==1) throw new Error('Enrollment authorization already used');

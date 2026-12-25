@@ -13,6 +13,9 @@ const schemaPreflight = require('../lib/schemaPreflight');
 let pool = null;
 
 function getValidatedConfig() {
+  if (['test','development'].includes(String(process.env.NODE_ENV||'').toLowerCase()) || process.env.CWP_TEST_MODE==='true') {
+    require('../lib/testDbGuard').assertSafeTestServerEnv(process.env);
+  }
   const config = resolveDatabaseConfig(process.env.DATABASE_URL, process.env.DATABASE_URL_UNPOOLED);
   if (!config.isConfigured) {
     throw new Error(`[Database] CRITICAL: ${config.error}`);
