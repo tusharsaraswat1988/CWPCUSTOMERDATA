@@ -241,6 +241,7 @@ export function CustomerContextPanel({
       financeSummary?.bookingDueTotal != null;
     const confirmedReceived = Number(financeSummary?.confirmedPaymentsTotal || 0);
     const pendingVerification = Number(financeSummary?.pendingPaymentsTotal || 0);
+    const unappliedCredit = Number(financeSummary?.unallocatedConfirmedTotal || 0);
 
     // GET /api/v1/finance/customer/:id/summary already returns:
     //   totalOutstanding = invoiceOutstandingTotal + bookingDueTotal
@@ -263,6 +264,7 @@ export function CustomerContextPanel({
       totalPayable: round2(invoicedTotal + unbilledTotal),
       received: confirmedReceived,
       pendingVerification,
+      unappliedCredit,
       unbilledBookingPaid: confirmedReceived === 0 && unbilledPaid > 0 ? unbilledPaid : 0,
       outstanding: round2(outstanding),
       unbilledCount,
@@ -523,7 +525,7 @@ export function CustomerContextPanel({
               Payment Summary
             </p>
             {canRecordPayment ? (
-              <Button size="xs" variant="secondary" icon="payments" onClick={() => setPaymentDialogOpen(true)}>
+              <Button size="xs" variant="secondary" icon="payments" disabled={financeQuery.isLoading || financeQuery.isError || reconciledPayment.unappliedCredit > 0} onClick={() => setPaymentDialogOpen(true)}>
                 Record Payment
               </Button>
             ) : null}
@@ -543,7 +545,7 @@ export function CustomerContextPanel({
                   <p className="text-[13px] font-semibold text-slate-900">{formatCurrency(reconciledPayment.totalPayable)}</p>
                 </div>
                 <div className="px-2.5 py-2">
-                  <p className="text-[10px] text-slate-500">Received</p>
+                  <p className="text-[10px] text-slate-500">Confirmed receipts</p>
                   <p className="text-[13px] font-semibold text-emerald-700">{formatCurrency(reconciledPayment.received)}</p>
                   {reconciledPayment.pendingVerification > 0 ? (
                     <p className="text-[10px] text-amber-700">
@@ -552,13 +554,18 @@ export function CustomerContextPanel({
                   ) : null}
                 </div>
                 <div className="px-2.5 py-2">
-                  <p className="text-[10px] text-slate-500">Outstanding</p>
+                  <p className="text-[10px] text-slate-500">Outstanding dues</p>
                   <p className={`text-[13px] font-semibold ${reconciledPayment.outstanding > 0 ? 'text-rose-700' : 'text-slate-900'}`}>
                     {formatCurrency(reconciledPayment.outstanding)}
                   </p>
                 </div>
               </div>
 
+              {reconciledPayment.unappliedCredit > 0 ? (
+                <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-800 break-words">
+                  {formatCurrency(reconciledPayment.unappliedCredit)} confirmed credit is awaiting allocation. Review it in Finance before collecting again. Dues remain open until credit is allocated.
+                </p>
+              ) : null}
               {reconciledPayment.unbilledCount > 0 || reconciledPayment.unbilledBookingPaid > 0 ? (
                 <p className="text-[11px] text-slate-500 tabular-nums">
                   {reconciledPayment.unbilledCount > 0

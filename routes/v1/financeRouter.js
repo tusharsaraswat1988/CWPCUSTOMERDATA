@@ -886,6 +886,14 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
           .filter((p) => confirmedStatuses.has(String(p.verification_status || '').toLowerCase()))
           .reduce((s, p) => s + Number(p.amount || 0), 0)
       );
+      // Unallocated credit is not settlement of a specific invoice or booking.
+      const creditRes = await db.query(
+        `SELECT COALESCE(SUM(GREATEST(0, unallocated_balance)), 0)::numeric(12,2) AS total
+         FROM public.v_payments_effective
+         WHERE customer_id = $1 AND verification_status = 'confirmed'`,
+        [customerId]
+      );
+      const unallocatedConfirmedTotal = round2(creditRes.rows[0]?.total || 0);
       const pendingPaymentsTotal = round2(
         payments
           .filter((p) => String(p.verification_status || '').toLowerCase() === 'pending_verification')
@@ -929,6 +937,7 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
       return sendSuccess(res, {
         customerId,
         confirmedPaymentsTotal,
+        unallocatedConfirmedTotal,
         pendingPaymentsTotal,
         rejectedPaymentsTotal,
         totalInvoiced,

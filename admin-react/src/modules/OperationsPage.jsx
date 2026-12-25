@@ -1455,15 +1455,15 @@ export default function OperationsPage() {
         widthClass="max-w-2xl"
         footer={
           selectedJob ? (
-            <div className="flex flex-wrap justify-between gap-2 w-full">
-              <div className="flex flex-wrap gap-2">
+            <div className="grid w-full min-w-0 grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:justify-between">
+              <div className="contents sm:flex sm:flex-wrap sm:gap-2">
                 {canAssignWork && !['cancelled', 'verified'].includes(selectedJob.status) ? (
-                  <Button size="sm" variant="secondary" onClick={() => { setAssignModalJob(selectedJob); setAssignStaffId(selectedJob.assigned_staff_id || ''); }}>
+                  <Button className="min-w-0 min-h-11 !whitespace-normal sm:min-h-0" size="sm" variant="secondary" onClick={() => { setAssignModalJob(selectedJob); setAssignStaffId(selectedJob.assigned_staff_id || ''); }}>
                     {selectedJob.assigned_staff_id ? 'Reassign Staff' : 'Assign Staff'}
                   </Button>
                 ) : null}
                 {canManageBookings && !['cancelled', 'verified', 'completed'].includes(selectedJob.status) ? (
-                  <Button
+                  <Button className="min-w-0 min-h-11 !whitespace-normal sm:min-h-0"
                     size="sm"
                     variant="secondary"
                     icon="event"
@@ -1481,23 +1481,23 @@ export default function OperationsPage() {
                   </Button>
                 ) : null}
                 {canVerifyWork && selectedJob.status === 'completed' ? (
-                  <Button size="sm" variant="primary" icon="verified" loading={verifyJobMutation.isPending} onClick={() => verifyJobMutation.mutate({ jobId: selectedJob.id, notes: verifyNotes || undefined })}>
+                  <Button className="min-w-0 min-h-11 !whitespace-normal sm:min-h-0" size="sm" variant="primary" icon="verified" loading={verifyJobMutation.isPending} onClick={() => verifyJobMutation.mutate({ jobId: selectedJob.id, notes: verifyNotes || undefined })}>
                     Verify Work
                   </Button>
                 ) : null}
                 {(canVerifyWork || canManageBookings) && !['completed', 'verified', 'cancelled'].includes(selectedJob.status) ? (
-                  <Button size="sm" variant="tonal" icon="fact_check" onClick={() => { setManualModalJob(selectedJob); setManualStaffId(selectedJob.assigned_staff_id || ''); setManualReason(''); setManualNotes(''); setManualCustConfirmed(false); }}>
+                  <Button className="min-w-0 min-h-11 !whitespace-normal sm:min-h-0" size="sm" variant="tonal" icon="fact_check" onClick={() => { setManualModalJob(selectedJob); setManualStaffId(selectedJob.assigned_staff_id || ''); setManualReason(''); setManualNotes(''); setManualCustConfirmed(false); }}>
                     Manual Complete
                   </Button>
                 ) : null}
                 {canVerifyWork && ['completed', 'verified'].includes(selectedJob.status) ? (
-                  <Button size="sm" variant="secondary" icon="replay" onClick={() => { setReopenModalJob(selectedJob); setReopenReason(''); }}>
+                  <Button className="min-w-0 min-h-11 !whitespace-normal sm:min-h-0" size="sm" variant="secondary" icon="replay" onClick={() => { setReopenModalJob(selectedJob); setReopenReason(''); }}>
                     Reopen
                   </Button>
                 ) : null}
               </div>
               {canManageBookings && !['verified', 'cancelled'].includes(selectedJob.status) ? (
-                <Button size="sm" variant="dangerOutline" onClick={() => { setCancelModalJob(selectedJob); setCancelReason(''); }}>
+                <Button className="min-w-0 min-h-11 !whitespace-normal sm:min-h-0" size="sm" variant="dangerOutline" onClick={() => { setCancelModalJob(selectedJob); setCancelReason(''); }}>
                   Cancel Job
                 </Button>
               ) : null}
@@ -1507,18 +1507,19 @@ export default function OperationsPage() {
       >
         {selectedJob ? (
           <div className="space-y-4 text-xs">
-            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 grid grid-cols-1 gap-3 sm:grid-cols-[auto_minmax(0,1fr)] sm:items-start">
               <div>
                 <p className="text-[10px] font-semibold uppercase text-slate-500">Status</p>
-                <div className="mt-1 flex items-center gap-1.5">
+                <div className="mt-1 flex flex-wrap items-center gap-1.5">
                   <StatusBadge label={classifyServiceJobStatus(selectedJob, todayIst).label} tone={classifyServiceJobStatus(selectedJob, todayIst).tone} dot />
                   {classifyServiceJobStatus(selectedJob, todayIst).isOverdue ? <StatusBadge label="Overdue" tone="danger" /> : null}
                 </div>
               </div>
-              <div className="text-right text-slate-600 tabular-nums">
+              <div className="min-w-0 space-y-1 break-words text-slate-600 tabular-nums sm:text-right">
                 <p>Staff: <strong className="text-slate-900">{selectedJob.assigned_staff_name || 'Unassigned'}</strong></p>
                 <p>Time: <strong className="text-slate-900">{selectedJob.scheduled_time ? formatIstTime(selectedJob.scheduled_time, { includeSeconds: false }) : 'Flexible'}</strong></p>
-                <p>Started: {selectedJob.started_at ? formatIstDateTime(selectedJob.started_at, { includeSeconds: false }) : '—'} · Done: {selectedJob.completed_at ? formatIstDateTime(selectedJob.completed_at, { includeSeconds: false }) : '—'}</p>
+                <p>Started: {selectedJob.started_at ? formatIstDateTime(selectedJob.started_at, { includeSeconds: false }) : '—'}</p>
+                <p>Done: {selectedJob.completed_at ? formatIstDateTime(selectedJob.completed_at, { includeSeconds: false }) : '—'}</p>
               </div>
             </div>
 
