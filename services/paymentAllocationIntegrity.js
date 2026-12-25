@@ -65,8 +65,12 @@ async function lockAndValidateAllocationTargets(client, { payment, items }) {
   // contracts -> bookings -> invoices
   const contractMap = await lockEntitiesOrdered(client, 'contracts', items.map((i) => i.contractId));
   const bookingMap = await lockEntitiesOrdered(client, 'bookings', items.map((i) => i.bookingId));
-  const invoiceMap = await lockEntitiesOrdered(client, 'invoices', items.map((i) => i.invoiceId));
+  const invoiceMap = await lockEntitiesOrdered(client, 'billing_documents', items.map((i) => i.invoiceId));
 
+  const bookingRemaining = new Map();
+  for (const [id, booking] of bookingMap.entries()) {
+    bookingRemaining.set(id, Math.max(0, Number(booking.due_amount ?? (Number(booking.total_amount || 0) - Number(booking.paid_amount || 0)))));
+  }
   const invoiceRemaining = new Map();
   for (const [id, inv] of invoiceMap.entries()) {
     invoiceRemaining.set(id, Number(inv.outstanding_balance || 0));
@@ -89,6 +93,7 @@ async function lockAndValidateAllocationTargets(client, { payment, items }) {
 
     if (item.bookingId) {
       if (!booking) throw makeAllocErr('Target booking not found', 404, 'NOT_FOUND');
+      if (String(booking.status || '').toLowerCase() === 'cancelled') throw makeAllocErr('Cancelled booking cannot receive payment', 409, 'INVALID_BOOKING_STATE');
       if (String(booking.customer_id) !== String(payment.customer_id)) {
         throw makeAllocErr('Customer mismatch between payment and booking', 409, 'CUSTOMER_MISMATCH');
       }
@@ -128,6 +133,11 @@ async function lockAndValidateAllocationTargets(client, { payment, items }) {
       }
     }
 
+    if (booking && !inv) {
+      const rem = bookingRemaining.get(String(booking.id));
+      if (item.amt > rem + 0.001) throw makeAllocErr('Allocation exceeds booking outstanding balance', 409, 'ALLOCATION_EXCEEDS_BOOKING_BALANCE');
+      bookingRemaining.set(String(booking.id), Number((rem - item.amt).toFixed(2)));
+    }
     if (inv) {
       const rem = invoiceRemaining.get(String(inv.id));
       if (item.amt > rem + 0.001) {
@@ -144,7 +154,7 @@ async function lockAllocationTargetsForReversal(client, allocationsList = []) {
   const rows = Array.isArray(allocationsList) ? allocationsList : [allocationsList];
   const contractMap = await lockEntitiesOrdered(client, 'contracts', rows.map((r) => r && r.contract_id));
   const bookingMap = await lockEntitiesOrdered(client, 'bookings', rows.map((r) => r && r.booking_id));
-  const invoiceMap = await lockEntitiesOrdered(client, 'invoices', rows.map((r) => r && r.invoice_id));
+  const invoiceMap = await lockEntitiesOrdered(client, 'billing_documents', rows.map((r) => r && r.invoice_id));
   return { contractMap, bookingMap, invoiceMap };
 }
 

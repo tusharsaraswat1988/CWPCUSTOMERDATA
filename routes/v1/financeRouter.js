@@ -115,7 +115,12 @@ async function autoAllocateConfirmedPayment(client, {
     [payment.id]
   );
   const alreadyAllocated = Number(allocAgg.rows[0]?.allocated || 0);
-  let remaining = round2(payAmount - alreadyAllocated);
+  const reservedRes = await client.query(
+    `SELECT COALESCE(SUM(amount), 0)::numeric AS reserved FROM public.refund_requests
+     WHERE source_type = 'unallocated_payment' AND payment_id = $1
+       AND status IN ('requested', 'approved', 'processing', 'completed')`, [payment.id]
+  );
+  let remaining = round2(payAmount - alreadyAllocated - Number(reservedRes.rows[0]?.reserved || 0));
   if (!(remaining > 0.001)) return [];
 
   const invoiceTotals = new Map();
@@ -170,8 +175,7 @@ async function autoAllocateConfirmedPayment(client, {
        WHERE (booking_id = $1 OR ($2::uuid IS NOT NULL AND contract_id = $2::uuid))
          AND doc_type IN ('standard_service_bill', 'tax_invoice', 'bill_of_supply', 'debit_note')
          AND document_status = 'issued'
-         AND outstanding_balance > 0
-       ORDER BY due_date ASC NULLS LAST, created_at ASC
+       ORDER BY (outstanding_balance > 0) DESC, due_date ASC NULLS LAST, created_at ASC
        LIMIT 1`,
       [b.id, b.contract_id || null]
     );
@@ -1240,6 +1244,13 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
             ? String(body.allocations[0].bookingId || body.allocations[0].booking_id).trim()
             : null);
 
+        if (requestedBookingId && !deps.db) {
+          const linked = await client.query('SELECT id, customer_id, business_unit_id, status FROM public.bookings WHERE id = $1', [requestedBookingId]);
+          const booking = linked.rows[0];
+          if (!booking || String(booking.customer_id) !== String(body.customerId) || String(booking.business_unit_id) !== String(buId) || String(booking.status).toLowerCase() === 'cancelled') {
+            throw Object.assign(new Error('Payment must reference an eligible booking belonging to the customer and business unit.'), { statusCode: 409, code: 'INVALID_PAYMENT_BOOKING' });
+          }
+        }
         const payRes = await client.query(
           `INSERT INTO public.payments (
              business_unit_id, receipt_number, customer_id, booking_id, currency_code,

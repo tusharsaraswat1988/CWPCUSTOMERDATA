@@ -105,6 +105,7 @@ export default function FinancePage() {
   const toast = useToast();
 
   const canRecordPayment = hasPermission('finance.payment.record');
+  const canAllocatePayment = hasPermission('finance.payment.allocate');
   const canVerifyPayment = hasPermission('finance.payment.verify');
   const canReverseAllocation = hasPermission('finance.allocation.reverse');
   const canReversePayment = hasPermission('finance.payment.reverse');
@@ -962,7 +963,7 @@ export default function FinancePage() {
         const unalloc = Number(p.unallocated_credit_amount ?? p.unallocated_amount ?? p.unallocatedAmount ?? 0);
         return (
           <div className="flex items-center gap-1.5">
-            {isPaymentConfirmed(p) && unalloc > 0 && canRecordPayment ? (
+            {isPaymentConfirmed(p) && unalloc > 0 && canAllocatePayment ? (
               <Button
                 size="sm"
                 variant="primary"
@@ -1815,7 +1816,7 @@ export default function FinancePage() {
               </div>
             ) : null}
 
-            {canRecordPayment && isPaymentConfirmed(activePayment) ? (
+            {canAllocatePayment && isPaymentConfirmed(activePayment) ? (
               <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <h4 className="text-xs font-semibold uppercase text-slate-600">Allocate Confirmed Payment</h4>

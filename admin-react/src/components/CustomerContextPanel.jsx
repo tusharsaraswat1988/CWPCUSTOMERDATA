@@ -671,7 +671,7 @@ export function CustomerContextPanel({
         onClose={() => setPaymentDialogOpen(false)}
         customerId={customerId}
         customerName={customer?.name || customerNameFallback}
-        bookingId={activeBooking?.id || null}
+        bookingId={activeBooking?.id || activeJob?.booking_id || activeDcc?.booking_id || null}
         businessUnitId={customer?.business_unit_id || activeBooking?.business_unit_id || null}
         suggestedAmount={reconciledPayment.outstanding}
         onSuccess={onPaymentRecorded}
