@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'wouter';
-import { AppIcon, Button, StatusBadge, statusToneFor } from './ui';
+import { AppIcon, Button, StatusBadge, statusToneFor, useToast } from './ui';
+import { invalidatePaymentQueries } from '../lib/paymentFormHelpers';
 import { restRequest, formatCurrency, extractIstDate } from '../lib/apiClient';
 import { formatIstDateDisplay } from '../lib/dateTime';
 import { useAuth } from '../lib/authContext';
@@ -61,6 +62,14 @@ export function CustomerContextPanel({
   const canReadCustomers = hasPermission('crm.customers.read');
   const canViewFinance = hasPermission('finance.ar.view');
   const canRecordPayment = hasPermission('finance.payment.record');
+  const canAllocate = hasPermission('finance.payment.allocate');
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const reconcileMutation = useMutation({
+    mutationFn: paymentId => restRequest('/api/v1/finance/payments/' + encodeURIComponent(paymentId) + '/reconcile-linked', { method: 'POST', body: { idempotencyKey: crypto.randomUUID() } }),
+    onSuccess: result => { invalidatePaymentQueries(queryClient); if (result?.reconciled) toast.success('Existing payment applied to its linked bill.'); else toast.error('No eligible linked outstanding balance. Review this payment in Finance.'); },
+    onError: err => toast.error(err.message || 'Payment adjustment failed.'),
+  });
   const canManageBookings = hasPermission('ops.bookings.manage');
   const canAssignWork = hasPermission('workforce.operations.assign') || canManageBookings;
 
@@ -565,6 +574,17 @@ export function CustomerContextPanel({
                 <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-800 break-words">
                   {formatCurrency(reconciledPayment.unappliedCredit)} confirmed credit is awaiting allocation. Review it in Finance before collecting again. Dues remain open until credit is allocated.
                 </p>
+              ) : null}
+              {canAllocate && reconciledPayment.unappliedCredit > 0 ? (
+                <div className="space-y-2">
+                  {(financeSummary?.payments || []).filter(p => p.verification_status === 'confirmed' && Number(p.unallocated_balance) > 0 && p.booking_id).map(p => (
+                    <div key={p.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 p-2">
+                      <div className="min-w-0"><p className="font-medium">{formatCurrency(p.unallocated_balance)} available</p><p className="text-slate-500">{p.receipt_number || 'Receipt'} · {safeDate(p.payment_date)}</p></div>
+                      <Button size="sm" variant="secondary" disabled={reconcileMutation.isPending} onClick={() => { if (window.confirm('Apply this existing receipt to its original linked bill or booking?')) reconcileMutation.mutate(p.id); }}>Apply Existing Payment</Button>
+                    </div>
+                  ))}
+                  <p className="text-slate-500">Receipts without an original booking link require manual matching in Finance.</p>
+                </div>
               ) : null}
               {reconciledPayment.unbilledCount > 0 || reconciledPayment.unbilledBookingPaid > 0 ? (
                 <p className="text-[11px] text-slate-500 tabular-nums">

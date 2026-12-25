@@ -846,7 +846,7 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
       const round2 = (n) => Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
 
       const payRes = await db.query(
-        'SELECT * FROM public.payments WHERE customer_id = $1 ORDER BY recorded_at DESC LIMIT 100',
+        'SELECT p.*, e.unallocated_balance FROM public.payments p LEFT JOIN public.v_payments_effective e ON e.id = p.id WHERE p.customer_id = $1 ORDER BY p.recorded_at DESC LIMIT 100',
         [customerId]
       );
       const payments = payRes.rows;
