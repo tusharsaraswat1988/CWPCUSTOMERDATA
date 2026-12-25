@@ -312,11 +312,16 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
       await assertReady(client);
 
       if (idempotencyKey) {
+        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', ['cwp:entitlement-event:' + String(idempotencyKey)]);
         const dup = await client.query(
           `SELECT * FROM public.entitlement_ledger WHERE idempotency_key = $1 LIMIT 1`,
           [idempotencyKey]
         );
         if (dup.rows[0]) {
+          const previous = dup.rows[0];
+          if (String(previous.entitlement_account_id) !== String(entitlementAccountId) || previous.event_type !== eventType || Number(previous.quantity) !== qty) {
+            throw createConflictError('Entitlement request key belongs to a different event', 'IDEMPOTENCY_CONFLICT');
+          }
           const accRes = await client.query(
             `SELECT * FROM public.entitlement_accounts WHERE id = $1 LIMIT 1`,
             [dup.rows[0].entitlement_account_id]
@@ -679,15 +684,25 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
     return runInTx(async (client) => {
       await assertReady(client);
 
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', ['cwp:entitlement-sale:' + String(saleReference)]);
       const dupSnap = await client.query(
         `SELECT * FROM public.purchase_snapshots WHERE sale_reference = $1 LIMIT 1`,
         [saleReference]
       );
       if (dupSnap.rows[0]) {
+        const previous = dupSnap.rows[0];
+        const same = (a,b) => String(a || '') === String(b || '');
+        if (!same(previous.customer_id, customerId) || !same(previous.business_unit_id, businessUnitId) || !same(previous.city_id, cityId) || !same(previous.package_id, packageId) || !same(previous.package_version_id, packageVersionId)) {
+          throw createConflictError('Sale reference belongs to a different purchase', 'IDEMPOTENCY_CONFLICT');
+        }
         const existingAcc = await client.query(
           `SELECT * FROM public.entitlement_accounts WHERE purchase_snapshot_id = $1 ORDER BY created_at ASC`,
           [dupSnap.rows[0].id]
         );
+        const account = existingAcc.rows[0];
+        if (!account || !same(account.asset_id, assetId) || !same(account.service_id, serviceId) || Number(account.purchased_qty) !== qty) {
+          throw createConflictError('Sale reference belongs to a different entitlement', 'IDEMPOTENCY_CONFLICT');
+        }
         return {
           snapshot: dupSnap.rows[0],
           account: existingAcc.rows[0] || null,
@@ -762,10 +777,11 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
   }) {
     if (!booking || !booking.id || !client) return { skipped: true, reason: 'missing_booking_or_client' };
     const ready = await checkReadiness(client);
-    if (!ready) return { skipped: true, reason: 'schema_052_not_ready' };
+    if (!ready.ready) throw createConflictError('Booking entitlement schema is not ready', 'ENTITLEMENT_SCHEMA_NOT_READY');
 
     const items = (provisionedItems || []).filter((it) => it && it.service_category !== 'dcc' && Number(it.total_qty) > 0);
-    if (items.length === 0) return { skipped: true, reason: 'no_credit_items' };
+    // Retain purchase identity for DCC-only bookings as well, so retries can replay.
+    if (items.length === 0 && !pricingSnapshot?.clientIdempotencyKey) return { skipped: true, reason: 'no_credit_items' };
 
     const saleReference = `BOOKING:${booking.id}`;
     const existingSnap = await client.query(
@@ -895,7 +911,7 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
   }) {
     if (!bookingId || !client) return { synced: false, reason: 'missing_booking_or_client' };
     const ready = await checkReadiness(client);
-    if (!ready) return { synced: false, reason: 'schema_052_not_ready' };
+    if (!ready.ready) throw createConflictError('Booking entitlement schema is not ready', 'ENTITLEMENT_SCHEMA_NOT_READY');
 
     const saleRef = `BOOKING:${bookingId}`;
     const snapRes = await client.query(
@@ -942,16 +958,15 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
 
     const accRes = await client.query(
       `SELECT * FROM public.entitlement_accounts
-       WHERE purchase_snapshot_id = $1
-       ORDER BY CASE WHEN ($2::uuid IS NOT NULL AND service_id = $2::uuid) THEN 0 ELSE 1 END,
-                (status = 'active') DESC,
+       WHERE purchase_snapshot_id = $1 AND ($2::uuid IS NULL OR service_id = $2::uuid)
+       ORDER BY (status = 'active') DESC,
                 created_at ASC
        LIMIT 1`,
       [snapshotId, serviceId || null]
     );
     const targetAccount = accRes.rows[0];
     if (!targetAccount) {
-      return { synced: false, reason: 'no_entitlement_account' };
+      throw createConflictError('No matching entitlement account for booking service', 'ENTITLEMENT_ACCOUNT_NOT_FOUND');
     }
 
     const ev = await applyEntitlementEvent({

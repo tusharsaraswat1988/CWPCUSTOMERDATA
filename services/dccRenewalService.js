@@ -193,7 +193,7 @@ function createDccRenewalService({ db = defaultDb } = {}) {
     failureMessage,
     replacementPackageId = null,
   }) {
-    return defaultDb.withTransaction(async (client) => {
+    return db.withTransaction(async (client) => {
       await client.query(
         `INSERT INTO public.contract_renewal_runs (
            parent_contract_id, cycle_number, scheduled_for_date,
@@ -633,11 +633,17 @@ function createDccRenewalService({ db = defaultDb } = {}) {
       const child = byId.get(String(pre.id));
       const parent = pre.parent_contract_id ? byId.get(String(pre.parent_contract_id)) : null;
 
+      if (!child || !parent || child.contract_type !== 'dcc' || parent.contract_type !== 'dcc' || String(child.customer_id) !== String(parent.customer_id) || String(child.asset_id) !== String(parent.asset_id) || String(child.business_unit_id) !== String(parent.business_unit_id)) {
+        throw createRenewalError('Renewal child and parent must belong to the same DCC customer, asset and business unit', 409, 'RENEWAL_LINK_MISMATCH');
+      }
       if (child.status === 'active') {
         return { idempotentReplay: true, parentContract: parent, childContract: child };
       }
       if (child.status !== 'renewal_pending') {
         return { skipped: true, reason: `CHILD_STATUS_${child.status.toUpperCase()}`, childContractId: child.id };
+      }
+      if (parent.status !== 'active' || !parent.auto_renew) {
+        return { skipped: true, reason: 'PARENT_NOT_RENEWABLE', childContractId: child.id };
       }
       if (cycleCalendar.toIstDateStr(child.start_date) > asOfIst) {
         return { skipped: true, reason: 'NOT_YET_EFFECTIVE', childContractId: child.id };

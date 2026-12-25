@@ -378,6 +378,15 @@ function createDccEntitlementService({ db = defaultDb } = {}) {
       lockedBooking = bRes.rows[0] || null;
     }
 
+    if ((effBookingId && !lockedBooking) || (effContractId && !lockedContract)) {
+      throw createDccEntError('Linked booking or contract not found', 409, 'DCC_LINK_NOT_FOUND');
+    }
+    if (lockedBooking && (String(lockedBooking.vehicle_id) !== String(vehicleId) || (customerId && String(lockedBooking.customer_id) !== String(customerId)))) {
+      throw createDccEntError('Booking does not belong to this vehicle and customer', 409, 'DCC_BOOKING_MISMATCH');
+    }
+    if (lockedContract && (String(lockedContract.asset_id) !== String(vehicleId) || (customerId && String(lockedContract.customer_id) !== String(customerId)))) {
+      throw createDccEntError('Contract does not belong to this vehicle and customer', 409, 'DCC_CONTRACT_MISMATCH');
+    }
     // Also inspect any active/covering DCC bookings on vehicle when bookingId not supplied
     if (!lockedBooking && vehicleId) {
       const vbRes = await client.query(
@@ -721,9 +730,10 @@ function createDccEntitlementService({ db = defaultDb } = {}) {
     actor = 'staff',
   }) {
     if (mutationId) {
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', ['cwp:dcc-punch:' + String(mutationId)]);
       const existingByMut = await dccDailyJobsRepo.findByClientMutationId(mutationId, client);
       if (existingByMut) {
-        if (String(existingByMut.vehicle_id || '') !== String(vehicleId)) {
+        if (String(existingByMut.vehicle_id || '') !== String(vehicleId) || String(existingByMut.customer_id || '') !== String(customerId)) {
           throw createDccEntError(`clientMutationId '${mutationId}' has already been used for another vehicle.`, 400, 'CLIENT_MUTATION_CONFLICT');
         }
         return { log: existingByMut, job: existingByMut, idempotent: true, entitlementConsumed: false };

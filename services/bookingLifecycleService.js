@@ -87,6 +87,15 @@ async function createBooking(payload = {}, { actor = 'admin', scope = null, idem
   const isSolarSvc = Boolean(svc && svc.category === 'solar');
   const assetType = payload.assetType || ((payload.solarId || payload.solar_id || isSolarPkg || isSolarSvc) ? 'solar' : 'vehicle');
 
+  if (!['vehicle', 'solar'].includes(assetType)) {
+    throw createHttpError('Invalid assetType', 400, 'VALIDATION_ERROR');
+  }
+  if ((isSolarPkg || isSolarSvc) && assetType !== 'solar') {
+    throw createHttpError('Solar services require a solar installation', 400, 'VALIDATION_ERROR');
+  }
+  if (((svc && !isSolarSvc) || (pkg && pkg.includes_car && !pkg.includes_solar)) && assetType !== 'vehicle') {
+    throw createHttpError('Car services require a vehicle', 400, 'VALIDATION_ERROR');
+  }
   let asset = null;
   let locationId = payload.locationId || payload.location_id || null;
   if (assetType === 'vehicle') {
@@ -232,6 +241,7 @@ async function createBooking(payload = {}, { actor = 'admin', scope = null, idem
     vehicleId: assetType === 'vehicle' ? asset.id : null,
     solarId: assetType === 'solar' ? asset.id : null,
     locationId,
+    businessUnitId: cust.business_unit_id || null,
     assignedDccStaffId,
     frequency,
     startDate,
@@ -787,6 +797,8 @@ async function createAtomicOneTimeBooking(payload = {}, { actor = 'admin', scope
     // 0. Check idempotency key FIRST (before slot capacity check!) so network retries always replay cleanly
     const effIdemKey = payload.idempotencyKey || idempotencyKey || null;
     if (effIdemKey) {
+      // Same key and lock order as the canonical booking repository.
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', ['cwp:booking-request:' + String(effIdemKey)]);
       const dupRes = await client.query(
         `SELECT sale_reference FROM public.purchase_snapshots
          WHERE pricing_snapshot->>'clientIdempotencyKey' = $1
@@ -798,6 +810,13 @@ async function createAtomicOneTimeBooking(payload = {}, { actor = 'admin', scope
         const existingBookingId = dupSaleRef.slice('BOOKING:'.length);
         const existingBooking = await r.bookings.findById(existingBookingId, client);
         if (existingBooking) {
+          const same = (a,b) => String(a || '') === String(b || '');
+          const expectedVehicle = serviceCategory === 'solar' ? null : asset.id;
+          const expectedSolar = serviceCategory === 'solar' ? asset.id : null;
+          if (!same(existingBooking.customer_id, cust.id) || !same(existingBooking.service_id, svc.id) || existingBooking.package_id || !same(existingBooking.vehicle_id, expectedVehicle) || !same(existingBooking.solar_id, expectedSolar) || !same(existingBooking.location_id, effLocId) || (effBuId && !same(existingBooking.business_unit_id, effBuId)) || existingBooking.frequency !== 'one_time') {
+            throw createHttpError('Booking request key already belongs to a different booking.', 409, 'IDEMPOTENCY_CONFLICT');
+          }
+          assertRecordScope(scope, existingBooking);
           const jRes = await client.query(
             `SELECT * FROM public.service_jobs WHERE booking_id = $1 AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 1`,
             [existingBookingId]

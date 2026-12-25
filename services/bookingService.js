@@ -359,6 +359,9 @@ async function createBooking(params = {}, actor = 'admin') {
         ? await repos.bookings.findById(String(targetBookingId), client)
         : null;
 
+      if (preLinkedBooking && String(preLinkedBooking.customer_id) !== String(customer.id)) {
+        throw Object.assign(new Error('Linked booking does not belong to this customer.'), { statusCode: 409, code: 'BOOKING_CUSTOMER_MISMATCH' });
+      }
       let effectiveServiceId = serviceIdParam || (preLinkedBooking && preLinkedBooking.service_id) || null;
       if (effectiveServiceId && (effectiveServiceId === packageId || effectiveServiceId === entitlementAccountIdParam)) {
         effectiveServiceId = null;
@@ -678,8 +681,11 @@ async function startJob(arg1, arg2 = {}) {
       if (!existing) {
         throw new Error(`Job '${jobId}' not found.`);
       }
-      if (staffId && String(existing.assigned_staff_id || '') !== String(staffId)) {
-        throw new Error('Forbidden: You are not assigned to this job.');
+      if (staffId) {
+        const assignedActor = await resolveAuthoritativeStaff(staffId, client);
+        if (!assignedActor || assignedActor.is_active === false || String(existing.assigned_staff_id || '') !== String(assignedActor.id)) {
+          throw new Error('Forbidden: You are not assigned to this job.');
+        }
       }
       if (isTerminalState(existing.status)) {
         throw new Error(`Cannot start job in ${existing.status} status (terminal).`);
@@ -773,8 +779,8 @@ async function completeJob(arg1, arg2 = {}) {
 
       if (staffId) {
         const sRec = await resolveAuthoritativeStaff(staffId, client);
-        if (!sRec) {
-          throw new Error(`Staff '${staffId}' not found.`);
+        if (!sRec || sRec.is_active === false) {
+          throw new Error(`Active staff '${staffId}' not found.`);
         }
         if (String(job.assigned_staff_id || '') !== String(sRec.id)) {
           throw new Error('Forbidden: You are not assigned to this job.');
@@ -812,7 +818,7 @@ async function completeJob(arg1, arg2 = {}) {
           quantity: 1,
           workOccurrenceId: job.id,
           idempotencyKey: `consume:job:${job.id}`,
-          actor: completedBy || actor || 'staff',
+          actor: staffId ? String(staffId) : (actor || 'staff'),
           reason: 'Service job completed',
           client,
         });

@@ -304,7 +304,8 @@ async function isDccBookingInput({ packageId = null, serviceId = null, frequency
     );
     if (svcRes.rows.length > 0) {
       const s = svcRes.rows[0];
-      return s.category === 'dcc' || /daily car cleaning/i.test(s.name || '');
+      if (s.category === 'dcc' || /daily car cleaning/i.test(s.name || '')) return true;
+      if (!packageId) return false;
     }
   }
   if (packageId) {
@@ -400,8 +401,13 @@ async function createBooking({
 
     const entRepo = getCanonicalEntitlementsRepo();
     if (idempotencyKey) {
+      // Serialize same-key retries before reading the canonical purchase snapshot.
+      await runner.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', ['cwp:booking-request:' + String(idempotencyKey)]);
       const ready = await entRepo.checkReadiness(runner);
-      if (ready) {
+      if (!ready.ready) {
+        throw Object.assign(new Error('Booking entitlement schema is not ready.'), { statusCode: 503, code: 'ENTITLEMENT_SCHEMA_NOT_READY' });
+      }
+      if (ready.ready) {
         const dupRes = await runner.query(
           `SELECT sale_reference FROM public.purchase_snapshots
            WHERE pricing_snapshot->>'clientIdempotencyKey' = $1
@@ -412,6 +418,10 @@ async function createBooking({
         if (dupSaleRef.startsWith('BOOKING:')) {
           const existingBooking = await findById(dupSaleRef.slice('BOOKING:'.length), runner);
           if (existingBooking) {
+            const same = (a,b) => String(a || '') === String(b || '');
+            if (!same(existingBooking.customer_id, customerId) || !same(existingBooking.vehicle_id, vehicleId) || !same(existingBooking.solar_id, solarId) || !same(existingBooking.package_id, packageId) || !same(existingBooking.service_id, serviceId) || !same(existingBooking.location_id, locationId) || (businessUnitId && !same(existingBooking.business_unit_id, businessUnitId))) {
+              throw Object.assign(new Error('Booking request key already belongs to a different booking.'), { statusCode: 409, code: 'IDEMPOTENCY_CONFLICT' });
+            }
             return { ...existingBooking, idempotentReplay: true };
           }
         }
@@ -421,6 +431,8 @@ async function createBooking({
     if (assetType === 'vehicle' && vehicleId && (status || 'active') === 'active') {
       const isDcc = await isDccBookingInput({ packageId, serviceId, frequency }, runner);
       if (isDcc) {
+        // Hold a transaction-scoped vehicle lock across duplicate check and insertion.
+        await runner.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', ['cwp:dcc-vehicle:' + String(vehicleId).toLowerCase()]);
         const existingActive = await findActiveDccByVehicleId(vehicleId, runner);
         if (existingActive) {
           const dupErr = new Error(
