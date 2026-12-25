@@ -76,9 +76,9 @@ async function handleAiGovernanceRoute({ method, subPath, query, req, res, authC
       if (typeof ownerId !== 'string' || !UUID.test(ownerId)) return sendError(res, 'Verified owner identity required', 403, 'OWNER_ID_REQUIRED');
       const { createAiCredentialInventory } = require('../../services/aiCredentialInventory');
       const inventory=await createAiCredentialInventory(deps.db || defaultDb).list(ownerId);
-      const config=require('../../services/aiEnrollmentEndpoint').enrollmentConfig();
+      const readiness=await require('../../services/aiEnrollmentEndpoint').enrollmentReadiness(deps.db||defaultDb,authContext);
       const recovery=require('../../services/aiRecoveryAuthorization').recoveryConfig();
-      return sendSuccess(res,{...inventory,enrollmentEnabled:!!(config && config.ownerId===ownerId && authContext.token),revocationEnabled:!!(recovery && recovery.ownerId===ownerId && authContext.token)});
+      return sendSuccess(res,{...inventory,enrollmentEnabled:readiness.enabled,enrollmentIssues:readiness.issues,enrollmentExpiresAt:readiness.expiresAt,revocationEnabled:!!(recovery && recovery.ownerId===ownerId && authContext.token)});
     }
     if (subPath === '/approvals') return sendSuccess(res, await svc.pendingApprovals(query?.get('limit')));
     if (subPath === '/business-preview/customer-records') return sendSuccess(res,await require('../../services/aiBusinessRead').customerRecordSummary(deps.db||defaultDb));
