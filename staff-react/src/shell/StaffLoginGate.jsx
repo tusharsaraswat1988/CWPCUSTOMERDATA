@@ -25,7 +25,7 @@ export function StaffLoginGate() {
         ? t('login.errWrongPin', { attempts: res.attempts, max: res.maxAttempts })
         : t('login.errWrongPinGeneric');
     }
-    return res?.error || t('login.unableToVerify');
+    return t('login.unableToVerify');
   }
 
   async function handleSubmit(e) {
@@ -48,6 +48,8 @@ export function StaffLoginGate() {
       if (!res.success) {
         setError(mapLoginError(res));
       }
+    } catch {
+      setError(t('login.networkHelp'));
     } finally {
       setSubmitting(false);
     }
@@ -62,15 +64,15 @@ export function StaffLoginGate() {
               type="button"
               onClick={() => setLang('en')}
               aria-pressed={lang === 'en'}
-              className={`min-h-9 px-2.5 rounded-lg cursor-pointer ${lang === 'en' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-600'}`}
+              className={`min-h-12 px-4 rounded-lg cursor-pointer ${lang === 'en' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-600'}`}
             >
-              EN
+              English
             </button>
             <button
               type="button"
               onClick={() => setLang('hi')}
               aria-pressed={lang === 'hi'}
-              className={`min-h-9 px-2.5 rounded-lg cursor-pointer ${lang === 'hi' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-600'}`}
+              className={`min-h-12 px-4 rounded-lg cursor-pointer ${lang === 'hi' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-600'}`}
             >
               हिन्दी
             </button>
@@ -98,7 +100,7 @@ export function StaffLoginGate() {
             <span className="material-symbols-outlined text-[17px] shrink-0">
               {inactiveNotice ? 'block' : 'error'}
             </span>
-            <span>{error || (inactiveNotice ? t('login.inactiveNotice') : lockReason)}</span>
+            <span>{error || (inactiveNotice ? t('login.inactiveNotice') : t('login.sessionEnded'))}</span>
           </div>
         )}
 
@@ -123,13 +125,13 @@ export function StaffLoginGate() {
               value={pin}
               onChange={(e) => setPin(e.target.value)}
               required
-              autoComplete="one-time-code"
+              autoComplete="current-password"
             />
             <button
               type="button"
               onClick={() => setShowPin((v) => !v)}
               aria-label={showPin ? t('login.hidePin') : t('login.showPin')}
-              className="absolute right-1 top-[24px] min-w-11 min-h-11 inline-flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 cursor-pointer"
+              className="absolute right-1 bottom-0 min-w-11 min-h-11 inline-flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 cursor-pointer"
             >
               <span className="material-symbols-outlined text-[19px]">
                 {showPin ? 'visibility_off' : 'visibility'}
@@ -137,6 +139,7 @@ export function StaffLoginGate() {
             </button>
           </div>
 
+          <p className="text-sm leading-relaxed text-slate-600">{t('login.helpPin')}</p>
           <Button type="submit" variant="primary" size="lg" loading={submitting} className="w-full">
             {submitting ? t('login.signingIn') : t('login.signIn')}
           </Button>

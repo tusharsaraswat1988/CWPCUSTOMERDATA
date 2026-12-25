@@ -140,6 +140,23 @@ async function handleWorkforceRoute({ method, subPath, query, req, res, authCont
     return sendSuccess(res, statusRes);
   }
 
+  if (subPath === '/me/attendance/month' && method === 'GET') {
+    orgScopeService.assertPermission(scope, 'ops.attendance.self');
+    const staffId = scope.staffId || authContext.actor.staffId || authContext.actor.staffCode;
+    if (scope.actorType !== 'staff' || !staffId) return sendError(res, 'Authenticated staff identity is required', 403, 'STAFF_IDENTITY_REQUIRED');
+    if (query && query.has('staffId')) return sendError(res, 'Staff identity cannot be selected', 400, 'VALIDATION_ERROR');
+    if (!usePg) return sendError(res, 'Attendance records unavailable', 503, 'PERSISTENCE_UNAVAILABLE');
+    const report = await wfPg.getStaffMonthlyAttendanceReport({ staffId, month: query?.get('month'), scope, selfView: true });
+    const days = report.days.map(d => ({
+      date: d.date, category: d.category, isFuture: d.isFuture,
+      halfDay: d.payrollStatus === 'half', checkinAt: d.checkinAt, checkoutAt: d.checkoutAt,
+      shiftStart: d.shiftStart, shiftEnd: d.shiftEnd, verificationStatus: d.verificationStatus,
+      workedMinutes: d.payrollEligibleMinutes,
+    }));
+    res.setHeader('Cache-Control', 'private, no-store');
+    return sendSuccess(res, { month: report.month, todayIst: report.todayIst, days });
+  }
+
   // --- Smart Attendance Reminder Assistant (STAFF-ATTENDANCE-VOICE-01, D-18 zero payroll) ---
   if (subPath === '/me/attendance-reminders/status' && method === 'GET') {
     orgScopeService.assertPermission(scope, 'ops.attendance.self');

@@ -965,7 +965,7 @@ export default function JobsPage() {
             role="tab"
             aria-selected={segment === 'dcc'}
             onClick={() => setSegment('dcc')}
-            className={`min-h-11 px-1.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold truncate cursor-pointer ${
+            className={`min-h-11 px-1.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold whitespace-normal break-words leading-tight cursor-pointer ${
               segment === 'dcc' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-700'
             }`}
           >
@@ -978,7 +978,7 @@ export default function JobsPage() {
             role="tab"
             aria-selected={segment === 'special'}
             onClick={() => setSegment('special')}
-            className={`min-h-11 px-1.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold truncate cursor-pointer ${
+            className={`min-h-11 px-1.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold whitespace-normal break-words leading-tight cursor-pointer ${
               segment === 'special' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-700'
             }`}
           >
@@ -991,7 +991,7 @@ export default function JobsPage() {
             role="tab"
             aria-selected={segment === 'solar'}
             onClick={() => setSegment('solar')}
-            className={`min-h-11 px-1.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold truncate cursor-pointer ${
+            className={`min-h-11 px-1.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold whitespace-normal break-words leading-tight cursor-pointer ${
               segment === 'solar' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-700'
             }`}
           >
@@ -1003,7 +1003,7 @@ export default function JobsPage() {
           role="tab"
           aria-selected={segment === 'history'}
           onClick={() => setSegment('history')}
-          className={`min-h-11 px-1.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold truncate cursor-pointer ${
+          className={`min-h-11 px-1.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold whitespace-normal break-words leading-tight cursor-pointer ${
             segment === 'history' ? 'bg-[#0E141B] text-[#05EAF5]' : 'text-slate-700'
           }`}
         >

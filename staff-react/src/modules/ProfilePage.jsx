@@ -5,6 +5,7 @@ import { formatStaffDateDisplay, localizeWeekday } from '../lib/dateTime';
 import { DatePicker } from '../components/DateTimeControls';
 import { useStaffAuth } from '../lib/staffAuthContext';
 import { useI18n } from '../lib/i18n';
+import { useStaffNotifications } from '../lib/staffNotifications';
 import { usePwa } from '../lib/pwa';
 import { useSync } from '../lib/syncEngine';
 import { Button, Card, Input, StatusBadge, useToast } from '../components/ui';
@@ -13,6 +14,7 @@ import { AttendanceAssistantPanel } from '../components/AttendanceAssistantPanel
 export default function ProfilePage() {
   const { staff } = useStaffAuth();
   const { lang, setLang, t } = useI18n();
+  const { bookingSound, setBookingSound } = useStaffNotifications();
   const {
     canInstall,
     isStandalone,
@@ -96,7 +98,7 @@ export default function ProfilePage() {
           <div>
             <dt className="text-slate-500">{t('prof.weeklyOff')}</dt>
             <dd className="font-semibold text-slate-900 mt-0.5">
-              {staff?.weeklyOff ? localizeWeekday(staff.weeklyOff, lang) : t('prof.asScheduled')}
+              {staff?.weeklyOff ? localizeWeekday(staff.weeklyOff, lang) : t('prof.weeklyOffUnknown')}
             </dd>
           </div>
           <div>
@@ -104,7 +106,7 @@ export default function ProfilePage() {
             <dd className="font-semibold text-slate-900 mt-0.5">
               {staff?.shiftStartTime && staff?.shiftEndTime
                 ? `${staff.shiftName ? `${staff.shiftName} · ` : ''}${staff.shiftStartTime} – ${staff.shiftEndTime}`
-                : t('prof.asScheduled')}
+                : t('prof.shiftMissing')}
             </dd>
           </div>
           {staff?.reportsToName && (
@@ -113,11 +115,11 @@ export default function ProfilePage() {
               <dd className="font-semibold text-slate-900 mt-0.5">{staff.reportsToName}</dd>
             </div>
           )}
-          {staff?.dateOfJoining && (
+          {(
             <div>
               <dt className="text-slate-500">{t('prof.joiningDate')}</dt>
               <dd className="font-semibold text-slate-900 mt-0.5">
-                {formatStaffDateDisplay(staff.dateOfJoining, lang, { compact: true })}
+                {staff?.dateOfJoining ? formatStaffDateDisplay(staff.dateOfJoining, lang, { compact: true }) : t('prof.notRecorded')}
               </dd>
             </div>
           )}
@@ -204,6 +206,10 @@ export default function ProfilePage() {
             )}
           </div>
 
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 p-3">
+            <span className="font-semibold">{lang === 'hi' ? "नए काम की आवाज़" : 'New work sound'}</span>
+            <Button size="sm" variant={bookingSound ? 'primary' : 'secondary'} onClick={() => setBookingSound(!bookingSound)} aria-pressed={bookingSound}>{bookingSound ? (lang === 'hi' ? "चालू" : 'On') : (lang === 'hi' ? "बंद" : 'Off')}</Button>
+          </div>
           <AttendanceAssistantPanel />
         </div>
       </Card>

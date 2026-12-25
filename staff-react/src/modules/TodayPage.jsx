@@ -30,7 +30,7 @@ export default function TodayPage() {
   const pendingHandoversQuery = useQuery({
     queryKey: ['staff-pending-handovers', staff?.staffId],
     enabled: Boolean(staff?.staffId),
-    queryFn: () => restStaffRequest('/api/v1/workforce/me/pending-handovers').catch(() => ({ items: [], count: 0, totalPendingAmount: 0 })),
+    queryFn: () => restStaffRequest('/api/v1/workforce/me/pending-handovers'),
     staleTime: 30_000,
     retry: false,
   });
@@ -202,7 +202,7 @@ export default function TodayPage() {
   if (error && !roster) {
     return (
       <Card title={t('today.unableToLoad')}>
-        <p className="text-xs text-rose-700 mb-3">{error.message}</p>
+        <p className="text-xs text-rose-700 mb-3">{t('today.loadHelp')}</p>
         <Button size="sm" onClick={() => refetch()}>{t('today.retry')}</Button>
       </Card>
     );
@@ -212,7 +212,7 @@ export default function TodayPage() {
     <div className="space-y-4">
       {/* Compact Read-Only Attendance Status Strip (no duplicate Attendance CTA) */}
       <Card
-        title={staff?.staffName || t('today.fieldOperations')}
+        title={t('today.dutyTitle')}
         subtitle={`ID: ${staff?.staffId || '—'}${meToday?.profile?.zoneName ? ` · ${meToday.profile.zoneName}` : ''}`}
         actions={
           <StatusBadge
@@ -248,8 +248,11 @@ export default function TodayPage() {
             </div>
           )}
         </div>
+        {!checkedIn && !checkedOut && <Button variant="success" size="lg" icon="how_to_reg" className="w-full mt-3" onClick={() => setLocation('/attendance')}>{t('today.checkIn')}</Button>}
       </Card>
 
+
+      {pendingHandoversQuery.isError && <Card title={t('today.cashUnavailable')}><Button size="sm" onClick={() => pendingHandoversQuery.refetch()}>{t('today.retry')}</Button></Card>}
       {pendingHandoverItems.length > 0 && (
         <Card
           title={lang === 'hi' ? 'ऑफिस में जमा करने वाला कैश' : 'Cash to Hand Over to Office'}
@@ -320,7 +323,7 @@ export default function TodayPage() {
       <Card
         title={t('today.progress')}
         subtitle={roster?.source === 'offline_cache' ? t('today.savedOnPhone', { time: roster.cachedAt ? formatStaffTimeDisplay(roster.cachedAt, lang, { compact: true }) : 'local' }) : t('today.assignedWork')}
-        actions={<span className="text-sm font-bold text-slate-900">{handledCount} / {totalEligible} ({pct}%)</span>}
+        actions={<span className="text-sm font-bold text-slate-900">{totalEligible > 0 ? `${handledCount} / ${totalEligible} (${pct}%)` : t('today.noWork')}</span>}
       >
         <div className="w-full h-3 rounded-full bg-slate-100 overflow-hidden">
           <div

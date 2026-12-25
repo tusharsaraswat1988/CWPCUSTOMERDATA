@@ -52,8 +52,9 @@ function StaffNotFound() {
 
 function StaffAuthGate() {
   const { status } = useStaffAuth();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [location] = useLocation();
+  useEffect(() => { if (status !== 'authenticated') queryClient.clear(); }, [status]);
 
   // Preload all 4 route chunks once authenticated so offline navigation never hits uncached chunks
   useEffect(() => {
@@ -79,7 +80,7 @@ function StaffAuthGate() {
 
   return (
     <StaffShell>
-      <ErrorBoundary key={location}>
+      <ErrorBoundary key={location} language={lang}>
         <Suspense fallback={<ScreenLoading />}>
           <Switch>
             <Route path="/" component={TodayPage} />

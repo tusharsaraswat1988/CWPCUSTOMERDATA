@@ -10,6 +10,7 @@ import { useI18n } from '../lib/i18n';
 import { useSync } from '../lib/syncEngine';
 import { useTracking } from '../lib/trackingEngine';
 import { Button, Card, Dialog, Input, PhotoCaptureField, Select, StatusBadge, useToast } from '../components/ui';
+import { MonthlyAttendanceCalendar } from '../components/MonthlyAttendanceCalendar';
 import { AttendanceAssistantPanel } from '../components/AttendanceAssistantPanel';
 
 export default function AttendancePage() {
@@ -168,6 +169,7 @@ export default function AttendancePage() {
       if (outcome.syncState === 'server_confirmed') {
         toast.success(mode === 'checkin' ? t('att.checkinSaved') : t('att.checkoutSaved'));
         queryClient.invalidateQueries({ queryKey: ['staff-attendance'] });
+        queryClient.invalidateQueries({ queryKey: ['staff-attendance-month'] });
         queryClient.invalidateQueries({ queryKey: ['staff-today-v1'] });
       } else {
         toast.info(t('att.savedOffline'));
@@ -386,22 +388,10 @@ export default function AttendancePage() {
         </Card>
       )}
 
-      <AttendanceAssistantPanel
-        attendanceLabel={
-          isCheckedOut
-            ? pendingCheckout
-              ? t('att.checkedOutPending')
-              : t('att.checkedOut')
-            : isCheckedIn
-            ? pendingCheckin
-              ? t('att.checkedInPending')
-              : t('att.checkedIn')
-            : t('att.notCheckedIn')
-        }
-      />
+      <MonthlyAttendanceCalendar />
 
-      <Card
-        title="Location Tracking Health"
+      <details className="rounded-2xl border border-slate-200 bg-white p-3"><summary className="cursor-pointer min-h-12 flex items-center font-semibold text-sm">{lang === 'hi' ? "लोकेशन और मदद" : "Location & support"}</summary>      <Card
+        title={lang === 'hi' ? "लोकेशन की जानकारी" : "Location status"}
         subtitle={tracking.backgroundNote}
         actions={
           <StatusBadge
@@ -439,6 +429,8 @@ export default function AttendancePage() {
           </Button>
         </div>
       </Card>
+
+</details>
 
       <Card
         title={t('att.leaveRequestsTitle')}

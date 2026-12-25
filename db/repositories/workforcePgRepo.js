@@ -2665,7 +2665,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
     return res.rows;
   }
 
-  async function getStaffMonthlyAttendanceReport({ staffId, month, scope = null } = {}, client = null) {
+  async function getStaffMonthlyAttendanceReport({ staffId, month, scope = null, selfView = false } = {}, client = null) {
     const runner = client || db;
     await assertReady(runner);
     const { classifyAttendanceDay, parseTimeToMinutes } = require('../../services/attendanceDayClassifier');
@@ -2673,7 +2673,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
     if (!staffRow) throw createWorkforceError('Staff member not found', 404, 'STAFF_NOT_FOUND');
     const staff = normalizeStaffRow(staffRow);
     if (scope) {
-      if (scope.role === 'cleaner') {
+      if (selfView || scope.role === 'cleaner') {
         if (String(scope.staffId || scope.actorId || '') !== String(staff.id) &&
             String(scope.staffId || '').toUpperCase() !== String(staff.staffCode || '').toUpperCase()) {
           throw createWorkforceError('Cleaners can only view their own attendance report', 403, 'SELF_SCOPE_DENIED');
@@ -2702,6 +2702,8 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
     const startStr = `${targetMonth}-01`;
     const endStr = `${targetMonth}-${String(daysInMonth).padStart(2, '0')}`;
 
+    const failOr = (fallback) => (err) => { if (selfView) throw err; return fallback; };
+    const policy = selfView ? (await runner.query("SELECT value FROM public.app_settings WHERE key = 'payroll_attendance_policy' LIMIT 1")).rows[0]?.value || {} : {};
     const [logsRes, shiftAssignments, woRange, leaveRes, trainRes, closureRes, ovrRes] = await Promise.all([
       runner.query(
         `SELECT l.*, sd.name AS shift_name, sd.start_time AS shift_start_time, sd.end_time AS shift_end_time
@@ -2710,7 +2712,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
          WHERE l.staff_id = $1::uuid AND l.attendance_date >= $2::date AND l.attendance_date <= $3::date`,
         [staff.id, startStr, endStr]
       ),
-      workforceScheduleResolver.loadShiftAssignmentsForRange(runner, staff.id, startStr, endStr).catch(() => []),
+      workforceScheduleResolver.loadShiftAssignmentsForRange(runner, staff.id, startStr, endStr).catch(failOr([])),
       workforceScheduleResolver.loadWeeklyOffForRange(runner, staff.id, startStr, endStr),
       runner.query(
         `SELECT lr.id, lr.start_date, lr.end_date, lr.leave_type_code, lr.reason, COALESCE(lt.is_paid, FALSE) AS is_paid
@@ -2719,7 +2721,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
          WHERE lr.staff_id = $1::uuid AND lr.status = 'approved'
            AND lr.start_date <= $3::date AND lr.end_date >= $2::date`,
         [staff.id, startStr, endStr]
-      ).catch(() => ({ rows: [] })),
+      ).catch(failOr({ rows: [] })),
       runner.query(
         `SELECT ts.training_date, ts.title, ts.pay_treatment, ta.attendance_status
          FROM public.training_attendance ta
@@ -2727,7 +2729,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
          WHERE ta.staff_id = $1::uuid AND ta.attendance_status = 'attended'
            AND ts.training_date >= $2::date AND ts.training_date <= $3::date`,
         [staff.id, startStr, endStr]
-      ).catch(() => ({ rows: [] })),
+      ).catch(failOr({ rows: [] })),
       runner.query(
         `SELECT start_date, end_date, closure_name, reason, closure_type, is_special_working_day, closure_policy
          FROM public.operational_closures
@@ -2737,13 +2739,13 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
            AND (city_id IS NULL OR city_id = $4::uuid)
            AND (zone_id IS NULL OR zone_id = $5::uuid)`,
         [startStr, endStr, staff.businessUnitId || null, staff.cityId || null, staff.zoneId || null]
-      ).catch(() => ({ rows: [] })),
+      ).catch(failOr({ rows: [] })),
       runner.query(
         `SELECT attendance_date, day_status, reason
          FROM public.staff_attendance_day_overrides
          WHERE staff_id = $1::uuid AND attendance_date >= $2::date AND attendance_date <= $3::date`,
         [staff.id, startStr, endStr]
-      ).catch(() => ({ rows: [] })),
+      ).catch(failOr({ rows: [] })),
     ]);
 
     const logByDate = new Map();
@@ -2826,7 +2828,9 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
       let informationalExtraMinutes = rawLog ? Number(rawLog.overtime_minutes || 0) : 0;
 
       let holidayWorkedConflict = false;
-      if (closure) {
+      if (selfView && ((staff.joiningDate && dateStr < staff.joiningDate) || (staff.exitDate && dateStr > staff.exitDate))) {
+        category = 'outside_employment'; label = 'Outside employment period';
+      } else if (closure) {
         category = 'holiday';
         if (rawLog) {
           holidayWorkedConflict = true;
@@ -2854,6 +2858,8 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
         colorTone = 'blue';
         label = trainingDay.title ? `Training: ${trainingDay.title}` : 'Training';
         summary.training += 1;
+      } else if (selfView && dateStr === todayIst && !rawLog?.checkout_at && !overrideByDate.has(dateStr)) {
+        category = 'today_pending'; label = 'Today in progress'; colorTone = 'orange';
       } else if (isFuture && !rawLog) {
         category = 'remaining';
         colorTone = 'neutral';
@@ -2869,6 +2875,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
           breakMinutes: activeShift ? activeShift.breakDurationMinutes : 0,
           graceLateMinutes: activeShift ? activeShift.graceLateMinutes : 0,
           earlyDepartureMinutes: activeShift ? activeShift.earlyDepartureMinutes : 0,
+          policy,
           isWeeklyOff: false,
           approvedLeave: null,
           trainingDay: null,
@@ -2900,7 +2907,7 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
           colorTone = 'orange';
           label = 'Shift Not Configured';
           summary.shiftNotConfiguredDays += 1;
-        } else if (cls.dayStatus === 'absent' || !rawLog) {
+        } else if (cls.dayStatus === 'absent' || (!rawLog && !(selfView && cls.overridden))) {
           category = 'absent';
           colorTone = 'red';
           label = 'Absent';

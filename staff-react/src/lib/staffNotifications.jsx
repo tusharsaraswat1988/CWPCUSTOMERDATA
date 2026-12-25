@@ -20,6 +20,27 @@ export function StaffNotificationProvider({ children }) {
   const [audioUnlocked, setAudioUnlocked] = useState(false);
 
   const seenEventIdsRef = useRef(new Set());
+  const [bookingSound, setBookingSoundState] = useState(true);
+  const staffKey = staff?.staffId || '';
+  const preferenceKey = 'cwp_staff_booking_sound_' + staffKey;
+  const eventsKey = 'cwp_staff_seen_booking_events_' + staffKey;
+  useEffect(() => {
+    setLatestBookingAlert(null);
+    seenEventIdsRef.current = new Set();
+    setBookingSoundState(true);
+    if (!staffKey) return;
+    try {
+      setBookingSoundState(localStorage.getItem(preferenceKey) !== 'off');
+      const items = JSON.parse(localStorage.getItem(eventsKey) || '[]');
+      if (Array.isArray(items)) seenEventIdsRef.current = new Set(items.filter(x => typeof x === 'string').slice(-200));
+    } catch {}
+  }, [staffKey, preferenceKey, eventsKey]);
+  const setBookingSound = useCallback((enabled) => {
+    setBookingSoundState(Boolean(enabled));
+    if (staffKey) {
+      try { localStorage.setItem(preferenceKey, enabled ? 'on' : 'off'); } catch {}
+    }
+  }, [staffKey, preferenceKey]);
   const audioCtxRef = useRef(null);
 
   const unlockAudio = useCallback(() => {
@@ -117,6 +138,8 @@ export function StaffNotificationProvider({ children }) {
       if (isDccCategory(d.serviceCategory)) return;
 
       const dedupeKey = String(d.eventId || (d.jobId ? `job_${d.jobId}` : ''));
+      queryClient.invalidateQueries({ queryKey: ['staff-data'] });
+      queryClient.invalidateQueries({ queryKey: ['staff-today-v1'] });
       if (dedupeKey && seenEventIdsRef.current.has(dedupeKey)) {
         return;
       }
@@ -128,17 +151,20 @@ export function StaffNotificationProvider({ children }) {
         }
       }
 
-      playChime();
-      vibrateNotification();
+      if (dedupeKey) {
+        try { localStorage.setItem(eventsKey, JSON.stringify([...seenEventIdsRef.current])); } catch {}
+      }
+      if (document.visibilityState === 'visible') {
+        if (bookingSound) playChime();
+        vibrateNotification();
+      }
       setLatestBookingAlert(d);
-      queryClient.invalidateQueries({ queryKey: ['staff-data'] });
-      queryClient.invalidateQueries({ queryKey: ['staff-today-v1'] });
     };
 
     return () => {
       es.close();
     };
-  }, [status, staff?.staffId, isOnline, playChime, queryClient]);
+  }, [status, staff?.staffId, isOnline, playChime, queryClient, bookingSound, eventsKey]);
 
   const dismissBookingAlert = useCallback(() => {
     setLatestBookingAlert(null);
@@ -150,6 +176,8 @@ export function StaffNotificationProvider({ children }) {
         latestBookingAlert,
         dismissBookingAlert,
         audioUnlocked,
+        bookingSound,
+        setBookingSound,
         unlockAudio,
       }}
     >

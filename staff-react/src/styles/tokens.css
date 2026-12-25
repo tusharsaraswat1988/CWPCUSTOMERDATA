@@ -56,3 +56,7 @@ dialog::backdrop {
     scroll-behavior: auto !important;
   }
 }
+
+:root { --cwp-ground:#F1F5F7; --cwp-success:#087C65; --cwp-info:#1D65B7; --cwp-warning:#B45309; --cwp-danger:#C62828; }
+body { line-height:1.5; }
+button:focus-visible, a:focus-visible, summary:focus-visible { outline:3px solid #1D65B7; outline-offset:2px; }

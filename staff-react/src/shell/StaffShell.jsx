@@ -35,9 +35,17 @@ export function StaffShell({ children }) {
   const { latestBookingAlert, dismissBookingAlert } = useStaffNotifications();
   const [location, setLocation] = useLocation();
   const [syncSheetOpen, setSyncSheetOpen] = useState(false);
+  const [logoutOpen, setLogoutOpen] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [removeId, setRemoveId] = useState(null);
+  async function confirmLogout() {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try { await logout(); } finally { setLoggingOut(false); setLogoutOpen(false); }
+  }
 
   return (
-    <div className="min-h-dvh flex flex-col bg-[#F5F7FB] text-slate-900 pb-20">
+    <div className="min-h-dvh flex flex-col bg-[var(--cwp-ground)] text-slate-900 pb-[calc(5rem+env(safe-area-inset-bottom))]">
       {/* Top App Bar */}
       <header className="sticky top-0 z-20 bg-[#0E141B] text-white px-4 py-3 shadow-sm">
         <div className="max-w-lg mx-auto flex items-center justify-between gap-2">
@@ -86,7 +94,7 @@ export function StaffShell({ children }) {
             </button>
             <button
               type="button"
-              onClick={logout}
+              onClick={() => setLogoutOpen(true)}
               aria-label={t('shell.signOut')}
               title={t('shell.signOut')}
               className="min-w-11 min-h-11 inline-flex items-center justify-center rounded-xl text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
@@ -178,7 +186,7 @@ export function StaffShell({ children }) {
       )}
 
       {/* Main Content */}
-      <main className="flex-1 w-full max-w-lg mx-auto px-4 py-4 space-y-4">
+      <main className="flex-1 w-full max-w-lg mx-auto px-3 sm:px-4 py-3 space-y-3">
         {children}
       </main>
 
@@ -236,7 +244,7 @@ export function StaffShell({ children }) {
                     {isOutsideErr ? (
                       <p className="text-xs text-amber-900 font-medium">{t('att.offlineOutsideNeedsConfirm')}</p>
                     ) : item.lastError ? (
-                      <p className="text-xs text-rose-700 font-medium">{item.lastError}</p>
+                      <p className="text-xs text-rose-700 font-medium">{t('shell.syncErrorSimple')}</p>
                     ) : null}
                     {item.syncStatus === 'sync_failed' && (
                       <div className="flex flex-wrap gap-2">
@@ -249,7 +257,7 @@ export function StaffShell({ children }) {
                             {t('att.tryAgain')}
                           </Button>
                         )}
-                        <Button size="sm" variant="danger" onClick={() => dismissFailedItem(item.clientMutationId)}>
+                        <Button size="sm" variant="danger" onClick={() => setRemoveId(item.clientMutationId)}>
                           {t('att.remove')}
                         </Button>
                       </div>
@@ -268,12 +276,22 @@ export function StaffShell({ children }) {
         </div>
       </Dialog>
 
+      <Dialog open={logoutOpen} onClose={() => setLogoutOpen(false)} title={t('shell.logoutTitle')} busy={loggingOut}
+        footer={<><Button variant="secondary" disabled={loggingOut} onClick={() => setLogoutOpen(false)}>{t('shell.staySignedIn')}</Button><Button variant="danger" loading={loggingOut} onClick={confirmLogout}>{t('shell.signOut')}</Button></>}>
+        <p className="text-sm">{t('shell.logoutBody')}</p>
+        {(pendingCount > 0 || failedCount > 0) && <p className="mt-3 rounded-xl bg-amber-50 border border-amber-200 p-3 text-sm text-amber-900">{t('shell.logoutPending')}</p>}
+        {!isOnline && <p className="mt-3 text-sm text-amber-900">{t('shell.logoutOffline')}</p>}
+      </Dialog>
+      <Dialog open={Boolean(removeId)} onClose={() => setRemoveId(null)} title={t('shell.removeTitle')}
+        footer={<><Button variant="secondary" onClick={() => setRemoveId(null)}>{t('jobs.close')}</Button><Button variant="danger" onClick={() => { dismissFailedItem(removeId); setRemoveId(null); }}>{t('att.remove')}</Button></>}>
+        <p className="text-sm">{t('shell.removeBody')}</p>
+      </Dialog>
       {/* Bottom Mobile Navigation */}
       <nav
-        aria-label="Staff navigation"
+        aria-label={t('shell.navigation')}
         className="fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 px-2 pb-[env(safe-area-inset-bottom)]"
       >
-        <div className="max-w-lg mx-auto grid grid-cols-4 h-16">
+        <div className="max-w-lg mx-auto grid grid-cols-4 min-h-16">
           {NAV_ITEMS.map((item) => {
             const active = location === item.path || (location === '/' && item.path === '/today');
             return (
@@ -281,7 +299,7 @@ export function StaffShell({ children }) {
                 key={item.path}
                 href={item.path}
                 aria-current={active ? 'page' : undefined}
-                className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
+                className={`flex flex-col items-center justify-center gap-0.5 text-xs font-semibold transition-colors ${
                   active ? 'text-[#0E141B]' : 'text-slate-500 hover:text-slate-800'
                 }`}
               >

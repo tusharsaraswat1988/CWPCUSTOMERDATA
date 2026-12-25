@@ -18,7 +18,7 @@ export function ToastProvider({ children }) {
     () => ({
       show,
       success: (m) => show(m, 'success'),
-      error: (m) => show(m, 'error', 5000),
+      error: (m) => show(m, 'error', 0),
       warning: (m) => show(m, 'warning', 4200),
       info: (m) => show(m, 'info'),
     }),
@@ -42,7 +42,7 @@ export function ToastProvider({ children }) {
             role={t.type === 'error' ? 'alert' : 'status'}
             className={`pointer-events-auto flex items-center justify-between gap-2 px-4 py-3 rounded-2xl border shadow-xl text-sm font-medium ${toneCls[t.type] || toneCls.info}`}
           >
-            <span className="flex-1">{t.message}</span>
+            <span className="material-symbols-outlined text-[22px]" aria-hidden="true">{({success:'check_circle',error:'error',warning:'warning',info:'info'})[t.type] || 'info'}</span><span className="flex-1 leading-relaxed break-words">{t.message}</span>
             <button type="button" onClick={() => dismiss(t.id)} aria-label="Dismiss" className="min-w-11 min-h-11 inline-flex items-center justify-center -mr-2 opacity-80 hover:opacity-100 cursor-pointer">
               <span className="material-symbols-outlined text-[18px]">close</span>
             </button>
@@ -81,22 +81,23 @@ export class ErrorBoundary extends Component {
   }
   render() {
     if (this.state.hasError) {
+      const hi = this.props.language === 'hi';
       return (
         <div className="p-5 m-4 rounded-2xl bg-white border border-rose-200 shadow-xs space-y-3">
           <div className="text-rose-700 font-semibold text-sm flex items-center gap-2">
             <span className="material-symbols-outlined">error</span>
-            Screen Error
+            {hi ? "कुछ समस्या आ गई है" : "Something went wrong"}
           </div>
-          <p className="text-xs text-slate-600">{this.state.error?.message || 'Unexpected error.'}</p>
+          <p className="text-sm text-slate-600">{hi ? "फिर कोशिश करें। समस्या रहे तो सुपरवाइज़र से बात करें।" : "Try again. If the problem continues, contact your supervisor."}</p>
           <div className="flex gap-2">
             <Button size="sm" onClick={() => this.setState({ hasError: false, error: null })}>
-              Retry
+              {hi ? "फिर कोशिश करें" : "Try again"}
             </Button>
             <a
               href="/staff/today"
-              className="min-h-11 px-3.5 text-xs rounded-xl inline-flex items-center justify-center font-semibold border bg-white text-slate-800 hover:bg-slate-50 border-slate-300 shadow-xs"
+              className="min-h-12 px-3.5 text-sm rounded-xl inline-flex items-center justify-center font-semibold border bg-white text-slate-800 hover:bg-slate-50 border-slate-300 shadow-xs"
             >
-              Return to Today
+              {hi ? "आज के काम पर जाएँ" : "Back to Today"}
             </a>
           </div>
         </div>
@@ -113,16 +114,16 @@ export class ErrorBoundary extends Component {
 export function Button({ children = null, variant = 'primary', size = 'md', loading = false, disabled = false, icon = undefined, type = 'button', className = '', ...rest }) {
   const variants = {
     primary: 'bg-[#0E141B] text-[#05EAF5] hover:bg-slate-900 border-transparent shadow-xs',
-    action: 'bg-blue-600 text-white hover:bg-blue-700 border-transparent shadow-xs',
+    action: 'bg-[#1D65B7] text-white hover:bg-blue-800 border-transparent shadow-xs',
     tonal: 'bg-sky-50 text-sky-900 hover:bg-sky-100 border-sky-200 shadow-xs',
-    success: 'bg-emerald-600 text-white hover:bg-emerald-700 border-transparent shadow-xs',
+    success: 'bg-[#087C65] text-white hover:bg-emerald-800 border-transparent shadow-xs',
     secondary: 'bg-white text-slate-800 hover:bg-slate-50 border-slate-300 shadow-xs',
     danger: 'bg-rose-600 text-white hover:bg-rose-700 border-transparent shadow-xs',
     ghost: 'bg-transparent text-slate-700 hover:bg-slate-100 border-transparent',
   };
   const sizes = {
-    sm: 'min-h-11 px-3.5 text-xs rounded-xl gap-1.5',
-    md: 'min-h-11 px-4 text-sm rounded-xl gap-2',
+    sm: 'min-h-12 px-3.5 text-sm rounded-xl gap-1.5',
+    md: 'min-h-12 px-4 text-base rounded-xl gap-2',
     lg: 'min-h-12 px-5 text-base rounded-2xl gap-2',
   };
   return (
@@ -169,12 +170,12 @@ export function StatusBadge({ label, tone = 'neutral', className = '' }) {
  */
 export function Card({ title = null, subtitle = null, actions = null, children = null, className = '' }) {
   return (
-    <section className={`bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 ${className}`}>
+    <section className={`bg-white rounded-2xl border border-slate-200 shadow-sm p-4 ${className}`}>
       {(title || actions) && (
         <header className="flex items-start justify-between gap-2 mb-3">
           <div className="min-w-0">
-            {title && <h2 className="text-sm font-bold text-slate-900">{title}</h2>}
-            {subtitle && <p className="text-xs text-slate-500 mt-0.5">{subtitle}</p>}
+            {title && <h2 className="text-base font-bold leading-snug text-slate-900">{title}</h2>}
+            {subtitle && <p className="text-sm leading-relaxed text-slate-600 mt-0.5">{subtitle}</p>}
           </div>
           {actions}
         </header>
@@ -194,7 +195,7 @@ export function Input({ label = '', error = '', required = false, className = ''
   return (
     <div className={`flex flex-col gap-1.5 ${className}`}>
       {label && (
-        <label htmlFor={id} className="text-xs font-semibold text-slate-700">
+        <label htmlFor={id} className="text-sm font-semibold text-slate-700">
           {label}
           {required && <span className="text-rose-600 ml-0.5">*</span>}
         </label>
@@ -203,7 +204,7 @@ export function Input({ label = '', error = '', required = false, className = ''
         id={id}
         required={required}
         aria-invalid={error ? 'true' : undefined}
-        className={`w-full min-h-11 rounded-xl border bg-white px-3.5 py-2 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 ${error ? 'border-rose-500' : 'border-slate-300'}`}
+        className={`w-full min-h-12 rounded-xl border bg-slate-50 px-3.5 py-2 text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 ${error ? 'border-rose-500' : 'border-slate-300'}`}
         {...rest}
       />
       {error && <p role="alert" className="text-xs text-rose-600 font-medium">{error}</p>}
@@ -220,7 +221,7 @@ export function Select({ label = '', error = '', required = false, options = [],
   return (
     <div className={`flex flex-col gap-1.5 ${className}`}>
       {label && (
-        <label htmlFor={id} className="text-xs font-semibold text-slate-700">
+        <label htmlFor={id} className="text-sm font-semibold text-slate-700">
           {label}
           {required && <span className="text-rose-600 ml-0.5">*</span>}
         </label>
@@ -228,7 +229,7 @@ export function Select({ label = '', error = '', required = false, options = [],
       <select
         id={id}
         required={required}
-        className={`w-full min-h-11 rounded-xl border bg-white px-3 py-2 text-base sm:text-sm text-slate-900 focus:outline-none focus:border-blue-600 ${error ? 'border-rose-500' : 'border-slate-300'}`}
+        className={`w-full min-h-12 rounded-xl border bg-slate-50 px-3 py-2 text-base text-slate-900 focus:outline-none focus:border-blue-600 ${error ? 'border-rose-500' : 'border-slate-300'}`}
         {...rest}
       >
         {options.map((o) => (
@@ -247,6 +248,7 @@ export function Select({ label = '', error = '', required = false, options = [],
 export function Dialog({ open, onClose = undefined, title = '', subtitle = '', error = '', busy = false, children = null, footer = null }) {
   const ref = useRef(null);
   const titleId = useId();
+  const { t } = useI18n();
   const pressedOutsideRef = useRef(false);
 
   useEffect(() => {
@@ -308,13 +310,13 @@ export function Dialog({ open, onClose = undefined, title = '', subtitle = '', e
           type="button"
           disabled={busy}
           onClick={() => !busy && onClose?.()}
-          aria-label="Close"
+          aria-label={t('ui.close')}
           className="min-w-11 min-h-11 inline-flex items-center justify-center rounded-full text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer disabled:opacity-40 -mr-2 -my-1"
         >
           <span className="material-symbols-outlined">close</span>
         </button>
       </div>
-      <div className="px-5 py-4 max-h-[70vh] overflow-y-auto space-y-3">
+      <div className="px-5 py-4 max-h-[60dvh] overflow-y-auto space-y-3">
         {error && (
           <div
             role="alert"
@@ -328,7 +330,7 @@ export function Dialog({ open, onClose = undefined, title = '', subtitle = '', e
         {children}
       </div>
       {footer && (
-        <div className="px-5 py-3 border-t border-slate-100 bg-slate-50 flex items-center justify-end gap-2">
+        <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-end gap-2">
           {footer}
         </div>
       )}
@@ -409,7 +411,7 @@ export function PhotoCaptureField({
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between">
-        <label htmlFor={inputId} className="text-xs font-semibold text-slate-700">
+        <label htmlFor={inputId} className="text-sm font-semibold text-slate-700">
           {label}
           {required && <span className="text-rose-600 ml-0.5">*</span>}
         </label>
@@ -490,7 +492,7 @@ export function PhotoCaptureField({
           <div className="space-y-3 py-1">
             <div className="flex flex-col items-center">
               <span className="material-symbols-outlined text-3xl text-slate-500" aria-hidden="true">add_a_photo</span>
-              <span className="text-xs font-semibold text-slate-700 mt-1">{resolvedEmptyHint}</span>
+              <span className="text-sm font-semibold text-slate-700 mt-1">{resolvedEmptyHint}</span>
             </div>
             <div className="grid grid-cols-2 gap-2">
               <Button
