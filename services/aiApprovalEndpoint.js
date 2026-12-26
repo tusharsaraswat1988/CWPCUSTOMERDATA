@@ -16,7 +16,7 @@ async function reviewProposal(db,auth,operationId){
  const review=p.action_payload.review;
  if(!review||typeof review.summary!=='string'||!Array.isArray(review.changes)||review.changes.length>30||review.changes.some(x=>!x||typeof x.label!=='string'||typeof x.value!=='string'))throw new Error('Review unavailable');
  let configured=false;try{relyingParty(process.env.AI_OWNER_ORIGIN);configured=true;}catch{}
- return {summary:review.summary,changes:review.changes.map(x=>({label:x.label,value:x.value})),risk:p.risk_level,status:p.status,executionEnabled:p.status==='approved'&&p.locked===false&&process.env.AI_CRM_EXECUTION_ENABLED==='true'&&['crm.customers.create','crm.leads.create'].includes(p.capability_key),approvalEnabled:p.status!=='approved'&&configured&&p.has_key&&p.locked===false&&process.env.AI_APPROVAL_UI_ENABLED==='true'};
+ return {summary:review.summary,changes:review.changes.map(x=>({label:x.label,value:x.value})),risk:p.risk_level,status:p.status,executionEnabled:p.status==='approved'&&p.locked===false&&process.env.AI_CRM_EXECUTION_ENABLED==='true'&&(['crm.customers.create','crm.leads.create'].includes(p.capability_key)||(process.env.AI_CRM_MUTATIONS_ENABLED==='true'&&Object.hasOwn(require('./aiCrmMutations').KINDS,p.capability_key))),approvalEnabled:p.status!=='approved'&&configured&&p.has_key&&p.locked===false&&process.env.AI_APPROVAL_UI_ENABLED==='true'};
 }
 async function approvalAction(db,auth,operationId,stage,body){
  if(process.env.AI_APPROVAL_UI_ENABLED!=='true')throw new Error('Approval disabled');

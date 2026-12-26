@@ -9,16 +9,18 @@ function config(env=process.env){
 const BASE_SCOPES=['crm.records.count','crm.leads.count','ops.bookings.count','ops.jobs.count','ops.staff.count','crm.customers.active.count','ops.bookings.active.count','ops.jobs.today.count'];
 const DETAIL_SCOPES=['crm.customers.search','crm.customers.detail','crm.leads.pipeline','ops.jobs.today.summary'];
 const PROPOSAL_SCOPES=['crm.customers.create','crm.leads.create'];
+const MUTATION_SCOPES=['crm.customers.update','crm.leads.update','crm.leads.convert'];
 function grantedScopes(env,body){
  const allowed=[...BASE_SCOPES];
  if(env.AI_DETAILED_READ_ENABLED==='true'&&body.confirmDetailed===true)allowed.push(...DETAIL_SCOPES);
  if(env.AI_CRM_PROPOSALS_ENABLED==='true'&&body.confirmProposals===true)allowed.push(...PROPOSAL_SCOPES);
+ if(env.AI_CRM_PROPOSALS_ENABLED==='true'&&env.AI_CRM_MUTATIONS_ENABLED==='true'&&body.confirmProposals===true&&body.confirmMutations===true)allowed.push(...MUTATION_SCOPES);
  return allowed;
 }
 async function readiness(db,ownerId,env=process.env){
  const c=config(env);if(!c||c.ownerId!==ownerId)return {enabled:false,units:[]};
  const r=await db.query("SELECT b.id,b.name FROM public.business_units b WHERE b.id=$1 AND EXISTS(SELECT 1 FROM public.ai_owner_credentials WHERE owner_id=$2 AND revoked_at IS NULL) AND NOT EXISTS(SELECT 1 FROM public.ai_owner_enrollment_proofs WHERE proof_hash=$3)",[c.unitId,ownerId,c.proofHash]);
- return {enabled:r.rows.length===1,units:r.rows,detailedAvailable:env.AI_DETAILED_READ_ENABLED==='true',proposalsAvailable:env.AI_CRM_PROPOSALS_ENABLED==='true'};
+ return {enabled:r.rows.length===1,units:r.rows,detailedAvailable:env.AI_DETAILED_READ_ENABLED==='true',proposalsAvailable:env.AI_CRM_PROPOSALS_ENABLED==='true',mutationsAvailable:env.AI_CRM_PROPOSALS_ENABLED==='true'&&env.AI_CRM_MUTATIONS_ENABLED==='true'};
 }
 async function activate(db,ownerId,body,env=process.env){
  const c=config(env);
