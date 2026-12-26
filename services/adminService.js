@@ -1207,7 +1207,7 @@ async function getCustomerById(id) {
 /**
  * Save Customer Workflow (Transactions + Foreign Key Safeguards + Audit Logging)
  */
-async function saveCustomer(custData, adminUser = 'admin', { scope = null } = {}) {
+async function saveCustomer(custData, adminUser = 'admin', { scope = null, client: externalClient = null } = {}) {
   const isLeadRecord = Boolean(custData.isLead || custData.is_lead || custData.tag === 'lead');
   if (!isLeadRecord && custData.agreedPrice !== undefined && custData.agreedPrice !== null && String(custData.agreedPrice).trim() !== '') {
     return {
@@ -1241,7 +1241,7 @@ async function saveCustomer(custData, adminUser = 'admin', { scope = null } = {}
   }
 
   if (normPhone) {
-    const existingByPhone = await repos.customers.findByPhone(normPhone, null, { includeDeleted: true });
+    const existingByPhone = await repos.customers.findByPhone(normPhone, externalClient, { includeDeleted: true });
     const conflict = buildPhoneConflictResponse(existingByPhone, { isLeadRecord });
     if (conflict) return conflict;
   }
@@ -1257,7 +1257,7 @@ async function saveCustomer(custData, adminUser = 'admin', { scope = null } = {}
   if (isLeadRecord) {
     leadAttr = await normalizeLeadAttributionAndQuotation(custData, {
       scope,
-      leadBuId: custData.businessUnitId || custData.business_unit_id || null
+      leadBuId: custData.businessUnitId || custData.business_unit_id || null, client: externalClient
     });
     if (!leadAttr.valid) {
       return { success: false, statusCode: leadAttr.statusCode || 400, error: leadAttr.error };
@@ -1265,7 +1265,7 @@ async function saveCustomer(custData, adminUser = 'admin', { scope = null } = {}
   }
 
   try {
-    return await db.withTransaction(async (client) => {
+    const execute = async (client) => {
     // Generate globally sequential customer_code / lead_code via database sequence
     const customerCode = await repos.customers.allocateNextCustomerCode(isLeadRecord, client);
 
@@ -1673,8 +1673,10 @@ async function saveCustomer(custData, adminUser = 'admin', { scope = null } = {}
       hasService: false,
       message: 'Customer profile saved successfully'
     };
-  });
+  };
+    return await (externalClient ? execute(externalClient) : db.withTransaction(execute));
   } catch (err) {
+    if (externalClient) throw err;
     if (normPhone && isUniquePhoneViolation(err)) {
       return await resolvePhoneUniqueViolation(normPhone, { isLeadRecord });
     }

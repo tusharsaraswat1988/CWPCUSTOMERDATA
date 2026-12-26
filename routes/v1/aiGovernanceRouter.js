@@ -83,6 +83,15 @@ async function handleAiGovernanceRoute({ method, subPath, query, req, res, authC
       return sendSuccess(res,method==='GET'?await reviewProposal(db,authContext,approvalPath[1]):await approvalAction(db,authContext,approvalPath[1],approvalPath[2],await readJsonBody(req,32768)));
     }catch{return sendError(res,'Validated approval is unavailable or authorization failed',403,'APPROVAL_UNAVAILABLE');}
   }
+  const executePath=subPath.match(/^\/approvals\/([^/]+)\/execute$/);
+  if(method==='POST'&&executePath&&UUID.test(executePath[1])){
+    try{
+      if(!authContext.token||(await readJsonBody(req,4096)).confirm!==true)throw Error('Confirmation required');
+      const receipt=await require('../../services/aiCrmActions').execute(deps.db||defaultDb,{ownerId:authContext.actor.adminId,operationId:executePath[1]});
+      deps.invalidateLiveCustomersCache?.();
+      return sendSuccess(res,receipt);
+    }catch{return sendError(res,'CRM execution denied or unavailable',403,'AI_CRM_EXECUTION_DENIED');}
+  }
   // No other mutations permitted; no external agent token admission.
   if (method !== 'GET') return sendError(res, 'AI write access is disabled until independent owner verification is live', 405, 'AI_WRITES_LOCKED');
   const svc = deps.aiGovernanceService || createAiGovernanceService(deps.db || defaultDb);

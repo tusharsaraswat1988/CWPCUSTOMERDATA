@@ -3,8 +3,12 @@ const {randomUUID}=require('node:crypto');
 const {readJsonBody}=require('./apiResponse');
 const {executeRead,toolDefinitions,capabilityForTool,validateArguments}=require('../../services/aiReadGateway');
 
+const {propose,receiptStatus}=require('../../services/aiCrmActions');
+const CRM_TOOLS=Object.freeze({prepare_customer_creation:'crm.customers.create',prepare_lead_creation:'crm.leads.create'});
+const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+function proposalTools(){return Object.keys(CRM_TOOLS).map(name=>({name,description:'Prepare a CRM record for independent owner approval; does not create a customer or lead.',inputSchema:{type:'object',properties:{requestId:{type:'string',format:'uuid',description:'Stable unique request ID; reuse for retries'},name:{type:'string',minLength:1,maxLength:120},phone:{type:'string',maxLength:32}},required:name==='prepare_customer_creation'?['requestId','name','phone']:['requestId','name'],additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false}}));}
 let start=0,count=0;
-async function handleMcp(req,res,db,env=process.env,run=executeRead){
+async function handleMcp(req,res,db,env=process.env,run=executeRead,prepare=propose,getReceipt=receiptStatus){
  res.setHeader('Cache-Control','no-store');
  const send=(status,body)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(body===undefined?undefined:JSON.stringify(body));};
  if(env.AI_READ_GATEWAY_ENABLED!=='true')return send(503,{error:'Gateway locked'});
@@ -22,8 +26,22 @@ async function handleMcp(req,res,db,env=process.env,run=executeRead){
  if(q.id===undefined)return send(202);
  if(q.method==='initialize')return result({protocolVersion:['2025-03-26','2025-06-18','2025-11-25'].includes(q.params?.protocolVersion)?q.params.protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'cwp-business',version:'1.0.0'}});
  if(q.method==='ping')return result({});
- if(q.method==='tools/list')return result({tools:toolDefinitions()});
+ if(q.method==='tools/list')return result({tools:[...toolDefinitions(),...(env.AI_CRM_PROPOSALS_ENABLED==='true'?[...proposalTools(),{name:'crm_action_status',description:'Check the status and verified execution receipt for a previously prepared CRM action.',inputSchema:{type:'object',properties:{operationId:{type:'string',format:'uuid'}},required:['operationId'],additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}}]:[])]});
  if(q.method!=='tools/call')return error(-32601,'Method not found');
+ if(q.params?.name==='crm_action_status'){
+  const a=q.params.arguments;
+  if(env.AI_CRM_PROPOSALS_ENABLED!=='true'||!a||Object.getPrototypeOf(a)!==Object.prototype||Object.keys(a).length!==1||!UUID.test(a.operationId||''))return error(-32602,'Invalid receipt request');
+  try{const data=await getReceipt(db,{token:match[1],operationId:a.operationId},env);return result({content:[{type:'text',text:JSON.stringify(data)}],isError:false});}
+  catch{return result({content:[{type:'text',text:'CRM action status unavailable.'}],isError:true});}
+ }
+ const kind=Object.hasOwn(CRM_TOOLS,q.params?.name)?CRM_TOOLS[q.params.name]:null;
+ if(kind){
+  if(env.AI_CRM_PROPOSALS_ENABLED!=='true')return error(-32602,'Tool unavailable');
+  const a=q.params.arguments;
+  if(!a||Object.getPrototypeOf(a)!==Object.prototype||Object.keys(a).some(k=>!['requestId','name','phone'].includes(k))||!UUID.test(a.requestId||'')||typeof a.name!=='string'||!a.name.trim()||a.name.length>120||(a.phone!==undefined&&(typeof a.phone!=='string'||a.phone.length>32))||(kind==='crm.customers.create'&&!a.phone))return error(-32602,'Invalid proposal arguments');
+  try{const data=await prepare(db,{token:match[1],requestId:a.requestId,kind,input:{name:a.name,phone:a.phone}},env);return result({content:[{type:'text',text:JSON.stringify(data)}],isError:false});}
+  catch{return result({content:[{type:'text',text:'CRM proposal denied or unavailable. No customer record created.'}],isError:true});}
+ }
  if(!capabilityForTool(q.params?.name)||!q.params?.arguments||typeof q.params.arguments!=='object'||Array.isArray(q.params.arguments))return error(-32602,'Invalid tool or arguments');
  try{validateArguments(capabilityForTool(q.params.name),q.params.arguments);}catch{return error(-32602,'Invalid tool arguments');}
  try{const data=await run(db,{token:match[1],requestId:randomUUID(),capability:capabilityForTool(q.params.name),args:q.params.arguments},env);return result({content:[{type:'text',text:JSON.stringify(data)}],isError:false});}

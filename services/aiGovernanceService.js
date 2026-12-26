@@ -56,7 +56,7 @@ function createAiGovernanceService(db = defaultDb) {
         FROM public.ai_operation_requests o
         LEFT JOIN public.ai_agent_connections a ON a.id = o.agent_id
         LEFT JOIN public.business_units b ON b.id = o.business_unit_id
-        WHERE o.status = 'pending_approval'
+        WHERE o.status IN ('pending_approval','approved')
         ORDER BY o.occurred_at DESC, o.id DESC LIMIT $1`, [boundedLimit(limit)]);
       return { approvals: result.rows, approvalEnabled: false, limit: boundedLimit(limit) };
     },
