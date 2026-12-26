@@ -24,9 +24,9 @@ function createHttpError(message, statusCode = 400, code = 'VALIDATION_ERROR') {
 }
 
 async function computePunchLocationMetrics(payload, { locationId = null, customerId = null } = {}) {
-  const rawLat = payload && payload.punchLatitude;
-  const rawLng = payload && payload.punchLongitude;
-  const rawAcc = payload && payload.punchAccuracyMeters;
+  const rawLat = payload && (payload.punchLatitude ?? payload.latitude);
+  const rawLng = payload && (payload.punchLongitude ?? payload.longitude);
+  const rawAcc = payload && (payload.punchAccuracyMeters ?? payload.accuracyMeters);
   const clientStatus = payload && payload.punchLocationStatus
     ? String(payload.punchLocationStatus).slice(0, 30)
     : null;

@@ -550,6 +550,8 @@ function createGeofencePgRepo({ db = defaultDb } = {}) {
     mode = 'checkin',
     atTime = new Date()
   }, client = null) {
+    // Field check-in does not require office proximity.
+    if (mode === 'checkin') return geofenceService.evaluateGeofenceEvidence({ configs: [], latitude, longitude, accuracyMeters, mode, atTime });
     const runner = client || db;
     const regCheck = await runner.query(`SELECT to_regclass('public.attendance_geofences') AS tbl`);
     if (!regCheck.rows[0] || !regCheck.rows[0].tbl) {
@@ -614,8 +616,8 @@ function createGeofencePgRepo({ db = defaultDb } = {}) {
     const checkinRes = geofenceService.resolveApplicableGeofence(cfgRes.rows, staffScope, { mode: 'checkin' });
     const checkoutRes = geofenceService.resolveApplicableGeofence(cfgRes.rows, staffScope, { mode: 'checkout' });
 
-    const hasConflict = checkinRes.resolution === 'conflict' || checkoutRes.resolution === 'conflict';
-    const checkinConfigured = checkinRes.resolution === 'matched';
+    const hasConflict = checkoutRes.resolution === 'conflict';
+    const checkinConfigured = false;
     const checkoutConfigured = checkoutRes.resolution === 'matched';
     const configured = checkinConfigured || checkoutConfigured;
 
@@ -632,14 +634,14 @@ function createGeofencePgRepo({ db = defaultDb } = {}) {
       message = geofenceService.buildStaffStatusMessage(geofenceService.GEOFENCE_OUTCOMES.NOT_CONFIGURED, { configured: false });
     }
 
-    const activeCfg = checkinRes.config || checkoutRes.config;
+    const activeCfg = checkoutRes.config;
     return {
       configured,
       status,
       message,
       checkinConfigured,
       checkoutConfigured,
-      scopeLevel: checkinRes.scopeLevel || checkoutRes.scopeLevel || null,
+      scopeLevel: checkoutRes.scopeLevel || null,
       locationLabel: activeCfg ? (activeCfg.site_label || activeCfg.name) : null,
       radiusMeters: activeCfg ? Number(activeCfg.radius_meters) : null,
       maxAccuracyMeters: activeCfg ? Number(activeCfg.max_accuracy_meters) : null

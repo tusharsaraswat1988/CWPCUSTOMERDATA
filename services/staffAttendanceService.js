@@ -389,7 +389,7 @@ async function adminGetStaffAttendance({
     totalRecords: logs.length,
     checkedInCount: logs.filter((r) => Boolean(r.checkin_at)).length,
     checkedOutCount: logs.filter((r) => Boolean(r.checkout_at)).length,
-    outsideAlertCount: logs.filter((r) => r.checkout_geofence_status === 'outside' || r.checkin_geofence_status === 'outside').length,
+    outsideAlertCount: logs.filter((r) => r.checkout_geofence_status === 'outside').length,
     deviceMismatchCount: logs.filter((r) => r.checkin_device_mismatch || r.checkout_device_mismatch).length,
     leaveOrAbsentCount: logs.filter((r) => r.status === 'on_leave' || r.status === 'absent').length
   };

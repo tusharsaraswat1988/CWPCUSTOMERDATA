@@ -1027,7 +1027,7 @@ export default function OperationsPage() {
                         {r.photo_url ? 'Photo available' : 'Photo missing'}
                       </p>
                       <p className={r.gps_verified === true ? 'text-emerald-700' : r.gps_verified === false ? 'text-amber-700' : 'text-slate-400'}>
-                        {r.gps_verified === true ? 'GPS available' : r.gps_verified === false ? 'GPS outside radius' : 'GPS missing'}
+                        {r.gps_verified === true ? 'GPS verified' : r.gps_verified === false ? 'GPS outside radius' : r.gps_lat != null && r.gps_lng != null && String(r.gps_lat).trim() !== '' && String(r.gps_lng).trim() !== '' && Number.isFinite(Number(r.gps_lat)) && Number.isFinite(Number(r.gps_lng)) && Math.abs(Number(r.gps_lat)) <= 90 && Math.abs(Number(r.gps_lng)) <= 180 && (Number(r.gps_lat) !== 0 || Number(r.gps_lng) !== 0) ? 'GPS recorded (unverified)' : 'GPS missing'}
                       </p>
                     </div>
                   ),

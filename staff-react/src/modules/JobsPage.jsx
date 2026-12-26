@@ -541,7 +541,7 @@ export default function JobsPage() {
 
     setBusyJobId(vehKey);
     try {
-      const gps = await getFastSoftGps(250);
+      const gps = await getFastSoftGps(5000);
       const completedAtDevice = new Date().toISOString();
       const targetSnapshot = dccTarget;
       const wasCarNotPresent = carNotPresent;

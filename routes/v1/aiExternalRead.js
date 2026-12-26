@@ -13,8 +13,8 @@ async function handleExternalRead(req,res,db,env=process.env){
  if(!match)return sendError(res,'Authorization required',401,'UNAUTHORIZED');
  try{
   const body=await readJsonBody(req,2048);
-  if(!body||Object.keys(body).some(k=>!['requestId','capability'].includes(k)))throw new Error('Invalid request');
-  return sendSuccess(res,await executeRead(db,{token:match[1],requestId:body.requestId,capability:body.capability},env));
+  if(!body||Object.keys(body).some(k=>!['requestId','capability','args'].includes(k)))throw new Error('Invalid request');
+  return sendSuccess(res,await executeRead(db,{token:match[1],requestId:body.requestId,capability:body.capability,args:body.args},env));
  }catch{return sendError(res,'Request denied or unavailable',403,'AI_REQUEST_DENIED');}
 }
 module.exports={handleExternalRead};

@@ -1409,11 +1409,11 @@ function createWorkforcePgRepo({ db = defaultDb } = {}) {
     if (normalizedFilter === 'inside') {
       where.push(`(l.checkin_geofence_status = 'inside' OR l.checkout_geofence_status = 'inside') AND l.checkin_geofence_status <> 'outside' AND l.checkout_geofence_status <> 'outside'`);
     } else if (normalizedFilter === 'outside') {
-      where.push(`(l.checkin_geofence_status = 'outside' OR l.checkout_geofence_status = 'outside')`);
+      where.push(`(l.checkout_geofence_status = 'outside')`);
     } else if (normalizedFilter === 'not_configured') {
       where.push(`(l.checkin_geofence_status = 'not_configured' OR l.checkout_geofence_status = 'not_configured')`);
     } else if (normalizedFilter === 'issue') {
-      where.push(`(l.checkin_geofence_status IN ('outside', 'location_unavailable', 'location_inaccurate', 'invalid_location', 'config_conflict') OR l.checkout_geofence_status IN ('outside', 'location_unavailable', 'location_inaccurate', 'invalid_location', 'config_conflict'))`);
+      where.push(`(l.checkin_geofence_status IN ('location_unavailable', 'location_inaccurate', 'invalid_location', 'config_conflict') OR l.checkout_geofence_status IN ('outside', 'location_unavailable', 'location_inaccurate', 'invalid_location', 'config_conflict'))`);
     } else if (normalizedFilter === 'device_mismatch') {
       where.push(`(l.checkin_device_mismatch = TRUE OR l.checkout_device_mismatch = TRUE)`);
     } else if (normalizedFilter === 'missing_punch' || normalizedFilter === 'missing_checkout') {

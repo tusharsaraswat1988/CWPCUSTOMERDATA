@@ -68,6 +68,7 @@ function formatDuration(hours) {
 
 function getGeofenceMeta(status) {
   const s = String(status || '').toLowerCase().trim();
+  if (s === 'field_checkin') return { label: 'Field check-in', tone: 'neutral', icon: 'location_on', isIssue: false };
   if (s === 'inside') return { label: 'Inside', tone: 'success', icon: 'verified_user', isIssue: false };
   if (s === 'outside') return { label: 'Outside', tone: 'warning', icon: 'wrong_location', isIssue: true };
   if (s === 'location_unavailable') return { label: 'No GPS', tone: 'danger', icon: 'location_off', isIssue: true };
@@ -118,7 +119,7 @@ function normalizeRecord(row = {}) {
       accuracyMeters: row.checkinAccuracyMeters ?? row.checkin_accuracy_m ?? null,
       locationName: row.checkinLocationName || row.checkin_location_name || null,
       distanceMeters: row.checkinDistanceMeters ?? row.checkin_distance_m ?? null,
-      geofenceStatus: row.checkinGeofenceStatus || row.checkin_geofence_status || 'not_configured',
+      geofenceStatus: ['inside', 'outside', 'not_configured'].includes(row.checkinGeofenceStatus || row.checkin_geofence_status || 'not_configured') ? 'field_checkin' : (row.checkinGeofenceStatus || row.checkin_geofence_status),
       deviceMismatch: Boolean(row.checkinDeviceMismatch ?? row.checkin_device_mismatch),
     },
     checkout: {

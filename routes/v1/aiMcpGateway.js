@@ -1,7 +1,7 @@
 'use strict';
 const {randomUUID}=require('node:crypto');
 const {readJsonBody}=require('./apiResponse');
-const {executeRead,toolDefinitions,capabilityForTool}=require('../../services/aiReadGateway');
+const {executeRead,toolDefinitions,capabilityForTool,validateArguments}=require('../../services/aiReadGateway');
 
 let start=0,count=0;
 async function handleMcp(req,res,db,env=process.env,run=executeRead){
@@ -24,8 +24,9 @@ async function handleMcp(req,res,db,env=process.env,run=executeRead){
  if(q.method==='ping')return result({});
  if(q.method==='tools/list')return result({tools:toolDefinitions()});
  if(q.method!=='tools/call')return error(-32601,'Method not found');
- if(!capabilityForTool(q.params?.name)||!q.params?.arguments||typeof q.params.arguments!=='object'||Array.isArray(q.params.arguments)||Object.keys(q.params.arguments).length)return error(-32602,'Invalid tool or arguments');
- try{const data=await run(db,{token:match[1],requestId:randomUUID(),capability:capabilityForTool(q.params.name)},env);return result({content:[{type:'text',text:JSON.stringify(data)}],isError:false});}
+ if(!capabilityForTool(q.params?.name)||!q.params?.arguments||typeof q.params.arguments!=='object'||Array.isArray(q.params.arguments))return error(-32602,'Invalid tool or arguments');
+ try{validateArguments(capabilityForTool(q.params.name),q.params.arguments);}catch{return error(-32602,'Invalid tool arguments');}
+ try{const data=await run(db,{token:match[1],requestId:randomUUID(),capability:capabilityForTool(q.params.name),args:q.params.arguments},env);return result({content:[{type:'text',text:JSON.stringify(data)}],isError:false});}
  catch{return result({content:[{type:'text',text:'CWP access denied or unavailable.'}],isError:true});}
 }
 module.exports={handleMcp};

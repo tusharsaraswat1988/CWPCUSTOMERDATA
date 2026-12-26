@@ -1049,7 +1049,7 @@ async function getOverview({
              COUNT(DISTINCT s.id) FILTER (WHERE al.status = 'weekly_off')::int AS weekly_off_count,
              COUNT(DISTINCT s.id) FILTER (WHERE al.status = 'absent')::int AS absent_count,
              COUNT(DISTINCT s.id) FILTER (WHERE al.checkin_at IS NOT NULL AND al.checkout_at IS NULL)::int AS open_punch_count,
-             COUNT(DISTINCT s.id) FILTER (WHERE al.checkin_geofence_status = 'outside' OR al.checkout_geofence_status = 'outside')::int AS outside_geofence_count,
+             COUNT(DISTINCT s.id) FILTER (WHERE al.checkout_geofence_status = 'outside')::int AS outside_geofence_count,
              COUNT(DISTINCT s.id) FILTER (WHERE al.id IS NULL)::int AS unlogged_count
            FROM public.staff s
            LEFT JOIN public.staff_attendance_logs al

@@ -378,7 +378,7 @@ async function queryAttendanceLogs({
     where.push(`(s.id::text = $${params.length} OR UPPER(s.staff_code) = UPPER($${params.length}))`);
   }
   if (geofenceFilter === 'outside') {
-    where.push(`(l.checkout_geofence_status = 'outside' OR l.checkin_geofence_status = 'outside')`);
+    where.push(`(l.checkout_geofence_status = 'outside')`);
   } else if (geofenceFilter === 'device_mismatch') {
     where.push(`(l.checkin_device_mismatch = TRUE OR l.checkout_device_mismatch = TRUE)`);
   }
