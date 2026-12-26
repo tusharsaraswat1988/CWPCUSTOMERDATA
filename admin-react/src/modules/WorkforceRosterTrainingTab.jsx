@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, Card, StatusBadge, useToast } from '../components/ui';
+import { Button, Card, Input, Select, useToast } from '../components/ui';
 import { restRequest } from '../lib/apiClient';
 import { formatIstDateDisplay } from '../lib/dateTime';
 
-const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const DAY_LABELS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 export default function WorkforceRosterTrainingTab({ staffList = [] }) {
   const queryClient = useQueryClient();
@@ -17,7 +17,9 @@ export default function WorkforceRosterTrainingTab({ staffList = [] }) {
   });
   const businessUnits = buQuery.data?.businessUnits || buQuery.data?.items || [];
 
-  const [rosterForm, setRosterForm] = useState({ staffId: '', day: '0', effectiveFrom: '', reason: '' });
+  const [openForm, setOpenForm] = useState('');
+  const toggle = (key) => setOpenForm((current) => current === key ? '' : key);
+  const [rosterForm, setRosterForm] = useState({ staffId: '', day: '', effectiveFrom: '', reason: '' });
   const [subForm, setSubForm] = useState({ staffId: '', originalOffDate: '', substituteOffDate: '', reason: '' });
   const [trainForm, setTrainForm] = useState({
     businessUnitId: '',
@@ -52,6 +54,9 @@ export default function WorkforceRosterTrainingTab({ staffList = [] }) {
       }),
     onSuccess: () => {
       toast.success('Weekly-off roster saved.');
+      setOpenForm('');
+      setRosterForm({ staffId: '', day: '', effectiveFrom: '', reason: '' });
+      queryClient.invalidateQueries({ queryKey: ['staff-profile-weekly-off'] });
       queryClient.invalidateQueries({ queryKey: ['weeklyOffRoster'] });
     },
     onError: (err) => toast.error(err.message || 'Failed to save weekly-off roster.'),
@@ -65,6 +70,8 @@ export default function WorkforceRosterTrainingTab({ staffList = [] }) {
       }),
     onSuccess: () => {
       toast.success('Weekly-off substitution recorded.');
+      setOpenForm('');
+      setSubForm({ staffId: '', originalOffDate: '', substituteOffDate: '', reason: '' });
       queryClient.invalidateQueries({ queryKey: ['weeklyOffSubstitutions'] });
     },
     onError: (err) => toast.error(err.message || 'Failed to save substitution.'),
@@ -82,6 +89,7 @@ export default function WorkforceRosterTrainingTab({ staffList = [] }) {
       }),
     onSuccess: () => {
       toast.success('Training session created.');
+      setOpenForm('');
       setTrainForm({ businessUnitId: trainForm.businessUnitId, title: '', trainingDate: '' });
       queryClient.invalidateQueries({ queryKey: ['trainingSessionsV2'] });
     },
@@ -108,55 +116,59 @@ export default function WorkforceRosterTrainingTab({ staffList = [] }) {
   return (
     <div className="space-y-6">
       <Card
-        title="Monthly Weekly-Off Roster"
-        subtitle="Staff-specific authoritative weekly-off schedules used by attendance, DCC, and payroll."
+        title="Regular weekly offs"
+        subtitle="Set the recurring day a staff member is not expected to work. Applies from the selected start date."
+        actions={<Button variant="secondary" onClick={() => toggle('roster')} aria-expanded={openForm === 'roster'}>{openForm === 'roster' ? 'Cancel' : 'Set weekly off'}</Button>}
       >
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4">
-          <select
-            aria-label="Roster Staff"
+        {openForm === 'roster' && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-4 rounded-lg border border-slate-200 p-4 items-start">
+          <Select
+            aria-label="Roster Staff" label="Staff member"
             value={rosterForm.staffId}
             onChange={(e) => setRosterForm((f) => ({ ...f, staffId: e.target.value }))}
-            className="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+
           >
             <option value="">Select staff...</option>
             {staffList.map((s) => (
               <option key={s.dbId || s.id} value={s.dbId || s.id}>{s.name} ({s.staffCode || s.staff_code})</option>
             ))}
-          </select>
-          <select
-            aria-label="Weekly Off Day"
+          </Select>
+          <Select
+            aria-label="Weekly Off Day" label="Regular day off"
             value={rosterForm.day}
             onChange={(e) => setRosterForm((f) => ({ ...f, day: e.target.value }))}
-            className="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+
           >
+            <option value="">Choose day...</option>
             {DAY_LABELS.map((lbl, idx) => (
               <option key={idx} value={idx}>{lbl}</option>
             ))}
-          </select>
-          <input
+          </Select>
+          <Input
             type="date"
-            aria-label="Roster Effective From"
+            aria-label="Roster Effective From" label="Starts on"
             value={rosterForm.effectiveFrom}
             onChange={(e) => setRosterForm((f) => ({ ...f, effectiveFrom: e.target.value }))}
-            className="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+
           />
-          <input
+          <Input
             type="text"
-            aria-label="Weekly Off Reason"
+            aria-label="Weekly Off Reason" label="Reason (optional)"
             placeholder="Reason (optional)"
             value={rosterForm.reason}
             onChange={(e) => setRosterForm((f) => ({ ...f, reason: e.target.value }))}
-            className="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+
           />
           <Button
             variant="primary"
-            disabled={!rosterForm.staffId || !rosterForm.effectiveFrom}
+            disabled={!rosterForm.staffId || rosterForm.day === '' || !rosterForm.effectiveFrom}
             loading={saveRosterMutation.isPending}
             onClick={() => saveRosterMutation.mutate()}
           >
             Save Weekly Off
           </Button>
         </div>
+        )}
         <div className="overflow-x-auto">
           {rosterQuery.isError ? (
             <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 flex items-center justify-between gap-2">
@@ -164,7 +176,7 @@ export default function WorkforceRosterTrainingTab({ staffList = [] }) {
               <Button size="xs" variant="secondary" onClick={() => rosterQuery.refetch()}>Retry</Button>
             </div>
           ) : null}
-          <table className="w-full text-sm">
+          {rosterQuery.isLoading ? <p role="status" className="text-sm text-slate-500">Loading weekly offs...</p> : !rosterQuery.isError && rosterRows.length === 0 ? <p className="text-sm text-slate-500">No staff-specific weekly offs recorded. Use Set weekly off to add a schedule.</p> : rosterRows.length > 0 && <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-slate-200 text-left text-xs text-slate-500">
                 <th className="py-2 pr-3">Staff</th>
@@ -180,72 +192,76 @@ export default function WorkforceRosterTrainingTab({ staffList = [] }) {
                   <td className="py-2 pr-3">
                     {(r.weekly_off_days || []).map((d) => DAY_LABELS[Number(d)] || d).join(', ')}
                   </td>
-                  <td className="py-2 pr-3 text-xs">{String(r.effective_from || '').slice(0, 10)}</td>
-                  <td className="py-2 text-xs">{r.effective_to ? String(r.effective_to).slice(0, 10) : 'Ongoing'}</td>
+                  <td className="py-2 pr-3 text-xs">{formatIstDateDisplay(r.effective_from)}</td>
+                  <td className="py-2 text-xs">{r.effective_to ? formatIstDateDisplay(r.effective_to) : 'Ongoing'}</td>
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table>}
         </div>
       </Card>
 
       <Card
-        title="Weekly-Off Changes"
-        subtitle="Record date-specific weekly-off swaps with an audit reason."
+        title="One-time weekly off changes"
+        subtitle="Move a scheduled day off to another date without changing the regular weekly schedule."
+        actions={<Button variant="secondary" onClick={() => toggle('sub')} aria-expanded={openForm === 'sub'}>{openForm === 'sub' ? 'Cancel' : 'Move a day off'}</Button>}
       >
-        <div className="grid grid-cols-1 md:grid-cols-5 gap-3 mb-4">
-          <select
-            aria-label="Substitution Staff"
+        {openForm === 'sub' && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-4 rounded-lg border border-slate-200 p-4 items-start">
+          <Select
+            aria-label="Substitution Staff" label="Staff member"
             value={subForm.staffId}
             onChange={(e) => setSubForm((f) => ({ ...f, staffId: e.target.value }))}
-            className="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+
           >
             <option value="">Select staff...</option>
             {staffList.map((s) => (
               <option key={s.dbId || s.id} value={s.dbId || s.id}>{s.name}</option>
             ))}
-          </select>
-          <input
+          </Select>
+          <Input
             type="date"
-            aria-label="Original Off Date"
+            aria-label="Original Off Date" label="Original scheduled day off"
             value={subForm.originalOffDate}
             onChange={(e) => setSubForm((f) => ({ ...f, originalOffDate: e.target.value }))}
-            className="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+
           />
-          <input
+          <Input
             type="date"
-            aria-label="Substitute Off Date"
+            aria-label="Substitute Off Date" label="New day off"
             value={subForm.substituteOffDate}
             onChange={(e) => setSubForm((f) => ({ ...f, substituteOffDate: e.target.value }))}
-            className="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+
           />
-          <input
+          <Input
             type="text"
-            placeholder="Reason"
+            label="Reason for change" placeholder="e.g. Staff requested a swap"
             value={subForm.reason}
             onChange={(e) => setSubForm((f) => ({ ...f, reason: e.target.value }))}
-            className="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+
           />
           <Button
             variant="tonal"
-            disabled={!subForm.staffId || !subForm.originalOffDate || !subForm.substituteOffDate || !subForm.reason}
+            disabled={!subForm.staffId || !subForm.originalOffDate || !subForm.substituteOffDate || !subForm.reason.trim() || subForm.originalOffDate === subForm.substituteOffDate}
             loading={saveSubMutation.isPending}
             onClick={() => saveSubMutation.mutate()}
           >
-            Record Substitution
+            Save one-time change
           </Button>
         </div>
+        )}
         {subsQuery.isError ? (
           <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 flex items-center justify-between gap-2">
             <span>Failed to load weekly-off substitutions: {subsQuery.error?.message || 'Permission or server error'}</span>
             <Button size="xs" variant="secondary" onClick={() => subsQuery.refetch()}>Retry</Button>
           </div>
         ) : null}
+        {subsQuery.isLoading ? <p role="status" className="text-sm text-slate-500">Loading changes...</p> : !subsQuery.isError && subRows.length === 0 ? <p className="text-sm text-slate-500">No one-time changes recorded. Use Move a day off only when a regular off date needs changing.</p> : null}
         {subRows.length > 0 && (
           <div className="space-y-1 text-xs text-slate-600">
             {subRows.map((s) => (
               <div key={s.id} className="flex items-center justify-between py-1 border-b border-slate-100">
-                <span><strong>{s.staff_name}</strong>: {String(s.original_off_date).slice(0, 10)} → {String(s.substitute_off_date).slice(0, 10)}</span>
+                <span><strong>{s.staff_name}</strong>: {formatIstDateDisplay(s.original_off_date)} → {formatIstDateDisplay(s.substitute_off_date)}</span>
                 <span className="text-slate-500">{s.reason} (by {s.authorized_by})</span>
               </div>
             ))}
@@ -254,8 +270,9 @@ export default function WorkforceRosterTrainingTab({ staffList = [] }) {
       </Card>
 
       <Card
-        title="Training Sessions"
-        subtitle="Schedule training days and mark attendance. Training pay policy (D-09) is owned exclusively in Payroll → Compensation."
+        title="Staff training"
+        subtitle="Schedule training and record who attended. Salary treatment is configured in Payroll > Compensation."
+        actions={<Button variant="secondary" onClick={() => toggle('train')} aria-expanded={openForm === 'train'}>{openForm === 'train' ? 'Cancel' : 'Schedule training'}</Button>}
       >
         {trainQuery.isError ? (
           <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 flex items-center justify-between gap-2">
@@ -263,41 +280,44 @@ export default function WorkforceRosterTrainingTab({ staffList = [] }) {
             <Button size="xs" variant="secondary" onClick={() => trainQuery.refetch()}>Retry</Button>
           </div>
         ) : null}
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4">
-          <select
-            aria-label="Training BU"
+        {openForm === 'train' && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-4 rounded-lg border border-slate-200 p-4 items-start">
+          <Select
+            aria-label="Training BU" label="Business unit"
             value={trainForm.businessUnitId}
             onChange={(e) => setTrainForm((f) => ({ ...f, businessUnitId: e.target.value }))}
-            className="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+
           >
-            <option value="">Select BU...</option>
+            <option value="">Select business unit...</option>
             {businessUnits.map((b) => (
               <option key={b.id} value={b.id}>{b.name || b.code}</option>
             ))}
-          </select>
-          <input
+          </Select>
+          <Input
             type="text"
-            placeholder="Session title"
+            label="Training topic" placeholder="e.g. Wash quality training"
             value={trainForm.title}
             onChange={(e) => setTrainForm((f) => ({ ...f, title: e.target.value }))}
-            className="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+
           />
-          <input
+          <Input
             type="date"
-            aria-label="Training Date"
+            aria-label="Training Date" label="Training date"
             value={trainForm.trainingDate}
             onChange={(e) => setTrainForm((f) => ({ ...f, trainingDate: e.target.value }))}
-            className="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+
           />
           <Button
             variant="primary"
-            disabled={!trainForm.businessUnitId || !trainForm.title || !trainForm.trainingDate}
+            disabled={!trainForm.businessUnitId || !trainForm.title.trim() || !trainForm.trainingDate}
             loading={createTrainingMutation.isPending}
             onClick={() => createTrainingMutation.mutate()}
           >
-            Create Session
+            Schedule training
           </Button>
         </div>
+        )}
+        {trainQuery.isLoading ? <p role="status" className="text-sm text-slate-500">Loading training...</p> : !trainQuery.isError && sessions.length === 0 ? <p className="text-sm text-slate-500">No training sessions recorded. Schedule a session when staff training is planned.</p> : null}
         {sessions.length > 0 && (
           <div className="space-y-2 text-xs">
             {sessions.map((ts) => {
@@ -306,36 +326,36 @@ export default function WorkforceRosterTrainingTab({ staffList = [] }) {
                 <div key={ts.id} className="p-3 rounded-lg border border-slate-200 space-y-2">
                   <div className="flex items-center justify-between">
                     <div>
-                      <span className="font-semibold text-slate-800">{ts.title}</span> · {String(ts.training_date).slice(0, 10)}
+                      <span className="font-semibold text-slate-800">{ts.title}</span> · {formatIstDateDisplay(ts.training_date)}
                     </div>
-                    <StatusBadge label={ts.pay_treatment} tone="info" />
+                    <span className="text-slate-500">{ts.attendees?.length || 0} attendance records</span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      aria-label={`Training attendee for ${ts.id}`}
+                    <Select
+                      label="Staff member" aria-label={`Training attendee for ${ts.id}`}
                       value={formState.staffId}
                       onChange={(e) => setAttFormBySession((m) => ({ ...m, [ts.id]: { ...formState, staffId: e.target.value } }))}
-                      className="px-2 py-1 border border-slate-300 rounded bg-white"
+
                     >
                       <option value="">Select staff...</option>
                       {staffList.map((s) => (
                         <option key={s.dbId || s.id} value={s.dbId || s.id}>{s.name}</option>
                       ))}
-                    </select>
-                    <select
-                      aria-label={`Attendance status for ${ts.id}`}
+                    </Select>
+                    <Select
+                      label="Training attendance" aria-label={`Attendance status for ${ts.id}`}
                       value={formState.status}
                       onChange={(e) => setAttFormBySession((m) => ({ ...m, [ts.id]: { ...formState, status: e.target.value } }))}
-                      className="px-2 py-1 border border-slate-300 rounded bg-white"
+
                     >
                       <option value="attended">Attended</option>
                       <option value="absent">Absent</option>
                       <option value="excused">Excused</option>
-                    </select>
+                    </Select>
                     <Button
                       size="xs"
                       variant="tonal"
-                      disabled={!formState.staffId}
+                      disabled={!formState.staffId || markTrainingAttendanceMutation.isPending}
                       onClick={() =>
                         markTrainingAttendanceMutation.mutate({
                           sessionId: ts.id,
