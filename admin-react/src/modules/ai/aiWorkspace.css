@@ -1,0 +1,595 @@
+/* ==========================================================================
+   CWP AI Operations Centre & AI Settings — Scoped Workspace Styles
+   Supports light & dark modes (prefers-color-scheme: dark & [data-theme="dark"]),
+   WCAG AA contrast (>= 4.5:1), responsive 360px-1440px, zero horizontal overflow.
+   ========================================================================== */
+
+.cwp-ai-workspace {
+  --ai-canvas: #f5f6f8;
+  --ai-surface: #ffffff;
+  --ai-surface-elevated: #f8fafc;
+  --ai-surface-interactive: #eff5ff;
+  --ai-surface-interactive-hover: #e2edff;
+  --ai-border: #dce2e9;
+  --ai-border-strong: #cbd5e1;
+  --ai-text: #0f172a;
+  --ai-text-secondary: #334155;
+  --ai-text-muted: #475569;
+  --ai-accent: #1d4ed8;
+  --ai-accent-ink: #ffffff;
+  color: var(--ai-text);
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+.cwp-ai-workspace * {
+  min-width: 0;
+}
+
+.cwp-ai-wrap-text {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* Workspace Group Switcher (AI Operations Centre vs AI Settings) */
+.cwp-ai-group-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.625rem;
+  padding: 0.5rem 0.75rem;
+  background: var(--ai-surface);
+  border: 1px solid var(--ai-border);
+  border-radius: var(--cwp-d-card-radius, 0.5rem);
+  box-shadow: var(--cwp-elevation-1);
+}
+
+.cwp-ai-group-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.1875rem;
+  border-radius: 0.5rem;
+  background: var(--ai-surface-elevated);
+  border: 1px solid var(--ai-border);
+}
+
+.cwp-ai-group-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.375rem 0.75rem;
+  min-height: 2rem;
+  border-radius: 0.375rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--ai-text-secondary);
+  border: 1px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.cwp-ai-group-btn:hover {
+  color: var(--ai-text);
+  background: rgba(148, 163, 184, 0.12);
+}
+
+.cwp-ai-group-btn[aria-pressed="true"] {
+  background: var(--ai-surface-interactive);
+  color: #1e4da1;
+  border-color: #adc5eb;
+}
+
+.cwp-ai-group-btn:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
+/* Clickable KPI Tile Wrapper */
+.cwp-ai-kpi-btn {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  border-radius: var(--cwp-d-card-radius, 0.5rem);
+  cursor: pointer;
+  transition: transform 140ms ease;
+}
+
+.cwp-ai-kpi-btn:hover .cwp-surface {
+  border-color: #93c5fd;
+  background: var(--ai-surface-interactive);
+}
+
+.cwp-ai-kpi-btn:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
+/* Disclosure (<details>) styling */
+.cwp-ai-details {
+  border: 1px solid var(--ai-border);
+  border-radius: var(--cwp-d-card-radius, 0.5rem);
+  background: var(--ai-surface);
+  overflow: hidden;
+}
+
+.cwp-ai-details > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.625rem 0.875rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--ai-text);
+  background: var(--ai-surface-elevated);
+  cursor: pointer;
+  user-select: none;
+}
+
+.cwp-ai-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.cwp-ai-details > summary:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: -2px;
+}
+
+.cwp-ai-details[open] > summary {
+  border-bottom: 1px solid var(--ai-border);
+}
+
+.cwp-ai-details-body {
+  padding: 0.75rem 0.875rem;
+}
+
+/* Mobile ergonomics (< 640px) */
+@media (max-width: 639px) {
+  .cwp-ai-group-bar {
+    padding: 0.5rem;
+  }
+  .cwp-ai-group-pills {
+    width: 100%;
+  }
+  .cwp-ai-group-btn {
+    flex: 1 1 auto;
+    justify-content: center;
+    min-height: 2.5rem;
+  }
+  .cwp-ai-workspace .cwp-section-tabs [role="tab"] {
+    min-height: 2.5rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cwp-ai-kpi-btn,
+  .cwp-ai-group-btn {
+    transition: none;
+  }
+}
+
+/* ==========================================================================
+   Dark Mode Support (System prefers-color-scheme: dark OR [data-theme="dark"])
+   Opaque dark surface (#0b1220) + high-contrast overrides for shared UI kit
+   ========================================================================== */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):has(.cwp-ai-workspace) {
+    color-scheme: dark;
+    --cwp-canvas: #0b1220;
+    --cwp-section: #111a2e;
+    --cwp-surface: #0f172a;
+    --cwp-border: #26354d;
+    --cwp-control-border: #3b4f6e;
+    --cwp-interactive: #172554;
+    --cwp-interactive-hover: #1e3a8a;
+    --cwp-interactive-ink: #93c5fd;
+    --cwp-interactive-border: #2563eb;
+    --md-sys-color-surface: #0f172a;
+    --md-sys-color-surface-container: #111a2e;
+    --md-sys-color-on-surface: #f1f5f9;
+    --md-sys-color-on-surface-variant: #cbd5e1;
+    --md-sys-color-outline: #334155;
+  }
+
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace),
+  :root:not([data-theme="light"]) .cwp-admin-shell:has(.cwp-ai-workspace),
+  :root:not([data-theme="light"]) .cwp-main-content:has(.cwp-ai-workspace) {
+    background-color: #0b1220 !important;
+    color: #f1f5f9 !important;
+  }
+
+  :root:not([data-theme="light"]) .cwp-admin-shell:has(.cwp-ai-workspace) > div > header {
+    background-color: rgba(15, 23, 42, 0.96) !important;
+    border-color: #26354d !important;
+    color: #f1f5f9 !important;
+  }
+
+  :root:not([data-theme="light"]) .cwp-admin-shell:has(.cwp-ai-workspace) > div > header .text-slate-900,
+  :root:not([data-theme="light"]) .cwp-admin-shell:has(.cwp-ai-workspace) > div > header .text-slate-800,
+  :root:not([data-theme="light"]) .cwp-main-content:has(.cwp-ai-workspace) > div:first-child h1 {
+    color: #f8fafc !important;
+  }
+
+  :root:not([data-theme="light"]) .cwp-admin-shell:has(.cwp-ai-workspace) > div > header .text-slate-500,
+  :root:not([data-theme="light"]) .cwp-main-content:has(.cwp-ai-workspace) > div:first-child p {
+    color: #cbd5e1 !important;
+  }
+
+  :root:not([data-theme="light"]) .cwp-ai-workspace {
+    color-scheme: dark;
+    --ai-canvas: #0b1220;
+    --ai-surface: #0f172a;
+    --ai-surface-elevated: #162033;
+    --ai-surface-interactive: #172554;
+    --ai-surface-interactive-hover: #1e3a8a;
+    --ai-border: #26354d;
+    --ai-border-strong: #3b4f6e;
+    --ai-text: #f1f5f9;
+    --ai-text-secondary: #e2e8f0;
+    --ai-text-muted: #cbd5e1;
+    --ai-accent: #38bdf8;
+    --ai-accent-ink: #082f49;
+    background-color: #0b1220;
+    color: #f1f5f9;
+    border-radius: 0.5rem;
+  }
+
+  :root:not([data-theme="light"]) .cwp-ai-workspace .cwp-surface,
+  :root:not([data-theme="light"]) .cwp-ai-workspace .bg-white,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog.cwp-dialog-sheet,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog.cwp-drawer-sheet,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog.cwp-dialog-sheet .bg-white,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog.cwp-drawer-sheet .bg-white {
+    background-color: #0f172a !important;
+    color: #f1f5f9 !important;
+    border-color: #26354d !important;
+  }
+
+  :root:not([data-theme="light"]) .cwp-ai-workspace .cwp-section-header,
+  :root:not([data-theme="light"]) .cwp-ai-workspace .bg-slate-50,
+  :root:not([data-theme="light"]) .cwp-ai-workspace .bg-slate-100,
+  :root:not([data-theme="light"]) .cwp-ai-workspace .cwp-data-table thead tr,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog.cwp-dialog-sheet .bg-slate-50,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog.cwp-drawer-sheet .bg-slate-50,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog.cwp-dialog-sheet > div.cwp-safe-bottom,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog.cwp-drawer-sheet > div.cwp-safe-bottom {
+    background-color: #162033 !important;
+    color: #e2e8f0 !important;
+    border-color: #26354d !important;
+  }
+
+  :root:not([data-theme="light"]) .cwp-ai-workspace .cwp-data-table tbody tr:nth-child(even):not([data-selected="true"]) {
+    background-color: #111c30 !important;
+  }
+
+  :root:not([data-theme="light"]) .cwp-ai-workspace .cwp-data-table tbody tr:hover,
+  :root:not([data-theme="light"]) .cwp-ai-workspace .cwp-mobile-card:hover {
+    background-color: #1b2a44 !important;
+  }
+
+  :root:not([data-theme="light"]) .cwp-ai-workspace .cwp-mobile-card {
+    background-color: #0f172a !important;
+    border-color: #26354d !important;
+  }
+
+  :root:not([data-theme="light"]) .cwp-ai-workspace .text-slate-900,
+  :root:not([data-theme="light"]) .cwp-ai-workspace .text-slate-800,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog.cwp-dialog-sheet .text-slate-900,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog.cwp-dialog-sheet .text-slate-800,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog.cwp-drawer-sheet .text-slate-900,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog.cwp-drawer-sheet .text-slate-800 {
+    color: #f8fafc !important;
+  }
+
+  :root:not([data-theme="light"]) .cwp-ai-workspace .text-slate-700,
+  :root:not([data-theme="light"]) .cwp-ai-workspace .text-slate-600,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog.cwp-dialog-sheet .text-slate-700,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog.cwp-dialog-sheet .text-slate-600,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog.cwp-drawer-sheet .text-slate-700,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog.cwp-drawer-sheet .text-slate-600 {
+    color: #e2e8f0 !important;
+  }
+
+  :root:not([data-theme="light"]) .cwp-ai-workspace .text-slate-500,
+  :root:not([data-theme="light"]) .cwp-ai-workspace .text-slate-400,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog.cwp-dialog-sheet .text-slate-500,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog.cwp-dialog-sheet .text-slate-400,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog.cwp-drawer-sheet .text-slate-500,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog.cwp-drawer-sheet .text-slate-400 {
+    color: #cbd5e1 !important;
+  }
+
+  :root:not([data-theme="light"]) .cwp-ai-workspace .border-slate-100,
+  :root:not([data-theme="light"]) .cwp-ai-workspace .border-slate-200,
+  :root:not([data-theme="light"]) .cwp-ai-workspace .border-slate-300,
+  :root:not([data-theme="light"]) .cwp-ai-workspace .divide-slate-100 > :not(:last-child),
+  :root:not([data-theme="light"]) .cwp-ai-workspace .divide-slate-200 > :not(:last-child),
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog.cwp-dialog-sheet .border-slate-200,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog.cwp-drawer-sheet .border-slate-200 {
+    border-color: #26354d !important;
+  }
+
+  :root:not([data-theme="light"]) .cwp-ai-workspace .cwp-field,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog.cwp-dialog-sheet .cwp-field,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog.cwp-drawer-sheet .cwp-field {
+    background-color: #09101d !important;
+    color: #f8fafc !important;
+    border-color: #3b4f6e !important;
+  }
+
+  :root:not([data-theme="light"]) .cwp-ai-workspace .cwp-field::placeholder,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog .cwp-field::placeholder {
+    color: #94a3b8 !important;
+  }
+
+  :root:not([data-theme="light"]) .cwp-ai-workspace .cwp-section-tabs {
+    background-color: #0f172a !important;
+    border-color: #26354d !important;
+  }
+
+  :root:not([data-theme="light"]) .cwp-ai-workspace .cwp-section-tabs [role="tab"] {
+    color: #cbd5e1 !important;
+  }
+
+  :root:not([data-theme="light"]) .cwp-ai-workspace .cwp-section-tabs [aria-selected="true"] {
+    background-color: #172554 !important;
+    border-color: #3b82f6 !important;
+    color: #93c5fd !important;
+  }
+
+  :root:not([data-theme="light"]) .cwp-ai-workspace .cwp-section-tabs [aria-selected="true"] span.rounded {
+    background-color: #1e3a8a !important;
+    color: #e0f2fe !important;
+  }
+
+  :root:not([data-theme="light"]) .cwp-ai-workspace .cwp-action:is([data-cwp-variant="secondary"], [data-cwp-variant="outline"], [data-cwp-variant="tonal"], [data-cwp-variant="ghost"]),
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog .cwp-action:is([data-cwp-variant="secondary"], [data-cwp-variant="outline"], [data-cwp-variant="tonal"], [data-cwp-variant="ghost"]) {
+    background-color: #162033 !important;
+    color: #e2e8f0 !important;
+    border-color: #3b4f6e !important;
+  }
+
+  :root:not([data-theme="light"]) .cwp-ai-workspace .cwp-action:is([data-cwp-variant="secondary"], [data-cwp-variant="outline"], [data-cwp-variant="tonal"], [data-cwp-variant="ghost"]):hover:not(:disabled),
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog .cwp-action:is([data-cwp-variant="secondary"], [data-cwp-variant="outline"], [data-cwp-variant="tonal"], [data-cwp-variant="ghost"]):hover:not(:disabled) {
+    background-color: #1e2d47 !important;
+    color: #ffffff !important;
+  }
+
+  :root:not([data-theme="light"]) .cwp-ai-workspace .cwp-action[data-cwp-variant="dangerOutline"],
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog .cwp-action[data-cwp-variant="dangerOutline"] {
+    background-color: #3b0d17 !important;
+    color: #fda4af !important;
+    border-color: #9f1239 !important;
+  }
+
+  :root:not([data-theme="light"]) .cwp-ai-workspace .cwp-group-btn[aria-pressed="true"],
+  :root:not([data-theme="light"]) .cwp-ai-workspace .cwp-ai-group-btn[aria-pressed="true"] {
+    background-color: #172554 !important;
+    color: #93c5fd !important;
+    border-color: #3b82f6 !important;
+  }
+
+  :root:not([data-theme="light"]) .cwp-ai-workspace .cwp-kpi-btn:hover .cwp-surface,
+  :root:not([data-theme="light"]) .cwp-ai-workspace .cwp-ai-kpi-btn:hover .cwp-surface {
+    background-color: #162033 !important;
+    border-color: #38bdf8 !important;
+  }
+
+  /* Semantic StatusBadges & Alert surfaces in Dark Mode (WCAG AA >= 4.5:1) */
+  :root:not([data-theme="light"]) .cwp-ai-workspace .bg-emerald-50,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog .bg-emerald-50 {
+    background-color: #064e3b !important;
+    color: #d1fae5 !important;
+    border-color: #059669 !important;
+  }
+  :root:not([data-theme="light"]) .cwp-ai-workspace .text-emerald-800,
+  :root:not([data-theme="light"]) .cwp-ai-workspace .text-emerald-700,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog .text-emerald-800,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog .text-emerald-700 {
+    color: #a7f3d0 !important;
+  }
+
+  :root:not([data-theme="light"]) .cwp-ai-workspace .bg-amber-50,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog .bg-amber-50 {
+    background-color: #451a03 !important;
+    color: #fef3c7 !important;
+    border-color: #d97706 !important;
+  }
+  :root:not([data-theme="light"]) .cwp-ai-workspace .text-amber-800,
+  :root:not([data-theme="light"]) .cwp-ai-workspace .text-amber-900,
+  :root:not([data-theme="light"]) .cwp-ai-workspace .text-amber-950,
+  :root:not([data-theme="light"]) .cwp-ai-workspace .text-amber-700,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog .text-amber-800,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog .text-amber-900 {
+    color: #fde68a !important;
+  }
+
+  :root:not([data-theme="light"]) .cwp-ai-workspace .bg-rose-50,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog .bg-rose-50 {
+    background-color: #4c0519 !important;
+    color: #ffe4e6 !important;
+    border-color: #e11d48 !important;
+  }
+  :root:not([data-theme="light"]) .cwp-ai-workspace .text-rose-800,
+  :root:not([data-theme="light"]) .cwp-ai-workspace .text-rose-700,
+  :root:not([data-theme="light"]) .cwp-ai-workspace .text-rose-600,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog .text-rose-800,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog .text-rose-700 {
+    color: #fecdd3 !important;
+  }
+
+  :root:not([data-theme="light"]) .cwp-ai-workspace .bg-sky-50,
+  :root:not([data-theme="light"]) .cwp-ai-workspace .bg-blue-50,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog .bg-sky-50,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog .bg-blue-50 {
+    background-color: #0c4a6e !important;
+    color: #e0f2fe !important;
+    border-color: #0284c7 !important;
+  }
+  :root:not([data-theme="light"]) .cwp-ai-workspace .text-sky-800,
+  :root:not([data-theme="light"]) .cwp-ai-workspace .text-blue-700,
+  :root:not([data-theme="light"]) .cwp-ai-workspace .text-cyan-700,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog .text-sky-800,
+  :root:not([data-theme="light"]) body:has(.cwp-ai-workspace) dialog .text-blue-700 {
+    color: #bae6fd !important;
+  }
+}
+
+/* Explicit [data-theme="dark"] mirror for manual/test theme switching */
+:root[data-theme="dark"]:has(.cwp-ai-workspace) {
+  color-scheme: dark;
+  --cwp-canvas: #0b1220;
+  --cwp-section: #111a2e;
+  --cwp-surface: #0f172a;
+  --cwp-border: #26354d;
+  --cwp-control-border: #3b4f6e;
+  --cwp-interactive: #172554;
+  --cwp-interactive-hover: #1e3a8a;
+  --cwp-interactive-ink: #93c5fd;
+  --cwp-interactive-border: #2563eb;
+}
+
+:root[data-theme="dark"] body:has(.cwp-ai-workspace),
+:root[data-theme="dark"] .cwp-admin-shell:has(.cwp-ai-workspace),
+:root[data-theme="dark"] .cwp-main-content:has(.cwp-ai-workspace) {
+  background-color: #0b1220 !important;
+  color: #f1f5f9 !important;
+}
+
+:root[data-theme="dark"] .cwp-ai-workspace {
+  color-scheme: dark;
+  --ai-canvas: #0b1220;
+  --ai-surface: #0f172a;
+  --ai-surface-elevated: #162033;
+  --ai-surface-interactive: #172554;
+  --ai-surface-interactive-hover: #1e3a8a;
+  --ai-border: #26354d;
+  --ai-border-strong: #3b4f6e;
+  --ai-text: #f1f5f9;
+  --ai-text-secondary: #e2e8f0;
+  --ai-text-muted: #cbd5e1;
+  background-color: #0b1220;
+  color: #f1f5f9;
+  border-radius: 0.5rem;
+}
+
+:root[data-theme="dark"] .cwp-ai-workspace .cwp-surface,
+:root[data-theme="dark"] .cwp-ai-workspace .bg-white,
+:root[data-theme="dark"] body:has(.cwp-ai-workspace) dialog.cwp-dialog-sheet,
+:root[data-theme="dark"] body:has(.cwp-ai-workspace) dialog.cwp-drawer-sheet {
+  background-color: #0f172a !important;
+  color: #f1f5f9 !important;
+  border-color: #26354d !important;
+}
+
+:root[data-theme="dark"] .cwp-ai-workspace .cwp-section-header,
+:root[data-theme="dark"] .cwp-ai-workspace .bg-slate-50,
+:root[data-theme="dark"] .cwp-ai-workspace .bg-slate-100,
+:root[data-theme="dark"] .cwp-ai-workspace .cwp-data-table thead tr {
+  background-color: #162033 !important;
+  color: #e2e8f0 !important;
+  border-color: #26354d !important;
+}
+
+:root[data-theme="dark"] .cwp-ai-workspace .text-slate-900,
+:root[data-theme="dark"] .cwp-ai-workspace .text-slate-800,
+:root[data-theme="dark"] body:has(.cwp-ai-workspace) dialog .text-slate-900,
+:root[data-theme="dark"] body:has(.cwp-ai-workspace) dialog .text-slate-800 {
+  color: #f8fafc !important;
+}
+
+:root[data-theme="dark"] .cwp-ai-workspace .text-slate-700,
+:root[data-theme="dark"] .cwp-ai-workspace .text-slate-600,
+:root[data-theme="dark"] .cwp-ai-workspace .text-slate-500,
+:root[data-theme="dark"] .cwp-ai-workspace .text-slate-400,
+:root[data-theme="dark"] body:has(.cwp-ai-workspace) dialog .text-slate-700,
+:root[data-theme="dark"] body:has(.cwp-ai-workspace) dialog .text-slate-500 {
+  color: #cbd5e1 !important;
+}
+
+:root[data-theme="dark"] .cwp-ai-workspace .border-slate-100,
+:root[data-theme="dark"] .cwp-ai-workspace .border-slate-200,
+:root[data-theme="dark"] .cwp-ai-workspace .border-slate-300 {
+  border-color: #26354d !important;
+}
+
+:root[data-theme="dark"] .cwp-ai-workspace .cwp-field,
+:root[data-theme="dark"] body:has(.cwp-ai-workspace) dialog .cwp-field {
+  background-color: #09101d !important;
+  color: #f8fafc !important;
+  border-color: #3b4f6e !important;
+}
+
+:root[data-theme="dark"] .cwp-ai-workspace .cwp-section-tabs {
+  background-color: #0f172a !important;
+  border-color: #26354d !important;
+}
+
+:root[data-theme="dark"] .cwp-ai-workspace .cwp-section-tabs [role="tab"] {
+  color: #cbd5e1 !important;
+}
+
+:root[data-theme="dark"] .cwp-ai-workspace .cwp-section-tabs [aria-selected="true"] {
+  background-color: #172554 !important;
+  border-color: #3b82f6 !important;
+  color: #93c5fd !important;
+}
+
+:root[data-theme="dark"] .cwp-ai-workspace .cwp-action:is([data-cwp-variant="secondary"], [data-cwp-variant="outline"], [data-cwp-variant="tonal"], [data-cwp-variant="ghost"]),
+:root[data-theme="dark"] body:has(.cwp-ai-workspace) dialog .cwp-action:is([data-cwp-variant="secondary"], [data-cwp-variant="outline"], [data-cwp-variant="tonal"], [data-cwp-variant="ghost"]) {
+  background-color: #162033 !important;
+  color: #e2e8f0 !important;
+  border-color: #3b4f6e !important;
+}
+
+:root[data-theme="dark"] .cwp-ai-workspace .cwp-action[data-cwp-variant="dangerOutline"],
+:root[data-theme="dark"] body:has(.cwp-ai-workspace) dialog .cwp-action[data-cwp-variant="dangerOutline"] {
+  background-color: #3b0d17 !important;
+  color: #fda4af !important;
+  border-color: #9f1239 !important;
+}
+
+:root[data-theme="dark"] .cwp-ai-workspace .cwp-ai-group-btn[aria-pressed="true"] {
+  background-color: #172554 !important;
+  color: #93c5fd !important;
+  border-color: #3b82f6 !important;
+}
+
+:root[data-theme="dark"] .cwp-ai-workspace .bg-emerald-50,
+:root[data-theme="dark"] body:has(.cwp-ai-workspace) dialog .bg-emerald-50 {
+  background-color: #064e3b !important;
+  color: #d1fae5 !important;
+  border-color: #059669 !important;
+}
+
+:root[data-theme="dark"] .cwp-ai-workspace .bg-amber-50,
+:root[data-theme="dark"] body:has(.cwp-ai-workspace) dialog .bg-amber-50 {
+  background-color: #451a03 !important;
+  color: #fef3c7 !important;
+  border-color: #d97706 !important;
+}
+
+:root[data-theme="dark"] .cwp-ai-workspace .bg-rose-50,
+:root[data-theme="dark"] body:has(.cwp-ai-workspace) dialog .bg-rose-50 {
+  background-color: #4c0519 !important;
+  color: #ffe4e6 !important;
+  border-color: #e11d48 !important;
+}
+
+:root[data-theme="dark"] .cwp-ai-workspace .bg-sky-50,
+:root[data-theme="dark"] .cwp-ai-workspace .bg-blue-50,
+:root[data-theme="dark"] body:has(.cwp-ai-workspace) dialog .bg-sky-50,
+:root[data-theme="dark"] body:has(.cwp-ai-workspace) dialog .bg-blue-50 {
+  background-color: #0c4a6e !important;
+  color: #e0f2fe !important;
+  border-color: #0284c7 !important;
+}

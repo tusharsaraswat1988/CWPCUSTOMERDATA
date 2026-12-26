@@ -283,7 +283,7 @@ export const ROUTE_REGISTRY = [
     path: '/ai-intelligence',
     group: 'System Administration',
     title: 'AI & Product Intelligence',
-    subtitle: 'AI activity, connected agents and missing business capabilities',
+    subtitle: 'AI Operations Centre, approvals, ChatGPT connections, capabilities & owner security',
     icon: 'smart_toy',
     permission: 'admin.users.manage',
     component: AiProductIntelligencePage,

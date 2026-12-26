@@ -2406,8 +2406,19 @@ async function handleHttpRequest(req, res) {
   // =========================================================================
   // MODULAR /api/v1/* ROUTER (Phase 2 — Package A)
   // =========================================================================
-  if (pathname === '/.well-known/oauth-protected-resource/api/v1/ai-gateway/mcp') {
-    return require('./services/aiOAuthDiscovery').handleDiscovery(req,res);
+  if (pathname === '/.well-known/oauth-protected-resource' || pathname === '/.well-known/oauth-protected-resource/api/v1/ai-gateway/mcp') {
+    return require('./services/aiOAuthDiscovery').handleDiscovery(req, res);
+  }
+  if (pathname === '/.well-known/oauth-authorization-server') {
+    return require('./services/aiOAuthDiscovery').handleAuthorizationServerMetadata(req, res);
+  }
+  if (pathname.startsWith('/api/v1/ai-oauth/')) {
+    return require('./routes/v1/aiOAuthRouter').handleOAuthRoute(req, res, parsedUrl, {
+      db: require('./db'),
+      resolveAdminSession,
+      resolveStaffSession,
+      repos
+    });
   }
   if (pathname === '/api/v1/ai-gateway/mcp') {
     return require('./routes/v1/aiMcpGateway').handleMcp(req,res,require('./db'));

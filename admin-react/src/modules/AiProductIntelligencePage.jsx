@@ -1,146 +1,218 @@
-import React, { useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { restRequest, formatIstDateTime } from '../lib/apiClient';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import {
+  AppIcon,
+  Button,
+  ErrorBoundary,
+  Tabs,
+} from '../components/ui';
+import {
+  asArray,
+  asObject,
+  readAiUrlState,
+  useAiQuery,
+  writeAiUrlState,
+} from './ai/aiHelpers';
+import { AiOverviewPanel } from './ai/AiOverviewPanel';
+import { AiApprovalsPanel } from './ai/AiApprovalsPanel';
+import { AiActivityPanel } from './ai/AiActivityPanel';
+import { AiFeatureRequestsPanel } from './ai/AiFeatureRequestsPanel';
+import { AiConnectionsPanel } from './ai/AiConnectionsPanel';
+import { AiCapabilitiesPanel } from './ai/AiCapabilitiesPanel';
+import { AiOwnerSecurityPanel } from './ai/AiOwnerSecurityPanel';
+import './ai/aiWorkspace.css';
 
-const sections = [
-  ['overview','Overview','Business control centre'],
-  ['activity','AI Activity','Review recorded actions and recovery status'],
-  ['approvals','Approval Requests','Review requests awaiting your permission'],
-  ['requirements','Missing Features','Review requested business improvements'],
-  ['agents','AI Connections','See which AI providers can access CWP'],
-  ['capabilities','Available Actions','See what AI is allowed to do'],
-  ['security','Owner Security','Protect access, passkeys and recovery'],
+const OPERATIONS_TABS = [
+  { id: 'overview', label: 'Overview', icon: 'dashboard' },
+  { id: 'approvals', label: 'Approvals', icon: 'assignment_turned_in' },
+  { id: 'activity', label: 'Activity', icon: 'history' },
+  { id: 'requirements', label: 'Feature Requests', icon: 'assignment' },
 ];
-const lists = {activity:['activities','/activity?limit=100','status'],requirements:['requirements','/requirements?limit=100','status'],agents:['agents','/agents','status'],capabilities:['capabilities','/capabilities','lifecycle']};
-const card='rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-900';
-const muted='text-slate-600 dark:text-slate-400';
-const button='rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm font-medium hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-cyan-500 disabled:opacity-50 dark:border-slate-600 dark:bg-slate-800 dark:hover:bg-slate-700';
-const field='w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-600 dark:bg-slate-950';
-const human=v=>String(v??'Not recorded').replaceAll('_',' ').replace(/^./,x=>x.toUpperCase());
-const date=v=>v?formatIstDateTime(v):'Not recorded';
-function useLive(key,path,enabled=true){return useQuery({queryKey:['cwp-ai-governance',key],queryFn:()=>restRequest('/api/v1/ai'+path),enabled,retry:false,refetchInterval:60000});}
-function State({query,children}){return query.isPending?<div className={card+' p-5'} role="status">Loading live records...</div>:query.isError?<div className={card+' p-5 space-y-2'} role="alert"><p className="font-semibold">Live records unavailable</p><p className={'text-sm '+muted}>{query.error?.code==='AI_SCHEMA_PENDING'?'Database setup is pending.':'Unable to confirm the current cloud state.'}</p><button className={button} onClick={()=>query.refetch()}>Retry</button></div>:children;}
-function Detail({label,value}){return value!==null&&value!==undefined&&value!==''?<div className="min-w-0"><dt className={'text-xs font-medium '+muted}>{label}</dt><dd className="mt-1 whitespace-pre-wrap break-words text-sm">{value}</dd></div>:null;}
-function Events({id}){const q=useLive('events:'+id,'/activity/'+encodeURIComponent(id)+'/events');return <State query={q}><ol className="space-y-3 border-l-2 border-slate-300 pl-4 dark:border-slate-600">{(q.data?.events||[]).map(e=><li key={e.id}><p className="text-sm font-medium break-words">{e.business_description}</p><p className={'text-xs '+muted}>{human(e.event_kind)} · {date(e.recorded_at)}</p></li>)}</ol>{!q.data?.events?.length&&<p className={'text-sm '+muted}>No detailed events recorded.</p>}</State>;}
-function MissingFeatureCapture(){
- const units=useLive('business-units-for-gaps','/business-preview/customer-records');
- const client=useQueryClient();
- const [unit,setUnit]=useState(''),[capability,setCapability]=useState(''),[description,setDescription]=useState('');
- const save=useMutation({mutationFn:()=>restRequest('/api/v1/ai/requirements/record',{method:'POST',body:{businessUnitId:unit,capability,description}}),onSuccess:()=>{setDescription('');client.invalidateQueries({queryKey:['cwp-ai-governance']});}});
- const types=[['crm.leads.create','Create lead'],['crm.customers.read','Find customer details'],['ops.staff.assign','Assign cleaning to staff'],['finance.dues.view','Check customer dues'],['finance.payment.record','Record customer payment'],['other','Other AI request']];
- return <section className={card+' p-4 space-y-3'}><h3 className="font-semibold">Record a requested AI feature</h3><p className={'text-sm '+muted}>Capture real business requests that cannot be completed through the AI connector yet. Repeated requests are grouped, while their incidents are retained.</p><State query={units}><label className="block text-sm">Business unit<select className={field+' mt-1'} value={unit} onChange={e=>setUnit(e.target.value)}><option value="">Choose business unit</option>{(units.data?.rows||[]).map(x=><option key={x.business_unit_id} value={x.business_unit_id}>{x.business_unit}</option>)}</select></label></State><label className="block text-sm">Requested action<select className={field+' mt-1'} value={capability} onChange={e=>setCapability(e.target.value)}><option value="">Choose business action</option>{types.map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label><label className="block text-sm">What should AI do?<textarea className={field+' mt-1 min-h-24'} value={description} maxLength={500} onChange={e=>setDescription(e.target.value)} placeholder="For example: Add a lead with their mobile number and preferred service, after checking duplicates."/></label><button className={button} disabled={!unit||!capability||description.trim().length<12||save.isPending} onClick={()=>save.mutate()}>{save.isPending?'Recording...':'Record feature request'}</button>{save.isSuccess&&<p role="status" className="text-sm">Feature request recorded in the business requirements log.</p>}{save.isError&&<p role="alert" className="text-sm text-rose-600">Unable to record this request.</p>}</section>;
+
+const SETTINGS_TABS = [
+  { id: 'agents', label: 'Connections', icon: 'extension' },
+  { id: 'capabilities', label: 'Capabilities & Permissions', icon: 'tune' },
+  { id: 'security', label: 'Owner Security', icon: 'shield' },
+];
+
+const SETTINGS_TAB_IDS = new Set(SETTINGS_TABS.map((t) => t.id));
+
+function AiWorkspaceContent() {
+  const queryClient = useQueryClient();
+  const initialUrl = useMemo(() => readAiUrlState(), []);
+
+  const [activeTab, setActiveTab] = useState(initialUrl.tab);
+  const [approvalStatusFilter, setApprovalStatusFilter] = useState(initialUrl.status || 'all');
+  const [oauthAuthorizeMode, setOauthAuthorizeMode] = useState(initialUrl.oauthAuthorize);
+
+  const securityQuery = useAiQuery('security', '/security');
+  const overviewQuery = useAiQuery('overview', '/overview');
+
+  const security = asObject(securityQuery.data);
+  const overview = asObject(overviewQuery.data);
+
+  const pendingApprovalsBadge = useMemo(() => {
+    const counts = asArray(overview.operationCounts);
+    const pending = counts
+      .filter((x) => ['pending_approval', 'approved'].includes(x?.status))
+      .reduce((sum, x) => sum + Number(x?.count || 0), 0);
+    return pending > 0 ? pending : null;
+  }, [overview.operationCounts]);
+
+  const openRequirementsBadge = useMemo(() => {
+    const counts = asArray(overview.requirementCounts);
+    const open = counts
+      .filter((x) => !['verified_resolved', 'rejected'].includes(String(x?.status || '').toLowerCase()))
+      .reduce((sum, x) => sum + Number(x?.count || 0), 0);
+    return open > 0 ? open : null;
+  }, [overview.requirementCounts]);
+
+  const navigateToTab = useCallback((nextTab, opts = {}) => {
+    const nextStatus = opts.status !== undefined ? opts.status : nextTab === 'approvals' ? 'all' : undefined;
+    setActiveTab(nextTab);
+    if (nextTab === 'approvals' && nextStatus !== undefined) {
+      setApprovalStatusFilter(nextStatus);
+    }
+    if (nextTab !== 'agents') {
+      setOauthAuthorizeMode(false);
+    }
+    writeAiUrlState({
+      tab: nextTab,
+      status: nextTab === 'approvals' ? nextStatus : '',
+    });
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const next = readAiUrlState();
+      setActiveTab(next.tab);
+      setApprovalStatusFilter(next.status || 'all');
+      setOauthAuthorizeMode(next.oauthAuthorize);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const isSettingsGroup = SETTINGS_TAB_IDS.has(activeTab);
+
+  const operationsTabsWithBadges = useMemo(
+    () =>
+      OPERATIONS_TABS.map((t) => {
+        if (t.id === 'approvals' && pendingApprovalsBadge !== null) {
+          return { ...t, badge: pendingApprovalsBadge };
+        }
+        if (t.id === 'requirements' && openRequirementsBadge !== null) {
+          return { ...t, badge: openRequirementsBadge };
+        }
+        return t;
+      }),
+    [pendingApprovalsBadge, openRequirementsBadge]
+  );
+
+  const activeGroupTabs = isSettingsGroup ? SETTINGS_TABS : operationsTabsWithBadges;
+
+  return (
+    <div className="cwp-ai-workspace min-w-0 space-y-3 pb-8">
+      {/* Workspace Group Switcher & Refresh (Single header owned by AdminShell) */}
+      <div className="cwp-ai-group-bar">
+        <div className="cwp-ai-group-pills" role="group" aria-label="AI Workspace">
+          <button
+            type="button"
+            className="cwp-ai-group-btn"
+            aria-pressed={!isSettingsGroup}
+            onClick={() => navigateToTab(isSettingsGroup ? 'overview' : activeTab)}
+          >
+            <AppIcon name="dashboard" size={15} />
+            <span>AI Operations Centre</span>
+          </button>
+          <button
+            type="button"
+            className="cwp-ai-group-btn"
+            aria-pressed={isSettingsGroup}
+            onClick={() => navigateToTab(isSettingsGroup ? activeTab : 'agents')}
+          >
+            <AppIcon name="tune" size={15} />
+            <span>AI Settings</span>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant="secondary"
+            icon="refresh"
+            onClick={() => queryClient.invalidateQueries({ queryKey: ['cwp-ai-governance'] })}
+          >
+            Refresh
+          </Button>
+        </div>
+      </div>
+
+      {/* Section Sub-Navigation Tabs */}
+      <Tabs
+        tabs={activeGroupTabs}
+        activeId={activeTab}
+        onChange={(tabId) => navigateToTab(tabId)}
+        ariaLabel={isSettingsGroup ? 'AI Settings sections' : 'AI Operations Centre sections'}
+      />
+
+      {/* Global Lockdown Banner inside AI Operations Centre */}
+      {!isSettingsGroup && security.locked === true && (
+        <div
+          role="alert"
+          className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2"
+        >
+          <span className="inline-flex items-center gap-2 font-medium">
+            <AppIcon name="lock" size={16} />
+            <span>Emergency protection is active. External AI reads, proposals, and CRM executions are blocked.</span>
+          </span>
+          <Button size="xs" variant="dangerOutline" icon="shield" onClick={() => navigateToTab('security')}>
+            Review Owner Security
+          </Button>
+        </div>
+      )}
+
+      {/* Active Screen */}
+      <div className="min-w-0">
+        {activeTab === 'overview' && <AiOverviewPanel onNavigate={navigateToTab} />}
+        {activeTab === 'approvals' && (
+          <AiApprovalsPanel
+            initialStatus={approvalStatusFilter}
+            onStatusChange={(nextStatus) => {
+              setApprovalStatusFilter(nextStatus);
+              writeAiUrlState({ tab: 'approvals', status: nextStatus });
+            }}
+          />
+        )}
+        {activeTab === 'activity' && <AiActivityPanel />}
+        {activeTab === 'requirements' && (
+          <AiFeatureRequestsPanel onNavigateCapabilities={() => navigateToTab('capabilities')} />
+        )}
+        {activeTab === 'agents' && (
+          <AiConnectionsPanel
+            oauthAuthorizeMode={oauthAuthorizeMode}
+            onClearOAuthMode={() => {
+              setOauthAuthorizeMode(false);
+              writeAiUrlState({ tab: 'agents', clearOAuth: true });
+            }}
+            onNavigate={navigateToTab}
+          />
+        )}
+        {activeTab === 'capabilities' && <AiCapabilitiesPanel onNavigate={navigateToTab} />}
+        {activeTab === 'security' && <AiOwnerSecurityPanel />}
+      </div>
+
+      <p className="text-[11px] text-slate-500 pt-1">
+        All dates and times are shown in India Standard Time (IST).
+      </p>
+    </div>
+  );
 }
-async function verifyPasskeyAction(path,body){
- const {startAuthentication}=await import('@simplewebauthn/browser');
- const start=await restRequest('/api/v1/ai'+path+'/start',{method:'POST',body});
- const response=await startAuthentication({optionsJSON:start.options});
- return restRequest('/api/v1/ai'+path+'/finish',{method:'POST',body:{...body,challenge:start.challenge,response}});
-}
-function ChatGptSetup(){
- const q=useLive('readiness','/readiness'),client=useQueryClient();
- const [detailed,setDetailed]=useState(false),[proposals,setProposals]=useState(false),[mutations,setMutations]=useState(false),[confirm,setConfirm]=useState(false),[result,setResult]=useState(null),[tested,setTested]=useState(null),[showToken,setShowToken]=useState(false);
- const setup=useMutation({mutationFn:()=>verifyPasskeyAction('/connections/chatgpt/passkey',{confirm:true,unitId:q.data.configuredUnitId,confirmDetailed:detailed,confirmProposals:proposals,confirmMutations:proposals&&mutations}),onSuccess:data=>{setResult(data);setTested(null);setConfirm(false);client.invalidateQueries({queryKey:['cwp-ai-governance']});}});
- const test=useMutation({mutationFn:()=>restRequest('/api/v1/ai/connections/chatgpt/test',{method:'POST',body:{token:result.token}}),onSuccess:data=>{setTested(data);client.invalidateQueries({queryKey:['cwp-ai-governance']});}});
- return <section className={card+' p-5 space-y-4'}><div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">ChatGPT</h3><span className="rounded-md border px-2 py-1 text-xs">{q.data?.connectionAuthorized?'Temporary access authorized':'Not connected'}</span></div><State query={q}><dl className="grid gap-3 sm:grid-cols-2"><Detail label="Gateway" value={q.data.gatewayConfigured?'Configured':'Configuration required'}/><Detail label="Owner passkeys" value={q.data.activePasskeys}/><Detail label="Business unit" value={q.data.configuredUnitName||'Not configured'}/><Detail label="Authorized read tools" value={q.data.authorizedReadTools}/><Detail label="Last successful read" value={q.data.lastSuccessfulReadAt?date(q.data.lastSuccessfulReadAt):'Not tested'}/></dl><p className={'text-sm '+muted}>Temporary developer access lasts 15 minutes. Persistent ChatGPT OAuth is not implemented; a successful test verifies CWP data access, not an external ChatGPT session.</p>{q.data.passkeySetupAvailable&&q.data.activePasskeys>0?<div className="space-y-3 border-t pt-4 dark:border-slate-700"><h4 className="font-semibold">Authorize access</h4><label className="flex gap-2 text-sm"><input type="checkbox" checked={confirm} onChange={e=>setConfirm(e.target.checked)}/>Allow aggregate business reads</label>{q.data.detailedAvailable&&<label className="flex gap-2 text-sm"><input type="checkbox" checked={detailed} onChange={e=>setDetailed(e.target.checked)}/>Allow detailed business reads</label>}{q.data.proposalsAvailable&&<label className="flex gap-2 text-sm"><input type="checkbox" checked={proposals} onChange={e=>setProposals(e.target.checked)}/>Allow CRM proposals (no direct writes)</label>}{q.data.mutationsAvailable&&proposals&&<label className="flex gap-2 text-sm"><input type="checkbox" checked={mutations} onChange={e=>setMutations(e.target.checked)}/>Allow update and conversion proposals</label>}<button className={button+' !bg-cyan-700 !text-white'} disabled={!confirm||setup.isPending} onClick={()=>setup.mutate()}>{setup.isPending?'Verifying owner...':'Verify passkey and authorize'}</button></div>:<p className="rounded-lg border p-3 text-sm">Setup unavailable. {q.data.activePasskeys===0?'Register an owner passkey.':'The server administrator must enable passkey connection setup and configure the authorized owner, business unit and HTTPS origin.'}</p>}</State>{setup.isError&&<p role="alert" className="text-sm text-rose-600">Authorization failed or was cancelled. No access granted.</p>}{result&&<div className="space-y-3 rounded-lg border p-3 dark:border-slate-700"><h4 className="font-semibold">Temporary access token</h4><p className="text-xs">Expires {date(result.expiresAt)}. Do not share publicly or paste into ordinary chat messages.</p><div className="flex gap-2"><input aria-label="Temporary token" className={field} readOnly type={showToken?'text':'password'} value={result.token}/><button className={button} onClick={()=>setShowToken(!showToken)}>{showToken?'Hide':'Reveal'}</button></div><div className="flex flex-wrap gap-2"><button className={button} onClick={()=>navigator.clipboard.writeText(result.token).catch(()=>{})}>Copy token</button><button className={button+' !bg-cyan-700 !text-white'} disabled={test.isPending} onClick={()=>test.mutate()}>{test.isPending?'Testing...':'Test business access'}</button><button className={button} onClick={()=>{setResult(null);setShowToken(false);}}>Discard token from screen</button></div>{test.isError&&<p role="alert" className="text-sm text-rose-600">Test failed. Check authorization expiry and deployed capabilities.</p>}{tested&&<div role="status" className="rounded-lg border border-emerald-600 p-3 text-sm"><strong>Business read passed</strong><p>{tested.recordCount} CRM records returned at {date(tested.checkedAt)}.</p></div>}</div>}</section>;
-}
-function RestoreProtection(){
- const q=useLive('readiness','/readiness'),client=useQueryClient();
- const [confirm,setConfirm]=useState(false);
- const restore=useMutation({mutationFn:()=>verifyPasskeyAction('/security/restore',{confirm:true}),onSuccess:()=>{setConfirm(false);client.invalidateQueries({queryKey:['cwp-ai-governance']});}});
- if(!q.data?.locked)return null;
- return <div className={card+' p-4 space-y-3'}><h3 className="font-semibold">Restore protected execution</h3><p className={'text-sm '+muted}>Verify your passkey to remove the emergency lock. Previous access tokens and approvals become invalid; business actions still require individual approval.</p>{q.data.restoreAvailable&&q.data.activePasskeys>0?<><label className="flex gap-2 text-sm"><input type="checkbox" checked={confirm} onChange={e=>setConfirm(e.target.checked)}/>I confirm restoration and understand that connections must be reauthorized.</label><button className={button} disabled={!confirm||restore.isPending} onClick={()=>restore.mutate()}>{restore.isPending?'Verifying...':'Verify passkey and restore'}</button></>:<p className="text-sm">Restoration is not configured or no active owner passkey exists.</p>}{restore.isError&&<p role="alert" className="text-sm text-rose-600">Restoration failed. Emergency lock remains unchanged.</p>}</div>;
-}
-function RevokeConnection({agent}){
- const [confirm,setConfirm]=useState(false);const client=useQueryClient();
- const revoke=useMutation({mutationFn:()=>restRequest('/api/v1/ai/agents/'+agent.id+'/revoke',{method:'POST',body:{confirm:true}}),onSuccess:()=>{setConfirm(false);client.invalidateQueries({queryKey:['cwp-ai-governance']});}});
- if(!['active','pending','suspended'].includes(agent.status))return null;
- return <div className="space-y-2 border-t pt-3 dark:border-slate-700"><button className={button} onClick={()=>setConfirm(true)} disabled={revoke.isPending}>Revoke connection</button>{confirm&&<><p className="text-sm">Revoke all access tokens for this provider? Normal CWP operations are unaffected.</p><div className="flex flex-wrap gap-2"><button className={button+' text-rose-700 dark:text-rose-300'} disabled={revoke.isPending} onClick={()=>revoke.mutate()}>Confirm revocation</button><button className={button} disabled={revoke.isPending} onClick={()=>setConfirm(false)}>Cancel</button></div></>}{revoke.isError&&<p role="alert" className="text-sm">Revocation could not be confirmed.</p>}</div>;
-}
-function Records({section}){
- const [key,path,statusKey]=lists[section];const q=useLive(section,path);
- const [search,setSearch]=useState('');const [filter,setFilter]=useState('');const [expanded,setExpanded]=useState(null);
- const rows=q.data?.[key]||[];const statuses=[...new Set(rows.map(r=>r[statusKey]).filter(Boolean))];
- const shown=rows.filter(r=>(!filter||r[statusKey]===filter)&&Object.values(r).filter(v=>typeof v==='string').join(' ').toLowerCase().includes(search.trim().toLowerCase()));
- return <State query={q}><div className={card+' p-3 space-y-3'}><div className="grid gap-2 sm:grid-cols-[1fr_12rem]"><input aria-label="Search loaded records" className={field} placeholder="Search loaded records" value={search} onChange={e=>setSearch(e.target.value)}/><select aria-label="Filter by status" className={field} value={filter} onChange={e=>setFilter(e.target.value)}><option value="">All statuses</option>{statuses.map(s=><option key={s} value={s}>{human(s)}</option>)}</select></div><p className={'text-xs '+muted}>{shown.length} of {rows.length} loaded records. Search applies to loaded records only.</p></div>
- {!shown.length&&<div className={card+' p-8 text-center text-sm '+muted}>{rows.length?'No matching records.':'No records have been returned by the gateway yet.'}</div>}
- {shown.map(r=>{const id=r.id||r.capability_key;const title=r.business_summary||r.business_title||r.display_name;return <article key={id} className={card+' p-4 space-y-3'}><div className="flex flex-wrap items-start justify-between gap-2"><h3 className="font-semibold min-w-0 break-words">{title}</h3><span className="rounded-md bg-slate-100 px-2 py-1 text-xs font-medium dark:bg-slate-800">{human(r[statusKey])}</span></div><p className={'text-xs break-words '+muted}>{[r.department,r.provider_name,r.business_unit,date(r.occurred_at||r.updated_at)].filter(Boolean).join(' · ')}</p>
- <dl className="grid gap-3 sm:grid-cols-2">
- {section==='activity'&&<><Detail label="Risk" value={human(r.risk_level)}/><Detail label="Authorized by" value={r.authorized_user}/><Detail label="Recovery" value="Not available until secure reversal rules are implemented."/></>}
- {section==='requirements'&&<><Detail label="Priority" value={human(r.priority)}/><Detail label="Reported incidents" value={r.occurrence_count}/><Detail label="Business objective" value={r.business_objective}/><Detail label="Current limitation" value={r.current_limitation}/><Detail label="Expected outcome" value={r.expected_outcome}/><Detail label="Example" value={r.example_scenario}/><Detail label="Business impact" value={r.business_impact}/><Detail label="Temporary workaround" value={r.temporary_workaround}/><Detail label="First recorded" value={date(r.created_at)}/></>}
- {section==='agents'&&<><Detail label="Provider" value={r.provider_code}/><Detail label="Read permission" value={r.read_enabled?'Enabled':'Disabled'}/><Detail label="Write permission" value={r.write_enabled?'Enabled':'Disabled'}/><Detail label="Owner verification" value={r.verified_owner_auth?'Verified':'Not verified'}/></>}
- {section==='capabilities'&&<><Detail label="Business purpose" value={r.business_description}/><Detail label="Risk" value={human(r.risk_level)}/><Detail label="Execution" value={r.execution_enabled?'Enabled':'Locked'}/><Detail label="Last verified" value={date(r.last_verified_at)}/></>}
- </dl>{section==='agents'&&<RevokeConnection agent={r}/ >}{section==='activity'&&<><button className={button} aria-expanded={expanded===id} onClick={()=>setExpanded(expanded===id?null:id)}>{expanded===id?'Hide history':'View activity history'}</button>{expanded===id&&<Events id={id}/>}</>}</article>})}</State>;
-}
-function Security({query}){const client=useQueryClient();const [confirm,setConfirm]=useState(false);const lock=useMutation({mutationFn:()=>restRequest('/api/v1/ai/security/lockdown',{method:'POST',body:{}}),onSuccess:()=>{setConfirm(false);client.invalidateQueries({queryKey:['cwp-ai-governance']});}});return <><State query={query}><div className={card+' p-5 space-y-3'}><h3 className="font-semibold">Emergency protection</h3><p className="text-sm">{query.data?.locked?'Emergency lock is active.':'Emergency lock is not active; individual approval and execution settings still apply.'}</p><button className={button+' text-rose-700 dark:text-rose-300'} disabled={lock.isPending} onClick={()=>setConfirm(true)}>{query.data?.locked?'Invalidate previous approvals':'Lock AI access now'}</button>{confirm&&<div className="space-y-3 border-t pt-3 dark:border-slate-700"><p className="text-sm">Block AI access and invalidate previous approval and enrollment grants. Normal admin and staff operations are unaffected. Restoration requires a separate verified passkey action.</p><div className="flex flex-wrap gap-2"><button className={button} disabled={lock.isPending} onClick={()=>lock.mutate()}>{lock.isPending?'Locking...':'Confirm lockdown'}</button><button className={button} disabled={lock.isPending} onClick={()=>setConfirm(false)}>Cancel</button></div></div>}{lock.isError&&<p role="alert" className="text-sm text-rose-600">Lockdown could not be confirmed. Business writes remain disabled.</p>}</div></State><div className={card+' p-5 space-y-2'}><h3 className="font-semibold">Independent owner verification</h3><p className={'text-sm '+muted}>A passkey confirms your identity before sensitive AI actions. Passkey registration requires a separately issued one-time authorization. AI execution remains independently locked. A logged-in AI account alone cannot authorize changes.</p></div></>;}
-function SecurityHistory(){
- const q=useLive('security-history','/security/history?limit=100');
- return <section className="space-y-3"><h3 className="font-semibold">Security activity history</h3><State query={q}><div className={card+' p-4'}>{!q.data?.events?.length&&<p className={'text-sm '+muted}>No security events recorded for your account.</p>}<ol className="space-y-3">{(q.data?.events||[]).map(e=><li key={e.id} className="border-b border-slate-200 pb-3 last:border-0 dark:border-slate-700"><p className="text-sm font-medium break-words">{e.business_description}</p><p className={'text-xs '+muted}>{human(e.event_kind)} · {date(e.recorded_at)}</p></li>)}</ol></div></State></section>;
-}
-function PasskeySetup({enabled,issues=[],expiresAt}){
- const [proof,setProof]=useState('');const client=useQueryClient();
- const setup=useMutation({mutationFn:async(value)=>{
-  const {startRegistration}=await import('@simplewebauthn/browser');
-  const start=await restRequest('/api/v1/ai/security/enrollment/start',{method:'POST',body:{proof:value}});
-  const response=await startRegistration({optionsJSON:start.options});
-  return restRequest('/api/v1/ai/security/enrollment/finish',{method:'POST',body:{grant:start.grant,challenge:start.challenge,response}});
- },onSuccess:()=>client.invalidateQueries({queryKey:['cwp-ai-governance']})});
- if(!enabled&&!issues.length)return <p className={'text-sm '+muted}>Additional passkey enrollment is not currently open.</p>;
- if(!enabled)return <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200"><h4 className="font-semibold">Registration setup needs attention</h4><ul className="mt-2 list-disc space-y-1 pl-5">{(issues.length?issues:['Independent owner authorization is unavailable. Refresh this page.']).map(issue=><li key={issue}>{issue}</li>)}</ul></div>;
- return <div className="space-y-3 border-t pt-3 dark:border-slate-700"><h4 className="font-semibold">Register a passkey</h4><p className={'text-sm '+muted}>Enter your separately issued one-time authorization. Your device will request identity verification. AI execution remains locked.</p><label className="block text-sm">One-time authorization<input type="password" autoComplete="off" value={proof} onChange={e=>setProof(e.target.value)} className="mt-1 block w-full rounded-md border bg-transparent p-2 dark:border-slate-600"/></label><button className={button} disabled={setup.isPending||proof.length!==43} onClick={()=>{setup.mutate(proof);setProof('');}}>{setup.isPending?'Registering...':'Verify and register passkey'}</button>{setup.isError&&<p role="alert" className="text-sm text-rose-600">Registration was not completed. Request a new authorization before retrying.</p>}{setup.isSuccess&&<p role="status" className="text-sm">Passkey registered successfully.</p>}</div>;
-}
-function RecoverySetup({enabled}){
- const [proof,setProof]=useState('');const [confirm,setConfirm]=useState(false);const client=useQueryClient();
- const recovery=useMutation({mutationFn:value=>restRequest('/api/v1/ai/security/recovery/revoke-all',{method:'POST',body:{proof:value,confirm:true}}),onSuccess:()=>{setConfirm(false);client.invalidateQueries({queryKey:['cwp-ai-governance']});}});
- if(!enabled)return <p className={'text-sm '+muted}>Emergency passkey recovery requires a separately issued recovery authorization.</p>;
- return <div className="space-y-3 border-t pt-3 dark:border-slate-700"><h4 className="font-semibold">Emergency passkey recovery</h4><p className="text-sm">Revoke all your AI passkeys and invalidate previous approvals. Normal admin and staff access is unaffected. A new enrollment authorization is needed to register again.</p><label className="block text-sm">Recovery authorization<input type="password" autoComplete="off" value={proof} onChange={e=>setProof(e.target.value)} className="mt-1 block w-full rounded-md border bg-transparent p-2 dark:border-slate-600"/></label><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={confirm} onChange={e=>setConfirm(e.target.checked)}/>I confirm revocation of all my AI passkeys</label><button className={button+' text-rose-700 dark:text-rose-300'} disabled={!confirm||proof.length!==43||recovery.isPending} onClick={()=>{recovery.mutate(proof);setProof('');}}>{recovery.isPending?'Revoking...':'Revoke all AI passkeys'}</button>{recovery.isError&&<p role="alert" className="text-sm text-rose-600">Recovery was not confirmed.</p>}{recovery.isSuccess&&<p role="status" className="text-sm">Passkeys revoked. AI access remains locked.</p>}</div>;
-}
-function SinglePasskeyRevoke({reference}){
- const [open,setOpen]=useState(false),[proof,setProof]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(false);
- const client=useQueryClient();
- async function revoke(){setBusy(true);setError(false);const value=proof;setProof('');try{await restRequest('/api/v1/ai/security/recovery/revoke-one',{method:'POST',body:{reference,proof:value,confirm:true}});setOpen(false);await client.invalidateQueries({queryKey:['cwp-ai-governance']});}catch{setError(true);}finally{setBusy(false);}}
- return <div className="mt-3 space-y-2">{!open?<button className={button} onClick={()=>setOpen(true)}>Revoke this passkey</button>:<><p className="text-sm">This will lock AI access and invalidate previous approvals. Other passkeys remain registered.</p><label className="block text-sm">Independent recovery authorization<input type="password" autoComplete="off" className="mt-1 w-full rounded-md border bg-transparent p-2 dark:border-slate-600" value={proof} onChange={e=>setProof(e.target.value)}/></label><div className="flex flex-wrap gap-2"><button className={button+' text-rose-700 dark:text-rose-300'} disabled={busy||proof.length!==43} onClick={revoke}>Confirm revocation</button><button className={button} disabled={busy} onClick={()=>{setProof('');setOpen(false);}}>Cancel</button></div>{error&&<p role="alert" className="text-sm text-rose-600">Revocation denied. Check recovery authorization.</p>}</>}</div>;
-}
-function CredentialInventory(){
- const q=useLive('credentials','/security/credentials');
- return <section className="space-y-3"><h3 className="font-semibold">Registered passkeys</h3><State query={q}><div className={card+' p-4 space-y-3'}>{!q.data?.credentials?.length&&<p className={'text-sm '+muted}>No active passkeys found for this owner account.</p>}{(q.data?.credentials||[]).map((r,i)=><div key={i} className="border-b border-slate-200 pb-3 last:border-0 dark:border-slate-700"><dl className="grid gap-2 sm:grid-cols-3"><Detail label="Status" value={human(r.status)}/><Detail label="Registered" value={date(r.registeredAt)}/><Detail label="Revoked" value={r.revokedAt?date(r.revokedAt):'Not revoked'}/></dl>{r.status==='active'&&q.data?.revocationEnabled===true&&q.data.credentials.filter(k=>k.status==='active').length>1&&<SinglePasskeyRevoke reference={r.reference}/>}</div>)}<PasskeySetup enabled={q.data?.enrollmentEnabled===true} issues={q.data?.credentials?.some(k=>k.status==='active')?[]:q.data?.enrollmentIssues||[]} expiresAt={q.data?.enrollmentExpiresAt}/><RecoverySetup enabled={q.data?.revocationEnabled===true}/></div></State></section>;
-}
-function ApprovalReview({id,status}){
- const [open,setOpen]=useState(false);const client=useQueryClient();
- const q=useQuery({queryKey:['cwp-ai-governance','approval-review',id],queryFn:()=>restRequest('/api/v1/ai/approvals/'+id+'/review'),enabled:open,retry:false});
- const [confirmReject,setConfirmReject]=useState(false);
- const reject=useMutation({mutationFn:()=>restRequest('/api/v1/ai/approvals/'+id+'/reject',{method:'POST',body:{confirm:true}}),onSuccess:()=>client.invalidateQueries({queryKey:['cwp-ai-governance']})});
- const [receipt,setReceipt]=useState(null);
- const execute=useMutation({mutationFn:()=>restRequest('/api/v1/ai/approvals/'+id+'/execute',{method:'POST',body:{confirm:true}}),onSuccess:data=>{setReceipt(data);client.invalidateQueries({queryKey:['cwp-ai-governance']});}});
- const approve=useMutation({mutationFn:async()=>{
-  const {startAuthentication}=await import('@simplewebauthn/browser');
-  const start=await restRequest('/api/v1/ai/approvals/'+id+'/start',{method:'POST',body:{}});
-  const response=await startAuthentication({optionsJSON:start.options});
-  return restRequest('/api/v1/ai/approvals/'+id+'/finish',{method:'POST',body:{challenge:start.challenge,response}});
- },onSuccess:()=>client.invalidateQueries({queryKey:['cwp-ai-governance']})});
- return <div className="space-y-3"><button className={button} aria-expanded={open} onClick={()=>setOpen(!open)}>{open?'Hide proposed changes':'Review proposed changes'}</button>{open&&<div className="space-y-3 border-t pt-3 dark:border-slate-700">{q.isPending&&<p className="text-sm">Loading validated proposal...</p>}{q.isError&&<p role="alert" className="text-sm">A validated proposal is not available for review.</p>}{q.data&&<><p className="text-sm font-medium break-words">{q.data.summary}</p><dl className="grid gap-3 sm:grid-cols-2">{q.data.changes.map((x,i)=><Detail key={i} label={x.label} value={x.value}/>)}</dl>{q.data.approvalEnabled?<button className={button} disabled={approve.isPending||approve.isSuccess} onClick={()=>approve.mutate()}>{approve.isPending?'Verifying...':'Verify and approve exact action'}</button>:<p className={'text-sm '+muted}>Approval is locked until owner verification and gateway access are enabled.</p>}</>}{q.data&&status!=='approved'&&<div className="flex flex-wrap items-center gap-2"><button className={button} disabled={reject.isPending||approve.isPending} onClick={()=>setConfirmReject(!confirmReject)}>Reject request</button>{confirmReject&&<button className={button+' text-rose-700 dark:text-rose-300'} disabled={reject.isPending||approve.isPending} onClick={()=>reject.mutate()}>Confirm rejection</button>}{reject.isError&&<p role="alert" className="text-sm">Rejection failed. Refresh and retry.</p>}</div>}{q.data?.executionEnabled&&!receipt&&<button className={button} disabled={execute.isPending} onClick={()=>execute.mutate()}>{execute.isPending?'Executing...':'Execute approved CRM action'}</button>}{execute.isError&&<p role="alert" className="text-sm text-rose-600">Execution denied, expired, or unavailable. No completion confirmed.</p>}{receipt&&<p role="status" className="text-sm">Record saved: {receipt.customerCode} ({receipt.isLead?'Lead':'Customer'}). View Activity History for the permanent receipt.</p>}{approve.isError&&<p role="alert" className="text-sm text-rose-600">Approval was not completed.</p>}{approve.isSuccess&&<p role="status" className="text-sm">Action approved. No business change has been executed yet.</p>}</div>}</div>;
-}
-function BusinessPreview(){
- const q=useLive('business-preview','/business-preview/customer-records');
- return <section className={card+' p-4 space-y-3'}><h3 className="font-semibold">Live business data preview</h3><p className={'text-sm '+muted}>Owner-only preview. External AI access remains disabled.</p><State query={q}><p className="text-sm font-medium">{q.data?.title}</p><p className={'text-xs '+muted}>{q.data?.definition}</p>{(q.data?.rows||[]).map(r=><div key={r.business_unit_id} className="flex items-center justify-between gap-3 border-b pb-2 dark:border-slate-700"><span className="text-sm break-words">{r.business_unit}</span><strong className="tabular-nums">{r.record_count}</strong></div>)}<p className={'text-xs '+muted}>As of {date(q.data?.asOf)}</p></State></section>;
-}
-function Approvals(){
- const q=useLive('approvals','/approvals?limit=100');
- return <><div className={card+' p-4'}><p className="font-semibold">Owner approval and execution</p><p className={'text-sm '+muted}>Review exact changes, verify with a passkey, then execute eligible approved CRM actions.</p></div><State query={q}>{!q.data?.approvals?.length&&<div className={card+' p-5 text-sm '+muted}>No requests are awaiting approval or execution.</div>}{(q.data?.approvals||[]).map(r=><article key={r.id} className={card+' p-4 space-y-3'}><h3 className="font-semibold break-words">{r.business_summary}</h3><dl className="grid gap-3 sm:grid-cols-2"><Detail label="Risk" value={human(r.risk_level)}/><Detail label="Requested at" value={date(r.occurred_at)}/><Detail label="Provider" value={r.provider_name}/><Detail label="Business unit" value={r.business_unit}/></dl><ApprovalReview id={r.id} status={r.status}/></article>)}</State></>;
-}
-export default function AiProductIntelligencePage(){
- const [active,setActive]=useState('overview');const client=useQueryClient();const overview=useLive('overview','/overview');const security=useLive('security','/security');
- const readiness=useLive('readiness','/readiness');
- const count=(key,field,value)=>overview.data?.[key]?.find(x=>x[field]===value)?.count??0;
- const metrics=[['Authorized AI connection',readiness.data?Number(readiness.data.connectionAuthorized):'—','agents'],['Authorized read tools',readiness.data?.authorizedReadTools??'—','capabilities'],['Pending approvals',count('operationCounts','status','pending_approval'),'approvals'],['Open feature requests',(overview.data?.requirementCounts||[]).filter(x=>!['verified_resolved','rejected'].includes(x.status)).reduce((s,x)=>s+Number(x.count),0),'requirements']];
- return <div className="min-w-0 space-y-4 pb-12 text-slate-900 dark:text-slate-100"><header className="flex flex-wrap items-start justify-between gap-3"><div><h1 className="text-xl font-bold sm:text-2xl">AI & Product Intelligence</h1><p className={'mt-1 text-sm '+muted}>Owner control centre for AI operations and business improvements.</p></div><button className={button} onClick={()=>client.invalidateQueries({queryKey:['cwp-ai-governance']})}>Refresh live data</button></header>
- <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"><span><strong>Protected setup:</strong> AI business writes require independent owner approval. {security.isError?'Cloud security status unavailable.':security.data?.locked?'Emergency lock active.':''}</span><button className={button} onClick={()=>setActive('security')}>View owner security</button></div>
- <div className="grid min-w-0 gap-4 lg:grid-cols-[220px_minmax(0,1fr)]"><nav aria-label="AI control centre sections" className={card+' grid grid-cols-1 gap-1 self-start p-2 sm:grid-cols-2 lg:grid-cols-1'}>{sections.map(([id,label,desc])=><button key={id} aria-current={active===id?'page':undefined} onClick={()=>setActive(id)} className={'min-w-0 rounded-lg px-3 py-2 text-left focus-visible:ring-2 focus-visible:ring-cyan-500 '+(active===id?'bg-cyan-100 text-cyan-950 dark:bg-cyan-950 dark:text-cyan-100':'hover:bg-slate-100 dark:hover:bg-slate-800')}><span className="block text-sm font-semibold">{label}</span><span className={'block mt-1 text-xs '+muted}>{desc}</span></button>)}</nav>
- <main className="min-w-0 space-y-3"><h2 className="text-lg font-semibold">{sections.find(x=>x[0]===active)[1]}</h2>
- {active==='overview'&&<><State query={overview}><div className="grid grid-cols-2 gap-3 xl:grid-cols-4">{metrics.map(([label,value,target])=><button key={target} className={card+' p-4 text-left hover:border-cyan-500 focus-visible:ring-2 focus-visible:ring-cyan-500'} onClick={()=>setActive(target)}><span className={'block text-xs '+muted}>{label}</span><span className="mt-2 block text-2xl font-bold tabular-nums">{value}</span><span className={'mt-2 block text-xs '+muted}>View records →</span></button>)}</div></State><div className={card+' p-5 space-y-2'}><h3 className="font-semibold">Current operating mode</h3><p className={'text-sm '+muted}>Scoped reads and CRM proposals are available only when configured and authorized. Eligible CRM actions require independent owner approval. Reversals are not enabled.</p></div><BusinessPreview/></>}
- {active==='security'&&<><Security query={security}/><RestoreProtection/><CredentialInventory/><SecurityHistory/></>}
- {active==='approvals'&&<Approvals/>}
- {active==='requirements'&&<MissingFeatureCapture/>}
- {active==='agents'&&<ChatGptSetup/>}
- {lists[active]&&<Records key={active} section={active}/>}
- <p className={'text-xs '+muted}>Dates and times are shown in India Standard Time.</p></main></div></div>;
+
+export default function AiProductIntelligencePage() {
+  return (
+    <ErrorBoundary>
+      <AiWorkspaceContent />
+    </ErrorBoundary>
+  );
 }
