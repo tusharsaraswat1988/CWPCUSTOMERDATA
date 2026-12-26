@@ -51,6 +51,14 @@ function createBusinessIntelligenceReadRepo(db) {
       GROUP BY j.assigned_staff_id ORDER BY count(*) DESC,j.assigned_staff_id LIMIT 101`, [businessUnitId, from, to]);
     return { ...res.rows[0], workload: workload.rows.slice(0, 100), workloadHasMore: workload.rows.length > 100 };
   }
-  return { searchCustomers, leadGroups, operationsCounts };
+  async function reviewCandidates({ businessUnitId, from, to }) {
+    const res = await db.query(`SELECT j.id,j.status,j.started_at,j.completed_at,j.proof_requirements,
+      j.before_photos,j.after_photos,j.start_gps_verified,j.complete_gps_verified
+      FROM public.service_jobs j JOIN public.customers c ON c.id=j.customer_id
+      WHERE c.business_unit_id=$1 AND j.deleted_at IS NULL AND j.scheduled_date BETWEEN $2::date AND $3::date
+        AND j.status IN ('completed','verified') ORDER BY j.scheduled_date DESC,j.id DESC LIMIT 101`, [businessUnitId, from, to]);
+    return res.rows;
+  }
+  return { searchCustomers, leadGroups, operationsCounts, reviewCandidates };
 }
 module.exports = { createBusinessIntelligenceReadRepo };

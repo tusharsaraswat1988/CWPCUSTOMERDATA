@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { BusinessReadInventory } from './BusinessReadInventory';
 import {
   AppIcon,
   Button,
@@ -315,6 +316,7 @@ export function AiCapabilitiesPanel({ onNavigate }) {
         </AiQueryState>
       </Card>
 
+      <BusinessReadInventory />
       <CapabilityDetailDrawer
         cap={selectedCap}
         locked={Boolean(readiness.locked)}

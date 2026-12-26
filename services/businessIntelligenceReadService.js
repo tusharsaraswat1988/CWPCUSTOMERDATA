@@ -72,8 +72,8 @@ function createBusinessIntelligenceReadService(deps = {}) {
   }
   async function listCustomerVehicles({ businessUnitId, customerId, ...paging }) {
     const p = page(paging); if (!await customer(businessUnitId, customerId)) return null;
-    const rows = await vehicles.findByCustomerId(customerId);
-    return { data: rows.slice(p.offset, p.offset + p.limit).map(vehicleView), pagination: { ...p, hasMore: p.offset + p.limit < rows.length } };
+    const rows = await vehicles.findByCustomerId(customerId, { limit: p.limit + 1, offset: p.offset });
+    return result(rows, p, vehicleView);
   }
   async function listBookings({ businessUnitId, customerId, period, from, to, status, category, now = new Date(), ...paging }) {
     unit(businessUnitId); if (customerId) id(customerId, 'customer ID'); const p = page(paging);
@@ -87,12 +87,17 @@ function createBusinessIntelligenceReadService(deps = {}) {
   async function getBooking({ businessUnitId, bookingId }) {
     unit(businessUnitId); id(bookingId, 'booking ID');
     const row = await bookings.findById(bookingId);
-    return row && String(row.business_unit_id) === businessUnitId ? bookingView(row) : null;
+    if (!row || String(row.business_unit_id) !== businessUnitId) return null;
+    const assigned = await jobs.findByBookingId(bookingId, null, { limit: 21, excludeDeleted: true });
+    const work = assigned.slice(0, 20).map(j => ({ id: j.id,
+      assignedStaffId: j.assigned_staff_id, scheduledDate: j.scheduled_date, scheduledTime: j.scheduled_time,
+      category: j.service_category, status: j.status }));
+    return { ...bookingView(row), work, workHasMore: assigned.length > 20 };
   }
   async function listCustomerServiceHistory({ businessUnitId, customerId, from, to, ...paging }) {
     const p = page(paging); optionalDateRange(from, to);
     if (!await customer(businessUnitId, customerId)) return null;
-    const rows = await jobs.findAll({ customerId, dateFrom: from, dateTo: to, limit: p.limit + 1, offset: p.offset });
+    const rows = await jobs.findAll({ customerId, dateFrom: from, dateTo: to, excludeDeleted: true, limit: p.limit + 1, offset: p.offset });
     return { ...result(rows, p, j => ({ id: j.id, bookingId: j.booking_id, vehicleId: j.vehicle_id, category: j.service_category,
       serviceName: j.service_name_snapshot, status: j.status, scheduledDate: j.scheduled_date, completedAt: j.completed_at })),
       definition: 'Non-DCC service jobs. Use listCustomerDccHistory for daily cleaning.' };
@@ -128,7 +133,7 @@ function createBusinessIntelligenceReadService(deps = {}) {
     if (!await customer(businessUnitId, customerId)) return null;
     const rows = await entitlements.listCustomerPackageSnapshots(customerId, { businessUnitId, snapshotId, validAt: now, limit: 1 });
     if (!rows.length) return null;
-    const services = await listCustomerEntitlements({ businessUnitId, customerId, snapshotId, now, ...p });
+    const services = await listCustomerEntitlements({ businessUnitId, customerId, snapshotId, status: null, now, ...p });
     return { snapshotId, packageId: rows[0].package_id, packageName: rows[0].package_name,
       purchasedAt: rows[0].created_at, validFrom: rows[0].valid_from, validTo: rows[0].valid_to, services };
   }
@@ -172,19 +177,25 @@ function createBusinessIntelligenceReadService(deps = {}) {
       assignedStaff: { status: 'unavailable' }, followUps: { status: 'unavailable' },
       definition: 'Stored leads created in the selected IST window, excluding archived and deleted leads.' };
   }
-  async function customerProfile({ businessUnitId, customerId }) {
+  async function customerProfile({ businessUnitId, customerId, sections = ['identity', 'vehicles', 'bookings', 'serviceHistory', 'packages', 'contracts', 'entitlements'] }) {
+    const supported = ['identity', 'vehicles', 'bookings', 'serviceHistory', 'packages', 'contracts', 'entitlements', 'finance'];
+    if (!Array.isArray(sections) || sections.some(s => !supported.includes(s)) || new Set(sections).size !== sections.length) {
+      throw new RangeError('Invalid customer profile sections');
+    }
     const row = await customer(businessUnitId, customerId); if (!row) return null;
-    const [vehiclePage, bookingRows, history, packages, contractPage, balance, remainingEntitlements] = await Promise.all([
-      listCustomerVehicles({ businessUnitId, customerId }),
-      bookings.findAll({ businessUnitId, customerId, limit: 21, offset: 0 }),
-      listCustomerServiceHistory({ businessUnitId, customerId }),
-      listCustomerPackages({ businessUnitId, customerId }),
-      listContracts({ businessUnitId, customerId }),
-      customerOutstandingBalance({ businessUnitId, customerId }), listCustomerEntitlements({ businessUnitId, customerId })
-    ]);
-    return { customer: customerView(row), vehicles: vehiclePage, recentBookings: result(bookingRows, { limit: 20, offset: 0 }, bookingView),
-      serviceHistory: history, activePackages: packages, activeContracts: contractPage,
-      outstandingBalance: balance, remainingEntitlements };
+    const args = { businessUnitId, customerId };
+    const loaders = {
+      identity: ['customer', async () => customerView(row)],
+      vehicles: ['vehicles', () => listCustomerVehicles(args)],
+      bookings: ['recentBookings', async () => result(await bookings.findAll({ ...args, limit: 21, offset: 0 }), { limit: 20, offset: 0 }, bookingView)],
+      serviceHistory: ['serviceHistory', () => listCustomerServiceHistory(args)],
+      packages: ['activePackages', () => listCustomerPackages(args)], contracts: ['activeContracts', () => listContracts(args)],
+      entitlements: ['remainingEntitlements', () => listCustomerEntitlements(args)],
+      finance: ['outstandingBalance', () => customerOutstandingBalance(args)]
+    };
+    return Object.fromEntries(await Promise.all(sections.map(async section => {
+      const [key, load] = loaders[section]; return [key, await load()];
+    })));
   }
   async function customerOutstandingBalance({ businessUnitId, customerId, now = new Date() }) {
     if (!await customer(businessUnitId, customerId)) return null;
@@ -196,20 +207,27 @@ function createBusinessIntelligenceReadService(deps = {}) {
     unit(businessUnitId);
     if (!Number.isInteger(expirationDays) || expirationDays < 0 || expirationDays > 365) throw new RangeError('Invalid expiration window');
     const window = reportingWindow({ period, from, to }, now), today = istDate(now);
-    const [counts, pipeline, daily] = await Promise.all([
-      reads.operationsCounts({ businessUnitId, today, expiresTo: addDaysIst(today, expirationDays), from: window.from, to: window.to }),
-      leadPipeline({ businessUnitId, from: window.from, to: window.to, now }),
-      dcc.queryDailyJobs({ businessUnitId, startDate: window.from, endDate: window.to, limit: 1, offset: 0 })
+    const optional = promise => promise.catch(() => null);
+    const [counts, pipeline, daily, candidates] = await Promise.all([
+      optional(reads.operationsCounts({ businessUnitId, today, expiresTo: addDaysIst(today, expirationDays), from: window.from, to: window.to })),
+      optional(leadPipeline({ businessUnitId, from: window.from, to: window.to, now })),
+      optional(dcc.queryDailyJobs({ businessUnitId, startDate: window.from, endDate: window.to, limit: 1, offset: 0 })),
+      optional(reads.reviewCandidates({ businessUnitId, from: window.from, to: window.to }))
     ]);
+    const { reviewFlags } = require('./jobReportService');
+    const flagged = (candidates || []).slice(0, 100).map(j => ({ jobId: j.id, flags: reviewFlags(j).flags })).filter(j => j.flags.length);
     const available = value => ({ status: 'available', value });
-    const metrics = assembleOperationsSummary({ activeCustomers: available(counts.active_customers), leadPipeline: available(pipeline),
-      todaysBookings: available(counts.todays_bookings), pendingJobs: available({ serviceJobs: counts.pending_jobs, dcc: daily.summary.pendingCount }),
-      completedJobs: available({ serviceJobs: counts.completed_jobs, dcc: daily.summary.completedCount }),
-      staffWorkload: available({ serviceJobs: counts.workload, hasMore: counts.workloadHasMore, dccStaffCount: daily.summary.activeStaffCount }),
-      activePackages: available(counts.active_packages), expiringContracts: available(counts.expiring_contracts) });
+    const metrics = assembleOperationsSummary({ activeCustomers: counts && available(counts.active_customers), leadPipeline: pipeline && available(pipeline),
+      todaysBookings: counts && available(counts.todays_bookings), pendingJobs: counts && daily && available({ serviceJobs: counts.pending_jobs, dcc: daily.summary.pendingCount }),
+      completedJobs: counts && daily && available({ serviceJobs: counts.completed_jobs, dcc: daily.summary.completedCount }),
+      staffWorkload: counts && daily && available({ serviceJobs: counts.workload, hasMore: counts.workloadHasMore, dccStaffCount: daily.summary.activeStaffCount }),
+      activePackages: counts && available(counts.active_packages), expiringContracts: counts && available(counts.expiring_contracts),
+      operationalExceptions: candidates && daily && available({ serviceJobReviewFlags: flagged, examined: Math.min(candidates.length, 100),
+        hasMoreCandidates: candidates.length > 100, dccMissed: daily.summary.missedCount,
+        dccCarNotAvailable: daily.summary.carNotAvailableCount }) });
     return { businessUnitId, window, asOfDate: today, expiresTo: addDaysIst(today, expirationDays), metrics,
       limitations: ['DCC and other service jobs are reported separately. DCC workload is a distinct staff count.',
-        'Operational exceptions require individual canonical job reports.'] };
+        'Service-job review flags cover at most 100 completed or verified jobs in the window.'] };
   }
   async function jobReport({ jobId, scope }) {
     id(jobId, 'job ID');

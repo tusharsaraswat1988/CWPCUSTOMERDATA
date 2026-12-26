@@ -1,5 +1,34 @@
 # CWP AI-01 and AI-02 business read progress
 
+## Final completion update
+
+Canonical job-report DB-DEV fixture verification now passes. Recorded job
+add-ons are included with their actual status. The 17-function internal
+manifest and fixture-verified Admin inventory are available. See the
+[final inventory](CWP_AI_BUSINESS_READ_SERVICE_INVENTORY.md) for results,
+section selection, historical test disposition and remaining limitations.
+
+The following entries describe earlier verification stages.
+
+## Continuation update
+
+The internal read service is now in `services/businessIntelligenceReadService.js`.
+See [the service inventory](CWP_AI_BUSINESS_READ_SERVICE_INVENTORY.md) for
+signatures, definitions, examples and integration dependencies. The guarded
+DB-DEV synthetic suite passed for customer, booking, CRM, DCC, service-job,
+package, contract, finance and entitlement reads. The full scoped canonical
+job-report database path remains unverified. Structured lead follow-ups,
+assigned staff and additional work remain unavailable. No external routes or
+production configuration were changed.
+
+Verification completed with 11 isolated tests, the rolled-back DB-DEV fixture
+suite, the booking lifecycle regression, backend syntax checks and
+`git diff --check`. The historical hybrid package unit suite could not run
+because `services/hybridPackageService` is absent from this checkout. The
+missing historical suite remains a separate verification gap.
+
+The earlier progress record follows.
+
 ## Implemented locally
 
 `services/businessIntelligenceReports.js` supplies IST reporting windows, bounded

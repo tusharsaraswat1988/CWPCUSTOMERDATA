@@ -200,3 +200,9 @@ The owner or authorized infrastructure operator must complete the following befo
 ### Recommendation
 
 The local candidate passed the 25 release gates and the additional startup and entry-screen checks. Hold production sign-off pending the live authenticated journeys, isolated blank-database rehearsal, production migration-history comparison and owner review of the final release manifest. Production was not accessed. No deployment, commit or push was performed.
+
+## AI business read services continuation
+
+Internal customer, booking, CRM, DCC, service-job, package, contract, entitlement and finance read services were added. The guarded DB-DEV synthetic fixture suite passed with rollback. See [service inventory](reports/CWP_AI_BUSINESS_READ_SERVICE_INVENTORY.md) for signatures, definitions and limitations.
+
+Structured lead follow-ups, assigned staff and additional work remain unavailable. Full canonical job-report database verification and external integration remain pending. No production configuration was changed.

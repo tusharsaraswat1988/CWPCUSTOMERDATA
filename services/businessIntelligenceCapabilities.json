@@ -1,0 +1,1137 @@
+{
+  "version": 1,
+  "internalOnly": true,
+  "capabilities": [
+    {
+      "functionName": "searchCustomers",
+      "proposedCapabilityKey": "crm.customers.search",
+      "suggestedToolName": "customer_search",
+      "department": "Customer & CRM",
+      "description": "Search customer identities",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "businessUnitId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "reference": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "registration": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "businessUnitId"
+        ],
+        "additionalProperties": false
+      },
+      "outputStructure": [
+        "data",
+        "pagination"
+      ],
+      "supportedFilters": [
+        "name",
+        "reference",
+        "registration",
+        "active"
+      ],
+      "pagination": {
+        "defaultLimit": 20,
+        "maxLimit": 100,
+        "offset": true
+      },
+      "dateSemantics": "Asia/Kolkata; inclusive calendar dates. Booking windows select start dates, contract windows select end dates.",
+      "canonicalContext": "Existing authorized business context supplied by the integration caller; businessUnitId is a filter only",
+      "dataCategories": [
+        "Customer identities"
+      ],
+      "optionalResponseSections": [],
+      "exampleQuestions": [
+        "Find customers by vehicle registration"
+      ],
+      "errorBehavior": "Invalid input throws RangeError; missing detail returns null; source errors propagate. Summary metrics can be unavailable.",
+      "implementation": "implemented",
+      "verification": "DB-DEV fixture coverage",
+      "externalAvailability": "not established by this manifest"
+    },
+    {
+      "functionName": "customerProfile",
+      "proposedCapabilityKey": "crm.customers.detail",
+      "suggestedToolName": "customer_profile",
+      "department": "Customer & CRM",
+      "description": "Read selected customer sections",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "businessUnitId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "customerId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sections": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "identity",
+                "vehicles",
+                "bookings",
+                "serviceHistory",
+                "packages",
+                "contracts",
+                "entitlements",
+                "finance"
+              ]
+            },
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "businessUnitId",
+          "customerId"
+        ],
+        "additionalProperties": false
+      },
+      "outputStructure": [
+        "customer",
+        "vehicles",
+        "recentBookings",
+        "serviceHistory",
+        "activePackages",
+        "activeContracts",
+        "remainingEntitlements",
+        "outstandingBalance"
+      ],
+      "supportedFilters": [
+        "customerId",
+        "sections"
+      ],
+      "pagination": null,
+      "dateSemantics": "Asia/Kolkata; inclusive calendar dates. Booking windows select start dates, contract windows select end dates.",
+      "canonicalContext": "Existing authorized business context supplied by the integration caller; businessUnitId is a filter only",
+      "dataCategories": [
+        "Customer identities",
+        "vehicles",
+        "bookings",
+        "services",
+        "contracts",
+        "entitlements",
+        "optional finance"
+      ],
+      "optionalResponseSections": [
+        "identity",
+        "vehicles",
+        "bookings",
+        "serviceHistory",
+        "packages",
+        "contracts",
+        "entitlements",
+        "finance"
+      ],
+      "exampleQuestions": [
+        "Show a customer profile"
+      ],
+      "errorBehavior": "Invalid input throws RangeError; missing detail returns null; source errors propagate. Summary metrics can be unavailable.",
+      "implementation": "implemented",
+      "verification": "DB-DEV fixture coverage",
+      "externalAvailability": "not established by this manifest"
+    },
+    {
+      "functionName": "listCustomerVehicles",
+      "proposedCapabilityKey": "crm.customers.vehicles",
+      "suggestedToolName": "customer_vehicles",
+      "department": "Vehicles",
+      "description": "List registered vehicles",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "businessUnitId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "customerId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "businessUnitId",
+          "customerId"
+        ],
+        "additionalProperties": false
+      },
+      "outputStructure": [
+        "data",
+        "pagination"
+      ],
+      "supportedFilters": [
+        "customerId"
+      ],
+      "pagination": {
+        "defaultLimit": 20,
+        "maxLimit": 100,
+        "offset": true
+      },
+      "dateSemantics": "Asia/Kolkata; inclusive calendar dates. Booking windows select start dates, contract windows select end dates.",
+      "canonicalContext": "Existing authorized business context supplied by the integration caller; businessUnitId is a filter only",
+      "dataCategories": [
+        "Vehicles"
+      ],
+      "optionalResponseSections": [],
+      "exampleQuestions": [
+        "Which vehicles are registered?"
+      ],
+      "errorBehavior": "Invalid input throws RangeError; missing detail returns null; source errors propagate. Summary metrics can be unavailable.",
+      "implementation": "implemented",
+      "verification": "DB-DEV fixture coverage",
+      "externalAvailability": "not established by this manifest"
+    },
+    {
+      "functionName": "listCustomerServiceHistory",
+      "proposedCapabilityKey": "ops.jobs.list",
+      "suggestedToolName": "customer_service_history",
+      "department": "Operations",
+      "description": "List non-DCC service history",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "businessUnitId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "customerId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "from": {
+            "type": "string",
+            "format": "date"
+          },
+          "to": {
+            "type": "string",
+            "format": "date"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "businessUnitId",
+          "customerId"
+        ],
+        "additionalProperties": false
+      },
+      "outputStructure": [
+        "data",
+        "pagination",
+        "window"
+      ],
+      "supportedFilters": [
+        "customerId",
+        "from",
+        "to"
+      ],
+      "pagination": {
+        "defaultLimit": 20,
+        "maxLimit": 100,
+        "offset": true
+      },
+      "dateSemantics": "Asia/Kolkata; inclusive calendar dates. Booking windows select start dates, contract windows select end dates.",
+      "canonicalContext": "Existing authorized business context supplied by the integration caller; businessUnitId is a filter only",
+      "dataCategories": [
+        "Service history"
+      ],
+      "optionalResponseSections": [],
+      "exampleQuestions": [
+        "Show recent detailing jobs"
+      ],
+      "errorBehavior": "Invalid input throws RangeError; missing detail returns null; source errors propagate. Summary metrics can be unavailable.",
+      "implementation": "implemented",
+      "verification": "DB-DEV fixture coverage",
+      "externalAvailability": "not established by this manifest"
+    },
+    {
+      "functionName": "listCustomerDccHistory",
+      "proposedCapabilityKey": "ops.dcc.history",
+      "suggestedToolName": "customer_dcc_history",
+      "department": "DCC",
+      "description": "List daily cleaning history",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "businessUnitId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "customerId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "from": {
+            "type": "string",
+            "format": "date"
+          },
+          "to": {
+            "type": "string",
+            "format": "date"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "businessUnitId",
+          "customerId",
+          "from",
+          "to"
+        ],
+        "additionalProperties": false
+      },
+      "outputStructure": [
+        "data",
+        "pagination",
+        "window"
+      ],
+      "supportedFilters": [
+        "customerId",
+        "from",
+        "to"
+      ],
+      "pagination": {
+        "defaultLimit": 20,
+        "maxLimit": 100,
+        "offset": true
+      },
+      "dateSemantics": "Asia/Kolkata; inclusive calendar dates. Booking windows select start dates, contract windows select end dates.",
+      "canonicalContext": "Existing authorized business context supplied by the integration caller; businessUnitId is a filter only",
+      "dataCategories": [
+        "DCC history"
+      ],
+      "optionalResponseSections": [],
+      "exampleQuestions": [
+        "Which daily cleans were completed?"
+      ],
+      "errorBehavior": "Invalid input throws RangeError; missing detail returns null; source errors propagate. Summary metrics can be unavailable.",
+      "implementation": "implemented",
+      "verification": "DB-DEV fixture coverage",
+      "externalAvailability": "not established by this manifest"
+    },
+    {
+      "functionName": "listBookings",
+      "proposedCapabilityKey": "ops.bookings.list",
+      "suggestedToolName": "booking_list",
+      "department": "Bookings",
+      "description": "List booking starts in an IST window",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "businessUnitId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "customerId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "period": {
+            "enum": [
+              "today",
+              "tomorrow",
+              "current_month",
+              "range"
+            ]
+          },
+          "from": {
+            "type": "string",
+            "format": "date"
+          },
+          "to": {
+            "type": "string",
+            "format": "date"
+          },
+          "status": {
+            "type": "string"
+          },
+          "category": {
+            "enum": [
+              "dcc",
+              "car_wash",
+              "detailing",
+              "solar"
+            ]
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "businessUnitId"
+        ],
+        "additionalProperties": false
+      },
+      "outputStructure": [
+        "data",
+        "pagination",
+        "window",
+        "definition"
+      ],
+      "supportedFilters": [
+        "customerId",
+        "period",
+        "from",
+        "to",
+        "status",
+        "category"
+      ],
+      "pagination": {
+        "defaultLimit": 20,
+        "maxLimit": 100,
+        "offset": true
+      },
+      "dateSemantics": "Asia/Kolkata; inclusive calendar dates. Booking windows select start dates, contract windows select end dates.",
+      "canonicalContext": "Existing authorized business context supplied by the integration caller; businessUnitId is a filter only",
+      "dataCategories": [
+        "Bookings"
+      ],
+      "optionalResponseSections": [],
+      "exampleQuestions": [
+        "Which bookings start tomorrow?"
+      ],
+      "errorBehavior": "Invalid input throws RangeError; missing detail returns null; source errors propagate. Summary metrics can be unavailable.",
+      "implementation": "implemented",
+      "verification": "DB-DEV fixture coverage",
+      "externalAvailability": "not established by this manifest"
+    },
+    {
+      "functionName": "getBooking",
+      "proposedCapabilityKey": "ops.bookings.detail",
+      "suggestedToolName": "booking_detail",
+      "department": "Bookings",
+      "description": "Read booking and assigned work",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "businessUnitId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "bookingId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "businessUnitId",
+          "bookingId"
+        ],
+        "additionalProperties": false
+      },
+      "outputStructure": [
+        "booking",
+        "work",
+        "workHasMore"
+      ],
+      "supportedFilters": [
+        "bookingId"
+      ],
+      "pagination": null,
+      "dateSemantics": "Asia/Kolkata; inclusive calendar dates. Booking windows select start dates, contract windows select end dates.",
+      "canonicalContext": "Existing authorized business context supplied by the integration caller; businessUnitId is a filter only",
+      "dataCategories": [
+        "Bookings",
+        "staff assignments"
+      ],
+      "optionalResponseSections": [],
+      "exampleQuestions": [
+        "Who is assigned to this booking?"
+      ],
+      "errorBehavior": "Invalid input throws RangeError; missing detail returns null; source errors propagate. Summary metrics can be unavailable.",
+      "implementation": "implemented",
+      "verification": "DB-DEV fixture coverage",
+      "externalAvailability": "not established by this manifest"
+    },
+    {
+      "functionName": "leadPipeline",
+      "proposedCapabilityKey": "crm.leads.pipeline",
+      "suggestedToolName": "lead_pipeline",
+      "department": "Customer & CRM",
+      "description": "Summarize stored lead stages",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "businessUnitId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "from": {
+            "type": "string",
+            "format": "date"
+          },
+          "to": {
+            "type": "string",
+            "format": "date"
+          },
+          "source": {
+            "type": "string",
+            "maxLength": 120
+          }
+        },
+        "required": [
+          "businessUnitId"
+        ],
+        "additionalProperties": false
+      },
+      "outputStructure": [
+        "count",
+        "byStage",
+        "bySource",
+        "aging",
+        "converted",
+        "unknownStage",
+        "asOfDate",
+        "assignedStaff",
+        "followUps"
+      ],
+      "supportedFilters": [
+        "from",
+        "to",
+        "source"
+      ],
+      "pagination": null,
+      "dateSemantics": "Asia/Kolkata; inclusive calendar dates. Booking windows select start dates, contract windows select end dates.",
+      "canonicalContext": "Existing authorized business context supplied by the integration caller; businessUnitId is a filter only",
+      "dataCategories": [
+        "CRM aggregates"
+      ],
+      "optionalResponseSections": [],
+      "exampleQuestions": [
+        "How many leads converted?"
+      ],
+      "errorBehavior": "Invalid input throws RangeError; missing detail returns null; source errors propagate. Summary metrics can be unavailable.",
+      "implementation": "implemented",
+      "verification": "DB-DEV fixture coverage",
+      "externalAvailability": "not established by this manifest"
+    },
+    {
+      "functionName": "listCustomerPackages",
+      "proposedCapabilityKey": "contracts.packages.list",
+      "suggestedToolName": "customer_packages",
+      "department": "Packages & Contracts",
+      "description": "List active purchased packages",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "businessUnitId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "customerId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "assetId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "businessUnitId",
+          "customerId"
+        ],
+        "additionalProperties": false
+      },
+      "outputStructure": [
+        "data",
+        "pagination"
+      ],
+      "supportedFilters": [
+        "customerId",
+        "assetId"
+      ],
+      "pagination": {
+        "defaultLimit": 20,
+        "maxLimit": 100,
+        "offset": true
+      },
+      "dateSemantics": "Asia/Kolkata; inclusive calendar dates. Booking windows select start dates, contract windows select end dates.",
+      "canonicalContext": "Existing authorized business context supplied by the integration caller; businessUnitId is a filter only",
+      "dataCategories": [
+        "Packages"
+      ],
+      "optionalResponseSections": [],
+      "exampleQuestions": [
+        "Which packages cover this vehicle?"
+      ],
+      "errorBehavior": "Invalid input throws RangeError; missing detail returns null; source errors propagate. Summary metrics can be unavailable.",
+      "implementation": "implemented",
+      "verification": "DB-DEV fixture coverage",
+      "externalAvailability": "not established by this manifest"
+    },
+    {
+      "functionName": "getCustomerPackage",
+      "proposedCapabilityKey": "contracts.packages.detail",
+      "suggestedToolName": "customer_package",
+      "department": "Packages & Contracts",
+      "description": "Read a purchased package and its service accounts",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "businessUnitId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "customerId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "snapshotId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "businessUnitId",
+          "customerId",
+          "snapshotId"
+        ],
+        "additionalProperties": false
+      },
+      "outputStructure": [
+        "snapshotId",
+        "packageId",
+        "packageName",
+        "purchasedAt",
+        "validFrom",
+        "validTo",
+        "services"
+      ],
+      "supportedFilters": [
+        "customerId",
+        "snapshotId"
+      ],
+      "pagination": {
+        "defaultLimit": 20,
+        "maxLimit": 100,
+        "offset": true
+      },
+      "dateSemantics": "Asia/Kolkata; inclusive calendar dates. Booking windows select start dates, contract windows select end dates.",
+      "canonicalContext": "Existing authorized business context supplied by the integration caller; businessUnitId is a filter only",
+      "dataCategories": [
+        "Packages",
+        "entitlements"
+      ],
+      "optionalResponseSections": [],
+      "exampleQuestions": [
+        "What services remain in this package?"
+      ],
+      "errorBehavior": "Invalid input throws RangeError; missing detail returns null; source errors propagate. Summary metrics can be unavailable.",
+      "implementation": "implemented",
+      "verification": "DB-DEV fixture coverage",
+      "externalAvailability": "not established by this manifest"
+    },
+    {
+      "functionName": "listCustomerEntitlements",
+      "proposedCapabilityKey": "entitlements.customer.balance",
+      "suggestedToolName": "customer_entitlements",
+      "department": "Entitlements",
+      "description": "Read recorded entitlement balances",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "businessUnitId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "customerId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "assetId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "snapshotId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "businessUnitId",
+          "customerId"
+        ],
+        "additionalProperties": false
+      },
+      "outputStructure": [
+        "data",
+        "pagination"
+      ],
+      "supportedFilters": [
+        "customerId",
+        "assetId",
+        "snapshotId",
+        "status"
+      ],
+      "pagination": {
+        "defaultLimit": 20,
+        "maxLimit": 100,
+        "offset": true
+      },
+      "dateSemantics": "Asia/Kolkata; inclusive calendar dates. Booking windows select start dates, contract windows select end dates.",
+      "canonicalContext": "Existing authorized business context supplied by the integration caller; businessUnitId is a filter only",
+      "dataCategories": [
+        "Entitlements"
+      ],
+      "optionalResponseSections": [],
+      "exampleQuestions": [
+        "How many credits remain?"
+      ],
+      "errorBehavior": "Invalid input throws RangeError; missing detail returns null; source errors propagate. Summary metrics can be unavailable.",
+      "implementation": "implemented",
+      "verification": "DB-DEV fixture coverage",
+      "externalAvailability": "not established by this manifest"
+    },
+    {
+      "functionName": "getEntitlementHistory",
+      "proposedCapabilityKey": "entitlements.customer.history",
+      "suggestedToolName": "entitlement_history",
+      "department": "Entitlements",
+      "description": "Read entitlement ledger events",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "businessUnitId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "customerId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "accountId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "businessUnitId",
+          "customerId",
+          "accountId"
+        ],
+        "additionalProperties": false
+      },
+      "outputStructure": [
+        "data",
+        "pagination"
+      ],
+      "supportedFilters": [
+        "customerId",
+        "accountId"
+      ],
+      "pagination": {
+        "defaultLimit": 20,
+        "maxLimit": 100,
+        "offset": true
+      },
+      "dateSemantics": "Asia/Kolkata; inclusive calendar dates. Booking windows select start dates, contract windows select end dates.",
+      "canonicalContext": "Existing authorized business context supplied by the integration caller; businessUnitId is a filter only",
+      "dataCategories": [
+        "Entitlement history"
+      ],
+      "optionalResponseSections": [],
+      "exampleQuestions": [
+        "Which job consumed a credit?"
+      ],
+      "errorBehavior": "Invalid input throws RangeError; missing detail returns null; source errors propagate. Summary metrics can be unavailable.",
+      "implementation": "implemented",
+      "verification": "DB-DEV fixture coverage",
+      "externalAvailability": "not established by this manifest"
+    },
+    {
+      "functionName": "listContracts",
+      "proposedCapabilityKey": "contracts.active.list",
+      "suggestedToolName": "contract_list",
+      "department": "Packages & Contracts",
+      "description": "List contracts by status and end date",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "businessUnitId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "customerId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string"
+          },
+          "from": {
+            "type": "string",
+            "format": "date"
+          },
+          "to": {
+            "type": "string",
+            "format": "date"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "businessUnitId"
+        ],
+        "additionalProperties": false
+      },
+      "outputStructure": [
+        "data",
+        "pagination",
+        "definition"
+      ],
+      "supportedFilters": [
+        "customerId",
+        "status",
+        "from",
+        "to"
+      ],
+      "pagination": {
+        "defaultLimit": 20,
+        "maxLimit": 100,
+        "offset": true
+      },
+      "dateSemantics": "Asia/Kolkata; inclusive calendar dates. Booking windows select start dates, contract windows select end dates.",
+      "canonicalContext": "Existing authorized business context supplied by the integration caller; businessUnitId is a filter only",
+      "dataCategories": [
+        "Contracts"
+      ],
+      "optionalResponseSections": [],
+      "exampleQuestions": [
+        "Which contracts are active?"
+      ],
+      "errorBehavior": "Invalid input throws RangeError; missing detail returns null; source errors propagate. Summary metrics can be unavailable.",
+      "implementation": "implemented",
+      "verification": "DB-DEV fixture coverage",
+      "externalAvailability": "not established by this manifest"
+    },
+    {
+      "functionName": "listExpiringContracts",
+      "proposedCapabilityKey": "contracts.expiring.list",
+      "suggestedToolName": "expiring_contracts",
+      "department": "Packages & Contracts",
+      "description": "List active contracts nearing expiry",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "businessUnitId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "days": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 365
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "businessUnitId"
+        ],
+        "additionalProperties": false
+      },
+      "outputStructure": [
+        "data",
+        "pagination",
+        "window"
+      ],
+      "supportedFilters": [
+        "days"
+      ],
+      "pagination": {
+        "defaultLimit": 20,
+        "maxLimit": 100,
+        "offset": true
+      },
+      "dateSemantics": "Asia/Kolkata; inclusive calendar dates. Booking windows select start dates, contract windows select end dates.",
+      "canonicalContext": "Existing authorized business context supplied by the integration caller; businessUnitId is a filter only",
+      "dataCategories": [
+        "Contracts"
+      ],
+      "optionalResponseSections": [],
+      "exampleQuestions": [
+        "Which contracts expire next week?"
+      ],
+      "errorBehavior": "Invalid input throws RangeError; missing detail returns null; source errors propagate. Summary metrics can be unavailable.",
+      "implementation": "implemented",
+      "verification": "DB-DEV fixture coverage",
+      "externalAvailability": "not established by this manifest"
+    },
+    {
+      "functionName": "customerOutstandingBalance",
+      "proposedCapabilityKey": "finance.dues.view",
+      "suggestedToolName": "customer_outstanding",
+      "department": "Finance",
+      "description": "Read canonical outstanding receivables",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "businessUnitId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "customerId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "businessUnitId",
+          "customerId"
+        ],
+        "additionalProperties": false
+      },
+      "outputStructure": [
+        "status",
+        "amount",
+        "count",
+        "definition"
+      ],
+      "supportedFilters": [
+        "customerId"
+      ],
+      "pagination": null,
+      "dateSemantics": "Asia/Kolkata; inclusive calendar dates. Booking windows select start dates, contract windows select end dates.",
+      "canonicalContext": "Existing authorized business context supplied by the integration caller; businessUnitId is a filter only",
+      "dataCategories": [
+        "Finance balances"
+      ],
+      "optionalResponseSections": [],
+      "exampleQuestions": [
+        "What does this customer owe?"
+      ],
+      "errorBehavior": "Invalid input throws RangeError; missing detail returns null; source errors propagate. Summary metrics can be unavailable.",
+      "implementation": "implemented",
+      "verification": "DB-DEV fixture coverage",
+      "externalAvailability": "not established by this manifest"
+    },
+    {
+      "functionName": "jobReport",
+      "proposedCapabilityKey": "ops.jobs.report",
+      "suggestedToolName": "service_job_report",
+      "department": "Service Reports",
+      "description": "Read canonical job report and ledger evidence",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "jobId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "jobId"
+        ],
+        "additionalProperties": false
+      },
+      "outputStructure": [
+        "job",
+        "bookedService",
+        "deliveredService",
+        "additionalWork",
+        "evidence",
+        "entitlement",
+        "reviewFlags"
+      ],
+      "supportedFilters": [
+        "jobId"
+      ],
+      "pagination": null,
+      "dateSemantics": "Asia/Kolkata; inclusive calendar dates. Booking windows select start dates, contract windows select end dates.",
+      "canonicalContext": "Existing canonical job-report scope supplied by the integration caller",
+      "dataCategories": [
+        "Service reports",
+        "evidence availability",
+        "entitlements"
+      ],
+      "optionalResponseSections": [],
+      "exampleQuestions": [
+        "What work was completed?"
+      ],
+      "errorBehavior": "Invalid input throws RangeError; missing detail returns null; source errors propagate. Summary metrics can be unavailable.",
+      "implementation": "implemented",
+      "verification": "canonical DB-DEV fixture verified",
+      "externalAvailability": "not established by this manifest"
+    },
+    {
+      "functionName": "operationsSummary",
+      "proposedCapabilityKey": "business.operations.summary",
+      "suggestedToolName": "operations_summary",
+      "department": "Management Intelligence",
+      "description": "Summarize operational metrics",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "businessUnitId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "period": {
+            "enum": [
+              "today",
+              "tomorrow",
+              "current_month",
+              "range"
+            ]
+          },
+          "from": {
+            "type": "string",
+            "format": "date"
+          },
+          "to": {
+            "type": "string",
+            "format": "date"
+          },
+          "expirationDays": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 365
+          }
+        },
+        "required": [
+          "businessUnitId"
+        ],
+        "additionalProperties": false
+      },
+      "outputStructure": [
+        "businessUnitId",
+        "window",
+        "asOfDate",
+        "expiresTo",
+        "metrics",
+        "limitations"
+      ],
+      "supportedFilters": [
+        "period",
+        "from",
+        "to",
+        "expirationDays"
+      ],
+      "pagination": null,
+      "dateSemantics": "Asia/Kolkata; inclusive calendar dates. Booking windows select start dates, contract windows select end dates.",
+      "canonicalContext": "Existing authorized business context supplied by the integration caller; businessUnitId is a filter only",
+      "dataCategories": [
+        "Business aggregates",
+        "workload"
+      ],
+      "optionalResponseSections": [],
+      "exampleQuestions": [
+        "Give today’s operations briefing"
+      ],
+      "errorBehavior": "Invalid input throws RangeError; missing detail returns null; source errors propagate. Summary metrics can be unavailable.",
+      "implementation": "implemented",
+      "verification": "DB-DEV fixture coverage",
+      "externalAvailability": "not established by this manifest"
+    }
+  ]
+}

@@ -16,7 +16,7 @@ function validateSeaterType(val) {
   return clean;
 }
 
-async function findByCustomerId(customerId, { includeDeleted = false, client = null } = {}) {
+async function findByCustomerId(customerId, { includeDeleted = false, client = null, limit = null, offset = 0 } = {}) {
   const runner = client || db;
   let sql = `
     SELECT v.*,
@@ -34,8 +34,10 @@ async function findByCustomerId(customerId, { includeDeleted = false, client = n
   if (!includeDeleted) {
     sql += ' AND v.deleted_at IS NULL';
   }
-  sql += ' ORDER BY v.created_at ASC';
-  const res = await runner.query(sql, [customerId]);
+  sql += ' ORDER BY v.created_at ASC, v.id ASC';
+  const params = [customerId];
+  if (limit != null) { params.push(limit, offset); sql += ' LIMIT $2 OFFSET $3'; }
+  const res = await runner.query(sql, params);
   return res.rows;
 }
 

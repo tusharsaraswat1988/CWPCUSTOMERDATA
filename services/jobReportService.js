@@ -49,7 +49,10 @@ async function getJobReport(id,scope,{database=db,repository=jobs}={}){
     const canRead=org.evaluatePermission(scope,'crm.customers.read',{businessUnitId:effBuId,cityId:effCityId,zoneId:effZoneId}).allowed;
     const audit=(await client.query("SELECT id,action,changed_by,created_at,after_state->>'overrideReason' AS override_reason,after_state->>'reason' AS reason,after_state->>'customerConfirmed' AS customer_confirmed,after_state->>'notes' AS notes FROM public.audit_logs WHERE entity_type='service_job' AND entity_id=$1 ORDER BY created_at DESC,id DESC LIMIT 100",[id])).rows;
     const review=reviewFlags(job);
-    const response={job, audit, review, packageRestricted:!canRead, booking:null, accounts:[], linkage:'unlinked', ledger:null};
+    const addonRows=(await client.query(`SELECT id,addon_id,addon_name_snapshot,execution_mode,status,completed_at
+      FROM public.service_job_addons WHERE job_id=$1 ORDER BY created_at,id LIMIT 101`,[id])).rows;
+    const response={job, audit, review, addons:addonRows.slice(0,100), addonsHasMore:addonRows.length>100,
+      packageRestricted:!canRead, booking:null, accounts:[], linkage:'unlinked', ledger:null};
     if(!canRead)return response;
     const booking=job.booking_id?(await client.query('SELECT b.id,b.purchase_snapshot_id,b.total_count,b.remaining_count,b.service_id,b.vehicle_id,b.solar_id,b.location_id,p.name AS package_name,s.name AS service_name FROM public.bookings b LEFT JOIN public.packages p ON p.id=b.package_id LEFT JOIN public.services s ON s.id=b.service_id WHERE b.id=$1 AND b.customer_id=$2',[job.booking_id,job.customer_id])).rows[0]:null;
     response.booking=booking||null;

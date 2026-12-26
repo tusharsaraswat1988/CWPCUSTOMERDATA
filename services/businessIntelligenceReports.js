@@ -92,7 +92,9 @@ function summarizeJobReport(report) {
     bookedService: booking ? { serviceId: booking.service_id || null, serviceName: booking.service_name || null,
       packageName: booking.package_name || null } : null,
     deliveredService: { serviceId: job.service_id || null, recordedName: job.service_name_snapshot || null },
-    additionalWork: { status: 'unavailable' },
+    additionalWork: Array.isArray(report.addons) ? { status: 'recorded', hasMore: Boolean(report.addonsHasMore),
+      items: report.addons.map(a => ({ id: a.id, addonId: a.addon_id, name: a.addon_name_snapshot,
+        executionMode: a.execution_mode, status: a.status, completedAt: a.completed_at || null })) } : { status: 'unavailable' },
     evidence: {
       beforePhotoCount: photos(job.before_photos), afterPhotoCount: photos(job.after_photos),
       startGpsAvailable: job.start_gps_lat != null && job.start_gps_lng != null,

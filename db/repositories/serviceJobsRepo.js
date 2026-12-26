@@ -42,6 +42,7 @@ function normalizeCategory(cat) {
 }
 
 async function findAll({
+  excludeDeleted = false,
   status = null,
   serviceCategory = null,
   staffId = null,
@@ -56,6 +57,7 @@ async function findAll({
   const runner = client || db;
   const conditions = [];
   const params = [];
+  if (excludeDeleted) conditions.push("j.deleted_at IS NULL");
 
   if (status && status !== 'all') {
     if (Array.isArray(status)) {
@@ -163,16 +165,16 @@ async function findByCustomerId(customerId, client = null) {
   return findAll({ customerId, client: resolvedClient });
 }
 
-async function findByBookingId(bookingId, client = null) {
+async function findByBookingId(bookingId, client = null, options = {}) {
   const runner = client || db;
   const res = await runner.query(
     `SELECT j.*, s.name AS assigned_staff_name, s.staff_code AS assigned_staff_code, svc.name AS service_name
      FROM public.service_jobs j
      LEFT JOIN public.staff s ON j.assigned_staff_id = s.id
      LEFT JOIN public.services svc ON j.service_id = svc.id
-     WHERE j.booking_id = $1
-     ORDER BY j.created_at DESC`,
-    [bookingId]
+     WHERE j.booking_id = $1 ${options.excludeDeleted ? "AND j.deleted_at IS NULL" : ""}
+     ORDER BY j.created_at DESC` + (options.limit ? " LIMIT $2" : ""),
+    options.limit ? [bookingId, options.limit] : [bookingId]
   );
   return res.rows;
 }
