@@ -73,6 +73,12 @@ async function createBooking(payload = {}, { actor = 'admin', scope = null, idem
   if (!cust) {
     throw createHttpError('Customer not found', 404, 'NOT_FOUND');
   }
+  if (cust.is_active === false || cust.deleted_at) {
+    throw createHttpError('Cannot book for an inactive/deactivated customer', 409, 'CUSTOMER_INACTIVE');
+  }
+  if (cust.is_lead === true && !payload.allowLeadConversion) {
+    throw createHttpError('Cannot confirm a booking for an unconverted lead. Convert the lead first.', 409, 'LEAD_NOT_CONVERTED');
+  }
   assertRecordScope(scope, cust);
 
   const packageId = payload.packageId || payload.package_id || null;
@@ -230,8 +236,9 @@ async function createBooking(payload = {}, { actor = 'admin', scope = null, idem
       }, 0);
 
   const startDate = payload.startDate || r.routes.getTodayIstDate();
-  const startMs = Date.parse(`${startDate}T00:00:00Z`);
-  const endDate = new Date(startMs + validityDays * 86400000).toISOString().slice(0, 10);
+  const [sy, sm, sd] = String(startDate).slice(0, 10).split('-').map(Number);
+  const endDateObj = new Date(Date.UTC(sy, sm - 1, sd + validityDays));
+  const endDate = `${endDateObj.getUTCFullYear()}-${String(endDateObj.getUTCMonth() + 1).padStart(2, '0')}-${String(endDateObj.getUTCDate()).padStart(2, '0')}`;
 
   const booking = await r.bookings.createBooking({
     customerId: cust.id,
@@ -736,6 +743,12 @@ async function createAtomicOneTimeBooking(payload = {}, { actor = 'admin', scope
 
   const cust = await r.customers.findById(customerId);
   if (!cust) throw createHttpError('Customer not found', 404, 'NOT_FOUND');
+  if (cust.is_active === false || cust.deleted_at) {
+    throw createHttpError('Cannot book for an inactive/deactivated customer.', 409, 'CUSTOMER_INACTIVE');
+  }
+  if (cust.is_lead === true && !payload.allowLeadConversion) {
+    throw createHttpError('Cannot confirm a booking for an unconverted lead. Convert the lead first.', 409, 'LEAD_NOT_CONVERTED');
+  }
   assertRecordScope(scope, cust);
 
   const svc = await r.catalog.findServiceById(serviceId);
@@ -758,11 +771,20 @@ async function createAtomicOneTimeBooking(payload = {}, { actor = 'admin', scope
     if (!asset || String(asset.customer_id) !== String(cust.id)) {
       throw createHttpError('Valid solarId belonging to customer is required', 400, 'VALIDATION_ERROR');
     }
+    if (asset.is_active === false || asset.deleted_at) {
+      throw createHttpError('Selected solar installation is inactive.', 409, 'ASSET_INACTIVE');
+    }
+    if (!asset.panel_count || Number(asset.panel_count) <= 0) {
+      throw createHttpError('Solar installation must have a valid positive panel count.', 409, 'ASSET_PANEL_COUNT_INVALID');
+    }
     effLocId = effLocId || asset.location_id;
   } else {
     asset = vehicleId ? await r.vehicles.findById(vehicleId) : null;
     if (!asset || String(asset.customer_id) !== String(cust.id)) {
       throw createHttpError('Valid vehicleId belonging to customer is required', 400, 'VALIDATION_ERROR');
+    }
+    if (asset.is_active === false || asset.deleted_at) {
+      throw createHttpError('Selected vehicle is archived/inactive.', 409, 'ASSET_INACTIVE');
     }
     if (!['5_seater', '5_plus_seater'].includes(asset.seater_type)) {
       throw createHttpError('Vehicle must have confirmed 5_seater or 5_plus_seater', 400, 'VALIDATION_ERROR');
@@ -788,10 +810,14 @@ async function createAtomicOneTimeBooking(payload = {}, { actor = 'admin', scope
   }
 
   const validityDays = Math.max(1, Number(payload.validityDays || 30));
-  const endDate = new Date(Date.parse(`${scheduledDate}T00:00:00Z`) + validityDays * 86400000).toISOString().slice(0, 10);
+  const [ey, em, ed] = String(scheduledDate).slice(0, 10).split('-').map(Number);
+  const endObj = new Date(Date.UTC(ey, em - 1, ed + validityDays));
+  const endDate = `${endObj.getUTCFullYear()}-${String(endObj.getUTCMonth() + 1).padStart(2, '0')}-${String(endObj.getUTCDate()).padStart(2, '0')}`;
   const effBuId = cust.business_unit_id || null;
   const effCityId = locObj.city_id || cust.city_id || null;
   const effZoneId = locObj.zone_id || cust.zone_id || null;
+  const addressFoundationService = require('./addressFoundationService');
+  const bookingAddressSnapshot = addressFoundationService.buildAddressSnapshot(locObj);
 
   const result = await database.withTransaction(async (client) => {
     // 0. Check idempotency key FIRST (before slot capacity check!) so network retries always replay cleanly
@@ -912,15 +938,25 @@ async function createAtomicOneTimeBooking(payload = {}, { actor = 'admin', scope
     );
     const consumableId = bcRes.rows[0]?.id || null;
 
-    // 5. Create linked service_jobs appointment
+    // 5. Create linked service_jobs appointment with immutable address_snapshot & timing bounds
     const initialJobStatus = resolvedStaffId ? 'assigned' : 'scheduled';
+    const occWin = policyRes.timeHhmm
+      ? schedulingPolicyService.computeOccupiedWindowUtc({
+          scheduledDate: policyRes.dateYmd,
+          scheduledTime: policyRes.timeHhmm,
+          durationMinutes: policyRes.durationMinutes,
+          bufferBeforeMinutes: policyRes.bufferBeforeMinutes,
+          bufferAfterMinutes: policyRes.bufferAfterMinutes,
+        })
+      : null;
     const jobRes = await client.query(
       `INSERT INTO public.service_jobs (
          booking_id, customer_id, service_id, service_name_snapshot, service_category,
-         asset_type, vehicle_id, solar_id, location_id, assigned_staff_id,
+         asset_type, vehicle_id, solar_id, location_id, address_snapshot, assigned_staff_id,
          status, scheduled_date, scheduled_time, duration_minutes,
+         scheduled_start_at, scheduled_end_at, buffer_before_minutes, buffer_after_minutes,
          consumable_id, slot_reservation_id, notes
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::date, $13::time, $14, $15, $16, $17)
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, $13::date, $14::time, $15, $16::timestamptz, $17::timestamptz, $18, $19, $20, $21, $22)
        RETURNING *`,
       [
         booking.id,
@@ -932,17 +968,41 @@ async function createAtomicOneTimeBooking(payload = {}, { actor = 'admin', scope
         serviceCategory === 'solar' ? null : asset.id,
         serviceCategory === 'solar' ? asset.id : null,
         effLocId,
+        bookingAddressSnapshot ? JSON.stringify(bookingAddressSnapshot) : null,
         resolvedStaffId,
         initialJobStatus,
         policyRes.dateYmd,
         policyRes.timeHhmm,
         policyRes.durationMinutes,
+        occWin ? occWin.scheduledStartAt : null,
+        occWin ? occWin.scheduledEndAt : null,
+        policyRes.bufferBeforeMinutes || 0,
+        policyRes.bufferAfterMinutes || 0,
         consumableId,
         slotReservation ? slotReservation.id : null,
         payload.notes ? String(payload.notes).trim() : null,
       ]
     );
     const job = jobRes.rows[0];
+
+    // 5b. Sync unified cross-domain DB staff reservation guard
+    if (resolvedStaffId && policyRes.timeHhmm) {
+      await schedulingPolicyService.syncStaffTimeReservation(client, {
+        staffId: resolvedStaffId,
+        sourceType: 'service_job',
+        sourceId: job.id,
+        bookingId: booking.id,
+        businessUnitId: effBuId,
+        cityId: effCityId,
+        zoneId: effZoneId,
+        scheduledDate: policyRes.dateYmd,
+        scheduledTime: policyRes.timeHhmm,
+        durationMinutes: policyRes.durationMinutes,
+        bufferBeforeMinutes: policyRes.bufferBeforeMinutes,
+        bufferAfterMinutes: policyRes.bufferAfterMinutes,
+        status: 'confirmed',
+      });
+    }
 
     // 6. Reserve entitlement counts atomically in both tables
     await client.query(

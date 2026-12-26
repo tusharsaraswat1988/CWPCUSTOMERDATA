@@ -58,6 +58,19 @@ function normalizeStage(stage) {
   return s;
 }
 
+async function findLeadForUpdate(repos, leadId, client) {
+  const customers = repos.customers;
+  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(leadId));
+  let lead = !isUuid && typeof customers.findByCode === 'function'
+    ? await customers.findByCode(leadId, client)
+    : await customers.findById(leadId, client);
+  if (!lead && !isUuid && typeof customers.findByCode !== 'function') return null;
+  if (lead && typeof customers.findByIdForUpdate === 'function') {
+    lead = await customers.findByIdForUpdate(lead.id, client);
+  }
+  return lead;
+}
+
 function validateLeadStageTransition(currentStage, nextStage) {
   const from = normalizeStage(currentStage);
   const to = normalizeStage(nextStage);
@@ -91,7 +104,7 @@ async function transitionLeadStage(leadId, nextStage, { actor = 'admin', reason 
   const repos = deps.repos || defaultRepos;
 
   return db.withTransaction(async (client) => {
-    const lead = await repos.customers.findById(leadId, client);
+    const lead = await findLeadForUpdate(repos, leadId, client);
     if (!lead) {
       throw createDomainError('Lead not found', 404, 'LEAD_NOT_FOUND');
     }
@@ -143,10 +156,7 @@ async function convertLead(leadId, convertData = {}, {
     let resolvedNormPhone = null;
     try {
       return await db.withTransaction(async (client) => {
-        let lead = await repos.customers.findById(leadId, client);
-        if (!lead && typeof repos.customers.findByCode === 'function') {
-          lead = await repos.customers.findByCode(leadId, client);
-        }
+        const lead = await findLeadForUpdate(repos, leadId, client);
         if (!lead) {
           throw createDomainError('Lead not found', 404, 'LEAD_NOT_FOUND');
         }

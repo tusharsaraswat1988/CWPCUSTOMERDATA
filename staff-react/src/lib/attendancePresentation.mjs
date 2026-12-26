@@ -10,6 +10,7 @@ export function attendanceCategory(day) {
   const allowed = ['present','half','absent','weekly_off','paid_leave','unpaid_leave','holiday','training','remaining','missing_punch','pending_verification','rejected','shift_unconfigured','outside_employment'];
   return allowed.includes(day.category) ? day.category : 'unknown';
 }
+/** @returns {Record<string, number> & { unresolved: number }} */
 export function summarizeAttendance(days) {
   const counts = {};
   for (const day of days) {

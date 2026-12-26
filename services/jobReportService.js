@@ -35,15 +35,18 @@ async function getJobReport(id,scope,{database=db,repository=jobs}={}){
     await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
     const job=await repository.findById(id,client);
     if(!job || job.deleted_at) throw error('Job not found',404,'NOT_FOUND');
-    const customer=(await client.query('SELECT c.business_unit_id,c.city_id,l.zone_id FROM public.customers c JOIN public.service_locations l ON l.id=$2 AND l.customer_id=c.id WHERE c.id=$1',[job.customer_id,job.location_id])).rows[0];
+    const customer=(await client.query('SELECT c.business_unit_id,c.city_id,l.zone_id,l.id AS resolved_location_id FROM public.customers c LEFT JOIN public.service_locations l ON l.id=$2 AND l.customer_id=c.id WHERE c.id=$1',[job.customer_id,job.location_id])).rows[0];
     if(!customer) throw error('Job scope unavailable',403,'ORG_SCOPE_DENIED');
+    const effBuId = customer.business_unit_id || null;
+    const effCityId = customer.city_id || null;
+    const effZoneId = customer.zone_id || null;
     if(!scope.isSuperadmin){
-      org.assertBusinessUnitAccess(scope,customer.business_unit_id);
-      org.assertCityAccess(scope,customer.city_id,customer.business_unit_id);
-      const decision=org.assertPermission(scope,'ops.work.verify',{businessUnitId:customer.business_unit_id,cityId:customer.city_id,zoneId:customer.zone_id});
-      if(decision.boundary==='zone_team_route' && (!customer.zone_id || !scope.zoneIds.has(String(customer.zone_id)))) throw error('Job zone scope unavailable',403,'ORG_SCOPE_DENIED');
+      org.assertBusinessUnitAccess(scope,effBuId);
+      org.assertCityAccess(scope,effCityId,effBuId);
+      const decision=org.assertPermission(scope,'ops.work.verify',{businessUnitId:effBuId,cityId:effCityId,zoneId:effZoneId});
+      if(decision.boundary==='zone_team_route' && (!effZoneId || !scope.zoneIds.has(String(effZoneId)))) throw error('Job zone scope unavailable',403,'ORG_SCOPE_DENIED');
     }
-    const canRead=org.evaluatePermission(scope,'crm.customers.read',{businessUnitId:customer.business_unit_id,cityId:customer.city_id,zoneId:customer.zone_id}).allowed;
+    const canRead=org.evaluatePermission(scope,'crm.customers.read',{businessUnitId:effBuId,cityId:effCityId,zoneId:effZoneId}).allowed;
     const audit=(await client.query("SELECT id,action,changed_by,created_at,after_state->>'overrideReason' AS override_reason,after_state->>'reason' AS reason,after_state->>'customerConfirmed' AS customer_confirmed,after_state->>'notes' AS notes FROM public.audit_logs WHERE entity_type='service_job' AND entity_id=$1 ORDER BY created_at DESC,id DESC LIMIT 100",[id])).rows;
     const review=reviewFlags(job);
     const response={job, audit, review, packageRestricted:!canRead, booking:null, accounts:[], linkage:'unlinked', ledger:null};

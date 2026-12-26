@@ -90,17 +90,27 @@ async function computePunchLocationMetrics(payload, { locationId = null, custome
 
   if (db.isConfigured()) {
     try {
-      const custLoc = locationId
-        ? await repos.serviceLocations.findById(locationId)
-        : (customerId ? await repos.serviceLocations.findPrimaryByCustomerId(customerId) : null);
-      if (custLoc && custLoc.latitude && custLoc.longitude) {
+      // F-05 / F-11: Use immutable booked address_snapshot coords first; never fall back to unrelated primary address
+      const snap = payload.addressSnapshot || payload.address_snapshot || null;
+      const snapLat = snap && snap.latitude != null ? Number(snap.latitude) : NaN;
+      const snapLng = snap && snap.longitude != null ? Number(snap.longitude) : NaN;
+      let targetLat = Number.isFinite(snapLat) && Number.isFinite(snapLng) ? snapLat : NaN;
+      let targetLng = Number.isFinite(snapLat) && Number.isFinite(snapLng) ? snapLng : NaN;
+      if (!Number.isFinite(targetLat) && locationId) {
+        const custLoc = await repos.serviceLocations.findById(locationId);
+        if (custLoc && custLoc.latitude != null && custLoc.longitude != null) {
+          targetLat = Number(custLoc.latitude);
+          targetLng = Number(custLoc.longitude);
+        }
+      }
+      if (Number.isFinite(targetLat) && Number.isFinite(targetLng)) {
         gpsDistanceMeters = repos.staffTracking.calculateHaversineDistanceMeters(
-          custLoc.latitude, custLoc.longitude, lat, lng
+          targetLat, targetLng, lat, lng
         );
         gpsVerified = gpsDistanceMeters <= 200;
         punchStatus = gpsVerified ? 'verified' : 'out_of_range';
       } else {
-        punchStatus = 'no_customer_coords';
+        punchStatus = 'no_booked_coords';
       }
     } catch (_) {
       punchStatus = 'unverified';
@@ -120,17 +130,31 @@ async function computePunchLocationMetrics(payload, { locationId = null, custome
 function enrichJobForApi(j) {
   if (!j || typeof j !== 'object') return j;
   const assignedAt = j.assigned_at || j.assignedAt || j.created_at || j.createdAt || null;
+  let actualDurationSeconds = null;
   let elapsedMinutes = j.elapsedMinutes ?? null;
-  if (elapsedMinutes === null) {
-    if (j.started_at && j.completed_at) {
-      elapsedMinutes = Math.max(1, Math.round((new Date(j.completed_at) - new Date(j.started_at)) / 60000));
-    } else if (j.started_at) {
-      elapsedMinutes = Math.max(1, Math.round((Date.now() - new Date(j.started_at).getTime()) / 60000));
-    } else if (assignedAt) {
-      elapsedMinutes = Math.max(0, Math.round((Date.now() - new Date(assignedAt).getTime()) / 60000));
+  if (j.started_at && j.completed_at) {
+    const sMs = Date.parse(j.started_at);
+    const eMs = Date.parse(j.completed_at);
+    if (Number.isFinite(sMs) && Number.isFinite(eMs) && eMs >= sMs) {
+      actualDurationSeconds = Math.floor((eMs - sMs) / 1000);
+      elapsedMinutes = Math.floor(actualDurationSeconds / 60);
+    }
+  } else if (j.started_at && elapsedMinutes === null) {
+    const sMs = Date.parse(j.started_at);
+    if (Number.isFinite(sMs)) {
+      elapsedMinutes = Math.max(0, Math.floor((Date.now() - sMs) / 60000));
     }
   }
-  return { ...j, assignedAt, elapsedMinutes };
+  const timeSinceAssignmentMinutes = assignedAt
+    ? Math.max(0, Math.floor((Date.now() - Date.parse(assignedAt)) / 60000))
+    : null;
+  return {
+    ...j,
+    assignedAt,
+    actualDurationSeconds,
+    elapsedMinutes,
+    timeSinceAssignmentMinutes,
+  };
 }
 
 function resolveServiceCategoryValue(rawCat, entKind = null) {
@@ -914,8 +938,8 @@ async function startSpecialJob(jobId, payload = {}, { actor = 'staff', isStaff =
   try {
     beforePhotoUrls = await uploadListFn(payload, payload.beforePhotoUrls, 2);
   } catch (uErr) {
-    const errStatus = uErr && uErr.statusCode === 400 ? 400 : 502;
-    throw createHttpError('Photo upload failed: ' + uErr.message, errStatus, 'PHOTO_UPLOAD_FAILED');
+    const errStatus = uErr && (uErr.statusCode === 400 || uErr.statusCode === 503) ? uErr.statusCode : 502;
+    const errCode = (uErr && uErr.statusCode === 503 && uErr.code) ? uErr.code : 'PHOTO_UPLOAD_FAILED'; throw createHttpError('Photo upload failed: ' + uErr.message, errStatus, errCode);
   }
   const jobCatStart = String(existingJob.service_category || existingJob.service_category_id || '').trim().toLowerCase();
   const isCarWashStart = jobCatStart === 'car_wash' || jobCatStart === 'car_washing';
@@ -1053,8 +1077,8 @@ async function completeSpecialJob(jobId, payload = {}, { actor = 'staff', isStaf
   try {
     afterPhotoUrls = await uploadListFn(payload, payload.afterPhotoUrls, 2);
   } catch (uErr) {
-    const errStatus = uErr && uErr.statusCode === 400 ? 400 : 502;
-    throw createHttpError('Photo upload failed: ' + uErr.message, errStatus, 'PHOTO_UPLOAD_FAILED');
+    const errStatus = uErr && (uErr.statusCode === 400 || uErr.statusCode === 503) ? uErr.statusCode : 502;
+    const errCode = (uErr && uErr.statusCode === 503 && uErr.code) ? uErr.code : 'PHOTO_UPLOAD_FAILED'; throw createHttpError('Photo upload failed: ' + uErr.message, errStatus, errCode);
   }
   const existingAfterPhotos = Array.isArray(existingJob.after_photos) ? existingJob.after_photos.filter(Boolean) : [];
   afterPhotoUrls = [...new Set([...existingAfterPhotos, ...afterPhotoUrls])].slice(0, 2);
@@ -1573,6 +1597,84 @@ async function failServiceJob(jobId, payload = {}, { actor = 'staff', isStaff = 
   return { success: true, job: updatedJob, message: 'Service marked unable to complete' };
 }
 
+const VALID_MISMATCH_TYPES = new Set([
+  'different_vehicle',
+  'vehicle_unavailable',
+  'incorrect_address',
+  'different_service_requested',
+  'site_inaccessible',
+  'outside_geofence',
+  'cannot_perform_service',
+  'other',
+]);
+
+async function reportMismatchException(jobId, payload = {}, { actor = 'staff', isStaff = false, staffId = null, scope = null, deps = {} } = {}) {
+  const database = deps.db || db;
+  const r = deps.repos || repos;
+  const rtSvc = deps.realtimeEventService || realtimeEventService;
+  const rawType = String(payload.exceptionType || payload.mismatchType || 'other').trim().toLowerCase();
+  const exceptionType = VALID_MISMATCH_TYPES.has(rawType) ? rawType : 'other';
+  const notes = String(payload.notes || payload.reason || '').trim();
+  if (!notes) {
+    throw createHttpError('Please describe the mismatch or operational issue.', 400, 'VALIDATION_ERROR');
+  }
+
+  return database.withTransaction(async (client) => {
+    const jobRes = await client.query('SELECT * FROM public.service_jobs WHERE id = $1 AND deleted_at IS NULL FOR UPDATE', [jobId]);
+    const job = jobRes.rows[0];
+    if (!job) throw createHttpError('Service job not found.', 404, 'NOT_FOUND');
+    if (isStaff && staffId && job.assigned_staff_id) {
+      let effStaffUuid = /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(String(staffId)) ? staffId : null;
+      if (!effStaffUuid && r.staff?.findByStaffCode) {
+        const stf = await r.staff.findByStaffCode(staffId, client).catch(() => null);
+        effStaffUuid = stf?.id || null;
+      }
+      if (effStaffUuid && String(job.assigned_staff_id) !== String(effStaffUuid)) {
+        throw createHttpError('Forbidden: you are not assigned to this job.', 403, 'FORBIDDEN');
+      }
+    }
+    if (!isStaff && scope && !scope.isSuperadmin) {
+      const hydrated = await r.serviceJobs.findById(jobId, client).catch(() => job);
+      assertRecordScope(scope, hydrated);
+    }
+    if (['verified', 'cancelled'].includes(job.status)) {
+      throw createHttpError('Cannot report a mismatch on a verified or cancelled job.', 409, 'INVALID_STATE');
+    }
+    const upd = await client.query(
+      `UPDATE public.service_jobs
+       SET mismatch_exception_type = $2,
+           mismatch_exception_notes = $3,
+           mismatch_reported_at = CURRENT_TIMESTAMP,
+           mismatch_reported_by = $4,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $1
+       RETURNING *`,
+      [jobId, exceptionType, notes.slice(0, 1000), actor]
+    );
+    await client.query(
+      `INSERT INTO public.audit_logs (entity_type, entity_id, action, changed_by, after_state)
+       VALUES ('service_job', $1, 'MISMATCH_EXCEPTION_REPORTED', $2, $3::jsonb)`,
+      [jobId, actor, JSON.stringify({ exceptionType, notes: notes.slice(0, 500) })]
+    ).catch(() => null);
+    return upd.rows[0];
+  }).then((updatedJob) => {
+    if (typeof rtSvc.emitAdminNotification === 'function') {
+      rtSvc.emitAdminNotification({
+        category: 'job_exception',
+        severity: 'warning',
+        title: 'Job mismatch / site issue reported',
+        message: `Staff reported "${exceptionType.replace(/_/g, ' ')}" on job ${String(jobId).slice(0, 8)} — review required before execution.`,
+        targetRoles: ['superadmin', 'business_unit_admin', 'city_manager', 'supervisor'],
+        dedupeKey: `job_mismatch:${jobId}:${exceptionType}`,
+        entityType: 'service_job',
+        entityId: jobId,
+      });
+    }
+    rtSvc.broadcastAdminRealtimeEvent?.('SPECIAL_JOB_CHANGED', { action: 'mismatch_reported', jobId, exceptionType });
+    return { success: true, job: updatedJob };
+  });
+}
+
 module.exports = {
   createServiceJob,
   listSpecialJobs,
@@ -1586,5 +1688,6 @@ module.exports = {
   verifySpecialJob,
   reopenSpecialJob,
   cancelSpecialJob,
-  failServiceJob
+  failServiceJob,
+  reportMismatchException
 };

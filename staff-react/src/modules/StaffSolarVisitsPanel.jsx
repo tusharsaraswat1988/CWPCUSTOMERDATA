@@ -21,7 +21,7 @@ function visitTone(status) {
 }
 
 export default function StaffSolarVisitsPanel({ highlightVisitId = '', activeOpenJob = null }) {
-  const { staff } = useStaffAuth();
+  const { staff, isAuthenticated } = useStaffAuth();
   const { lang, t } = useI18n();
   const { executeOrQueue, queue, retryItem, dismissFailedItem, syncing } = useSync();
   const queryClient = useQueryClient();
@@ -62,7 +62,7 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '', activeOpe
 
   const siteSurveysQuery = useQuery({
     queryKey: ['staffSolarSiteSurveys', staffId],
-    enabled: Boolean(staffId),
+    enabled: Boolean(isAuthenticated && staffId),
     queryFn: async () => {
       const res = await restStaffRequest('/api/v1/workforce/me/solar-site-visits');
       return Array.isArray(res?.siteVisits) ? res.siteVisits : [];
@@ -115,7 +115,7 @@ export default function StaffSolarVisitsPanel({ highlightVisitId = '', activeOpe
 
   const visitsQuery = useQuery({
     queryKey: ['staffSolarVisits', staffId],
-    enabled: Boolean(staffId),
+    enabled: Boolean(isAuthenticated && staffId),
     queryFn: async () => {
       try {
         const res = await restStaffRequest('/api/v1/workforce/me/solar-visits');

@@ -85,7 +85,8 @@ function parseCookies(req) {
 function isHttpsRequest(req) {
   if (!req) return false;
   if (req.socket && req.socket.encrypted) return true;
-  const proto = req.headers && (req.headers['x-forwarded-proto'] || req.headers['x-forwarded-protocol']);
+  const rawProto = req.headers && (req.headers['x-forwarded-proto'] || req.headers['x-forwarded-protocol']);
+  const proto = Array.isArray(rawProto) ? rawProto[0] : rawProto;
   if (proto && String(proto).toLowerCase().split(',')[0].trim() === 'https') return true;
   return false;
 }

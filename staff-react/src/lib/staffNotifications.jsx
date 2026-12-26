@@ -164,6 +164,8 @@ export function StaffNotificationProvider({ children }) {
       const dedupeKey = String(d.eventId || (d.jobId ? `job_${d.jobId}` : ''));
       queryClient.invalidateQueries({ queryKey: ['staff-data'] });
       queryClient.invalidateQueries({ queryKey: ['staff-today-v1'] });
+      queryClient.invalidateQueries({ queryKey: ['staffSolarVisits'] });
+      queryClient.invalidateQueries({ queryKey: ['staff-history'] });
       if (dedupeKey && seenEventIdsRef.current.has(dedupeKey)) {
         return;
       }

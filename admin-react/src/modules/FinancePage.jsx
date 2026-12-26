@@ -171,6 +171,9 @@ export default function FinancePage() {
   const [verifyNote, setVerifyNote] = useState('');
   const [verifyStaffFilter, setVerifyStaffFilter] = useState('all');
   const [handoverTarget, setHandoverTarget] = useState(null);
+  const [reviewTarget, setReviewTarget] = useState(null);
+  const [leaveUnallocated, setLeaveUnallocated] = useState(false);
+  const [reviewError, setReviewError] = useState('');
   const [handoverAccountId, setHandoverAccountId] = useState('');
   const [convertAdvTarget, setConvertAdvTarget] = useState(null);
   const [convertAdvForm, setConvertAdvForm] = useState({ recoveryPerPeriod: '', reason: '' });
@@ -555,7 +558,7 @@ export default function FinancePage() {
   });
 
   const verifyMutation = useMutation({
-    mutationFn: ({ paymentId, decision, note, receivingAccountId }) =>
+    mutationFn: ({ paymentId, decision, note, receivingAccountId, allocations }) =>
       restRequest(`/api/v1/finance/payments/${encodeURIComponent(paymentId)}/verify`, {
         method: 'POST',
         body: {
@@ -563,6 +566,7 @@ export default function FinancePage() {
           note,
           reason: note || undefined,
           ...(receivingAccountId ? { receivingAccountId } : {}),
+          ...(allocations !== undefined ? { allocations } : {}),
           idempotencyKey: `fin-verify-${paymentId}-${decision}-${Date.now()}`,
         },
       }),
@@ -574,6 +578,8 @@ export default function FinancePage() {
       );
       setVerifyNote('');
       setHandoverTarget(null);
+      setReviewTarget(null);
+      setReviewError('');
       setHandoverAccountId('');
       queryClient.invalidateQueries({ queryKey: ['admin-finance-payments'] });
       queryClient.invalidateQueries({ queryKey: ['admin-finance-staff-custody'] });
@@ -592,8 +598,20 @@ export default function FinancePage() {
         queryClient.invalidateQueries({ queryKey: ['admin-finance-payment-detail', selectedPaymentId] });
       }
     },
-    onError: (err) => toast.error(err.message || 'Payment verification failed.'),
+    onError: (err) => {
+      setReviewError(err.message || 'Payment verification failed.');
+      toast.error(err.message || 'Payment verification failed.');
+      queryClient.invalidateQueries({ queryKey: ['admin-finance-payments'] });
+    },
   });
+
+  function rejectPayment(paymentId) {
+    if (!verifyNote.trim()) {
+      toast.error('Enter a verification note explaining the rejection.');
+      return;
+    }
+    verifyMutation.mutate({ paymentId, decision: 'reject', note: verifyNote.trim() });
+  }
 
   const convertToAdvanceMutation = useMutation({
     mutationFn: ({ paymentId, recoveryPerPeriod, reason }) =>
@@ -1324,7 +1342,7 @@ export default function FinancePage() {
                           size="sm"
                           variant="ghost"
                           disabled={verifyMutation.isPending}
-                          onClick={() => verifyMutation.mutate({ paymentId: p.id, decision: 'reject', note: verifyNote })}
+                          onClick={() => rejectPayment(p.id)}
                         >
                           Reject
                         </Button>
@@ -1336,7 +1354,11 @@ export default function FinancePage() {
                       <Button
                         size="sm"
                         disabled={verifyMutation.isPending}
-                        onClick={() => verifyMutation.mutate({ paymentId: p.id, decision: 'confirm', note: verifyNote })}
+                        onClick={() => {
+                          setReviewTarget(p);
+                          setReviewError('');
+                          setLeaveUnallocated(false);
+                        }}
                       >
                         Confirm
                       </Button>
@@ -1344,7 +1366,7 @@ export default function FinancePage() {
                         size="sm"
                         variant="danger"
                         disabled={verifyMutation.isPending}
-                        onClick={() => verifyMutation.mutate({ paymentId: p.id, decision: 'reject', note: verifyNote })}
+                        onClick={() => rejectPayment(p.id)}
                       >
                         Reject
                       </Button>
@@ -2272,6 +2294,46 @@ export default function FinancePage() {
           onChange={(e) => setProcessPayoutRef(e.target.value)}
           placeholder="e.g. UTR123456789"
         />
+      </Dialog>
+
+      <Dialog
+        open={Boolean(reviewTarget)}
+        onClose={() => setReviewTarget(null)}
+        title={`Review Payment — ${reviewTarget?.receipt_number || ''}`}
+        subtitle={reviewTarget ? `${formatCurrency(reviewTarget.amount)} · Pending verification` : ''}
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setReviewTarget(null)}>Cancel</Button>
+            <Button
+              variant="primary"
+              loading={verifyMutation.isPending}
+              onClick={() => verifyMutation.mutate({
+                paymentId: reviewTarget.id, decision: 'confirm', note: verifyNote,
+                ...(leaveUnallocated ? { allocations: [] } : {}),
+              })}
+            >Confirm Payment</Button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-sm">
+          <p>Confirmation posts the payment and applies the requested allocation when available.</p>
+          {Array.isArray(reviewTarget?.requested_allocations) && reviewTarget.requested_allocations.length > 0 ? (
+            <div className="space-y-1">
+              <p className="font-semibold">Requested allocations</p>
+              {reviewTarget.requested_allocations.map((a, i) => (
+                <div key={i} className="break-all">
+                  {a.invoiceId || a.invoice_id ? 'Invoice' : 'Booking'} {a.invoiceId || a.invoice_id || a.bookingId || a.booking_id} · {formatCurrency(a.amount)}
+                </div>
+              ))}
+            </div>
+          ) : <p>No specific allocation was requested.</p>}
+          <label className="flex items-start gap-2">
+            <input type="checkbox" checked={leaveUnallocated} onChange={e => setLeaveUnallocated(e.target.checked)} />
+            Leave the full payment as unallocated customer credit
+          </label>
+          {reviewError ? <p role="alert" className="text-red-600 dark:text-red-400">{reviewError} Review the allocation or leave the payment unallocated and retry.</p> : null}
+        </div>
       </Dialog>
 
       {/* Confirm Staff Handover Dialog */}

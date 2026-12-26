@@ -6,22 +6,47 @@ import {
   getOrCreateDeviceId,
   getTodayIst,
   isNetworkOfflineError,
+  isTransientServerError,
 } from './apiClient';
 import { clearRosterCacheOnLogout, loadAuthorizedRoster, saveAuthorizedRoster } from './offlineStore';
 
 const StaffAuthContext = createContext(null);
 
+function mapAuthStateToStatus(authState) {
+  if (authState === 'initializing') return 'checking';
+  if (authState === 'authenticated') return 'authenticated';
+  return 'unauthenticated';
+}
+
 export function StaffAuthProvider({ children }) {
-  const [status, setStatus] = useState('checking'); // 'checking' | 'authenticated' | 'unauthenticated'
+  // Explicit 6-state auth machine:
+  // 'initializing' | 'authenticated' | 'unauthenticated' | 'session_expired' | 'authorization_denied' | 'service_unavailable'
+  const [authState, setAuthState] = useState('initializing');
+  const status = mapAuthStateToStatus(authState);
   const [staff, setStaff] = useState(null);
   const [lockReason, setLockReason] = useState('');
   const [inactiveNotice, setInactiveNotice] = useState(false);
 
   const checkSession = useCallback(async () => {
-    setStatus('checking');
+    setAuthState('initializing');
     try {
-      // Gate first on a strictly staff-scoped endpoint so an admin cookie in the same browser never causes false staff session hits
-      await restStaffRequest('/api/v1/workforce/me/attendance', { skipAuthRevokedHandler: true });
+      // Probe canonical auth session endpoint scoped to staff actor so unauthenticated
+      // launches never hit protected business-data routes (attendance/roster) pre-login,
+      // and dual-cookie browsers never resolve an admin cookie as a staff session.
+      const session = await restStaffRequest('/api/v1/auth/session?actor=staff', {
+        skipAuthRevokedHandler: true,
+      });
+      if (!session || session.valid === false || session.actorType !== 'staff') {
+        setStaff(null);
+        setStaffCsrfToken('');
+        setLockReason('');
+        setInactiveNotice(false);
+        setAuthState('unauthenticated');
+        return { ok: false };
+      }
+      if (session.csrfToken) {
+        setStaffCsrfToken(session.csrfToken);
+      }
       const data = await restStaffRequest(
         `/api/v1/workforce/me/roster?date=${encodeURIComponent(getTodayIst())}`,
         { skipAuthRevokedHandler: true }
@@ -53,13 +78,17 @@ export function StaffAuthProvider({ children }) {
         }
         setLockReason('');
         setInactiveNotice(false);
-        setStatus('authenticated');
+        setAuthState('authenticated');
         return { ok: true, roster: cleanRoster };
       }
-      setStatus('unauthenticated');
+      setStaff(null);
+      setLockReason('');
+      setInactiveNotice(false);
+      setAuthState('unauthenticated');
       return { ok: false };
     } catch (err) {
-      if (isNetworkOfflineError(err)) {
+      const isNavigatorOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      if (isNavigatorOffline && isNetworkOfflineError(err)) {
         // Offline launch: verify if we have a remembered non-secret staffKey to read cached authorized roster
         const lastStaffHint = (() => {
           try {
@@ -94,15 +123,28 @@ export function StaffAuthProvider({ children }) {
               businessUnitId: cached.businessUnitId || null,
               offlineRestored: true,
             });
-            setStatus('authenticated');
+            setLockReason('');
+            setInactiveNotice(false);
+            setAuthState('authenticated');
             return { ok: true, offline: true };
           }
         }
       }
+
       setStaff(null);
-      setInactiveNotice(Boolean(err?.inactive));
-      setLockReason(err?.inactive ? err.message : '');
-      setStatus('unauthenticated');
+      if (err?.inactive || err?.forbidden || err?.status === 403) {
+        setInactiveNotice(Boolean(err?.inactive));
+        setLockReason(err?.message || '');
+        setAuthState('authorization_denied');
+      } else if (err?.serviceUnavailable || isTransientServerError(err) || isNetworkOfflineError(err)) {
+        setInactiveNotice(false);
+        setLockReason('');
+        setAuthState('service_unavailable');
+      } else {
+        setInactiveNotice(false);
+        setLockReason('');
+        setAuthState('unauthenticated');
+      }
       return { ok: false };
     }
   }, []);
@@ -111,9 +153,15 @@ export function StaffAuthProvider({ children }) {
     setStaffAuthRevokedHandler(({ inactive, reason }) => {
       setStaff(null);
       setStaffCsrfToken('');
-      setInactiveNotice(Boolean(inactive));
-      setLockReason(reason || 'Session expired. Please sign in with your PIN.');
-      setStatus('unauthenticated');
+      if (inactive) {
+        setInactiveNotice(true);
+        setLockReason(reason || '');
+        setAuthState('authorization_denied');
+      } else {
+        setInactiveNotice(false);
+        setLockReason(reason || 'Session expired. Please sign in with your PIN.');
+        setAuthState('session_expired');
+      }
     });
     checkSession();
   }, [checkSession]);
@@ -172,7 +220,7 @@ export function StaffAuthProvider({ children }) {
         });
         setLockReason('');
         setInactiveNotice(false);
-        setStatus('authenticated');
+        setAuthState('authenticated');
         // Hydrate full non-sensitive profile & offline roster cache immediately after PIN login
         try {
           const profileData = await restStaffRequest(
@@ -205,16 +253,31 @@ export function StaffAuthProvider({ children }) {
         }
         return { success: true };
       }
+      const resErrMsg = typeof res?.error === 'string' ? res.error : res?.error?.message;
       return {
         success: false,
-        code: res?.code || null,
-        error: res?.error || 'Invalid mobile number or PIN.',
+        code: res?.code || res?.error?.code || null,
+        error: resErrMsg || 'Invalid mobile number or PIN.',
       };
     } catch (err) {
+      const code = err?.code || err?.data?.code || err?.data?.error?.code || null;
+      const inactive = Boolean(err?.inactive || err?.data?.inactive || err?.data?.error?.inactive);
+      const serviceUnavailable = Boolean(err?.serviceUnavailable || isTransientServerError(err));
+      if (serviceUnavailable || err?.isNetworkError) {
+        setAuthState('service_unavailable');
+      } else if (inactive || err?.forbidden || err?.status === 403) {
+        setInactiveNotice(inactive);
+        setLockReason(err?.message || '');
+        setAuthState('authorization_denied');
+      } else {
+        setAuthState((prev) => (prev === 'service_unavailable' ? 'unauthenticated' : prev));
+      }
       return {
         success: false,
-        code: err?.code || err?.data?.code || err?.data?.error?.code || null,
-        inactive: Boolean(err?.inactive || err?.data?.inactive),
+        code,
+        inactive,
+        serviceUnavailable,
+        isNetworkError: Boolean(err?.isNetworkError),
         attempts: err?.data?.attempts ?? null,
         maxAttempts: err?.data?.maxAttempts ?? null,
         error: err?.message || 'Unable to verify PIN.',
@@ -244,7 +307,7 @@ export function StaffAuthProvider({ children }) {
     setStaff(null);
     setLockReason('');
     setInactiveNotice(false);
-    setStatus('unauthenticated');
+    setAuthState('unauthenticated');
   }, [staff?.staffId]);
 
   const updateStaffPhoto = useCallback((photoUrl) => {
@@ -253,8 +316,9 @@ export function StaffAuthProvider({ children }) {
 
   const value = useMemo(
     () => ({
+      authState,
       status,
-      isAuthenticated: status === 'authenticated',
+      isAuthenticated: authState === 'authenticated',
       staff,
       lockReason,
       inactiveNotice,
@@ -263,7 +327,7 @@ export function StaffAuthProvider({ children }) {
       checkSession,
       updateStaffPhoto,
     }),
-    [status, staff, lockReason, inactiveNotice, login, logout, checkSession, updateStaffPhoto]
+    [authState, status, staff, lockReason, inactiveNotice, login, logout, checkSession, updateStaffPhoto]
   );
 
   return <StaffAuthContext.Provider value={value}>{children}</StaffAuthContext.Provider>;

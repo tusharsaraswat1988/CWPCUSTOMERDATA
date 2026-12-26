@@ -19,6 +19,13 @@ const { classifyAttendanceDay, resolveDefaultPolicy } = require('../../services/
 const workforceScheduleResolver = require('../../services/workforceScheduleResolver');
 const operationalCalendarService = require('../../services/operationalCalendarService');
 
+async function runQueriesInOrder(queries, parallel = false) {
+  if (parallel) return Promise.all(queries.map(query => query()));
+  const results = [];
+  for (const query of queries) results.push(await query());
+  return results;
+}
+
 function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
   async function checkReadiness(client = null) {
     const runner = client || db;
@@ -637,23 +644,23 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
       }
       if (!cfg) continue;
 
-      const [logsRes, shiftAssignments, woRange, leaveRes, trainRes, closureRes, ovrRes] = await Promise.all([
-        runner.query(
+      const [logsRes, shiftAssignments, woRange, leaveRes, trainRes, closureRes, ovrRes] = await runQueriesInOrder([
+        () => runner.query(
           `SELECT attendance_date, checkin_at AS check_in_at, checkout_at AS check_out_at, status, verification_status
            FROM public.staff_attendance_logs
            WHERE staff_id = $1 AND attendance_date >= $2::date AND attendance_date <= $3::date`,
           [st.id, startStr, endStr]
         ),
-        workforceScheduleResolver.loadShiftAssignmentsForRange(runner, st.id, startStr, endStr).catch(() => []),
-        workforceScheduleResolver.loadWeeklyOffForRange(runner, st.id, startStr, endStr),
-        runner.query(
+        () => workforceScheduleResolver.loadShiftAssignmentsForRange(runner, st.id, startStr, endStr).catch(() => []),
+        () => workforceScheduleResolver.loadWeeklyOffForRange(runner, st.id, startStr, endStr),
+        () => runner.query(
           `SELECT lr.start_date, lr.end_date, COALESCE(lt.is_paid, FALSE) AS is_paid
            FROM public.leave_requests lr
            LEFT JOIN public.leave_types lt ON lt.code = lr.leave_type_code
            WHERE lr.staff_id = $1 AND lr.status = 'approved' AND lr.start_date <= $3::date AND lr.end_date >= $2::date`,
           [st.id, startStr, endStr]
         ).catch(() => ({ rows: [] })),
-        runner.query(
+        () => runner.query(
           `SELECT ts.training_date, ts.pay_treatment, ts.stipend_amount
            FROM public.training_attendance ta
            JOIN public.training_sessions ts ON ts.id = ta.training_session_id
@@ -661,7 +668,7 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
              AND ts.training_date >= $2::date AND ts.training_date <= $3::date`,
           [st.id, startStr, endStr]
         ).catch(() => ({ rows: [] })),
-        runner.query(
+        () => runner.query(
           `SELECT start_date, end_date, closure_name, is_special_working_day
            FROM public.operational_closures
            WHERE status = 'active'
@@ -671,13 +678,13 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
              AND (zone_id IS NULL OR zone_id = $5::uuid)`,
           [startStr, endStr, st.business_unit_id || null, st.city_id || null, st.zone_id || null]
         ).catch(() => ({ rows: [] })),
-        runner.query(
+        () => runner.query(
           `SELECT attendance_date, day_status, reason
            FROM public.staff_attendance_day_overrides
            WHERE staff_id = $1 AND attendance_date >= $2::date AND attendance_date <= $3::date`,
           [st.id, startStr, endStr]
         ).catch(() => ({ rows: [] })),
-      ]);
+      ], runner === defaultDb);
 
       const logsByDate = new Map();
       for (const l of logsRes.rows) {
@@ -691,6 +698,7 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
       const exitYmd = st.exit_date ? toYmd(st.exit_date) : null;
 
       const shiftNotConfiguredDates = [];
+      const unverifiedDates = [];
       let payableSum = 0;
       for (const dStr of allDates) {
         if (joiningYmd && dStr < joiningYmd) continue;
@@ -721,6 +729,7 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
         if (cls.dayStatus === 'shift not configured') {
           shiftNotConfiguredDates.push(dStr);
         }
+        if (cls.dayStatus === 'unverified') unverifiedDates.push(dStr);
       }
       if (shiftNotConfiguredDates.length > 0) {
         liveExceptions.push({
@@ -734,10 +743,20 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
           resolutionStatus: 'unresolved',
         });
       }
+      if (unverifiedDates.length > 0) {
+        liveExceptions.push({
+          staffId: st.id, staffCode: st.staff_code, staffName: st.name,
+          code: 'ATTENDANCE_UNVERIFIED',
+          reason: `Attendance needs verification for ${unverifiedDates.length} day(s)`,
+          affectedDates: unverifiedDates, affectedDaysCount: unverifiedDates.length,
+          resolutionStatus: 'unresolved',
+        });
+      }
       fingerprintRows.push({
         staffId: st.id,
         payableSum: Math.round((payableSum + Number.EPSILON) * 10000) / 10000,
         shiftNotConfiguredDates,
+        unverifiedDates,
       });
     }
 
@@ -782,8 +801,8 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
       err.statusCode = 404;
       throw err;
     }
-    const [itemsRes, setRes] = await Promise.all([
-      runner.query(
+    const [itemsRes, setRes] = await runQueriesInOrder([
+      () => runner.query(
         `SELECT pi.*, s.name AS staff_name, s.staff_code
          FROM public.payroll_items pi
          LEFT JOIN public.staff s ON s.id = pi.staff_id
@@ -791,7 +810,7 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
          ORDER BY s.staff_code ASC, pi.created_at ASC`,
         [payrollRunId]
       ),
-      runner.query(
+      () => runner.query(
         `SELECT ss.*, s.name AS staff_name, s.staff_code
          FROM public.salary_settlements ss
          LEFT JOIN public.staff s ON s.id = ss.staff_id
@@ -799,7 +818,7 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
          ORDER BY ss.created_at ASC`,
         [payrollRunId]
       )
-    ]);
+    ], !client && db === defaultDb);
 
     const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
     const settledByStaff = new Map();
@@ -1171,6 +1190,24 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
       // Per-BU row lock serializes calculation against concurrent workforce config changes
       await client.query(`SELECT id FROM public.business_units WHERE id = $1::uuid FOR UPDATE`, [String(run.business_unit_id)]);
 
+      // Recalculation invalidates a prior submission or approval. The attribution
+      // routine accepts calculated runs, so reopen within this same transaction.
+      if (['pending_approval', 'approved'].includes(run.status)) {
+        if (Number(run.total_settled || 0) > 0) {
+          const err = new Error('A settled payroll run cannot be recalculated');
+          err.code = 'PAYROLL_IMMUTABLE';
+          err.statusCode = 409;
+          throw err;
+        }
+        await client.query(
+          `UPDATE public.payroll_runs
+           SET status = 'calculated', approved_by = NULL, approved_at = NULL,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = $1`,
+          [payrollRunId]
+        );
+      }
+
       const toYmd = (val) => {
         if (!val) return null;
         if (val instanceof Date) {
@@ -1261,23 +1298,23 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
         }
         if (!cfg) continue;
 
-        const [logsRes, shiftAssignments, woRange, leaveRes, trainRes, closureRes, ovrRes, advRes, fuelRes] = await Promise.all([
-          client.query(
+        const [logsRes, shiftAssignments, woRange, leaveRes, trainRes, closureRes, ovrRes, advRes, fuelRes] = await runQueriesInOrder([
+          () => client.query(
             `SELECT attendance_date, checkin_at AS check_in_at, checkout_at AS check_out_at, status, verification_status
              FROM public.staff_attendance_logs
              WHERE staff_id = $1 AND attendance_date >= $2::date AND attendance_date <= $3::date`,
             [st.id, startStr, endStr]
           ),
-          workforceScheduleResolver.loadShiftAssignmentsForRange(client, st.id, startStr, endStr).catch(() => []),
-          workforceScheduleResolver.loadWeeklyOffForRange(client, st.id, startStr, endStr),
-          client.query(
+          () => workforceScheduleResolver.loadShiftAssignmentsForRange(client, st.id, startStr, endStr).catch(() => []),
+          () => workforceScheduleResolver.loadWeeklyOffForRange(client, st.id, startStr, endStr),
+          () => client.query(
             `SELECT lr.start_date, lr.end_date, COALESCE(lt.is_paid, FALSE) AS is_paid
              FROM public.leave_requests lr
              LEFT JOIN public.leave_types lt ON lt.code = lr.leave_type_code
              WHERE lr.staff_id = $1 AND lr.status = 'approved' AND lr.start_date <= $3::date AND lr.end_date >= $2::date`,
             [st.id, startStr, endStr]
           ).catch(() => ({ rows: [] })),
-          client.query(
+          () => client.query(
             `SELECT ts.training_date, ts.pay_treatment, ts.stipend_amount
              FROM public.training_attendance ta
              JOIN public.training_sessions ts ON ts.id = ta.training_session_id
@@ -1285,7 +1322,7 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
                AND ts.training_date >= $2::date AND ts.training_date <= $3::date`,
             [st.id, startStr, endStr]
           ).catch(() => ({ rows: [] })),
-          client.query(
+          () => client.query(
             `SELECT start_date, end_date, closure_name, is_special_working_day
              FROM public.operational_closures
              WHERE status = 'active'
@@ -1295,19 +1332,19 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
                AND (zone_id IS NULL OR zone_id = $5::uuid)`,
             [startStr, endStr, st.business_unit_id || null, st.city_id || null, st.zone_id || null]
           ).catch(() => ({ rows: [] })),
-          client.query(
+          () => client.query(
             `SELECT attendance_date, day_status, reason
              FROM public.staff_attendance_day_overrides
              WHERE staff_id = $1 AND attendance_date >= $2::date AND attendance_date <= $3::date`,
             [st.id, startStr, endStr]
           ).catch(() => ({ rows: [] })),
-          client.query(
+          () => client.query(
             `SELECT * FROM public.staff_advances
              WHERE staff_id = $1 AND status = 'active' AND remaining_balance > 0 AND issued_date <= $2::date
              ORDER BY issued_date ASC, created_at ASC`,
             [st.id, endStr]
           ).catch(() => ({ rows: [] })),
-          client.query(
+          () => client.query(
             `SELECT id, amount, claim_date, distance_km
              FROM public.fuel_claims
              WHERE staff_id = $1 AND status = 'approved'
@@ -1333,6 +1370,7 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
         let eligibleDays = 0;
         let incompleteDays = 0;
         let unverifiedDays = 0;
+        const unverifiedDates = [];
         let shiftNotConfiguredDays = 0;
         const shiftNotConfiguredDates = [];
         let absentOrHalfShortfall = 0;
@@ -1377,7 +1415,10 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
             trainingStipendTotal = round2(trainingStipendTotal + cls.stipendAmount);
           }
           if (cls.dayStatus === 'incomplete') incompleteDays += 1;
-          if (cls.dayStatus === 'unverified') unverifiedDays += 1;
+          if (cls.dayStatus === 'unverified') {
+            unverifiedDays += 1;
+            unverifiedDates.push(dStr);
+          }
           if (cls.dayStatus === 'shift not configured') {
             shiftNotConfiguredDays += 1;
             shiftNotConfiguredDates.push(dStr);
@@ -1387,6 +1428,7 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
             cls.payableFraction < 1.0 &&
             !isWeeklyOff &&
             cls.dayStatus !== 'training_stipend' &&
+            cls.dayStatus !== 'unverified' &&
             cls.dayStatus !== 'shift not configured'
           ) {
             absentOrHalfShortfall += (1.0 - cls.payableFraction);
@@ -1397,9 +1439,16 @@ function createWorkforcePayrollPgRepo({ db = defaultDb } = {}) {
           staffId: st.id,
           payableSum: Math.round((payableDays + Number.EPSILON) * 10000) / 10000,
           shiftNotConfiguredDates,
+          unverifiedDates,
         });
         if (unverifiedDays > 0) {
-          warnings.push(`Staff ${st.staff_code || st.id} has ${unverifiedDays} day(s) with unverified attendance (excluded from payable days)`);
+          warnings.push(`Staff ${st.staff_code || st.id} has ${unverifiedDays} day(s) requiring attendance verification`);
+          configurationExceptions.push({
+            staffId: st.id, staffCode: st.staff_code, staffName: st.name,
+            code: 'ATTENDANCE_UNVERIFIED', reason: 'Attendance needs verification',
+            affectedDates: unverifiedDates, affectedDaysCount: unverifiedDays,
+            modelType: cfg.modelType, resolutionStatus: 'unresolved',
+          });
         }
         if (shiftNotConfiguredDays > 0) {
           warnings.push(`Staff ${st.staff_code || st.id} has ${shiftNotConfiguredDays} day(s) with 'shift not configured' (no auto-deduction, flagged for admin)`);

@@ -1,4 +1,4 @@
-import React, { Suspense, useEffect } from 'react';
+import React, { Suspense, useEffect, useRef } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Route, Router, Switch, useLocation } from 'wouter';
 import { StaffAuthProvider, useStaffAuth } from './lib/staffAuthContext';
@@ -51,21 +51,30 @@ function StaffNotFound() {
 }
 
 function StaffAuthGate() {
-  const { status } = useStaffAuth();
+  const { authState, status, staff } = useStaffAuth();
   const { t, lang } = useI18n();
   const [location] = useLocation();
-  useEffect(() => { if (status !== 'authenticated') queryClient.clear(); }, [status]);
+  const isAuthenticated = authState === 'authenticated' || status === 'authenticated';
+  const prevStaffIdRef = useRef(staff?.staffId || null);
+  useEffect(() => {
+    const currentStaffId = staff?.staffId || null;
+    if (!isAuthenticated || (prevStaffIdRef.current && prevStaffIdRef.current !== currentStaffId)) {
+      queryClient.cancelQueries().catch(() => {});
+      queryClient.clear();
+    }
+    prevStaffIdRef.current = currentStaffId;
+  }, [isAuthenticated, staff?.staffId]);
 
   // Preload all 4 route chunks once authenticated so offline navigation never hits uncached chunks
   useEffect(() => {
-    if (status !== 'authenticated') return;
+    if (!isAuthenticated) return;
     import('./modules/TodayPage').catch(() => {});
     import('./modules/JobsPage').catch(() => {});
     import('./modules/AttendancePage').catch(() => {});
     import('./modules/ProfilePage').catch(() => {});
-  }, [status]);
+  }, [isAuthenticated]);
 
-  if (status === 'checking') {
+  if (authState === 'initializing' || status === 'checking') {
     return (
       <div className="min-h-dvh bg-[#0E141B] flex items-center justify-center text-slate-300 text-sm gap-2">
         <span className="material-symbols-outlined animate-spin text-[#05EAF5]">progress_activity</span>
@@ -74,7 +83,7 @@ function StaffAuthGate() {
     );
   }
 
-  if (status !== 'authenticated') {
+  if (!isAuthenticated) {
     return <StaffLoginGate />;
   }
 

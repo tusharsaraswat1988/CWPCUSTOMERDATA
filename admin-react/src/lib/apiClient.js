@@ -13,14 +13,34 @@ import {
 } from './dateTime.js';
 
 export class ApiError extends Error {
-  constructor(message, { status = 0, code = null, data = null, unauthorized = false } = {}) {
+  constructor(
+    message,
+    {
+      status = 0,
+      code = null,
+      data = null,
+      unauthorized = false,
+      forbidden = false,
+      serviceUnavailable = false,
+      isNetworkError = false,
+    } = {}
+  ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
     this.data = data;
     this.unauthorized = unauthorized;
+    this.forbidden = Boolean(forbidden || status === 403);
+    this.isNetworkError = Boolean(isNetworkError);
+    this.serviceUnavailable = Boolean(serviceUnavailable || status >= 500 || isNetworkError);
   }
+}
+
+export function isServiceUnavailableError(err) {
+  if (!err) return false;
+  if (err.isNetworkError || err.serviceUnavailable) return true;
+  return Number(err.status || 0) >= 500;
 }
 
 let memoryCsrfToken = '';
@@ -119,9 +139,19 @@ export async function restRequest(path, { method = 'GET', body, signal, timeoutM
       throw new ApiError('Request timed out. Please check your connection and retry.', {
         status: 408,
         code: 'REQUEST_TIMEOUT',
+        isNetworkError: true,
+        serviceUnavailable: true,
       });
     }
-    throw err;
+    if (signal?.aborted) {
+      throw err;
+    }
+    throw new ApiError('Unable to reach the server. Please check your connection and retry.', {
+      status: 0,
+      code: 'NETWORK_ERROR',
+      isNetworkError: true,
+      serviceUnavailable: true,
+    });
   } finally {
     if (timer) clearTimeout(timer);
     if (signal) signal.removeEventListener('abort', onExternalAbort);
@@ -142,6 +172,7 @@ export async function restRequest(path, { method = 'GET', body, signal, timeoutM
       code: errCode || 'FORBIDDEN',
       data,
       unauthorized: res.status === 401,
+      forbidden: res.status === 403,
     });
   }
 
@@ -150,6 +181,7 @@ export async function restRequest(path, { method = 'GET', body, signal, timeoutM
       status: res.status,
       code: errCode,
       data,
+      serviceUnavailable: res.status >= 500,
     });
   }
 

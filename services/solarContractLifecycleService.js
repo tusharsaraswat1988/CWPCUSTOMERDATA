@@ -552,6 +552,43 @@ function createSolarContractLifecycleService({ db = defaultDb } = {}) {
         throw createSolarLifecycleError(`Cannot assign staff to '${occ.work_status}' visit`, 409, 'INVALID_VISIT_STATE');
       }
 
+      // BC-11 / F-03: Enforce unified scheduling policy & DB staff_time_reservations on Solar visit assignment
+      const schedulingPolicy = require('./schedulingPolicyService');
+      const occTime = occ.scheduled_time ? String(occ.scheduled_time).slice(0, 5) : null;
+      const policyRes = await schedulingPolicy.validateAndLockSchedule(client, {
+        businessUnitId: occ.business_unit_id || null,
+        cityId: occ.city_id || null,
+        zoneId: occ.zone_id || null,
+        serviceCategory: 'solar',
+        scheduledDate: occ.scheduled_date,
+        scheduledTime: occTime,
+        durationMinutes: occ.duration_minutes || null,
+        staffId,
+        excludeWorkOccurrenceId: workOccurrenceId,
+        checkCalendar: true,
+        checkSlotCapacity: false,
+        checkLeave: true,
+        checkOverlap: Boolean(occTime),
+        allowMissingDuration: !occTime,
+      });
+      if (occTime) {
+        await schedulingPolicy.syncStaffTimeReservation(client, {
+          staffId: policyRes.staffRow ? policyRes.staffRow.id : staffId,
+          sourceType: 'work_occurrence',
+          sourceId: workOccurrenceId,
+          bookingId: occ.booking_id || null,
+          businessUnitId: occ.business_unit_id || null,
+          cityId: occ.city_id || null,
+          zoneId: occ.zone_id || null,
+          scheduledDate: policyRes.dateYmd,
+          scheduledTime: occTime,
+          durationMinutes: policyRes.durationMinutes,
+          bufferBeforeMinutes: policyRes.bufferBeforeMinutes,
+          bufferAfterMinutes: policyRes.bufferAfterMinutes,
+          status: 'confirmed',
+        });
+      }
+
       const prevStaffId = occ.assigned_staff_id;
       const upd = (await client.query(
         `UPDATE public.work_occurrences
@@ -560,7 +597,7 @@ function createSolarContractLifecycleService({ db = defaultDb } = {}) {
              updated_at = CURRENT_TIMESTAMP
          WHERE id = $1
          RETURNING *`,
-        [workOccurrenceId, staffId]
+        [workOccurrenceId, policyRes.staffRow ? policyRes.staffRow.id : staffId]
       )).rows[0];
 
       if (prevStaffId && String(prevStaffId) !== String(staffId)) {
@@ -600,6 +637,44 @@ function createSolarContractLifecycleService({ db = defaultDb } = {}) {
         throw createSolarLifecycleError(`Cannot reschedule '${occ.work_status}' visit`, 409, 'INVALID_VISIT_STATE');
       }
 
+      // BC-11 / F-03: Enforce unified scheduling policy & DB staff_time_reservations on Solar visit reschedule
+      const schedulingPolicy = require('./schedulingPolicyService');
+      const occTime = occ.scheduled_time ? String(occ.scheduled_time).slice(0, 5) : null;
+      const reschedYmd = schedulingPolicy.toIstYmd(newDate);
+      const policyRes = await schedulingPolicy.validateAndLockSchedule(client, {
+        businessUnitId: occ.business_unit_id || null,
+        cityId: occ.city_id || null,
+        zoneId: occ.zone_id || null,
+        serviceCategory: 'solar',
+        scheduledDate: reschedYmd,
+        scheduledTime: occTime,
+        durationMinutes: occ.duration_minutes || null,
+        staffId: occ.assigned_staff_id || null,
+        excludeWorkOccurrenceId: workOccurrenceId,
+        checkCalendar: true,
+        checkSlotCapacity: false,
+        checkLeave: Boolean(occ.assigned_staff_id),
+        checkOverlap: Boolean(occ.assigned_staff_id && occTime),
+        allowMissingDuration: !occTime,
+      });
+      if (occ.assigned_staff_id && occTime) {
+        await schedulingPolicy.syncStaffTimeReservation(client, {
+          staffId: occ.assigned_staff_id,
+          sourceType: 'work_occurrence',
+          sourceId: workOccurrenceId,
+          bookingId: occ.booking_id || null,
+          businessUnitId: occ.business_unit_id || null,
+          cityId: occ.city_id || null,
+          zoneId: occ.zone_id || null,
+          scheduledDate: policyRes.dateYmd,
+          scheduledTime: occTime,
+          durationMinutes: policyRes.durationMinutes,
+          bufferBeforeMinutes: policyRes.bufferBeforeMinutes,
+          bufferAfterMinutes: policyRes.bufferAfterMinutes,
+          status: 'confirmed',
+        });
+      }
+
       const nextStatus = occ.assigned_staff_id ? 'assigned' : 'rescheduled';
       const upd = (await client.query(
         `UPDATE public.work_occurrences
@@ -610,7 +685,7 @@ function createSolarContractLifecycleService({ db = defaultDb } = {}) {
              updated_at = CURRENT_TIMESTAMP
          WHERE id = $1
          RETURNING *`,
-        [workOccurrenceId, String(newDate).slice(0, 10), String(reason).trim(), nextStatus]
+        [workOccurrenceId, reschedYmd, String(reason).trim(), nextStatus]
       )).rows[0];
 
       if (occ.contract_id) {
@@ -654,6 +729,11 @@ function createSolarContractLifecycleService({ db = defaultDb } = {}) {
         `UPDATE public.solar_visit_addons SET status = 'cancelled' WHERE work_occurrence_id = $1 AND status = 'scheduled'`,
         [workOccurrenceId]
       );
+      await require('./schedulingPolicyService').releaseStaffTimeReservation(client, {
+        sourceType: 'work_occurrence',
+        sourceId: workOccurrenceId,
+        status: 'cancelled',
+      });
 
       return { visit: upd, idempotentReplay: false };
     });

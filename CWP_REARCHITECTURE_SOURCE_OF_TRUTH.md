@@ -2441,4 +2441,16 @@ Use the following prompt after placing this document in the local repository or 
 
 ---
 
+### Implementation verification — Batch 04
+
+The modular monolith continues to own transactional payment verification, payroll lifecycle transitions and CRM conversion. Payroll queries sharing a transaction execute in order. Payment reversals require active allocations and refund reservations to be resolved first. CRM vehicle creation reports a duplicate conflict when concurrent inserts meet the existing customer/registration uniqueness constraint.
+
+The development verification results and remaining release gates are recorded in [Engineering Progress](docs/CWP_ENGINEERING_PROGRESS_20261226.md). These implementation notes do not change owner decisions or production authorization.
+
+### Startup, Infrastructure & Platform Reliability Remediation
+
+Runtime database access normalizes PostgreSQL SSL modes to `sslmode=verify-full` while retaining TLS certificate verification, bounded `statement_timeout`/`query_timeout`, and unpooled direct-client enforcement for CLI migrations on `DB-DEV`. Process liveness (`/health/live`) is separated from cached 6-state schema readiness (`/health/ready`) without exposing database hostnames, secrets, or production domains during local development.
+
+Pre-login branding reads use the unauthenticated, strictly allowlisted `GET /api/v1/branding/public` endpoint (with `ETag`/`304`, DB-outage fallback, and iterative percent-decode SVG rejection), while `GET /api/v1/branding` and `/history` remain admin/superadmin-protected. Expected unauthenticated `401` session probes are logged at `debug` severity without masking `503`/`403`/inactive failures, Admin/Staff frontends implement explicit 6-state `authState` handling, `dccSchedulerService` acquires session advisory locks on dedicated direct `pg.Client` connections with monotonic `processingDurationMs` tracking and graceful shutdown, and `mediaUploadService` fails closed (`503`) when persistent media is required. Detailed findings and verification evidence are recorded in [Startup & Infrastructure Remediation Report](docs/CWP_STARTUP_INFRASTRUCTURE_RELIABILITY_REMEDIATION_REPORT.md).
+
 **End of Source of Truth — Version 1.2**

@@ -213,7 +213,7 @@ export function RecordCashPaymentDialog({
       receivingAccountId: isStaff ? null : (form.receivingAccountId || null),
       collectedByStaffId: isStaff ? form.collectedByStaffId : null,
       staffCollectionChannel: isStaff ? form.staffCollectionChannel : null,
-      confirmImmediately: !isStaff && canVerify,
+      confirmImmediately: !isStaff && canVerify && effectiveMode === 'cash',
       paymentDate: form.paymentDate || formatIstDate(),
       referenceNo: form.referenceNo.trim() || undefined,
       notes: form.notes.trim() || undefined,
@@ -439,7 +439,7 @@ export function RecordCashPaymentDialog({
           <p className="text-[11px] text-slate-500 border-t border-slate-200 pt-2">
             {receivedBy === 'staff' ? (
               <>Saved under <strong>Pending Verification</strong> until staff handover is confirmed in Finance <strong>Verify Queue</strong>.</>
-            ) : canVerify ? (
+            ) : canVerify && form.paymentMode === 'cash' ? (
               <>Auto-confirmed immediately with an automatic receipt number and ledger entry.</>
             ) : (
               <>Saved to Finance <strong>Verify Queue</strong> as <strong>Pending Verification</strong> with an automatic receipt number.</>

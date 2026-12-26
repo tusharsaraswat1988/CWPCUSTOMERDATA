@@ -1,4 +1,4 @@
-import React, { Suspense, useEffect } from 'react';
+import React, { Suspense, useEffect, useRef } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Redirect, Route, Router, Switch, useLocation, Link } from 'wouter';
 import { AuthProvider, useAuth } from './lib/authContext';
@@ -121,7 +121,17 @@ function AuthenticatedWorkspace() {
 }
 
 function AuthGate() {
-  const { status } = useAuth();
+  const { authState, status, user } = useAuth();
+  const prevUserKeyRef = useRef(user?.username || null);
+
+  useEffect(() => {
+    const currentUserKey = user?.username || null;
+    if (authState !== 'authenticated' || (prevUserKeyRef.current && prevUserKeyRef.current !== currentUserKey)) {
+      queryClient.cancelQueries().catch(() => {});
+      queryClient.clear();
+    }
+    prevUserKeyRef.current = currentUserKey;
+  }, [authState, user?.username]);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -129,7 +139,7 @@ function AuthGate() {
     }
   }, []);
 
-  if (status === 'checking') {
+  if (authState === 'initializing' || status === 'checking') {
     return (
       <div className="min-h-dvh bg-[#0E141B] flex items-center justify-center text-slate-300 text-sm gap-2">
         <AppIcon name="progress_activity" size={18} className="animate-spin text-[#05EAF5]" />
@@ -138,7 +148,7 @@ function AuthGate() {
     );
   }
 
-  if (status !== 'authenticated') {
+  if (authState !== 'authenticated') {
     return <LoginGate />;
   }
 

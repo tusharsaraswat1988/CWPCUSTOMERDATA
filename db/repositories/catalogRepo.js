@@ -865,8 +865,19 @@ async function saveSolarTier(input = {}, client = null) {
 
 async function deleteSolarTier(id, client = null) {
   const runner = client || db;
-  const res = await runner.query('DELETE FROM public.solar_pricing_tiers WHERE id = $1 RETURNING *', [id]);
-  return res.rows[0] || null;
+  // F-07: Soft-retire instead of hard DELETE when referenced by historical quotes/tiers
+  const soft = await runner.query(
+    `UPDATE public.solar_pricing_tiers SET is_active = FALSE, updated_at = CURRENT_TIMESTAMP WHERE id = $1 RETURNING *`,
+    [id]
+  ).catch((err) => {
+    if (err.code === '42703') return null; // schema lacks is_active column
+    throw err;
+  });
+  if (soft && soft.rows) return soft.rows[0] || null;
+  const err = new Error('Hard deletion of solar_pricing_tiers is disabled; retire via pricing versions instead.');
+  err.statusCode = 409;
+  err.code = 'SOFT_RETIRE_REQUIRED';
+  throw err;
 }
 
 // =========================================================================

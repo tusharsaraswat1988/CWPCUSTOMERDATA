@@ -28,7 +28,7 @@ if (require.main === module) {
           if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
             val = val.slice(1, -1);
           }
-          if (!process.env[key]) {
+          if (process.env[key] === undefined) {
             process.env[key] = val;
           }
         }
@@ -37,7 +37,8 @@ if (require.main === module) {
   } catch (_) {}
 }
 
-const { resolveDatabaseConfig } = require('../db/connectionResolver');
+const { resolveDatabaseConfig, normalizePgSslConnectionString } = require('../db/connectionResolver');
+const { resolveVerifiedMigrationDatabaseUrl } = require('../lib/testDbGuard');
 const startupSafety = require('../lib/startupSafety');
 
 const MIGRATION_FILENAME_RE = /^(\d{3,})_[a-z0-9_]+\.sql$/i;
@@ -197,7 +198,16 @@ async function runMigration(options = {}) {
   const migrations = discoverMigrations(migrationsDir);
 
   // 2. Resolve & evaluate environment policy
-  const dbConfig = options.dbConfig || resolveDatabaseConfig(env.DATABASE_URL, env.DATABASE_URL_UNPOOLED);
+  let dbConfig = options.dbConfig;
+  if (!dbConfig) {
+    const isCliDirect = Boolean(options.enforceCliDevGuard) || require.main === module;
+    if (isCliDirect && String(env.NODE_ENV || '').trim().toLowerCase() !== 'production') {
+      const verified = resolveVerifiedMigrationDatabaseUrl(env);
+      dbConfig = resolveDatabaseConfig(verified.pooledUrl || verified.url, verified.url);
+    } else {
+      dbConfig = resolveDatabaseConfig(env.DATABASE_URL, env.DATABASE_URL_UNPOOLED);
+    }
+  }
   if (!dbConfig.isConfigured) {
     throw new Error(`[Migration] Configuration Error: ${dbConfig.error}`);
   }
@@ -239,11 +249,12 @@ async function runMigration(options = {}) {
   }
 
   const injectedClient = options.client || null;
+  const normalizedDirectUrl = normalizePgSslConnectionString(dbConfig.directUrl, env);
   const cleanHost = String(dbConfig.host || '').toLowerCase();
-  const isLocalHost = cleanHost === 'localhost' || cleanHost === '127.0.0.1' || cleanHost === '::1';
-  const hasSslDisable = typeof dbConfig.directUrl === 'string' && /[?&]sslmode=disable(?:&|$)/i.test(dbConfig.directUrl);
+  const isLocalHost = cleanHost === 'localhost' || cleanHost === '127.0.0.1' || cleanHost === '::1' || cleanHost === '[::1]';
+  const hasSslDisable = typeof normalizedDirectUrl === 'string' && /[?&]sslmode=disable(?:&|$)/i.test(normalizedDirectUrl);
   const client = injectedClient || new Client({
-    connectionString: dbConfig.directUrl,
+    connectionString: normalizedDirectUrl,
     ssl: (isLocalHost || hasSslDisable) ? false : { rejectUnauthorized: env.ALLOW_INSECURE_DB_SSL === 'true' ? false : true },
     connectionTimeoutMillis: 15000
   });

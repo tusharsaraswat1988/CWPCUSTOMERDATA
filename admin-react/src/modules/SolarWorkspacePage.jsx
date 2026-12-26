@@ -261,7 +261,7 @@ export default function SolarWorkspacePage() {
             <span>
               Published package versions, validity windows, and slab pricing are centrally governed in <strong>Pricing &amp; Packages</strong>. This view shows Solar AMC plans from that single catalogue.
             </span>
-            <Link href="/pricing?tab=solar" className="font-semibold text-blue-700 hover:underline">
+            <Link href="/pricing" className="font-semibold text-blue-700 hover:underline">
               Open Canonical Pricing →
             </Link>
           </div>

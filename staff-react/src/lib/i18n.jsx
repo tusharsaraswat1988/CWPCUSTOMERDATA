@@ -134,6 +134,9 @@ const DICT = {
     'login.errWrongPinGeneric': 'Incorrect PIN. Please check and try again.',
     'login.errSessionConflict': 'This account is already signed in on another phone. Sign out there or ask admin to unlock.',
     'login.errMissingCreds': 'Enter both your registered mobile number and 4–6 digit PIN.',
+    'login.serviceUnavailable': 'Service is temporarily unavailable. Check your connection and try again.',
+    'login.retryConnection': 'Retry Connection',
+    'login.accessDenied': 'Access denied. Please contact your supervisor or admin.',
 
     // Photo & Date Controls
     'photo.emptyHint': 'Take a photo or choose from gallery',
@@ -688,6 +691,9 @@ const DICT = {
     'login.errWrongPinGeneric': 'गलत PIN। कृपया जांचें और पुनः प्रयास करें।',
     'login.errSessionConflict': 'यह खाता पहले से किसी अन्य फ़ोन पर लॉगिन है। पुराने फ़ोन से साइन आउट करें या एडमिन से रीसेट करवाएं।',
     'login.errMissingCreds': 'पंजीकृत मोबाइल नंबर और 4–6 अंकों का PIN दोनों दर्ज करें।',
+    'login.serviceUnavailable': 'सेवा अभी उपलब्ध नहीं है। इंटरनेट जाँचें और फिर कोशिश करें।',
+    'login.retryConnection': 'फिर से कोशिश करें',
+    'login.accessDenied': 'प्रवेश की अनुमति नहीं है। कृपया सुपरवाइज़र या एडमिन से संपर्क करें।',
 
     // Photo & Date Controls
     'photo.emptyHint': 'फ़ोटो लें या गैलरी से चुनें',

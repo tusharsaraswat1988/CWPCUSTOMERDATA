@@ -347,6 +347,8 @@ async function findByClientMutationId(clientMutationId, client = null) {
 }
 
 async function queryDailyJobs({
+  businessUnitId = null,
+  customerId = null,
   startDate = null,
   endDate = null,
   staffId = null,
@@ -366,6 +368,8 @@ async function queryDailyJobs({
 
   const conditions = [];
   const params = [];
+  if (businessUnitId) { params.push(businessUnitId); conditions.push("c.business_unit_id = $" + params.length); }
+  if (customerId) { params.push(customerId); conditions.push("dj.customer_id = $" + params.length); }
 
   params.push(effectiveStart);
   conditions.push(`dj.job_date >= $${params.length}::date`);

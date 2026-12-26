@@ -19,6 +19,7 @@ declare module 'react' {
   export function useMemo<T>(fn: () => T, deps: any[]): T;
   export function useRef<T = any>(init: T): { current: T };
   export function useId(): string;
+  export function useSyncExternalStore<T>(subscribe: (callback: () => void) => () => void, getSnapshot: () => T, getServerSnapshot?: () => T): T;
   export function lazy<T = any>(factory: () => Promise<{ default: T }>): T;
   export function Suspense(props: { fallback?: any; children?: any }): any;
   export class Component<P = any, S = any> {
@@ -60,7 +61,10 @@ declare module 'wouter' {
 declare module '@tanstack/react-query' {
   export class QueryClient {
     constructor(config?: any);
+    cancelQueries(opts?: { queryKey?: any[] }): Promise<void>;
     invalidateQueries(opts?: { queryKey?: any[] }): Promise<void>;
+    clear(): void;
+    setQueryData<T = any>(key: any[], data: T | ((previous: T | undefined) => T)): T | undefined;
   }
   export function QueryClientProvider(props: { client: QueryClient; children?: any }): any;
   export function useQuery<T = any>(opts: {
@@ -73,6 +77,8 @@ declare module '@tanstack/react-query' {
   }): {
     data: T | undefined;
     isLoading: boolean;
+    isPending: boolean;
+    isSuccess: boolean;
     isError: boolean;
     error: Error | null;
     refetch: () => Promise<any>;

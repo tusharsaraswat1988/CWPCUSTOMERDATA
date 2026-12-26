@@ -99,8 +99,8 @@ function pickShiftForDate(assignments, dateStr) {
 }
 
 async function loadWeeklyOffForRange(runner, staffId, startDate, endDate) {
-  const [schedRes, subRes] = await Promise.all([
-    runner.query(
+  const [schedRes, subRes] = [
+    await runner.query(
       `SELECT id, weekly_off_days, effective_from, effective_to, reason, created_by, created_at
        FROM public.staff_weekly_off_schedules
        WHERE staff_id = $1::uuid
@@ -109,7 +109,7 @@ async function loadWeeklyOffForRange(runner, staffId, startDate, endDate) {
        ORDER BY effective_from DESC, created_at DESC`,
       [staffId, endDate, startDate]
     ).catch(() => ({ rows: [] })),
-    runner.query(
+    await runner.query(
       `SELECT id, original_off_date, substitute_off_date, reason, authorized_by, created_at
        FROM public.staff_weekly_off_substitutions
        WHERE staff_id = $1::uuid
@@ -117,7 +117,7 @@ async function loadWeeklyOffForRange(runner, staffId, startDate, endDate) {
            OR (substitute_off_date >= $2::date AND substitute_off_date <= $3::date))`,
       [staffId, startDate, endDate]
     ).catch(() => ({ rows: [] })),
-  ]);
+  ];
 
   return {
     schedules: schedRes.rows.map((r) => ({

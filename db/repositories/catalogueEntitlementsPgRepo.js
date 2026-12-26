@@ -811,15 +811,12 @@ function createCatalogueEntitlementsPgRepo({ db = defaultDb } = {}) {
     const toIsoDateOnly = (val) => {
       if (!val) return null;
       if (val instanceof Date) {
-        const y = val.getFullYear();
-        const m = String(val.getMonth() + 1).padStart(2, '0');
-        const d = String(val.getDate()).padStart(2, '0');
-        return `${y}-${m}-${d}`;
+        return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(val);
       }
       return String(val).slice(0, 10);
     };
 
-    const startIso = toIsoDateOnly(booking.start_date) || new Date().toISOString().slice(0, 10);
+    const startIso = toIsoDateOnly(booking.start_date) || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
     const defaultValidTo = new Date(Date.parse(`${startIso}T23:59:59+05:30`) + 180 * 86400000).toISOString();
 
     const snapPayload = pricingSnapshot || {

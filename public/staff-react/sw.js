@@ -1,7 +1,7 @@
 /**
  * CWP React Staff PWA — Scoped Service Worker
  * Scope: /staff (isolated from /admin/*)
- * Cache Versioning: cwp-staff-react-v1.1.0
+ * Cache Versioning: cwp-staff-react-v1.4.0
  *
  * Security & Offline Invariants:
  * - Never caches /api or /api/v1/* responses, auth secrets, PINs, or KYC data.
@@ -9,7 +9,7 @@
  * - Provides offline app-shell launch for /staff and /staff/*.
  */
 
-const CACHE_NAME = 'cwp-staff-react-v1.3.0';
+const CACHE_NAME = 'cwp-staff-react-v1.4.0';
 
 const SHELL_PRECACHE = [
   '/staff',
@@ -58,6 +58,7 @@ self.addEventListener('fetch', (event) => {
 
   // NEVER cache API requests, auth endpoints, or Admin routes
   if (
+    url.pathname.startsWith('/api/v1/') ||
     url.pathname.startsWith('/api') ||
     url.pathname.startsWith('/admin') ||
     url.pathname === '/sw.js'

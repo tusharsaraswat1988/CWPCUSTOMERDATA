@@ -135,7 +135,7 @@ const HISTORY_FILTERS = [
 ];
 
 export default function JobsPage() {
-  const { staff } = useStaffAuth();
+  const { staff, isAuthenticated } = useStaffAuth();
   const { lang, t } = useI18n();
   const { roster, isLoading, error, refetch, dataUpdatedAt } = useStaffRoster();
   const { executeOrQueue, queue, retryItem, dismissFailedItem, syncing, isOnline } = useSync();
@@ -222,7 +222,7 @@ export default function JobsPage() {
       if (historyCategory !== 'all') qs.set('serviceCategory', historyCategory);
       return restStaffRequest(`/api/v1/workforce/me/history?${qs.toString()}`);
     },
-    enabled: Boolean(staff?.staffId && segment === 'history'),
+    enabled: Boolean(isAuthenticated && staff?.staffId && segment === 'history'),
     staleTime: 60_000,
     retry: false,
   });
@@ -249,7 +249,7 @@ export default function JobsPage() {
 
   const solarVisitsForGuardQuery = useQuery({
     queryKey: ['staffSolarVisits', staff?.staffId],
-    enabled: Boolean(staff?.staffId && canSolar),
+    enabled: Boolean(isAuthenticated && staff?.staffId && canSolar),
     queryFn: async () => {
       const res = await restStaffRequest('/api/v1/workforce/me/solar-visits');
       return { visits: Array.isArray(res?.visits) ? res.visits : [], source: 'server' };

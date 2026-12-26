@@ -146,13 +146,13 @@ export function EntitlementHistoryModal({ open, bookingId, consumable, onClose }
                   <DetailField label="Customer" value={summary.customerName} />
                   <DetailField label="Booking Ref" value={summary.bookingRef} />
                   <DetailField label="Package" value={summary.packageName} />
-                  <DetailField label="Service" value={`${summary.serviceName} (${summary.serviceCategory})`} />
+                  <DetailField label="Service" value={`${summary.serviceName}${summary.serviceCategory ? ` (${String(summary.serviceCategory).replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())})` : ''}`} />
                   <DetailField label="Purchase Date" value={formatIstDateDisplay(summary.purchaseDate) || '—'} />
                   <DetailField
                     label="Entitlement Validity"
                     value={`${formatIstDateDisplay(summary.validFrom) || '—'} to ${formatIstDateDisplay(summary.validUntil) || 'Open-ended'}`}
                   />
-                  <DetailField label="Frequency / Cadence" value={`${summary.frequency} · ${summary.cadenceMode}`} />
+                  <DetailField label="Schedule Type" value={[summary.frequency, summary.cadenceMode].filter(Boolean).map((v) => String(v).replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())).join(' · ') || '—'} />
                   <div className="space-y-0.5">
                     <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">Status</p>
                     <StatusBadge status={summary.status} />

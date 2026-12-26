@@ -5,13 +5,14 @@ import { useI18n } from '../lib/i18n';
 import { Button } from '../components/ui';
 
 export function StaffLoginGate() {
-  const { login, lockReason, inactiveNotice } = useStaffAuth();
+  const { authState, login, checkSession, lockReason, inactiveNotice } = useStaffAuth();
   const { lang, setLang, t } = useI18n();
   const [phone, setPhone] = useState('');
   const [pin, setPin] = useState('');
   const [showPin, setShowPin] = useState(false);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [retrying, setRetrying] = useState(false);
 
   function mapLoginError(res) {
     const code = res?.code;
@@ -21,12 +22,25 @@ export function StaffLoginGate() {
     if (code === 'RATE_LIMITED') return t('login.errRateLimited');
     if (code === 'SESSION_CONFLICT') return t('login.errSessionConflict');
     if (code === 'MISSING_CREDENTIALS') return t('login.errMissingCreds');
+    if (code === 'SERVICE_UNAVAILABLE' || res?.serviceUnavailable) return t('login.serviceUnavailable');
+    if (res?.isNetworkError) return t('login.networkHelp');
     if (code === 'WRONG_PIN') {
       return res?.attempts && res?.maxAttempts
         ? t('login.errWrongPin', { attempts: res.attempts, max: res.maxAttempts })
         : t('login.errWrongPinGeneric');
     }
     return t('login.unableToVerify');
+  }
+
+  async function handleRetrySession() {
+    if (retrying) return;
+    setError('');
+    setRetrying(true);
+    try {
+      await checkSession();
+    } finally {
+      setRetrying(false);
+    }
   }
 
   async function handleSubmit(e) {
@@ -75,7 +89,18 @@ export function StaffLoginGate() {
       <section className="w-full max-w-sm mx-auto flex-1 px-5 py-6">
         <h2 className="text-xl font-bold text-slate-900">{t('login.welcome')}</h2>
         <p className="text-sm leading-relaxed text-slate-600 mt-1 mb-5">{t('login.subtitle')}</p>
-        {(inactiveNotice || lockReason || error) && <div role="alert" className="mb-4 p-3 rounded-xl border border-rose-200 bg-rose-50 text-sm text-rose-900">{error || (inactiveNotice?t('login.inactiveNotice'):t('login.sessionEnded'))}</div>}
+        {authState === 'service_unavailable' ? (
+          <div role="alert" className="mb-4 p-3 rounded-xl border border-amber-200 bg-amber-50 text-sm text-amber-950 space-y-2">
+            <p>{error || t('login.serviceUnavailable')}</p>
+            <Button type="button" size="sm" variant="secondary" loading={retrying} onClick={handleRetrySession} icon="refresh">
+              {t('login.retryConnection')}
+            </Button>
+          </div>
+        ) : (error || inactiveNotice || lockReason || authState === 'authorization_denied' || authState === 'session_expired') ? (
+          <div role="alert" className="mb-4 p-3 rounded-xl border border-rose-200 bg-rose-50 text-sm text-rose-900">
+            {error || (inactiveNotice ? t('login.inactiveNotice') : authState === 'authorization_denied' ? (lockReason || t('login.accessDenied')) : t('login.sessionEnded'))}
+          </div>
+        ) : null}
         <form noValidate onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label htmlFor="staff-mobile" className="block text-sm font-semibold text-slate-800 mb-1.5">{t('login.mobileLabel')}</label>

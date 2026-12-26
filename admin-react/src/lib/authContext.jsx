@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
+  isServiceUnavailableError,
   restRequest,
   resetUnauthorizedLock,
   setMemoryCsrfToken,
@@ -18,13 +19,28 @@ function purgeLegacyStorage() {
   }
 }
 
+function mapAuthStateToStatus(authState) {
+  if (authState === 'initializing') return 'checking';
+  if (authState === 'authenticated') return 'authenticated';
+  return 'unauthenticated';
+}
+
+function extractResponseErrorMessage(data, fallbackMessage) {
+  const errObj = data?.error && typeof data.error === 'object' ? data.error : null;
+  const errMsg = (typeof data?.error === 'string' ? data.error : errObj?.message) || data?.message;
+  return errMsg || fallbackMessage;
+}
+
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
-  const [status, setStatus] = useState('checking'); // 'checking' | 'authenticated' | 'unauthenticated'
+  // 'initializing' | 'authenticated' | 'unauthenticated' | 'session_expired' | 'authorization_denied' | 'service_unavailable'
+  const [authState, setAuthState] = useState('initializing');
   const [user, setUser] = useState(null);
   const [permissions, setPermissions] = useState([]);
   const [lockReason, setLockReason] = useState('');
+
+  const status = mapAuthStateToStatus(authState);
 
   const hydrateSessionScope = useCallback(async (baseUser) => {
     try {
@@ -47,12 +63,14 @@ export function AuthProvider({ children }) {
     }
   }, []);
 
-  const checkSession = useCallback(async () => {
+  const checkSession = useCallback(async ({ showChecking = true } = {}) => {
     purgeLegacyStorage();
-    setStatus('checking');
+    if (showChecking) {
+      setAuthState('initializing');
+    }
     try {
       const v1Session = await restRequest('/api/v1/auth/session', { skipUnauthorizedHandler: true });
-      if (v1Session && (v1Session.valid !== false) && v1Session.actorType === 'admin') {
+      if (v1Session && v1Session.valid !== false && v1Session.actorType === 'admin') {
         if (v1Session.csrfToken) setMemoryCsrfToken(v1Session.csrfToken);
         resetUnauthorizedLock();
         setPermissions(Array.isArray(v1Session.permissions) ? v1Session.permissions : []);
@@ -64,18 +82,40 @@ export function AuthProvider({ children }) {
           scope: v1Session.scope || null,
         });
         setLockReason('');
-        setStatus('authenticated');
+        setAuthState('authenticated');
         return true;
       }
-      setStatus('unauthenticated');
-      return false;
-    } catch {
       setUser(null);
       setPermissions([]);
-      setStatus('unauthenticated');
+      setLockReason('');
+      setAuthState('unauthenticated');
+      return false;
+    } catch (err) {
+      setUser(null);
+      setPermissions([]);
+      if (err?.status === 401 || err?.unauthorized) {
+        setLockReason('');
+        setAuthState('unauthenticated');
+      } else if (err?.status === 403 || err?.forbidden) {
+        setLockReason(err?.message || 'Access denied. Administrator permissions are required.');
+        setAuthState('authorization_denied');
+      } else if (isServiceUnavailableError(err)) {
+        setLockReason(
+          err?.message || 'Admin authentication service is temporarily unavailable. Please retry.'
+        );
+        setAuthState('service_unavailable');
+      } else {
+        setLockReason('');
+        setAuthState('unauthenticated');
+      }
       return false;
     }
   }, []);
+
+  const recheckSession = useCallback(
+    () => checkSession({ showChecking: false }),
+    [checkSession]
+  );
 
   useEffect(() => {
     setUnauthorizedHandler((reason) => {
@@ -83,9 +123,9 @@ export function AuthProvider({ children }) {
       setPermissions([]);
       setMemoryCsrfToken('');
       setLockReason(reason || 'Your admin session has expired. Please sign in again.');
-      setStatus('unauthenticated');
+      setAuthState('session_expired');
     });
-    checkSession();
+    checkSession({ showChecking: true });
   }, [checkSession]);
 
   const login = useCallback(async ({ password, username = 'admin', captchaId, captchaAnswer }) => {
@@ -115,19 +155,35 @@ export function AuthProvider({ children }) {
         const baseUser = { username, role: 'superadmin', userType: 'admin', ...(data.user || {}) };
         await hydrateSessionScope(baseUser);
         setLockReason('');
-        setStatus('authenticated');
+        setAuthState('authenticated');
         return { success: true };
+      }
+
+      const errorMessage = extractResponseErrorMessage(data, `Sign in failed (${res.status})`);
+      if (res.status === 403) {
+        setLockReason(errorMessage);
+        setAuthState('authorization_denied');
+      } else if (res.status >= 500) {
+        setLockReason(errorMessage);
+        setAuthState('service_unavailable');
+      } else {
+        setAuthState((prev) => (prev === 'service_unavailable' || prev === 'authorization_denied' ? 'unauthenticated' : prev));
       }
 
       return {
         success: false,
-        error: data?.error || `Sign in failed (${res.status})`,
+        error: errorMessage,
         requiresCaptcha: Boolean(data?.captchaRequired || data?.requiresCaptcha),
         captcha: data?.captcha || null,
         retryAfterSeconds: data?.retryAfterSeconds || null,
+        forbidden: res.status === 403,
+        serviceUnavailable: res.status >= 500,
       };
     } catch {
-      return { success: false, error: 'Network error while signing in. Please try again.' };
+      const networkMsg = 'Network error while signing in. Please check your connection and retry.';
+      setLockReason(networkMsg);
+      setAuthState('service_unavailable');
+      return { success: false, error: networkMsg, serviceUnavailable: true };
     }
   }, [hydrateSessionScope]);
 
@@ -158,7 +214,7 @@ export function AuthProvider({ children }) {
     setUser(null);
     setPermissions([]);
     setLockReason('');
-    setStatus('unauthenticated');
+    setAuthState('unauthenticated');
   }, []);
 
   const hasPermission = useCallback((requiredPerm) => {
@@ -172,8 +228,9 @@ export function AuthProvider({ children }) {
   }, [user, permissions]);
 
   const value = useMemo(() => ({
+    authState,
     status,
-    isAuthenticated: status === 'authenticated',
+    isAuthenticated: authState === 'authenticated',
     user,
     permissions,
     lockReason,
@@ -181,8 +238,9 @@ export function AuthProvider({ children }) {
     logout,
     fetchCaptcha,
     checkSession,
+    recheckSession,
     hasPermission,
-  }), [status, user, permissions, lockReason, login, logout, fetchCaptcha, checkSession, hasPermission]);
+  }), [authState, status, user, permissions, lockReason, login, logout, fetchCaptcha, checkSession, recheckSession, hasPermission]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

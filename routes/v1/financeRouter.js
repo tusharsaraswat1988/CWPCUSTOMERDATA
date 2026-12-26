@@ -19,6 +19,7 @@ const { createFinanceGstPgRepo } = require('../../db/repositories/financeGstPgRe
 const { handleBillingV23Route } = require('./billingV23Router');
 const { createCreditAndRefundService } = require('../../services/creditAndRefundService');
 const { requireIdempotencyKey, runWithDbIdempotency } = require('../../services/idempotencyPgHelper');
+const { initialManualPaymentStatus, normalizeRequestedAllocations, paymentVerificationDecision } = require('../../services/manualPaymentPolicy');
 
 const defaultLedger = financialLedgerService.createFinancialLedgerEngine();
 const defaultInvoices = gstInvoiceService.createGstInvoiceEngine({ ledgerEngine: defaultLedger });
@@ -225,6 +226,15 @@ async function autoAllocateConfirmedPayment(client, {
     ...Array.from(invoiceTotals.entries()).map(([invoiceId, amount]) => ({ invoiceId, amount })),
     ...Array.from(bookingTotals.entries()).map(([bookingId, amount]) => ({ bookingId, amount })),
   ];
+  if (Array.isArray(explicitAllocations) && explicitAllocations.length > 0) {
+    const requested = round2(explicitAllocations.reduce((sum, item) => sum + Number(item.amount ?? item.allocatedAmount ?? 0), 0));
+    const resolved = round2(targets.reduce((sum, item) => sum + item.amount, 0));
+    if (requested !== resolved) {
+      throw Object.assign(new Error('Requested allocations no longer match available outstanding balances. Review the payment allocation.'), {
+        statusCode: 409, code: 'ALLOCATION_TARGET_CONFLICT',
+      });
+    }
+  }
   if (targets.length === 0) return [];
 
   const allocResult = await crSvc.allocatePaymentToDocuments(client, {
@@ -1131,6 +1141,7 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
       if (requestedMode && !allowedModes.includes(requestedMode)) {
         return sendError(res, `Invalid paymentMode '${requestedMode}' (expected cash, upi, netbanking, or bank_transfer)`, 400, 'VALIDATION_ERROR');
       }
+      const requestedAllocations = normalizeRequestedAllocations(body.allocations, amount);
       const collectedByStaffId = body.collectedByStaffId ? String(body.collectedByStaffId).trim() : null;
       const rawChannel = body.staffCollectionChannel ? String(body.staffCollectionChannel).toLowerCase().trim() : null;
       const staffCollectionChannel = collectedByStaffId
@@ -1147,6 +1158,7 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
       const crSvc = deps.creditAndRefundService || createCreditAndRefundService({ db });
 
       const result = await db.withTransaction(async (client) => {
+        const record = async () => {
         if (pgIdempKey) {
           const dup = await client.query('SELECT * FROM public.payments WHERE idempotency_key = $1 LIMIT 1', [pgIdempKey]);
           if (dup.rows[0]) {
@@ -1224,6 +1236,12 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
           err.code = 'SCOPE_FORBIDDEN';
           throw err;
         }
+        if (!collectedByStaffId && ((requestedMode === 'cash' && ra.account_type !== 'cash') ||
+            (requestedMode && requestedMode !== 'cash' && ra.account_type === 'cash'))) {
+          throw Object.assign(new Error('Payment mode does not match the receiving account.'), {
+            statusCode: 400, code: 'INVALID_RECEIVING_ACCOUNT_TYPE',
+          });
+        }
         const effectiveReceivingAccountId = ra.id;
 
         const pDate = body.paymentDate || new Date().toISOString().slice(0, 10);
@@ -1237,7 +1255,11 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
         if (wantsConfirmImmediately) {
           orgScopeService.assertPermission(scope, 'finance.payment.verify');
         }
-        const initialStatus = wantsConfirmImmediately ? 'confirmed' : 'pending_verification';
+        const initialStatus = initialManualPaymentStatus({
+          paymentMode: requestedMode || ra.account_type,
+          collectedByStaffId,
+          confirmImmediately: wantsConfirmImmediately,
+        });
 
         const requestedBookingId = body.bookingId
           || (Array.isArray(body.allocations) && body.allocations.length === 1 && (body.allocations[0]?.bookingId || body.allocations[0]?.booking_id)
@@ -1256,8 +1278,8 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
              business_unit_id, receipt_number, customer_id, booking_id, currency_code,
              amount, payment_mode, receiving_account_id, payment_date, reference_no,
              verification_status, collected_by_staff_id, custody_status, staff_collection_channel,
-             recorded_by, notes, idempotency_key
-           ) VALUES ($1, $2, $3, $4, 'INR', $5, $6, $7, $8::date, $9, $10, $11, $12, $13, $14, $15, $16)
+             recorded_by, notes, idempotency_key, requested_allocations
+           ) VALUES ($1, $2, $3, $4, 'INR', $5, $6, $7, $8::date, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb)
            RETURNING *`,
           [
             buId,
@@ -1275,7 +1297,8 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
             staffCollectionChannel,
             actorName,
             body.notes || null,
-            pgIdempKey
+            pgIdempKey,
+            initialStatus === 'pending_verification' && requestedAllocations.length ? JSON.stringify(requestedAllocations) : null
           ]
         );
         const insertedPay = payRes.rows[0];
@@ -1285,7 +1308,7 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
         if (!deps.db) {
           await paymentsRepo.insertVerificationEvent({
             paymentId: insertedPay.id,
-            eventType: initialStatus === 'confirmed' ? 'confirmed_by_admin' : 'submitted_by_staff',
+            eventType: initialStatus === 'confirmed' ? 'confirmed_by_admin' : collectedByStaffId ? 'submitted_by_staff' : 'submitted_by_admin',
             previousStatus: null,
             newStatus: initialStatus,
             reason: body.notes || 'Manual payment recorded',
@@ -1312,11 +1335,24 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
               crSvc,
               actorName,
               scope,
-              explicitAllocations: Array.isArray(body.allocations) && body.allocations.length > 0 ? body.allocations : null,
+              explicitAllocations: requestedAllocations.length ? requestedAllocations : null,
             });
           }
         }
         return { payment: insertedPay, receiptDocument, allocations: autoAllocations, idempotentReplay: false };
+        };
+        if (!deps.db && idempotencyKey) {
+          const out = await runWithDbIdempotency(client, {
+            operation: 'record_manual_payment',
+            scopeId: 'payments',
+            idempotencyKey,
+            payload: body,
+            statusCode: 201,
+            handler: record,
+          });
+          return out.body;
+        }
+        return record();
       });
       return sendSuccess(res, result, 201);
     }
@@ -1483,7 +1519,7 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
         return sendError(res, 'Idempotency-Key is required', 400, 'IDEMPOTENCY_KEY_REQUIRED');
       }
       const rawDecision = String(body.status || body.decision || '').toLowerCase().trim();
-      const targetStatus = (rawDecision === 'rejected' || rawDecision === 'reject') ? 'rejected' : 'confirmed';
+      const targetStatus = paymentVerificationDecision(rawDecision);
       const rejectReason = String(body.reason || body.note || '').trim();
       if (targetStatus === 'rejected' && !rejectReason) {
         return sendError(res, 'Rejection reason is required', 400, 'REASON_REQUIRED');
@@ -1559,6 +1595,9 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
           }
 
           if (targetStatus === 'confirmed') {
+            const requestedAllocations = body.allocations !== undefined
+              ? normalizeRequestedAllocations(body.allocations, Number(payment.amount))
+              : payment.requested_allocations;
             await financePg.appendLedgerEntry({
               transactionRef: `PAY-VER-${paymentId.slice(0, 8)}-${Date.now()}`,
               businessUnitId: payment.business_unit_id,
@@ -1575,11 +1614,14 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
 
             if (!deps.db) {
               receiptDocument = await crSvc.projectPaymentReceipt(client, updatedPay, actorName);
-              autoAllocations = await autoAllocateConfirmedPayment(client, {
+              autoAllocations = body.allocations !== undefined && requestedAllocations.length === 0
+                ? []
+                : await autoAllocateConfirmedPayment(client, {
                 payment: updatedPay,
                 crSvc,
                 actorName,
                 scope,
+                explicitAllocations: requestedAllocations || null,
               });
             }
           }
@@ -1591,7 +1633,11 @@ async function handleFinanceRoute({ method, subPath, query, req, res, authContex
             operation: 'verify_payment',
             scopeId: paymentId,
             idempotencyKey,
-            payload: { paymentId, decision: targetStatus, reason: rejectReason || null },
+            payload: {
+              paymentId, decision: targetStatus, reason: rejectReason || null,
+              receivingAccountId: body.receivingAccountId || null,
+              allocations: body.allocations ?? null,
+            },
             statusCode: 200,
             handler: execVerify,
           });

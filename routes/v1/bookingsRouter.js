@@ -272,6 +272,201 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     return sendSuccess(res, { bookings: Array.from(bookings.store?.bookings?.values?.() || []) });
   }
 
+  // =========================================================================
+  // Canonical Pre-Booking Context, Validation, Serviceability & Staff APIs
+  // (Reusable by Admin Portal, Staff PWA & future Customer App)
+  // =========================================================================
+
+  // GET /api/v1/bookings/context?customerId=...&date=YYYY-MM-DD
+  if (method === 'GET' && subPath === '/context') {
+    orgScopeService.assertPermission(scope, 'org.read');
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PG_REQUIRED');
+    const customerId = query && query.get('customerId');
+    const targetDate = (query && query.get('date')) || operationalCalendarService.formatIstDate();
+    if (!customerId) return sendError(res, 'customerId is required', 400, 'CUSTOMER_REQUIRED');
+    const bookingValidationService = require('../../services/bookingValidationService');
+    const addressFoundationService = require('../../services/addressFoundationService');
+    const customerRes = await db.query(
+      `SELECT id, customer_code, name, phone, email, is_active, is_lead, lead_status, business_unit_id, city_id, zone_id
+       FROM public.customers WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
+      [customerId]
+    );
+    const customer = customerRes.rows[0];
+    if (!customer) return sendError(res, 'Customer not found', 404, 'CUSTOMER_NOT_FOUND');
+    if (!scope.isSuperadmin) {
+      if (customer.business_unit_id) orgScopeService.assertBusinessUnitAccess(scope, customer.business_unit_id);
+      if (customer.city_id && ['city_manager', 'supervisor', 'cleaner'].includes(scope.role)) {
+        orgScopeService.assertCityAccess(scope, customer.city_id, customer.business_unit_id || null);
+      }
+    }
+    const [vehiclesRes, solarsRes, locsRes, entRes, activeBookingsRes] = await Promise.all([
+      db.query(
+        `SELECT id, registration_no, car_make, car_model, brand_or_model, car_color, seater_type, vehicle_type, location_id, is_active
+         FROM public.vehicles WHERE customer_id = $1 AND deleted_at IS NULL ORDER BY is_active DESC, created_at ASC`,
+        [customer.id]
+      ),
+      db.query(
+        `SELECT id, site_label, panel_count, kw_load, location_id, business_unit_id, city_id, zone_id, is_active
+         FROM public.solar_installations WHERE customer_id = $1 AND deleted_at IS NULL ORDER BY is_active DESC, created_at ASC`,
+        [customer.id]
+      ),
+      db.query(
+        `SELECT sl.*, ci.name AS city_name, z.name AS zone_name
+         FROM public.service_locations sl
+         LEFT JOIN public.cities ci ON ci.id = sl.city_id
+         LEFT JOIN public.zones z ON z.id = sl.zone_id
+         WHERE sl.customer_id = $1 AND sl.deleted_at IS NULL
+         ORDER BY sl.is_primary DESC, sl.is_active DESC, sl.created_at ASC`,
+        [customer.id]
+      ),
+      db.query(
+        `SELECT bc.id AS consumable_id, bc.booking_id, bc.service_id, bc.service_category,
+                bc.total_qty, bc.reserved_qty, bc.consumed_qty,
+                GREATEST(0, bc.total_qty - bc.reserved_qty - bc.consumed_qty) AS available_qty,
+                GREATEST(0, bc.total_qty - bc.consumed_qty) AS remaining_unconsumed_qty,
+                bc.valid_from, bc.valid_until, bc.cadence_mode, bc.frequency, bc.next_due_date, bc.status,
+                s.name AS service_name, s.duration_minutes,
+                b.vehicle_id, b.solar_id, b.asset_type, b.location_id, b.status AS booking_status,
+                p.name AS package_name
+         FROM public.booking_consumables bc
+         JOIN public.bookings b ON b.id = bc.booking_id
+         LEFT JOIN public.services s ON s.id = bc.service_id
+         LEFT JOIN public.packages p ON p.id = b.package_id
+         WHERE b.customer_id = $1 AND b.status = 'active'
+         ORDER BY bc.valid_until ASC NULLS LAST, bc.created_at DESC`,
+        [customer.id]
+      ),
+      db.query(
+        `SELECT id, vehicle_id, solar_id, service_id, package_id, asset_type, status, frequency, start_date, end_date
+         FROM public.bookings WHERE customer_id = $1 AND status = 'active' ORDER BY created_at DESC LIMIT 50`,
+        [customer.id]
+      ),
+    ]);
+    return sendSuccess(res, {
+      customer,
+      targetDate,
+      vehicles: vehiclesRes.rows,
+      solarInstallations: solarsRes.rows,
+      locations: locsRes.rows.map(addressFoundationService.formatLocationRecord),
+      entitlements: entRes.rows.map((e) => ({
+        ...e,
+        total_qty: Number(e.total_qty || 0),
+        reserved_qty: Number(e.reserved_qty || 0),
+        consumed_qty: Number(e.consumed_qty || 0),
+        available_qty: Number(e.available_qty || 0),
+        remaining_unconsumed_qty: Number(e.remaining_unconsumed_qty || 0),
+      })),
+      activeBookings: activeBookingsRes.rows,
+      persistenceMode: 'postgresql',
+    });
+  }
+
+  // POST /api/v1/bookings/validate — full read-only readiness check
+  if (method === 'POST' && subPath === '/validate') {
+    orgScopeService.assertPermission(scope, 'org.read');
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PG_REQUIRED');
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const bookingValidationService = require('../../services/bookingValidationService');
+    const readiness = await bookingValidationService.evaluateBookingReadiness(db, body, { scope });
+    return sendSuccess(res, readiness);
+  }
+
+  // POST /api/v1/bookings/serviceability
+  if (method === 'POST' && subPath === '/serviceability') {
+    orgScopeService.assertPermission(scope, 'org.read');
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PG_REQUIRED');
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const serviceabilityService = require('../../services/serviceabilityService');
+    const resCheck = await serviceabilityService.validateServiceability(db, {
+      customerId: body.customerId || null,
+      locationId: body.locationId || null,
+      serviceId: body.serviceId || null,
+      serviceCategory: body.serviceCategory || null,
+      businessUnitId: body.businessUnitId || null,
+      cityId: body.cityId || null,
+      zoneId: body.zoneId || null,
+      scheduledDate: body.scheduledDate || null,
+      strictForNewConfirmation: Boolean(body.strictForNewConfirmation),
+    });
+    return sendSuccess(res, resCheck);
+  }
+
+  // GET /api/v1/bookings/serviceability/rules
+  if (method === 'GET' && subPath === '/serviceability/rules') {
+    orgScopeService.assertPermission(scope, 'org.read');
+    if (!usePg) return sendSuccess(res, { rules: [] });
+    const serviceabilityService = require('../../services/serviceabilityService');
+    const rules = await serviceabilityService.listCoverageRules(db, {
+      businessUnitId: query && query.get('businessUnitId'),
+      cityId: query && query.get('cityId'),
+      zoneId: query && query.get('zoneId'),
+      serviceId: query && query.get('serviceId'),
+    });
+    return sendSuccess(res, { rules });
+  }
+
+  // POST /api/v1/bookings/serviceability/rules
+  if (method === 'POST' && subPath === '/serviceability/rules') {
+    orgScopeService.assertPermission(scope, 'ops.bookings.manage');
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PG_REQUIRED');
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    if (body.businessUnitId) orgScopeService.assertBusinessUnitAccess(scope, body.businessUnitId);
+    if (body.cityId) orgScopeService.assertCityAccess(scope, body.cityId, body.businessUnitId || null);
+    const serviceabilityService = require('../../services/serviceabilityService');
+    const rule = await serviceabilityService.upsertCoverageRule(db, body, actorName);
+    return sendSuccess(res, { rule }, body.id ? 200 : 201);
+  }
+
+  // GET /api/v1/bookings/serviceability/review-queue
+  if (method === 'GET' && subPath === '/serviceability/review-queue') {
+    orgScopeService.assertPermission(scope, 'org.read');
+    if (!usePg) return sendSuccess(res, { locations: [], totalCount: 0 });
+    const serviceabilityService = require('../../services/serviceabilityService');
+    const result = await serviceabilityService.listLocationsNeedingReview(db, {
+      scope,
+      filter: (query && query.get('filter')) || 'review',
+      limit: Number((query && query.get('limit')) || 50),
+      offset: Number((query && query.get('offset')) || 0),
+    });
+    return sendSuccess(res, result);
+  }
+
+  // POST /api/v1/bookings/staff-availability — deterministic ranked available + unavailable list
+  if (method === 'POST' && subPath === '/staff-availability') {
+    orgScopeService.assertPermission(scope, 'org.read');
+    if (!usePg) return sendError(res, 'PostgreSQL required', 503, 'PG_REQUIRED');
+    const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+    const schedulingPolicyService = require('../../services/schedulingPolicyService');
+    const effBuId = body.businessUnitId || (!scope.isSuperadmin && scope.businessUnitIds?.size === 1 ? Array.from(scope.businessUnitIds)[0] : null);
+    const effCityId = body.cityId || (!scope.isSuperadmin && scope.cityIds?.size === 1 ? Array.from(scope.cityIds)[0] : null);
+    if (effBuId) orgScopeService.assertBusinessUnitAccess(scope, effBuId);
+    if (effCityId) orgScopeService.assertCityAccess(scope, effCityId, effBuId || null);
+    const timing = await schedulingPolicyService.resolveServiceTiming(db, {
+      serviceId: body.serviceId || null,
+      serviceCategory: body.serviceCategory || null,
+      fallbackDuration: Number(body.durationMinutes) || 60,
+    });
+    const ranked = await schedulingPolicyService.listRankedStaffAvailability(db, {
+      serviceCategory: timing.category || body.serviceCategory || null,
+      businessUnitId: effBuId,
+      cityId: effCityId,
+      zoneId: body.zoneId || null,
+      scheduledDate: body.scheduledDate || operationalCalendarService.formatIstDate(),
+      scheduledTime: body.scheduledTime || null,
+      durationMinutes: Number(body.durationMinutes) || timing.durationMinutes || 60,
+      bufferBeforeMinutes: timing.bufferBeforeMinutes,
+      bufferAfterMinutes: timing.bufferAfterMinutes,
+      excludeJobId: body.excludeJobId || null,
+      excludeWorkOccurrenceId: body.excludeWorkOccurrenceId || null,
+    });
+    return sendSuccess(res, {
+      ...ranked,
+      serviceDurationMinutes: timing.durationMinutes,
+      bufferBeforeMinutes: timing.bufferBeforeMinutes,
+      bufferAfterMinutes: timing.bufferAfterMinutes,
+    });
+  }
+
   // GET /api/v1/bookings/slots
   if (method === 'GET' && subPath === '/slots') {
     orgScopeService.assertPermission(scope, 'org.read');
@@ -896,8 +1091,8 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
       }
       if (effectiveBuId) orgScopeService.assertBusinessUnitAccess(scope, effectiveBuId);
       if (effectiveCityId) orgScopeService.assertCityAccess(scope, effectiveCityId, effectiveBuId);
-      if (!scope.isSuperadmin && !effectiveBuId && !effectiveCityId) {
-        return sendError(res, 'Forbidden: businessUnitId or cityId scope is required for non-superadmin booking creation', 403, 'SCOPE_FORBIDDEN');
+      if (!effectiveBuId && !effectiveCityId) {
+        return sendError(res, 'Booking requires a valid Business Unit or City scope (no unscoped operational records allowed)', 409, 'ORG_SCOPE_REQUIRED');
       }
       if (!scope.isSuperadmin && !effectiveCityId && scope.cityIds && scope.cityIds.size > 0) {
         return sendError(res, 'Forbidden: cityId is required for city-scoped booking creation', 403, 'SCOPE_FORBIDDEN');
@@ -1084,6 +1279,37 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     return sendError(res, 'PostgreSQL required for entitlement summary', 503, 'PG_REQUIRED');
   }
 
+  async function assertVisitOrBookingScope(table, id) {
+    if (scope.isSuperadmin) return true;
+    const isJob = table === 'service_jobs';
+    const sql = isJob
+      ? `SELECT j.id, c.business_unit_id, COALESCE(sl.city_id, c.city_id) AS city_id, sl.zone_id
+         FROM public.service_jobs j
+         JOIN public.customers c ON c.id = j.customer_id
+         LEFT JOIN public.service_locations sl ON sl.id = j.location_id AND sl.customer_id = j.customer_id
+         WHERE j.id = $1 LIMIT 1`
+      : `SELECT b.id, COALESCE(b.business_unit_id, c.business_unit_id) AS business_unit_id,
+                COALESCE(sl.city_id, c.city_id) AS city_id, sl.zone_id
+         FROM public.bookings b
+         JOIN public.customers c ON c.id = b.customer_id
+         LEFT JOIN public.service_locations sl ON sl.id = b.location_id AND sl.customer_id = b.customer_id
+         WHERE b.id = $1 LIMIT 1`;
+    const r = await db.query(sql, [id]);
+    const row = r.rows[0];
+    if (!row) return false;
+    if (row.business_unit_id) orgScopeService.assertBusinessUnitAccess(scope, row.business_unit_id);
+    if (row.city_id && ['city_manager', 'supervisor', 'cleaner'].includes(scope.role)) {
+      orgScopeService.assertCityAccess(scope, row.city_id, row.business_unit_id || null);
+    }
+    if (row.zone_id && scope.role === 'supervisor' && scope.zoneIds?.size > 0 && !scope.zoneIds.has(String(row.zone_id))) {
+      const err = new Error('Forbidden: target zone is outside your assigned scope');
+      err.statusCode = 403;
+      err.code = 'ORG_SCOPE_DENIED';
+      throw err;
+    }
+    return true;
+  }
+
   // POST /api/v1/bookings/:bookingId/visits/schedule
   const entSchedMatch = subPath.match(/^\/([^/]+)\/visits\/schedule$/);
   if (method === 'POST' && entSchedMatch) {
@@ -1094,6 +1320,8 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
       return sendError(res, 'consumableId, scheduledDate, and scheduledTime are required', 400, 'VALIDATION_ERROR');
     }
     if (usePg) {
+      await assertVisitOrBookingScope('bookings', bookingId);
+      const idempotencyKey = (req.headers && req.headers['idempotency-key']) || body.idempotencyKey || null;
       const result = await entitlementEligibilityService.scheduleServiceVisit(db, {
         bookingId,
         consumableId: body.consumableId,
@@ -1101,7 +1329,7 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
         scheduledTime: body.scheduledTime,
         staffId: body.staffId || body.assignedStaffId || null,
         notes: body.notes || null,
-        idempotencyKey: body.idempotencyKey || null,
+        idempotencyKey,
         actor: actorName
       });
       return sendSuccess(res, result, 201);
@@ -1115,6 +1343,7 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     orgScopeService.assertPermission(scope, 'ops.bookings.manage');
     const visitId = decodeURIComponent(entStartMatch[1]);
     if (usePg) {
+      await assertVisitOrBookingScope('service_jobs', visitId);
       const visit = await entitlementEligibilityService.startServiceVisit(db, { serviceJobId: visitId, actor: actorName });
       return sendSuccess(res, { visit });
     }
@@ -1127,6 +1356,7 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     orgScopeService.assertPermission(scope, 'ops.bookings.manage');
     const visitId = decodeURIComponent(entCompMatch[1]);
     if (usePg) {
+      await assertVisitOrBookingScope('service_jobs', visitId);
       const visit = await entitlementEligibilityService.completeServiceVisit(db, { serviceJobId: visitId, actor: actorName });
       return sendSuccess(res, { visit });
     }
@@ -1140,6 +1370,7 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     const visitId = decodeURIComponent(entCancelMatch[1]);
     const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
     if (usePg) {
+      await assertVisitOrBookingScope('service_jobs', visitId);
       const visit = await entitlementEligibilityService.cancelServiceVisit(db, {
         serviceJobId: visitId,
         reason: body.reason || null,
@@ -1160,6 +1391,7 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
       return sendError(res, 'newDate and newTime are required', 400, 'VALIDATION_ERROR');
     }
     if (usePg) {
+      await assertVisitOrBookingScope('service_jobs', visitId);
       const visit = await entitlementEligibilityService.rescheduleServiceVisit(db, {
         serviceJobId: visitId,
         newDate: body.newDate,
@@ -1324,14 +1556,14 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     return sendSuccess(res, result);
   }
 
-  const specialJobActionMatch = subPath.match(/^\/special-jobs\/([^/]+)\/(assign|reassign|reschedule|enroll|start|proof-photos|complete|verify|reopen|cancel|fail)$/);
+  const specialJobActionMatch = subPath.match(/^\/special-jobs\/([^/]+)\/(assign|reassign|reschedule|enroll|start|proof-photos|complete|verify|reopen|cancel|fail|mismatch)$/);
   if (method === 'POST' && specialJobActionMatch) {
     const jobId = decodeURIComponent(specialJobActionMatch[1]);
     const op = specialJobActionMatch[2];
     const maxBodyBytes = ['start', 'proof-photos', 'complete'].includes(op) ? 10 * 1024 * 1024 : 256 * 1024;
     const body = await readJsonBody(req, maxBodyBytes);
     const isStaff = authContext.actorType === 'staff';
-    const isStaffAllowed = ['enroll', 'start', 'proof-photos', 'complete', 'fail'].includes(op);
+    const isStaffAllowed = ['enroll', 'start', 'proof-photos', 'complete', 'fail', 'mismatch'].includes(op);
     if (isStaff) {
       if (!isStaffAllowed) return sendError(res, 'Admin session required', 403, 'FORBIDDEN');
       orgScopeService.assertPermission(scope, 'ops.attendance.self');
@@ -1358,8 +1590,9 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     else if (op === 'reopen') result = await specialJobsService.reopenSpecialJob(jobId, body, ctxOpts);
     else if (op === 'cancel') result = await specialJobsService.cancelSpecialJob(jobId, body, ctxOpts);
     else if (op === 'fail') result = await specialJobsService.failServiceJob(jobId, body, ctxOpts);
+    else if (op === 'mismatch') result = await specialJobsService.reportMismatchException(jobId, body, ctxOpts);
 
-    if (['assign', 'reassign', 'reschedule', 'enroll', 'start', 'complete', 'verify', 'reopen', 'cancel', 'fail'].includes(op)) {
+    if (['assign', 'reassign', 'reschedule', 'enroll', 'start', 'complete', 'verify', 'reopen', 'cancel', 'fail', 'mismatch'].includes(op)) {
       deps.invalidateLiveCustomersCache?.();
     }
     return sendSuccess(res, result);

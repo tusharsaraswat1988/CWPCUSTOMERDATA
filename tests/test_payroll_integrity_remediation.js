@@ -8,10 +8,16 @@ const { handlePayrollRoute } = require('../routes/v1/payrollRouter');
 
 let passed = 0;
 let failed = 0;
+let skipped = 0;
 
 async function test(name, fn) {
   try {
-    await fn();
+    const result = await fn();
+    if (result === 'SKIP') {
+      skipped++;
+      console.log(`  [SKIP] ${name}`);
+      return;
+    }
     console.log(`  [PASS] ${name}`);
     passed++;
   } catch (err) {
@@ -49,6 +55,10 @@ function buildScenarioMockDb({
       if (q === 'BEGIN' || q === 'COMMIT' || q === 'ROLLBACK') return { rows: [] };
       if (q.includes('to_regclass')) return { rows: [{ ready: true }] };
       if (q.includes('fn_payroll_void_work_attributions') || q.includes('DELETE FROM public.payroll_items') || q.includes("SET status = 'voided'")) {
+        return { rows: [] };
+      }
+      if (q.includes("SET status = 'calculated', approved_by = NULL")) {
+        state.runStatus = 'calculated';
         return { rows: [] };
       }
       if (q.includes('FROM public.payroll_runs WHERE id = $1')) {
@@ -240,6 +250,21 @@ function buildScenarioMockDb({
     assert.strictEqual(res2.totalDeductions, 750);
   });
 
+  await test('Pending attendance does not cause an automatic deduction or payroll approval', async () => {
+    const { db, RUN_ID } = buildScenarioMockDb({
+      modelType: 'fixed_monthly', baseAmount: 15000, hasShift: true,
+      punches: [{ attendance_date: '2026-12-01', check_in_at: '2026-12-01T09:00:00+05:30',
+        check_out_at: '2026-12-01T18:00:00+05:30', verification_status: 'pending' }],
+    });
+    const repo = createWorkforcePayrollPgRepo({ db });
+    const result = await repo.calculatePayrollRunPg({ payrollRunId: RUN_ID, actor: 'tester' });
+    assert.deepStrictEqual(result.configurationExceptions.find(e => e.code === 'ATTENDANCE_UNVERIFIED').affectedDates, ['2026-12-01']);
+    assert.strictEqual(result.totalDeductions, 500);
+    await repo.transitionPayrollRunStatusPg({ payrollRunId: RUN_ID, action: 'submit', actor: 'tester' });
+    await assert.rejects(() => repo.transitionPayrollRunStatusPg({ payrollRunId: RUN_ID, action: 'approve', actor: 'tester' }),
+      err => err.statusCode === 409);
+  });
+
   await test('16-19. Approve & Finalize blocked on unresolved exceptions & stale calculations; succeed after fix + recalc', async () => {
     const { db, state, RUN_ID } = buildScenarioMockDb({ modelType: 'per_cleaning', baseAmount: 0, perUnitRate: 100, hasShift: false });
     const repo = createWorkforcePayrollPgRepo({ db });
@@ -362,7 +387,7 @@ function buildScenarioMockDb({
   await test('25. Concurrent transaction lock test on DB-DEV (per-BU row lock FOR UPDATE vs FOR SHARE serializes config writer vs payroll transition)', async () => {
     if (!process.env.DATABASE_URL) {
       console.log('      (Skipped live DB-DEV lock test: DATABASE_URL not loaded)');
-      return;
+      return 'SKIP';
     }
     const u = new URL(process.env.DATABASE_URL);
     assert.ok(u.hostname.includes('ep-weathered-frost-bi6gwflo'), 'Must run ONLY against DB-DEV');
@@ -389,16 +414,18 @@ function buildScenarioMockDb({
       await new Promise((r) => setTimeout(r, 150));
       assert.deepStrictEqual(events, ['c1_locked_exclusive'], 'Config writer MUST block while payroll holds FOR UPDATE on BU row');
 
+      // The second connection can receive its lock before the first client's
+      // COMMIT response arrives. Record the commit request before awaiting it.
+      events.push('c1_commit_sent');
       await c1.query('COMMIT');
-      events.push('c1_committed');
       await c2Promise;
       await c2.query('COMMIT');
-      assert.deepStrictEqual(events, ['c1_locked_exclusive', 'c1_committed', 'c2_acquired_shared']);
+      assert.deepStrictEqual(events, ['c1_locked_exclusive', 'c1_commit_sent', 'c2_acquired_shared']);
     } finally {
       await Promise.allSettled([c1.end(), c2.end()]);
     }
   });
 
-  console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
+  console.log(`\nSummary: ${passed} passed, ${failed} failed, ${skipped} skipped.`);
   if (failed > 0) process.exit(1);
 })();

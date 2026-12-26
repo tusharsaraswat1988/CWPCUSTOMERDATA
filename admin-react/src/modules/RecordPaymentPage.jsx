@@ -163,6 +163,7 @@ export default function RecordPaymentPage() {
     queryKey: ['admin-finance-staff-list'],
     queryFn: () => restRequest('/api/v1/workforce/staff'),
     staleTime: 60_000,
+    enabled: receivedBy === 'staff' && canRecordPayment,
   });
   const staffOptions = useMemo(() => {
     const list = staffListQuery.data?.staff || [];
@@ -238,7 +239,7 @@ export default function RecordPaymentPage() {
           receivedBy,
           paymentDateFallback: extractIstDate(new Date()),
           idempotencyKey: recordIdempKey,
-          confirmImmediately: canVerifyPayment,
+          confirmImmediately: canVerifyPayment && form.paymentMode === 'cash',
         }),
       }),
     onSuccess: (res) => {
@@ -295,7 +296,15 @@ export default function RecordPaymentPage() {
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
       {/* Main Focused Cashier Form */}
       <div className="lg:col-span-8 space-y-4">
-        {staffListQuery.isError ? (
+        {bootstrapQuery.isError ? (
+          <DependencyErrorBanner
+            title="Payment settings could not be loaded"
+            message="Retry to load business units and receiving accounts before recording a payment."
+            lastUpdatedAt={bootstrapQuery.dataUpdatedAt || null}
+            onRetry={() => bootstrapQuery.refetch()}
+          />
+        ) : null}
+        {receivedBy === 'staff' && staffListQuery.isError ? (
           <DependencyErrorBanner
             title="Staff list could not be loaded"
             message={staffListQuery.error?.message || 'Field staff collection is disabled until staff records load.'}
@@ -365,8 +374,20 @@ export default function RecordPaymentPage() {
 
             {form.customerId ? (
               <div className="md:col-span-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs">
-                {customerDuesQuery.isFetching ? (
-                  <span className="text-amber-800">Checking customer due amount...</span>
+                {customerDuesQuery.isError ? (
+                  <div role="alert" className="flex flex-wrap items-center justify-between gap-2 text-amber-950">
+                    <span>Customer dues could not be loaded. Retry to check the outstanding balance.</span>
+                    <button
+                      type="button"
+                      disabled={customerDuesQuery.isFetching}
+                      onClick={() => customerDuesQuery.refetch()}
+                      className="font-semibold underline disabled:opacity-60"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                ) : customerDuesQuery.isFetching || customerDuesQuery.isPending ? (
+                  <span role="status" className="text-amber-800">Checking customer due amount...</span>
                 ) : dueItems.length === 0 ? (
                   <span className="text-emerald-700 font-medium">
                     No pending due amount for this customer. You can still record an advance payment.
@@ -471,7 +492,7 @@ export default function RecordPaymentPage() {
               label="Payment Date (IST)"
               value={form.paymentDate}
               clearable={false}
-              onChange={(val) => setForm({ ...form, paymentDate: val })}
+              onChange={(val) => setForm(prev => ({ ...prev, paymentDate: val }))}
             />
             <Select
               label="Business Unit"
@@ -497,7 +518,7 @@ export default function RecordPaymentPage() {
               step="0.01"
               placeholder="e.g. 1600"
               value={form.amount}
-              onChange={(e) => setForm({ ...form, amount: e.target.value })}
+              onChange={(e) => setForm(prev => ({ ...prev, amount: e.target.value }))}
             />
 
             {receivedBy === 'staff' ? (
@@ -505,13 +526,13 @@ export default function RecordPaymentPage() {
                 <Select
                   label="Staff Member *"
                   value={form.collectedByStaffId}
-                  onChange={(e) => setForm({ ...form, collectedByStaffId: e.target.value })}
+                  onChange={(e) => setForm(prev => ({ ...prev, collectedByStaffId: e.target.value }))}
                   options={staffOptions}
                 />
                 <Select
                   label="How Staff Received It"
                   value={form.staffCollectionChannel}
-                  onChange={(e) => setForm({ ...form, staffCollectionChannel: e.target.value })}
+                  onChange={(e) => setForm(prev => ({ ...prev, staffCollectionChannel: e.target.value }))}
                   options={[
                     { value: 'cash', label: 'Cash with Staff' },
                     { value: 'staff_account', label: 'Staff Personal UPI / Bank Account' },
@@ -521,7 +542,7 @@ export default function RecordPaymentPage() {
                   label="Receipt / Handover Note (Optional)"
                   placeholder="e.g. Received at customer site"
                   value={form.referenceNumber}
-                  onChange={(e) => setForm({ ...form, referenceNumber: e.target.value })}
+                  onChange={(e) => setForm(prev => ({ ...prev, referenceNumber: e.target.value }))}
                 />
                 <div className="md:col-span-2 rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 text-xs text-amber-950">
                   This payment stays under <strong>Pending Handover</strong> for the selected staff member (and shows on their Staff App).
@@ -534,7 +555,7 @@ export default function RecordPaymentPage() {
                 <Select
                   label="Payment Mode"
                   value={form.paymentMode}
-                  onChange={(e) => setForm({ ...form, paymentMode: e.target.value })}
+                  onChange={(e) => setForm(prev => ({ ...prev, paymentMode: e.target.value }))}
                   options={[
                     { value: 'cash', label: 'Cash' },
                     { value: 'upi', label: 'UPI' },
@@ -547,7 +568,7 @@ export default function RecordPaymentPage() {
                     <Select
                       label="Cash Drawer / Handover"
                       value={form.receivingAccountId}
-                      onChange={(e) => setForm({ ...form, receivingAccountId: e.target.value })}
+                      onChange={(e) => setForm(prev => ({ ...prev, receivingAccountId: e.target.value }))}
                       options={cashAccounts.map((a) => ({
                         value: a.id,
                         label: `${a.name} (Cash${a.is_default || a.isDefault ? ' · Default' : ''})`,
@@ -567,7 +588,7 @@ export default function RecordPaymentPage() {
                   <Select
                     label="Receiving Account *"
                     value={form.receivingAccountId}
-                    onChange={(e) => setForm({ ...form, receivingAccountId: e.target.value })}
+                    onChange={(e) => setForm(prev => ({ ...prev, receivingAccountId: e.target.value }))}
                     options={[
                       ...(matchingAccounts.length === 0
                         ? [{ value: '', label: 'No active receiving accounts for selected BU' }]
@@ -587,7 +608,7 @@ export default function RecordPaymentPage() {
                   label={form.paymentMode === 'cash' ? 'Receipt / Note Ref (Optional)' : 'Reference / UTR No.'}
                   placeholder={form.paymentMode === 'cash' ? 'e.g. Paid at studio counter' : 'e.g. 432198765432'}
                   value={form.referenceNumber}
-                  onChange={(e) => setForm({ ...form, referenceNumber: e.target.value })}
+                  onChange={(e) => setForm(prev => ({ ...prev, referenceNumber: e.target.value }))}
                 />
               </>
             )}
@@ -597,7 +618,7 @@ export default function RecordPaymentPage() {
                 label="Notes (Optional)"
                 placeholder="Any extra context for the finance team..."
                 value={form.notes}
-                onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                onChange={(e) => setForm(prev => ({ ...prev, notes: e.target.value }))}
               />
             </div>
 
@@ -625,8 +646,10 @@ export default function RecordPaymentPage() {
               <span className="text-[11px] text-slate-500">
                 {receivedBy === 'staff'
                   ? 'Saved under Staff Pending Handover until confirmed in Verify Queue.'
-                  : canVerifyPayment
-                  ? 'Auto-confirmed immediately with receipt and ledger entry.'
+                  : canVerifyPayment && form.paymentMode === 'cash'
+                  ? 'Cash is confirmed immediately with receipt and ledger entry.'
+                  : form.paymentMode !== 'cash'
+                  ? 'Bank and UPI payments wait in the Verify Queue for finance confirmation.'
                   : 'Saved to Verify Queue until confirmed by Finance.'}
               </span>
             </div>

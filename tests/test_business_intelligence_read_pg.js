@@ -1,0 +1,102 @@
+'use strict';
+// Explicit DB-DEV only. All synthetic records are rolled back, including on failure.
+const fs = require('node:fs');
+const { parseEnv } = require('node:util');
+const { randomUUID } = require('node:crypto');
+const assert = require('node:assert/strict');
+const { assertSafeTestDatabaseUrl } = require('../lib/testDbGuard');
+
+async function main() {
+  const env = parseEnv(fs.readFileSync('.env', 'utf8'));
+  const url = env.DB_DEV_DATABASE_URL_UNPOOLED;
+  console.log(new URL(url).hostname);
+  assertSafeTestDatabaseUrl(url, { unpooledUrl: url });
+  const { Client } = require('pg');
+  const client = new Client({ connectionString: url });
+  await client.connect();
+  const unit = randomUUID(), customer = randomUUID(), vehicle = randomUUID(), location = randomUUID();
+  const booking = randomUUID(), snapshot = randomUUID(), account = randomUUID(), contract = randomUUID(), serviceId = randomUUID(), job = randomUUID(), packageId = randomUUID();
+  const token = unit.slice(0, 8), today = '2026-12-26';
+  try {
+    await client.query('BEGIN');
+    await client.query(`INSERT INTO public.business_units(id,code,name,city,state_name,state_code,legal_entity_name)
+      VALUES($1,$2,'Synthetic BI','Test','Test','UP','Synthetic BI')`, [unit, 'BI' + token]);
+    await client.query(`INSERT INTO public.customers(id,customer_code,name,business_unit_id)
+      VALUES($1,$2,'Synthetic BI customer',$3)`, [customer, 'BI-' + token, unit]);
+    await client.query(`INSERT INTO public.service_locations(id,customer_id,address_text)
+      VALUES($1,$2,'Synthetic location')`, [location, customer]);
+    await client.query(`INSERT INTO public.vehicles(id,customer_id,location_id,registration_no,car_make,car_model)
+      VALUES($1,$2,$3,$4,'Test','Model')`, [vehicle, customer, location, 'BI' + token]);
+    await client.query(`INSERT INTO public.services(id,service_code,name,category)
+      VALUES($1,$2,'Synthetic wash','car_washing')`, [serviceId, 'BI-' + token]);
+    await client.query(`INSERT INTO public.bookings(id,customer_id,business_unit_id,location_id,vehicle_id,asset_type,start_date,status,service_id)
+      VALUES($1,$2,$3,$4,$5,'vehicle',$6,'active',$7)`, [booking, customer, unit, location, vehicle, today, serviceId]);
+    await client.query(`INSERT INTO public.service_jobs(id,customer_id,location_id,vehicle_id,booking_id,service_id,service_category,scheduled_date,status,service_name_snapshot)
+      VALUES($1,$2,$3,$4,$5,$6,'car_wash',$7,'completed','Synthetic wash')`, [job, customer, location, vehicle, booking, serviceId, today]);
+    await client.query(`INSERT INTO public.customers(customer_code,business_unit_id,name,is_lead,lead_stage,lead_source,created_at)
+      VALUES($1,$2,'Synthetic lead',true,'qualified','test','2026-12-25T20:00:00Z')`, ['BI-L-' + token, unit]);
+    await client.query(`INSERT INTO public.packages(id,name) VALUES($1,'Synthetic package')`, [packageId]);
+    await client.query(`INSERT INTO public.purchase_snapshots(id,sale_reference,customer_id,business_unit_id,package_id)
+      VALUES($1,$2,$3,$4,$5)`, [snapshot, 'BI-S-' + token, customer, unit, packageId]);
+    await client.query(`INSERT INTO public.entitlement_accounts(id,purchase_snapshot_id,customer_id,asset_id,purchased_qty,
+      consumed_qty,reserved_qty,remaining_qty,valid_from,valid_to,service_id,entitlement_kind) VALUES($1,$2,$3,$4,5,1,1,3,'2020-01-01','2030-01-01',$5,'wash_credit')`, [account, snapshot, customer, vehicle, serviceId]);
+    await client.query(`INSERT INTO public.entitlement_ledger(entitlement_account_id,event_type,quantity,balance_after,actor)
+      VALUES($1,'consume',1,3,'synthetic-test')`, [account]);
+    await client.query(`INSERT INTO public.contracts(id,contract_number,contract_type,customer_id,business_unit_id,start_date,end_date,status)
+      VALUES($1,$2,'dcc',$3,$4,'2026-12-01','2026-12-30','active')`, [contract, 'BI-C-' + token, customer, unit]);
+    const customers = require('../db/repositories/customersRepo');
+    const vehicles = require('../db/repositories/vehiclesRepo');
+    const bookings = require('../db/repositories/bookingsRepo');
+    const jobs = require('../db/repositories/serviceJobsRepo');
+    const dcc = require('../db/repositories/dccDailyJobsRepo');
+    const entitlements = require('../db/repositories/entitlementsRepo');
+    const finance = require('../db/repositories/paymentsRepo');
+    const { createBusinessIntelligenceReadService } = require('../services/businessIntelligenceReadService');
+    let pending = Promise.resolve();
+    const runner = { query(...args) {
+      const next = pending.then(() => client.query(...args));
+      pending = next.catch(() => {});
+      return next;
+    } };
+    const service = createBusinessIntelligenceReadService({ db: runner,
+      finance: { getFinanceKpis: opts => finance.getFinanceKpis({ ...opts, client: runner }) },
+      customers: { findById: id => customers.findById(id, runner) },
+      vehicles: { findByCustomerId: id => vehicles.findByCustomerId(id, { client: runner }) },
+      bookings: { findAll: opts => bookings.findAll({ ...opts, client: runner }), findById: id => bookings.findById(id, runner) },
+      jobs: { findAll: opts => jobs.findAll({ ...opts, client: runner }) },
+      dcc: { queryDailyJobs: opts => dcc.queryDailyJobs(opts, runner) },
+      entitlements: { listCustomerEntitlements: (id, _, opts) => entitlements.listCustomerEntitlements(id, runner, opts),
+        listCustomerPackageSnapshots: (id, opts) => entitlements.listCustomerPackageSnapshots(id, opts, runner),
+        listLedgerForAccount: (id, _, opts) => entitlements.listLedgerForAccount(id, runner, opts) } });
+    const search = await service.searchCustomers({ businessUnitId: unit, registration: 'BI' + token, limit: 1 });
+    assert.equal(search.data.length, 1);
+    const profile = await service.customerProfile({ businessUnitId: unit, customerId: customer });
+    assert.equal(profile.vehicles.data[0].id, vehicle);
+    assert.equal(profile.recentBookings.data[0].id, booking);
+    assert.equal(profile.activePackages.data[0].packageId, packageId);
+    assert.equal(profile.remainingEntitlements.data[0].available, 3);
+    const packageDetail = await service.getCustomerPackage({ businessUnitId: unit, customerId: customer, snapshotId: snapshot });
+    assert.equal(packageDetail.services.data[0].consumed, 1);
+    assert.equal(profile.activeContracts.data[0].id, contract);
+    assert.equal(profile.outstandingBalance.status, 'available');
+    assert.equal(profile.serviceHistory.data[0].id, job);
+    const pipeline = await service.leadPipeline({ businessUnitId: unit, from: today, to: today, now: new Date('2026-12-26T12:00:00Z') });
+    assert.equal(pipeline.byStage.qualified, 1);
+    const list = await service.listBookings({ businessUnitId: unit, period: 'tomorrow', now: new Date('2026-12-25T12:00:00Z') });
+    assert.equal(list.data[0].id, booking);
+    const expiring = await service.listExpiringContracts({ businessUnitId: unit, days: 4, now: new Date('2026-12-26T12:00:00Z') });
+    assert.equal(expiring.data[0].id, contract);
+    const history = await service.getEntitlementHistory({ businessUnitId: unit, customerId: customer, accountId: account });
+    assert.equal(history.data[0].type, 'consume');
+    const summary = await service.operationsSummary({ businessUnitId: unit, now: new Date('2026-12-26T12:00:00Z') });
+    assert.equal(summary.metrics.completedJobs.value.serviceJobs, 1);
+    assert.equal(summary.metrics.activePackages.value, 1);
+    assert.equal(summary.metrics.operationalExceptions.status, 'unavailable');
+    assert.equal((await service.searchCustomers({ businessUnitId: unit, name: 'absent' })).data.length, 0);
+    console.log('PASS DB-DEV synthetic business reads');
+  } finally {
+    try { await client.query('ROLLBACK'); } finally { await client.end(); }
+  }
+}
+main().catch(err => { console.error('DB-DEV verification failed', err.code || err.name, err.constraint || '', err.column || '',
+  err.code === '42P01' ? err.message : ''); process.exitCode = 1; });

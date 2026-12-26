@@ -797,14 +797,21 @@ async function handleCrmRoute({ method, subPath, req, res, authContext, deps = {
       });
       if (!vehicle) return sendError(res, 'Vehicle not found', 404, 'NOT_FOUND');
     } else {
-      vehicle = await repos.vehicles.createVehicle({
-        customerId: cust.id,
-        locationId: loc.id,
-        registrationNo: regNo,
-        seaterType,
-        carModel: d.carModel || d.car_model || d.model || null,
-        carColor: d.carColor || d.car_color || d.color || null
-      });
+      try {
+        vehicle = await repos.vehicles.createVehicle({
+          customerId: cust.id,
+          locationId: loc.id,
+          registrationNo: regNo,
+          seaterType,
+          carModel: d.carModel || d.car_model || d.model || null,
+          carColor: d.carColor || d.car_color || d.color || null
+        });
+      } catch (err) {
+        if (err.code === '23505' && err.constraint === 'uq_vehicles_cust_reg') {
+          return sendError(res, `Vehicle with registration '${regNo}' already exists for this customer`, 409, 'DUPLICATE_VEHICLE');
+        }
+        throw err;
+      }
     }
     await repos.auditLogs.logChange({
       entityType: 'customer',

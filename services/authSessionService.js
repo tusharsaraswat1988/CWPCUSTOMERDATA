@@ -14,6 +14,7 @@ const repos = require('../db/repositories/index');
 const authService = require('./authService');
 const adminSecurityService = require('./adminSecurityService');
 const securityPolicyService = require('./securityPolicyService');
+const logger = require('../lib/logger');
 
 const ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const STAFF_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -24,7 +25,8 @@ const failedStaffLogins = new Map();
 
 function getClientIp(req) {
   if (!req) return 'unknown';
-  const xff = req.headers && req.headers['x-forwarded-for'];
+  const rawXff = req.headers && req.headers['x-forwarded-for'];
+  const xff = Array.isArray(rawXff) ? rawXff[0] : rawXff;
   if (xff && typeof xff === 'string') {
     return xff.split(',')[0].trim();
   }
@@ -292,7 +294,7 @@ async function loginAdmin({ req, res, payload = {}, deps = {} }) {
         });
       }
     } catch (authErr) {
-      console.error('[AuthV1] loginAdmin error (fail closed):', authErr.message);
+      logger.error('auth_login_admin_failed', { error: authErr });
     }
 
     if (!isAuto) {
@@ -427,7 +429,7 @@ async function loginStaff({ req, res, payload = {}, deps = {} }) {
     const statusCode = authRes.inactive ? 403 : (authRes.rateLimited ? 429 : 401);
     return sendJson(res, statusCode, authRes);
   } catch (authErr) {
-    console.error('[StaffAuthV1] loginStaff error (fail closed):', authErr.message);
+    logger.error('auth_login_staff_failed', { error: authErr });
     return sendJson(res, 503, { success: false, error: 'Authentication service temporarily unavailable.' });
   }
 }

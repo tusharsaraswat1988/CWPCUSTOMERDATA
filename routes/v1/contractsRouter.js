@@ -331,6 +331,14 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
       params.push(statusFilter);
       where.push(`r.status = $${params.length}`);
     }
+    if (!scope.isSuperadmin && scope.businessUnitIds && scope.businessUnitIds.size > 0) {
+      params.push(Array.from(scope.businessUnitIds));
+      where.push(`COALESCE(si.business_unit_id, cust.business_unit_id) = ANY($${params.length}::uuid[])`);
+    }
+    if (!scope.isSuperadmin && scope.cityIds && scope.cityIds.size > 0 && ['city_manager', 'supervisor', 'cleaner'].includes(scope.role)) {
+      params.push(Array.from(scope.cityIds));
+      where.push(`COALESCE(si.city_id, loc.city_id, cust.city_id) = ANY($${params.length}::uuid[])`);
+    }
     const resRows = await db.query(
       `SELECT r.*,
               cust.name AS customer_name, cust.phone AS customer_phone,
@@ -405,6 +413,27 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
     const svrId = decodeURIComponent(svrActionMatch[1]);
     const action = svrActionMatch[2];
     const body = orgScopeService.stripEscalationFields(await readJsonBody(req));
+
+    const svrActionId = svrId;
+    if (!scope.isSuperadmin) {
+      const svrScopeRes = await db.query(
+        `SELECT r.id, COALESCE(si.business_unit_id, cust.business_unit_id) AS business_unit_id,
+                COALESCE(si.city_id, loc.city_id, cust.city_id) AS city_id,
+                COALESCE(si.zone_id, loc.zone_id) AS zone_id
+         FROM public.solar_site_visit_requests r
+         LEFT JOIN public.customers cust ON cust.id::text = r.customer_id
+         LEFT JOIN public.solar_installations si ON si.id::text = r.solar_installation_id
+         LEFT JOIN public.service_locations loc ON loc.id = si.location_id
+         WHERE r.id = $1 LIMIT 1`,
+        [svrActionId]
+      );
+      const sRow = svrScopeRes.rows[0];
+      if (!sRow) return sendError(res, 'Site visit request not found', 404, 'NOT_FOUND');
+      if (sRow.business_unit_id) orgScopeService.assertBusinessUnitAccess(scope, sRow.business_unit_id);
+      if (sRow.city_id && ['city_manager', 'supervisor', 'cleaner'].includes(scope.role)) {
+        orgScopeService.assertCityAccess(scope, sRow.city_id, sRow.business_unit_id || null);
+      }
+    }
 
     if (action === 'assign') {
       orgScopeService.assertPermission(scope, 'ops.contracts.manage');
@@ -726,6 +755,10 @@ async function handleContractsRoute({ method, subPath, query, req, res, authCont
     if (!scope.isSuperadmin && scope.businessUnitIds && scope.businessUnitIds.size > 0) {
       params.push(Array.from(scope.businessUnitIds));
       where.push(`wo.business_unit_id = ANY($${params.length}::uuid[])`);
+    }
+    if (!scope.isSuperadmin && scope.cityIds && scope.cityIds.size > 0 && ['city_manager', 'supervisor', 'cleaner'].includes(scope.role)) {
+      params.push(Array.from(scope.cityIds));
+      where.push(`wo.city_id = ANY($${params.length}::uuid[])`);
     }
     const r = await db.query(
       `SELECT wo.*,

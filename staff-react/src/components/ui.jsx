@@ -69,7 +69,7 @@ export function useToast() {
 
 /* ---------------- Error Boundary ---------------- */
 export class ErrorBoundary extends Component {
-  /** @param {{ children?: any, key?: any }} props */
+  /** @param {{ children?: any, key?: any, language?: string }} props */
   constructor(props) {
     super(props);
     /** @type {{ hasError: boolean, error: any }} */

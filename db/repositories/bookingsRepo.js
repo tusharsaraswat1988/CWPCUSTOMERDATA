@@ -196,6 +196,9 @@ const BOOKING_SELECT_BASE = `
 
 async function findAll({
   customerId = null,
+  businessUnitId = null,
+  startFrom = null,
+  startTo = null,
   status = null,
   assetType = null,
   paymentStatus = null,
@@ -212,6 +215,18 @@ async function findAll({
   if (customerId) {
     params.push(customerId);
     conditions.push(`b.customer_id = $${params.length}`);
+  }
+  if (businessUnitId) {
+    params.push(businessUnitId);
+    conditions.push("b.business_unit_id = $" + params.length);
+  }
+  if (startFrom) {
+    params.push(startFrom);
+    conditions.push("b.start_date >= $" + params.length + "::date");
+  }
+  if (startTo) {
+    params.push(startTo);
+    conditions.push("b.start_date <= $" + params.length + "::date");
   }
   if (status && status !== 'all') {
     params.push(status);
@@ -250,7 +265,7 @@ async function findAll({
   const res = await runner.query(
     `${BOOKING_SELECT_BASE}
      ${where}
-     ORDER BY b.created_at DESC
+     ORDER BY b.created_at DESC, b.id DESC
      LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
     params
   );

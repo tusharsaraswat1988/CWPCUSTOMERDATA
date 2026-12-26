@@ -29,6 +29,7 @@ const zlib = require('zlib');
 const cloudinary = require('cloudinary').v2;
 const adminSecurityService = require('./services/adminSecurityService');
 const requestContext = require('./lib/requestContext');
+const logger = require('./lib/logger');
 const jobRunnerService = require('./services/jobRunnerService');
 const orgScopeService = require('./services/orgScopeService');
 const { handleApiV1Request } = require('./routes/v1/router');
@@ -81,7 +82,53 @@ function isNeonConfigured() {
 }
 
 const PORT = process.env.PORT || 3000;
-const DOMAIN = process.env.CUSTOM_DOMAIN || process.env.RAILWAY_PUBLIC_DOMAIN || 'cwpdetailers.in';
+const HOST = (process.env.HOST || process.env.BIND_HOST || '0.0.0.0').trim() || '0.0.0.0';
+const isProductionOrRailway = startupSafety.isRailwayHosted(process.env) ||
+  String(process.env.NODE_ENV || '').trim().toLowerCase() === 'production';
+const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
+
+function resolveLocalSafeDomain() {
+  if (process.env.CUSTOM_DOMAIN && process.env.CUSTOM_DOMAIN.trim()) {
+    return process.env.CUSTOM_DOMAIN.trim();
+  }
+  if (process.env.RAILWAY_PUBLIC_DOMAIN && process.env.RAILWAY_PUBLIC_DOMAIN.trim()) {
+    return process.env.RAILWAY_PUBLIC_DOMAIN.trim();
+  }
+  if (PUBLIC_BASE_URL) {
+    try {
+      return new URL(PUBLIC_BASE_URL).host;
+    } catch (_) {}
+  }
+  return isProductionOrRailway ? 'cwpdetailers.in' : `localhost:${PORT}`;
+}
+
+function resolvePublicOriginUrl() {
+  if (process.env.CUSTOM_DOMAIN && process.env.CUSTOM_DOMAIN.trim()) {
+    return `https://${process.env.CUSTOM_DOMAIN.trim()}`;
+  }
+  if (process.env.RAILWAY_PUBLIC_DOMAIN && process.env.RAILWAY_PUBLIC_DOMAIN.trim()) {
+    return `https://${process.env.RAILWAY_PUBLIC_DOMAIN.trim()}`;
+  }
+  if (PUBLIC_BASE_URL) {
+    return PUBLIC_BASE_URL;
+  }
+  return isProductionOrRailway ? 'https://cwpdetailers.in' : `http://localhost:${PORT}`;
+}
+
+const DOMAIN = resolveLocalSafeDomain();
+
+const lifecycle = {
+  state: 'starting',
+  startedAt: new Date().toISOString(),
+  startedAtNs: process.hrtime.bigint(),
+  timings: {
+    envValidationMs: 0,
+    dbReadinessMs: 0,
+    httpListenMs: 0,
+    schedulerInitMs: 0,
+    totalStartupMs: 0
+  }
+};
 
 /**
  * =========================================================================
@@ -110,7 +157,7 @@ const {
   isValidIndianMobile
 } = require('./utils/phoneUtils');
 
-const { UPLOADS_DIR, isCloudinaryConfigured } = mediaUploadService;
+const { UPLOADS_DIR, isCloudinaryConfigured, getMediaStorageStatus } = mediaUploadService;
 
 /**
  * =========================================================================
@@ -501,6 +548,14 @@ async function getSessionInfo(token, { rethrowOnDbError = false } = {}) {
         }
         return sess;
       }
+      if (sess && sess.inactive) {
+        return {
+          valid: false,
+          userType: 'staff',
+          inactive: true,
+          error: sess.error || 'Staff account has been deactivated'
+        };
+      }
     } catch (e) {
       console.warn('[Session] Neon session validation warning:', e.message);
       if (rethrowOnDbError) {
@@ -516,7 +571,7 @@ async function getSessionInfo(token, { rethrowOnDbError = false } = {}) {
 
 async function resolveAdminSession(token) {
   if (!token) return null;
-  const sess = await getSessionInfo(token);
+  const sess = await getSessionInfo(token, { rethrowOnDbError: true });
   if (sess && sess.userType === 'admin') return sess;
   if (isValidAdminSession(token)) {
     return { userType: 'admin', token };
@@ -526,7 +581,7 @@ async function resolveAdminSession(token) {
 
 async function resolveStaffSession(token) {
   if (!token) return null;
-  const sess = await getSessionInfo(token);
+  const sess = await getSessionInfo(token, { rethrowOnDbError: true });
   if (sess && sess.userType === 'staff') {
     return sess;
   }
@@ -1056,13 +1111,31 @@ async function handleHttpRequest(req, res) {
   const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = parsedUrl.pathname;
 
-  // Health (liveness) & Readiness endpoints
-  if (pathname === '/health' || pathname === '/healthz' || pathname === '/ping' || pathname === '/ready' || pathname === '/readyz') {
+  // Lightweight Liveness endpoints (Railway / Docker / K8s probes)
+  if (pathname === '/health/live' || pathname === '/healthz' || pathname === '/ping') {
+    const isAlive = lifecycle.state !== 'shutting_down' && lifecycle.state !== 'failed';
+    res.writeHead(isAlive ? 200 : 503, {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-store'
+    });
+    return res.end(JSON.stringify({
+      status: isAlive ? 'ok' : lifecycle.state,
+      liveness: isAlive ? 'alive' : 'unhealthy',
+      state: lifecycle.state,
+      service: 'cwp-data-app',
+      uptimeSeconds: Math.floor(process.uptime()),
+      time: new Date().toISOString()
+    }));
+  }
+
+  // Comprehensive Health & Readiness endpoints (distinguish liveness from schema/DB readiness; never expose DB hostnames or secrets)
+  if (pathname === '/health' || pathname === '/health/ready' || pathname === '/ready' || pathname === '/readyz') {
     const dbConfig = db.resolveDatabaseConfig();
     const configured = isNeonConfigured();
     let dbReadiness = {
       healthy: false,
       schemaReady: false,
+      schemaState: 'db_unavailable',
       appliedMigrationCount: 0,
       expectedMigrationCount: 0,
       pendingMigrationCount: 0,
@@ -1077,6 +1150,7 @@ async function handleHttpRequest(req, res) {
         dbReadiness = {
           healthy: false,
           schemaReady: false,
+          schemaState: 'db_unavailable',
           appliedMigrationCount: 0,
           expectedMigrationCount: 0,
           pendingMigrationCount: 0,
@@ -1088,49 +1162,74 @@ async function handleHttpRequest(req, res) {
     }
     const configValidation = startupSafety.validateStartupConfig(process.env);
     const configReady = Boolean(configValidation.ok);
+    const mediaStatus = getMediaStorageStatus(process.env);
     const databaseHealthy = Boolean(dbReadiness.healthy);
     const schemaReady = Boolean(dbReadiness.schemaReady);
-    const isReady = configured && databaseHealthy && schemaReady && configReady;
+    const isShuttingDown = lifecycle.state === 'shutting_down' || lifecycle.state === 'failed';
+    const isReady = !isShuttingDown && configured && databaseHealthy && schemaReady && configReady;
+    const isDegraded = isReady && (
+      dbReadiness.schemaState === 'pending_optional_migrations' ||
+      mediaStatus.state === 'optional_not_configured' ||
+      mediaStatus.state === 'missing_required'
+    );
 
     const checks = {
-      process: 'alive',
+      process: isShuttingDown ? lifecycle.state : 'alive',
       database: configured ? (databaseHealthy ? 'connected' : 'unreachable') : 'not_configured',
-      schema: schemaReady ? 'ready' : (databaseHealthy ? 'incomplete_or_incompatible' : 'not_verified'),
+      schema: schemaReady ? 'ready' : (databaseHealthy ? (dbReadiness.schemaState || 'incomplete_or_incompatible') : 'not_verified'),
       appliedMigrations: dbReadiness.appliedMigrationCount || 0,
       expectedMigrations: dbReadiness.expectedMigrationCount || 0,
       pendingMigrations: dbReadiness.pendingMigrationCount || 0,
       checksumErrors: dbReadiness.checksumErrorCount || 0,
       missingTables: dbReadiness.missingTableCount || 0,
       missingColumns: dbReadiness.missingColumnCount || 0,
-      configuration: configReady ? 'ready' : 'invalid'
+      configuration: configReady ? 'ready' : 'invalid',
+      mediaStorage: mediaStatus.state
     };
 
-    if (pathname === '/ready' || pathname === '/readyz') {
-      res.writeHead(isReady ? 200 : 503, { 'Content-Type': 'application/json' });
+    if (pathname === '/health/ready' || pathname === '/ready' || pathname === '/readyz') {
+      res.writeHead(isReady ? 200 : 503, {
+        'Content-Type': 'application/json',
+        'Cache-Control': 'no-store'
+      });
       return res.end(JSON.stringify({
-        status: isReady ? 'ready' : 'not_ready',
+        status: isReady ? (isDegraded ? 'degraded' : 'ready') : 'not_ready',
+        lifecycleState: lifecycle.state,
+        schemaReady,
+        schemaState: dbReadiness.schemaState || (configured ? 'unknown_status' : 'db_unavailable'),
         service: 'cwp-data-app',
         checks,
         time: new Date().toISOString()
       }));
     }
 
-    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.writeHead(isShuttingDown ? 503 : 200, {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-store'
+    });
     return res.end(JSON.stringify({
-      status: 'ok',
-      liveness: 'alive',
+      status: isShuttingDown ? 'not_ready' : 'ok',
+      liveness: isShuttingDown ? 'unhealthy' : 'alive',
       readiness: isReady ? 'ready' : 'not_ready',
+      lifecycleState: lifecycle.state,
       service: 'cwp-data-app',
-      domain: DOMAIN,
-      database: configured ? (dbReadiness.database || dbConfig.databaseName || 'configured') : 'none',
+      ...(isProductionOrRailway ? { domain: DOMAIN } : { endpoint: resolvePublicOriginUrl() }),
+      database: configured ? 'configured' : 'none',
       provider: dbConfig.isNeon ? 'neon_postgresql' : 'postgresql',
       databaseHealthy,
       schemaReady,
+      schemaState: dbReadiness.schemaState || (configured ? 'unknown_status' : 'db_unavailable'),
       configReady,
       checks,
       adminConfigured: hasAdminPasswordConfigured(),
-      cloudinary: isCloudinaryConfigured(),
+      cloudinary: mediaStatus.configured,
+      mediaStorage: {
+        provider: mediaStatus.provider,
+        state: mediaStatus.state,
+        fallbackMode: mediaStatus.fallbackMode
+      },
       dataSource: 'neon_postgresql',
+      timings: lifecycle.timings,
       time: new Date().toISOString()
     }));
   }
@@ -2430,6 +2529,7 @@ async function handleHttpRequest(req, res) {
     const isPreAuthV1 = pathname === '/api/v1/auth/admin/captcha' ||
       pathname === '/api/v1/auth/admin/login' ||
       pathname === '/api/v1/auth/staff/login' ||
+      pathname === '/api/v1/branding/public' ||
       pathname.startsWith('/api/v1/communications/webhooks/') ||
       pathname === '/api/v1/communications/otp/request' ||
       pathname === '/api/v1/communications/otp/verify' ||
@@ -2442,8 +2542,13 @@ async function handleHttpRequest(req, res) {
           return null;
         }
         const isReadOnly = request.method === 'GET' || request.method === 'HEAD' || request.method === 'OPTIONS';
+        const requestedActorHint = pathname === '/api/v1/auth/session'
+          ? String(parsedUrl?.searchParams?.get('actor') || '').trim().toLowerCase()
+          : '';
+        const isStaffSessionProbe = pathname === '/api/v1/auth/session' && requestedActorHint === 'staff';
         const isStaffSelfRoute = pathname.startsWith('/api/v1/workforce/me') || pathname === '/api/v1/auth/staff/logout';
-        let auth = isStaffSelfRoute
+        const hasBearerHeader = /^Bearer\s+/i.test(String(request.headers?.authorization || '').trim());
+        let auth = (isStaffSelfRoute || isStaffSessionProbe)
           ? await securityPolicyService.authenticateRequest(
               request,
               { actor: 'staff', readOnly: isReadOnly },
@@ -2451,7 +2556,7 @@ async function handleHttpRequest(req, res) {
               { resolveAdminSession, resolveStaffSession }
             )
           : null;
-        if (!auth || !auth.ok) {
+        if (!isStaffSessionProbe && (!auth || (!auth.ok && auth.status === 401 && !auth.inactive && !hasBearerHeader))) {
           auth = await securityPolicyService.authenticateRequest(
             request,
             { actor: isStaffSelfRoute ? 'admin' : 'admin_or_staff', readOnly: isReadOnly },
@@ -2465,7 +2570,10 @@ async function handleHttpRequest(req, res) {
           }
           const err = new Error(auth.error || 'Unauthorized');
           err.statusCode = auth.status || 401;
-          err.code = auth.status === 403 ? 'FORBIDDEN' : 'UNAUTHORIZED';
+          err.code = auth.code || (auth.status === 403 ? 'FORBIDDEN' : auth.status === 503 ? 'SERVICE_UNAVAILABLE' : 'UNAUTHORIZED');
+          if (auth.inactive) {
+            err.details = { ...(err.details || {}), inactive: true };
+          }
           throw err;
         }
         const actor = auth.adminSess || auth.staffSess;
@@ -2477,7 +2585,7 @@ async function handleHttpRequest(req, res) {
           actor,
           token: auth.token || '',
           scope,
-          usedCookieAuth: auth.transport === 'cookie'
+          usedCookieAuth: auth.authMethod === 'cookie' || auth.transport === 'cookie'
         };
       },
       deps: {
@@ -2629,40 +2737,73 @@ async function handleHttpRequest(req, res) {
 }
 
 if (require.main === module) {
+  const runtimeTimers = new Set();
+  let shutdownInProgress = false;
+  let attReminderSubsystem = null;
+
+  function elapsedMsSince(startNs) {
+    const diff = process.hrtime.bigint() - startNs;
+    return diff > 0n ? Number(diff / 1000000n) : 0;
+  }
+
   process.on('uncaughtException', (err) => {
-    console.error('[Server] Uncaught Exception:', err && err.stack ? err.stack : err);
+    logger.error('server_uncaught_exception', { error: err && err.stack ? err.stack : String(err) });
   });
 
-  process.on('unhandledRejection', (reason, promise) => {
-    console.error('[Server] Unhandled Rejection at:', promise, 'reason:', reason);
+  process.on('unhandledRejection', (reason) => {
+    logger.error('server_unhandled_rejection', { reason: reason && reason.message ? reason.message : String(reason) });
   });
 
   // Graceful Shutdown for Cloud Containers (Railway / Docker SIGTERM / SIGINT)
   const handleShutdown = async (signal) => {
-    console.log(`[Server] Received ${signal}. Initiating graceful shutdown...`);
+    if (shutdownInProgress) return;
+    shutdownInProgress = true;
+    lifecycle.state = 'shutting_down';
+    logger.info('server_shutdown_initiated', { signal });
+
+    for (const timer of runtimeTimers) {
+      clearInterval(timer);
+    }
+    runtimeTimers.clear();
+
+    if (attReminderSubsystem && attReminderSubsystem.scheduler && typeof attReminderSubsystem.scheduler.stop === 'function') {
+      try {
+        attReminderSubsystem.scheduler.stop();
+      } catch (_) {}
+    }
+
+    try {
+      await dccSchedulerService.stopSchedulers({ timeoutMs: 5000 });
+    } catch (e) {
+      logger.warn('scheduler_stop_warning', { error: e && e.message });
+    }
+
+    const forceTimer = setTimeout(() => {
+      logger.error('server_shutdown_timeout', { signal });
+      process.exit(1);
+    }, 10000);
+    if (typeof forceTimer.unref === 'function') forceTimer.unref();
+
     server.close(async () => {
-      console.log('[Server] HTTP listener closed.');
+      clearTimeout(forceTimer);
+      logger.info('server_http_closed', { signal });
       if (isNeonConfigured()) {
         try {
           await db.close();
-          console.log('[Database] Neon pool closed cleanly.');
+          logger.info('database_pool_closed', { signal });
         } catch (e) {
-          console.error('[Database] Error closing Neon pool:', e.message);
+          logger.error('database_pool_close_error', { error: e && e.message });
         }
       }
       process.exit(0);
     });
-
-    setTimeout(() => {
-      console.error('[Server] Forcefully terminating after shutdown timeout.');
-      process.exit(1);
-    }, 10000).unref();
   };
 
   process.on('SIGTERM', () => handleShutdown('SIGTERM'));
   process.on('SIGINT', () => handleShutdown('SIGINT'));
 
   const startServer = async () => {
+    const tEnvStart = process.hrtime.bigint();
     const dbConfig = db.resolveDatabaseConfig();
     const startupSummary = startupSafety.getStartupSummary({
       port: PORT,
@@ -2670,40 +2811,77 @@ if (require.main === module) {
       env: process.env,
       dbConfig
     });
-
     const configValidation = startupSafety.validateStartupConfig(process.env);
+    const mediaStatus = getMediaStorageStatus(process.env);
+    const schedulerCfg = dccSchedulerService.getSchedulerConfig(process.env);
+    lifecycle.timings.envValidationMs = elapsedMsSince(tEnvStart);
+
     for (const w of configValidation.warnings) {
-      console.warn(`[Config] ${w}`);
+      console.warn(`[WARN] [Config] ${w}`);
     }
     if (!configValidation.ok) {
       for (const errMsg of configValidation.errors) {
-        console.error(`[Config] ${errMsg}`);
+        console.error(`[ERROR] [Config] ${errMsg}`);
       }
     }
+
+    const tDbStart = process.hrtime.bigint();
+    let dbReadiness = {
+      healthy: false,
+      schemaReady: false,
+      schemaState: isNeonConfigured() ? 'unknown_status' : 'db_unavailable',
+      appliedMigrationCount: 0,
+      expectedMigrationCount: 0,
+      pendingMigrationCount: 0,
+      checksumErrorCount: 0,
+      missingTableCount: 0,
+      missingColumnCount: 0
+    };
+    let staleRecovery = { recoveredCount: 0 };
 
     if (isNeonConfigured()) {
       const policy = startupSummary.migrationPolicy;
       if (!policy.allowed) {
         if (policy.mode === 'BLOCKED_PRODUCTION_TARGET') {
-          console.warn(`[Bootstrap] SAFETY BLOCK: ${policy.reason}`);
+          console.warn(`[WARN] [Bootstrap] SAFETY BLOCK: ${policy.reason}`);
         } else {
-          console.log(`[Bootstrap] Auto-migration skipped (${policy.mode}).`);
+          console.log(`[SKIPPED] [Bootstrap] Auto-migration skipped (${policy.mode}).`);
         }
       } else {
         try {
           if (policy.warn) {
-            console.warn(`[Bootstrap] ${policy.warn}`);
+            console.warn(`[WARN] [Bootstrap] ${policy.warn}`);
           }
           const migrate = require('./migrations/migrate');
-          console.log('[Bootstrap] Verifying database schema & migrations...');
+          console.log('[INFO] [Bootstrap] Verifying database schema & migrations...');
           await migrate.runMigration({ source: 'server_startup' });
         } catch (migErr) {
-          console.warn('[Bootstrap] Warning: Auto-migration check:', migErr.message);
+          console.warn('[WARN] [Bootstrap] Auto-migration check:', migErr.message);
+        }
+      }
+
+      try {
+        dbReadiness = await db.readinessCheck();
+      } catch (readinessErr) {
+        logger.warn('startup_db_readiness_failed', { error: readinessErr && readinessErr.message });
+      }
+      lifecycle.lastSchemaCheck = dbReadiness;
+
+      if (dbReadiness.healthy && dbReadiness.schemaReady && schedulerCfg.schedulerEnabled) {
+        try {
+          staleRecovery = await repos.jobExecutionLogs.recoverStaleRunningJobs({ maxAgeMinutes: 30 });
+          if (staleRecovery.recoveredCount > 0) {
+            logger.warn('stale_running_jobs_recovered', { recoveredCount: staleRecovery.recoveredCount });
+          }
+        } catch (recErr) {
+          logger.warn('stale_job_recovery_skipped', { error: recErr && recErr.message });
         }
       }
     }
+    lifecycle.timings.dbReadinessMs = elapsedMsSince(tDbStart);
 
     server.on('error', (err) => {
+      lifecycle.state = 'failed';
       if (err.code === 'EADDRINUSE') {
         console.error(`\nâŒ [PORT CONFLICT] Port ${PORT} is already in use by another process!`);
         console.error(`ðŸ‘‰ An existing instance of the CWP server or another application is occupying port ${PORT}.`);
@@ -2721,84 +2899,29 @@ if (require.main === module) {
       }
     });
 
-    server.listen(PORT, '0.0.0.0', () => {
-      console.log(`=======================================================`);
-      console.log(`CWP Detailers & Motors - Staff Information Viewer`);
-      console.log(`=======================================================`);
-      console.log(`[OK] Hardened Security & Functional Architecture Active`);
-      console.log(`[OK] Environment: ${startupSummary.runtimeEnv}`);
-      console.log(`[OK] Hosting: ${startupSummary.hostingEnv}`);
-      console.log(`[OK] Server: ${startupSummary.serverEndpoint}`);
-      console.log(`[OK] ${startupSummary.domainLabel}: ${startupSummary.domainUrl}`);
-      console.log(`[OK] Database: ${startupSummary.dbTarget.databaseName} (${startupSummary.dbTarget.provider} | ${startupSummary.dbTarget.classification})`);
-      console.log(`[OK] DB Host: ${startupSummary.dbTarget.sanitizedHost}`);
-      console.log(`[OK] Migration Startup: ${startupSummary.migrationStatusLabel}`);
-      console.log(`[OK] Cloudinary Status: ${isCloudinaryConfigured() ? 'Connected' : 'Pending Environment Variables'}`);
-      console.log(`[OK] Admin Password: ${hasAdminPasswordConfigured() ? 'Configured' : 'NOT CONFIGURED (Must set ADMIN_PASSWORD)'}`);
-      console.log(`=======================================================`);
+    const tListenStart = process.hrtime.bigint();
+    server.listen(PORT, HOST, () => {
+      lifecycle.timings.httpListenMs = elapsedMsSince(tListenStart);
+      lifecycle.state = 'listening';
 
-      // ── BRD IST Schedulers (delegated to services/dccSchedulerService.js) ──
-      function msUntilISTTime(hh, mm) {
-        const now = new Date();
-        const ist = new Date(now.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
-        let target = new Date(ist);
-        target.setHours(hh, mm, 0, 0);
-        if (target <= ist) target.setDate(target.getDate() + 1);
-        return target - ist;
-      }
-      function scheduleDCCGeneration() {
-        const ms = msUntilISTTime(5, 0);
-        setTimeout(async () => {
-          try {
-            await jobRunnerService.runTrackedJob('dcc_daily_generation', () =>
-              dccSchedulerService.runDailyDccRenewalAndJobCycle('DCC 05:00 IST')
-            );
-          } catch (e) { console.error('[Scheduler] DCC generation error:', e.message); }
-          scheduleDCCGeneration();
-        }, ms);
-        console.log('[Scheduler] DCC job generation in ' + Math.round(ms/60000) + 'min');
-      }
-      async function catchUpDCCGeneration() {
-        try {
-          await jobRunnerService.runTrackedJob('dcc_startup_catchup', () =>
-            dccSchedulerService.runDailyDccRenewalAndJobCycle('DCC startup catch-up')
-          );
-        } catch (e) {
-          console.error('[Scheduler] DCC startup catch-up failed:', e.message);
-        }
-      }
-      function scheduleDCCMissed() {
-        const ms = msUntilISTTime(23, 55);
-        setTimeout(async () => {
-          try {
-            await runDccMissedSweep();
-          } catch (e) { console.error('[Scheduler] DCC missed error:', e.message); }
-          scheduleDCCMissed();
-        }, ms);
-        console.log('[Scheduler] DCC missed marking in ' + Math.round(ms/60000) + 'min');
-      }
-      async function autoVerifyServiceJobs() {
-        try {
-          await runAutoVerifyExpiredJobs();
-        } catch (e) { console.error('[Scheduler] Auto-verify error:', e.message); }
-      }
-      scheduleDCCGeneration();
-      catchUpDCCGeneration();
-      scheduleDCCMissed();
-      setInterval(autoVerifyServiceJobs, 60 * 60 * 1000);
-      autoVerifyServiceJobs();
+      const tSchedStart = process.hrtime.bigint();
+      const schedulerStart = dccSchedulerService.startSchedulers({
+        env: process.env,
+        jobRunnerService
+      });
 
       // ── Communication Center Worker & Receipt Monitor (disabled unless COMM_ENGINE_ENABLED & COMM_WORKER_ENABLED) ──
+      let commStatus = { enabled: false, reason: 'disabled_by_env' };
       try {
         const commEnvConfig = require('./lib/commEnvConfig');
         const commCfg = commEnvConfig.readCommEnvConfig(process.env);
         const commValidation = commEnvConfig.validateCommEnvironment(process.env);
         for (const w of commValidation.warnings) {
-          console.warn(`[CommEnv] ${w}`);
+          console.warn(`[WARN] [CommEnv] ${w}`);
         }
         if (!commValidation.ok) {
           for (const e of commValidation.errors) {
-            console.error(`[CommEnv] ${e}`);
+            console.error(`[ERROR] [CommEnv] ${e}`);
           }
         }
         if (commCfg.core.engineEnabled && commCfg.core.workerEnabled && isNeonConfigured()) {
@@ -2810,36 +2933,152 @@ if (require.main === module) {
                 leaseSeconds: commCfg.core.workerLeaseSeconds
               });
             } catch (err) {
-              console.error('[CommWorker] Cycle error:', err.message);
+              logger.error('comm_worker_cycle_error', { error: err && err.message });
             }
           };
           const runCommReceiptSweep = async () => {
             try {
               await commWorker.runReceiptWaitSweep();
             } catch (err) {
-              console.error('[CommReceiptMonitor] Sweep error:', err.message);
+              logger.error('comm_receipt_sweep_error', { error: err && err.message });
             }
           };
-          setInterval(runCommWorkerCycle, commCfg.core.workerPollIntervalMs).unref();
-          setInterval(runCommReceiptSweep, commCfg.security.reconciliationIntervalMs).unref();
-          console.log(`[CommWorker] Started (poll=${commCfg.core.workerPollIntervalMs}ms, mockMode=${commCfg.core.mockMode})`);
+          const workerTimer = setInterval(runCommWorkerCycle, commCfg.core.workerPollIntervalMs);
+          const sweepTimer = setInterval(runCommReceiptSweep, commCfg.security.reconciliationIntervalMs);
+          if (typeof workerTimer.unref === 'function') workerTimer.unref();
+          if (typeof sweepTimer.unref === 'function') sweepTimer.unref();
+          runtimeTimers.add(workerTimer);
+          runtimeTimers.add(sweepTimer);
+          commStatus = {
+            enabled: true,
+            pollIntervalMs: commCfg.core.workerPollIntervalMs,
+            mockMode: commCfg.core.mockMode
+          };
+        } else if (!isNeonConfigured()) {
+          commStatus = { enabled: false, reason: 'no_database' };
         }
       } catch (commErr) {
-        console.warn('[CommWorker] Initialization skipped:', commErr.message);
+        commStatus = { enabled: false, reason: commErr.message };
       }
 
       // ── Smart Attendance Reminder Scheduler (opt-in only; durable DB schema pending owner authorization) ──
       if (process.env.ATTENDANCE_REMINDER_SCHEDULER_ENABLED === 'true' && isNeonConfigured()) {
         try {
           const { getDefaultAttendanceReminderSubsystem } = require('./services/attendanceReminder');
-          const attReminder = getDefaultAttendanceReminderSubsystem();
-          attReminder.scheduler.start();
-          console.log('[AttendanceReminder] Opt-in scheduler started (in-memory state; DB persistence pending authorization)');
+          attReminderSubsystem = getDefaultAttendanceReminderSubsystem();
+          attReminderSubsystem.scheduler.start();
         } catch (remErr) {
-          console.warn('[AttendanceReminder] Scheduler start skipped:', remErr.message);
+          logger.warn('attendance_reminder_start_skipped', { error: remErr && remErr.message });
         }
       }
-      // ───────────────────────────────────────────────────────────────────
+
+      lifecycle.timings.schedulerInitMs = elapsedMsSince(tSchedStart);
+      lifecycle.timings.totalStartupMs = elapsedMsSince(lifecycle.startedAtNs);
+
+      const coreDbReady = isNeonConfigured() && dbReadiness.healthy && dbReadiness.schemaReady;
+      const hasOptionalDegradation =
+        dbReadiness.schemaState === 'pending_optional_migrations' ||
+        mediaStatus.state === 'optional_not_configured' ||
+        mediaStatus.state === 'missing_required';
+      if (!configValidation.ok || !coreDbReady) {
+        lifecycle.state = 'not_ready';
+      } else if (hasOptionalDegradation) {
+        lifecycle.state = 'degraded';
+      } else {
+        lifecycle.state = 'ready';
+      }
+
+      const logFormat = logger.resolveLogFormat(process.env);
+      const publicOrigin = resolvePublicOriginUrl();
+      const bindDisplay = `http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT} (${HOST}:${PORT})`;
+
+      if (logFormat === 'json') {
+        logger.info('server_started', {
+          lifecycleState: lifecycle.state,
+          runtimeEnv: startupSummary.runtimeEnv,
+          hostingEnv: startupSummary.hostingEnv,
+          bind: `${HOST}:${PORT}`,
+          endpoint: publicOrigin,
+          database: {
+            configured: isNeonConfigured(),
+            provider: startupSummary.dbTarget.provider,
+            classification: startupSummary.dbTarget.classification,
+            healthy: dbReadiness.healthy,
+            schemaReady: dbReadiness.schemaReady,
+            schemaState: dbReadiness.schemaState,
+            appliedMigrations: dbReadiness.appliedMigrationCount,
+            expectedMigrations: dbReadiness.expectedMigrationCount,
+            pendingMigrations: dbReadiness.pendingMigrationCount
+          },
+          migrationPolicy: startupSummary.migrationStatusLabel,
+          mediaStorage: {
+            provider: mediaStatus.provider,
+            state: mediaStatus.state,
+            fallbackMode: mediaStatus.fallbackMode
+          },
+          adminConfigured: hasAdminPasswordConfigured(),
+          schedulers: {
+            enabled: schedulerStart.started,
+            startupCatchup: schedulerCfg.startupCatchupEnabled,
+            autoVerify: schedulerCfg.autoVerifyEnabled,
+            staleRecovered: staleRecovery.recoveredCount
+          },
+          commWorker: commStatus,
+          timings: lifecycle.timings
+        });
+      } else {
+        const adminConfigured = hasAdminPasswordConfigured();
+        const dbTag = !isNeonConfigured()
+          ? '[WARN]'
+          : (dbReadiness.healthy ? '[OK]' : '[ERROR]');
+        const schemaTag = !isNeonConfigured()
+          ? '[SKIPPED]'
+          : dbReadiness.schemaState === 'compatible'
+            ? '[OK]'
+            : dbReadiness.schemaState === 'pending_optional_migrations'
+              ? '[DEGRADED]'
+              : '[ERROR]';
+        const migTag = startupSummary.migrationPolicy.mode === 'BLOCKED_PRODUCTION_TARGET' || startupSummary.migrationPolicy.mode === 'BLOCKED_UNKNOWN_DATABASE_TARGET'
+          ? '[WARN]'
+          : (startupSummary.migrationPolicy.allowed ? '[OK]' : '[DISABLED]');
+        const mediaTag = mediaStatus.state === 'configured'
+          ? '[OK]'
+          : mediaStatus.state === 'missing_required'
+            ? '[ERROR]'
+            : '[INFO]';
+        const mediaDesc = mediaStatus.state === 'configured'
+          ? 'Configured (Cloudinary CDN)'
+          : mediaStatus.state === 'missing_required'
+            ? 'Missing required credentials (fail-closed)'
+            : 'Not configured (using local uploads/ fallback in dev)';
+        const adminTag = adminConfigured ? '[OK]' : (isProductionOrRailway ? '[ERROR]' : '[WARN]');
+        const schedTag = schedulerStart.started ? '[OK]' : '[DISABLED]';
+        const commTag = commStatus.enabled ? '[OK]' : '[DISABLED]';
+        const stateTag = lifecycle.state === 'ready' ? '[OK]' : lifecycle.state === 'degraded' ? '[DEGRADED]' : '[WARN]';
+
+        console.log('===============================================================');
+        console.log('CWP Detailers & Motors — Application Startup Report');
+        console.log('===============================================================');
+        console.log(`[INFO] Environment      : ${startupSummary.runtimeEnv} (${startupSummary.hostingEnv})`);
+        console.log(`[OK]   HTTP Listener    : ${bindDisplay}`);
+        if (isProductionOrRailway) {
+          console.log(`[OK]   Public Domain    : ${publicOrigin}`);
+        } else {
+          console.log(`[INFO] Local Endpoint   : ${publicOrigin} (prod domain fallback isolated)`);
+        }
+        console.log(`${dbTag}   Database         : ${startupSummary.dbTarget.databaseName} (${startupSummary.dbTarget.provider} | ${startupSummary.dbTarget.classification} | ${startupSummary.dbTarget.sanitizedHost})`);
+        console.log(`${schemaTag} Schema Readiness : ${dbReadiness.schemaState} (applied=${dbReadiness.appliedMigrationCount}/${dbReadiness.expectedMigrationCount}, pending=${dbReadiness.pendingMigrationCount}, missingTables=${dbReadiness.missingTableCount})`);
+        console.log(`${migTag} Migration Policy : ${startupSummary.migrationStatusLabel}`);
+        console.log(`${mediaTag} Media Storage    : ${mediaDesc}`);
+        console.log(`${adminTag}   Admin Auth       : ${adminConfigured ? 'Configured' : 'NOT CONFIGURED (set ADMIN_PASSWORD)'}`);
+        console.log(`${schedTag}   DCC Schedulers   : ${schedulerStart.started ? `Active (gen=${schedulerStart.nextGenerationMinutes}m, missed=${schedulerStart.nextMissedMinutes}m, catchup=${schedulerCfg.startupCatchupEnabled}, autoVerify=${schedulerCfg.autoVerifyEnabled})` : `Disabled (${schedulerCfg.isTest ? 'NODE_ENV=test' : 'DCC_SCHEDULER_ENABLED=false'})`}`);
+        if (staleRecovery.recoveredCount > 0) {
+          console.log(`[WARN] Stale Job Cleanup: Recovered ${staleRecovery.recoveredCount} abandoned running job(s)`);
+        }
+        console.log(`${commTag} Comm Worker      : ${commStatus.enabled ? `Started (poll=${commStatus.pollIntervalMs}ms, mockMode=${commStatus.mockMode})` : `Disabled (${commStatus.reason})`}`);
+        console.log(`${stateTag}   Lifecycle State  : ${lifecycle.state.toUpperCase()} (env=${lifecycle.timings.envValidationMs}ms, db=${lifecycle.timings.dbReadinessMs}ms, listen=${lifecycle.timings.httpListenMs}ms, sched=${lifecycle.timings.schedulerInitMs}ms, total=${lifecycle.timings.totalStartupMs}ms)`);
+        console.log('===============================================================');
+      }
     });
   };
 

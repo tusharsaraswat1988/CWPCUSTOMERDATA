@@ -11,7 +11,7 @@ import { useStaffRoster } from '../hooks/useStaffRoster';
 import { Button, Card, StatusBadge, useToast } from '../components/ui';
 
 export default function TodayPage() {
-  const { staff } = useStaffAuth();
+  const { staff, isAuthenticated } = useStaffAuth();
   const { lang, t } = useI18n();
   const { roster, isLoading, error, refetch, meToday } = useStaffRoster();
   const { queue, pendingCount, failedCount, syncing, flushQueue, isOnline } = useSync();
@@ -21,6 +21,7 @@ export default function TodayPage() {
 
   const attQuery = useQuery({
     queryKey: ['staff-attendance', staff?.staffId],
+    enabled: Boolean(isAuthenticated && staff?.staffId),
     queryFn: () => restStaffRequest('/api/v1/workforce/me/attendance'),
     staleTime: 30_000,
     retry: false,
@@ -29,7 +30,7 @@ export default function TodayPage() {
   // Strict D-18 compliant operational reminder: pending customer cash to hand over to office (no salary/advance data).
   const pendingHandoversQuery = useQuery({
     queryKey: ['staff-pending-handovers', staff?.staffId],
-    enabled: Boolean(staff?.staffId),
+    enabled: Boolean(isAuthenticated && staff?.staffId),
     queryFn: () => restStaffRequest('/api/v1/workforce/me/pending-handovers'),
     staleTime: 30_000,
     retry: false,
@@ -46,7 +47,7 @@ export default function TodayPage() {
 
   const solarVisitsQuery = useQuery({
     queryKey: ['staffSolarVisits', staff?.staffId],
-    enabled: Boolean(staff?.staffId && canSolar),
+    enabled: Boolean(isAuthenticated && staff?.staffId && canSolar),
     queryFn: async () => {
       try {
         const res = await restStaffRequest('/api/v1/workforce/me/solar-visits');

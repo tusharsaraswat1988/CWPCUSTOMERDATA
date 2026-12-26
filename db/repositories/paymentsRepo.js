@@ -302,7 +302,9 @@ async function listEffectivePayments({
   const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
   params.push(limit, offset);
   const res = await runner.query(
-    `SELECT * FROM public.v_payments_effective ${where} ORDER BY effective_payment_date DESC, recorded_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
+    `SELECT vpe.*, (SELECT p.requested_allocations FROM public.payments p WHERE p.id = vpe.id) AS requested_allocations
+     FROM public.v_payments_effective vpe
+     ${where} ORDER BY effective_payment_date DESC, recorded_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
     params
   );
   return res.rows;
@@ -424,11 +426,13 @@ async function recalculateBookingPaymentSummary(bookingId, client) {
 
 const RECEIVABLE_DOC_TYPES_SQL = `('standard_service_bill', 'tax_invoice', 'bill_of_supply', 'debit_note')`;
 
-async function getFinanceKpis({ businessUnitId = null, client = null, asOfDate = null } = {}) {
+async function getFinanceKpis({ businessUnitId = null, customerId = null, client = null, asOfDate = null } = {}) {
   const runner = client || db;
   const hasBu = Boolean(businessUnitId && businessUnitId !== 'all');
   const buFilter = hasBu ? 'AND business_unit_id = $1' : '';
   const params = hasBu ? [businessUnitId] : [];
+  if (customerId) params.push(customerId);
+  const customerFilter = customerId ? "AND customer_id = $" + params.length : "";
   const effectiveDate = asOfDate && /^\d{4}-\d{2}-\d{2}$/.test(String(asOfDate))
     ? String(asOfDate)
     : new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
@@ -442,7 +446,7 @@ async function getFinanceKpis({ businessUnitId = null, client = null, asOfDate =
        COALESCE(SUM(unallocated_credit_amount) FILTER (WHERE verification_status = 'confirmed'), 0)::NUMERIC(12,2) AS unallocated_credit_amount,
        COUNT(*) FILTER (WHERE verification_status = 'confirmed' AND unallocated_credit_amount > 0)::int AS unallocated_credit_count
      FROM public.v_payments_effective
-     WHERE 1=1 ${buFilter}`,
+     WHERE 1=1 ${buFilter} ${customerFilter}`,
     params
   );
 
@@ -461,6 +465,7 @@ async function getFinanceKpis({ businessUnitId = null, client = null, asOfDate =
     : '';
 
   const bookingBuFilter = hasBu ? 'AND b.business_unit_id = $1' : '';
+  const bookingCustomerFilter = customerId ? 'AND b.customer_id = $' + params.length : '';
   const legRes = await runner.query(
     `SELECT
        COALESCE(SUM(b.total_amount) FILTER (WHERE b.historical_classification = 'legacy_unverified'), 0)::NUMERIC(12,2) AS legacy_unverified_amount,
@@ -482,7 +487,7 @@ async function getFinanceKpis({ businessUnitId = null, client = null, asOfDate =
            AND GREATEST(0, COALESCE(b.due_amount, COALESCE(b.total_amount, 0) - COALESCE(b.paid_amount, 0))) > 0
            ${notAlreadyInvoicedClause})::int AS open_booking_dues_count
      FROM public.bookings b
-     WHERE 1=1 ${bookingBuFilter}`,
+     WHERE 1=1 ${bookingBuFilter} ${bookingCustomerFilter}`,
     params
   );
 
@@ -494,7 +499,9 @@ async function getFinanceKpis({ businessUnitId = null, client = null, asOfDate =
   };
   if (hasBillingDocs) {
     const invParams = hasBu ? [effectiveDate, businessUnitId] : [effectiveDate];
+    if (customerId) invParams.push(customerId);
     const invBuFilter = hasBu ? 'AND business_unit_id = $2' : '';
+    const invCustomerFilter = customerId ? 'AND customer_id = $' + invParams.length : '';
     const invRes = await runner.query(
       `SELECT
          COALESCE(SUM(outstanding_balance), 0)::NUMERIC(12,2) AS invoice_open_amount,
@@ -505,7 +512,7 @@ async function getFinanceKpis({ businessUnitId = null, client = null, asOfDate =
        WHERE doc_type IN ${RECEIVABLE_DOC_TYPES_SQL}
          AND document_status = 'issued'
          AND outstanding_balance > 0
-         ${invBuFilter}`,
+         ${invBuFilter} ${invCustomerFilter}`,
       invParams
     );
     invoiceRow = invRes.rows[0] || invoiceRow;

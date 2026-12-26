@@ -1,9 +1,9 @@
 /**
  * Canonical Media Upload Service (B7-B1)
  *
- * Extracted from server.js: validates upload payloads via mediaSecurityService
- * (magic bytes & size cap), uploads to Cloudinary CDN when configured, and
- * falls back to local /uploads storage when Cloudinary is not configured.
+ * Validates upload payloads via mediaSecurityService (magic bytes & size cap),
+ * uploads to Cloudinary CDN when configured, and enforces fail-closed persistent
+ * storage semantics in production or when REQUIRE_PERSISTENT_MEDIA=true.
  */
 'use strict';
 
@@ -14,12 +14,64 @@ const mediaSecurityService = require('./mediaSecurityService');
 
 const UPLOADS_DIR = path.resolve(__dirname, '..', 'uploads');
 
-function isCloudinaryConfigured() {
-  if (process.env.CLOUDINARY_URL) return true;
-  const cName = process.env.CLOUDINARY_CLOUD_NAME || process.env.CLOUD_NAME;
-  const apiKey = process.env.CLOUDINARY_API_KEY || process.env.API_KEY;
-  const apiSecret = process.env.CLOUDINARY_API_SECRET || process.env.API_SECRET;
-  return !!(cName && apiKey && apiSecret);
+function isCloudinaryConfigured(env = process.env) {
+  if (env.CLOUDINARY_URL && String(env.CLOUDINARY_URL).trim()) return true;
+  const cName = env.CLOUDINARY_CLOUD_NAME || env.CLOUD_NAME;
+  const apiKey = env.CLOUDINARY_API_KEY || env.API_KEY;
+  const apiSecret = env.CLOUDINARY_API_SECRET || env.API_SECRET;
+  return Boolean(
+    cName && String(cName).trim() &&
+    apiKey && String(apiKey).trim() &&
+    apiSecret && String(apiSecret).trim()
+  );
+}
+
+function getMediaStorageStatus(env = process.env, { available = true } = {}) {
+  const configured = isCloudinaryConfigured(env);
+  const nodeEnv = String(env.NODE_ENV || '').trim().toLowerCase();
+  const requirePersistent = nodeEnv === 'production' ||
+    String(env.REQUIRE_PERSISTENT_MEDIA || '').trim().toLowerCase() === 'true';
+
+  if (configured) {
+    if (!available) {
+      return {
+        provider: 'cloudinary',
+        state: 'unavailable',
+        configured: true,
+        fallbackMode: requirePersistent ? 'fail_closed' : 'local_uploads',
+        requirePersistent,
+        warning: 'Cloudinary is configured but currently unreachable.'
+      };
+    }
+    return {
+      provider: 'cloudinary',
+      state: 'configured',
+      configured: true,
+      fallbackMode: null,
+      requirePersistent,
+      warning: null
+    };
+  }
+
+  if (requirePersistent) {
+    return {
+      provider: 'cloudinary',
+      state: 'missing_required',
+      configured: false,
+      fallbackMode: 'fail_closed',
+      requirePersistent: true,
+      warning: 'Cloudinary environment variables are missing while persistent media storage is required.'
+    };
+  }
+
+  return {
+    provider: 'local_uploads',
+    state: 'optional_not_configured',
+    configured: false,
+    fallbackMode: 'local_uploads',
+    requirePersistent: false,
+    warning: 'Cloudinary not configured; using local uploads/ fallback for non-production development.'
+  };
 }
 
 if (process.env.CLOUDINARY_URL) {
@@ -34,6 +86,13 @@ if (process.env.CLOUDINARY_URL) {
 }
 
 function saveLocalUpload(photoObj, validatedCheck = null) {
+  const status = getMediaStorageStatus(process.env);
+  if (status.requirePersistent) {
+    throw Object.assign(
+      new Error('Persistent media storage is required; ephemeral local uploads fallback is disabled.'),
+      { statusCode: 503, code: 'PERSISTENT_MEDIA_UNAVAILABLE' }
+    );
+  }
   if (!fs.existsSync(UPLOADS_DIR)) {
     fs.mkdirSync(UPLOADS_DIR, { recursive: true });
   }
@@ -58,8 +117,9 @@ async function uploadToCloudinary(photoObj) {
     throw Object.assign(new Error(check.error), { statusCode: 400 });
   }
   const dataUri = check.dataUri;
+  const status = getMediaStorageStatus(process.env);
 
-  if (isCloudinaryConfigured()) {
+  if (status.configured) {
     try {
       const uploadResult = await cloudinary.uploader.upload(dataUri, {
         folder: 'cwp_customer_photos',
@@ -85,9 +145,22 @@ async function uploadToCloudinary(photoObj) {
         throw new Error('Cloudinary retry upload returned empty URL');
       } catch (retryErr) {
         console.error('Cloudinary retry upload error:', retryErr.message);
+        if (status.requirePersistent) {
+          throw Object.assign(
+            new Error('Persistent media storage is temporarily unavailable.'),
+            { statusCode: 503, code: 'PERSISTENT_MEDIA_UNAVAILABLE' }
+          );
+        }
         return saveLocalUpload(photoObj, check);
       }
     }
+  }
+
+  if (status.state === 'missing_required' || status.requirePersistent) {
+    throw Object.assign(
+      new Error('Persistent media storage (Cloudinary) is not configured.'),
+      { statusCode: 503, code: 'PERSISTENT_MEDIA_UNAVAILABLE' }
+    );
   }
 
   return saveLocalUpload(photoObj, check);
@@ -130,6 +203,7 @@ module.exports = {
   UPLOADS_DIR,
   cloudinary,
   isCloudinaryConfigured,
+  getMediaStorageStatus,
   saveLocalUpload,
   uploadToCloudinary,
   uploadJobProofPhotoList

@@ -21,6 +21,8 @@ const crypto = require('crypto');
 const db = require('../db/index');
 const repos = require('../db/repositories/index');
 const { createCatalogueEntitlementsPgRepo } = require('../db/repositories/catalogueEntitlementsPgRepo');
+const schedulingPolicyService = require('./schedulingPolicyService');
+const realtimeEventService = require('./realtimeEventService');
 
 function getCanonicalEntitlementsRepo() {
   return createCatalogueEntitlementsPgRepo({ db });
@@ -1916,15 +1918,49 @@ async function rescheduleJob({
         nextStaffId = null;
       } else {
         nextStaffObj = await resolveAuthoritativeStaff(staffId, client);
-        const elig = staffCapabilityService.evaluateStaffEligibility({
-          staff: nextStaffObj,
-          serviceCategoryId: existing.service_category
-        });
-        if (!elig.eligible) {
-          throw new Error(elig.message || elig.reasons.join('; '));
-        }
         nextStaffId = nextStaffObj.id;
       }
+    }
+
+    const effTime = scheduledTime !== undefined && scheduledTime !== null
+      ? String(scheduledTime).slice(0, 5)
+      : (existing.scheduled_time ? String(existing.scheduled_time).slice(0, 5) : null);
+
+    // BC-11 / F-03: Enforce unified scheduling policy & DB staff_time_reservations on reschedule
+    const policyRes = await schedulingPolicyService.validateAndLockSchedule(client, {
+      serviceId: existing.service_id || null,
+      serviceCategory: existing.service_category || null,
+      scheduledDate: targetDate,
+      scheduledTime: effTime,
+      durationMinutes: existing.duration_minutes || null,
+      staffId: nextStaffId || null,
+      excludeJobId: jobId,
+      excludeReservationId: existing.slot_reservation_id || null,
+      checkCalendar: true,
+      checkSlotCapacity: Boolean(effTime),
+      checkLeave: Boolean(nextStaffId),
+      checkOverlap: Boolean(nextStaffId && effTime),
+      allowMissingDuration: !effTime,
+    });
+    if (nextStaffId && policyRes.staffRow) {
+      await schedulingPolicyService.syncStaffTimeReservation(client, {
+        staffId: nextStaffId,
+        sourceType: 'service_job',
+        sourceId: jobId,
+        bookingId: existing.booking_id || null,
+        scheduledDate: policyRes.dateYmd,
+        scheduledTime: effTime,
+        durationMinutes: policyRes.durationMinutes,
+        bufferBeforeMinutes: policyRes.bufferBeforeMinutes,
+        bufferAfterMinutes: policyRes.bufferAfterMinutes,
+        status: 'confirmed',
+      });
+    } else if (!nextStaffId) {
+      await schedulingPolicyService.releaseStaffTimeReservation(client, {
+        sourceType: 'service_job',
+        sourceId: jobId,
+        status: 'released',
+      });
     }
 
     if (existing.status === 'cancelled' && existing.booking_id) {
@@ -1941,7 +1977,7 @@ async function rescheduleJob({
         eventType: 'reserve',
         quantity: 1,
         workOccurrenceId: jobId,
-        idempotencyKey: `reserve:reschedule:${jobId}:${Date.now()}`,
+        idempotencyKey: `reserve:reschedule:${jobId}:${targetDate}`,
         actor: actor || 'admin',
         reason: cleanReason || 'Cancelled job rescheduled/re-reserved',
         client,

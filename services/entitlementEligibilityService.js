@@ -291,19 +291,56 @@ async function scheduleServiceVisit(db, {
     );
 
     const initialVisitStatus = resolvedStaffId ? 'assigned' : 'scheduled';
+    const addressFoundationService = require('./addressFoundationService');
+    let locSnapshot = null;
+    if (bc.location_id) {
+      const lRes = await client.query(`SELECT * FROM public.service_locations WHERE id = $1 LIMIT 1`, [bc.location_id]);
+      if (lRes.rows[0]) locSnapshot = addressFoundationService.buildAddressSnapshot(lRes.rows[0]);
+    }
+    const occWin = policyRes.timeHhmm
+      ? schedulingPolicyService.computeOccupiedWindowUtc({
+          scheduledDate: policyRes.dateYmd,
+          scheduledTime: policyRes.timeHhmm,
+          durationMinutes: policyRes.durationMinutes,
+          bufferBeforeMinutes: policyRes.bufferBeforeMinutes,
+          bufferAfterMinutes: policyRes.bufferAfterMinutes,
+        })
+      : null;
     const jobRes = await client.query(
       `INSERT INTO public.service_jobs (
-         booking_id, customer_id, service_id, service_category, asset_type, vehicle_id, solar_id, location_id,
+         booking_id, customer_id, service_id, service_category, asset_type, vehicle_id, solar_id,
+         location_id, address_snapshot,
          assigned_staff_id, status, scheduled_date, scheduled_time, duration_minutes,
+         scheduled_start_at, scheduled_end_at, buffer_before_minutes, buffer_after_minutes,
          consumable_id, slot_reservation_id, notes, idempotency_key
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::date, $12::time, $13, $14, $15, $16, $17)
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12::date, $13::time, $14, $15::timestamptz, $16::timestamptz, $17, $18, $19, $20, $21, $22)
        RETURNING *`,
       [
-        bookingId, bc.customer_id, bc.service_id, bc.service_category, bc.asset_type, bc.vehicle_id || null, bc.solar_id || null, bc.location_id,
+        bookingId, bc.customer_id, bc.service_id, bc.service_category, bc.asset_type, bc.vehicle_id || null, bc.solar_id || null,
+        bc.location_id, locSnapshot ? JSON.stringify(locSnapshot) : null,
         resolvedStaffId, initialVisitStatus, policyRes.dateYmd, policyRes.timeHhmm, policyRes.durationMinutes,
+        occWin ? occWin.scheduledStartAt : null, occWin ? occWin.scheduledEndAt : null,
+        policyRes.bufferBeforeMinutes || 0, policyRes.bufferAfterMinutes || 0,
         consumableId, slotResRow.id, notes || null, idempotencyKey || null
       ]
     );
+    if (resolvedStaffId && policyRes.timeHhmm) {
+      await schedulingPolicyService.syncStaffTimeReservation(client, {
+        staffId: resolvedStaffId,
+        sourceType: 'service_job',
+        sourceId: jobRes.rows[0].id,
+        bookingId,
+        businessUnitId: bc.business_unit_id || null,
+        cityId: bc.city_id || null,
+        zoneId: bc.zone_id || null,
+        scheduledDate: policyRes.dateYmd,
+        scheduledTime: policyRes.timeHhmm,
+        durationMinutes: policyRes.durationMinutes,
+        bufferBeforeMinutes: policyRes.bufferBeforeMinutes,
+        bufferAfterMinutes: policyRes.bufferAfterMinutes,
+        status: 'confirmed',
+      });
+    }
 
     // Mirror reservation to canonical entitlement_accounts / entitlement_ledger idempotently
     await createCatalogueEntitlementsPgRepo({ db }).syncBookingEntitlementEvent({
@@ -466,6 +503,11 @@ async function cancelServiceVisit(db, { serviceJobId, reason = null, actor = 'ad
     if (job.slot_reservation_id) {
       await client.query(`UPDATE public.slot_reservations SET status = 'released' WHERE id = $1`, [job.slot_reservation_id]);
     }
+    await schedulingPolicyService.releaseStaffTimeReservation(client, {
+      sourceType: 'service_job',
+      sourceId: job.id,
+      status: 'cancelled',
+    });
     if (job.consumable_id) {
       await client.query(
         `UPDATE public.booking_consumables SET reserved_qty = GREATEST(0, reserved_qty - 1), updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
@@ -554,6 +596,29 @@ async function rescheduleServiceVisit(db, { serviceJobId, newDate, newTime, acto
 
     if (job.slot_reservation_id) {
       await client.query(`UPDATE public.slot_reservations SET status = 'released' WHERE id = $1`, [job.slot_reservation_id]);
+    }
+    if (job.assigned_staff_id && newTime) {
+      await schedulingPolicyService.syncStaffTimeReservation(client, {
+        staffId: job.assigned_staff_id,
+        sourceType: 'service_job',
+        sourceId: job.id,
+        bookingId: job.booking_id || null,
+        businessUnitId: job.business_unit_id || null,
+        cityId: job.city_id || null,
+        zoneId: job.zone_id || null,
+        scheduledDate: newDate,
+        scheduledTime: String(newTime).slice(0, 5),
+        durationMinutes: dur || 60,
+        bufferBeforeMinutes: bufBefore,
+        bufferAfterMinutes: bufAfter,
+        status: 'confirmed',
+      });
+    } else {
+      await schedulingPolicyService.releaseStaffTimeReservation(client, {
+        sourceType: 'service_job',
+        sourceId: job.id,
+        status: 'released',
+      });
     }
 
     const newSlotRes = await client.query(

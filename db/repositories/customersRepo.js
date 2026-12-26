@@ -123,6 +123,15 @@ async function findById(id, client = null) {
   return res.rows[0] || null;
 }
 
+async function findByIdForUpdate(id, client) {
+  if (!client) throw new Error('A transaction is required to lock a customer.');
+  const res = await client.query(
+    'SELECT * FROM public.customers WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
+    [id]
+  );
+  return res.rows[0] || null;
+}
+
 async function findByCode(customerCode, client = null) {
   const runner = client || db;
   const res = await runner.query(
@@ -524,6 +533,7 @@ async function countCustomers({ includeLeads = false, client = null } = {}) {
 module.exports = {
   findAll,
   findById,
+  findByIdForUpdate,
   findByCode,
   findByPhone,
   findOneByPhone,

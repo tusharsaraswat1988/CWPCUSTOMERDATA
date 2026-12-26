@@ -802,7 +802,7 @@ export default function CwpSettingsPage() {
               )}
               <div className="mt-4 pt-3 border-t border-slate-100 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2">
                 <span>Solar slab rates and AMC plans are governed inside the Solar Rate Card tab.</span>
-                <Link href="/pricing?tab=solar" className="font-semibold text-blue-700 hover:underline">
+                <Link href="/pricing" className="font-semibold text-blue-700 hover:underline">
                   Open Solar Price Book →
                 </Link>
               </div>

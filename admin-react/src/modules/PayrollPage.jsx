@@ -1268,7 +1268,7 @@ export default function PayrollPage({ settingsMode = false } = {}) {
                 <div className="space-y-1.5">
                   {exceptions.map((ex) => (
                     <div
-                      key={ex.staffId}
+                      key={`${ex.staffId}-${ex.code}`}
                       className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg bg-white border border-amber-200/80 text-xs"
                     >
                       <div className="min-w-0">
@@ -1291,10 +1291,10 @@ export default function PayrollPage({ settingsMode = false } = {}) {
                             variant="outline"
                             onClick={() => {
                               setSelectedRunId(null);
-                              navigate('/security?tab=workforce_config');
+                              navigate(ex.code === 'ATTENDANCE_UNVERIFIED' ? '/staff?tab=attendance' : '/security?tab=workforce_config');
                             }}
                           >
-                            Configure Shift
+                            {ex.code === 'ATTENDANCE_UNVERIFIED' ? 'Review Attendance' : 'Configure Shift'}
                           </Button>
                         ) : null}
                       </div>

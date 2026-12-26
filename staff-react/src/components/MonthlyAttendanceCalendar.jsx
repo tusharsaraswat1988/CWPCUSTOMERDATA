@@ -119,7 +119,7 @@ const STATES = {
   ]
 };
 export function MonthlyAttendanceCalendar() {
-  const { staff } = useStaffAuth();
+  const { staff, isAuthenticated } = useStaffAuth();
   const { lang } = useI18n();
   const { isOnline } = useSync();
   const hi = lang === 'hi';
@@ -130,7 +130,7 @@ export function MonthlyAttendanceCalendar() {
   const query = useQuery({
     queryKey: ['staff-attendance-month',staff?.staffId,month],
     queryFn: () => restStaffRequest('/api/v1/workforce/me/attendance/month?month='+encodeURIComponent(month)),
-    enabled: Boolean(staff?.staffId && isOnline), staleTime: 0, retry: 1,
+    enabled: Boolean(isAuthenticated && staff?.staffId && isOnline), staleTime: 0, retry: 1,
   });
   const days = Array.isArray(query.data?.days) ? query.data.days : [];
   const info = d => STATES[attendanceCategory(d)] || STATES.unknown;

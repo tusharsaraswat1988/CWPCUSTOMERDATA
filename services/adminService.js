@@ -4421,35 +4421,68 @@ async function assignSpecialJob(params = {}, adminUser = 'admin') {
   }
 
   if (jobId) {
-    const existingJob = await repos.serviceJobs.findById(jobId);
-    if (!existingJob) {
-      return { success: false, statusCode: 404, error: `Service job '${jobId}' not found.` };
-    }
-    if (!staffCapabilityService.hasServiceCapability(targetStaff, existingJob.service_category)) {
+    const schedulingPolicy = require('./schedulingPolicyService');
+    return db.withTransaction(async (client) => {
+      const existingJobRes = await client.query(`SELECT * FROM public.service_jobs WHERE id = $1 FOR UPDATE`, [jobId]);
+      const existingJob = existingJobRes.rows[0];
+      if (!existingJob) {
+        return { success: false, statusCode: 404, error: `Service job '${jobId}' not found.` };
+      }
+      const nextDate = params.scheduledDate || existingJob.scheduled_date || operationalCalendarService.formatIstDate();
+      const nextTime = params.scheduledTime || existingJob.scheduled_time || null;
+      const effTime = nextTime ? String(nextTime).slice(0, 5) : null;
+      try {
+        const policyRes = await schedulingPolicy.validateAndLockSchedule(client, {
+          serviceId: existingJob.service_id || null,
+          serviceCategory: existingJob.service_category || null,
+          scheduledDate: nextDate,
+          scheduledTime: effTime,
+          durationMinutes: existingJob.duration_minutes || null,
+          staffId: targetStaff.id,
+          excludeJobId: existingJob.id,
+          excludeReservationId: existingJob.slot_reservation_id || null,
+          checkCalendar: true,
+          checkSlotCapacity: false,
+          checkLeave: true,
+          checkOverlap: Boolean(effTime),
+          allowMissingDuration: !effTime,
+        });
+        if (effTime) {
+          await schedulingPolicy.syncStaffTimeReservation(client, {
+            staffId: policyRes.staffRow ? policyRes.staffRow.id : targetStaff.id,
+            sourceType: 'service_job',
+            sourceId: existingJob.id,
+            bookingId: existingJob.booking_id || null,
+            scheduledDate: policyRes.dateYmd,
+            scheduledTime: effTime,
+            durationMinutes: policyRes.durationMinutes,
+            bufferBeforeMinutes: policyRes.bufferBeforeMinutes,
+            bufferAfterMinutes: policyRes.bufferAfterMinutes,
+            status: 'confirmed',
+          });
+        }
+      } catch (pErr) {
+        return { success: false, statusCode: pErr.statusCode || 409, code: pErr.code || 'STAFF_TIME_CONFLICT', error: pErr.message };
+      }
+      const updatedJob = await repos.serviceJobs.assignStaff(existingJob.id, targetStaff.id, {
+        scheduledDate: params.scheduledDate || null,
+        scheduledTime: params.scheduledTime || null,
+        notes: params.notes || params.specialInstructions || null
+      }, client);
+      if (!updatedJob) {
+        return {
+          success: false,
+          statusCode: 409,
+          error: `Cannot assign job in status '${existingJob.status}'.`
+        };
+      }
+      const hydrated = await repos.serviceJobs.findById(existingJob.id, client);
       return {
-        success: false,
-        statusCode: 403,
-        error: `Staff member '${targetStaff.name}' lacks capability for '${existingJob.service_category}'.`
+        success: true,
+        job: hydrated || updatedJob,
+        message: `Job assigned to ${targetStaff.name} successfully.`
       };
-    }
-    const updatedJob = await repos.serviceJobs.assignStaff(existingJob.id, targetStaff.id, {
-      scheduledDate: params.scheduledDate || null,
-      scheduledTime: params.scheduledTime || null,
-      notes: params.notes || params.specialInstructions || null
     });
-    if (!updatedJob) {
-      return {
-        success: false,
-        statusCode: 409,
-        error: `Cannot assign job in status '${existingJob.status}'.`
-      };
-    }
-    const hydrated = await repos.serviceJobs.findById(existingJob.id);
-    return {
-      success: true,
-      job: hydrated || updatedJob,
-      message: `Job assigned to ${targetStaff.name} successfully.`
-    };
   }
 
   // Create-and-assign flow if no existing jobId supplied
@@ -4538,21 +4571,62 @@ async function reassignSpecialJob(params = {}, maybeAdminUser = null) {
     };
   }
 
-  const updated = await repos.serviceJobs.assignStaff(job.id, targetStaff.id, { allowEnrolled: true });
-  if (!updated) {
+  const schedulingPolicy = require('./schedulingPolicyService');
+  return db.withTransaction(async (client) => {
+    const lockedRes = await client.query(`SELECT * FROM public.service_jobs WHERE id = $1 FOR UPDATE`, [job.id]);
+    const lockedJob = lockedRes.rows[0] || job;
+    const effTime = lockedJob.scheduled_time ? String(lockedJob.scheduled_time).slice(0, 5) : null;
+    const effDate = lockedJob.scheduled_date || operationalCalendarService.formatIstDate();
+    try {
+      const policyRes = await schedulingPolicy.validateAndLockSchedule(client, {
+        serviceId: lockedJob.service_id || null,
+        serviceCategory: lockedJob.service_category || null,
+        scheduledDate: effDate,
+        scheduledTime: effTime,
+        durationMinutes: lockedJob.duration_minutes || null,
+        staffId: targetStaff.id,
+        excludeJobId: lockedJob.id,
+        excludeReservationId: lockedJob.slot_reservation_id || null,
+        checkCalendar: true,
+        checkSlotCapacity: false,
+        checkLeave: true,
+        checkOverlap: Boolean(effTime),
+        allowMissingDuration: !effTime,
+      });
+      if (effTime) {
+        await schedulingPolicy.syncStaffTimeReservation(client, {
+          staffId: policyRes.staffRow ? policyRes.staffRow.id : targetStaff.id,
+          sourceType: 'service_job',
+          sourceId: lockedJob.id,
+          bookingId: lockedJob.booking_id || null,
+          scheduledDate: policyRes.dateYmd,
+          scheduledTime: effTime,
+          durationMinutes: policyRes.durationMinutes,
+          bufferBeforeMinutes: policyRes.bufferBeforeMinutes,
+          bufferAfterMinutes: policyRes.bufferAfterMinutes,
+          status: 'confirmed',
+        });
+      }
+    } catch (pErr) {
+      return { success: false, statusCode: pErr.statusCode || 409, code: pErr.code || 'STAFF_TIME_CONFLICT', error: pErr.message };
+    }
+
+    const updated = await repos.serviceJobs.assignStaff(lockedJob.id, targetStaff.id, { allowEnrolled: true }, client);
+    if (!updated) {
+      return {
+        success: false,
+        statusCode: 409,
+        error: `Cannot reassign job in status '${lockedJob.status}'.`
+      };
+    }
+    const hydrated = await repos.serviceJobs.findById(lockedJob.id, client);
     return {
-      success: false,
-      statusCode: 409,
-      error: `Cannot reassign job in status '${job.status}'.`
+      success: true,
+      jobId: lockedJob.id,
+      job: hydrated || updated,
+      message: `Job successfully reassigned to ${targetStaff.name}.`
     };
-  }
-  const hydrated = await repos.serviceJobs.findById(job.id);
-  return {
-    success: true,
-    jobId: job.id,
-    job: hydrated || updated,
-    message: `Job successfully reassigned to ${targetStaff.name}.`
-  };
+  });
 }
 
 function normalizeSpecialJobForApi(job) {

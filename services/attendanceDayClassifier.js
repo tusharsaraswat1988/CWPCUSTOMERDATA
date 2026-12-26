@@ -235,15 +235,15 @@ function classifyAttendanceDay({
   // 4. Collect check-in / check-out punches
   const ins = [];
   const outs = [];
-  let hasExplicitStatus = false;
+  const hasExplicitStatus = (punches || []).some(p => Boolean(p && (p.verification_status ?? p.verificationStatus)));
   let hasVerifiedOrOverridden = false;
   let hasRejected = false;
   let hasAdminOverrideRow = false;
+  let hasPendingPunch = false;
   for (const p of punches || []) {
     if (!p) continue;
     const vs = p.verification_status ?? p.verificationStatus;
     if (vs !== undefined && vs !== null && vs !== '') {
-      hasExplicitStatus = true;
       if (vs === 'rejected') {
         hasRejected = true;
       } else if (vs === 'overridden') {
@@ -253,6 +253,11 @@ function classifyAttendanceDay({
         hasVerifiedOrOverridden = true;
       }
     }
+    if (vs !== 'verified' && vs !== 'overridden' && (p.check_in_at || p.checkInAt || p.in || p.check_out_at || p.checkOutAt || p.out)) {
+      hasPendingPunch = true;
+    }
+    // When verification is required, pending rows must not extend a verified work interval.
+    if (cfg.requireVerifiedAttendance && hasExplicitStatus && vs !== 'verified' && vs !== 'overridden') continue;
     const ci = toIstMinutesOnDate(p.check_in_at || p.checkInAt || p.in, dateStr);
     let co = toIstMinutesOnDate(p.check_out_at || p.checkOutAt || p.out, dateStr);
     if (co !== null && isOvernight && shiftStartMin !== null && co < shiftStartMin && typeof (p.check_out_at || p.checkOutAt || p.out) === 'string' && /^\d{1,2}:\d{2}/.test(String(p.check_out_at || p.checkOutAt || p.out).trim())) {
@@ -314,6 +319,21 @@ function classifyAttendanceDay({
     };
   }
 
+  // Safeguard: unverified attendance must NEVER silently become fully payable
+  if (cfg.requireVerifiedAttendance && hasExplicitStatus && (!hasVerifiedOrOverridden || hasPendingPunch)) {
+    return {
+      dateStr,
+      dayStatus: 'unverified',
+      payableFraction: 0.0,
+      rawWorkedMinutes: null,
+      workedMinutes: null,
+      scheduledMinutes: null,
+      shortfallMinutes: null,
+      flaggedForAdmin: true,
+      overridden: false,
+    };
+  }
+
   if (ins.length === 0 && outs.length === 0) {
     return {
       dateStr,
@@ -324,21 +344,6 @@ function classifyAttendanceDay({
       scheduledMinutes: null,
       shortfallMinutes: null,
       flaggedForAdmin: false,
-      overridden: false,
-    };
-  }
-
-  // Safeguard: unverified attendance must NEVER silently become fully payable
-  if (cfg.requireVerifiedAttendance && hasExplicitStatus && !hasVerifiedOrOverridden) {
-    return {
-      dateStr,
-      dayStatus: 'unverified',
-      payableFraction: 0.0,
-      rawWorkedMinutes: null,
-      workedMinutes: null,
-      scheduledMinutes: null,
-      shortfallMinutes: null,
-      flaggedForAdmin: true,
       overridden: false,
     };
   }

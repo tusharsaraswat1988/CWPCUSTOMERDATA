@@ -52,10 +52,10 @@ async function provisionForBooking(booking, client = null) {
   const runner = client || db;
 
   const startStr = booking.start_date
-    ? (booking.start_date instanceof Date ? booking.start_date.toISOString().slice(0, 10) : String(booking.start_date).slice(0, 10))
+    ? (booking.start_date instanceof Date ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(booking.start_date) : String(booking.start_date).slice(0, 10))
     : getTodayIst();
   const endStr = booking.end_date
-    ? (booking.end_date instanceof Date ? booking.end_date.toISOString().slice(0, 10) : String(booking.end_date).slice(0, 10))
+    ? (booking.end_date instanceof Date ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(booking.end_date) : String(booking.end_date).slice(0, 10))
     : null;
 
   let items = [];
@@ -305,10 +305,10 @@ async function syncAfterBookingUpdate(booking, client = null) {
   const runner = client || db;
 
   const startStr = booking.start_date
-    ? (booking.start_date instanceof Date ? booking.start_date.toISOString().slice(0, 10) : String(booking.start_date).slice(0, 10))
+    ? (booking.start_date instanceof Date ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(booking.start_date) : String(booking.start_date).slice(0, 10))
     : getTodayIst();
   const endStr = booking.end_date
-    ? (booking.end_date instanceof Date ? booking.end_date.toISOString().slice(0, 10) : String(booking.end_date).slice(0, 10))
+    ? (booking.end_date instanceof Date ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(booking.end_date) : String(booking.end_date).slice(0, 10))
     : null;
 
   let items = [];

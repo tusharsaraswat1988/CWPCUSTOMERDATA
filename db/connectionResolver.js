@@ -96,6 +96,76 @@ function resolveDatabaseConfig(primaryUrl = process.env.DATABASE_URL, explicitDi
   }
 }
 
+const LOCAL_SSL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+const WEAK_SSL_MODES = new Set(['prefer', 'require', 'verify-ca']);
+
+/**
+ * Normalizes PostgreSQL connection string SSL modes for pg-connection-string / pg v8+
+ * by upgrading 'prefer', 'require', and 'verify-ca' to 'verify-full' unless:
+ * - ALLOW_INSECURE_DB_SSL === 'true'
+ * - uselibpqcompat=true is explicitly requested
+ * - sslmode=disable is explicitly requested
+ * - host is local (localhost, 127.0.0.1, ::1, [::1])
+ *
+ * @param {string} urlStr
+ * @param {Object} [env]
+ * @returns {string}
+ */
+function normalizePgSslConnectionString(urlStr, env = process.env) {
+  if (typeof urlStr !== 'string' || !urlStr.trim()) {
+    return urlStr;
+  }
+  if (String(env && env.ALLOW_INSECURE_DB_SSL || '').trim().toLowerCase() === 'true') {
+    return urlStr;
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(urlStr.trim());
+  } catch (_) {
+    return urlStr;
+  }
+
+  if (!parsed.protocol.toLowerCase().startsWith('postgres')) {
+    return urlStr;
+  }
+
+  const host = String(parsed.hostname || '').toLowerCase();
+  if (LOCAL_SSL_HOSTS.has(host)) {
+    return urlStr;
+  }
+
+  let hasUselibpqcompat = false;
+  let hasDisable = false;
+  const sslModeKeysToRewrite = [];
+
+  for (const [key, value] of parsed.searchParams.entries()) {
+    const lowerKey = key.toLowerCase();
+    const lowerVal = String(value || '').trim().toLowerCase();
+    if (lowerKey === 'uselibpqcompat' && lowerVal === 'true') {
+      hasUselibpqcompat = true;
+    }
+    if (lowerKey === 'sslmode') {
+      if (lowerVal === 'disable') {
+        hasDisable = true;
+      } else if (WEAK_SSL_MODES.has(lowerVal)) {
+        sslModeKeysToRewrite.push(key);
+      }
+    }
+  }
+
+  if (hasUselibpqcompat || hasDisable || sslModeKeysToRewrite.length === 0) {
+    return urlStr;
+  }
+
+  for (const key of sslModeKeysToRewrite) {
+    parsed.searchParams.delete(key);
+  }
+  parsed.searchParams.set('sslmode', 'verify-full');
+  return parsed.toString();
+}
+
 module.exports = {
-  resolveDatabaseConfig
+  resolveDatabaseConfig,
+  normalizePgSslConnectionString
 };

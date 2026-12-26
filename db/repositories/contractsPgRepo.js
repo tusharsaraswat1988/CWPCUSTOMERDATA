@@ -830,7 +830,7 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
     return res.rows[0];
   }
 
-  function buildContractListWhere({ businessUnitId = null, businessUnitIds = null, cityId = null, cityIds = null, customerId = null, status = null, contractType = null, search = null } = {}) {
+  function buildContractListWhere({ businessUnitId = null, businessUnitIds = null, cityId = null, cityIds = null, customerId = null, status = null, contractType = null, search = null, endFrom = null, endTo = null } = {}) {
     const params = [];
     const where = [];
     if (businessUnitId) {
@@ -847,6 +847,8 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
       params.push(cityIds);
       where.push(`c.city_id = ANY($${params.length}::uuid[])`);
     }
+    if (endFrom) { params.push(endFrom); where.push("c.end_date >= $" + params.length + "::date"); }
+    if (endTo) { params.push(endTo); where.push("c.end_date <= $" + params.length + "::date"); }
     if (customerId) { params.push(customerId); where.push(`c.customer_id = $${params.length}`); }
     if (status) { params.push(status); where.push(`c.status = $${params.length}`); }
     if (contractType) { params.push(contractType); where.push(`c.contract_type = $${params.length}`); }
@@ -858,12 +860,12 @@ function createContractsPgRepo({ db = defaultDb } = {}) {
     return { params, whereClause: where.length ? `WHERE ${where.join(' AND ')}` : '' };
   }
 
-  async function listContracts({ businessUnitId = null, businessUnitIds = null, cityId = null, cityIds = null, customerId = null, status = null, contractType = null, search = null, limit = 500, offset = 0 } = {}, client = null) {
+  async function listContracts({ businessUnitId = null, businessUnitIds = null, cityId = null, cityIds = null, customerId = null, status = null, contractType = null, search = null, endFrom = null, endTo = null, limit = 500, offset = 0 } = {}, client = null) {
     const runner = client || db;
     await assertReady(runner);
     const boundedLimit = Math.min(Math.max(Number(limit) || 100, 1), 500);
     const boundedOffset = Math.max(Number(offset) || 0, 0);
-    const { params, whereClause } = buildContractListWhere({ businessUnitId, businessUnitIds, cityId, cityIds, customerId, status, contractType, search });
+    const { params, whereClause } = buildContractListWhere({ businessUnitId, businessUnitIds, cityId, cityIds, customerId, status, contractType, search, endFrom, endTo });
     params.push(boundedLimit);
     const limitIdx = params.length;
     params.push(boundedOffset);

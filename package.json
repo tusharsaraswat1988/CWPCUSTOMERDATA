@@ -8,6 +8,7 @@
     },
     "scripts": {
         "start": "node server.js",
+        "verify:release": "node scripts/verify-business-release.cjs",
         "migrate": "node migrations/migrate.js",
         "predev": "node scripts/clean-port.js",
         "dev": "node server.js",

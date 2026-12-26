@@ -57,9 +57,9 @@ export function buildRecordPaymentPayload({
 }) {
   const amt = Number(form.amount);
   const isStaff = receivedBy === 'staff' && Boolean(form.collectedByStaffId);
-  const allocations = form.bookingId && amt > 0
-    ? [{ bookingId: form.bookingId, amount: amt }]
-    : [];
+  // A linked booking is resolved against its current outstanding balance on confirmation.
+  // Any excess remains unallocated payment credit.
+  const allocations = [];
   const refVal = String(form.referenceNumber || '').trim() || null;
   const effectiveMode = isStaff
     ? (form.staffCollectionChannel === 'staff_account' ? 'upi' : 'cash')
@@ -75,7 +75,7 @@ export function buildRecordPaymentPayload({
     receivingAccountId: isStaff ? null : (form.receivingAccountId || null),
     collectedByStaffId: isStaff ? form.collectedByStaffId : null,
     staffCollectionChannel: isStaff ? form.staffCollectionChannel : null,
-    confirmImmediately: !isStaff && Boolean(confirmImmediately),
+    confirmImmediately: !isStaff && effectiveMode === 'cash' && Boolean(confirmImmediately),
     referenceNo: refVal,
     referenceNumber: refVal,
     notes: String(form.notes || '').trim() || null,

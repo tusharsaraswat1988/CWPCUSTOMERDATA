@@ -44,13 +44,24 @@ export function ServiceJobReport({job: selectedJob, status, overdue}) {
   const before = photos(job.before_photos ?? job.beforePhotos, job.before_photo_url);
   const after = photos(job.after_photos ?? job.afterPhotos, job.after_photo_url);
   const service = job.service_name_snapshot || job.service_name || job.service_category || 'Not recorded';
+  const addrSnap = job.address_snapshot && typeof job.address_snapshot === 'object' ? job.address_snapshot : null;
+  const scheduledAddress = addrSnap?.addressText || job.address_text || job.address || job.location_label || 'Not recorded';
+  const snapshotHasCoords = addrSnap && present(addrSnap.latitude) && present(addrSnap.longitude);
+  const actualSeconds = (job.started_at && job.completed_at) ? Math.floor((Date.parse(job.completed_at) - Date.parse(job.started_at)) / 1000) : null;
+  const plannedDeltaMin = (present(job.duration_minutes) && actualSeconds !== null && actualSeconds >= 0)
+    ? Math.round(actualSeconds / 60 - Number(job.duration_minutes))
+    : null;
+  const prettyEntitlementKind = (k) => k ? String(k).replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'Service visit';
   return <div className="space-y-3 text-sm">
-    {report.isLoading && <p role="status" className="text-slate-500">Loading authoritative job report...</p>}{report.isError && <div role="alert" className="rounded-lg border border-amber-300 p-3">Job report could not be loaded. Showing selected list record only. <button className="underline" onClick={()=>report.refetch()}>Retry</button></div>}<Section title="Job overview">
+    {report.isLoading && <p role="status" className="text-slate-500">Loading authoritative job report...</p>}
+    {report.isError && <div role="alert" className="rounded-lg border border-amber-300 p-3">Job report could not be loaded. Showing selected list record only. <button className="underline" onClick={()=>report.refetch()}>Retry</button></div>}
+    {job.mismatch_exception_type && <div role="alert" className="rounded-lg border border-amber-400 bg-amber-50 p-3 text-amber-900"><strong>Site mismatch reported:</strong> {String(job.mismatch_exception_type).replace(/_/g, ' ')}{job.mismatch_exception_notes ? ' — ' + job.mismatch_exception_notes : ''}</div>}
+    <Section title="Job overview">
       <div className="flex flex-wrap items-center gap-2"><StatusBadge label={status.label} tone={status.tone} dot/>{overdue && <StatusBadge label="Overdue" tone="danger"/>}</div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <Field label="Customer">{job.customer_name || 'Not recorded'} {job.customer_code && <span className="text-xs text-slate-500">({job.customer_code})</span>}</Field>
         <Field label="Vehicle / asset">{[job.registration_no,job.car_model,job.car_color].filter(Boolean).join(' · ') || (present(job.panel_count) ? job.panel_count + ' solar panels' : 'Not recorded')}</Field>
-        <Field label="Service location">{job.address_text || job.address || job.location_label || 'Not recorded'}</Field>
+        <Field label={addrSnap ? 'Scheduled address (snapshot)' : 'Service location'}>{scheduledAddress}{!addrSnap && <div className="text-[11px] font-normal text-amber-700 mt-0.5">Incomplete historical location snapshot — showing current reference</div>}{snapshotHasCoords && <a className="block text-[11px] font-normal text-blue-700 underline mt-0.5" href={'https://www.google.com/maps?q=' + encodeURIComponent(addrSnap.latitude + ',' + addrSnap.longitude)} target="_blank" rel="noopener noreferrer">Open booked map pin</a>}</Field>
         <Field label="Assigned staff">{job.assigned_staff_name || 'Unassigned'}</Field>
       </div>
       {canRead && job.customer_id && <Link href={'/customers?customerId='+encodeURIComponent(job.customer_id)+'&tab=overview'} className="text-blue-700 underline text-xs">Open customer profile and account</Link>}
@@ -65,7 +76,7 @@ export function ServiceJobReport({job: selectedJob, status, overdue}) {
       </div>
     </Section>
     <Section title="Actual execution">
-      <div className="rounded-lg bg-slate-50 p-3"><div className="text-xs text-slate-500">Total elapsed work time</div><div className="text-xl font-semibold text-slate-900 tabular-nums">{duration(job.started_at,job.completed_at)}</div></div>
+      <div className="rounded-lg bg-slate-50 p-3 flex flex-wrap items-end justify-between gap-2"><div><div className="text-xs text-slate-500">Actual work duration (start to finish)</div><div className="text-xl font-semibold text-slate-900 tabular-nums">{duration(job.started_at,job.completed_at)}</div></div>{plannedDeltaMin !== null && <span className={`text-xs font-medium ${plannedDeltaMin > 15 ? 'text-amber-700' : 'text-slate-600'}`}>{plannedDeltaMin > 0 ? `+${plannedDeltaMin}m vs plan` : plannedDeltaMin < 0 ? `${plannedDeltaMin}m vs plan` : 'On plan'}</span>}</div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <Field label="Started (IST)">{dateTime(job.started_at)}</Field>
         <Field label="Completed (IST)">{dateTime(job.completed_at)}</Field>
@@ -83,7 +94,7 @@ export function ServiceJobReport({job: selectedJob, status, overdue}) {
       {report.isLoading ? <p>Loading package balance...</p> : report.isError ? <p>Package balance could not be loaded.</p> : !canRead || data?.packageRestricted ? <p>Package details restricted by permissions.</p> : !linked ? <p className="text-slate-600">{data?.linkage === "conflicting" ? "Conflicting entitlement linkage. Review required." : data?.linkage === "legacy_unresolved" ? "Legacy booking could not be linked to a canonical entitlement." : "No linked package recorded."}</p> : <>
         <div><strong>{packageAccounts[0].snapshot_package_name || packageAccounts[0].package_name || 'Linked service purchase'}</strong><div className="text-xs text-slate-500">{packageAccounts[0].sale_reference || ''} · Current balance, not historical balance at completion</div></div>
         {!account && <p className="text-amber-700">Specific service entitlement could not be resolved.</p>}{data?.linkage === "ledger_resolved" && <p className="text-xs">Link resolved from job ledger evidence.</p>}{data?.ledger?.afterCompletion ? <div className="rounded-lg bg-slate-50 p-3"><Field label="Available balance immediately after this job">{data.ledger.afterCompletion.available}</Field><p className="text-xs">Ledger recorded: {dateTime(data.ledger.afterCompletion.recordedAt)}</p></div> : <p className="text-xs text-slate-500">Historical balance not established from job ledger.</p>}
-        {packageAccounts.map(a=><div key={a.id} className="rounded-lg border border-slate-200 p-3 space-y-2"><div className="flex flex-wrap gap-2 justify-between"><strong>{a.service_name || a.entitlement_kind}</strong>{account?.id===a.id && <StatusBadge label="Linked to this job" tone="info"/>}</div><div className="text-xs text-slate-500">{dateOnly(a.valid_from)} – {dateOnly(a.valid_to)} · {a.status}</div><div className="grid grid-cols-2 sm:grid-cols-4 gap-2">{[['Purchased',a.purchased_qty],['Used',a.consumed_qty],['Reserved',a.reserved_qty],['Available',a.remaining_qty]].map(([label,value])=><Field key={label} label={label}>{present(value) ? value : 'Not recorded'}</Field>)}</div>{[['Adjustments',a.adjusted_qty],['Expired',a.expired_qty],['Refunded',a.refunded_qty]].filter(([,v])=>Number(v)!==0 && present(v)).map(([l,v])=><span className="text-xs mr-3" key={l}>{l}: {v}</span>)}</div>)}
+        {packageAccounts.map(a=><div key={a.id} className="rounded-lg border border-slate-200 p-3 space-y-2"><div className="flex flex-wrap gap-2 justify-between"><strong>{a.service_name || prettyEntitlementKind(a.entitlement_kind)}</strong>{account?.id===a.id && <StatusBadge label="Linked to this job" tone="info"/>}</div><div className="text-xs text-slate-500">{dateOnly(a.valid_from)} – {dateOnly(a.valid_to)} · {String(a.status || '').replace(/_/g, ' ')}</div><div className="grid grid-cols-2 sm:grid-cols-4 gap-2">{[['Purchased',a.purchased_qty],['Used',a.consumed_qty],['Reserved',a.reserved_qty],['Available',a.remaining_qty]].map(([label,value])=><Field key={label} label={label}>{present(value) ? value : 'Not recorded'}</Field>)}</div>{[['Adjustments',a.adjusted_qty],['Expired',a.expired_qty],['Refunded',a.refunded_qty]].filter(([,v])=>Number(v)!==0 && present(v)).map(([l,v])=><span className="text-xs mr-3" key={l}>{l}: {v}</span>)}</div>)}
       </>}
     </Section>
   </div>;

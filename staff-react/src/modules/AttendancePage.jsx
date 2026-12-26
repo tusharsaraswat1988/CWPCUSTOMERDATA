@@ -14,7 +14,7 @@ import { MonthlyAttendanceCalendar } from '../components/MonthlyAttendanceCalend
 import { AttendanceAssistantPanel } from '../components/AttendanceAssistantPanel';
 
 export default function AttendancePage() {
-  const { staff } = useStaffAuth();
+  const { staff, isAuthenticated } = useStaffAuth();
   const { lang, t } = useI18n();
   const { executeOrQueue, queue, retryItem, confirmOutsidePunch, dismissFailedItem, syncing, isOnline } = useSync();
 
@@ -53,7 +53,7 @@ export default function AttendancePage() {
   const leaveQuery = useQuery({
     queryKey: ['staff-leave-requests', staff?.staffId],
     queryFn: () => restStaffRequest('/api/v1/workforce/leave-requests'),
-    enabled: Boolean(staff?.staffId),
+    enabled: Boolean(isAuthenticated && staff?.staffId),
     staleTime: 30_000,
     retry: 1,
   });
@@ -73,6 +73,7 @@ export default function AttendancePage() {
 
   const attQuery = useQuery({
     queryKey: ['staff-attendance', staff?.staffId],
+    enabled: Boolean(isAuthenticated && staff?.staffId),
     queryFn: () => restStaffRequest('/api/v1/workforce/me/attendance'),
     staleTime: 30_000,
     retry: 1,

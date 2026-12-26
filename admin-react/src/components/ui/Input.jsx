@@ -34,12 +34,17 @@ const CONTROL_STYLE = {
 };
 
 export const Input = React.forwardRef(function Input(
-  { label, error, hint, required, leadingIcon, className = '', id: propId, ...rest },
+  { label, error, hint, required, leadingIcon, trailingAction = null, className = '', id: propId, ...rest },
   ref
 ) {
   const autoId = useId();
   const id = propId || autoId;
   const describedBy = error ? `${id}-error` : hint ? `${id}-hint` : undefined;
+  const inputStyle = {
+    ...CONTROL_STYLE,
+    ...(leadingIcon ? { paddingLeft: '1.9rem' } : null),
+    ...(trailingAction ? { paddingRight: '2.5rem' } : null),
+  };
   return (
     <FieldShell id={id} label={label} required={required} error={error} hint={hint} className={className}>
       <div className="relative flex items-center">
@@ -52,10 +57,15 @@ export const Input = React.forwardRef(function Input(
           required={required}
           aria-invalid={error ? 'true' : undefined}
           aria-describedby={describedBy}
-          style={leadingIcon ? { ...CONTROL_STYLE, paddingLeft: '1.9rem' } : CONTROL_STYLE}
+          style={inputStyle}
           className={`${CONTROL_BASE} ${error ? 'border-rose-500' : ''}`}
           {...rest}
         />
+        {trailingAction && (
+          <div className="absolute right-2 inset-y-0 flex items-center">
+            {trailingAction}
+          </div>
+        )}
       </div>
     </FieldShell>
   );

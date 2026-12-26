@@ -324,7 +324,7 @@ export default function LeadsPage() {
         body: payload,
       }),
     onSuccess: (result, variables) => {
-      toast.success('Lead converted to customer!');
+      toast.success(result?.idempotentReplay ? 'This lead was already converted. Showing the existing customer.' : 'Lead converted to customer!');
       setConvertTarget(null);
       setConvertErrors({});
       queryClient.invalidateQueries({ queryKey: ['leads'] });
@@ -334,7 +334,10 @@ export default function LeadsPage() {
         navigate(`/customers?customerId=${encodeURIComponent(customerId)}&tab=overview`);
       }
     },
-    onError: (err) => toast.error(err.message || 'Could not convert lead.'),
+    onError: (err) => {
+      toast.error(err.message || 'Could not convert lead.');
+      queryClient.invalidateQueries({ queryKey: ['leads'] });
+    },
   });
 
   function openConvertReview(l) {

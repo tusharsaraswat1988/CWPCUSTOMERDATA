@@ -14,7 +14,7 @@ import { Button, Card, Input, StatusBadge, useToast } from '../components/ui';
 import { AttendanceAssistantPanel } from '../components/AttendanceAssistantPanel';
 
 export default function ProfilePage() {
-  const { staff } = useStaffAuth();
+  const { staff, isAuthenticated } = useStaffAuth();
   const { lang, setLang, t } = useI18n();
   const { bookingSound, setBookingSound } = useStaffNotifications();
   const {
@@ -40,7 +40,7 @@ export default function ProfilePage() {
   const fuelClaimsQuery = useQuery({
     queryKey: ['staff-fuel-claims', staff?.staffId],
     queryFn: () => restStaffRequest('/api/v1/payroll/fuel-claims'),
-    enabled: Boolean(staff?.staffId && isOnline),
+    enabled: Boolean(isAuthenticated && staff?.staffId && isOnline),
     staleTime: 30_000,
     retry: 1,
   });

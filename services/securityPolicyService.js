@@ -457,13 +457,21 @@ function verifyActorCsrf(actor, reqCookies, headerCsrf) {
   return timingSafeEqualStrings(cookieCsrf, supplied);
 }
 
+function isTransientSessionLookupError(err) {
+  if (!err) return false;
+  if (err.isTransientSessionError) return true;
+  const msgAndCode = `${err.message || ''} ${err.code || ''}`;
+  return /ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|Connection terminated|timeout exceeded/i.test(msgAndCode);
+}
+
 /**
  * Resolves authenticated actor for HTTP requests while enforcing:
  * - Bearer precedence with NO fallback to cookies when Bearer is supplied & invalid.
  * - Strict isolation between Admin and Staff cookies/CSRF tokens.
  */
 async function authenticateRequest(req, policy, payload, resolvers, options = {}) {
-  const { resolveAdminSession, resolveStaffSession } = resolvers;
+  try {
+    const { resolveAdminSession, resolveStaffSession } = resolvers;
   const reqCookies = adminSecurityService.parseCookies(req);
   const headerCsrf = String((req.headers && req.headers['x-csrf-token']) || '').trim();
   const authHeader = String((req.headers && req.headers.authorization) || '').trim();
@@ -706,6 +714,17 @@ async function authenticateRequest(req, policy, payload, resolvers, options = {}
   }
 
   return { ok: false, status: 403, error: 'Forbidden' };
+  } catch (err) {
+    if (isTransientSessionLookupError(err)) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'SERVICE_UNAVAILABLE',
+        error: 'Authentication store temporarily unavailable'
+      };
+    }
+    throw err;
+  }
 }
 
 /**
@@ -730,6 +749,7 @@ async function enforcePostApiPolicy(req, payload, resolvers) {
       status: auth.status || 401,
       body: {
         success: false,
+        ...(auth.code ? { code: auth.code } : {}),
         error: auth.error || 'Unauthorized',
         ...(auth.unauthorized ? { unauthorized: true } : {}),
         ...(auth.inactive ? { inactive: true } : {})

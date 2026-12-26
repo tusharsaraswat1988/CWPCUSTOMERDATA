@@ -16,6 +16,7 @@ import { getCurrentIstDate, formatIstTime as formatIstTimeCore } from './dateTim
  * @property {boolean} [unauthorized]
  * @property {boolean} [inactive]
  * @property {boolean} [forbidden]
+ * @property {boolean} [serviceUnavailable]
  * @property {boolean} [isNetworkError]
  */
 
@@ -24,7 +25,19 @@ export class StaffApiError extends Error {
    * @param {string} message
    * @param {StaffApiErrorOptions} [opts]
    */
-  constructor(message, { status = 0, code = null, data = null, unauthorized = false, inactive = false, forbidden = false, isNetworkError = false } = {}) {
+  constructor(
+    message,
+    {
+      status = 0,
+      code = null,
+      data = null,
+      unauthorized = false,
+      inactive = false,
+      forbidden = false,
+      serviceUnavailable = false,
+      isNetworkError = false,
+    } = {}
+  ) {
     super(message);
     this.name = 'StaffApiError';
     this.status = status;
@@ -32,7 +45,8 @@ export class StaffApiError extends Error {
     this.data = data;
     this.unauthorized = unauthorized;
     this.inactive = inactive;
-    this.forbidden = forbidden;
+    this.forbidden = Boolean(forbidden || status === 403);
+    this.serviceUnavailable = Boolean(serviceUnavailable || Number(status) >= 500);
     this.isNetworkError = isNetworkError;
   }
 }
@@ -73,7 +87,21 @@ export function isNetworkOfflineError(err) {
 }
 
 export function isTransientServerError(err) {
-  return Boolean(err && Number(err.status) >= 500);
+  return Boolean(err && (err.serviceUnavailable || Number(err.status) >= 500));
+}
+
+function extractApiErrorInfo(data, status) {
+  const errObj = data?.error && typeof data.error === 'object' ? data.error : null;
+  const rawMessage =
+    (typeof data?.error === 'string' && data.error.trim()) ||
+    (typeof errObj?.message === 'string' && errObj.message.trim()) ||
+    (typeof data?.message === 'string' && data.message.trim()) ||
+    `HTTP ${status}`;
+  return {
+    message: rawMessage,
+    code: errObj?.code || data?.code || null,
+    inactive: Boolean(data?.inactive || errObj?.inactive || errObj?.details?.inactive),
+  };
 }
 
 async function parseJson(res) {
@@ -117,17 +145,35 @@ export async function restStaffRequest(path, { method = 'GET', body = undefined,
 
   const data = await parseJson(res);
   if (res.status === 401 || data?.unauthorized === true) {
+    const errInfo = extractApiErrorInfo(data, res.status);
+    const reasonMsg =
+      (typeof data?.error === 'string' && data.error.trim()) ||
+      (typeof data?.error?.message === 'string' && data.error.message.trim()) ||
+      (typeof data?.message === 'string' && data.message.trim()) ||
+      '';
     if (!skipAuthRevokedHandler && typeof authRevokedHandler === 'function') {
-      authRevokedHandler({ inactive: Boolean(data?.inactive), reason: data?.error || 'Session expired.' });
+      authRevokedHandler({ inactive: errInfo.inactive, reason: reasonMsg || 'Session expired.' });
     }
-    throw new StaffApiError(data?.error || 'Unauthorized', { status: res.status, unauthorized: true, data });
+    throw new StaffApiError(reasonMsg || 'Unauthorized', {
+      status: res.status,
+      code: errInfo.code,
+      data,
+      unauthorized: true,
+      inactive: errInfo.inactive,
+      forbidden: res.status === 403,
+      serviceUnavailable: res.status >= 500,
+    });
   }
 
   if (!res.ok || data?.success === false) {
-    throw new StaffApiError(data?.error?.message || data?.error || `HTTP ${res.status}`, {
+    const errInfo = extractApiErrorInfo(data, res.status);
+    throw new StaffApiError(errInfo.message, {
       status: res.status,
-      code: data?.error?.code || data?.code || null,
+      code: errInfo.code,
       data,
+      inactive: errInfo.inactive,
+      forbidden: res.status === 403,
+      serviceUnavailable: res.status >= 500,
     });
   }
 

@@ -4,10 +4,24 @@
  */
 
 function getDomain() {
-  return process.env.CUSTOM_DOMAIN || process.env.RAILWAY_PUBLIC_DOMAIN || 'cwpdetailers.in';
+  if (process.env.CUSTOM_DOMAIN && process.env.CUSTOM_DOMAIN.trim()) {
+    return process.env.CUSTOM_DOMAIN.trim();
+  }
+  if (process.env.RAILWAY_PUBLIC_DOMAIN && process.env.RAILWAY_PUBLIC_DOMAIN.trim()) {
+    return process.env.RAILWAY_PUBLIC_DOMAIN.trim();
+  }
+  if (process.env.PUBLIC_BASE_URL && process.env.PUBLIC_BASE_URL.trim()) {
+    try {
+      return new URL(process.env.PUBLIC_BASE_URL.trim()).host;
+    } catch (_) {}
+  }
+  return 'cwpdetailers.in';
 }
 
 function getBaseUrl() {
+  if (!process.env.CUSTOM_DOMAIN && !process.env.RAILWAY_PUBLIC_DOMAIN && process.env.PUBLIC_BASE_URL && process.env.PUBLIC_BASE_URL.trim()) {
+    return process.env.PUBLIC_BASE_URL.trim().replace(/\/+$/, '');
+  }
   const domain = getDomain();
   return `https://${domain}`;
 }

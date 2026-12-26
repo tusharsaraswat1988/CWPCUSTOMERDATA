@@ -41,6 +41,8 @@ import {
 } from '../components/OperationalStatePanel';
 import { EntitlementHistoryModal } from '../components/EntitlementHistoryModal';
 import { EntitlementAssignDialog } from '../components/EntitlementAssignDialog';
+import { JobBookingAssignmentDialog } from '../components/JobBookingAssignmentDialog';
+import { AddressReviewQueuePanel } from '../components/AddressReviewQueuePanel';
 import { MatchedCustomerBookingCard } from '../components/MatchedCustomerBookingCard';
 import { CompactKpiStrip } from '../components/CompactKpiStrip';
 import { StaffCalendarView } from '../components/StaffCalendarView';
@@ -212,6 +214,8 @@ export default function BookingsPage() {
     time: '',
     staffId: '',
   });
+  const [guidedDialog, setGuidedDialog] = useState({ open: false, mode: 'new_booking', initialJob: null });
+  const [addressReviewOpen, setAddressReviewOpen] = useState(false);
   const [selectedBooking, setSelectedBooking] = useState(null);
   const [routeTarget, setRouteTarget] = useState(null);
   const [routeChoice, setRouteChoice] = useState('');
@@ -1034,7 +1038,7 @@ export default function BookingsPage() {
         <div className="flex items-center gap-2.5 flex-wrap">
           <PersistenceStatusPill persistenceMode={bookingsPersistence} />
           {canManageCalendar ? (
-            <Link href="/security?tab=calendar" className="text-xs text-slate-600 hover:text-slate-900 inline-flex items-center gap-1">
+            <Link href="/settings?tab=calendar" className="text-xs text-slate-600 hover:text-slate-900 inline-flex items-center gap-1">
               <AppIcon name="settings" size={14} />
               Calendar Settings
             </Link>
@@ -1057,6 +1061,22 @@ export default function BookingsPage() {
           </Button>
           {canManageBookings ? (
             <>
+              <Button
+                size="sm"
+                variant="secondary"
+                icon="location_on"
+                onClick={() => setAddressReviewOpen((v) => !v)}
+              >
+                Address Review
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                icon="fact_check"
+                onClick={() => setGuidedDialog({ open: true, mode: 'new_booking', initialJob: null })}
+              >
+                Guided Booking
+              </Button>
               <Button
                 size="sm"
                 variant="secondary"
@@ -2052,6 +2072,26 @@ export default function BookingsPage() {
         bookingId={historyModalTarget?.bookingId}
         consumable={historyModalTarget?.consumable}
         onClose={() => setHistoryModalTarget(null)}
+      />
+
+      {addressReviewOpen && (
+        <Dialog open={addressReviewOpen} onClose={() => setAddressReviewOpen(false)} title="Address Serviceability Review Queue" size="lg">
+          <AddressReviewQueuePanel />
+        </Dialog>
+      )}
+
+      <JobBookingAssignmentDialog
+        open={guidedDialog.open}
+        mode={guidedDialog.mode}
+        initialJob={guidedDialog.initialJob}
+        services={services}
+        onClose={() => setGuidedDialog({ open: false, mode: 'new_booking', initialJob: null })}
+        onSuccess={() => {
+          queryClient.invalidateQueries({ queryKey: ['bookings'] });
+          queryClient.invalidateQueries({ queryKey: ['special-jobs'] });
+          queryClient.invalidateQueries({ queryKey: ['unified-calendar-events'] });
+          toast?.success?.('Booking updated successfully.');
+        }}
       />
 
       <EntitlementAssignDialog

@@ -442,7 +442,7 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
       throw createBookingError('solarId is required for solar bookings', 400, 'VALIDATION_ERROR');
     }
 
-    const effectiveDate = slotDate || startDate || new Date().toISOString().slice(0, 10);
+    const effectiveDate = slotDate || startDate || operationalCalendarService.formatIstDate();
 
     return withTransaction(db, async (client) => {
       await assertReady(client);
@@ -457,15 +457,42 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
         }
       }
 
-      const dur = Math.max(1, Number(durationMinutes || 30));
-      const bufBefore = Math.max(0, Number(bufferBeforeMinutes) || 0);
-      const bufAfter = Math.max(0, Number(bufferAfterMinutes) || 0);
+      // F-01 / F-04 / F-05 / F-07: Enforce canonical customer, asset, serviceability,
+      // org scope, immutable address snapshot & server-authoritative commercial basis
+      const bookingValidationService = require('../../services/bookingValidationService');
+      const valRes = await bookingValidationService.assertBookingContextValid(client, {
+        customerId,
+        packageId,
+        serviceId,
+        assetType,
+        vehicleId,
+        solarId,
+        locationId,
+        businessUnitId,
+        cityId,
+        zoneId,
+        scheduledDate: effectiveDate,
+        commercialMode: clientSuppliedFields.commercialMode || null,
+        approvedZeroChargeReason: clientSuppliedFields.approvedZeroChargeReason || null,
+      });
+
+      const effBuId = valRes.scope.businessUnitId || businessUnitId || null;
+      const effCityId = valRes.scope.cityId || cityId || null;
+      const effZoneId = valRes.scope.zoneId || zoneId || null;
+      const effTotalAmount = valRes.commercial ? Number(valRes.commercial.totalAmount || 0) : 0;
+      const effCommercialMode = valRes.commercial ? valRes.commercial.commercialMode : null;
+      const effServiceabilityStatus = valRes.serviceability ? valRes.serviceability.outcome : null;
+      const effAddressSnapshot = valRes.addressSnapshot || null;
+
+      const dur = Math.max(1, Number(durationMinutes || (valRes.service?.duration_minutes) || 30));
+      const bufBefore = Math.max(0, Number(bufferBeforeMinutes) || Number(valRes.service?.buffer_before_minutes || 0));
+      const bufAfter = Math.max(0, Number(bufferAfterMinutes) || Number(valRes.service?.buffer_after_minutes || 0));
 
       if (slotTime) {
         const { effectiveCapacity } = await validateSlotConstraints(client, {
-          businessUnitId,
-          cityId,
-          zoneId,
+          businessUnitId: effBuId,
+          cityId: effCityId,
+          zoneId: effZoneId,
           slotDate: effectiveDate,
           slotTime,
           durationMinutes: dur,
@@ -473,7 +500,7 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
           bufferAfterMinutes: bufAfter,
         });
 
-        const lockKey = `slot:${businessUnitId || ''}:${cityId || ''}:${zoneId || ''}:${effectiveDate}`;
+        const lockKey = `slot:${effBuId || ''}:${effCityId || ''}:${effZoneId || ''}:${effectiveDate}`;
         await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [lockKey]);
 
         const activeRows = await client.query(
@@ -488,7 +515,7 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
              AND status IN ('reserved', 'confirmed')
              AND (status = 'confirmed' OR expires_at > CURRENT_TIMESTAMP)
            FOR UPDATE`,
-          [businessUnitId, cityId, zoneId, effectiveDate]
+          [effBuId, effCityId, effZoneId, effectiveDate]
         );
         const reqInterval = computeOccupiedInterval({
           slotTime,
@@ -506,30 +533,41 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
       const bRes = await client.query(
         `INSERT INTO public.bookings (
            customer_id, package_id, service_id, asset_type, vehicle_id, solar_id,
-           location_id, assigned_dcc_staff_id, frequency, start_date, end_date,
+           location_id, business_unit_id, city_id, zone_id, assigned_dcc_staff_id,
+           frequency, start_date, end_date,
            total_amount, payment_status, total_count, remaining_count, status,
            booking_status, work_status, entitlement_status, invoice_status,
+           commercial_mode, serviceability_status, address_snapshot,
            purchase_snapshot_id, contract_id, idempotency_key, notes
          ) VALUES (
            $1, $2, $3, $4, $5, $6,
-           $7, $8, $9, $10::date, $11::date,
-           0, 'unpaid', $12, $12, 'active',
+           $7, $8, $9, $10, $11,
+           $12, $13::date, $14::date,
+           $15, 'unpaid', $16, $16, 'active',
            'confirmed', 'unassigned', 'reserved', 'not_issued',
-           $13, $14, $15, $16
+           $17, $18, $19::jsonb,
+           $20, $21, $22, $23
          ) RETURNING *`,
         [
           customerId,
           packageId,
           serviceId,
-          assetType,
-          assetType === 'vehicle' ? vehicleId : null,
-          assetType === 'solar' ? solarId : null,
+          valRes.asset.assetType,
+          valRes.asset.vehicleId,
+          valRes.asset.solarId,
           locationId,
+          effBuId,
+          effCityId,
+          effZoneId,
           assignedDccStaffId,
           frequency || 'one_time',
           startDate || effectiveDate,
           endDate || null,
+          effTotalAmount,
           Number(totalCount || 1),
+          effCommercialMode,
+          effServiceabilityStatus,
+          effAddressSnapshot ? JSON.stringify(effAddressSnapshot) : null,
           purchaseSnapshotId,
           contractId,
           idempotencyKey,
@@ -553,9 +591,9 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
              'confirmed', $10, CURRENT_TIMESTAMP + INTERVAL '15 minutes', CURRENT_TIMESTAMP
            ) RETURNING *`,
           [
-            businessUnitId,
-            cityId,
-            zoneId,
+            effBuId,
+            effCityId,
+            effZoneId,
             booking.id,
             effectiveDate,
             slotTime,
@@ -571,19 +609,26 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
       const occRes = await client.query(
         `INSERT INTO public.work_occurrences (
            booking_id, customer_id, business_unit_id, city_id, zone_id,
+           location_id, address_snapshot, duration_minutes, buffer_before_minutes, buffer_after_minutes,
            scheduled_date, scheduled_time, assigned_staff_id, work_status, contract_id
          ) VALUES (
            $1, $2, $3, $4, $5,
-           $6::date, $7::time, $8, 'unassigned', $9
+           $6, $7::jsonb, $8, $9, $10,
+           $11::date, $12::time, $13, 'unassigned', $14
          )
          ON CONFLICT (booking_id, scheduled_date) DO NOTHING
          RETURNING *`,
         [
           booking.id,
           customerId,
-          businessUnitId,
-          cityId,
-          zoneId,
+          effBuId,
+          effCityId,
+          effZoneId,
+          locationId,
+          effAddressSnapshot ? JSON.stringify(effAddressSnapshot) : null,
+          dur,
+          bufBefore,
+          bufAfter,
           effectiveDate,
           slotTime || null,
           assignedDccStaffId,
@@ -595,6 +640,8 @@ function createBookingCalendarPgRepo({ db = defaultDb } = {}) {
         booking,
         slotReservation,
         workOccurrence: occRes.rows[0] || null,
+        commercialBasis: valRes.commercial,
+        serviceability: valRes.serviceability,
         idempotentReplay: false,
       };
     });

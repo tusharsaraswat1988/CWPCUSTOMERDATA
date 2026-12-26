@@ -391,6 +391,32 @@ function createCalendarEngine(store = createInMemoryCalendarStore()) {
   };
 }
 
+function validateOperatingHoursConfig({ workingDays = null, weeklyOffDays = null, openTime = null, closeTime = null } = {}) {
+  const wd = Array.isArray(workingDays) ? workingDays.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6) : null;
+  const wo = Array.isArray(weeklyOffDays) ? weeklyOffDays.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6) : null;
+  if (wd && wo) {
+    const overlap = wd.filter((d) => wo.includes(d));
+    if (overlap.length > 0) {
+      const names = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+      const err = new Error(`Contradictory operating schedule: ${overlap.map((d) => names[d]).join(', ')} cannot be both a working day and a weekly off day.`);
+      err.statusCode = 400;
+      err.code = 'CONTRADICTORY_OPERATING_HOURS';
+      throw err;
+    }
+  }
+  if (openTime && closeTime) {
+    const s = parseTimeMinutes(openTime);
+    const e = parseTimeMinutes(closeTime);
+    if (s === null || e === null || e <= s) {
+      const err = new Error('Close time must be after open time in HH:MM format.');
+      err.statusCode = 400;
+      err.code = 'INVALID_OPERATING_HOURS';
+      throw err;
+    }
+  }
+  return { valid: true };
+}
+
 module.exports = {
   CLOSURE_POLICIES,
   DEFAULT_TIMEZONE,
@@ -401,6 +427,7 @@ module.exports = {
   GLOBAL_DEFAULT_WORKING_DAYS,
   GLOBAL_DEFAULT_OPERATING_HOURS,
   resolveEffectiveOperatingConfig,
+  validateOperatingHoursConfig,
   formatIstDate,
   getDayOfWeekIst,
   addDaysIst,

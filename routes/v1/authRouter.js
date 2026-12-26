@@ -7,16 +7,38 @@ const { sendSuccess, sendError, readJsonBody } = require('./apiResponse');
 const orgScopeService = require('../../services/orgScopeService');
 const adminSecurityService = require('../../services/adminSecurityService');
 const defaultAuthSessionService = require('../../services/authSessionService');
+const logger = require('../../lib/logger');
 
 async function handleAuthRoute({ method, subPath, req, res, authContext, deps = {} }) {
+  const activeLogger = (deps && deps.logger) || logger;
+
   if (method === 'GET' && subPath === '/session') {
     if (!authContext || !authContext.actor) {
+      const authHeader = String((req && req.headers && req.headers.authorization) || '').trim();
+      const hasBearer = /^Bearer\s+/i.test(authHeader);
+      if (hasBearer) {
+        activeLogger.warn('api_v1_auth_rejected', {
+          method,
+          pathname: '/api/v1/auth/session',
+          code: 'UNAUTHORIZED',
+          statusCode: 401,
+          hasBearer: true
+        });
+      } else {
+        activeLogger.debug('auth_session_probe_unauthenticated', {
+          method,
+          pathname: '/api/v1/auth/session',
+          code: 'UNAUTHORIZED',
+          statusCode: 401
+        });
+      }
       return sendError(res, 'Authentication required', 401, 'UNAUTHORIZED');
     }
     const scope = authContext.scope || orgScopeService.buildActorScope(authContext.actor);
     const permissions = Object.keys(orgScopeService.D17_ROLE_PERMISSIONS[scope.role] || {});
     const reqCookies = req ? adminSecurityService.parseCookies(req) : {};
-    const csrfToken = (reqCookies[adminSecurityService.COOKIE_CSRF] || '').trim() || null;
+    const csrfCookieName = scope.actorType === 'staff' ? 'cwp_stf_csrf' : adminSecurityService.COOKIE_CSRF;
+    const csrfToken = (reqCookies[csrfCookieName] || '').trim() || null;
     return sendSuccess(res, {
       valid: true,
       csrfToken,

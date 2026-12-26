@@ -125,6 +125,16 @@ export function AttendanceReminderProvider({ children }) {
     return outcome;
   }, [staff?.staffName, acknowledgeOnServer, refreshAssistantStatus]);
 
+  // Reset per-staff reminder state on logout or account switch
+  useEffect(() => {
+    if (status !== 'authenticated' || !staff?.staffId) {
+      morningCheckedForRef.current = '';
+      acknowledgedIdsRef.current.clear();
+      setAssistantStatus(null);
+      setActiveReminder(null);
+    }
+  }, [status, staff?.staffId]);
+
   // Trigger server-authoritative morning check once per authenticated staff session open
   useEffect(() => {
     if (status !== 'authenticated' || !staff?.staffId || !isOnline) return;

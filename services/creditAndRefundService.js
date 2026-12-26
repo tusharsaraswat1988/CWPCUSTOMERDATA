@@ -1499,6 +1499,19 @@ function createCreditAndRefundService({ db = defaultDb, repos = defaultRepos, po
           'ACTIVE_ALLOCATIONS_EXIST'
         );
       }
+      const refundRes = await client.query(
+        `SELECT COUNT(*)::int AS cnt FROM public.refund_requests
+         WHERE payment_id = $1 AND source_type = 'unallocated_payment'
+           AND status IN ('requested', 'approved', 'processing', 'completed')`,
+        [paymentId]
+      );
+      if (Number(refundRes.rows[0]?.cnt || 0) > 0) {
+        throw makeCrError(
+          'Resolve the payment refund before reversing this payment.',
+          409,
+          'PAYMENT_REFUND_EXISTS'
+        );
+      }
     }
 
     if (effectiveReceivingAccountId) {
