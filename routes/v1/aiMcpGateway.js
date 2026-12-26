@@ -26,7 +26,15 @@ function proposalTools() {
       properties: {
         requestId: { type: 'string', format: 'uuid', description: 'Stable unique request ID; reuse for retries' },
         name: { type: 'string', minLength: 1, maxLength: 120 },
-        phone: { type: 'string', maxLength: 32 }
+        phone: { type: 'string', maxLength: 32 },
+        email: { type: 'string', maxLength: 254 },
+        notes: { type: 'string', maxLength: 5000 },
+        altPhone: { type: 'string', maxLength: 32 },
+        ...(name === 'prepare_lead_creation' ? {
+          leadSource: { type: 'string', enum: ['facebook', 'instagram', 'google', 'justdial'] },
+          interestedService: { type: 'string', maxLength: 120 },
+          leadStage: { type: 'string', enum: ['new', 'contacted', 'qualified', 'quote_sent', 'negotiating', 'lost', 'archived'] }
+        } : {})
       },
       required: name === 'prepare_customer_creation' ? ['requestId', 'name', 'phone'] : ['requestId', 'name'],
       additionalProperties: false
@@ -44,7 +52,14 @@ function mutationTools() {
       properties: {
         requestId: { type: 'string', format: 'uuid' },
         customerId: { type: 'string', format: 'uuid' },
-        ...(kind === 'crm.leads.convert' ? {} : { name: { type: 'string', maxLength: 120 }, email: { type: 'string', maxLength: 254 } }),
+        ...(kind === 'crm.leads.convert' ? {} : {
+          name: { type: 'string', maxLength: 120 }, email: { type: 'string', maxLength: 254 },
+          notes: { type: 'string', maxLength: 5000 }, altPhone: { type: 'string', maxLength: 32 },
+          ...(kind === 'crm.leads.update' ? {
+            leadStage: { type: 'string', enum: ['new', 'contacted', 'qualified', 'quote_sent', 'negotiating', 'lost', 'archived'] },
+            leadSource: { type: 'string' }, interestedService: { type: 'string', maxLength: 120 }
+          } : {})
+        }),
         phone: { type: 'string', maxLength: 32 }
       },
       required: ['requestId', 'customerId'],
@@ -181,7 +196,7 @@ async function handleMcp(req, res, db, env = process.env, run = executeRead, pre
     if (
       !a ||
       Object.getPrototypeOf(a) !== Object.prototype ||
-      Object.keys(a).some((k) => !['requestId', 'name', 'phone'].includes(k)) ||
+      Object.keys(a).some((k) => !['requestId', 'name', 'phone', 'email', 'notes', 'altPhone', ...(kind === 'crm.leads.create' ? ['leadSource', 'interestedService', 'leadStage'] : [])].includes(k)) ||
       !UUID.test(a.requestId || '') ||
       typeof a.name !== 'string' ||
       !a.name.trim() ||
@@ -192,7 +207,7 @@ async function handleMcp(req, res, db, env = process.env, run = executeRead, pre
       return error(-32602, 'Invalid proposal arguments');
     }
     try {
-      const data = await prepare(db, { token: match[1], requestId: a.requestId, kind, input: { name: a.name, phone: a.phone } }, env);
+      const data = await prepare(db, { token: match[1], requestId: a.requestId, kind, input: Object.fromEntries(Object.entries(a).filter(([key]) => key !== 'requestId')) }, env);
       return result({ content: [{ type: 'text', text: JSON.stringify(data) }], isError: false });
     } catch (err) {
       const msg = err?.code === 'DUPLICATE_CUSTOMER_PHONE' ? err.message : 'CRM proposal denied or unavailable. No customer record created.';

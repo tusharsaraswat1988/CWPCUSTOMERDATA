@@ -15,17 +15,22 @@ function normalizeInput(kind, input) {
     error('Invalid target');
   }
   const mode = KINDS[kind];
-  const allowed = mode === 'convert' ? ['customerId', 'phone'] : ['customerId', 'name', 'phone', 'email'];
+  const allowed = mode === 'convert' ? ['customerId', 'phone'] : ['customerId', 'name', 'phone', 'email', 'notes', 'altPhone', ...(mode === 'lead' ? ['leadStage', 'leadSource', 'interestedService'] : [])];
   if (Object.keys(input).some((k) => !allowed.includes(k))) error('Unsupported field');
   const out = { customerId: input.customerId };
-  for (const key of ['name', 'phone', 'email']) {
+  for (const key of ['name', 'phone', 'email', 'notes', 'altPhone', 'leadStage', 'leadSource', 'interestedService']) {
     if (!Object.hasOwn(input, key) || input[key] === undefined) continue;
     if (typeof input[key] !== 'string') error('Invalid ' + key);
     const v = input[key].trim();
     if (key === 'name' && (!v || v.length > 120 || /[\u0000-\u001f]/.test(v))) error('Invalid name');
     if (key === 'phone' && !isValidIndianMobile(v)) error('Invalid phone');
+    if (key === 'altPhone' && v && !isValidIndianMobile(v)) error('Invalid alternate phone');
+    if (key === 'notes' && v.length > 5000) error('Notes too long');
+    if (['leadSource', 'interestedService'].includes(key) && v.length > 120) error('Field too long');
+    if (key === 'leadSource' && !['facebook', 'instagram', 'google', 'justdial'].includes(v)) error('Source requires additional attribution or is unsupported');
+    if (key === 'leadStage' && (!require('./crmService').LEAD_STAGES.includes(v) || v === 'converted')) error('Use lead conversion to convert a lead');
     if (key === 'email' && (v.length > 254 || (v && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)))) error('Invalid email');
-    out[key] = key === 'phone' ? normalizeIndianMobile(v) : v;
+    out[key] = (key === 'phone' || key === 'altPhone') && v ? normalizeIndianMobile(v) : v;
   }
   if (mode !== 'convert' && Object.keys(out).length === 1) error('No changes specified');
   return out;
@@ -39,13 +44,18 @@ function snapshot(row) {
     phone: row.phone || null,
     email: row.email || null,
     isLead: row.is_lead,
+    isActive: row.is_active ?? null,
     stage: row.lead_stage || null,
+    notes: row.notes || null,
+    altPhone: row.alt_phone || null,
+    leadSource: row.lead_source || null,
+    interestedService: row.interested_service || null,
     updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at)
   };
 }
 
 async function scopedTarget(c, unit, id) {
-  const result = await c.query('SELECT id,customer_code,name,phone,email,is_lead,lead_stage,updated_at FROM public.customers WHERE id=$1 AND business_unit_id=$2 AND deleted_at IS NULL FOR UPDATE', [id, unit]);
+  const result = await c.query('SELECT id,customer_code,name,phone,email,is_lead,is_active,lead_stage,notes,alt_phone,lead_source,interested_service,updated_at FROM public.customers WHERE id=$1 AND business_unit_id=$2 AND deleted_at IS NULL FOR UPDATE', [id, unit]);
   if (result.rows.length !== 1) error('Record unavailable');
   return snapshot(result.rows[0]);
 }
@@ -57,7 +67,8 @@ function build(kind, unit, input, before) {
   const changes = [
     { label: 'Customer / lead code', value: before.code },
     { label: 'Existing name', value: before.name },
-    { label: 'Business unit ID', value: unit }
+    { label: 'Business unit ID', value: unit },
+    { label: 'Record status', value: before.isActive === false ? 'Inactive' : before.isActive === true ? 'Active' : 'Not specified' }
   ];
   if (mode === 'convert') {
     const phone = data.phone || before.phone;
@@ -65,8 +76,9 @@ function build(kind, unit, input, before) {
     require('./crmService').validateLeadStageTransition(before.stage || 'new', 'converted');
     changes.push({ label: 'Record type', value: 'Lead → Customer' }, { label: 'Mobile', value: normalizeIndianMobile(phone) }, { label: 'Assets and locations', value: 'Existing records retained; no booking or payment created' });
   } else {
-    for (const key of ['name', 'phone', 'email']) {
-      if (Object.hasOwn(data, key)) changes.push({ label: key, value: (before[key] || 'Not set') + ' → ' + (data[key] || 'Clear') });
+    if (data.leadStage) require('./crmService').validateLeadStageTransition(before.stage || 'new', data.leadStage);
+    for (const key of ['name', 'phone', 'email', 'notes', 'altPhone', 'leadStage', 'leadSource', 'interestedService']) {
+      if (Object.hasOwn(data, key)) changes.push({ label: key, value: ((key === 'leadStage' ? before.stage : before[key]) || 'Not set') + ' → ' + (data[key] || 'Clear') });
     }
   }
   return { kind, businessUnitId: unit, target: data, before, review: { summary: mode === 'convert' ? 'Convert existing lead to customer' : 'Update existing ' + mode + ' profile', changes } };
@@ -102,7 +114,12 @@ async function apply(c, action, ownerId, deps = {}) {
     row = await repos.customers.convertLeadToCustomer(current.id, { phone }, c);
   } else {
     const patch = {};
-    for (const key of ['name', 'phone', 'email']) if (Object.hasOwn(data, key)) patch[key] = data[key];
+    for (const key of ['name', 'phone', 'email', 'notes', 'altPhone', 'leadStage', 'leadSource', 'interestedService']) if (Object.hasOwn(data, key)) patch[key] = data[key];
+    if (patch.leadSource) {
+      patch.referrerCustomerId = null;
+      patch.referrerNameSnapshot = null;
+      patch.otherSourceName = null;
+    }
     // Avoid leaving a stale transliterated name.
     if (patch.name) patch.nameHi = patch.name;
     row = await repos.customers.updateCustomer(current.id, patch, c);
@@ -133,7 +150,8 @@ async function apply(c, action, ownerId, deps = {}) {
     }
   }
 
-  return { customerId: row.id, customerCode: row.customer_code, isLead: row.is_lead, action: action.kind };
+  return { customerId: row.id, customerCode: row.customer_code, isLead: row.is_lead,
+    isActive: row.is_active ?? null, action: action.kind };
 }
 
 module.exports = { KINDS, normalizeInput, snapshot, build, prepare, verify, apply };

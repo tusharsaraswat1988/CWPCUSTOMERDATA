@@ -1334,7 +1334,7 @@ async function saveCustomer(custData, adminUser = 'admin', { scope = null, clien
       addressHi,
       secondaryAddressHi: secAddressHi,
       isLead: isLeadRecord,
-      leadStatus: custData.leadStatus || 'open',
+      leadStage: isLeadRecord ? (custData.leadStage || custData.leadStatus || 'open') : null,
       leadSource: isLeadRecord ? leadAttr.leadSource : null,
       referrerCustomerId: isLeadRecord ? leadAttr.referrerCustomerId : null,
       referrerNameSnapshot: isLeadRecord ? leadAttr.referrerNameSnapshot : null,

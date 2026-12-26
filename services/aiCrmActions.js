@@ -14,7 +14,7 @@ function fail(message, code = 'AI_CRM_DENIED') {
 }
 
 function buildAction(kind, unit, input) {
-  if (!Object.hasOwn(KINDS, kind) || !UUID.test(unit || '') || !input || Object.getPrototypeOf(input) !== Object.prototype || Object.keys(input).some((k) => !['name', 'phone'].includes(k))) {
+  if (!Object.hasOwn(KINDS, kind) || !UUID.test(unit || '') || !input || Object.getPrototypeOf(input) !== Object.prototype || Object.keys(input).some((k) => !['name', 'phone', 'email', 'notes', 'altPhone', ...(KINDS[kind] ? ['leadSource', 'interestedService', 'leadStage'] : [])].includes(k))) {
     fail('Invalid CRM action', 'INVALID_ACTION');
   }
   const isLead = KINDS[kind];
@@ -24,10 +24,25 @@ function buildAction(kind, unit, input) {
   const raw = (input.phone || '').trim();
   if ((raw && !isValidIndianMobile(raw)) || (!raw && !isLead)) fail('Valid Indian mobile required', 'INVALID_ACTION');
   const phone = raw ? normalizeIndianMobile(raw) : null;
+  const extra = {};
+  for (const key of ['email', 'notes', 'altPhone', 'leadSource', 'interestedService', 'leadStage']) {
+    if (!Object.hasOwn(input, key)) continue;
+    if (typeof input[key] !== 'string') fail('Invalid ' + key, 'INVALID_ACTION');
+    const value = input[key].trim();
+    const max = key === 'notes' ? 5000 : key === 'email' ? 254 : 120;
+    if (value.length > max || (key === 'email' && value && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value))) fail('Invalid ' + key, 'INVALID_ACTION');
+    if (key === 'altPhone' && value && !isValidIndianMobile(value)) fail('Invalid alternate phone', 'INVALID_ACTION');
+    if (key === 'leadSource' && value && !['facebook', 'instagram', 'google', 'justdial'].includes(value.toLowerCase())) fail('This lead source requires additional attribution or is unsupported', 'INVALID_ACTION');
+    if (key === 'leadStage') {
+      require('./crmService').validateLeadStageTransition('new', value);
+      if (value === 'converted') fail('Use lead conversion', 'INVALID_ACTION');
+    }
+    extra[key] = key === 'altPhone' && value ? normalizeIndianMobile(value) : key === 'leadSource' ? value.toLowerCase() : value;
+  }
   return {
     kind,
     businessUnitId: unit,
-    customer: { name, phone, isLead },
+    customer: { name, phone, isLead, ...extra },
     review: {
       summary: isLead ? 'Create a new lead' : 'Create a new customer profile',
       changes: [
@@ -35,7 +50,8 @@ function buildAction(kind, unit, input) {
         { label: 'Mobile', value: phone || 'Not provided' },
         { label: 'Business unit ID', value: unit },
         { label: 'Record type', value: isLead ? 'Lead' : 'Customer' },
-        { label: 'Services', value: 'None; no booking or payment will be created' }
+        { label: 'Services', value: 'None; no booking or payment will be created' },
+        ...Object.entries(extra).map(([label, value]) => ({ label, value: value || 'Not set' }))
       ]
     }
   };
@@ -121,7 +137,7 @@ async function execute(db, { ownerId, operationId }, env = process.env, deps = {
       if (isMutation) {
         if (env.AI_CRM_MUTATIONS_ENABLED !== 'true') fail('CRM mutations disabled');
         mutations.verify(action, row.capability_key, row.business_unit_id, row.action_digest);
-      } else if (!action || !equalDigest(actionDigest(action), row.action_digest) || !equalDigest(actionDigest(buildAction(row.capability_key, row.business_unit_id, { name: action.customer?.name, phone: action.customer?.phone })), row.action_digest)) {
+      } else if (!action || !equalDigest(actionDigest(action), row.action_digest) || !equalDigest(actionDigest(buildAction(row.capability_key, row.business_unit_id, Object.fromEntries(Object.entries(action.customer || {}).filter(([key]) => key !== 'isLead')))), row.action_digest)) {
         fail('Invalid proposal');
       }
       if (row.status === 'completed') {
