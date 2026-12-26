@@ -1,0 +1,24 @@
+'use strict';
+const assert=require('node:assert/strict');
+const {readiness}=require('../services/aiOperationalReadiness');
+const {begin,finish,actionFor}=require('../services/aiPasskeySetup');
+const {actionDigest}=require('../services/aiApprovalPolicy');
+const owner='80000000-0000-4000-8000-000000000001',unit='80000000-0000-4000-8000-000000000002';
+const env={AI_READ_GATEWAY_ENABLED:'true',AI_PASSKEY_CONNECTION_ENABLED:'true',AI_OWNER_RESTORE_ENABLED:'true',AI_CONNECTION_OWNER_ID:owner,AI_CONNECTION_UNIT_ID:unit,AI_OWNER_ORIGIN:'https://example.com'};
+const auth={token:'synthetic-session',actor:{adminId:owner}};
+(async()=>{
+ const db={query:async sql=>({rows:sql.includes('SELECT locked')?[{locked:true,security_epoch:3}]:sql.includes('COUNT(*)')?[{count:2}]:sql.includes('SELECT capability_key')?[{capability_key:'crm.records.count',lifecycle:'available',execution_enabled:true}]:sql.includes('SELECT a.id')?[{status:'active',valid_token:false,read_enabled:true,verified_owner_auth:true,permission_scopes:['crm.records.count']}]:sql.includes('SELECT name')?[{name:'QA'}]:[{checked_at:null}]})};
+ const r=await readiness(db,owner,env);assert.equal(r.activePasskeys,2);assert.equal(r.connectionAuthorized,false);assert.equal(r.authorizedReadTools,0);assert.equal(r.passkeySetupAvailable,true);assert.equal(r.oauthSupported,false);
+ console.log('PASS readiness distinguishes expired token from active connection');
+ assert.throws(()=>actionFor('connect',{confirm:true,unitId:owner},env));assert.throws(()=>actionFor('restore',{confirm:true},{}));
+ const action=actionFor('connect',{confirm:true,unitId:unit},env);assert.equal(action.scopes.length,8);
+ console.log('PASS setup feature flags and unit binding');
+ let challengeRow,restored=false,consumed=false,epoch=3,locked=true;
+ const c={query:async(sql,args)=>{if(sql.startsWith('SELECT locked'))return {rows:[{locked,security_epoch:epoch}]};if(sql.startsWith('SELECT id FROM public.admin_users'))return {rows:[{id:owner}]};if(sql.startsWith('SELECT credential_id'))return {rows:[{credential_id:'qa'}]};if(sql.startsWith('INSERT INTO public.ai_owner_setup_challenges')){challengeRow=args;return {rows:[]};}if(sql.startsWith('UPDATE public.ai_owner_setup_challenges')){if(consumed||args[0]!==challengeRow[0]||args[1]!==challengeRow[1]||args[2]!==challengeRow[2]||args[3]!==challengeRow[4]||args[4]!==challengeRow[5])return {rows:[]};consumed=true;return {rows:[{challenge_hash:args[0]}]};}if(sql.startsWith('UPDATE public.ai_owner_security_policy')){restored=true;locked=false;epoch++;return {rows:[]};}if(sql.startsWith('UPDATE public.ai_owner_credentials')||sql.startsWith('INSERT INTO public.ai_owner_security_events'))return {rows:[]};throw Error('Unexpected query');}};
+ const tx={withTransaction:fn=>fn(c)},deps={authenticationOptions:async()=>({challenge:'mock'}),verifyOwnerAssertion:async()=>({newCounter:1})};
+ const start=await begin(tx,auth,'restore',{confirm:true},env,deps);assert.equal(challengeRow[4],actionDigest({kind:'restore'}));
+ const body={confirm:true,challenge:start.challenge,response:{id:'qa'}};
+ await assert.rejects(finish(tx,{...auth,token:'other-session'},'restore',body,env,deps));assert.equal(restored,false);
+ const result=await finish(tx,auth,'restore',body,env,deps);assert.equal(result.restored,true);assert.equal(epoch,4);await assert.rejects(finish(tx,auth,'restore',body,env,deps));
+ console.log('PASS session-bound restoration, epoch increment and replay denial');
+})().catch(e=>{console.error(e);process.exitCode=1});

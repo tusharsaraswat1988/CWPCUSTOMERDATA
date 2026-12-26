@@ -11,6 +11,19 @@ async function handleAiGovernanceRoute({ method, subPath, query, req, res, authC
   if (authContext.actorType !== 'admin' || !scope.isSuperadmin) {
     return sendError(res, 'Only the authorized business owner can access AI governance', 403, 'FORBIDDEN');
   }
+  const setupPath=subPath.match(/^\/(connections\/chatgpt\/passkey|security\/restore)\/(start|finish)$/);
+  if(method==='POST'&&setupPath){
+    try{const service=require('../../services/aiPasskeySetup');return sendSuccess(res,await service[setupPath[2]==='start'?'begin':'finish'](deps.db||defaultDb,authContext,setupPath[1]==='security/restore'?'restore':'connect',await readJsonBody(req,32768)));}
+    catch{return sendError(res,'Owner verification denied or unavailable',403,'AI_OWNER_SETUP_DENIED');}
+  }
+  if(method==='GET'&&subPath==='/readiness'){
+    try{return sendSuccess(res,await require('../../services/aiOperationalReadiness').readiness(deps.db||defaultDb,authContext.actor.adminId));}
+    catch{return sendError(res,'Readiness unavailable',503,'AI_READINESS_UNAVAILABLE');}
+  }
+  if(method==='POST'&&subPath==='/connections/chatgpt/test'){
+    try{if(!authContext.token)throw Error('Owner session required');const body=await readJsonBody(req,4096);return sendSuccess(res,await require('../../services/aiOperationalReadiness').testConnection(deps.db||defaultDb,authContext.actor.adminId,body.token));}
+    catch{return sendError(res,'Connection test failed',403,'AI_CONNECTION_TEST_FAILED');}
+  }
   if(subPath==='/connections/chatgpt/setup'&&['GET','POST'].includes(method)){
     try{
       if(!authContext.token)throw Error('Owner session required');
