@@ -1,0 +1,15 @@
+'use strict';
+const assert=require('node:assert/strict');
+const {summarizeLedger,reviewFlags}=require('../services/jobReportService');
+const event=(id,type,qty,balance,day,acc='a')=>({id,event_type:type,quantity:qty,balance_after:balance,created_at:'2026-12-'+day+'T00:00:00Z',entitlement_account_id:acc});
+const consume=event('1','consume',1,3,'20');
+assert.equal(summarizeLedger([consume],'a',true).afterCompletion.available,3);
+assert.equal(summarizeLedger([consume,event('2','reverse',1,3,'21')],'a',false).netConsumed,0);
+assert.equal(summarizeLedger([consume,event('2','reverse',1,3,'21')],'a',true).afterCompletion,null);
+assert.equal(summarizeLedger([consume,event('2','reverse',1,3,'21'),event('3','consume',1,2,'22')],'a',true).afterCompletion.available,2);
+assert.equal(summarizeLedger([consume,event('2','consume',1,2,'21')],'a',true).afterCompletion,null);
+assert.equal(summarizeLedger([consume,event('2','consume',1,0,'21','b')],'a',true).netConsumed,1);
+assert.equal(reviewFlags({status:'completed',started_at:'2026-12-20T00:00:00Z',completed_at:'2026-12-20T00:01:23Z'}).elapsedSeconds,83);
+assert.equal(reviewFlags({status:'verified',started_at:'2026-12-21',completed_at:'2026-12-20'}).elapsedSeconds,null);
+assert.ok(reviewFlags({status:'verified',proof_requirements:{required:true,before_min:1},before_photos:[]}).flags.includes('Before photos below recorded requirement'));
+console.log('Job report ledger and evidence tests passed (9 assertions)');

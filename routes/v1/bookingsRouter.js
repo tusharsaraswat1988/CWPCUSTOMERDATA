@@ -1311,6 +1311,12 @@ async function handleBookingsRoute({ method, subPath, query, req, res, authConte
     return sendSuccess(res, result);
   }
 
+  const jobReportMatch = subPath.match(/^\/special-jobs\/([^/]+)\/report$/);
+  if (method === 'GET' && jobReportMatch) {
+    const report = await require('../../services/jobReportService').getJobReport(decodeURIComponent(jobReportMatch[1]), scope);
+    return sendSuccess(res, report);
+  }
+
   if (method === 'GET' && subPath === '/special-jobs') {
     orgScopeService.assertPermission(scope, 'ops.work.verify');
     const filters = query ? Object.fromEntries(query.entries()) : {};
